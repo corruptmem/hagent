@@ -48,6 +48,7 @@ export interface AgentDefinition {
     self: boolean;
     knowledge: boolean;
     memory: boolean;
+    manage: boolean;
     ha: { level: HaLevel; scope: HaScope; services: string[] };
   };
   knowledge: KnowledgeAttachment[];

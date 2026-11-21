@@ -12,10 +12,11 @@
    (task-16 supplies the gate). The gate can return ``ApprovalOutcome`` with
    a denial code, for example ``approval_timeout``. If the invocation is
    cancelled during the wait, the executor records ``approval_cancelled``.
-6. For a call that changes HA: write the audit row with status
-   ``pending``. If the write fails, stop.
+6. For a call that changes HA, or a tool that is ``audited`` (the
+   ``manage`` tools): write the audit row with status ``pending``. If the
+   write fails, stop.
 7. ``run`` on the prepared request.
-8. For a call that changes HA: write the final status, also when the
+8. For a call with an audit row: write the final status, also when the
    invocation is cancelled.
 
 The executor writes every denied call to the audit log. It never raises
@@ -46,6 +47,7 @@ from hagent_app.tools.base import (
     ToolUnavailableError,
 )
 from hagent_app.tools.ha_tools import HA_TOOLS
+from hagent_app.tools.manage import MANAGE_TOOLS
 from hagent_app.tools.registry import RegistryUnavailableError
 from hagent_app.tools.scope import ScopeDeniedError
 from hagent_app.tools.store_tools import STORE_TOOLS
@@ -53,7 +55,10 @@ from hagent_app.tools.stores import StoreError
 
 _LOG = logging.getLogger(__name__)
 
-ALL_TOOLS: tuple[Tool, ...] = HA_TOOLS + STORE_TOOLS
+ALL_TOOLS: tuple[Tool, ...] = HA_TOOLS + STORE_TOOLS + MANAGE_TOOLS
+# The tools whose permitted calls change HA. The "Changes to HA" view of
+# the audit log shows only these permitted calls (design section 7).
+HA_CHANGE_TOOLS: frozenset[str] = frozenset(t.name for t in ALL_TOOLS if t.changes_ha)
 
 
 APPROVAL_DENIAL_CODES = frozenset(
@@ -255,8 +260,8 @@ class ToolExecutor:
                 return denied
 
         audit_id = None
-        if tool.changes_ha:
-            # No HA change without its audit row.
+        if tool.changes_ha or tool.audited:
+            # No HA change, and no audited call, without its audit row.
             try:
                 audit_id = await self._audit.begin(
                     call,
@@ -333,7 +338,7 @@ class ToolExecutor:
         self, call: AuditCall, tool: Tool, prepared: Prepared, approval_needed: bool
     ) -> ToolResult:
         audit_id = None
-        if tool.changes_ha:
+        if tool.changes_ha or tool.audited:
             try:
                 audit_id = await self._audit.begin(
                     call,

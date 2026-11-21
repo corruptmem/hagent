@@ -111,6 +111,7 @@ every default value.
 | `tools.self` | true or false | `false` | |
 | `tools.knowledge` | true or false | `true` | |
 | `tools.memory` | true or false | `true` | |
+| `tools.manage` | true or false | `false` | Read the management data of the whole installation (design section 8). The `ha` level does not limit it. |
 | `tools.ha.level` | `none`, `read`, `control` or `admin` | `none` | |
 | `tools.ha.scope` | scope | empty | See "HA scope". |
 | `tools.ha.services` | list of service names | `[]` | Only for `control`. |
@@ -189,7 +190,8 @@ The defaults are `read` and `false`.
 
 - `approval.tools` holds tool references: a group (`ha`), a tool
   (`ha.call_service`) or all tools of a group (`ha.*`). The groups are
-  `self`, `knowledge`, `memory` and `ha`. The group must be on in `tools`.
+  `self`, `knowledge`, `memory`, `ha` and `manage`. The group must be on in
+  `tools`.
 - `approval.services` and `approval.entities` need `tools.ha.level` set to
   `control` or `admin`, or at least one output.
 
@@ -1852,11 +1854,19 @@ Error: 404 `invocation_not_found`.
 
 ### Audit log
 
-`GET api/inspect/audit?agent_id=&decision=&tool=&before=&limit=`
+`GET api/inspect/audit?agent_id=&decision=&tool=&before=&limit=&view=`
 
-Returns `{"entries": [<audit entry>]}`, newest first. This is the "Changes
-to HA" log. `decision=allowed` lists the changes only, `decision=denied`
-the denied calls only. `before` is an audit row ID: only older rows.
+Returns `{"entries": [<audit entry>]}`, newest first. The full audit log
+holds each change to HA, each denied call and each `manage` tool call
+(level `manage`). `decision=allowed` lists the permitted rows, and
+`decision=denied` the denied calls only. `before` is an audit row ID: only
+older rows.
+
+`view` is `all` (the default) or `changes`. `view=changes` is the "Changes
+to HA" view of the UI: it leaves out each permitted call of a tool that
+does not change HA, for example a `manage` read. Denied calls stay in this
+view. The tools that change HA are `ha.call_service` and
+`ha.admin_change`.
 
 ```json
 {"id": 12, "created_at": "...", "finished_at": "...",

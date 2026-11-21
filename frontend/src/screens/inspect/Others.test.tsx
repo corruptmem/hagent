@@ -51,12 +51,16 @@ describe("changes to HA", () => {
     );
     expect(within(table).getByText("not an admin change")).toBeInTheDocument();
     expect(
-      api.calls.some((c) => c.path === "/api/inspect/audit?decision=allowed"),
+      api.calls.some(
+        (c) => c.path === "/api/inspect/audit?decision=allowed&view=changes",
+      ),
     ).toBe(true);
     await userEvent.selectOptions(screen.getByLabelText("Show"), "denied");
     await waitFor(() => {
       expect(
-        api.calls.some((c) => c.path === "/api/inspect/audit?decision=denied"),
+        api.calls.some(
+          (c) => c.path === "/api/inspect/audit?decision=denied&view=changes",
+        ),
       ).toBe(true);
     });
   });

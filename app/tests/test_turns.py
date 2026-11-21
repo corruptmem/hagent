@@ -1068,7 +1068,13 @@ class FakeIndex:
         self.calls.append((kind, agent_id, record_id))
 
     async def search_history(
-        self, agent_id: str, query: str, filters: Mapping[str, Any], limit: int
+        self,
+        agent_id: str,
+        query: str,
+        filters: Mapping[str, Any],
+        limit: int,
+        *,
+        charge_agent_id: str | None = None,
     ) -> list[dict[str, Any]]:
         self.calls.append(("search", agent_id, query))
         return [{"hit": query}]

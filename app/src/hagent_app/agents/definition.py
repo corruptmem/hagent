@@ -35,7 +35,7 @@ _STORE_ID = re.compile(r"^[a-f0-9]{32}$")
 _TOOL_REF = re.compile(r"^(?P<group>[a-z_]+)(\.(?P<tool>[a-z_]+|\*))?$")
 _CRON_FIELD = re.compile(r"^[0-9*/,-]+$")
 
-TOOL_GROUPS = ("self", "knowledge", "memory", "ha")
+TOOL_GROUPS = ("self", "knowledge", "memory", "ha", "manage")
 
 # Services that run other actions. A ``read`` or ``control`` scope permits
 # one only when it names the service (design section 8). A wildcard such as
@@ -277,12 +277,17 @@ class HATools(_Model):
 
 
 class Tools(_Model):
-    """The tool groups that the agent can use (design section 8)."""
+    """The tool groups that the agent can use (design section 8).
+
+    ``manage`` reads the management data of the whole installation: every
+    agent, the settings and the HA catalogue. It is off by default.
+    """
 
     self_: bool = Field(default=False, alias="self")
     knowledge: bool = True
     memory: bool = True
     ha: HATools = HATools()
+    manage: bool = False
 
     model_config = ConfigDict(
         extra="forbid", frozen=True, strict=True, populate_by_name=True

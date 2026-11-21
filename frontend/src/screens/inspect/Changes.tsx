@@ -7,13 +7,18 @@ import { useAgentFilter } from "./scope";
 import { when } from "./format";
 import { EmptyState, Loading, TableWrap } from "../../components/ui";
 
-/** The audit log: each change to HA, with the previous version of admin changes. */
+/**
+ * The "Changes to HA" view of the audit log: each change to HA, with the
+ * previous version of admin changes, and the denied calls. It leaves out
+ * permitted calls that do not change HA, for example manage reads.
+ */
 export function Changes() {
   const [agentId, setAgentId] = useAgentFilter();
   const [decision, setDecision] = useState("allowed");
   const filters = {
     ...(agentId ? { agent_id: agentId } : {}),
     ...(decision ? { decision } : {}),
+    view: "changes",
   };
   const log = useQuery(auditQuery(filters));
   return (

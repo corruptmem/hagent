@@ -71,6 +71,50 @@ def _flag(body: dict[str, Any], key: str) -> bool:
     return value
 
 
+def settings_view(component: SettingsComponent) -> dict[str, Any]:
+    """The settings object of ``GET api/settings``.
+
+    API keys show only the masked hint, never the value. The ``manage``
+    tools use the same view. Raise ``RuntimeError`` before start.
+    """
+    service = component.service()
+    keys = component.keys
+    base = component.base
+    approvals = component.approvals_base
+    key_info = {}
+    for provider in PROVIDERS:
+        source, secret = keys.lookup(provider)
+        key_info[provider] = {
+            "set": bool(secret),
+            "hint": hint(secret),
+            "source": source,
+            "default_source": keys.default_source(provider),
+        }
+    return {
+        "keys": key_info,
+        "settings": service.stored_values(),
+        "defaults": {
+            "installation_daily_budget_usd": base.installation_daily_budget_usd,
+            "agent_daily_budget_usd": base.agent_daily_budget_usd,
+            "price_overrides": dict(base.price_overrides),
+            "genai_prices_auto_update": base.genai_prices_auto_update,
+            "decision_models": [dict(m) for m in base.decision_models],
+            "approvals": {
+                "approvers": list(approvals.approvers),
+                "notify_services": {
+                    k: list(v) for k, v in approvals.notify_services.items()
+                },
+                "timeout_seconds": approvals.timeout_seconds,
+            },
+            "review_prompt": DEFAULTS["review_prompt"],
+            "summary_instructions": DEFAULTS["summary_instructions"],
+        },
+        "built_in_decision_models": [
+            dataclasses.asdict(m) for m in DEFAULT_DECISION_MODELS
+        ],
+    }
+
+
 class SettingsApi:
     """The routes of the settings area."""
 
@@ -89,46 +133,10 @@ class SettingsApi:
         ]
 
     def _body(self) -> dict[str, Any]:
-        component = self._component
         try:
-            service = component.service()
-            keys = component.keys
+            return settings_view(self._component)
         except RuntimeError as err:
             raise ApiError(503, "not_ready", "the settings are not loaded") from err
-        base = component.base
-        approvals = component.approvals_base
-        key_info = {}
-        for provider in PROVIDERS:
-            source, secret = keys.lookup(provider)
-            key_info[provider] = {
-                "set": bool(secret),
-                "hint": hint(secret),
-                "source": source,
-                "default_source": keys.default_source(provider),
-            }
-        return {
-            "keys": key_info,
-            "settings": service.stored_values(),
-            "defaults": {
-                "installation_daily_budget_usd": base.installation_daily_budget_usd,
-                "agent_daily_budget_usd": base.agent_daily_budget_usd,
-                "price_overrides": dict(base.price_overrides),
-                "genai_prices_auto_update": base.genai_prices_auto_update,
-                "decision_models": [dict(m) for m in base.decision_models],
-                "approvals": {
-                    "approvers": list(approvals.approvers),
-                    "notify_services": {
-                        k: list(v) for k, v in approvals.notify_services.items()
-                    },
-                    "timeout_seconds": approvals.timeout_seconds,
-                },
-                "review_prompt": DEFAULTS["review_prompt"],
-                "summary_instructions": DEFAULTS["summary_instructions"],
-            },
-            "built_in_decision_models": [
-                dataclasses.asdict(m) for m in DEFAULT_DECISION_MODELS
-            ],
-        }
 
     async def get_settings(self, request: web.Request) -> web.Response:
         return web.json_response(self._body())

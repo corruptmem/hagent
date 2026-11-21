@@ -326,7 +326,7 @@ export const api = {
     ).then((r) => r.invocations),
   trace: (id: string) =>
     request<Trace>("GET", `api/inspect/invocations/${encodeURIComponent(id)}`),
-  audit: (filters: { agent_id?: string; decision?: string }) =>
+  audit: (filters: { agent_id?: string; decision?: string; view?: string }) =>
     request<{ entries: AuditEntry[] }>(
       "GET",
       `api/inspect/audit${query({ ...filters })}`,

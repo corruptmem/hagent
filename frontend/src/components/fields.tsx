@@ -221,7 +221,8 @@ export function Checkbox({
   value,
   onChange,
   disabled = false,
-}: Common<boolean> & { label: string }) {
+  help,
+}: Common<boolean> & { label: string; help?: ReactNode }) {
   const state = useDefault(path, label);
   const box = (
     <label className="checkbox">
@@ -238,16 +239,20 @@ export function Checkbox({
       {label}
     </label>
   );
-  if (!state) return box;
+  if (!state && !help) return box;
   return (
     <div
       className={
-        state.modified ? "checkbox-field is-modified" : "checkbox-field"
+        state?.modified ? "checkbox-field is-modified" : "checkbox-field"
       }
     >
       {box}
-      <ModifiedMark state={state} name={label} />
-      <small className="help">Default: {state.defaultText}.</small>
+      {state ? <ModifiedMark state={state} name={label} /> : null}
+      <small className="help">
+        {help}
+        {help && state ? " " : null}
+        {state ? <>Default: {state.defaultText}.</> : null}
+      </small>
     </div>
   );
 }

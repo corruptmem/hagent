@@ -273,8 +273,10 @@ The management UI is a web application in the app. It has four areas.
 - Schedules and subscriptions: what is active, and when each one last ran.
 - Permissions: the effective scope of each tool, resolved to entity IDs, and
   a log of denied calls.
-- Changes to HA: the audit log, with the previous version of each `admin`
-  change.
+- Changes to HA: the changes to HA from the audit log, with the previous
+  version of each `admin` change, and the denied calls. The full audit log
+  also holds each `manage` call. The Changes to HA view leaves those calls
+  out, because they do not change HA.
 - Cost: by agent, by day and by path, including cached tokens and embedding
   cost.
 - Approvals: pending approval requests, as an alternative to the HA
@@ -295,7 +297,7 @@ agent.
 
 ## 8. Tools and scopes
 
-The definition turns on tool groups. hagent supplies four groups.
+The definition turns on tool groups. hagent supplies five groups.
 
 **`self`** — change agent state:
 
@@ -320,6 +322,34 @@ each attachment.
   reads only the owner of the turn before the scope check. Test
   invocations are not part of the history, so the tool refuses them.
 - Read rule statistics (section 10.4).
+
+**`manage`** — read the management data of the installation (task-31).
+The group is the base of the admin agent. It is off by default. It has read
+tools for:
+
+- agent definitions, their versions and the diff between two versions;
+- rules with their statistics, backtests and trials;
+- schedules and subscriptions;
+- invocations and their traces;
+- the history of any agent (search, and one turn in full);
+- knowledge stores, their items, and search;
+- the audit log, approval requests and cost reports;
+- the installation settings, with each API key masked;
+- the HA catalogue: entities, devices, areas, floors, labels and services.
+
+`manage` is a blanket read scope, as `admin` is for HA. It covers every
+agent and the whole HA catalogue. The `ha` level does not limit it. The
+scope check is the group itself: the executor refuses each `manage` tool
+for a definition that does not turn on the group, before the tool reads
+data. The tools read through a read-only view that uses the service code of
+the management API. This view holds no definition writer.
+
+Each `manage` result goes through redaction first. Redaction replaces each
+API key value, the link secret and each approval action ID. Then the tool
+clips long text and shortens long lists, so that the result stays below
+the tool result limit of an agent turn. A cut result has `truncated: true`.
+The audit log records each `manage` call. Approval refs can name the group,
+`manage.*` or one tool.
 
 **`ha`** — Home Assistant, at one of four levels:
 
@@ -390,8 +420,10 @@ a chat request. If the person closes the chat, the request stays open
 until it expires, and the chat shows it again when the person reopens the
 conversation. The approvals screen lists chat requests too.
 
-**Audit.** The runtime records every call that changes HA. For `admin`
-changes, it also saves the previous version of the changed item.
+**Audit.** The runtime records every call that changes HA, every denied
+call and every `manage` call. It writes the row before the call runs. If
+the write fails, the call does not run. For `admin` changes, it also saves
+the previous version of the changed item.
 
 **Extension.** The tool system accepts more tool groups later, for example
 web search or notifications. Each group declares its own scope format.
@@ -1321,8 +1353,8 @@ keys to HA and never writes them to logs.
   names them (section 8).
 - Agents cannot change their definitions, their store attachments or their
   access.
-- Calls that change HA go to an audit log. `admin` changes keep the previous
-  version.
+- Calls that change HA, denied calls and `manage` calls go to an audit
+  log. `admin` changes keep the previous version.
 - Text from outside the instructions can contain instructions that an
   attacker planted. This includes uploaded documents, HA entity names, store
   files that other agents wrote, and recalled history. The runtime marks such
