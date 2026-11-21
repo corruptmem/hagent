@@ -7,6 +7,7 @@ import { ErrorMessage } from "../../components/ErrorMessage";
 import { Json } from "./common";
 import { useAgentNames, when } from "./format";
 import {
+  CodeBlock,
   EmptyState,
   Loading,
   StatusChip,
@@ -56,7 +57,7 @@ export function Approvals() {
       ) : null}
       {list.isPending ? (
         <Loading />
-      ) : list.data?.approvals.length === 0 ? (
+      ) : list.isError ? null : list.data.approvals.length === 0 ? (
         <EmptyState>No approval requests.</EmptyState>
       ) : (
         <TableWrap>
@@ -71,7 +72,7 @@ export function Approvals() {
               </tr>
             </thead>
             <tbody>
-              {(list.data?.approvals ?? []).map((a) => (
+              {list.data.approvals.map((a) => (
                 <tr key={a.id}>
                   <td>
                     <Link
@@ -129,9 +130,7 @@ export function ApprovalView({ approvalId }: { approvalId: string }) {
         {a.reason ? ` (${a.reason})` : ""}. Created {when(a.created_at)},
         expires {when(a.expires_at)}.
       </p>
-      <pre className="json" aria-label="Summary">
-        {a.summary}
-      </pre>
+      <CodeBlock label="Summary">{a.summary}</CodeBlock>
       <details>
         <summary>Request</summary>
         <Json value={a.request} />

@@ -1,9 +1,11 @@
 ---
 id: TASK-25
 title: Visual redesign of the management UI to match Home Assistant
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-11-21 21:01'
+updated_date: '2026-11-21 21:44'
 labels:
   - frontend
 dependencies: []
@@ -35,3 +37,17 @@ The UI opens inside HA through Ingress, so it should look like a part of HA. Thi
 - [ ] #7 Each screen is checked in a real browser through Ingress, at phone and desktop width, in light and dark mode; the task notes record the result
 - [ ] #8 Existing frontend tests pass; tests cover the theme fallback; the smoke test (`mise run smoke-app`) passes
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Add src/theme/tokens.css: the HA default light and dark palette (HA frontend color.globals.ts, core.globals.ts) under the HA variable names, plus hagent tokens (--hg-*) for colour, type, spacing, radius and elevation. The hagent tokens read the HA variables.
+2. Add src/theme/haTheme.ts: read the computed HA variables of the parent document (same origin under Ingress) and copy them to the UI root. Detect dark mode from the luminance of --primary-background-color. Watch the parent root style with a MutationObserver. If the parent is not reachable (no parent, cross-origin error, no HA variables), set data-scheme from prefers-color-scheme and follow its changes.
+3. Add vitest tests for the fallback path and the parent-theme path with a fake parent document, and a contrast test for the default token pairs (WCAG 2.2 AA).
+4. Add shared components in src/components/ui/: PageHeader, Card, Tabs, StatusChip, EmptyState, Loading, Dialog, TableWrap. Rewrite styles.css as the component layer on the tokens only.
+5. Move every screen to the shared components: loading, error, empty and saving states, tables in a scroll wrapper, confirm boxes as dialogs.
+6. Make the shell responsive: side navigation at desktop width, top bar with scrollable navigation at phone width. No horizontal page scroll.
+7. Visible focus ring and keyboard access for all controls.
+8. Run the Vite dev server against a fake API, take headless Chrome screenshots of each screen at 390 px and 1280 px, light and dark. Fix the faults.
+9. Update frontend/README.md (tokens, components, theme). Run mise run check and mise run smoke-app.
+<!-- SECTION:PLAN:END -->

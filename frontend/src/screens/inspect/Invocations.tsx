@@ -105,7 +105,7 @@ export function Invocations() {
       <ErrorMessage error={list.error} />
       {list.isPending ? (
         <Loading />
-      ) : list.data?.length === 0 ? (
+      ) : list.isError ? null : list.data.length === 0 ? (
         <EmptyState>No invocations.</EmptyState>
       ) : (
         <TableWrap>
@@ -121,7 +121,7 @@ export function Invocations() {
               </tr>
             </thead>
             <tbody>
-              {(list.data ?? []).map((inv) => (
+              {list.data.map((inv) => (
                 <tr key={inv.id}>
                   <td>
                     <Link

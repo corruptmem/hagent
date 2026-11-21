@@ -38,7 +38,7 @@ export function Changes() {
       <ErrorMessage error={log.error} />
       {log.isPending ? (
         <Loading />
-      ) : log.data?.length === 0 ? (
+      ) : log.isError ? null : log.data.length === 0 ? (
         <EmptyState>No rows.</EmptyState>
       ) : (
         <TableWrap>
@@ -54,7 +54,7 @@ export function Changes() {
               </tr>
             </thead>
             <tbody>
-              {(log.data ?? []).map((e) => (
+              {log.data.map((e) => (
                 <tr key={e.id}>
                   <td>
                     {e.invocation_id &&

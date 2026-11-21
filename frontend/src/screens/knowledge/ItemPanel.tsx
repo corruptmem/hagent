@@ -5,7 +5,13 @@ import { historyQuery, itemQuery, keys } from "../../api/queries";
 import type { ItemContent, ItemVersion } from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { formatBytes, formatTime } from "../../components/format";
-import { Dialog, EmptyState, Loading, TableWrap } from "../../components/ui";
+import {
+  CodeBlock,
+  Dialog,
+  EmptyState,
+  Loading,
+  TableWrap,
+} from "../../components/ui";
 
 interface PanelProps {
   storeId: string;
@@ -136,9 +142,9 @@ function ItemBody({
           }}
         />
       ) : (
-        <pre className="content" aria-label="Item text">
+        <CodeBlock variant="content" label="Item text">
           {item.content}
-        </pre>
+        </CodeBlock>
       )}
       {conflict ? (
         <div className="error-box" role="alert">
@@ -343,7 +349,7 @@ function History({
       {viewing ? (
         <div className="panel" aria-label={`Version ${viewing.version}`}>
           <p className="muted">Version {viewing.version}</p>
-          <pre className="content">{viewing.content ?? ""}</pre>
+          <CodeBlock variant="content">{viewing.content ?? ""}</CodeBlock>
           <button
             type="button"
             onClick={() => {

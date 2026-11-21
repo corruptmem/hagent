@@ -1,4 +1,5 @@
 import type { KnowledgeAttachment, StoreAccess, StoreRef } from "../api/types";
+import { TableWrap } from "./ui";
 
 interface KnowledgeEditorProps {
   path: string;
@@ -33,86 +34,90 @@ export function KnowledgeEditor({
 
   return (
     <div className="knowledge" data-path={path}>
-      <table>
-        <thead>
-          <tr>
-            <th>Store</th>
-            <th>Access</th>
-            <th>Inject main file</th>
-            <th />
-          </tr>
-        </thead>
-        <tbody>
-          {value.length === 0 ? (
+      <TableWrap>
+        <table className="data">
+          <thead>
             <tr>
-              <td colSpan={4} className="muted">
-                No stores. On create, the app attaches the private store.
-              </td>
+              <th>Store</th>
+              <th>Access</th>
+              <th>Inject main file</th>
+              <th />
             </tr>
-          ) : null}
-          {value.map((attachment, index) => {
-            const isPrivate = attachment.store_id === privateStore?.id;
-            return (
-              <tr key={index}>
-                <td>
-                  {stores || isPrivate ? (
-                    <span>
-                      {names.get(attachment.store_id) ?? attachment.store_id}
-                    </span>
-                  ) : (
-                    <input
-                      type="text"
-                      aria-label={`Store ID ${index + 1}`}
-                      placeholder="Store ID"
-                      value={attachment.store_id}
-                      onChange={(e) => {
-                        update(index, { store_id: e.target.value.trim() });
-                      }}
-                    />
-                  )}
-                </td>
-                <td>
-                  <select
-                    aria-label={`Access ${index + 1}`}
-                    value={attachment.access}
-                    disabled={isPrivate}
-                    onChange={(e) => {
-                      update(index, { access: e.target.value as StoreAccess });
-                    }}
-                  >
-                    {ACCESS.map((a) => (
-                      <option key={a} value={a}>
-                        {a}
-                      </option>
-                    ))}
-                  </select>
-                </td>
-                <td>
-                  <input
-                    type="checkbox"
-                    aria-label={`Inject main file ${index + 1}`}
-                    checked={attachment.inject_main}
-                    onChange={(e) => {
-                      update(index, { inject_main: e.target.checked });
-                    }}
-                  />
-                </td>
-                <td>
-                  <button
-                    type="button"
-                    disabled={isPrivate}
-                    onClick={() => {
-                      onChange(value.filter((_, i) => i !== index));
-                    }}
-                  >
-                    Remove
-                  </button>
+          </thead>
+          <tbody>
+            {value.length === 0 ? (
+              <tr>
+                <td colSpan={4} className="muted">
+                  No stores. On create, the app attaches the private store.
                 </td>
               </tr>
-            );
-          })}
-        </tbody>
-      </table>
+            ) : null}
+            {value.map((attachment, index) => {
+              const isPrivate = attachment.store_id === privateStore?.id;
+              return (
+                <tr key={index}>
+                  <td>
+                    {stores || isPrivate ? (
+                      <span>
+                        {names.get(attachment.store_id) ?? attachment.store_id}
+                      </span>
+                    ) : (
+                      <input
+                        type="text"
+                        aria-label={`Store ID ${index + 1}`}
+                        placeholder="Store ID"
+                        value={attachment.store_id}
+                        onChange={(e) => {
+                          update(index, { store_id: e.target.value.trim() });
+                        }}
+                      />
+                    )}
+                  </td>
+                  <td>
+                    <select
+                      aria-label={`Access ${index + 1}`}
+                      value={attachment.access}
+                      disabled={isPrivate}
+                      onChange={(e) => {
+                        update(index, {
+                          access: e.target.value as StoreAccess,
+                        });
+                      }}
+                    >
+                      {ACCESS.map((a) => (
+                        <option key={a} value={a}>
+                          {a}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
+                  <td>
+                    <input
+                      type="checkbox"
+                      aria-label={`Inject main file ${index + 1}`}
+                      checked={attachment.inject_main}
+                      onChange={(e) => {
+                        update(index, { inject_main: e.target.checked });
+                      }}
+                    />
+                  </td>
+                  <td>
+                    <button
+                      type="button"
+                      disabled={isPrivate}
+                      onClick={() => {
+                        onChange(value.filter((_, i) => i !== index));
+                      }}
+                    >
+                      Remove
+                    </button>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </TableWrap>
       {stores ? (
         <select
           aria-label="Attach a store"

@@ -210,7 +210,7 @@ export function AgentsList() {
       ) : null}
       {agents.isPending ? (
         <Loading />
-      ) : agents.data?.length === 0 ? (
+      ) : agents.isError ? null : agents.data.length === 0 ? (
         <EmptyState>No agents yet.</EmptyState>
       ) : (
         <TableWrap>

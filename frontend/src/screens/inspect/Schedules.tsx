@@ -31,7 +31,7 @@ export function Schedules() {
       <ErrorMessage error={data.error} />
       {data.isPending ? (
         <Loading />
-      ) : data.data?.items.length === 0 ? (
+      ) : data.isError ? null : data.data.items.length === 0 ? (
         <EmptyState>No schedules or subscriptions.</EmptyState>
       ) : (
         <TableWrap>
@@ -46,7 +46,7 @@ export function Schedules() {
               </tr>
             </thead>
             <tbody>
-              {(data.data?.items ?? []).map((item) => (
+              {data.data.items.map((item) => (
                 <tr key={item.id}>
                   <td>{agentName(item.agent_id)}</td>
                   <td>{item.kind}</td>

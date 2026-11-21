@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, Outlet } from "@tanstack/react-router";
 import { agentsQuery } from "../../api/queries";
-import { PageHeader, Tabs } from "../../components/ui";
+import { CodeBlock, PageHeader, Tabs } from "../../components/ui";
 
 /** The frame of the inspect area, with its tabs (design section 7.2). */
 export function InspectShell() {
@@ -72,8 +72,8 @@ export function AgentSelect({
 /** JSON data in a block. */
 export function Json({ value, label }: { value: unknown; label?: string }) {
   return (
-    <pre className="json" aria-label={label}>
+    <CodeBlock label={label}>
       {value === undefined ? "" : JSON.stringify(value, null, 2)}
-    </pre>
+    </CodeBlock>
   );
 }

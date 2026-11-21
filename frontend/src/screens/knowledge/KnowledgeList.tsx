@@ -63,7 +63,7 @@ export function KnowledgeList() {
       <ErrorMessage error={stores.error} />
       {stores.isPending ? (
         <Loading />
-      ) : stores.data?.length === 0 ? (
+      ) : stores.isError ? null : stores.data.length === 0 ? (
         <EmptyState>No stores yet.</EmptyState>
       ) : (
         <TableWrap>
@@ -79,7 +79,7 @@ export function KnowledgeList() {
               </tr>
             </thead>
             <tbody>
-              {stores.data?.map((store) => (
+              {stores.data.map((store) => (
                 <tr key={store.id}>
                   <td>
                     <Link

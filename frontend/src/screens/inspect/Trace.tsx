@@ -6,7 +6,7 @@ import type { Trace as TraceData, TraceTurn } from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { Json } from "./common";
 import { formatUsd, useAgentNames, when } from "./format";
-import { EmptyState, Loading, TableWrap } from "../../components/ui";
+import { CodeBlock, EmptyState, Loading, TableWrap } from "../../components/ui";
 
 /** The spec of the rule version that answered, from the rule routes. */
 function RuleSpec({
@@ -57,7 +57,7 @@ function TurnView({ turn }: { turn: TraceTurn }) {
       </details>
       <details>
         <summary>Prompt</summary>
-        <pre className="json">{turn.prompt}</pre>
+        <CodeBlock>{turn.prompt}</CodeBlock>
       </details>
       <details>
         <summary>Model messages</summary>

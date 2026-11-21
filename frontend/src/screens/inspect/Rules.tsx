@@ -41,7 +41,7 @@ export function Rules() {
         <p className="muted">Select an agent to see its rules.</p>
       ) : rules.isPending ? (
         <Loading />
-      ) : rules.data?.length === 0 ? (
+      ) : rules.isError ? null : rules.data.length === 0 ? (
         <p className="muted">The agent has no rules.</p>
       ) : (
         <TableWrap>
@@ -56,7 +56,7 @@ export function Rules() {
               </tr>
             </thead>
             <tbody>
-              {(rules.data ?? []).map((r) => (
+              {rules.data.map((r) => (
                 <tr key={r.id}>
                   <td>{r.position + 1}</td>
                   <td>
@@ -372,7 +372,7 @@ export function RuleView({
       <ErrorMessage error={trials.error} />
       {trials.isPending ? (
         <Loading />
-      ) : trials.data?.length === 0 ? (
+      ) : trials.isError ? null : trials.data.length === 0 ? (
         <EmptyState>No trials.</EmptyState>
       ) : (
         <TableWrap>
@@ -388,7 +388,7 @@ export function RuleView({
               </tr>
             </thead>
             <tbody>
-              {(trials.data ?? []).map((t) => (
+              {trials.data.map((t) => (
                 <tr key={t.id}>
                   <td>
                     <Link

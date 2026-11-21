@@ -15,7 +15,13 @@ import {
 } from "../api/queries";
 import type { VersionSummary } from "../api/types";
 import { ErrorMessage } from "../components/ErrorMessage";
-import { Dialog, EmptyState, Loading, TableWrap } from "../components/ui";
+import {
+  CodeBlock,
+  Dialog,
+  EmptyState,
+  Loading,
+  TableWrap,
+} from "../components/ui";
 
 const features = tableFeatures({});
 const column = createColumnHelper<typeof features, VersionSummary>();
@@ -227,9 +233,9 @@ export function Versions({ agentId }: { agentId: string }) {
           <h3>Version {viewing}</h3>
           <ErrorMessage error={viewed.error} />
           {viewed.data ? (
-            <pre aria-label={`Definition of version ${viewing}`}>
+            <CodeBlock label={`Definition of version ${viewing}`}>
               {json(viewed.data.definition)}
-            </pre>
+            </CodeBlock>
           ) : null}
         </div>
       ) : null}
