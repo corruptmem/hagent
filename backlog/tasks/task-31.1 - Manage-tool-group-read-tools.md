@@ -1,11 +1,11 @@
 ---
 id: TASK-31.1
 title: 'Manage tool group: read tools'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-21 21:24'
-updated_date: '2026-11-21 23:49'
+updated_date: '2026-11-21 23:50'
 labels:
   - app
 dependencies: []
