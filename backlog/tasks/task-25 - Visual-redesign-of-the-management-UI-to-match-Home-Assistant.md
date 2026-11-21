@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-21 21:01'
-updated_date: '2026-11-21 22:31'
+updated_date: '2026-11-21 22:40'
 labels:
   - frontend
 dependencies: []
@@ -79,6 +79,12 @@ Second pass after review:
 - Card now holds the trace and permission panels. fieldset and .panel keep the same card look.
 - Keyboard check on all 20 screens, light and dark, 1280 px: Tab reached every visible control and each focused control showed an outline. The only controls that Tab skips are the unchecked radios of the version compare groups (name=from, name=to). That is native radio-group behaviour: the arrow keys move inside the group.
 - Final screenshot run on the committed code: 80 shots, 0 overflow, 0 axe findings. mise run check passed again.
+
+Fix request from review (sidebar, phone tab bar):
+- The sidebar column now fills the page height (background and border reach the bottom of a long page). Its content sits in an inner element with position: sticky and a height of 100dvh, so the navigation and the status stay in view while the content scrolls. Measured in headless Chrome at 1280 px, light and dark: agent editor page 4249 px, sidebar 4249 px; settings page 1927 px, sidebar 1927 px. After a scroll to the page end, the inner sidebar is at top 0 and bottom 900 (the viewport height).
+- Tab bars that scroll sideways (.scroll-x) show a shadow at each edge where more items exist. The shadow goes away at the start and at the end. At 390 px, the inspect tab bar has scrollWidth 682 and clientWidth 366, overflow-x auto, and no page overflow. Keyboard focus on the last tab (Approvals) scrolls it into view (left 284, right 378). The phone top navigation fits and shows no shadow.
+- Fixed on the way: the default --hg-scroll-bg in .scroll-x replaced the value that .nav-links set, so the cover had the page colour, not the navigation colour. The default is now a var() fallback.
+- Rerun after the merge of impl2: 80 screenshots with 0 overflow and 0 axe findings, keyboard check unchanged (only the native radio groups), mise run check passed.
 <!-- SECTION:NOTES:END -->
 
 ## Comments
