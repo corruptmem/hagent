@@ -6,7 +6,7 @@ import type {
   Backtest,
   CostReport,
   InvocationFilters,
-  InvocationSummary,
+  InvocationListItem,
   Permissions,
   RuleDetail,
   RuleState,
@@ -278,7 +278,7 @@ export const api = {
 
   // Inspect
   invocations: (filters: InvocationFilters) =>
-    request<{ invocations: InvocationSummary[] }>(
+    request<{ invocations: InvocationListItem[] }>(
       "GET",
       `api/inspect/invocations${query({ ...filters })}`,
     ).then((r) => r.invocations),

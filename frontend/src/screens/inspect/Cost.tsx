@@ -25,9 +25,9 @@ function Rows({
             <th>Cost</th>
             <th>Embeddings</th>
             <th>Calls</th>
-            <th>Input tokens</th>
-            <th>Cached read</th>
-            <th>Cached write</th>
+            <th>Uncached input</th>
+            <th>Cache read</th>
+            <th>Cache write</th>
             <th>Output tokens</th>
           </tr>
         </thead>
@@ -38,7 +38,7 @@ function Rows({
               <td>{formatUsd(r.cost_usd)}</td>
               <td>{formatUsd(r.embedding_cost_usd)}</td>
               <td>{r.calls}</td>
-              <td>{r.input_tokens}</td>
+              <td>{r.uncached_input_tokens}</td>
               <td>{r.cache_read_tokens}</td>
               <td>{r.cache_write_tokens}</td>
               <td>{r.output_tokens}</td>
@@ -50,7 +50,10 @@ function Rows({
   );
 }
 
-/** Cost by agent, by day and by path, with cached tokens and embeddings. */
+/**
+ * Cost by agent, day, path, call type, purpose, and day and agent, with
+ * the tokens of each type and the embedding cost.
+ */
 export function Cost() {
   const [days, setDays] = useState(30);
   const [agentId, setAgentId] = useState("");
@@ -113,6 +116,24 @@ export function Cost() {
             label="Cost by call type"
             name="Type"
             rows={data.by_type.map((r) => ({ ...r, key: r.call_type }))}
+          />
+          <h3>By purpose</h3>
+          <Rows
+            label="Cost by purpose"
+            name="Purpose"
+            rows={data.by_purpose.map((r) => ({
+              ...r,
+              key: r.purpose ?? "unknown",
+            }))}
+          />
+          <h3>By day and agent</h3>
+          <Rows
+            label="Cost by day and agent"
+            name="Day · agent"
+            rows={data.by_day_agent.map((r) => ({
+              ...r,
+              key: `${r.day} · ${r.agent_id === null ? "No agent" : agentName(r.agent_id)}`,
+            }))}
           />
         </>
       ) : null}
