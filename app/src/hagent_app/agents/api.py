@@ -117,9 +117,12 @@ class AgentsApi:
         self,
         service: Callable[[], AgentService],
         default_budget: Callable[[], float | None] | None = None,
+        *,
+        cache_lifetimes: Callable[[], dict[str, Any]] | None = None,
     ) -> None:
         self._service = service
         self._default_budget = default_budget
+        self._cache_lifetimes = cache_lifetimes
 
     def routes(self) -> list[web.RouteDef]:
         """The route table. ``HttpServer.add_routes`` takes it."""
@@ -127,6 +130,7 @@ class AgentsApi:
         return [
             web.get("/api/agents/schema", h(self.schema)),
             web.get("/api/agents/defaults", h(self.defaults)),
+            web.get("/api/agents/cache-lifetimes", h(self.cache_lifetimes)),
             web.get("/api/agents", h(self.index)),
             web.post("/api/agents", h(self.create)),
             web.get(f"/api/agents/{_ID}", h(self.get)),
@@ -168,6 +172,18 @@ class AgentsApi:
             with contextlib.suppress(RuntimeError):
                 data["budget"]["daily_usd"] = self._default_budget()
         return web.json_response({"definition": data})
+
+    async def cache_lifetimes(self, _request: web.Request) -> web.Response:
+        """GET /api/agents/cache-lifetimes: the prompt cache lifetime table."""
+        if self._cache_lifetimes is None:
+            data: dict[str, Any] = {
+                "lifetimes": [],
+                "models": {},
+                "default_cache_lifetime": None,
+            }
+        else:
+            data = self._cache_lifetimes()
+        return web.json_response(data)
 
     async def index(self, _request: web.Request) -> web.Response:
         """GET /api/agents."""

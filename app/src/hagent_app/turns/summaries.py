@@ -11,7 +11,8 @@ new base prompt, this summary and the latest conversation messages in full
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
+from typing import Protocol
 
 from pydantic_ai import Agent as ModelAgent
 from pydantic_ai.models import Model
@@ -23,7 +24,19 @@ from hagent_app.providers.meter import current_purpose
 from hagent_app.turns.models import EpochReason, HistoryEntry
 from hagent_app.turns.prompt import clip
 
-type ModelFactory = Callable[[ModelRef, str], Model]
+
+class ModelFactory(Protocol):
+    """Builds the chat model for a model reference and an agent ID.
+
+    ``cache_lifetime`` is the prompt cache lifetime of the agent definition
+    (``models.cache_lifetime``). The factory sends it only to a model that
+    supports it.
+    """
+
+    def __call__(
+        self, ref: ModelRef, agent_id: str, /, *, cache_lifetime: str | None = None
+    ) -> Model: ...
+
 
 SUMMARY_INSTRUCTIONS = """\
 You compact the history of a home automation agent. The history holds the \
@@ -61,7 +74,7 @@ async def summarize_epoch(  # noqa: PLR0913
     """Ask the summary model for the summary of the old epoch."""
     ref = summary_model_ref(agent)
     model_agent = ModelAgent(
-        model_for(ref, agent.id),
+        model_for(ref, agent.id, cache_lifetime=agent.definition.models.cache_lifetime),
         instructions=SUMMARY_INSTRUCTIONS.format(limit=limit),
         output_type=str,
     )

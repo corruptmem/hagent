@@ -206,12 +206,14 @@ class RetryingChatModels:
     ``policy`` from its options when it starts.
     """
 
-    def __init__(self, factory: Callable[[Any, str], Any]) -> None:
+    def __init__(self, factory: Callable[[Any, str, str | None], Any]) -> None:
         self._factory = factory
         self.policy = RetryPolicy()
 
-    def __call__(self, ref: Any, agent_id: str) -> Any:
-        return RetryingModel(self._factory(ref, agent_id), self.policy)
+    def __call__(
+        self, ref: Any, agent_id: str, /, *, cache_lifetime: str | None = None
+    ) -> Any:
+        return RetryingModel(self._factory(ref, agent_id, cache_lifetime), self.policy)
 
 
 class RouterComponent:

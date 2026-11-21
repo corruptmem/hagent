@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
 from hagent_app.agents.api import AgentsApi
+from hagent_app.agents.definition import AgentDefinition
 from hagent_app.agents.service import AgentService
 from hagent_app.http.errors import ApiError
 from hagent_app.http.events import ChangeEvents
+from hagent_app.providers.cache import CacheTable, cache_lifetime_errors
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -26,11 +28,24 @@ class AgentsComponent:
         events: ChangeEvents,
         *,
         default_budget: Callable[[], float | None] | None = None,
+        cache_table: CacheTable | None = None,
+        default_cache_lifetime: Callable[[], str | None] | None = None,
     ) -> None:
-        """``default_budget`` gives the settings default agent budget (task-20)."""
+        """``default_budget`` gives the settings default agent budget (task-20).
+
+        ``cache_table`` is the prompt cache lifetime table (task-29). A save
+        refuses a chat-model cache lifetime that the table does not list for
+        the model. ``default_cache_lifetime`` gives the settings default.
+        """
         self._events = events
         self._service: AgentService | None = None
-        self._api = AgentsApi(self.service, default_budget)
+        self._cache_table = cache_table
+        self._api = AgentsApi(
+            self.service,
+            default_budget,
+            cache_lifetimes=self._cache_lifetimes if cache_table else None,
+        )
+        self._default_cache_lifetime = default_cache_lifetime
 
     def service(self) -> AgentService:
         """The running service. Raise ``ApiError`` 503 before start."""
@@ -44,7 +59,30 @@ class AgentsComponent:
 
     async def start(self, ctx: AppContext) -> None:
         """Bind the service to the database."""
-        self._service = AgentService(ctx.db, self._events)
+        self._service = AgentService(ctx.db, self._events, self._check)
+
+    def _check(self, definition: AgentDefinition) -> list[dict[str, Any]]:
+        if self._cache_table is None:
+            return []
+        chat = definition.models.chat
+        return cache_lifetime_errors(
+            self._cache_table,
+            chat.provider,
+            chat.model,
+            definition.models.cache_lifetime,
+        )
+
+    def _cache_lifetimes(self) -> dict[str, Any]:
+        assert self._cache_table is not None  # noqa: S101 - set by the caller
+        data = self._cache_table.to_data()
+        default = None
+        if self._default_cache_lifetime is not None:
+            try:
+                default = self._default_cache_lifetime()
+            except RuntimeError:
+                default = None
+        data["default_cache_lifetime"] = default
+        return data
 
     async def stop(self) -> None:
         """Release the service."""

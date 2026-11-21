@@ -9,8 +9,8 @@ Other areas use three things:
 
 - ``keys``: the ``KeySource`` of the providers (``keys.py``).
 - ``providers_config(base)``: ``base`` with the user's budgets, price
-  overrides, auto-update choice and decision models in place of the option
-  values.
+  overrides, auto-update choice, decision models and cache lifetime
+  settings in place of the option values.
 - ``approvals()``: the approval settings, or ``None``.
 
 ``subscribe(fn)`` calls ``fn`` after each change.
@@ -113,6 +113,8 @@ class SettingsComponent:
             "price_overrides",
             "genai_prices_auto_update",
             "decision_models",
+            "default_cache_lifetime",
+            "cache_lifetime_overrides",
         ):
             value = service.stored(name)
             if value is not None:

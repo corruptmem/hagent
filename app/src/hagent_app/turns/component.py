@@ -64,8 +64,12 @@ class TurnsComponent:
         self.review_queue: ReviewQueue | None = None
         self._runner: TurnRunner | None = None
 
-    def _chat_model(self, ref: ModelRef, agent_id: str) -> Model:
-        return self._providers.chat_model(ref.provider, ref.model, agent_id=agent_id)
+    def _chat_model(
+        self, ref: ModelRef, agent_id: str, /, *, cache_lifetime: str | None = None
+    ) -> Model:
+        return self._providers.chat_model(
+            ref.provider, ref.model, agent_id=agent_id, cache_lifetime=cache_lifetime
+        )
 
     @property
     def runner(self) -> TurnRunner:

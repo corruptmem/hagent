@@ -65,6 +65,8 @@ class SettingsApi:
                 "genai_prices_auto_update": base.genai_prices_auto_update,
                 "decision_models": [dict(m) for m in base.decision_models],
                 "approvals": None,
+                "default_cache_lifetime": base.default_cache_lifetime,
+                "cache_lifetime_overrides": dict(base.cache_lifetime_overrides),
             },
             "built_in_decision_models": [
                 dataclasses.asdict(m) for m in DEFAULT_DECISION_MODELS

@@ -289,6 +289,51 @@ async def test_price_overrides_follow_the_settings(env: Env) -> None:
         prices.cost("openai", "custom-model", usage)
 
 
+def _default_lifetime(providers: ProvidersComponent) -> str | None:
+    # A function call, so that mypy does not narrow the property.
+    return providers.default_cache_lifetime
+
+
+async def test_cache_lifetime_settings_follow_the_settings(env: Env) -> None:
+    providers = env.providers
+    assert providers.cache_table.supported("openai", "custom-model") == ()
+    status, body = await env.request(
+        "PATCH",
+        "/api/settings",
+        {
+            "default_cache_lifetime": "12h",
+            "cache_lifetime_overrides": {
+                "openai:custom-model": {
+                    "form": "openai_ttl",
+                    "lifetimes": {"30m": 1.25, "12h": 2.5},
+                    "default": "30m",
+                }
+            },
+            "price_overrides": {
+                "openai:custom-model": {
+                    "input": 2,
+                    "cache_write_lifetimes": {"12h": 6},
+                }
+            },
+        },
+    )
+    assert status == 200
+    assert body["settings"]["default_cache_lifetime"] == "12h"
+    assert _default_lifetime(providers) == "12h"
+    assert providers.cache_table.supported("openai", "custom-model") == ("30m", "12h")
+    use = providers.cache_table.resolve("openai", "custom-model", "12h")
+    usage = TokenUsage(input_tokens=1_000_000, cache_write_tokens=1_000_000)
+    cost = providers.meter.prices.cost("openai", "custom-model", usage, use)
+    assert cost.usd == Decimal(6)
+    await env.request(
+        "PATCH",
+        "/api/settings",
+        {"default_cache_lifetime": None, "cache_lifetime_overrides": None},
+    )
+    assert _default_lifetime(providers) is None
+    assert providers.cache_table.supported("openai", "custom-model") == ()
+
+
 async def test_decision_models_extend_the_built_in_list(env: Env) -> None:
     _, body = await env.request("GET", "/api/settings")
     assert len(body["built_in_decision_models"]) == len(DEFAULT_DECISION_MODELS)
@@ -321,6 +366,24 @@ async def test_genai_auto_update_toggle(env: Env) -> None:
         {"price_overrides": {"no-colon": {"input": 1}}},
         {"price_overrides": {"openai:m": {"output": 1}}},
         {"decision_models": [{"provider": "other", "model": "m"}]},
+        {"default_cache_lifetime": "2h"},
+        {"cache_lifetime_overrides": {"openai:m": {"form": "other"}}},
+        {"cache_lifetime_overrides": {"no-colon": {"form": "openai_ttl"}}},
+        {
+            "cache_lifetime_overrides": {
+                "openrouter:openai/m": {"form": "openai_retention"}
+            }
+        },
+        {
+            "cache_lifetime_overrides": {
+                "openai:m": {"form": "openai_ttl", "lifetimes": {"1h": 2}}
+            }
+        },
+        {
+            "price_overrides": {
+                "openai:m": {"input": 1, "cache_write_lifetimes": {"2h": 1}}
+            }
+        },
         {"approvals": {"approvers": ["not-an-id"]}},
         {"approvals": {"approvers": [APPROVER], "timeout_seconds": 0}},
         {

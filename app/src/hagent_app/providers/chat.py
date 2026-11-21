@@ -16,6 +16,11 @@ meter records each attempt.
 
 The reservation assumes an uncached prompt and the full output limit:
 ``max_tokens`` from the model settings, or ``chat_max_output_tokens``.
+
+``cache`` is the prompt cache lifetime of the requests (``cache.py``).
+``ProvidersComponent.chat_model`` puts the provider-specific cache settings
+in the model settings of the wrapped model, and gives the ``CacheUse`` to
+``MeteredModel``, so that the meter prices cache writes by lifetime.
 """
 
 from __future__ import annotations
@@ -39,6 +44,7 @@ from pydantic_ai.tools import RunContext
 from pydantic_ai.usage import RequestUsage
 from pydantic_core import to_json
 
+from hagent_app.providers.cache import CacheUse
 from hagent_app.providers.config import KeySource, Provider, ProvidersConfig
 from hagent_app.providers.errors import MissingKeyError
 from hagent_app.providers.meter import CallSpec, Meter
@@ -48,14 +54,19 @@ from hagent_app.providers.prices import TokenUsage
 CHARS_PER_TOKEN = 3
 
 
-def build_chat_model(
+def build_chat_model(  # noqa: PLR0913
     provider: Provider,
     model: str,
     keys: KeySource,
     config: ProvidersConfig,
     http_client: httpx2.AsyncClient | None = None,
+    *,
+    settings: ModelSettings | None = None,
 ) -> Model:
-    """Create the Pydantic AI chat model for ``provider`` and ``model``."""
+    """Create the Pydantic AI chat model for ``provider`` and ``model``.
+
+    ``settings`` become the default model settings of the model.
+    """
     key = keys.key(provider)
     if not key:
         msg = f"no API key for {provider}"
@@ -72,11 +83,14 @@ def build_chat_model(
                     max_retries=0,
                 )
             ),
+            settings=settings,
         )
     client = AsyncOpenAI(
         base_url=base_url, api_key=key.reveal(), http_client=http_client, max_retries=0
     )
-    return OpenRouterModel(model, provider=OpenRouterProvider(openai_client=client))
+    return OpenRouterModel(
+        model, provider=OpenRouterProvider(openai_client=client), settings=settings
+    )
 
 
 def token_usage(usage: RequestUsage) -> TokenUsage:
@@ -114,7 +128,7 @@ def reported_cost(response: ModelResponse) -> Decimal | None:
 class MeteredModel(WrapperModel):
     """A chat model that reserves and records the cost of each request."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - keyword-only options
         self,
         wrapped: Model,
         meter: Meter,
@@ -122,12 +136,14 @@ class MeteredModel(WrapperModel):
         provider: Provider,
         agent_id: str | None,
         max_output_tokens: int,
+        cache: CacheUse | None = None,
     ) -> None:
         super().__init__(wrapped)
         self._meter = meter
         self._vendor: Provider = provider
         self._agent_id = agent_id
         self._max_output_tokens = max_output_tokens
+        self.cache = cache
 
     def _spec(self) -> CallSpec:
         return CallSpec(
@@ -136,6 +152,7 @@ class MeteredModel(WrapperModel):
             "chat",
             self.wrapped.model_name,
             self._vendor,
+            cache=self.cache,
         )
 
     def _estimate(

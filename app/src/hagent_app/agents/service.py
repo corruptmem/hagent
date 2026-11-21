@@ -11,11 +11,15 @@ write publishes a change event on the ``agents`` topic.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import Any
+
 from hagent_app.agents import store
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.agents.models import (
     Agent,
     AgentVersion,
+    DefinitionInvalidError,
     FieldChange,
     StoreChoice,
 )
@@ -23,6 +27,11 @@ from hagent_app.http.events import ChangeEvents
 from hagent_app.storage import Database
 
 TOPIC = "agents"
+
+# Checks a definition against data outside it, for example the cache
+# lifetime table. Returns errors in the API format (``loc``, ``msg``,
+# ``type``), or an empty list.
+type DefinitionCheck = Callable[[AgentDefinition], list[dict[str, Any]]]
 
 
 class AgentReader:
@@ -61,10 +70,23 @@ class AgentReader:
 class AgentService:
     """Create, change and delete agents. For the management API only."""
 
-    def __init__(self, db: Database, events: ChangeEvents) -> None:
+    def __init__(
+        self,
+        db: Database,
+        events: ChangeEvents,
+        check: DefinitionCheck | None = None,
+    ) -> None:
         self._db = db
         self._events = events
+        self._check = check
         self.reader = AgentReader(db)
+
+    def check(self, definition: AgentDefinition) -> None:
+        """Run the outside check. Raise ``DefinitionInvalidError``."""
+        errors = self._check(definition) if self._check is not None else []
+        if errors:
+            msg = "the agent definition is not valid"
+            raise DefinitionInvalidError(msg, errors)
 
     def _publish(self, action: str, agent: Agent) -> None:
         self._events.publish(
@@ -84,6 +106,7 @@ class AgentService:
 
     async def create(self, definition: AgentDefinition) -> Agent:
         """Create an agent with its private store."""
+        self.check(definition)
         agent = await self._db.run(lambda c: store.create_agent(c, definition))
         self._publish("created", agent)
         return agent
@@ -95,6 +118,7 @@ class AgentService:
         base_version: int | None = None,
     ) -> Agent:
         """Save a changed definition as a new version."""
+        self.check(definition)
         agent, changed = await self._db.run(
             lambda c: store.update_agent(
                 c, agent_id, definition, base_version=base_version
@@ -141,6 +165,7 @@ class AgentService:
         self, agent_id: str, version: int, base_version: int | None = None
     ) -> Agent:
         """Save an earlier version as the new current version."""
+        self.check((await self.version(agent_id, version)).definition)
         agent, changed = await self._db.run(
             lambda c: store.restore_version(
                 c, agent_id, version, base_version=base_version
