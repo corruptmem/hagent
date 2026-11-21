@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-21 21:24'
-updated_date: '2026-11-21 23:45'
+updated_date: '2026-11-21 23:49'
 labels:
   - app
 dependencies: []
@@ -44,6 +44,8 @@ A new tool group `manage` gives an agent read access to the management data of t
 8. Merge impl2, mise run check, notes, report to t3.
 
 9. Review follow-up: charge history search to the searching agent; seeded detail tests; more flag in place of a limit+1 total; drift tests for choice lists and the secret list.
+
+10. Fix: Changes to HA view lists only calls that change HA (view=changes).
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -68,6 +70,12 @@ Open items (proposals, no tasks created):
 - The Inspect tab 'Changes to HA' now also lists manage calls (allowed, level manage). An admin chat fills it with reads. Proposal: filter level manage in that tab, or add a filter.
 - Task-31.2: get_agent and get_version clip long instructions to 2000 characters or less, with a cut marker. A change tool must not write back clipped text. Proposal: a paged or full-field read for long definition fields.
 - The approval picker offers manage and manage.*; a single tool ref needs custom text entry (the picker accepts it).
+
+Fix request from the lead (Changes to HA view):
+- The audit route takes view=changes. In that view, a permitted row stays only if its tool changes HA (HA_CHANGE_TOOLS in tools/executor.py: ha.call_service, ha.admin_change). Denied calls stay. The full audit log (view=all, the default) still holds manage calls.
+- The Changes to HA tab sends view=changes. api.md and design section 7 describe the view.
+- Evidence: test_inspect.py::test_changes_view_lists_only_calls_that_change_ha and the updated Others.test.tsx. mise run check passes (1306 app tests, 167 frontend tests).
+- The object-graph finding (item 1) stays a note for the security review of task-31.2.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
