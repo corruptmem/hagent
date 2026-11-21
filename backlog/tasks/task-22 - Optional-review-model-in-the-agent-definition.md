@@ -1,9 +1,11 @@
 ---
 id: TASK-22
 title: Optional review model in the agent definition
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-11-21 20:50'
+updated_date: '2026-11-21 22:43'
 labels:
   - app
   - frontend
@@ -39,3 +41,14 @@ A review reads rule statistics and history, then changes rules and store files. 
 - [ ] #8 Design section 5 (definition table) and section 14 (review) describe the review model
 - [ ] #9 Tests cover the review model, the fallback to the chat model, and non-review turns; tests do not call a provider API
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Add optional models.review to Models in agents/definition.py, with a review_model property (fallback to chat), like summary_model.
+2. Extend turn_model_ref in turns/runner.py: source 'review' uses models.review_model; other sources use models.chat.
+3. Cost records and budget checks follow from MeteredModel, which the providers component builds from the chosen ModelRef. Prove it with a test that runs a review turn through ProvidersComponent.chat_model and the fake provider API.
+4. Add 'review' to the TS types and a Review model field in DefinitionForm with help text.
+5. Update design sections 5 and 14, and docs/api.md if it lists model slots.
+6. Tests: definition (old JSON without review loads, validation), runner (review uses review, fallback, other sources use chat), cost/budget, frontend form.
+<!-- SECTION:PLAN:END -->
