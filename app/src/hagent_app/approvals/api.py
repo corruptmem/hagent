@@ -11,6 +11,7 @@ development.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, cast
 
@@ -28,6 +29,7 @@ STATUSES = frozenset(
 )
 _ID = "{request_id:[a-f0-9]{32}}"
 MAX_LIMIT = 500
+_HEX_ID = re.compile(r"[a-f0-9]{32}")
 
 _ANSWER_ERRORS = {
     "no_user": (403, "no_user", "the request has no HA user"),
@@ -82,9 +84,14 @@ class ApprovalsApi:
             raise ApiError(400, "invalid_query", "limit must be an integer") from err
         if not 1 <= limit <= MAX_LIMIT:
             raise ApiError(400, "invalid_query", f"limit must be 1 to {MAX_LIMIT}")
+        agent_id = request.query.get("agent_id") or None
+        if agent_id is not None and not _HEX_ID.fullmatch(agent_id):
+            raise ApiError(400, "invalid_query", "agent_id must be 32 hex characters")
         user = self._user(request)
         approvers = service.current_approvers()
-        records = await service.list_requests(status=status, limit=limit)
+        records = await service.list_requests(
+            status=status, agent_id=agent_id, limit=limit
+        )
         return web.json_response(
             {
                 "approvals": [r.to_json() for r in records],
