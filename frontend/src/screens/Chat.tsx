@@ -282,12 +282,12 @@ function Reply({ message }: { message: ChatMessage }) {
     );
   }
   if (message.status === "failed") {
+    // The error message already names the fallback reason.
+    const detail =
+      message.error?.message ??
+      (message.fallback_reason ? `reason ${message.fallback_reason}` : null);
     return (
-      <p className="error">
-        The turn failed
-        {message.fallback_reason ? ` (${message.fallback_reason})` : ""}
-        {message.error?.message ? `: ${message.error.message}` : "."}
-      </p>
+      <p className="error">The turn failed{detail ? `: ${detail}` : "."}</p>
     );
   }
   if (message.reply == null) {
