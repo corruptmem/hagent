@@ -1,6 +1,7 @@
 import { appUrl } from "../base";
 import type {
   Agent,
+  AgentDefaults,
   ApprovalRequest,
   AuditEntry,
   Backtest,
@@ -147,10 +148,7 @@ export const api = {
       (r) => r.agents,
     ),
   getAgent: (id: string) => request<Agent>("GET", agentPath(id)),
-  defaults: () =>
-    request<{ definition: AgentDefinition }>("GET", "api/agents/defaults").then(
-      (r) => r.definition,
-    ),
+  defaults: () => request<AgentDefaults>("GET", "api/agents/defaults"),
   createAgent: (definition: AgentDefinition) =>
     request<Agent>("POST", "api/agents", { definition }),
   updateAgent: (id: string, definition: AgentDefinition, baseVersion: number) =>
