@@ -24,7 +24,7 @@ SIGINT.
 | `src/hagent_app/tools/` | The tool executor, the scope check, the HA registry snapshot, the audit log and the scope monitor (task-8). |
 | `src/hagent_app/settings/` | `SettingsComponent`: the settings store, the API keys and the settings API (task-20). See "Settings" below. |
 | `src/hagent_app/approvals/` | `ApprovalsComponent`: the approval gate of the tool executor, the notifier, the answer listener and the approvals API (task-16). See "Approvals" below. |
-| `src/hagent_app/turns/` | The agent turn, the turn history and the running summaries (task-10). See "How to run an agent turn" below. |
+| `src/hagent_app/turns/` | The agent turn (task-10) and the agent history in epochs (task-24). See "How to run an agent turn" below. |
 | `src/hagent_app/rules/` | The rule spec, the template sandbox, the rule store and the rule engine (task-13). See "Rules" below. |
 | `src/hagent_app/backtest/` | Invocation records, backtests, trials and the rule routes of the management API (task-14). See "Backtests and trials" below. |
 | `src/hagent_app/router/` | The router, the persistent invocation queue, the fallback, chat retries and the test invocation route (task-12). See "How to invoke an agent" below. |
@@ -265,10 +265,13 @@ component:
 - `turns.history.index = knowledge.history_index`. `HistoryIndex`
   implements the `HistoryIndex` protocol of `turns/history.py`. The turn
   history indexes each finished turn (`index_history`) or Assist turn
-  (`index_conversation`), but not dry runs. `memory.search` then calls
+  (`index_conversation`), but not dry runs. It also indexes each tool call,
+  epoch summary and update entry (`index_record`, `record_type`
+  `tool_call`, `summary` or `update`). `memory.search` then calls
   `search_history`, which ranks with hybrid search and sees only the
-  records of the invocation agent. The filters are `source` (the source or
-  the source key), `since` and `until`.
+  records of the invocation agent. Each hit has `kind` and `turn_id` or
+  `epoch`. The filters are `kind`, `source` (the source or the source key),
+  `since` and `until`.
 - `turns.knowledge_context = knowledge.turn_context`. The prompt builder
   calls it for part 3 of each turn (design section 9.5), with
   `turns.index_max_entries` as the index size (50 by default) and
@@ -529,13 +532,14 @@ The `turns` package runs agent turns (design sections 9.5, 11, 13.1 and
 
 Terms:
 
-- **Stable prefix**: the start of the prompt that does not change between
-  invocations: the tool definitions and the instructions. The provider
-  prompt cache works only for this part.
-- **Source key**: the key of a running summary. It is the source of the
-  invocation, or `assist:<conversation ID>` for an Assist conversation.
-- **Running summary**: a short text that replaces the older records of one
-  source key in the prompt. The summary model of the definition writes it.
+- **Base prompt**: the tool definitions and the instructions part: the
+  instructions of the definition, the stores and the rules, schedules and
+  scopes. The runtime renders it once for each epoch.
+- **History entry**: one entry of the agent history: a turn, an update, an
+  epoch summary or a carried conversation message. Its text never changes.
+- **Epoch**: one base prompt plus the history entries that follow it.
+- **Update entry**: a short entry that lists changes of rules, schedules,
+  subscriptions, store files and main files during an epoch.
 
 ### Entry point for the router
 
@@ -578,16 +582,39 @@ runner does not retry a failed model call. The router decides on retries.
 
 - Part 1, the tool definitions, comes from `ToolExecutor.tools_for`. Provider tool names
   cannot contain `.`, so `ha.get_state` becomes `ha__get_state`.
-- Parts 2 to 4 are the instructions: the instructions of the definition, the attached
-  stores (description, access, index sorted by name, main files), and the
-  rules, schedules and scopes. This part has no time, inputs or caller
-  data.
-- Parts 5 to 7 are the user prompt: the running summary and the latest records of the
-  source key, the recall results (only if retrieval is on), and the
+- Parts 2 to 4 are the instructions: the base prompt of the current epoch
+  (`history_epochs.base`). This part has no time, inputs or caller data.
+- Part 5 is the history of the epoch: one user-prompt part for each entry,
+  then a cache point.
+- Parts 6 and 7 are the recall results (only if retrieval is on) and the
   invocation (source, time, inputs, caller data, main-file requests).
 
-The builder reads stores and rules only through the tool executor, with the
-same scope check as a model tool call.
+`PromptBuilder.base_parts` reads stores and rules only through the tool
+executor (or the knowledge context), with the same scope check as a model
+tool call.
+
+### Epochs
+
+`EpochManager.prepare` (`turns/epochs.py`) runs at the start of each turn,
+under one lock for each agent:
+
+- No epoch, or a changed settings part (`instructions`, `definition`:
+  tool definitions and scopes, `stores`: store settings), or a history at
+  `history_max_chars`: the summary model compacts the old epoch, and a new
+  epoch starts. Its first entries are the summary and the latest
+  `carry_messages` turns of the latest `carry_conversations` conversations.
+- Otherwise: the differences between the epoch state and the current
+  state go into one update entry.
+
+A new epoch for a change of instructions calls `TurnsComponent.review_queue`
+(set in `default_components()`), which submits one `review` invocation and
+does not wait. `TurnsComponent.start_epoch(agent)` starts a new epoch on
+request (manual compaction, task-23). `SUMMARY_INSTRUCTIONS` and
+`summary_model_ref` (`turns/summaries.py`) hold the summary instructions and
+the summary model. `turn_model_ref` (`turns/runner.py`) holds the chat model
+choice of a turn.
+
+Dry runs read the epoch but never write. Cancelled turns write no entry.
 
 ### Tool calls, limits and compaction
 
@@ -611,29 +638,35 @@ same scope check as a model tool call.
 
 ### History
 
-`TurnHistory` writes these tables (migration `0400`):
+`TurnHistory` writes these tables (migrations `0400` and `0401`):
 
 | Table | Content |
 |---|---|
-| `turns` | One row for each turn: input, prompt, hash of the instructions, status, stop reason, result, messages and usage. |
+| `turns` | One row for each turn: input, the invocation part of the prompt, the epoch and the last history entry of the prompt, hash of the instructions, status, stop reason, result, messages and usage. |
 | `turn_tool_calls` | Each tool call with its full result and its audit row ID. |
-| `turn_compactions` | Each compaction: `tool_result_cut`, `in_turn`, `running_summary` (with the new summary) or `main_file_request`. |
-| `source_summaries` | The running summary of each source key. |
+| `turn_compactions` | Each compaction: `tool_result_cut`, `in_turn`, `epoch` (with the summary) or `main_file_request`. |
+| `history_epochs` | Each epoch of an agent: reasons, base prompt, settings hashes, state, summary. |
+| `history_entries` | Each history entry, in order (`seq` counts per agent). |
 
 Read interface for the Inspect screens (task-19):
 
-- `await history.list_turns(agent_id, source_key=..., status=..., before=..., limit=...)`:
+- `await history.list_turns(agent_id, source=..., status=..., before=..., limit=...)`:
   turns, newest first, without messages.
 - `await history.get(turn_id)`: one turn with its messages, tool calls and
   compactions.
-- `await history.summary(agent_id, source_key)`: the running summary.
+- `await history.epochs(agent_id)` and `await history.entries(agent_id, epoch)`:
+  the epochs and the entries of one epoch.
 
 `TurnHistory` also implements the `HistoryStore` protocol of the tool
 executor. `TurnsComponent` sets `ToolsComponent.history` in its
 constructor. `rule_owner` returns `None` until task-13 adds rules. A
 `HistoryIndex` (task-11) indexes the turns and serves `memory.search`:
 `default_components()` sets `turns.history.index`. Without an index,
-search uses a plain text match. Dry runs do not go into the index, the search or the summaries.
+search uses a plain text match over the entries and the tool calls. Dry
+runs do not go into the index, the search or the history.
+`memory.read_turn` calls `turn_owner` in its scope check, then
+`read_turn`, which filters by agent ID and clips each tool result to
+`tool_result_max_chars`.
 
 ### Options
 
@@ -774,8 +807,8 @@ The router sets `providers.meter.current_invocation`, a context variable,
 in each invocation task. `Meter` writes it to
 `provider_calls.invocation_id` (migration `0601`). The router sums the cost
 when the invocation ends. Tasks that the invocation starts inherit the
-value. The running summary update therefore adds cost to the invocation
-after its result.
+value. The epoch summary runs at the start of a turn, so its cost belongs to
+the invocation that starts the epoch.
 
 ### Chat retries
 
