@@ -19,8 +19,21 @@ type StopReason = Literal[
     "cancelled",
 ]
 type CompactionKind = Literal[
-    "tool_result_cut", "in_turn", "running_summary", "main_file_request"
+    "tool_result_cut", "in_turn", "epoch", "main_file_request"
 ]
+# Why an epoch started (design section 13.1). ``first``: the agent had no
+# history. ``instructions``, ``definition`` (tool definitions or scopes) and
+# ``stores`` (store settings): the base prompt changed. ``size``: the
+# history reached its size limit. ``manual``: a request, for example from
+# the chat screen.
+type EpochReason = Literal[
+    "first", "instructions", "definition", "stores", "size", "manual"
+]
+# The kinds of history entries. ``turn``: a finished turn. ``update``: a
+# change of rules, schedules, subscriptions or store files. ``summary``: the
+# summary of the previous epoch. ``message``: a conversation turn that a
+# new epoch carries over in full.
+type EntryKind = Literal["turn", "update", "summary", "message"]
 
 
 # Attachments (design section 9.3, AI Task ``SUPPORT_ATTACHMENTS``). The
@@ -77,12 +90,12 @@ class TurnInput:
     - ``inputs``: the current values of the input entities. The router
       collects them (design section 9.4).
     - ``data``: the optional data from the caller.
-    - ``conversation_id``: the Assist conversation, if any. Each conversation
-      has its own running summary.
+    - ``conversation_id``: the Assist or chat conversation, if any. The
+      history entry of the turn names it.
     - ``result_schema``: a JSON schema that replaces the result type of the
       definition for this invocation (an AI Task structure, section 9.3).
     - ``dry_run``: a test invocation. Tools check and record changes but do
-      not make them. The turn does not go into the running summaries.
+      not make them. The turn does not go into the history.
     - ``attachments``: files for the model (AI Task attachments). The caller
       data holds their names; the model receives their content.
     """
@@ -96,13 +109,6 @@ class TurnInput:
     dry_run: bool = False
     now: datetime | None = None
     attachments: tuple[Attachment, ...] = ()
-
-    @property
-    def source_key(self) -> str:
-        """The key of the running summary for this invocation."""
-        if self.conversation_id:
-            return f"assist:{self.conversation_id}"
-        return self.source
 
 
 @dataclass(frozen=True, slots=True)
@@ -195,18 +201,47 @@ class TurnRecord:
     prompt: str
     result: Any
     usage: TurnUsage
+    epoch: int | None = None
+    history_seq: int | None = None
     messages: Any = None
     tool_call_records: tuple[ToolCallRecord, ...] = ()
     compactions: tuple[CompactionRecord, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
-class SourceSummary:
-    """The running summary of one source of an agent."""
+class HistoryEntry:
+    """One entry of the history of an agent (design section 13.1)."""
+
+    seq: int
+    epoch: int
+    created_at: str
+    kind: EntryKind
+    turn_id: str | None
+    source: str | None
+    conversation_id: str | None
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class EpochRecord:
+    """One epoch: a base prompt plus the history that follows it.
+
+    ``state`` holds the rules, schedules, subscriptions and store files that
+    the base prompt and the update entries describe. ``parts`` holds the
+    hash of each settings part of the base prompt.
+    """
 
     agent_id: str
-    source_key: str
-    summary: str
-    covers_until: str
-    turn_count: int
-    updated_at: str
+    epoch: int
+    created_at: str
+    reasons: tuple[EpochReason, ...]
+    agent_version: int
+    previous_version: int | None
+    instructions_sha256: str
+    fingerprint: str
+    parts: Mapping[str, str]
+    base: str
+    state: Mapping[str, Any]
+    summary: str | None
+    summary_model: str | None
+    summary_error: str | None

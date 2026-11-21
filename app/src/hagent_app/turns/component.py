@@ -1,4 +1,4 @@
-"""The turns component: the turn runner and the turn history."""
+"""The turns component: the turn runner and the agent history."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from hagent_app.agents.definition import ModelRef
 from hagent_app.agents.models import Agent
 from hagent_app.tools import StateView, ToolsComponent
 from hagent_app.turns.config import TurnsConfig
+from hagent_app.turns.epochs import EpochChange, ReviewQueue
 from hagent_app.turns.history import TurnHistory
 from hagent_app.turns.models import TurnInput, TurnResult
 from hagent_app.turns.prompt import KnowledgeContextSource
@@ -38,7 +39,9 @@ class TurnsComponent:
 
     The router (task-12) calls ``run_turn``. The Inspect screens (task-19)
     read ``history``. ``default_components`` sets ``history.index`` and
-    ``knowledge_context`` from the knowledge component (task-11).
+    ``knowledge_context`` from the knowledge component (task-11), and
+    ``review_queue`` from the router: a new epoch for a change of
+    instructions queues one review invocation through it.
     """
 
     name = "turns"
@@ -56,6 +59,7 @@ class TurnsComponent:
         self.history = TurnHistory()
         tools.history = self.history
         self.knowledge_context: KnowledgeContextSource | None = None
+        self.review_queue: ReviewQueue | None = None
         self._runner: TurnRunner | None = None
 
     def _chat_model(self, ref: ModelRef, agent_id: str) -> Model:
@@ -75,6 +79,20 @@ class TurnsComponent:
         """Run one agent turn. See ``TurnRunner.run_turn``."""
         return await self.runner.run_turn(agent, turn, states=states)
 
+    async def start_epoch(self, agent: Agent) -> EpochChange:
+        """Start a new epoch of the agent history now (manual compaction).
+
+        The chat screen (task-23) calls this when the user asks to compact
+        the history. The summary model of the definition compacts the
+        current epoch. The new epoch starts with the current base prompt,
+        that summary and the latest messages of each recent conversation.
+        The call waits for a compaction that runs for the same agent. It
+        raises ``TurnsUnavailableError`` before start, and the error of the
+        summary model if that fails (the history then does not change).
+        Return the epoch change, with the new epoch number and the summary.
+        """
+        return await self.runner.start_epoch(agent)
+
     async def start(self, ctx: AppContext) -> None:
         """Bind the history to the database and build the runner."""
         config = ctx.config.section("turns", TurnsConfig)
@@ -89,6 +107,7 @@ class TurnsComponent:
             config,
             self.knowledge_context,
         )
+        self._runner.epochs.review = self.review_queue
 
     async def stop(self) -> None:
         """Stop the background work and release the database."""

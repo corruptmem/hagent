@@ -1,10 +1,11 @@
 ---
 id: TASK-24
 title: Single append-only agent history with compaction epochs
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-11-21 20:55'
-updated_date: '2026-11-21 21:19'
+updated_date: '2026-11-21 21:46'
 labels:
   - app
 dependencies: []
@@ -61,3 +62,16 @@ Compaction inside a turn (tool-result clipping and turn compaction) does not cha
 - [ ] #20 The history search index covers the tool calls of each turn (tool name, arguments and a short result), the compaction summary of each epoch and the update entries, and `memory.search` finds them, across all epochs
 - [ ] #21 Each `memory.search` hit says its kind (turn, tool call, summary, update) and gives the `turn_id` or epoch, so that the agent can open the full record
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Migration 0401_history_epochs.sql: tables history_epochs (agent, epoch number, reason, base text, base fingerprint, instructions hash, agent version, state snapshot JSON, summary, summary model) and history_entries (agent, seq, epoch, kind, turn_id, source, conversation, text). Add turns.epoch column. Drop source_summaries.
+2. turns/epochs.py: render the base prompt once per epoch (instructions, scopes, store list, index, main files, rules/schedules/subscriptions). Fingerprint = hash of tool specs, instructions, scopes, store settings. Snapshot = rule/schedule/subscription identities, store paths+versions, main-file hashes. Diff snapshot at turn start -> update entries.
+3. EpochManager with one asyncio.Lock per agent: at turn start, check fingerprint and size limit; compact lazily (summary model, SUMMARY_INSTRUCTIONS constant, carry latest conversation messages); else append update entries. Public TurnsComponent.start_epoch(agent, reason='manual').
+4. Runner: prompt = stored base (instructions), then epoch history block + CachePoint, then recall + invocation. Append the turn entry when the turn finishes (finish order); skip dry runs and cancelled turns. turn_model_ref(agent, turn) holds the model choice.
+5. Instruction change: summary input says so; a callback (wired in app.py to router.submit, not awaited) queues one review with reason and old/new versions.
+6. Rules: cache key uses request.source instead of source_key; invocation_history reads all sources and adds source/conversation to each item.
+7. Index: turns, tool calls, epoch summaries and update entries (record_type turn/tool_call/summary/update; turn or epoch in source_id); memory.search hits give kind and turn_id or epoch. New memory.read_turn tool with owner check in authorize.
+8. Tests for each AC; docs 9.5, 10, 13, 13.1, 13.2, section 8, app/README.md; merge impl2; mise run check.
+<!-- SECTION:PLAN:END -->

@@ -222,9 +222,8 @@ class RecordingContextCollector(ContextCollector):
         ctx: ToolContext,
         executor: ToolExecutor,
         item: ContextItem,
-        source_key: str,
     ) -> Any:
-        value = await super()._one(ctx, executor, item, source_key)
+        value = await super()._one(ctx, executor, item)
         self._recorder.add_context(ctx.invocation_id, item_key(item), value)
         return value
 

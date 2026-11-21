@@ -965,6 +965,24 @@ class KnowledgeService:
 
         return await self._db.run(rows)
 
+    async def item_versions(
+        self, store_ids: Sequence[str]
+    ) -> dict[str, dict[str, str]]:
+        """The version of each item of each store: path to version."""
+
+        def rows(conn: sqlite3.Connection) -> dict[str, dict[str, str]]:
+            found = conn.execute(
+                "SELECT store_id, path, version FROM knowledge_items WHERE store_id "
+                "IN (SELECT value FROM json_each(?))",
+                (json.dumps(list(store_ids)),),
+            ).fetchall()
+            result: dict[str, dict[str, str]] = {s: {} for s in store_ids}
+            for r in found:
+                result[r["store_id"]][r["path"]] = str(r["version"])
+            return result
+
+        return await self._db.run(rows)
+
     async def main_files(
         self, store_ids: Sequence[str], max_chars: int
     ) -> dict[str, MainFile]:

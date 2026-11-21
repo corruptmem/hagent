@@ -94,7 +94,7 @@ class StoreFileItem(_Spec):
 
 
 class InvocationHistoryItem(_Spec):
-    """A summary of the agent's recent invocations from the same source."""
+    """The agent's recent invocations from all sources (design 10.5)."""
 
     type: Literal["invocation_history"]
     name: Name
