@@ -6,6 +6,7 @@ import {
   redirect,
   type RouterHistory,
 } from "@tanstack/react-router";
+import { PageHeader } from "./components/ui";
 import { AgentShell, Shell } from "./screens/Shell";
 import { AgentsList } from "./screens/AgentsList";
 import { EditAgent, NewAgent } from "./screens/AgentEditor";
@@ -53,9 +54,7 @@ const newAgentRoute = createRoute({
   path: "/agents/new",
   component: () => (
     <section>
-      <header className="page-header">
-        <h1>New agent</h1>
-      </header>
+      <PageHeader title="New agent" />
       <NewAgent />
     </section>
   ),

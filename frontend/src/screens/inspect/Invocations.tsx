@@ -6,6 +6,13 @@ import type { InvocationFilters } from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { AgentSelect } from "./common";
 import { formatUsd, useAgentNames, when } from "./format";
+import {
+  EmptyState,
+  Loading,
+  StatusChip,
+  TableWrap,
+  statusTone,
+} from "../../components/ui";
 
 const PATHS = ["rule", "agent_turn", "fallback"];
 const STATUSES = ["queued", "running", "ok", "fallback", "error", "cancelled"];
@@ -97,45 +104,49 @@ export function Invocations() {
       </div>
       <ErrorMessage error={list.error} />
       {list.isPending ? (
-        <p className="muted">Loading…</p>
+        <Loading />
       ) : list.data?.length === 0 ? (
-        <p className="muted">No invocations.</p>
+        <EmptyState>No invocations.</EmptyState>
       ) : (
-        <table className="data" aria-label="Invocations">
-          <thead>
-            <tr>
-              <th>Time</th>
-              <th>Agent</th>
-              <th>Source</th>
-              <th>Path</th>
-              <th>Result</th>
-              <th>Cost</th>
-            </tr>
-          </thead>
-          <tbody>
-            {(list.data ?? []).map((inv) => (
-              <tr key={inv.id}>
-                <td>
-                  <Link
-                    to="/inspect/invocations/$invocationId"
-                    params={{ invocationId: inv.id }}
-                  >
-                    {when(inv.created_at)}
-                  </Link>
-                </td>
-                <td>{agentName(inv.agent_id)}</td>
-                <td>{inv.source}</td>
-                <td>{inv.path ?? "–"}</td>
-                <td>
-                  {inv.status}
-                  {inv.error_code ? ` (${inv.error_code})` : ""}
-                  {inv.fallback_reason ? ` (${inv.fallback_reason})` : ""}
-                </td>
-                <td>{formatUsd(inv.cost_usd)}</td>
+        <TableWrap>
+          <table className="data" aria-label="Invocations">
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Agent</th>
+                <th>Source</th>
+                <th>Path</th>
+                <th>Result</th>
+                <th>Cost</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {(list.data ?? []).map((inv) => (
+                <tr key={inv.id}>
+                  <td>
+                    <Link
+                      to="/inspect/invocations/$invocationId"
+                      params={{ invocationId: inv.id }}
+                    >
+                      {when(inv.created_at)}
+                    </Link>
+                  </td>
+                  <td>{agentName(inv.agent_id)}</td>
+                  <td>{inv.source}</td>
+                  <td>{inv.path ?? "–"}</td>
+                  <td>
+                    <StatusChip tone={statusTone(inv.status)}>
+                      {inv.status}
+                    </StatusChip>
+                    {inv.error_code ? ` (${inv.error_code})` : ""}
+                    {inv.fallback_reason ? ` (${inv.fallback_reason})` : ""}
+                  </td>
+                  <td>{formatUsd(inv.cost_usd)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </TableWrap>
       )}
     </section>
   );

@@ -8,6 +8,14 @@ import { ErrorMessage } from "../../components/ErrorMessage";
 import { formatBytes, formatTime } from "../../components/format";
 import { ItemPanel } from "./ItemPanel";
 import { AttachedAgents } from "./KnowledgeList";
+import {
+  Dialog,
+  EmptyState,
+  Loading,
+  PageHeader,
+  StatusChip,
+  TableWrap,
+} from "../../components/ui";
 
 /** One store: its settings, its agents, its items and the item panel. */
 export function StoreView({ storeId }: { storeId: string }) {
@@ -16,15 +24,19 @@ export function StoreView({ storeId }: { storeId: string }) {
   const [newFile, setNewFile] = useState(false);
 
   if (store.error) return <ErrorMessage error={store.error} />;
-  if (!store.data) return <p className="muted">Loading…</p>;
+  if (!store.data) return <Loading />;
   const data = store.data;
 
   return (
     <section>
-      <header className="page-header">
-        <h1>{data.name}</h1>
-        {data.private ? <span className="badge">private</span> : null}
-      </header>
+      <PageHeader
+        title={
+          <>
+            {data.name}{" "}
+            {data.private ? <StatusChip tone="info">private</StatusChip> : null}
+          </>
+        }
+      />
       <StoreSettings key={data.updated_at} store={data} />
       <h2>Attached to</h2>
       <AttachedAgents store={data} />
@@ -155,6 +167,7 @@ function StoreSettings({ store }: { store: Store }) {
         type="submit"
         className="primary"
         disabled={!dirty || save.isPending}
+        aria-busy={save.isPending}
       >
         Save store
       </button>{" "}
@@ -169,7 +182,33 @@ function StoreSettings({ store }: { store: Store }) {
         Delete store
       </button>
       {confirm ? (
-        <div className="confirm" role="dialog" aria-label="Delete store">
+        <Dialog
+          label="Delete store"
+          onClose={() => {
+            setConfirm(false);
+          }}
+          actions={
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirm(false);
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="danger"
+                onClick={() => {
+                  remove.mutate();
+                }}
+              >
+                Delete
+              </button>
+            </>
+          }
+        >
           <p>
             Delete <strong>{store.name}</strong> with all its files, documents
             and their history? This cannot be undone.
@@ -182,24 +221,7 @@ function StoreSettings({ store }: { store: Store }) {
           ) : (
             <ErrorMessage error={remove.error} />
           )}
-          <button
-            type="button"
-            className="danger"
-            onClick={() => {
-              remove.mutate();
-            }}
-          >
-            Delete
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setConfirm(false);
-            }}
-          >
-            Cancel
-          </button>
-        </div>
+        </Dialog>
       ) : null}
     </form>
   );
@@ -216,49 +238,51 @@ function Items({
 }) {
   const items = useQuery(itemsQuery(storeId));
   if (items.error) return <ErrorMessage error={items.error} />;
-  if (!items.data) return <p className="muted">Loading…</p>;
-  if (items.data.length === 0) return <p className="muted">No items.</p>;
+  if (!items.data) return <Loading />;
+  if (items.data.length === 0) return <EmptyState>No items.</EmptyState>;
   return (
-    <table className="data">
-      <thead>
-        <tr>
-          <th>Path</th>
-          <th>Kind</th>
-          <th>Version</th>
-          <th>Size</th>
-          <th>Changed</th>
-          <th>By</th>
-        </tr>
-      </thead>
-      <tbody>
-        {items.data.map((item: Item) => (
-          <tr
-            key={item.path}
-            className={item.path === selected ? "selected" : undefined}
-          >
-            <td>
-              <button
-                type="button"
-                className="link"
-                onClick={() => {
-                  onSelect(item.path);
-                }}
-              >
-                {item.path}
-              </button>
-            </td>
-            <td>
-              {item.kind}
-              {item.pages ? ` (${item.pages} pages)` : ""}
-            </td>
-            <td>{item.version}</td>
-            <td>{formatBytes(item.size)}</td>
-            <td>{formatTime(item.updated_at)}</td>
-            <td>{item.updated_by_agent_id ? "agent" : "user"}</td>
+    <TableWrap>
+      <table className="data">
+        <thead>
+          <tr>
+            <th>Path</th>
+            <th>Kind</th>
+            <th>Version</th>
+            <th>Size</th>
+            <th>Changed</th>
+            <th>By</th>
           </tr>
-        ))}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {items.data.map((item: Item) => (
+            <tr
+              key={item.path}
+              className={item.path === selected ? "selected" : undefined}
+            >
+              <td>
+                <button
+                  type="button"
+                  className="link"
+                  onClick={() => {
+                    onSelect(item.path);
+                  }}
+                >
+                  {item.path}
+                </button>
+              </td>
+              <td>
+                {item.kind}
+                {item.pages ? ` (${item.pages} pages)` : ""}
+              </td>
+              <td>{item.version}</td>
+              <td>{formatBytes(item.size)}</td>
+              <td>{formatTime(item.updated_at)}</td>
+              <td>{item.updated_by_agent_id ? "agent" : "user"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </TableWrap>
   );
 }
 
@@ -301,7 +325,7 @@ function UploadDocument({
           }}
         />
       </label>
-      {upload.isPending ? <span className="muted"> Uploading…</span> : null}
+      {upload.isPending ? <Loading inline text="Uploading…" /> : null}
       {exists ? (
         <span className="error">
           A document with this name exists. Open it and use Replace.
@@ -366,6 +390,7 @@ function NewFile({
         type="submit"
         className="primary"
         disabled={!path.trim() || create.isPending}
+        aria-busy={create.isPending}
       >
         Create file
       </button>{" "}

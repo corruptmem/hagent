@@ -5,6 +5,7 @@ import type { ScopeView } from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { AgentSelect, Json } from "./common";
 import { when } from "./format";
+import { EmptyState, TableWrap } from "../../components/ui";
 
 function Scope({
   title,
@@ -25,7 +26,7 @@ function Scope({
             <p className="muted">Domains: {scope.domains.join(", ")}</p>
           ) : null}
           {scope.entities.length === 0 ? (
-            <p className="muted">No entities.</p>
+            <EmptyState>No entities.</EmptyState>
           ) : (
             <ul className="chips" aria-label={`${title} entities`}>
               {scope.entities.map((e) => (
@@ -100,32 +101,34 @@ export function Permissions() {
           </div>
           <h3>Denied calls</h3>
           {data.denied.length === 0 ? (
-            <p className="muted">No denied calls.</p>
+            <EmptyState>No denied calls.</EmptyState>
           ) : (
-            <table className="data" aria-label="Denied calls">
-              <thead>
-                <tr>
-                  <th>Time</th>
-                  <th>Tool</th>
-                  <th>Reason</th>
-                  <th>Request</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.denied.map((d) => (
-                  <tr key={d.id}>
-                    <td>{when(d.created_at)}</td>
-                    <td>{d.tool}</td>
-                    <td>
-                      {d.reason_code}: {d.reason}
-                    </td>
-                    <td>
-                      <Json value={d.request} />
-                    </td>
+            <TableWrap>
+              <table className="data" aria-label="Denied calls">
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Tool</th>
+                    <th>Reason</th>
+                    <th>Request</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {data.denied.map((d) => (
+                    <tr key={d.id}>
+                      <td>{when(d.created_at)}</td>
+                      <td>{d.tool}</td>
+                      <td>
+                        {d.reason_code}: {d.reason}
+                      </td>
+                      <td>
+                        <Json value={d.request} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </TableWrap>
           )}
         </>
       )}

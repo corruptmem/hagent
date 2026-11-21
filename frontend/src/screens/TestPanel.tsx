@@ -105,7 +105,12 @@ export function TestPanel({ agentId }: { agentId: string }) {
           }}
         />
       </div>
-      <button type="submit" className="primary" disabled={run.isPending}>
+      <button
+        type="submit"
+        className="primary"
+        disabled={run.isPending}
+        aria-busy={run.isPending}
+      >
         Run test
       </button>
       {inputError ? (

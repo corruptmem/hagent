@@ -15,6 +15,7 @@ import {
 } from "../api/queries";
 import type { VersionSummary } from "../api/types";
 import { ErrorMessage } from "../components/ErrorMessage";
+import { Dialog, EmptyState, Loading, TableWrap } from "../components/ui";
 
 const features = tableFeatures({});
 const column = createColumnHelper<typeof features, VersionSummary>();
@@ -153,61 +154,73 @@ export function Versions({ agentId }: { agentId: string }) {
   const table = useTable({ features, columns, data: list });
 
   if (versions.error) return <ErrorMessage error={versions.error} />;
-  if (versions.isPending) return <p className="muted">Loading…</p>;
+  if (versions.isPending) return <Loading />;
 
   return (
     <section className="versions">
       {restoring !== null ? (
-        <div className="confirm" role="dialog" aria-label="Restore version">
+        <Dialog
+          label="Restore version"
+          onClose={() => {
+            setRestoring(null);
+          }}
+          actions={
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setRestoring(null);
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="primary"
+                disabled={restore.isPending}
+                aria-busy={restore.isPending}
+                onClick={() => {
+                  restoreVersion(restoring);
+                }}
+              >
+                Restore version {restoring}
+              </button>
+            </>
+          }
+        >
           <p>
             Restore version {restoring}? The app adds a new version with its
             definition. The later versions stay.
           </p>
           <ErrorMessage error={restore.error} />
-          <button
-            type="button"
-            className="primary"
-            disabled={restore.isPending}
-            onClick={() => {
-              restoreVersion(restoring);
-            }}
-          >
-            Restore version {restoring}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setRestoring(null);
-            }}
-          >
-            Cancel
-          </button>
-        </div>
+        </Dialog>
       ) : null}
-      <table className="data">
-        <thead>
-          {table.getHeaderGroups().map((group) => (
-            <tr key={group.id}>
-              {group.headers.map((header) => (
-                <th key={header.id}>
-                  <table.FlexRender header={header} />
-                </th>
-              ))}
-            </tr>
-          ))}
-        </thead>
-        <tbody>
-          {table.getRowModel().rows.map((row) => (
-            <tr key={row.id}>
-              {row.getAllCells().map((cell) => (
-                <td key={cell.id}>
-                  <table.FlexRender cell={cell} />
-                </td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      <TableWrap>
+        <table className="data">
+          <thead>
+            {table.getHeaderGroups().map((group) => (
+              <tr key={group.id}>
+                {group.headers.map((header) => (
+                  <th key={header.id}>
+                    <table.FlexRender header={header} />
+                  </th>
+                ))}
+              </tr>
+            ))}
+          </thead>
+          <tbody>
+            {table.getRowModel().rows.map((row) => (
+              <tr key={row.id}>
+                {row.getAllCells().map((cell) => (
+                  <td key={cell.id}>
+                    <table.FlexRender cell={cell} />
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </TableWrap>
 
       {viewing !== null ? (
         <div className="panel">
@@ -226,40 +239,42 @@ export function Versions({ agentId }: { agentId: string }) {
           Changes from version {fromVersion} to version {toVersion}
         </h3>
         {list.length < 2 ? (
-          <p className="muted">There is only one version.</p>
+          <EmptyState>There is only one version.</EmptyState>
         ) : fromVersion === toVersion ? (
           <p className="muted">Select two different versions.</p>
         ) : diff.error ? (
           <ErrorMessage error={diff.error} />
         ) : !diff.data ? (
-          <p className="muted">Loading…</p>
+          <Loading />
         ) : diff.data.changes.length === 0 ? (
           <p className="muted">The definitions are equal.</p>
         ) : (
-          <table className="data diff" aria-label="Changes">
-            <thead>
-              <tr>
-                <th>Field</th>
-                <th>Version {diff.data.from}</th>
-                <th>Version {diff.data.to}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {diff.data.changes.map((change) => (
-                <tr key={change.path}>
-                  <td>
-                    <code>{change.path}</code>
-                  </td>
-                  <td>
-                    <pre className="old">{json(change.old)}</pre>
-                  </td>
-                  <td>
-                    <pre className="new">{json(change.new)}</pre>
-                  </td>
+          <TableWrap>
+            <table className="data diff" aria-label="Changes">
+              <thead>
+                <tr>
+                  <th>Field</th>
+                  <th>Version {diff.data.from}</th>
+                  <th>Version {diff.data.to}</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {diff.data.changes.map((change) => (
+                  <tr key={change.path}>
+                    <td>
+                      <code>{change.path}</code>
+                    </td>
+                    <td>
+                      <pre className="old">{json(change.old)}</pre>
+                    </td>
+                    <td>
+                      <pre className="new">{json(change.new)}</pre>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </TableWrap>
         )}
       </div>
     </section>

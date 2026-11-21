@@ -5,6 +5,7 @@ import type { ScheduleItem } from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { AgentSelect, Json } from "./common";
 import { useAgentNames, when } from "./format";
+import { EmptyState, Loading, TableWrap } from "../../components/ui";
 
 function lastActivity(item: ScheduleItem): string {
   if (item.kind === "schedule") {
@@ -29,34 +30,36 @@ export function Schedules() {
       </div>
       <ErrorMessage error={data.error} />
       {data.isPending ? (
-        <p className="muted">Loading…</p>
+        <Loading />
       ) : data.data?.items.length === 0 ? (
-        <p className="muted">No schedules or subscriptions.</p>
+        <EmptyState>No schedules or subscriptions.</EmptyState>
       ) : (
-        <table className="data" aria-label="Schedules and subscriptions">
-          <thead>
-            <tr>
-              <th>Agent</th>
-              <th>Kind</th>
-              <th>Active</th>
-              <th>Spec</th>
-              <th>Last run</th>
-            </tr>
-          </thead>
-          <tbody>
-            {(data.data?.items ?? []).map((item) => (
-              <tr key={item.id}>
-                <td>{agentName(item.agent_id)}</td>
-                <td>{item.kind}</td>
-                <td>{item.enabled ? "yes" : "no"}</td>
-                <td>
-                  <Json value={item.spec} />
-                </td>
-                <td>{lastActivity(item)}</td>
+        <TableWrap>
+          <table className="data" aria-label="Schedules and subscriptions">
+            <thead>
+              <tr>
+                <th>Agent</th>
+                <th>Kind</th>
+                <th>Active</th>
+                <th>Spec</th>
+                <th>Last run</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {(data.data?.items ?? []).map((item) => (
+                <tr key={item.id}>
+                  <td>{agentName(item.agent_id)}</td>
+                  <td>{item.kind}</td>
+                  <td>{item.enabled ? "yes" : "no"}</td>
+                  <td>
+                    <Json value={item.spec} />
+                  </td>
+                  <td>{lastActivity(item)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </TableWrap>
       )}
       {data.data && data.data.reviews.length > 0 ? (
         <>
