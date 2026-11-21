@@ -3,6 +3,19 @@ import { Link, Outlet, useParams } from "@tanstack/react-router";
 import { agentQuery } from "../api/queries";
 import { PageHeader, StatusChip, Tabs } from "../components/ui";
 import { useChangeEvents } from "../events";
+import { InspectAgentScope } from "./inspect/common";
+import type { InspectTab } from "./inspect/scope";
+
+/** The inspect tabs of the agent view, in the order of the inspect area. */
+const AGENT_INSPECT_TABS: [InspectTab, string][] = [
+  ["invocations", "Invocations"],
+  ["rules", "Rules"],
+  ["schedules", "Schedules"],
+  ["permissions", "Permissions"],
+  ["changes", "Changes to HA"],
+  ["cost", "Cost"],
+  ["approvals", "Approvals"],
+];
 
 /** The page frame: navigation and the change-event status. */
 export function Shell() {
@@ -79,8 +92,20 @@ export function AgentShell() {
         >
           Test
         </Link>
+        {AGENT_INSPECT_TABS.map(([tab, label]) => (
+          <Link
+            key={tab}
+            to={`/agents/$agentId/${tab}`}
+            params={{ agentId }}
+            activeProps={{ className: "active" }}
+          >
+            {label}
+          </Link>
+        ))}
       </Tabs>
-      <Outlet />
+      <InspectAgentScope agentId={agentId}>
+        <Outlet />
+      </InspectAgentScope>
     </section>
   );
 }

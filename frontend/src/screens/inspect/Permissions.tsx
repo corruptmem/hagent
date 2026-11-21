@@ -1,9 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
 import { permissionsQuery } from "../../api/queries";
 import type { ScopeView } from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { AgentSelect, Json } from "./common";
+import { useAgentFilter } from "./scope";
 import { when } from "./format";
 import { Card, EmptyState, TableWrap } from "../../components/ui";
 
@@ -43,7 +43,7 @@ function Scope({
 
 /** The effective scopes of one agent, resolved to entity IDs, and its denied calls. */
 export function Permissions() {
-  const [agentId, setAgentId] = useState("");
+  const [agentId, setAgentId] = useAgentFilter();
   const view = useQuery({ ...permissionsQuery(agentId), enabled: !!agentId });
   const data = view.data;
   return (

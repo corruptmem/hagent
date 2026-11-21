@@ -1,10 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { costQuery } from "../../api/queries";
 import type { CostTotals } from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
-import { AgentSelect } from "./common";
-import { formatUsd, useAgentNames } from "./format";
+import { AgentLink, AgentSelect } from "./common";
+import { useAgentFilter } from "./scope";
+import { formatUsd } from "./format";
 import { TableWrap } from "../../components/ui";
 
 function Rows({
@@ -14,7 +15,7 @@ function Rows({
 }: {
   label: string;
   name: string;
-  rows: (CostTotals & { key: string })[];
+  rows: (CostTotals & { key: string; label?: ReactNode })[];
 }) {
   return (
     <TableWrap>
@@ -34,7 +35,7 @@ function Rows({
         <tbody>
           {rows.map((r) => (
             <tr key={r.key}>
-              <td>{r.key}</td>
+              <td>{r.label ?? r.key}</td>
               <td>{formatUsd(r.cost_usd)}</td>
               <td>{formatUsd(r.embedding_cost_usd)}</td>
               <td>{r.calls}</td>
@@ -53,9 +54,8 @@ function Rows({
 /** Cost by agent, by day and by path, with cached tokens and embeddings. */
 export function Cost() {
   const [days, setDays] = useState(30);
-  const [agentId, setAgentId] = useState("");
+  const [agentId, setAgentId] = useAgentFilter();
   const report = useQuery(costQuery(days, agentId));
-  const agentName = useAgentNames();
   const data = report.data;
   return (
     <section>
@@ -93,7 +93,13 @@ export function Cost() {
             name="Agent"
             rows={data.by_agent.map((r) => ({
               ...r,
-              key: r.agent_id === null ? "No agent" : agentName(r.agent_id),
+              key: r.agent_id ?? "none",
+              label:
+                r.agent_id === null ? (
+                  "No agent"
+                ) : (
+                  <AgentLink agentId={r.agent_id} tab="cost" />
+                ),
             }))}
           />
           <h3>By day</h3>

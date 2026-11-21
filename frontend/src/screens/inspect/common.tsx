@@ -1,7 +1,134 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, Outlet } from "@tanstack/react-router";
+import type { ReactNode } from "react";
 import { agentsQuery } from "../../api/queries";
 import { CodeBlock, PageHeader, Tabs } from "../../components/ui";
+import { InspectAgent, useScopedAgent, type InspectTab } from "./scope";
+
+/** Gives the agent of the agent view to the inspect screens below it. */
+export function InspectAgentScope({
+  agentId,
+  children,
+}: {
+  agentId: string;
+  children: ReactNode;
+}) {
+  return (
+    <InspectAgent.Provider value={agentId}>{children}</InspectAgent.Provider>
+  );
+}
+
+/** A link to an invocation trace. */
+export function InvocationLink({
+  invocationId,
+  children,
+}: {
+  invocationId: string;
+  children: ReactNode;
+}) {
+  const agentId = useScopedAgent();
+  return agentId ? (
+    <Link
+      to="/agents/$agentId/invocations/$invocationId"
+      params={{ agentId, invocationId }}
+    >
+      {children}
+    </Link>
+  ) : (
+    <Link to="/inspect/invocations/$invocationId" params={{ invocationId }}>
+      {children}
+    </Link>
+  );
+}
+
+/** A link to one rule of an agent. */
+export function RuleLink({
+  agentId,
+  ruleId,
+  children,
+}: {
+  agentId: string;
+  ruleId: string;
+  children: ReactNode;
+}) {
+  const scoped = useScopedAgent();
+  return scoped ? (
+    <Link to="/agents/$agentId/rules/$ruleId" params={{ agentId, ruleId }}>
+      {children}
+    </Link>
+  ) : (
+    <Link to="/inspect/rules/$agentId/$ruleId" params={{ agentId, ruleId }}>
+      {children}
+    </Link>
+  );
+}
+
+/** A link to an approval request. */
+export function ApprovalLink({
+  approvalId,
+  children,
+}: {
+  approvalId: string;
+  children: ReactNode;
+}) {
+  const agentId = useScopedAgent();
+  return agentId ? (
+    <Link
+      to="/agents/$agentId/approvals/$approvalId"
+      params={{ agentId, approvalId }}
+    >
+      {children}
+    </Link>
+  ) : (
+    <Link to="/inspect/approvals/$approvalId" params={{ approvalId }}>
+      {children}
+    </Link>
+  );
+}
+
+/** A link back to a list screen, in the agent view or the inspect area. */
+export function InspectListLink({
+  tab,
+  children,
+}: {
+  tab: InspectTab;
+  children: ReactNode;
+}) {
+  const agentId = useScopedAgent();
+  return agentId ? (
+    <Link to={`/agents/$agentId/${tab}`} params={{ agentId }}>
+      {children}
+    </Link>
+  ) : (
+    <Link to={`/inspect/${tab}`}>{children}</Link>
+  );
+}
+
+/**
+ * The name of an agent. In the inspect area, the name links to the same
+ * tab in the agent view. An agent that does not exist (deleted, or no
+ * agent) shows only its text.
+ */
+export function AgentLink({
+  agentId,
+  tab,
+}: {
+  agentId: string | null;
+  tab: InspectTab;
+}) {
+  const scoped = useScopedAgent();
+  const agents = useQuery(agentsQuery());
+  const agent =
+    agentId === null ? undefined : agents.data?.find((a) => a.id === agentId);
+  const text = agentId === null ? "none" : (agent?.name ?? agentId.slice(0, 8));
+  return scoped || !agent ? (
+    <>{text}</>
+  ) : (
+    <Link to={`/agents/$agentId/${tab}`} params={{ agentId: agent.id }}>
+      {text}
+    </Link>
+  );
+}
 
 /** The frame of the inspect area, with its tabs (design section 7.2). */
 export function InspectShell() {
@@ -48,6 +175,9 @@ export function AgentSelect({
   allowAll?: boolean;
 }) {
   const agents = useQuery(agentsQuery());
+  const scoped = useScopedAgent();
+  // The agent view fixes the agent, so it has no agent filter.
+  if (scoped) return null;
   return (
     <label className="field inline">
       <span>Agent</span>
