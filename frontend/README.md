@@ -75,6 +75,96 @@ To test the build with the app, run `npm run build`. The app serves
 - Encode each part of an item path with `itemPath` in `src/api/client.ts`.
   Keep the `/` between parts.
 
+## Look and theme
+
+The UI looks like a part of the HA frontend. It follows the active HA theme.
+
+### Terms
+
+- **Design token**: a CSS custom property that holds one design value, for
+  example a colour or a spacing step.
+- **Parent document**: the HA frontend page that holds the Ingress iframe.
+  It has the same origin as the UI, so the UI can read its styles.
+
+### Files
+
+| File                         | Content                                                                                                                                        |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/theme/tokens.css`       | The design tokens. Layer 1 holds the HA theme variables with the HA default light and dark values. Layer 2 holds the hagent tokens (`--hg-*`). |
+| `src/theme/haTheme.ts`       | The theme bridge. `main.tsx` calls `startTheme(window)` before the first render.                                                               |
+| `src/styles.css`             | The component styles. They take colour, type, spacing, radius and elevation only from `--hg-*` tokens.                                         |
+| `src/components/ui/`         | The shared components. Import them from `src/components/ui` (`index.ts`).                                                                      |
+| `src/theme/contrast.test.ts` | Checks the WCAG 2.2 AA contrast of the token pairs, with the HA default light and dark values.                                                 |
+
+### Theme
+
+1. Inside HA, `haTheme.ts` reads the computed HA variables of the parent
+   root element, for example `--primary-color` and
+   `--card-background-color`. It copies them as inline style to the root
+   element of the UI.
+2. It sets `data-scheme` to `dark` when `--primary-background-color` is
+   dark. Each dark token reads `[data-scheme="dark"]`, not a media query.
+   So a light HA theme on a dark system stays light.
+3. A MutationObserver watches the style attribute of the parent root. HA
+   writes a new theme or dark mode there, so the UI follows at once.
+4. If the parent is not reachable (no frame, a cross-origin error, or no HA
+   variables), the UI uses the HA default theme. `prefers-color-scheme`
+   selects light or dark.
+
+The HA frontend loads its Roboto font only in its own document. The token
+`--hg-font-family` therefore has a system font fallback.
+
+### Tokens
+
+| Group     | Tokens                                                                                                   |
+| --------- | -------------------------------------------------------------------------------------------------------- |
+| Surface   | `--hg-color-bg`, `--hg-color-surface`, `--hg-color-surface-sunken`, `--hg-color-nav-bg`                  |
+| Text      | `--hg-color-text`, `--hg-color-text-muted`, `--hg-color-text-disabled`                                   |
+| Primary   | `--hg-color-primary-text`, `--hg-color-primary-fill`, `--hg-color-on-primary`, `--hg-color-primary-tint` |
+| Status    | `--hg-color-{error,warning,success,info}-text` and `-tint`, `--hg-color-neutral-tint`                    |
+| Lines     | `--hg-color-divider` (decorative), `--hg-color-border-control` (3:1), `--hg-color-focus`                 |
+| Type      | `--hg-font-family`, `--hg-font-family-code`, `--hg-font-size-{s,m,l,xl,2xl}`, `--hg-font-weight-*`       |
+| Spacing   | `--hg-space-1` to `--hg-space-6` (4, 8, 12, 16, 24, 32 px)                                               |
+| Radius    | `--hg-radius-s`, `--hg-radius-m`, `--hg-radius-card`, `--hg-radius-dialog`, `--hg-radius-pill`           |
+| Elevation | `--hg-card-border`, `--hg-elevation-card`, `--hg-elevation-menu`, `--hg-elevation-dialog`                |
+
+The HA default primary (`#009ac7`) and error (`#db4437`) colours have less
+than 4.5:1 contrast on white. Text, link, chip and button tokens therefore
+mix the theme colour with black (light scheme) or white (dark scheme). They
+still follow a custom theme colour. A custom theme can choose colours that
+fail the contrast rule. The UI cannot correct that.
+
+### Components
+
+| Component      | Use                                                                                                                     |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `PageHeader`   | The title row of a screen, with actions on the right.                                                                   |
+| `Card`         | A HA card with an optional title and actions. A `fieldset` and a `.panel` have the same look.                           |
+| `Tabs`         | A tab bar of router links. It scrolls sideways at phone width.                                                          |
+| `TableWrap`    | The container of each `table.data`. A wide table scrolls inside it, not the page.                                       |
+| `CodeBlock`    | JSON or text on a sunken surface. It scrolls when the content is long.                                                  |
+| `StatusChip`   | A state label with a tone: `neutral`, `info`, `success`, `warning`, `error`. `statusTone` maps a status word to a tone. |
+| `Dialog`       | A modal dialog. It moves the focus in, keeps Tab inside, closes on Escape and gives the focus back.                     |
+| `Loading`      | The loading state (`role="status"`). `inline` puts it in a line, for example "Uploading…".                              |
+| `EmptyState`   | The text for an empty list.                                                                                             |
+| `ErrorMessage` | The error state (`role="alert"`).                                                                                       |
+
+### State rules
+
+- Loading: show `Loading`. Do not show an empty table.
+- Error: show `ErrorMessage`. Do not show the list below it.
+- Empty: show `EmptyState`.
+- Saving: disable the button and set `aria-busy` while the mutation runs.
+  The button then shows a spinner.
+
+### Layout rules
+
+- At 720 px wide or less, the side navigation becomes a top bar.
+- Nothing may make the page scroll sideways. Put each table in
+  `TableWrap`. A scroll container takes the keyboard focus only while it
+  scrolls (`useScrollFocus`).
+- Every control shows a focus ring (`:focus-visible`).
+
 ## Screens
 
 | Path                           | Screen                      | Content                                                                                                                                                                                           |
