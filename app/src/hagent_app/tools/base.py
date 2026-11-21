@@ -47,12 +47,15 @@ class ToolContext:
     start to end (design section 9.6). The executor takes the agent ID from
     here, never from the model arguments. With ``dry_run``, the executor
     checks and records a change but does not make it (a test invocation,
-    design section 7.2).
+    design section 7.2). ``source`` is the invocation source of the turn
+    (design section 9.1), from ``TurnInput.source`` only. The approval
+    gate sends a request of a ``chat`` turn to the chat, not to a phone.
     """
 
     agent: Agent
     invocation_id: str | None = None
     dry_run: bool = False
+    source: str | None = None
 
     @property
     def definition(self) -> AgentDefinition:

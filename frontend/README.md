@@ -74,6 +74,14 @@ To test the build with the app, run `npm run build`. The app serves
   replaces approval action IDs before it sends a trace.
 - Encode each part of an item path with `itemPath` in `src/api/client.ts`.
   Keep the `/` between parts.
+- The chat screen answers an approval card only through
+  `api/approvals/{id}/answer`, with the decision alone. The app takes the
+  approver from the Ingress header. The card enables Accept and Reject
+  only when `can_answer` of `api/approvals` is true.
+- The chat query keys are below `inspect`, so the `invocations` change
+  events update the chat. The `approvals` events update it too. While a
+  message is queued, running or waits for approval, the chat also polls
+  every 2 seconds.
 
 ## Defaults and reset
 
@@ -222,6 +230,7 @@ fail the contrast rule. The UI cannot correct that.
 | ------------------------------ | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `agents`                       | `AgentsList`                | The agents. Create, copy, turn on or off, delete.                                                                                                                                                 |
 | `agents/<id>`                  | `AgentShell`                | The definition, the versions and the test panel of one agent, and its inspect tabs.                                                                                                               |
+| `agents/<id>/chat`             | `Chat`                      | The chat with the agent. `?c=<id>` opens a conversation. Each message runs a real agent turn. Approval cards, "Run review now" and "Compact now".                                                 |
 | `agents/<id>/<tab>`            | inspect screens             | The inspect screens of one agent (see "Inspect tabs of an agent").                                                                                                                                |
 | `knowledge`                    | `KnowledgeList`             | The stores, their size and the agents that attach each store. Create a store.                                                                                                                     |
 | `knowledge/<id>`               | `StoreView`                 | One store: its settings, its agents and its items. Upload, replace and delete documents. Create, edit and delete files. See the history of a path, also of a deleted file, and restore a version. |

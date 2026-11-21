@@ -754,6 +754,8 @@ export interface ApprovalRequest {
   answered_by: string | null;
   answered_via: string | null;
   reason: string | null;
+  /** `chat`: the request waits in the chat, and no phone gets it. */
+  channel?: "notify" | "chat";
   can_answer?: boolean;
   answers?: {
     received_at: string;
@@ -762,4 +764,93 @@ export interface ApprovalRequest {
     via: string;
     outcome: string;
   }[];
+}
+
+// Chat (docs/api.md, "Chat")
+
+export interface ChatConversation {
+  id: string;
+  title: string;
+  started_at: string;
+  last_at: string;
+  messages: number;
+  cost_usd: number;
+}
+
+export type ChatStatus =
+  | "queued"
+  | "running"
+  | "waiting_approval"
+  | "ok"
+  | "budget"
+  | "failed"
+  | "cancelled";
+
+export interface ChatToolCall {
+  seq: number;
+  tool: string;
+  arguments: unknown;
+  ok: boolean;
+  error_code: string | null;
+  result: string;
+  result_cut: boolean;
+}
+
+export interface ChatApproval {
+  id: string;
+  status: ApprovalStatus;
+  tool: string;
+  summary: string;
+  created_at: string;
+  expires_at: string;
+  finished_at: string | null;
+  answered_by: string | null;
+  reason: string | null;
+  channel: "chat";
+}
+
+export interface ChatMessage {
+  invocation_id: string;
+  text: string | null;
+  created_at: string;
+  finished_at: string | null;
+  status: ChatStatus;
+  invocation_status: InvocationStatus;
+  path: InvocationPath | null;
+  fallback_reason: string | null;
+  error: { code: string | null; message: string | null } | null;
+  reply: unknown;
+  turn_id: string | null;
+  stop_reason: string | null;
+  tool_calls: ChatToolCall[];
+  approvals: ChatApproval[];
+  cost_usd: number;
+}
+
+export interface ChatConversationDetail {
+  id: string;
+  agent_id: string;
+  agent_enabled: boolean;
+  messages: ChatMessage[];
+}
+
+export interface CompactResult {
+  epoch: number;
+  previous_epoch: number | null;
+  reasons: string[];
+  summary: string | null;
+  model: string | null;
+  summary_error: string | null;
+  review_queued: boolean;
+}
+
+export interface EpochTrace {
+  epoch: number;
+  created_at: string;
+  reasons: string[];
+  summary: string | null;
+  model: string | null;
+  summary_error: string | null;
+  trace_turn_id: string | null;
+  trace_invocation_id: string | null;
 }

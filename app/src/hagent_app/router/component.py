@@ -412,6 +412,9 @@ class RouterComponent:
             if (refusal := _agent_refusal(agent, request)) is not None:
                 await self._refuse(job, *refusal)
                 return handle
+            if (refusal := self._chat_lane_refusal(request)) is not None:
+                await self._refuse(job, *refusal)
+                return handle
             lane = self._lanes.setdefault(request.queue_key, _Lane(request.queue_key))
             mode, size = self._mode(agent, request)
             lane.mode = mode
@@ -512,6 +515,29 @@ class RouterComponent:
         return TestOutcome(result, job.turn, record)
 
     # ------------------------------------------------------------ lanes
+
+    def _chat_lane_refusal(self, request: InvocationRequest) -> tuple[str, str] | None:
+        """Refuse a chat message that would open one chat lane too many.
+
+        Each chat conversation has its own lane, outside the concurrency
+        mode of the agent. ``chat_max_lanes`` caps the busy chat lanes of
+        one agent. A message to a lane that is already busy only queues.
+        """
+        if request.source != "chat":
+            return None
+        prefix = f"{request.agent_id}/chat:"
+        busy = {
+            key
+            for key, lane in self._lanes.items()
+            if key.startswith(prefix) and (lane.running or lane.waiting)
+        }
+        if request.queue_key in busy or len(busy) < self._config.chat_max_lanes:
+            return None
+        return (
+            QUEUE_FULL,
+            f"{len(busy)} chat conversations of the agent are busy "
+            f"(limit {self._config.chat_max_lanes})",
+        )
 
     def _mode(self, agent: Agent, request: InvocationRequest) -> tuple[Mode, int]:
         if request.conversation_id:

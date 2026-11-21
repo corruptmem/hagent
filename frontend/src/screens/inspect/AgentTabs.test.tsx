@@ -172,7 +172,7 @@ describe("inspect tabs on the agent view", () => {
     },
   );
 
-  it("shows all ten tabs, each with its own URL", async () => {
+  it("shows all eleven tabs, each with its own URL", async () => {
     fakeApi(inspectReply);
     renderApp(`/agents/${AGENT_ID}`);
     const tabs = await screen.findByRole("navigation", { name: "Agent" });
@@ -181,7 +181,7 @@ describe("inspect tabs on the agent view", () => {
       .map((a) => a.getAttribute("href"));
     expect(hrefs).toEqual([
       `/agents/${AGENT_ID}`,
-      ...["versions", "test", ...TABS.map((t) => t.tab)].map(
+      ...["versions", "test", "chat", ...TABS.map((t) => t.tab)].map(
         (t) => `/agents/${AGENT_ID}/${t}`,
       ),
     ]);

@@ -5,6 +5,10 @@ import type {
   AgentResetDefaults,
   AgentResetPreview,
   ApprovalRequest,
+  ChatConversation,
+  ChatConversationDetail,
+  CompactResult,
+  EpochTrace,
   AuditEntry,
   Backtest,
   CostReport,
@@ -398,6 +402,38 @@ export const api = {
       "POST",
       `api/approvals/${encodeURIComponent(id)}/answer`,
       { decision },
+    ),
+
+  // Chat
+  chatConversations: (agentId: string) =>
+    request<{ conversations: ChatConversation[] }>(
+      "GET",
+      `${agentPath(agentId)}/chat/conversations`,
+    ).then((r) => r.conversations),
+  newChatConversation: (agentId: string) =>
+    request<{ id: string }>("POST", `${agentPath(agentId)}/chat/conversations`),
+  chatConversation: (agentId: string, conversationId: string) =>
+    request<ChatConversationDetail>(
+      "GET",
+      `${agentPath(agentId)}/chat/conversations/${encodeURIComponent(conversationId)}`,
+    ),
+  sendChatMessage: (agentId: string, conversationId: string, text: string) =>
+    request<{ invocation_id: string; conversation_id: string }>(
+      "POST",
+      `${agentPath(agentId)}/chat/conversations/${encodeURIComponent(conversationId)}/messages`,
+      { text },
+    ),
+  chatReview: (agentId: string) =>
+    request<{ invocation_id: string }>(
+      "POST",
+      `${agentPath(agentId)}/chat/review`,
+    ),
+  chatCompact: (agentId: string) =>
+    request<CompactResult>("POST", `${agentPath(agentId)}/chat/compact`),
+  chatEpoch: (agentId: string, epoch: number) =>
+    request<EpochTrace>(
+      "GET",
+      `${agentPath(agentId)}/chat/epochs/${String(epoch)}`,
     ),
 };
 

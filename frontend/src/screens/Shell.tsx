@@ -92,6 +92,13 @@ export function AgentShell() {
         >
           Test
         </Link>
+        <Link
+          to="/agents/$agentId/chat"
+          params={{ agentId }}
+          activeProps={{ className: "active" }}
+        >
+          Chat
+        </Link>
         {AGENT_INSPECT_TABS.map(([tab, label]) => (
           <Link
             key={tab}
