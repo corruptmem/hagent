@@ -1,0 +1,215 @@
+/*
+ * Design tokens of the management UI.
+ *
+ * Layer 1: the HA theme variables, with the values of the HA default
+ * theme (HA frontend `color.globals.ts`, `core.globals.ts` and
+ * `typography.globals.ts`). `src/theme/haTheme.ts` sets the
+ * `data-scheme` attribute. Inside HA it also copies the active HA theme
+ * onto the root element as inline style, which wins over these defaults.
+ *
+ * Layer 2: the hagent tokens (`--hg-*`). Components use only these. They
+ * read the HA variables, so they follow the active theme. Text, link,
+ * status and border tokens use a darker (light scheme) or lighter (dark
+ * scheme) shade of the theme colour, so that they meet WCAG 2.2 AA
+ * contrast with the HA default themes.
+ */
+
+:root {
+  /* Layer 1: HA default theme, light. */
+  --primary-color: #009ac7;
+  --accent-color: #ff9800;
+  --primary-text-color: #141414;
+  --secondary-text-color: #5e5e5e;
+  --text-primary-color: #ffffff;
+  --disabled-text-color: #bdbdbd;
+  --primary-background-color: #fafafa;
+  --secondary-background-color: #e5e5e5;
+  --card-background-color: #ffffff;
+  --divider-color: rgba(0, 0, 0, 0.12);
+  --error-color: #db4437;
+  --warning-color: #ffa600;
+  --success-color: #43a047;
+  --info-color: #039be5;
+  --ha-card-border-radius: 12px;
+  --ha-card-border-width: 1px;
+  --ha-card-border-color: var(--divider-color);
+  --ha-card-box-shadow: none;
+  --sidebar-background-color: var(--card-background-color);
+  --sidebar-text-color: var(--primary-text-color);
+  --sidebar-selected-text-color: var(--primary-color);
+  --app-header-background-color: var(--sidebar-background-color);
+  --app-header-text-color: var(--sidebar-text-color);
+  --ha-font-family-body: Roboto, Noto, sans-serif;
+  --ha-font-family-code: monospace;
+
+  /* Layer 2: scheme-dependent mix inputs (light scheme). */
+  --hg-ink: #000000;
+  --hg-mix-primary: 70%;
+  --hg-mix-error: 80%;
+  --hg-mix-warning: 55%;
+  --hg-mix-success: 70%;
+  --hg-mix-info: 65%;
+  --hg-scrim: rgba(0, 0, 0, 0.32);
+  --hg-shadow-color: rgba(0, 0, 0, 0.16);
+
+  color-scheme: light;
+}
+
+:root[data-scheme="dark"] {
+  /* Layer 1: HA default theme, dark. */
+  --primary-background-color: #111111;
+  --card-background-color: #1c1c1c;
+  --secondary-background-color: #282828;
+  --primary-text-color: #e1e1e1;
+  --secondary-text-color: #9b9b9b;
+  --disabled-text-color: #6f6f6f;
+  --divider-color: rgba(225, 225, 225, 0.12);
+
+  /* Layer 2: scheme-dependent mix inputs (dark scheme). */
+  --hg-ink: #ffffff;
+  --hg-mix-primary: 80%;
+  --hg-mix-error: 70%;
+  --hg-mix-warning: 90%;
+  --hg-mix-success: 80%;
+  --hg-mix-info: 80%;
+  --hg-scrim: rgba(0, 0, 0, 0.6);
+  --hg-shadow-color: rgba(0, 0, 0, 0.48);
+
+  color-scheme: dark;
+}
+
+:root {
+  /* Colour: surfaces. */
+  --hg-color-bg: var(--primary-background-color);
+  --hg-color-surface: var(--card-background-color);
+  --hg-color-surface-raised: var(--card-background-color);
+  --hg-color-surface-sunken: var(--secondary-background-color);
+  --hg-color-nav-bg: var(--sidebar-background-color);
+  --hg-color-nav-text: var(--sidebar-text-color);
+
+  /* Colour: text. */
+  --hg-color-text: var(--primary-text-color);
+  --hg-color-text-muted: var(--secondary-text-color);
+  --hg-color-text-disabled: var(--disabled-text-color);
+
+  /* Colour: primary. `fill` is a button background, `on-fill` its text. */
+  --hg-color-primary: var(--primary-color);
+  --hg-color-primary-text: color-mix(
+    in srgb,
+    var(--primary-color) var(--hg-mix-primary),
+    var(--hg-ink)
+  );
+  --hg-color-primary-fill: color-mix(in srgb, var(--primary-color) 70%, #000);
+  --hg-color-primary-fill-hover: color-mix(
+    in srgb,
+    var(--primary-color) 60%,
+    #000
+  );
+  --hg-color-on-primary: var(--text-primary-color);
+  --hg-color-primary-tint: color-mix(
+    in srgb,
+    var(--primary-color) 14%,
+    transparent
+  );
+  --hg-color-hover: color-mix(
+    in srgb,
+    var(--primary-text-color) 8%,
+    transparent
+  );
+
+  /* Colour: status. `text` is for text and icons, `tint` a background. */
+  --hg-color-error: var(--error-color);
+  --hg-color-error-text: color-mix(
+    in srgb,
+    var(--error-color) var(--hg-mix-error),
+    var(--hg-ink)
+  );
+  --hg-color-error-tint: color-mix(
+    in srgb,
+    var(--error-color) 14%,
+    transparent
+  );
+  --hg-color-warning: var(--warning-color);
+  --hg-color-warning-text: color-mix(
+    in srgb,
+    var(--warning-color) var(--hg-mix-warning),
+    var(--hg-ink)
+  );
+  --hg-color-warning-tint: color-mix(
+    in srgb,
+    var(--warning-color) 16%,
+    transparent
+  );
+  --hg-color-success: var(--success-color);
+  --hg-color-success-text: color-mix(
+    in srgb,
+    var(--success-color) var(--hg-mix-success),
+    var(--hg-ink)
+  );
+  --hg-color-success-tint: color-mix(
+    in srgb,
+    var(--success-color) 14%,
+    transparent
+  );
+  --hg-color-info-text: color-mix(
+    in srgb,
+    var(--info-color) var(--hg-mix-info),
+    var(--hg-ink)
+  );
+  --hg-color-info-tint: color-mix(in srgb, var(--info-color) 14%, transparent);
+  --hg-color-neutral-tint: color-mix(
+    in srgb,
+    var(--primary-text-color) 10%,
+    transparent
+  );
+
+  /* Colour: lines. `divider` is decorative. `control` meets 3:1. */
+  --hg-color-divider: var(--divider-color);
+  --hg-color-border-control: color-mix(
+    in srgb,
+    var(--primary-text-color) 50%,
+    var(--card-background-color)
+  );
+  --hg-color-focus: var(--hg-color-primary-text);
+
+  /* Type. HA loads Roboto in its own document only, so keep fallbacks. */
+  --hg-font-family: var(--ha-font-family-body), system-ui, sans-serif;
+  --hg-font-family-code: var(--ha-font-family-code), ui-monospace, monospace;
+  --hg-font-size-s: 12px;
+  --hg-font-size-m: 14px;
+  --hg-font-size-l: 16px;
+  --hg-font-size-xl: 20px;
+  --hg-font-size-2xl: 24px;
+  --hg-font-weight-normal: 400;
+  --hg-font-weight-medium: 500;
+  --hg-font-weight-bold: 700;
+  --hg-line-height: 1.5;
+  --hg-line-height-condensed: 1.2;
+
+  /* Spacing (4 px grid). */
+  --hg-space-1: 4px;
+  --hg-space-2: 8px;
+  --hg-space-3: 12px;
+  --hg-space-4: 16px;
+  --hg-space-5: 24px;
+  --hg-space-6: 32px;
+
+  /* Radius. */
+  --hg-radius-s: 4px;
+  --hg-radius-m: 8px;
+  --hg-radius-card: var(--ha-card-border-radius);
+  --hg-radius-dialog: 24px;
+  --hg-radius-pill: 9999px;
+
+  /* Elevation. HA cards have a border and no shadow. */
+  --hg-card-border: var(--ha-card-border-width) solid
+    var(--ha-card-border-color);
+  --hg-elevation-card: var(--ha-card-box-shadow);
+  --hg-elevation-menu: 0 2px 8px var(--hg-shadow-color);
+  --hg-elevation-dialog: 0 8px 32px var(--hg-shadow-color);
+
+  /* Sizes. */
+  --hg-control-height: 40px;
+  --hg-nav-width: 220px;
+  --hg-content-max-width: 1200px;
+}
