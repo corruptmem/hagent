@@ -10,24 +10,26 @@ export function Shell() {
   return (
     <div className="shell">
       <nav className="sidebar" aria-label="Main">
-        <span className="brand">hagent</span>
-        <div className="nav-links">
-          <Link to="/agents" activeProps={{ className: "active" }}>
-            Agents
-          </Link>
-          <Link to="/knowledge" activeProps={{ className: "active" }}>
-            Knowledge
-          </Link>
-          <Link to="/inspect" activeProps={{ className: "active" }}>
-            Inspect
-          </Link>
-          <Link to="/settings" activeProps={{ className: "active" }}>
-            Settings
-          </Link>
+        <div className="sidebar-inner">
+          <span className="brand">hagent</span>
+          <div className="nav-links scroll-x">
+            <Link to="/agents" activeProps={{ className: "active" }}>
+              Agents
+            </Link>
+            <Link to="/knowledge" activeProps={{ className: "active" }}>
+              Knowledge
+            </Link>
+            <Link to="/inspect" activeProps={{ className: "active" }}>
+              Inspect
+            </Link>
+            <Link to="/settings" activeProps={{ className: "active" }}>
+              Settings
+            </Link>
+          </div>
+          <span className={`status ${events}`} title="Change events">
+            {events === "open" ? "live" : events}
+          </span>
         </div>
-        <span className={`status ${events}`} title="Change events">
-          {events === "open" ? "live" : events}
-        </span>
       </nav>
       <main>
         <div className="content">

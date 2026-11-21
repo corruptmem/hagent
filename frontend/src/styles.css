@@ -86,19 +86,26 @@ ol {
   min-height: 100vh;
 }
 
+/* The sidebar column fills the page height, so its background and border
+ * reach the bottom of a long page. Its content stays in view (sticky), as
+ * the HA sidebar does. */
 .sidebar {
-  position: sticky;
-  top: 0;
-  display: flex;
   flex: none;
-  flex-direction: column;
-  gap: var(--hg-space-1);
   width: var(--hg-nav-width);
-  height: 100vh;
-  padding: var(--hg-space-3) var(--hg-space-2);
   border-right: 1px solid var(--hg-color-divider);
   background: var(--hg-color-nav-bg);
   color: var(--hg-color-nav-text);
+}
+
+.sidebar-inner {
+  position: sticky;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--hg-space-1);
+  height: 100vh;
+  height: 100dvh;
+  padding: var(--hg-space-3) var(--hg-space-2);
 }
 
 .brand {
@@ -110,9 +117,19 @@ ol {
 }
 
 .nav-links {
+  --hg-scroll-bg: var(--hg-color-nav-bg);
+
   display: flex;
   flex-direction: column;
   gap: var(--hg-space-1);
+}
+
+/* The side navigation does not scroll sideways at desktop width. */
+@media (min-width: 721px) {
+  .nav-links.scroll-x {
+    overflow: visible;
+    background: none;
+  }
 }
 
 .nav-links a {
@@ -174,15 +191,18 @@ main {
   }
 
   .sidebar {
-    z-index: 2;
+    width: auto;
+    border-right: none;
+    border-bottom: 1px solid var(--hg-color-divider);
+  }
+
+  .sidebar-inner {
+    position: static;
     flex-flow: row wrap;
     align-items: center;
     gap: 0;
-    width: auto;
     height: auto;
     padding: 0 var(--hg-space-2);
-    border-right: none;
-    border-bottom: 1px solid var(--hg-color-divider);
   }
 
   .brand {
@@ -200,8 +220,6 @@ main {
     flex: 1 0 100%;
     flex-direction: row;
     order: 3;
-    overflow-x: auto;
-    scrollbar-width: none;
   }
 
   .nav-links a {
@@ -244,13 +262,45 @@ main {
   gap: var(--hg-space-2);
 }
 
+/*
+ * A bar that scrolls sideways shows a shadow at each edge where more items
+ * exist. The covers scroll with the content ("local") and hide the shadows
+ * ("scroll") at the start and at the end. Set --hg-scroll-bg to the colour
+ * behind the bar (default: the page colour).
+ */
+.scroll-x {
+  --hg-scroll-shadow: color-mix(
+    in srgb,
+    var(--primary-text-color) 28%,
+    transparent
+  );
+
+  overflow-x: auto;
+  background:
+    linear-gradient(
+        to right,
+        var(--hg-scroll-bg, var(--hg-color-bg)) 50%,
+        transparent
+      )
+      left / 32px 100% no-repeat local,
+    linear-gradient(
+        to left,
+        var(--hg-scroll-bg, var(--hg-color-bg)) 50%,
+        transparent
+      )
+      right / 32px 100% no-repeat local,
+    linear-gradient(to right, var(--hg-scroll-shadow), transparent) left / 16px
+      100% no-repeat scroll,
+    linear-gradient(to left, var(--hg-scroll-shadow), transparent) right / 16px
+      100% no-repeat scroll;
+  scrollbar-width: none;
+}
+
 .tabs {
   display: flex;
   gap: var(--hg-space-1);
   margin-bottom: var(--hg-space-4);
-  overflow-x: auto;
   border-bottom: 1px solid var(--hg-color-divider);
-  scrollbar-width: thin;
 }
 
 .tabs a {
