@@ -1,11 +1,11 @@
 ---
 id: TASK-23
 title: 'Chat screen in the management UI, with manual review and compaction'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-21 20:51'
-updated_date: '2026-11-21 23:34'
+updated_date: '2026-11-21 23:35'
 labels:
   - app
   - frontend
