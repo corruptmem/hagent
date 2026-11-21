@@ -35,9 +35,10 @@ build context is that folder only, so the folder must hold the sources too.
 1. On your computer, run `scripts/package-app.sh`. The script writes the
    folder `build/app/hagent`.
 2. Copy `build/app/hagent` into the local apps folder of the HA host, as
-   the folder `hagent`. The Samba share and the SSH app show the local apps
-   folder as `addons` (`/addons/hagent`). The Dockerfile sets the executable
-   bits again, so a copy over Samba is safe.
+   the folder `hagent`. On HA OS 2026.11, the SSH app shows the local apps
+   folder as `/local_apps` (`/local_apps/hagent`). Older versions and the
+   Samba share show it as `addons` (`/addons/hagent`). The Dockerfile sets
+   the executable bits again, so a copy over Samba is safe.
 3. In HA, open Settings > Apps > App store. Open the menu (three dots) and
    select **Check for updates**. The section "Local apps" shows hagent.
 4. Open hagent and select **Install**. The Supervisor builds the image.
