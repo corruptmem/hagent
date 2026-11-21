@@ -39,6 +39,7 @@ export interface AgentDefinition {
     chat: ModelRef;
     decision: ModelRef | null;
     summary: ModelRef | null;
+    review: ModelRef | null;
   };
   inputs: { entities: string[]; devices: string[] };
   outputs: string[];
