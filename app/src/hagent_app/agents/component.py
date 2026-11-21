@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from aiohttp import web
 
 from hagent_app.agents.api import AgentsApi
+from hagent_app.agents.prompts import PromptSettings
 from hagent_app.agents.service import AgentService
 from hagent_app.http.errors import ApiError
 from hagent_app.http.events import ChangeEvents
@@ -26,11 +27,16 @@ class AgentsComponent:
         events: ChangeEvents,
         *,
         default_budget: Callable[[], float | None] | None = None,
+        prompt_settings: PromptSettings | None = None,
     ) -> None:
-        """``default_budget`` gives the settings default agent budget (task-20)."""
+        """``default_budget`` gives the settings default agent budget (task-20).
+
+        ``prompt_settings`` gives the stored prompt texts of the settings
+        (task-26).
+        """
         self._events = events
         self._service: AgentService | None = None
-        self._api = AgentsApi(self.service, default_budget)
+        self._api = AgentsApi(self.service, default_budget, prompt_settings)
 
     def service(self) -> AgentService:
         """The running service. Raise ``ApiError`` 503 before start."""

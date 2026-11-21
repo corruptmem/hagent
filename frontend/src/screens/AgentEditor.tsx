@@ -25,7 +25,11 @@ export function NewAgent() {
   if (defaults.error) return <ErrorMessage error={defaults.error} />;
   if (!defaults.data) return <Loading />;
   return (
-    <Editor initial={defaults.data} defaults={defaults.data} agent={null} />
+    <Editor
+      initial={defaults.data.definition}
+      defaults={defaults.data.definition}
+      agent={null}
+    />
   );
 }
 
@@ -70,6 +74,8 @@ function Editor({ initial, defaults, agent, onReload }: EditorProps) {
   // The store picker. If the list does not load, the knowledge editor
   // falls back to a store ID field.
   const storeList = useQuery(storesQuery());
+  // The prompt texts that apply when the definition sets none.
+  const newAgentDefaults = useQuery(defaultsQuery());
   const stores = storeList.isError
     ? undefined
     : (storeList.data ?? []).map((s) => ({
@@ -197,6 +203,11 @@ function Editor({ initial, defaults, agent, onReload }: EditorProps) {
           format: (path, value) => {
             if (path === "budget.daily_usd" && value === null)
               return "the settings default";
+            if (
+              (path === "review.prompt" || path === "summary.instructions") &&
+              value === null
+            )
+              return "the inherited text";
             if (path === "knowledge" && Array.isArray(value))
               return value.length === 1
                 ? "1 attached store"
@@ -217,6 +228,7 @@ function Editor({ initial, defaults, agent, onReload }: EditorProps) {
           issues={issues}
           options={pickerOptions(catalog.data)}
           privateStore={agent?.private_store ?? null}
+          inheritedPrompts={newAgentDefaults.data?.prompts}
           {...(stores ? { stores } : {})}
           onJsonValidity={(path, valid) => {
             setBadJson((current) => {

@@ -19,7 +19,16 @@ import re
 from dataclasses import dataclass, field
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    model_validator,
+)
+
+from hagent_app.agents.prompts import MAX_PROMPT_CHARS
 
 USER_ID = re.compile(r"[0-9a-f]{32}")
 MOBILE_SERVICE = re.compile(r"mobile_app_[a-z0-9_]+")
@@ -34,10 +43,26 @@ SETTING_NAMES = (
     "genai_prices_auto_update",
     "decision_models",
     "approvals",
+    "review_prompt",
+    "summary_instructions",
 )
 
 Usd = Annotated[float, Field(ge=0, le=10000, allow_inf_nan=False)]
 Rate = Annotated[float, Field(ge=0, le=100000, allow_inf_nan=False)]
+
+
+def _not_blank(value: str) -> str:
+    if not value.strip():
+        msg = "the text is blank; use null to clear it"
+        raise ValueError(msg)
+    return value
+
+
+PromptText = Annotated[
+    str,
+    Field(min_length=1, max_length=MAX_PROMPT_CHARS),
+    AfterValidator(_not_blank),
+]
 
 
 class _Strict(BaseModel):
@@ -121,6 +146,8 @@ class SettingsPatch(_Strict):
         default=None, max_length=100
     )
     approvals: ApprovalSettings | None = None
+    review_prompt: PromptText | None = None
+    summary_instructions: PromptText | None = None
 
     @model_validator(mode="after")
     def _check(self) -> SettingsPatch:

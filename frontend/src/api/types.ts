@@ -67,7 +67,25 @@ export interface AgentDefinition {
     max_schedules: number;
     debounce_seconds: number;
   };
-  review: { enabled: boolean; cron: string };
+  review: { enabled: boolean; cron: string; prompt: string | null };
+  summary: { instructions: string | null };
+}
+
+// The review prompt and the summary instructions (docs/api.md, "Prompts").
+export type PromptName = "review_prompt" | "summary_instructions";
+export type PromptLevel = "agent" | "settings" | "default";
+
+export interface EffectivePrompt {
+  text: string;
+  level: PromptLevel;
+}
+
+export type Prompts = Record<PromptName, EffectivePrompt>;
+
+export interface AgentDefaults {
+  definition: AgentDefinition;
+  /** The texts that a new agent inherits (settings or built-in). */
+  prompts: Prompts;
 }
 
 export interface StoreRef {
@@ -87,12 +105,13 @@ export interface AgentSummary {
 
 export interface Agent extends AgentSummary {
   definition: AgentDefinition;
+  prompts: Prompts;
   /** true: the agent has a built-in default definition. */
   builtin?: boolean;
 }
 
 /** The default definition of one agent (`GET api/agents/{id}/defaults`). */
-export interface AgentDefaults {
+export interface AgentResetDefaults {
   definition: AgentDefinition;
   builtin: boolean;
 }
@@ -314,6 +333,8 @@ export interface SettingValues {
   genai_prices_auto_update: boolean | null;
   decision_models: ModelRef[] | null;
   approvals: ApprovalSettings | null;
+  review_prompt: string | null;
+  summary_instructions: string | null;
 }
 
 export interface SettingsResponse {

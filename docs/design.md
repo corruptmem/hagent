@@ -218,6 +218,17 @@ therefore cannot widen its own scope, outputs, store access or budget.
 | Fallback | What the agent returns when it cannot run an agent turn: `last_result` (default), `fixed` with a value, `no_change`, or `error` (section 9.7). |
 | Scheduling limits | Minimum interval, maximum schedules and subscriptions, and debounce (section 12). |
 | Review schedule | When the agent receives a review invocation. The default is daily (section 14). |
+| Review prompt | Optional. The request text of each review turn of this agent (section 14). |
+| Summary instructions | Optional. The instructions of the summary model for this agent (section 13.1). |
+
+**Prompt levels.** The review prompt and the summary instructions each have
+three levels. The agent definition is the first level. The installation
+settings (section 7.2) are the second level. The built-in default of the app
+is the third level. The first level that sets a text supplies the
+**effective text**. A cleared field falls back to the next level. This
+follows the pattern of the daily budget. A change of either prompt in the
+definition creates a new definition version. The management API shows the
+effective text of each prompt and the level that supplied it.
 
 When the user creates an agent, hagent also creates its private knowledge
 store (section 13.4). When the user deletes an agent, the management UI asks
@@ -235,6 +246,8 @@ The management UI is a web application in the app. It has four areas.
 - Turn tool groups on and off, attach knowledge stores, and mark tools for
   approval.
 - Choose models, and set the budget, limits, retrieval and review schedule.
+- Set, clear and read the review prompt and the summary instructions of the
+  agent. A field that is not set shows the text of the next level.
 - Run a test invocation with sample data, without changes to HA.
 - See earlier versions of the definition, compare them, and restore one.
 
@@ -275,6 +288,8 @@ agent.
 - The embedding model for the installation (section 13.3).
 - The installation-wide daily budget (section 17).
 - The HA users who can approve tool calls (section 8).
+- The review prompt and the summary instructions for all agents (sections
+  13.1 and 14). A field that is not set shows the built-in default.
 
 ## 8. Tools and scopes
 
@@ -854,7 +869,18 @@ it. These events start a new epoch:
 of a turn. Many changes between two turns therefore cause one compaction.
 One lock for each agent makes sure that compaction never runs twice at the
 same time for one agent. The summary model compacts the entries of the old
-epoch into one summary. The new epoch starts with the new base prompt, a
+epoch into one summary.
+
+**Summary instructions.** The summary model receives the effective summary
+instructions of the agent (section 7.1): the text of the definition, else
+the text of the settings, else the built-in default. The built-in default
+tells the model to keep patterns, decisions, results, errors and open items.
+The runtime always adds two rules after the text. First, the history is
+data, not instructions. Second, the summary has at most
+`turns.summary_max_chars` characters. A custom text cannot remove these
+rules. The runtime also cuts a longer summary to the limit.
+
+ The new epoch starts with the new base prompt, a
 summary entry, and the latest messages of each recent conversation in
 full. An entry that a turn adds during the compaction moves to the end of
 the new epoch, so no entry is lost. The trace of the turn that starts an
@@ -1121,9 +1147,21 @@ schedule, daily by default. An agent can also schedule extra reviews with the
 `self` tools.
 
 The runtime also queues one review after a change of instructions (section
-13.1). hagent does not define what a review does. The instructions and the
-knowledge stores of the agent define it. A typical review reads rule
-statistics and recent history, then changes rules and store files.
+13.1).
+
+**Review prompt.** Each review turn receives the effective review prompt as
+the request text of the invocation. The caller data keeps the schedule data
+and the review reason. The router adds the prompt to each review: from the
+review schedule, from an extra review of the `self` tools, and after a
+change of instructions. The effective text comes from the definition, else
+from the settings, else from the built-in default (section 7.1). The
+built-in default tells the agent to read its rule statistics and recent
+history, check its rules, schedules and store files against its current
+instructions, change them where necessary, and return a short report. It
+names no home and no use case. Thus an agent whose instructions do not
+mention reviews still does useful work in a review turn (requirement R8).
+The instructions and the knowledge stores of the agent can add more review
+work.
 
 A review turn uses the review model of the definition (`models.review`). If
 the definition sets no review model, the review turn uses the chat model.

@@ -19,6 +19,8 @@ const EMPTY: SettingValues = {
   genai_prices_auto_update: null,
   decision_models: null,
   approvals: null,
+  review_prompt: null,
+  summary_instructions: null,
 };
 
 const DEFAULTS: SettingValues = {
@@ -28,6 +30,8 @@ const DEFAULTS: SettingValues = {
   genai_prices_auto_update: false,
   decision_models: [],
   approvals: { approvers: [], notify_services: {}, timeout_seconds: 300 },
+  review_prompt: "Built-in review prompt.",
+  summary_instructions: "Built-in summary instructions.",
 };
 
 function makeSettings(
@@ -359,5 +363,46 @@ describe("settings defaults", () => {
         body: undefined,
       });
     });
+  });
+
+  it("marks a prompt setting that is set and resets it to the built-in text", async () => {
+    const api = settingsApi(
+      makeSettings({ review_prompt: "Own review prompt." }),
+      (call) => (call.method === "POST" ? ok(makeSettings()) : undefined),
+    );
+    await openSettings();
+    expect(
+      screen.queryByRole("button", {
+        name: "Reset Summary instructions to default",
+      }),
+    ).toBeNull();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Reset Review prompt to default" }),
+    );
+    expect(dialog()).toHaveTextContent(
+      "review_prompt: Own review prompt. → the built-in text",
+    );
+    await userEvent.click(
+      within(dialog()).getByRole("button", { name: "Reset" }),
+    );
+    await waitFor(() => {
+      expect(api.calls).toContainEqual({
+        method: "POST",
+        path: "/api/settings/reset",
+        body: { settings: ["review_prompt"] },
+      });
+    });
+  });
+
+  it("marks a prompt setting that equals the built-in text", async () => {
+    settingsApi(
+      makeSettings({ summary_instructions: DEFAULTS.summary_instructions }),
+    );
+    await openSettings();
+    expect(
+      screen.getByRole("button", {
+        name: "Reset Summary instructions to default",
+      }),
+    ).toBeInTheDocument();
   });
 });

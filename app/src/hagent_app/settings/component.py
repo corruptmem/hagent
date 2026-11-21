@@ -12,6 +12,8 @@ Other areas use three things:
   overrides, auto-update choice and decision models in place of the option
   values.
 - ``approvals()``: the approval settings, or ``None``.
+- ``prompt_text(name)``: the stored review prompt or summary instructions,
+  or ``None``.
 
 ``subscribe(fn)`` calls ``fn`` after each change.
 """
@@ -24,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
+from hagent_app.agents.prompts import PromptName
 from hagent_app.approvals.config import ApprovalsConfig
 from hagent_app.providers.config import ProvidersConfig
 from hagent_app.settings.api import SettingsApi
@@ -111,6 +114,17 @@ class SettingsComponent:
     def approvals(self) -> Approvals | None:
         """The approval settings, or ``None`` when the user set none."""
         return self.service().approvals()
+
+    def prompt_text(self, name: PromptName) -> str | None:
+        """The stored text of a prompt (``agents/prompts.py``), or ``None``.
+
+        It returns ``None`` before start, so that the built-in default
+        applies.
+        """
+        if self._service is None:
+            return None
+        value = self._service.stored(name)
+        return value if isinstance(value, str) else None
 
     def providers_config(self, base: ProvidersConfig | None = None) -> ProvidersConfig:
         """``base`` (the option section) with the stored settings applied."""

@@ -211,4 +211,31 @@ describe("agent defaults", () => {
     });
     expect(STORE_ID).toBeTruthy();
   });
+
+  it("marks a prompt that the definition sets and resets it to inherit", async () => {
+    const base = makeAgent();
+    const agent = {
+      ...base,
+      definition: {
+        ...base.definition,
+        review: { ...base.definition.review, prompt: "Own prompt." },
+      },
+    };
+    api(agent);
+    renderApp(`/agents/${AGENT_ID}`);
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: "Reset Review prompt to default",
+      }),
+    );
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "review.prompt: Own prompt. → the inherited text",
+    );
+    await userEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Reset" }),
+    );
+    expect(
+      screen.queryByRole("button", { name: "Reset Review prompt to default" }),
+    ).toBeNull();
+  });
 });

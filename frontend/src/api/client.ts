@@ -2,6 +2,7 @@ import { appUrl } from "../base";
 import type {
   Agent,
   AgentDefaults,
+  AgentResetDefaults,
   AgentResetPreview,
   ApprovalRequest,
   AuditEntry,
@@ -153,10 +154,7 @@ export const api = {
       (r) => r.agents,
     ),
   getAgent: (id: string) => request<Agent>("GET", agentPath(id)),
-  defaults: () =>
-    request<{ definition: AgentDefinition }>("GET", "api/agents/defaults").then(
-      (r) => r.definition,
-    ),
+  defaults: () => request<AgentDefaults>("GET", "api/agents/defaults"),
   createAgent: (definition: AgentDefinition) =>
     request<Agent>("POST", "api/agents", { definition }),
   updateAgent: (id: string, definition: AgentDefinition, baseVersion: number) =>
@@ -187,7 +185,7 @@ export const api = {
       base_version: baseVersion,
     }),
   agentDefaults: (id: string) =>
-    request<AgentDefaults>("GET", `${agentPath(id)}/defaults`),
+    request<AgentResetDefaults>("GET", `${agentPath(id)}/defaults`),
   previewAgentReset: (id: string, keep: ResetKeep) =>
     request<AgentResetPreview>("POST", `${agentPath(id)}/reset`, {
       keep,

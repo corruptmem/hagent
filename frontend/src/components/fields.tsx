@@ -1,5 +1,10 @@
 import { useState, type ReactNode } from "react";
-import type { ModelRef, ValidationIssue } from "../api/types";
+import type {
+  EffectivePrompt,
+  ModelRef,
+  PromptLevel,
+  ValidationIssue,
+} from "../api/types";
 import { PROVIDERS } from "../api/types";
 import { ModifiedMark } from "./defaults";
 import { useDefault } from "./defaultsContext";
@@ -354,5 +359,72 @@ export function ModelField({
         <span className="muted">{emptyLabel}</span>
       )}
     </div>
+  );
+}
+
+const LEVEL_NAMES: Record<PromptLevel, string> = {
+  agent: "the agent definition",
+  settings: "the installation settings",
+  default: "the built-in default",
+};
+
+/**
+ * A prompt text that replaces an inherited text (task-26). `null` means
+ * "not set": the field then shows the inherited text read-only. "Write own
+ * text" starts from the inherited text. "Use inherited text" clears the
+ * field again.
+ */
+export function PromptField({
+  path,
+  value,
+  onChange,
+  inherited,
+  disabled = false,
+}: Common<string | null> & { inherited: EffectivePrompt | undefined }) {
+  const own = value !== null;
+  const source = inherited ? LEVEL_NAMES[inherited.level] : "the next level";
+  return (
+    <>
+      <textarea
+        id={path}
+        data-path={path}
+        rows={8}
+        value={own ? value : (inherited?.text ?? "")}
+        readOnly={!own}
+        disabled={disabled}
+        aria-describedby={`${path}-source`}
+        onChange={(e) => {
+          onChange(e.target.value);
+        }}
+      />
+      <div className="row">
+        <small id={`${path}-source`} className="muted">
+          {own ? "Own text." : `Not set: the text comes from ${source}.`}
+        </small>
+        {own ? (
+          <button
+            type="button"
+            className="link"
+            disabled={disabled}
+            onClick={() => {
+              onChange(null);
+            }}
+          >
+            Use inherited text
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="link"
+            disabled={disabled || !inherited}
+            onClick={() => {
+              onChange(inherited?.text ?? "");
+            }}
+          >
+            Write own text
+          </button>
+        )}
+      </div>
+    </>
   );
 }

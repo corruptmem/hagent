@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, cast
 from aiohttp import web
 from pydantic import ValidationError
 
+from hagent_app.agents.prompts import DEFAULTS
 from hagent_app.approvals.api import SUPERVISOR_ADDRESS, USER_HEADER
 from hagent_app.http.errors import ApiError, read_json
 from hagent_app.providers.config import PROVIDERS, Provider
@@ -121,6 +122,8 @@ class SettingsApi:
                     },
                     "timeout_seconds": approvals.timeout_seconds,
                 },
+                "review_prompt": DEFAULTS["review_prompt"],
+                "summary_instructions": DEFAULTS["summary_instructions"],
             },
             "built_in_decision_models": [
                 dataclasses.asdict(m) for m in DEFAULT_DECISION_MODELS

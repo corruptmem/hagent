@@ -38,6 +38,7 @@ from aiohttp import web
 
 from hagent_app.agents import Agent, AgentDefinition, AgentReader
 from hagent_app.agents.models import AgentNotFoundError
+from hagent_app.agents.prompts import PromptSettings, effective_prompt
 from hagent_app.http.errors import ApiError
 from hagent_app.providers.meter import current_invocation
 from hagent_app.providers.prices import from_pusd
@@ -236,6 +237,8 @@ class RouterComponent:
         self._tools = tools
         self.rules: RuleStage = rules or NoRules()
         self._models = models
+        # The stored prompt texts of the settings (task-26), or None.
+        self.prompt_settings: PromptSettings | None = None
         self._ctx: AppContext | None = None
         self._reader: AgentReader | None = None
         self._config = RouterConfig()
@@ -674,7 +677,7 @@ class RouterComponent:
                 TurnInput(
                     source=request.source,
                     inputs=inputs,
-                    data=request.turn_data,
+                    data=self._turn_data(agent, request),
                     invocation_id=job.id,
                     conversation_id=request.conversation_id,
                     result_schema=request.result_schema,
@@ -716,6 +719,22 @@ class RouterComponent:
             rule_id=rule_id,
             rule_version=rule_version,
         )
+
+    def _turn_data(self, agent: Agent, request: InvocationRequest) -> dict[str, Any]:
+        """The caller data of the turn.
+
+        A review invocation with no text gets the effective review prompt of
+        the agent as its request text (design section 14). This covers each
+        review: the review schedule, extra reviews of the ``self`` tools and
+        the review after a change of instructions. The schedule data and the
+        review reason stay in the data.
+        """
+        data = request.turn_data
+        if request.source == "review" and request.text is None:
+            data["text"] = effective_prompt(
+                agent.definition, "review_prompt", self.prompt_settings
+            ).text
+        return data
 
     async def _inputs(
         self, agent: Agent, samples: Mapping[str, State]

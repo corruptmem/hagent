@@ -16,6 +16,7 @@ import {
   type HaUser,
   type ModelRef,
   type PriceOverride,
+  type PromptName,
   type Provider,
   type SettingName,
   type SettingValues,
@@ -33,7 +34,7 @@ import {
   formatValue,
   sameValue,
 } from "../components/defaultsContext";
-import { Checkbox, Field } from "../components/fields";
+import { Checkbox, Field, PromptField } from "../components/fields";
 import {
   Card,
   Dialog,
@@ -95,6 +96,13 @@ export function Settings() {
             key={JSON.stringify(settings.data.settings.decision_models)}
             data={settings.data}
           />
+          <PromptSettings
+            key={JSON.stringify([
+              settings.data.settings.review_prompt,
+              settings.data.settings.summary_instructions,
+            ])}
+            data={settings.data}
+          />
           <SettingsHistory data={settings.data} />
         </SettingsDefaults>
       ) : settings.isPending ? (
@@ -115,13 +123,24 @@ const SETTING_NAMES: readonly SettingName[] = [
   "genai_prices_auto_update",
   "decision_models",
   "approvals",
+  "review_prompt",
+  "summary_instructions",
+];
+
+/**
+ * Settings that inherit a built-in text when they are `null`. Such a
+ * setting is modified when its stored value is not `null`.
+ */
+const INHERITED: readonly SettingName[] = [
+  "review_prompt",
+  "summary_instructions",
 ];
 
 /** Each setting with its value in use: the stored value or the default. */
 function effective(data: SettingsResponse): SettingValues {
   const out = { ...data.settings };
   for (const name of SETTING_NAMES) {
-    if (out[name] === null) {
+    if (out[name] === null && !INHERITED.includes(name)) {
       (out as Record<string, unknown>)[name] = data.defaults[name];
     }
   }
@@ -132,8 +151,19 @@ function count(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;
 }
 
+/** The defaults for the marks: an inherited text has the default `null`. */
+function markDefaults(data: SettingsResponse): SettingValues {
+  const out = { ...data.defaults };
+  for (const name of INHERITED) {
+    (out as Record<string, unknown>)[name] = null;
+  }
+  return out;
+}
+
 /** The text of a setting value in help texts and dialogs. */
 function formatSetting(path: string, value: unknown): string | undefined {
+  if ((INHERITED as readonly string[]).includes(path) && value === null)
+    return "the built-in text";
   if (path === "embedding")
     return value ? undefined : "none (keyword search only)";
   if (path === "approvals.approvers" && Array.isArray(value))
@@ -178,7 +208,8 @@ function SettingsDefaults({
       const names = SETTING_NAMES.filter(
         (n) => !sameValue(next[n], effective(data)[n]),
       );
-      const whole = names.filter((n) => sameValue(next[n], data.defaults[n]));
+      const marks = markDefaults(data);
+      const whole = names.filter((n) => sameValue(next[n], marks[n]));
       if (whole.length === names.length) {
         return api.resetSettings({ settings: names });
       }
@@ -197,7 +228,7 @@ function SettingsDefaults({
     <DefaultsProvider
       source={{
         values: effective(data),
-        defaults: data.defaults,
+        defaults: markDefaults(data),
         apply: async (_paths, next) => {
           await reset.mutateAsync(next as SettingValues);
         },
@@ -1381,5 +1412,68 @@ function UndoDialog({
       />
       <ErrorMessage error={restore.error} />
     </Dialog>
+  );
+}
+
+// ---------------------------------------------------------------- prompts
+
+const PROMPT_FIELDS: {
+  name: PromptName;
+  label: string;
+  help: string;
+}[] = [
+  {
+    name: "review_prompt",
+    label: "Review prompt",
+    help: "The request text of each review turn. An agent definition can replace it for one agent.",
+  },
+  {
+    name: "summary_instructions",
+    label: "Summary instructions",
+    help: "The instructions of the summary model when it compacts the history of an agent. The app always adds the size limit. An agent definition can replace it for one agent.",
+  },
+];
+
+/** The review prompt and the summary instructions of all agents (task-26). */
+function PromptSettings({ data }: { data: SettingsResponse }) {
+  const patch = usePatch();
+  const [values, setValues] = useState<Record<PromptName, string | null>>({
+    review_prompt: data.settings.review_prompt,
+    summary_instructions: data.settings.summary_instructions,
+  });
+  return (
+    <FormSection
+      legend="Prompts"
+      paths={["review_prompt", "summary_instructions"]}
+    >
+      <p className="help">
+        Each text replaces the built-in default for all agents. When a text is
+        not set, the agents use the built-in default.
+      </p>
+      {PROMPT_FIELDS.map(({ name, label, help }) => (
+        <Field key={name} path={name} label={label} help={help}>
+          <PromptField
+            path={name}
+            value={values[name]}
+            inherited={{ text: data.defaults[name] ?? "", level: "default" }}
+            onChange={(value) => {
+              setValues((current) => ({ ...current, [name]: value }));
+            }}
+          />
+        </Field>
+      ))}
+      <SettingsError error={patch.error} />
+      <button
+        type="button"
+        className="primary"
+        disabled={patch.isPending}
+        aria-busy={patch.isPending}
+        onClick={() => {
+          patch.mutate(values);
+        }}
+      >
+        Save prompts
+      </button>
+    </FormSection>
   );
 }
