@@ -1,11 +1,11 @@
 ---
 id: TASK-24
 title: Single append-only agent history with compaction epochs
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-21 20:55'
-updated_date: '2026-11-21 22:29'
+updated_date: '2026-11-21 22:30'
 labels:
   - app
 dependencies: []
