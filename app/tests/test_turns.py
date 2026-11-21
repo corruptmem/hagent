@@ -1590,3 +1590,18 @@ async def test_the_epoch_summary_uses_the_effective_instructions(h: Harness) -> 
     entries = await TurnHistory(h.db).entries(agent.id, 4)
     assert entries[0].kind == "summary"
     assert "[cut: 600 more characters]" in entries[0].text
+
+
+async def test_a_review_prompt_is_the_request_text_of_the_turn(h: Harness) -> None:
+    """Task-26 AC2: the prompt is the request, not caller data."""
+    agent = await make_agent(h)
+    chat = Script(default=text("report"))
+    run = runner(h, Models(chat))
+    data = {"text": "Review now.", "review": {"reason": "instructions_changed"}}
+    result = await run.run_turn(agent, TurnInput("review", data=data))
+    assert result.ok
+    prompt = chat.calls[0].user_prompt
+    assert 'Request text: "Review now."' in prompt
+    [caller] = [line for line in prompt.splitlines() if "Caller data" in line]
+    assert "Review now." not in caller
+    assert '"reason":"instructions_changed"' in caller
