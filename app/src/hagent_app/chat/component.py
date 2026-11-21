@@ -22,6 +22,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import Callable, Iterable
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
@@ -119,13 +120,29 @@ class ChatComponent:
     # ------------------------------------------------------------ actions
 
     async def new_conversation(self, agent_id: str) -> str:
-        """Make the ID of a new conversation. The agent must be on."""
+        """Make and record the ID of a new conversation. The agent must be on."""
         await self.enabled_agent(agent_id)
-        return uuid.uuid4().hex
+        conversation_id = uuid.uuid4().hex
+        created = datetime.now(UTC).isoformat()
+        await self.db().run(
+            lambda c: queries.create_conversation(c, agent_id, conversation_id, created)
+        )
+        return conversation_id
 
     async def send(self, agent_id: str, conversation_id: str, text: str) -> str:
         """Submit one chat message. Return the invocation ID at once."""
         await self.enabled_agent(agent_id)
+        known = await self.db().run(
+            lambda c: queries.conversation_known(c, agent_id, conversation_id)
+        )
+        if not known:
+            # Only IDs that ``new_conversation`` made open a conversation
+            # queue (security review 2, L1).
+            raise ApiError(
+                404,
+                "conversation_not_found",
+                "start a conversation first; the app did not make this ID",
+            )
         foreign = await self.db().run(
             lambda c: queries.foreign_conversation(c, agent_id, conversation_id)
         )

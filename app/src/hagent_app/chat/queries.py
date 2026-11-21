@@ -203,14 +203,23 @@ def conversation_messages(
     return messages
 
 
-def conversation_exists(
+def create_conversation(
+    conn: sqlite3.Connection, agent_id: str, conversation_id: str, created_at: str
+) -> None:
+    """Record a conversation ID that the app made for the agent."""
+    conn.execute(
+        "INSERT INTO chat_conversations (id, agent_id, created_at) VALUES (?, ?, ?)",
+        (conversation_id, agent_id, created_at),
+    )
+
+
+def conversation_known(
     conn: sqlite3.Connection, agent_id: str, conversation_id: str
 ) -> bool:
-    """True if the agent has a chat message with this conversation ID."""
+    """True if the app made this conversation ID for this agent."""
     row = conn.execute(
-        "SELECT 1 FROM invocations WHERE agent_id = ? AND source = ?"
-        " AND conversation_id = ? LIMIT 1",
-        (agent_id, CHAT_SOURCE, conversation_id),
+        "SELECT 1 FROM chat_conversations WHERE id = ? AND agent_id = ?",
+        (conversation_id, agent_id),
     ).fetchone()
     return row is not None
 

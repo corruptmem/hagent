@@ -416,8 +416,10 @@ runs one real turn from the chat screen of an agent.
 
 A chat conversation is a series of agent turns, as an Assist conversation
 is: the same tools, scopes, approvals, budget, history and knowledge
-stores. Each conversation has its own queue (section 9.6). Rules do not
-answer chat messages. The chat does not need the Assist setting of the
+stores. The app makes each chat conversation ID. Each conversation has its
+own queue (section 9.6), and a router option caps the busy chat
+conversations of one agent (default 3). Rules do not answer chat
+messages. The chat does not need the Assist setting of the
 definition, because only HA administrators reach the management UI
 (section 6.1). The chat screen shows the reply, the tool calls, the cost,
 the status and a link to the trace of each message. Only the management

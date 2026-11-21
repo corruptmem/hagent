@@ -517,10 +517,17 @@ scopes, approvals, budget, history and knowledge stores of the agent.
 Rules do not answer a chat message. The integration link refuses the
 source `chat`, so only these routes make chat turns.
 
-The app derives a conversation from its invocations. It keeps no other
-conversation record. The turn of each message goes into the one history
-of the agent (design section 13.1), so a later epoch keeps the latest
-messages of the conversation in full.
+The app makes each conversation ID and records it for the agent ("Start a
+conversation"). A message is accepted only for such an ID, so a client
+cannot open a new conversation queue with an ID of its own. The list and
+the messages of a conversation come from its invocations. The turn of each
+message goes into the one history of the agent (design section 13.1), so a
+later epoch keeps the latest messages of the conversation in full.
+
+Each chat conversation has its own queue, outside the concurrency mode of
+the agent. The router option `router.chat_max_lanes` (default 3) caps the
+chat conversations of one agent that have queued or running messages at
+the same time.
 
 An approval request of a chat turn has the channel `chat` (see "Approval
 request object"). The app sends no notification for it. The chat shows it
@@ -554,8 +561,8 @@ to 100. The default is 20.
 `POST api/agents/{id}/chat/conversations`
 
 Returns status 201 with a new conversation ID: `{"id": "<32 hex>",
-"messages": []}`. The conversation shows in the list after its first
-message.
+"messages": []}`. The app records the ID for the agent. The conversation
+shows in the list after its first message.
 
 #### Read a conversation
 
@@ -637,10 +644,13 @@ returns at once with status 202:
 The turn runs in the background. The `invocations` change events and
 "Read a conversation" show its progress.
 
-Errors: 400 `invalid_body`; 404 `agent_not_found`; 409 `agent_off`; 409
-`conversation_not_chat` when the conversation ID belongs to another agent
-or to another source (for example Assist); 429 `queue_full` when the queue
-of the conversation is full; 503 `not_ready`.
+Errors: 400 `invalid_body`; 404 `agent_not_found`; 404
+`conversation_not_found` when "Start a conversation" did not make this ID
+for this agent; 409 `agent_off`; 409 `conversation_not_chat` when another
+source (for example Assist) uses the conversation ID; 429 `queue_full`
+when the queue of the conversation is full, or when the message would
+make more than `router.chat_max_lanes` chat conversations of the agent
+busy; 503 `not_ready`.
 
 #### Run a review now
 

@@ -23,12 +23,18 @@ from hagent_app.agents import Agent
 from hagent_app.app import App, default_components
 from hagent_app.chat import ChatComponent
 from hagent_app.chat import queries as chat_queries
-from hagent_app.config import Config
+from hagent_app.config import Config, ConfigError
 from hagent_app.http import HttpServer
 from hagent_app.link.protocol import LinkError, parse_invoke
 from hagent_app.providers.errors import BudgetExceededError
 from hagent_app.providers.meter import current_purpose
-from hagent_app.router import NoRules, RouterComponent, RuleOutcome, RuleRequest
+from hagent_app.router import (
+    NoRules,
+    RouterComponent,
+    RouterConfig,
+    RuleOutcome,
+    RuleRequest,
+)
 from hagent_app.router.models import InvocationRequest
 from hagent_app.tools import StateView
 from hagent_app.turns import TurnHistory, TurnInput, TurnResult, TurnRunner
@@ -298,8 +304,8 @@ async def test_conversations_of_other_agents_stay_apart(env: Env) -> None:
         env.url(other.id, f"/conversations/{conversation}/messages"),
         {"text": "hijack"},
     )
-    assert status == 409
-    assert body["error"]["code"] == "conversation_not_chat"
+    assert status == 404
+    assert body["error"]["code"] == "conversation_not_found"
 
 
 async def test_chat_never_writes_into_an_assist_conversation(env: Env) -> None:
@@ -309,6 +315,10 @@ async def test_chat_never_writes_into_an_assist_conversation(env: Env) -> None:
         InvocationRequest(agent.id, "assist", text="hi", conversation_id=conversation)
     )
     await handle.result()
+    # Even an ID in the chat table never joins an Assist conversation.
+    await env.a.h.db.run(
+        lambda c: chat_queries.create_conversation(c, agent.id, conversation, "t")
+    )
     status, body = await env.post(
         env.url(agent.id, f"/conversations/{conversation}/messages"), {"text": "x"}
     )
@@ -694,3 +704,81 @@ async def test_repeated_review_requests_queue_one_review(env: Env) -> None:
         ).fetchone()[0]
     )
     assert count == 1
+
+
+# ------------------------------------------------- security review 2, L1
+
+
+async def test_send_refuses_a_conversation_id_that_create_did_not_make(
+    env: Env,
+) -> None:
+    agent = await env.agent()
+    for made_up in (uuid.uuid4().hex, "f" * 32):
+        status, body = await env.post(
+            env.url(agent.id, f"/conversations/{made_up}/messages"),
+            {"text": "hello"},
+        )
+        assert status == 404
+        assert body["error"]["code"] == "conversation_not_found"
+    # Nothing ran and no queue opened.
+    assert env.model.calls == []
+    rows = await env.a.h.db.run(
+        lambda c: c.execute("SELECT COUNT(*) FROM invocations").fetchone()[0]
+    )
+    assert rows == 0
+    # An ID from create works.
+    conversation = await env.new(agent)
+    await env.send(agent, conversation, "hello")
+    await env.wait_status(agent, conversation, lambda s: s == "ok")
+
+
+async def test_busy_chat_conversations_of_an_agent_are_capped(env: Env) -> None:
+    agent = await env.agent(concurrency={"mode": "single"})
+    # Each turn calls a tool that needs approval, so each lane stays busy.
+    env.model.default = tool("ha.call_service", CALL, "c1")
+    service = env.a.approvals.service()
+    conversations = [await env.new(agent) for _ in range(4)]
+    for conversation in conversations[:3]:
+        await env.send(agent, conversation, "turn on")
+    await wait_until(lambda: len(service._waiters) == 3)
+    # A fourth busy conversation is refused (default limit 3).
+    status, body = await env.post(
+        env.url(agent.id, f"/conversations/{conversations[3]}/messages"),
+        {"text": "turn on"},
+    )
+    assert status == 429
+    assert body["error"]["code"] == "queue_full"
+    # A busy conversation still takes a message: it only queues.
+    status, _ = await env.post(
+        env.url(agent.id, f"/conversations/{conversations[0]}/messages"),
+        {"text": "and again"},
+    )
+    assert status == 202
+    # Another agent has its own limit.
+    other = await env.agent(name="Other")
+    free = await env.new(other)
+    env.model.default = text("ok")
+    await env.send(other, free, "hello")
+    await env.wait_status(other, free, lambda s: s == "ok")
+    # When a lane frees, a new conversation is accepted again.
+    for waiter_id in list(service._waiters):
+        await service.answer(waiter_id, "reject", APPROVER, "api")
+    env.model.default = text("done")
+    await wait_until(lambda: not service._waiters)
+    for _ in range(200):
+        status, body = await env.post(
+            env.url(agent.id, f"/conversations/{conversations[3]}/messages"),
+            {"text": "turn on"},
+        )
+        if status == 202:
+            break
+        await asyncio.sleep(0.02)
+    assert status == 202
+
+
+def test_chat_lane_limit_option_is_checked() -> None:
+    assert RouterConfig().chat_max_lanes == 3
+    assert RouterConfig(chat_max_lanes=1).chat_max_lanes == 1
+    for bad in (0, -1, True, "3"):
+        with pytest.raises(ConfigError):
+            RouterConfig(chat_max_lanes=bad)  # type: ignore[arg-type]
