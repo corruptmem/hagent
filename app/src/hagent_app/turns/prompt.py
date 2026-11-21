@@ -139,6 +139,8 @@ class BaseParts:
     items: Mapping[str, Mapping[str, str]] | None = None
     files: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
     main_file_requests: tuple[MainFileRequest, ...] = ()
+    # The kinds of ``items`` whose read failed. Their state stays as it was.
+    unread: tuple[str, ...] = ()
 
     def hashes(self) -> dict[str, str]:
         """The hash of each settings part: instructions, definition, stores."""
@@ -240,6 +242,7 @@ class PromptBuilder:
             if s.main_file_chars is not None
             and s.main_file_chars >= limit * self._config.main_file_warn_fraction
         )
+        items, unread = await self._items(ctx)
         return BaseParts(
             instructions=definition.instructions.strip(),
             scopes=_scopes(definition),
@@ -247,9 +250,10 @@ class PromptBuilder:
             memory=definition.tools.enabled("memory"),
             store_settings=settings,
             stores=tuple(stores),
-            items=await self._items(ctx),
+            items=items,
             files=files,
             main_file_requests=requests,
+            unread=unread,
         )
 
     async def build(  # noqa: PLR0913
@@ -369,21 +373,25 @@ class PromptBuilder:
 
     # ------------------------------------- rules, schedules, subscriptions
 
-    async def _items(self, ctx: ToolContext) -> dict[str, dict[str, str]] | None:
+    async def _items(
+        self, ctx: ToolContext
+    ) -> tuple[dict[str, dict[str, str]] | None, tuple[str, ...]]:
         if not ctx.definition.tools.enabled("self"):
-            return None
+            return None, ()
         found: dict[str, dict[str, str]] = {}
+        unread: list[str] = []
         for kind in _STATE_KINDS:
             result = await self._executor.execute(ctx, "self.list", {"kind": kind})
             if not result.ok or not isinstance(result.data, list):
                 found[kind] = {}
+                unread.append(kind)
                 continue
             found[kind] = {
                 str(i.get("id")): clip(dumps(_identity(i)), _STATE_LINE_MAX)
                 for i in result.data
                 if isinstance(i, Mapping)
             }
-        return found
+        return found, tuple(unread)
 
     # ------------------------------------------------------------ recall
 

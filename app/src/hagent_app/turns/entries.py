@@ -91,6 +91,9 @@ def update_lines(old: Mapping[str, Any], parts: BaseParts, limit: int) -> list[s
     lines: list[str] = []
     old_items: Mapping[str, Mapping[str, str]] = old.get("items") or {}
     for kind in ("rule", "schedule", "subscription"):
+        if kind in parts.unread:
+            # A failed read is no change: the state stays as it was.
+            continue
         before = old_items.get(kind) or {}
         after = new["items"].get(kind) or {}
         for item_id in sorted(set(before) | set(after)):
@@ -122,6 +125,16 @@ def update_lines(old: Mapping[str, Any], parts: BaseParts, limit: int) -> list[s
         elif store["main"] is None and before.get("main") is not None:
             lines.append(f"- store {store['name']}: the main file {MAIN_FILE} is gone")
     return lines
+
+
+def next_state(old: Mapping[str, Any], parts: BaseParts) -> dict[str, Any]:
+    """The new state of the epoch: the state of ``parts``, with the old
+    value of each part whose read failed."""
+    state = parts.state()
+    old_items: Mapping[str, Any] = old.get("items") or {}
+    for kind in parts.unread:
+        state["items"][kind] = dict(old_items.get(kind) or {})
+    return state
 
 
 def update_entry(lines: Sequence[str], at: str) -> str:

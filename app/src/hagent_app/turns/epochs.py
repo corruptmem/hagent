@@ -35,7 +35,12 @@ from typing import Any
 
 from hagent_app.agents.models import Agent
 from hagent_app.turns.config import TurnsConfig
-from hagent_app.turns.entries import summary_entry, update_entry, update_lines
+from hagent_app.turns.entries import (
+    next_state,
+    summary_entry,
+    update_entry,
+    update_lines,
+)
 from hagent_app.turns.history import NewEntry, TurnHistory, now_iso
 from hagent_app.turns.models import EpochReason, EpochRecord, HistoryEntry
 from hagent_app.turns.prompt import BaseParts
@@ -296,7 +301,7 @@ class EpochManager:
             agent.id,
             current.epoch,
             NewEntry("update", update_entry(lines, now_iso())),
-            parts.state(),
+            next_state(current.state, parts),
         )
 
     async def _queue_review(

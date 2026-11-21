@@ -1262,3 +1262,25 @@ async def test_component_start_epoch_is_the_manual_compaction(
     change = await turns.start_epoch(agent)
     assert change.epoch == 2 and change.reasons == ("manual",)
     await turns.stop()
+
+
+async def test_a_failed_state_read_is_no_change(h: Harness) -> None:
+    """A failed self.list keeps the old state: no 'removed' update entry."""
+    agent = await make_agent(h, tools__self=True)
+    fail = {"on": False}
+
+    async def list_items(agent_id: str, kind: str) -> list[dict[str, Any]]:
+        if fail["on"]:
+            msg = "db locked"
+            raise RuntimeError(msg)
+        return [{"id": "r1", "name": "warm"}] if kind == "rule" else []
+
+    h.agent_state.list_items = list_items  # type: ignore[method-assign]
+    chat = Script(default=text("ok"))
+    run = runner(h, Models(chat))
+    await run.run_turn(agent, TurnInput("invoke"))
+    fail["on"] = True
+    await run.run_turn(agent, TurnInput("invoke"))
+    fail["on"] = False
+    await run.run_turn(agent, TurnInput("invoke"))
+    assert all("Update" not in e for e in chat.calls[-1].history)
