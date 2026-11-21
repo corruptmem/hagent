@@ -1,9 +1,11 @@
 ---
 id: TASK-26
 title: Overridable summary instructions and a default review prompt
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-11-21 21:03'
+updated_date: '2026-11-21 22:52'
 labels:
   - app
   - frontend
@@ -44,3 +46,15 @@ This task gives both prompts a built-in default, an installation-wide setting th
 - [ ] #9 Design sections 5, 13.1 and 14 and docs/api.md describe both prompts and the three levels
 - [ ] #10 Tests cover each level and the fallback order for both prompts; tests do not call a provider API
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. New module agents/prompts.py: built-in default review prompt and summary instructions, the names, the three levels (agent, settings, default) and one resolver that returns the effective text and its level.
+2. Definition: review.prompt and a new summary.instructions section (optional text, at most 20000 characters, blank means not set). A change makes a new version through the existing path.
+3. Settings: review_prompt and summary_instructions in SETTING_NAMES and SettingsPatch; GET api/settings defaults show the built-in text; SettingsComponent.prompt_text(name).
+4. Runtime: TurnsComponent and the router get a prompt-settings source. The router puts the effective review prompt into the turn data text of every review invocation (scheduler, self-tool extra reviews, review after an instruction change). The epoch summary uses the effective summary instructions; the runtime appends the size limit sentence and clip() enforces the limit, also for custom text.
+5. API: the agent object and GET api/agents/defaults gain prompts.{review_prompt,summary_instructions} = {text, level}.
+6. Frontend: settings screen and definition form fields that set, clear and show the default text; update the defaults fixture.
+7. Docs: design 7.1, 7.2, 13.1, 14 (and section 5 check), docs/api.md. Tests for each level and fallback for both prompts.
+<!-- SECTION:PLAN:END -->
