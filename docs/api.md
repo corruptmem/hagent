@@ -1451,7 +1451,8 @@ The token fields are the sums of the provider calls of the invocation:
   - `price_table`: the meter computed the cost from the price table.
   - `reserved`: no price was known, so the reserved amount
     (`reserved_usd`) counts.
-  - `none`: the call failed before it used tokens.
+  - `none`: no usage is known and the reservation did not count, for
+    example a call that failed before the provider answered.
 - `price_source` is the price table entry that the meter used:
   `override`, `openrouter` or `genai-prices:<provider>`. `price_version`
   is the version of that entry, or `null`.

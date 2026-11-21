@@ -39,10 +39,12 @@ describe("invocation trace", () => {
       screen.getByRole("heading", { name: "Cost: $0.0012" }),
     ).toBeInTheDocument();
     expect(screen.getByText(/600 cached read/)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Cost difference")).not.toBeInTheDocument();
   });
 
   it("shows tokens, rates, cost by type, cache hit ratio and cost source", async () => {
     const trace = makeTrace({
+      cost: { ...makeTrace().cost, total_usd: 0.0031, unpriced_calls: 1 },
       provider_calls: [
         makeProviderCall(),
         makeProviderCall({
@@ -81,7 +83,11 @@ describe("invocation trace", () => {
     expect(totalRows[0]).toHaveTextContent("Uncached input300$0.00060");
     expect(totalRows[1]).toHaveTextContent("Cache read600$0.00030");
     expect(totalRows[3]).toHaveTextContent("Output40$0.00032");
-    expect(totalRows[4]).toHaveTextContent("Total$0.0012");
+    expect(totalRows[4]).toHaveTextContent("Price table total$0.0012");
+    expect(totalRows[5]).toHaveTextContent("Cost that counts$0.0031");
+    expect(screen.getByLabelText("Cost difference")).toHaveTextContent(
+      "1 calls have a cost reported by the provider, and 1 calls had no price",
+    );
 
     const table = screen.getByRole("table", { name: "Provider calls" });
     const headers = within(table)

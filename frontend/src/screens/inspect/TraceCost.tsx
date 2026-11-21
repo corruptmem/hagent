@@ -93,6 +93,11 @@ function callLabel(call: ProviderCall): string {
  */
 export function TraceCost({ trace }: { trace: Trace }) {
   const { cost, provider_calls: calls } = trace;
+  const priceTableTotal = TYPES.reduce((sum, t) => sum + cost.costs[t.type], 0);
+  const reported = calls.filter((c) => c.cost_source === "provider").length;
+  // Compare in pico-USD, the unit of the meter.
+  const differs =
+    Math.round(priceTableTotal * 1e12) !== Math.round(cost.total_usd * 1e12);
   return (
     <Card title={`Cost: ${formatUsd(cost.total_usd)}`}>
       <p className="muted">
@@ -109,7 +114,7 @@ export function TraceCost({ trace }: { trace: Trace }) {
                 <tr>
                   <th>Token type</th>
                   <th>Tokens</th>
-                  <th>Cost</th>
+                  <th>Price table cost</th>
                 </tr>
               </thead>
               <tbody>
@@ -121,17 +126,24 @@ export function TraceCost({ trace }: { trace: Trace }) {
                   </tr>
                 ))}
                 <tr>
-                  <th scope="row">Total</th>
+                  <th scope="row">Price table total</th>
+                  <td />
+                  <td>{formatUsd(priceTableTotal)}</td>
+                </tr>
+                <tr>
+                  <th scope="row">Cost that counts</th>
                   <td />
                   <td>{formatUsd(cost.total_usd)}</td>
                 </tr>
               </tbody>
             </table>
           </TableWrap>
-          {cost.unpriced_calls > 0 ? (
-            <p className="muted">
-              {cost.unpriced_calls} calls had no price, so the costs by token
-              type do not include them.
+          {differs ? (
+            <p className="muted" aria-label="Cost difference">
+              The cost that counts is not the price table total: {reported}{" "}
+              calls have a cost reported by the provider, and{" "}
+              {cost.unpriced_calls} calls had no price (the reserved amount
+              counts). The Source column of each call gives the detail.
             </p>
           ) : null}
           <TableWrap>
