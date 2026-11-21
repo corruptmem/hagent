@@ -102,6 +102,7 @@ every default value.
 | `models.chat` | model | (needed) | |
 | `models.decision` | model or `null` | `null` | |
 | `models.summary` | model or `null` | `null` | `null` means: use `models.chat`. |
+| `models.review` | model or `null` | `null` | The model for review turns. `null` means: use `models.chat`. |
 | `inputs.entities` | list of entity IDs | `[]` | |
 | `inputs.devices` | list of device IDs | `[]` | |
 | `outputs` | list of entity IDs | `[]` | |
