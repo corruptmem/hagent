@@ -648,10 +648,11 @@ of the conversation is full; 503 `not_ready`.
 
 Submits one invocation with the source `review` (design section 14).
 Returns status 202 with `{"invocation_id": "<32 hex>"}`. The caller data
-holds `{"review": {"reason": "manual", "requested_at": "<time>"}}`. The
-review waits as a follow-up (design section 13.1): it never cancels
-running work, a busy agent never refuses it, and the mode `restart` never
-cancels it. "Read an invocation trace" shows its status and trace.
+holds `{"review": {"reason": "manual"}}`. The review waits as a follow-up
+(design section 13.1): it never cancels running work, a busy agent never
+refuses it, and the mode `restart` never cancels it. While a manual review
+of the agent is queued or running, a new request returns the ID of that
+review and queues no other one. "Read an invocation trace" shows its status and trace.
 
 #### Compact now
 

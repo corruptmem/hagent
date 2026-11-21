@@ -22,7 +22,6 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import Callable, Iterable
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
@@ -151,13 +150,15 @@ class ChatComponent:
         """Submit a review invocation now. Return the invocation ID.
 
         The review waits as a follow-up: it never cancels running work, and
-        a busy agent never refuses it (design section 13.1).
+        a busy agent never refuses it (design section 13.1). While a manual
+        review is queued or running, a new request returns its ID.
         """
         await self.enabled_agent(agent_id)
-        requested = datetime.now(UTC).isoformat()
+        # The data is the same for each request. The router keeps one
+        # queued or running copy, so repeated clicks queue one review.
         follow_up = FollowUp(
             "review",
-            {"review": {"reason": "manual", "requested_at": requested}},
+            {"review": {"reason": "manual"}},
             {"review": "manual", "chat": True},
         )
         handle = await self._submit(

@@ -22,11 +22,13 @@ from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import Agent
 from hagent_app.app import App, default_components
 from hagent_app.chat import ChatComponent
+from hagent_app.chat import queries as chat_queries
 from hagent_app.config import Config
 from hagent_app.http import HttpServer
 from hagent_app.link.protocol import LinkError, parse_invoke
 from hagent_app.providers.errors import BudgetExceededError
-from hagent_app.router import RouterComponent, RuleOutcome, RuleRequest
+from hagent_app.providers.meter import current_purpose
+from hagent_app.router import NoRules, RouterComponent, RuleOutcome, RuleRequest
 from hagent_app.router.models import InvocationRequest
 from hagent_app.tools import StateView
 from hagent_app.turns import TurnHistory, TurnInput, TurnResult, TurnRunner
@@ -57,6 +59,33 @@ class RealTurns:
         return await self.runner.start_epoch(agent)
 
 
+class MeteredModels(Models):
+    """Models that record the agent ID of each model and the call purpose.
+
+    The app model factory meters each call against the budget of this
+    agent (``ProvidersComponent.chat_model``); the meter records the purpose.
+    """
+
+    def __init__(self, chat: Script, summary: Script) -> None:
+        super().__init__(chat, summary)
+        self.agents: list[tuple[str, str]] = []
+        self.purposes: list[str | None] = []
+        inner = summary.default
+
+        def reply(call: Call) -> ModelResponse:
+            self.purposes.append(current_purpose.get())
+            assert summary_reply[0] is not None
+            return summary_reply[0](call)
+
+        summary_reply = [inner]
+        self.summary_reply = summary_reply
+        summary.default = reply
+
+    def __call__(self, ref: Any, agent_id: str) -> Any:
+        self.agents.append((ref.model, agent_id))
+        return super().__call__(ref, agent_id)
+
+
 class CountingRules:
     """A rule stage that would answer everything. Chat must never ask it."""
 
@@ -73,6 +102,7 @@ class Env:
     a: ApprovalEnv
     model: Script
     summary: Script
+    models: MeteredModels
     router: RouterComponent
     rules: CountingRules
     client: TestClient[Any, Any]
@@ -145,7 +175,8 @@ async def chat_env(tmp_path: Path, **options: Any) -> AsyncIterator[Env]:
         model = Script(default=text("default reply"))
         summary = Script(default=text("SUMMARY"))
         history = TurnHistory(h.db)
-        runner = TurnRunner(lambda: h.executor, history, Models(model, summary))
+        models = MeteredModels(model, summary)
+        runner = TurnRunner(lambda: h.executor, history, models)
         turns = RealTurns(runner, history)
         rules = CountingRules()
         router = RouterComponent(turns, rules=rules)
@@ -161,7 +192,7 @@ async def chat_env(tmp_path: Path, **options: Any) -> AsyncIterator[Env]:
             await router.start(a.ctx)
             await chat.start(a.ctx)
             try:
-                yield Env(a, model, summary, router, rules, client)
+                yield Env(a, model, summary, models, router, rules, client)
             finally:
                 await chat.stop()
                 await router.stop()
@@ -511,7 +542,7 @@ async def test_compact_now_starts_an_epoch_and_traces_the_summary(env: Env) -> N
     conversation = await env.new(agent)
     await env.send(agent, conversation, "remember the blue lamp")
     await env.wait_status(agent, conversation, lambda s: s == "ok")
-    env.summary.default = text("The person asked about the blue lamp.")
+    env.models.summary_reply[0] = text("The person asked about the blue lamp.")
     status, change = await env.post(env.url(agent.id, "/compact"))
     assert status == 200, change
     assert change["epoch"] == 2
@@ -519,6 +550,9 @@ async def test_compact_now_starts_an_epoch_and_traces_the_summary(env: Env) -> N
     assert change["reasons"] == ["manual"]
     assert change["summary"] == "The person asked about the blue lamp."
     assert change["model"] == "openai/summary-model"
+    # The summary call is metered for this agent with the purpose "summary".
+    assert ("summary-model", agent.id) in env.models.agents
+    assert env.models.purposes == ["summary"]
     # No turn shows the epoch yet.
     status, epoch = await env.get(env.url(agent.id, "/epochs/2"))
     assert status == 200
@@ -569,7 +603,9 @@ async def test_compact_now_refused_by_the_budget(env: Env) -> None:
     conversation = await env.new(agent)
     await env.send(agent, conversation, "hello")
     await env.wait_status(agent, conversation, lambda s: s == "ok")
-    env.summary.default = raises(BudgetExceededError("the budget is spent", "agent"))
+    env.models.summary_reply[0] = raises(
+        BudgetExceededError("the budget is spent", "agent")
+    )
     status, body = await env.post(env.url(agent.id, "/compact"))
     assert status == 409
     assert body["error"]["code"] == "budget_exceeded"
@@ -584,7 +620,7 @@ async def test_compact_now_reports_a_failed_summary(env: Env) -> None:
     conversation = await env.new(agent)
     await env.send(agent, conversation, "hello")
     await env.wait_status(agent, conversation, lambda s: s == "ok")
-    env.summary.default = raises(RuntimeError("summary model down"))
+    env.models.summary_reply[0] = raises(RuntimeError("summary model down"))
     status, body = await env.post(env.url(agent.id, "/compact"))
     assert status == 502
     assert body["error"]["code"] == "compaction_failed"
@@ -623,3 +659,38 @@ async def test_default_app_guards_every_chat_route(
                     assert (await resp.json())["error"]["code"] == "forbidden"
     finally:
         await app.stop()
+
+
+async def test_long_conversation_shows_the_newest_messages(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(chat_queries, "MAX_MESSAGES", 2)
+    agent = await env.agent()
+    conversation = await env.new(agent)
+    for text_ in ("one", "two", "three"):
+        await env.send(agent, conversation, text_)
+        await env.wait_status(agent, conversation, lambda s: s == "ok")
+    messages = await env.messages(agent, conversation)
+    assert [m["text"] for m in messages] == ["two", "three"]
+
+
+async def test_repeated_review_requests_queue_one_review(env: Env) -> None:
+    agent = await env.agent()
+    # An invocation that waits for approval keeps the agent queue busy, so
+    # the review waits behind it. No rule answers that invocation.
+    env.router.rules = NoRules()
+    env.model.replies = [tool("ha.call_service", CALL, "c1"), text("done")]
+    busy = await env.router.submit(InvocationRequest(agent.id, "invoke"))
+    await wait_until(lambda: bool(env.a.approvals.service()._waiters))
+    status, first = await env.post(env.url(agent.id, "/review"))
+    assert status == 202
+    status, second = await env.post(env.url(agent.id, "/review"))
+    assert status == 202
+    assert second["invocation_id"] == first["invocation_id"]
+    await env.router.cancel(busy.invocation_id)
+    count = await env.a.h.db.run(
+        lambda c: c.execute(
+            "SELECT COUNT(*) FROM invocations WHERE source = 'review'"
+        ).fetchone()[0]
+    )
+    assert count == 1

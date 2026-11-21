@@ -101,10 +101,13 @@ def conversation_messages(
     the agent, its status, the tool calls of its turns, its cost and its
     approval requests.
     """
+    # The newest MAX_MESSAGES messages, so that a new message and its
+    # approval card always show, then in time order.
     rows = conn.execute(
-        "SELECT * FROM invocations WHERE agent_id = ? AND source = ?"
-        " AND conversation_id = ? AND dry_run = 0"
-        " ORDER BY created_at, rowid LIMIT ?",
+        "SELECT * FROM (SELECT *, rowid AS row_order FROM invocations"
+        " WHERE agent_id = ? AND source = ? AND conversation_id = ?"
+        " AND dry_run = 0 ORDER BY created_at DESC, rowid DESC LIMIT ?)"
+        " ORDER BY created_at, row_order",
         (agent_id, CHAT_SOURCE, conversation_id, MAX_MESSAGES),
     ).fetchall()
     ids = [r["id"] for r in rows]
