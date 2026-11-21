@@ -86,6 +86,20 @@ def token_usage(usage: RequestUsage) -> TokenUsage:
         cache_read_tokens=usage.cache_read_tokens,
         cache_write_tokens=usage.cache_write_tokens,
         output_tokens=usage.output_tokens,
+        reasoning_tokens=reasoning_tokens(usage),
+    )
+
+
+def reasoning_tokens(usage: RequestUsage) -> int:
+    """The reasoning tokens of a request (part of the output tokens).
+
+    Pydantic AI puts OpenAI ``output_tokens_details.reasoning_tokens`` and
+    OpenRouter ``completion_tokens_details.reasoning_tokens`` in
+    ``details["reasoning_tokens"]``. Some models fill
+    ``output_reasoning_tokens``.
+    """
+    return usage.output_reasoning_tokens or int(
+        usage.details.get("reasoning_tokens", 0)
     )
 
 

@@ -64,6 +64,7 @@ from pydantic_ai_harness.warn_on_cache_busts import WarnOnCacheBusts
 from hagent_app.agents.definition import ModelRef
 from hagent_app.agents.models import Agent
 from hagent_app.providers.errors import BudgetExceededError, ProviderError
+from hagent_app.providers.meter import current_purpose
 from hagent_app.tools import StateView, ToolContext, ToolExecutor
 from hagent_app.tools.base import ToolSpec
 from hagent_app.turns.config import TurnsConfig
@@ -145,7 +146,20 @@ class TurnRunner:
 
         ``states`` replaces the state cache for the tools of this turn. A
         test invocation gives its sample states here.
+
+        The meter records the chat calls of the turn with the purpose
+        ``review`` for a review turn, else ``turn``.
         """
+        review = turn.source == "review" or review_epoch(turn.data) is not None
+        token = current_purpose.set("review" if review else "turn")
+        try:
+            return await self._run_turn(agent, turn, states)
+        finally:
+            current_purpose.reset(token)
+
+    async def _run_turn(
+        self, agent: Agent, turn: TurnInput, states: StateView | None
+    ) -> TurnResult:
         executor = self._executor()
         if states is not None:
             executor = executor.with_states(states)

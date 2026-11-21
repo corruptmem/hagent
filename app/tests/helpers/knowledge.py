@@ -65,7 +65,7 @@ class FakeEmbeddings:
     # Agents whose budget refuses each call.
     over_budget: set[str] = field(default_factory=set)
 
-    async def embed(
+    async def embed(  # noqa: PLR0913
         self,
         provider: Provider,
         model: str,
@@ -73,7 +73,9 @@ class FakeEmbeddings:
         *,
         agent_id: str | None,
         dimensions: int | None = None,
+        purpose: str = "embedding",
     ) -> EmbeddingResult:
+        del purpose
         if self.fail:
             msg = "the fake provider is down"
             raise RuntimeError(msg)
