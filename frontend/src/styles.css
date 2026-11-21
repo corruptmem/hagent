@@ -475,6 +475,25 @@ button[aria-busy="true"]::before {
   content: "";
 }
 
+/* A label that holds a visually hidden file input looks like a button.
+ * The input stays focusable, so the label shows the focus ring. */
+.button:focus-within {
+  outline: 2px solid var(--hg-color-focus);
+  outline-offset: 2px;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  border: 0;
+  white-space: nowrap;
+}
+
 .actions {
   display: inline-flex;
   flex-wrap: wrap;

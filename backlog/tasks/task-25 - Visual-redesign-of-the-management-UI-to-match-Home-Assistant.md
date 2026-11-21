@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-21 21:01'
-updated_date: '2026-11-21 22:24'
+updated_date: '2026-11-21 22:31'
 labels:
   - frontend
 dependencies: []
@@ -73,7 +73,23 @@ Real-browser check (AC #7, not through Ingress): Vite dev server with a fake API
 - Open: the check through HA Ingress in the real HA, and the live part of AC #3 (custom HA theme and its dark mode in the real HA frontend). This task must not touch the live HA.
 
 Validation: mise run check passed after the merge of impl2 (ruff, mypy, pytest 1123 passed, integration tests, frontend 106 tests including 44 theme and contrast tests). mise run smoke-app passed (UI index 200, clean stop, no ERROR lines). AC #2 is checked from screenshots against the HA frontend source values (palette, card radius and border, pill buttons, tabs, alerts, chips, dialogs); a side-by-side check with the live HA frontend is part of the open AC #7. AC #6 holds for the HA default light and dark themes. AC #3 stays open: the fake-parent tests (vitest) and the real-browser fake-parent check pass, but the live HA theme check needs the real HA.
+
+Second pass after review:
+- Fixed: the upload and replace file inputs used the hidden attribute, so the keyboard could not reach them. They now use a visually hidden class. The label button shows the focus ring through :focus-within.
+- Card now holds the trace and permission panels. fieldset and .panel keep the same card look.
+- Keyboard check on all 20 screens, light and dark, 1280 px: Tab reached every visible control and each focused control showed an outline. The only controls that Tab skips are the unchecked radios of the version compare groups (name=from, name=to). That is native radio-group behaviour: the arrow keys move inside the group.
+- Final screenshot run on the committed code: 80 shots, 0 overflow, 0 axe findings. mise run check passed again.
 <!-- SECTION:NOTES:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+author: @claude
+created: 2026-11-21 22:31
+---
+Proposal for follow-up work (not created): check each screen in the real HA through Ingress at phone and desktop width, with the default theme, a custom theme and its dark mode, and in the HA Companion app. This closes AC #3 (live part) and AC #7.
+---
+<!-- COMMENTS:END -->
 
 ## Final Summary
 

@@ -6,7 +6,13 @@ import type { Trace as TraceData, TraceTurn } from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { Json } from "./common";
 import { formatUsd, useAgentNames, when } from "./format";
-import { CodeBlock, EmptyState, Loading, TableWrap } from "../../components/ui";
+import {
+  Card,
+  CodeBlock,
+  EmptyState,
+  Loading,
+  TableWrap,
+} from "../../components/ui";
 
 /** The spec of the rule version that answered, from the rule routes. */
 function RuleSpec({
@@ -194,10 +200,9 @@ export function Trace({ invocationId }: { invocationId: string }) {
         Definition version {inv.agent_version ?? "–"}.
       </p>
       {inv.error ? <p className="error">{inv.error}</p> : null}
-      <div className="panel">
-        <h2>Inputs</h2>
+      <Card title="Inputs">
         <Json label="Request" value={inv.request} />
-      </div>
+      </Card>
       {inv.rule_id && inv.rule_version ? (
         <RuleSpec
           agentId={inv.agent_id}
@@ -209,8 +214,7 @@ export function Trace({ invocationId }: { invocationId: string }) {
         <TurnView key={turn.id} turn={turn} />
       ))}
       {trace.data.audit.length > 0 ? (
-        <div className="panel">
-          <h2>Audit rows</h2>
+        <Card title="Audit rows">
           <ul aria-label="Audit rows">
             {trace.data.audit.map((a) => (
               <li key={a.id}>
@@ -219,11 +223,10 @@ export function Trace({ invocationId }: { invocationId: string }) {
               </li>
             ))}
           </ul>
-        </div>
+        </Card>
       ) : null}
       {trace.data.trials.length > 0 ? (
-        <div className="panel">
-          <h2>Trials</h2>
+        <Card title="Trials">
           <ul>
             {trace.data.trials.map((t) => (
               <li key={t.id}>
@@ -231,11 +234,10 @@ export function Trace({ invocationId }: { invocationId: string }) {
               </li>
             ))}
           </ul>
-        </div>
+        </Card>
       ) : null}
       {trace.data.approvals.length > 0 ? (
-        <div className="panel">
-          <h2>Approvals</h2>
+        <Card title="Approvals">
           <ul>
             {trace.data.approvals.map((a) => (
               <li key={a.id}>
@@ -249,12 +251,11 @@ export function Trace({ invocationId }: { invocationId: string }) {
               </li>
             ))}
           </ul>
-        </div>
+        </Card>
       ) : null}
-      <div className="panel">
-        <h2>Result</h2>
+      <Card title="Result">
         <Json label="Result" value={inv.result} />
-      </div>
+      </Card>
       <CostView trace={trace.data} />
     </section>
   );

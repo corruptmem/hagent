@@ -245,7 +245,7 @@ function ReplaceDocument({ storeId, path }: { storeId: string; path: string }) {
           ref={input}
           type="file"
           aria-label="Replace document"
-          hidden
+          className="visually-hidden"
           onChange={(e) => {
             const file = e.target.files?.[0];
             if (file) replace.mutate(file);

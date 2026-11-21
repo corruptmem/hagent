@@ -318,7 +318,7 @@ function UploadDocument({
           type="file"
           accept={ACCEPT}
           aria-label="Upload document"
-          hidden
+          className="visually-hidden"
           onChange={(e) => {
             const file = e.target.files?.[0];
             if (file) upload.mutate(file);

@@ -5,7 +5,7 @@ import type { ScopeView } from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { AgentSelect, Json } from "./common";
 import { when } from "./format";
-import { EmptyState, TableWrap } from "../../components/ui";
+import { Card, EmptyState, TableWrap } from "../../components/ui";
 
 function Scope({
   title,
@@ -16,8 +16,7 @@ function Scope({
 }) {
   if (!scope) return null;
   return (
-    <div className="panel">
-      <h3>{title}</h3>
+    <Card title={title}>
       {scope.all ? (
         <p>Every entity (admin).</p>
       ) : (
@@ -38,7 +37,7 @@ function Scope({
           )}
         </>
       )}
-    </div>
+    </Card>
   );
 }
 
@@ -75,8 +74,7 @@ export function Permissions() {
           {data.ha.services.length > 0 ? (
             <p>Extra services: {data.ha.services.join(", ")}</p>
           ) : null}
-          <div className="panel">
-            <h3>Tools</h3>
+          <Card title="Tools">
             <ul className="chips" aria-label="Tools">
               {data.tools.map((t) => (
                 <li key={t.name} className="chip">
@@ -98,7 +96,7 @@ export function Permissions() {
               {data.approval.services.join(", ") || "none"}; entities{" "}
               {data.approval.entities.join(", ") || "none"}.
             </p>
-          </div>
+          </Card>
           <h3>Denied calls</h3>
           {data.denied.length === 0 ? (
             <EmptyState>No denied calls.</EmptyState>
