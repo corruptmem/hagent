@@ -27,6 +27,7 @@ from hagent_app.agents.prompts import (
     SUMMARY_RULES,
     summary_instructions_text,
 )
+from hagent_app.providers.meter import current_purpose
 from hagent_app.turns.models import EpochReason, HistoryEntry
 from hagent_app.turns.prompt import clip
 
@@ -86,7 +87,11 @@ async def summarize_epoch(  # noqa: PLR0913
         )
     lines.append("\nHistory of the old epoch, oldest first:\n")
     lines += [e.text for e in entries]
-    run = await model_agent.run(
-        "\n\n".join(lines), usage_limits=UsageLimits(request_limit=2)
-    )
+    token = current_purpose.set("summary")
+    try:
+        run = await model_agent.run(
+            "\n\n".join(lines), usage_limits=UsageLimits(request_limit=2)
+        )
+    finally:
+        current_purpose.reset(token)
     return clip(run.output.strip(), limit)

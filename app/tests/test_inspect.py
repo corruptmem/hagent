@@ -19,7 +19,10 @@ from hagent_app.http import HttpServer
 from hagent_app.http.events import ChangeEvent, ChangeEvents
 from hagent_app.inspection import InspectComponent
 from hagent_app.link.secret import load_or_create_secret
-from hagent_app.providers.meter import local_now
+from hagent_app.providers import CallSpec, ConfigKeySource, Meter, PriceTable
+from hagent_app.providers import ProvidersConfig as PConfig
+from hagent_app.providers.meter import current_invocation, current_purpose, local_now
+from hagent_app.providers.prices import TokenUsage
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.router.models import InvocationResult
 from hagent_app.tools import ToolContext, ToolsComponent
@@ -558,6 +561,162 @@ async def test_cost_by_agent_day_and_path(env: Env, api: TestClient[Any, Any]) -
     for bad in ("days=0", "days=x", "days=367"):
         status, body = await _get(api, f"/api/inspect/cost?{bad}")
         assert (status, body["error"]["code"]) == (400, "invalid_query")
+
+
+# ---------------------------------------------------------------- token detail
+
+# USD per million tokens. "unpriced" has no price and a reserve.
+DETAIL_PRICES = {
+    "openai:chat": {"input": 2.0, "output": 8.0, "cache_read": 0.5, "cache_write": 2.5},
+    "openai:embed": {"input": 0.02},
+}
+CHAT_USAGE = TokenUsage(
+    input_tokens=1000,
+    cache_read_tokens=600,
+    cache_write_tokens=100,
+    output_tokens=50,
+    reasoning_tokens=20,
+)
+
+
+def _detail_meter(env: Env) -> Meter:
+    config = PConfig(price_overrides=DETAIL_PRICES, unknown_price_reserve_usd=0.01)
+    return Meter(env.h.db, config, PriceTable(DETAIL_PRICES), ConfigKeySource(config))
+
+
+async def _record_detail_calls(env: Env, agent: Agent, invocation_id: str) -> None:
+    """A turn chat call, a summary, a provider-priced decision, a recall
+    embedding and an unpriced call, all in one invocation."""
+    meter = _detail_meter(env)
+    inv = current_invocation.set(invocation_id)
+    purpose = current_purpose.set("turn")
+    try:
+        spec = CallSpec(agent.id, "openai", "chat", "chat", "openai")
+        async with meter.call(spec, CHAT_USAGE) as call:
+            call.complete(CHAT_USAGE)
+        summary = current_purpose.set("summary")
+        async with meter.call(spec, CHAT_USAGE) as call:
+            call.complete(TokenUsage(input_tokens=400, output_tokens=100))
+        current_purpose.reset(summary)
+        decision = CallSpec(
+            agent.id, "openrouter", "decision", "chat", "openai", "decision"
+        )
+        async with meter.call(decision, CHAT_USAGE) as call:
+            call.complete(TokenUsage(input_tokens=200, output_tokens=10), 0.0009)
+        embed = CallSpec(agent.id, "openai", "embedding", "embed", "openai", "recall")
+        async with meter.call(embed, TokenUsage(input_tokens=10)) as call:
+            call.complete(TokenUsage(input_tokens=10))
+        unpriced = CallSpec(agent.id, "openai", "chat", "nothing", "openai")
+        async with meter.call(unpriced, TokenUsage(input_tokens=10)) as call:
+            call.complete(TokenUsage(input_tokens=10, output_tokens=5))
+    finally:
+        current_purpose.reset(purpose)
+        current_invocation.reset(inv)
+
+
+async def test_a_trace_shows_tokens_rates_and_cost_by_type(
+    env: Env, api: TestClient[Any, Any]
+) -> None:
+    agent = await env.h.agent()
+    await env.invocation(agent, _hex("1"), path="agent_turn")
+    await _record_detail_calls(env, agent, _hex("1"))
+
+    _, body = await _get(api, f"/api/inspect/invocations/{_hex('1')}")
+    chat, summary, decision, embed, unpriced = body["provider_calls"]
+
+    # Uncached input = input - cache read - cache write.
+    assert chat["uncached_input_tokens"] == 300
+    assert chat["reasoning_tokens"] == 20
+    assert chat["purpose"] == "turn"
+    assert chat["cache_hit_ratio"] == pytest.approx(0.6)
+    assert chat["rates"] == pytest.approx(
+        {"input": 2.0, "cache_read": 0.5, "cache_write": 2.5, "output": 8.0}
+    )
+    costs = {"input": 0.0006, "cache_read": 0.0003, "cache_write": 0.00025}
+    assert chat["costs"] == pytest.approx({**costs, "output": 0.0004})
+    assert sum(chat["costs"].values()) == pytest.approx(chat["cost_usd"])
+    assert chat["cost_source"] == "price_table"
+    assert chat["price_source"] == "override"
+    assert chat["provider_cost_usd"] is None
+
+    # Summary, decision and embedding calls have the same detail.
+    assert summary["purpose"] == "summary"
+    assert summary["costs"] == pytest.approx(
+        {"input": 0.0008, "cache_read": 0, "cache_write": 0, "output": 0.0008}
+    )
+    assert summary["cache_hit_ratio"] == 0
+    assert decision["purpose"] == "decision"
+    assert decision["cost_source"] == "provider"
+    assert decision["cost_usd"] == pytest.approx(0.0009)
+    assert decision["provider_cost_usd"] == pytest.approx(0.0009)
+    assert decision["computed_cost_usd"] == pytest.approx(0.00048)
+    assert decision["drift"] == pytest.approx(0.875)
+    assert decision["costs"]["input"] == pytest.approx(0.0004)
+    assert embed["purpose"] == "recall"
+    # A missing cache rate is the input rate.
+    assert embed["rates"] == pytest.approx(
+        {"input": 0.02, "cache_read": 0.02, "cache_write": 0.02, "output": 0}
+    )
+
+    # No price: the reservation counts, and no rates or costs show.
+    assert unpriced["cost_source"] == "reserved"
+    assert unpriced["rates"] is None
+    assert unpriced["costs"] is None
+    assert unpriced["purpose"] == "turn"
+
+    total = body["cost"]
+    assert total["uncached_input_tokens"] == 300 + 400 + 200 + 10 + 10
+    assert total["cache_read_tokens"] == 600
+    assert total["reasoning_tokens"] == 20
+    assert total["cache_hit_ratio"] == pytest.approx(600 / 1620)
+    assert total["unpriced_calls"] == 1
+    assert total["costs"]["output"] == pytest.approx(0.0004 + 0.0008 + 0.00008)
+    assert total["total_usd"] == pytest.approx(
+        sum(c["cost_usd"] for c in body["provider_calls"])
+    )
+
+
+async def test_the_invocation_list_sums_tokens_by_type(
+    env: Env, api: TestClient[Any, Any]
+) -> None:
+    agent = await env.h.agent()
+    await env.invocation(agent, _hex("1"), path="agent_turn")
+    await env.invocation(agent, _hex("2"), path="rule")
+    await _record_detail_calls(env, agent, _hex("1"))
+    # A row whose cache counts exceed its input: uncached input stays 0.
+    await env.provider_call(agent.id, _hex("1"), cache_read=150)
+
+    _, body = await _get(api, "/api/inspect/invocations")
+    items = {i["id"]: i for i in body["invocations"]}
+    one = items[_hex("1")]
+    assert one["uncached_input_tokens"] == 920
+    assert one["cache_read_tokens"] == 750
+    assert one["cache_write_tokens"] == 100
+    assert one["output_tokens"] == 50 + 100 + 10 + 0 + 5 + 10
+    assert one["reasoning_tokens"] == 20
+    two = items[_hex("2")]
+    assert (two["uncached_input_tokens"], two["output_tokens"]) == (0, 0)
+
+
+async def test_cost_has_token_types_by_day_agent_and_purpose(
+    env: Env, api: TestClient[Any, Any]
+) -> None:
+    agent = await env.h.agent()
+    await env.invocation(agent, _hex("1"), path="agent_turn")
+    await _record_detail_calls(env, agent, _hex("1"))
+    await env.provider_call(None, None, call_type="embedding")
+
+    _, body = await _get(api, "/api/inspect/cost")
+    assert body["total"]["uncached_input_tokens"] == 920 + 100
+    assert body["total"]["reasoning_tokens"] == 20
+    today = local_now().date().isoformat()
+    rows = {(r["day"], r["agent_id"]): r for r in body["by_day_agent"]}
+    assert set(rows) == {(today, agent.id), (today, None)}
+    mine = rows[today, agent.id]
+    assert (mine["uncached_input_tokens"], mine["cache_read_tokens"]) == (920, 600)
+    assert (mine["cache_write_tokens"], mine["output_tokens"]) == (100, 165)
+    purposes = {r["purpose"]: r["calls"] for r in body["by_purpose"]}
+    assert purposes == {None: 1, "turn": 2, "summary": 1, "decision": 1, "recall": 1}
 
 
 # ---------------------------------------------------------------- events

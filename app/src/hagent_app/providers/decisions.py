@@ -368,6 +368,7 @@ def openai_usage(body: Mapping[str, Any]) -> tuple[TokenUsage, Decimal | None]:
         cache_read_tokens=_int(details.get("cached_tokens")),
         cache_write_tokens=_int(details.get("cache_write_tokens")),
         output_tokens=_int(usage.get("output_tokens")),
+        reasoning_tokens=_reasoning(usage),
     )
     return tokens, None
 
@@ -434,8 +435,22 @@ def openrouter_usage(body: Mapping[str, Any]) -> tuple[TokenUsage, Decimal | Non
     tokens = TokenUsage(
         input_tokens=_int(usage.get("input_tokens")),
         output_tokens=_int(usage.get("output_tokens")),
+        reasoning_tokens=_reasoning(usage),
     )
     return tokens, None if cost is None else Decimal(str(cost))
+
+
+def _reasoning(usage: Mapping[str, Any]) -> int:
+    """The reasoning tokens of a usage object, or 0.
+
+    OpenAI sends ``output_tokens_details.reasoning_tokens``. OpenRouter
+    sends ``completion_tokens_details.reasoning_tokens`` or the OpenAI name.
+    """
+    for key in ("output_tokens_details", "completion_tokens_details"):
+        details = usage.get(key)
+        if isinstance(details, Mapping) and details.get("reasoning_tokens"):
+            return _int(details.get("reasoning_tokens"))
+    return 0
 
 
 class DecisionAdapter:
@@ -461,7 +476,12 @@ class DecisionAdapter:
             url = f"{base}/alpha/decisions"
             price_provider = "openrouter"
         spec = CallSpec(
-            agent_id, provider, "decision", request.model.model, price_provider
+            agent_id,
+            provider,
+            "decision",
+            request.model.model,
+            price_provider,
+            "decision",
         )
         estimate = TokenUsage(input_tokens=len(json.dumps(body)) // CHARS_PER_TOKEN + 1)
         async with self._meter.call(spec, estimate) as call:

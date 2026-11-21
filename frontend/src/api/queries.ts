@@ -39,7 +39,8 @@ export const keys = {
   rule: (agentId: string, ruleId: string) =>
     ["rules", agentId, ruleId] as const,
   approvals: ["approvals"] as const,
-  approvalList: (status: string) => ["approvals", "list", status] as const,
+  approvalList: (status: string, agentId = "") =>
+    ["approvals", "list", status, agentId] as const,
   approval: (id: string) => ["approvals", id] as const,
 };
 
@@ -183,10 +184,10 @@ export const trialsQuery = (agentId: string, ruleId: string) =>
     queryFn: () => api.listTrials(agentId, ruleId),
   });
 
-export const approvalsQuery = (status: string) =>
+export const approvalsQuery = (status: string, agentId = "") =>
   queryOptions({
-    queryKey: keys.approvalList(status),
-    queryFn: () => api.approvals(status || undefined),
+    queryKey: keys.approvalList(status, agentId),
+    queryFn: () => api.approvals(status || undefined, agentId || undefined),
   });
 
 export const approvalQuery = (id: string) =>

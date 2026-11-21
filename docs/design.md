@@ -278,6 +278,10 @@ The management UI is a web application in the app. It has four areas.
 - Approvals: pending approval requests, as an alternative to the HA
   notification.
 
+The Inspect area shows the data of all agents. The agent view of one agent
+also has each Inspect screen as a tab. A tab shows only the data of that
+agent.
+
 **Settings**
 
 - Providers and API keys.

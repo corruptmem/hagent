@@ -1,9 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
 import { schedulesQuery } from "../../api/queries";
 import type { ScheduleItem } from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
-import { AgentSelect, Json } from "./common";
+import { AgentLink, AgentSelect, Json } from "./common";
+import { useAgentFilter } from "./scope";
 import { useAgentNames, when } from "./format";
 import { EmptyState, Loading, TableWrap } from "../../components/ui";
 
@@ -20,7 +20,7 @@ function lastActivity(item: ScheduleItem): string {
 
 /** The schedules and subscriptions, and when each one last ran. */
 export function Schedules() {
-  const [agentId, setAgentId] = useState("");
+  const [agentId, setAgentId] = useAgentFilter();
   const data = useQuery(schedulesQuery(agentId));
   const agentName = useAgentNames();
   return (
@@ -48,7 +48,9 @@ export function Schedules() {
             <tbody>
               {data.data.items.map((item) => (
                 <tr key={item.id}>
-                  <td>{agentName(item.agent_id)}</td>
+                  <td>
+                    <AgentLink agentId={item.agent_id} tab="schedules" />
+                  </td>
                   <td>{item.kind}</td>
                   <td>{item.enabled ? "yes" : "no"}</td>
                   <td>

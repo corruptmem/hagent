@@ -7,7 +7,7 @@ import type {
   Backtest,
   CostReport,
   InvocationFilters,
-  InvocationSummary,
+  InvocationListItem,
   Permissions,
   RuleDetail,
   RuleState,
@@ -276,7 +276,7 @@ export const api = {
 
   // Inspect
   invocations: (filters: InvocationFilters) =>
-    request<{ invocations: InvocationSummary[] }>(
+    request<{ invocations: InvocationListItem[] }>(
       "GET",
       `api/inspect/invocations${query({ ...filters })}`,
     ).then((r) => r.invocations),
@@ -346,10 +346,10 @@ export const api = {
     ).then((r) => r.trials),
 
   // Approvals
-  approvals: (status?: string) =>
+  approvals: (status?: string, agentId?: string) =>
     request<{ approvals: ApprovalRequest[]; can_answer: boolean }>(
       "GET",
-      `api/approvals${query({ status })}`,
+      `api/approvals${query({ status, agent_id: agentId })}`,
     ),
   approval: (id: string) =>
     request<ApprovalRequest>("GET", `api/approvals/${encodeURIComponent(id)}`),

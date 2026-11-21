@@ -8,6 +8,7 @@ Notify calls are not held calls, so the tests never count all commands.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -634,6 +635,27 @@ async def test_api_refuses_non_approvers(
             assert (await resp.json())["can_answer"] is False
         assert (await task).error_code == "approval_timeout"
         assert light_calls(env.ha) == []
+
+
+async def test_api_filters_by_agent(tmp_path: Path) -> None:
+    async with api_env(tmp_path) as (env, base), aiohttp.ClientSession() as session:
+        agent = await env.agent()
+        task = env.start_call(agent)
+        await env.sent()
+        async with session.get(f"{base}?agent_id={agent.id}") as resp:
+            assert resp.status == 200
+            [item] = (await resp.json())["approvals"]
+        assert item["agent_id"] == agent.id
+        async with session.get(f"{base}?agent_id={'0' * 32}&status=pending") as resp:
+            assert resp.status == 200
+            assert (await resp.json())["approvals"] == []
+        for bad in ("nope", "A" * 32, "0" * 31):
+            async with session.get(f"{base}?agent_id={bad}") as resp:
+                assert resp.status == 400
+                assert (await resp.json())["error"]["code"] == "invalid_query"
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
 
 
 async def test_api_errors(tmp_path: Path) -> None:

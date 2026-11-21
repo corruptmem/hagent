@@ -1,5 +1,4 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { api } from "../../api/client";
 import {
@@ -11,7 +10,14 @@ import {
 } from "../../api/queries";
 import type { RuleDetail, RuleState } from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
-import { AgentSelect, Json } from "./common";
+import {
+  AgentSelect,
+  InspectListLink,
+  InvocationLink,
+  Json,
+  RuleLink,
+} from "./common";
+import { useAgentFilter, useOpenList } from "./scope";
 import { formatRate, formatUsd, when } from "./format";
 import {
   Dialog,
@@ -29,7 +35,7 @@ function ruleName(spec: Record<string, unknown>, id: string): string {
 
 /** The rules of one agent, in the order that the router tests them. */
 export function Rules() {
-  const [agentId, setAgentId] = useState("");
+  const [agentId, setAgentId] = useAgentFilter();
   const rules = useQuery({ ...rulesQuery(agentId), enabled: !!agentId });
   return (
     <section>
@@ -60,12 +66,9 @@ export function Rules() {
                 <tr key={r.id}>
                   <td>{r.position + 1}</td>
                   <td>
-                    <Link
-                      to="/inspect/rules/$agentId/$ruleId"
-                      params={{ agentId, ruleId: r.id }}
-                    >
+                    <RuleLink agentId={agentId} ruleId={r.id}>
                       {ruleName(r.spec, r.id)}
-                    </Link>
+                    </RuleLink>
                   </td>
                   <td>
                     <StatusChip tone={statusTone(r.state)}>
@@ -209,7 +212,7 @@ export function RuleView({
   ruleId: string;
 }) {
   const client = useQueryClient();
-  const navigate = useNavigate();
+  const openList = useOpenList();
   const rule = useQuery(ruleQuery(agentId, ruleId));
   const backtests = useQuery(backtestsQuery(agentId, ruleId));
   const trials = useQuery(trialsQuery(agentId, ruleId));
@@ -228,7 +231,7 @@ export function RuleView({
     mutationFn: () => api.deleteRule(agentId, ruleId),
     onSuccess: async () => {
       await refresh();
-      await navigate({ to: "/inspect/rules" });
+      await openList("rules");
     },
   });
 
@@ -239,7 +242,7 @@ export function RuleView({
   return (
     <section>
       <p>
-        <Link to="/inspect/rules">All rules</Link>
+        <InspectListLink tab="rules">All rules</InspectListLink>
       </p>
       <div className="card-header">
         <h2>{ruleName(data.spec, data.id)}</h2>
@@ -391,12 +394,9 @@ export function RuleView({
               {trials.data.map((t) => (
                 <tr key={t.id}>
                   <td>
-                    <Link
-                      to="/inspect/invocations/$invocationId"
-                      params={{ invocationId: t.invocation_id }}
-                    >
+                    <InvocationLink invocationId={t.invocation_id}>
                       {when(t.created_at)}
-                    </Link>
+                    </InvocationLink>
                   </td>
                   <td>{t.version}</td>
                   <td title={t.detail ?? undefined}>{t.status}</td>

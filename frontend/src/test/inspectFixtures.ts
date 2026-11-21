@@ -1,7 +1,8 @@
 import type {
   ApprovalRequest,
   AuditEntry,
-  InvocationSummary,
+  InvocationListItem,
+  ProviderCall,
   RuleDetail,
   Trace,
 } from "../api/types";
@@ -12,8 +13,8 @@ export const RULE_ID = "e".repeat(32);
 export const APPROVAL_ID = "d".repeat(32);
 
 export function makeInvocation(
-  change: Partial<InvocationSummary> = {},
-): InvocationSummary {
+  change: Partial<InvocationListItem> = {},
+): InvocationListItem {
   return {
     id: INV_ID,
     agent_id: AGENT_ID,
@@ -33,6 +34,7 @@ export function makeInvocation(
     rule_version: null,
     turn_id: "turn1",
     cost_usd: 0.0021,
+    ...BILLED,
     ...change,
   };
 }
@@ -66,6 +68,42 @@ const TOKENS = {
   cache_write_tokens: 0,
   output_tokens: 40,
 };
+
+const BILLED = { ...TOKENS, uncached_input_tokens: 300, reasoning_tokens: 12 };
+
+export function makeProviderCall(
+  change: Partial<ProviderCall> = {},
+): ProviderCall {
+  return {
+    id: 1,
+    started_at: "2026-11-15T10:00:00+00:00",
+    finished_at: "2026-11-15T10:00:01+00:00",
+    provider: "openai",
+    call_type: "chat",
+    purpose: "turn",
+    model: "test-model",
+    status: "ok",
+    error: null,
+    ...BILLED,
+    cache_hit_ratio: 600 / 900,
+    rates: { input: 2, cache_read: 0.5, cache_write: 2.5, output: 8 },
+    costs: {
+      input: 0.0006,
+      cache_read: 0.0003,
+      cache_write: 0,
+      output: 0.00032,
+    },
+    cost_usd: 0.00122,
+    cost_source: "price_table",
+    computed_cost_usd: 0.00122,
+    provider_cost_usd: null,
+    drift: null,
+    price_source: "override",
+    price_version: null,
+    reserved_usd: 0.01,
+    ...change,
+  };
+}
 
 export function makeTrace(change: Partial<Trace> = {}): Trace {
   const denied = makeAudit({
@@ -138,23 +176,21 @@ export function makeTrace(change: Partial<Trace> = {}): Trace {
       },
     ],
     audit: [makeAudit(), denied],
-    provider_calls: [
-      {
-        id: 1,
-        started_at: "2026-11-15T10:00:00+00:00",
-        provider: "openai",
-        call_type: "chat",
-        model: "test-model",
-        status: "ok",
-        error: null,
-        cost_usd: 0.0021,
-        cost_source: "price_table",
-        ...TOKENS,
-      },
-    ],
+    provider_calls: [makeProviderCall()],
     trials: [],
     approvals: [],
-    cost: { total_usd: 0.0021, ...TOKENS },
+    cost: {
+      total_usd: 0.00122,
+      ...BILLED,
+      cache_hit_ratio: 600 / 900,
+      costs: {
+        input: 0.0006,
+        cache_read: 0.0003,
+        cache_write: 0,
+        output: 0.00032,
+      },
+      unpriced_calls: 0,
+    },
     ...change,
   };
 }

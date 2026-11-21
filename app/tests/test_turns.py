@@ -21,6 +21,7 @@ import pytest
 from hagent_app.agents import Agent
 from hagent_app.agents.definition import AgentDefinition, ModelRef
 from hagent_app.providers.errors import BudgetExceededError
+from hagent_app.providers.meter import current_purpose
 from hagent_app.turns import (
     TurnHistory,
     TurnInput,
@@ -596,6 +597,33 @@ async def test_new_epoch_starts_with_summary_and_latest_messages(h: Harness) -> 
     assert change.detail["reasons"] == ["definition"]
     assert change.detail["epoch"] == 2
     assert change.detail["model"] == "openai/summary-model"
+
+
+def _purpose_reply(seen: list[str | None], value: str) -> Reply:
+    """Reply ``value`` and record the purpose that the meter would record."""
+
+    def reply(_call: Call) -> ModelResponse:
+        seen.append(current_purpose.get())
+        return ModelResponse(parts=[TextPart(value)])
+
+    return reply
+
+
+async def test_turn_review_and_summary_calls_have_their_purpose(h: Harness) -> None:
+    """task-30: the meter can tell turn, review and summary calls apart."""
+    agent = await make_agent(h, models=TWO_MODELS)
+    chat_seen: list[str | None] = []
+    summary_seen: list[str | None] = []
+    chat = Script(default=_purpose_reply(chat_seen, "ok"))
+    summary = Script(default=_purpose_reply(summary_seen, "SUMMARY"))
+    run = runner(h, Models(chat, summary))
+    await run.run_turn(agent, TurnInput("invoke", data={"n": 1}))
+    agent = await _edit(h, agent, outputs=["input_number.a"])
+    await run.run_turn(agent, TurnInput("invoke", data={"n": 2}))
+    await run.run_turn(agent, TurnInput("review", data={}))
+    assert chat_seen == ["turn", "turn", "review"]
+    assert summary_seen == ["summary"]
+    assert current_purpose.get() is None
 
 
 async def test_instruction_change_queues_one_review(h: Harness) -> None:

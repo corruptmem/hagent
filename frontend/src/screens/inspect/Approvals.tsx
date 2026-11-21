@@ -1,10 +1,16 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { api } from "../../api/client";
 import { approvalQuery, approvalsQuery, keys } from "../../api/queries";
 import { ErrorMessage } from "../../components/ErrorMessage";
-import { Json } from "./common";
+import {
+  AgentLink,
+  ApprovalLink,
+  InspectListLink,
+  InvocationLink,
+  Json,
+} from "./common";
+import { useScopedAgent } from "./scope";
 import { useAgentNames, when } from "./format";
 import {
   CodeBlock,
@@ -28,8 +34,7 @@ const STATUSES = [
 /** The approval requests, newest first. Pending ones show by default. */
 export function Approvals() {
   const [status, setStatus] = useState("pending");
-  const list = useQuery(approvalsQuery(status));
-  const agentName = useAgentNames();
+  const list = useQuery(approvalsQuery(status, useScopedAgent() ?? ""));
   return (
     <section>
       <div className="toolbar">
@@ -75,14 +80,13 @@ export function Approvals() {
               {list.data.approvals.map((a) => (
                 <tr key={a.id}>
                   <td>
-                    <Link
-                      to="/inspect/approvals/$approvalId"
-                      params={{ approvalId: a.id }}
-                    >
+                    <ApprovalLink approvalId={a.id}>
                       {when(a.created_at)}
-                    </Link>
+                    </ApprovalLink>
                   </td>
-                  <td>{agentName(a.agent_id)}</td>
+                  <td>
+                    <AgentLink agentId={a.agent_id} tab="approvals" />
+                  </td>
                   <td>{a.tool}</td>
                   <td>
                     <StatusChip tone={statusTone(a.status)}>
@@ -120,7 +124,7 @@ export function ApprovalView({ approvalId }: { approvalId: string }) {
   return (
     <section>
       <p>
-        <Link to="/inspect/approvals">All approval requests</Link>
+        <InspectListLink tab="approvals">All approval requests</InspectListLink>
       </p>
       <h2>
         {agentName(a.agent_id)} asks to run {a.tool}
@@ -147,12 +151,9 @@ export function ApprovalView({ approvalId }: { approvalId: string }) {
       ) : null}
       {a.invocation_id ? (
         <p>
-          <Link
-            to="/inspect/invocations/$invocationId"
-            params={{ invocationId: a.invocation_id }}
-          >
+          <InvocationLink invocationId={a.invocation_id}>
             Open the invocation
-          </Link>
+          </InvocationLink>
         </p>
       ) : null}
       <ErrorMessage error={answer.error} />
