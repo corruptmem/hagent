@@ -1,11 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { invocationsQuery } from "../../api/queries";
 import type { InvocationFilters } from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
-import { AgentSelect } from "./common";
-import { formatUsd, useAgentNames, when } from "./format";
+import { AgentLink, AgentSelect, InvocationLink } from "./common";
+import { useScopedAgent } from "./scope";
+import { formatUsd, when } from "./format";
 import {
   EmptyState,
   Loading,
@@ -43,8 +43,10 @@ export function Invocations() {
   const [filters, setFilters] = useState<InvocationFilters>({});
   const [search, setSearch] = useState("");
   const [showTokens, setShowTokens] = useState(readTokenColumns);
-  const list = useQuery(invocationsQuery(filters));
-  const agentName = useAgentNames();
+  const scoped = useScopedAgent();
+  const list = useQuery(
+    invocationsQuery(scoped ? { ...filters, agent_id: scoped } : filters),
+  );
   const set = (name: keyof InvocationFilters, value: string) => {
     setFilters((current) =>
       Object.fromEntries(
@@ -166,14 +168,13 @@ export function Invocations() {
               {list.data.map((inv) => (
                 <tr key={inv.id}>
                   <td>
-                    <Link
-                      to="/inspect/invocations/$invocationId"
-                      params={{ invocationId: inv.id }}
-                    >
+                    <InvocationLink invocationId={inv.id}>
                       {when(inv.created_at)}
-                    </Link>
+                    </InvocationLink>
                   </td>
-                  <td>{agentName(inv.agent_id)}</td>
+                  <td>
+                    <AgentLink agentId={inv.agent_id} tab="invocations" />
+                  </td>
                   <td>{inv.source}</td>
                   <td>{inv.path ?? "–"}</td>
                   <td>

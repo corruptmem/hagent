@@ -139,20 +139,28 @@ class ModelRef(_Model):
 
 
 class Models(_Model):
-    """The chat model, the decision model and the summary model.
+    """The chat, decision, summary and review models.
 
-    ``summary`` is the low-cost model for compaction summaries. If it is not
-    set, the runtime uses ``chat``. Read it with ``summary_model``.
+    ``summary`` is the low-cost model for compaction summaries. ``review`` is
+    the model for review turns (design section 14). If one of them is not
+    set, the runtime uses ``chat``. Read them with ``summary_model`` and
+    ``review_model``.
     """
 
     chat: ModelRef
     decision: ModelRef | None = None
     summary: ModelRef | None = None
+    review: ModelRef | None = None
 
     @property
     def summary_model(self) -> ModelRef:
         """The model for compaction summaries."""
         return self.summary or self.chat
+
+    @property
+    def review_model(self) -> ModelRef:
+        """The model for review turns."""
+        return self.review or self.chat
 
 
 class Inputs(_Model):

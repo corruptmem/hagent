@@ -102,6 +102,7 @@ every default value.
 | `models.chat` | model | (needed) | |
 | `models.decision` | model or `null` | `null` | |
 | `models.summary` | model or `null` | `null` | `null` means: use `models.chat`. |
+| `models.review` | model or `null` | `null` | The model for review turns. `null` means: use `models.chat`. |
 | `inputs.entities` | list of entity IDs | `[]` | |
 | `inputs.devices` | list of device IDs | `[]` | |
 | `outputs` | list of entity IDs | `[]` | |
@@ -889,10 +890,12 @@ then logs a warning at start.
 
 ### List approval requests
 
-`GET api/approvals?status=<status>&limit=<n>`
+`GET api/approvals?status=<status>&agent_id=<id>&limit=<n>`
 
-Returns the newest requests first. `status` is optional. `limit` is 1 to
-500. The default is 100.
+Returns the newest requests first. `status` is optional. `agent_id` is
+optional. It is the 32 hex character ID of an agent. When it is set, the
+list holds only the requests of that agent. Another value gets 400
+`invalid_query`. `limit` is 1 to 500. The default is 100.
 
 ```json
 {"approvals": [<approval request>], "can_answer": true}

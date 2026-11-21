@@ -1,10 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import { api } from "../../api/client";
 import { traceQuery } from "../../api/queries";
 import type { TraceTurn } from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
-import { Json } from "./common";
+import { ApprovalLink, InspectListLink, Json, RuleLink } from "./common";
 import { TraceCost } from "./TraceCost";
 import { formatUsd, useAgentNames, when } from "./format";
 import {
@@ -34,9 +33,9 @@ function RuleSpec({
     <div className="panel">
       <h2>
         Rule{" "}
-        <Link to="/inspect/rules/$agentId/$ruleId" params={{ agentId, ruleId }}>
+        <RuleLink agentId={agentId} ruleId={ruleId}>
           {ruleId.slice(0, 8)}
-        </Link>{" "}
+        </RuleLink>{" "}
         version {version}
       </h2>
       <ErrorMessage error={spec.error} />
@@ -149,7 +148,7 @@ export function Trace({ invocationId }: { invocationId: string }) {
   return (
     <section>
       <p>
-        <Link to="/inspect/invocations">All invocations</Link>
+        <InspectListLink tab="invocations">All invocations</InspectListLink>
       </p>
       <h2>
         {agentName(inv.agent_id)} · {inv.source} · {inv.path ?? "not run"} ·{" "}
@@ -201,13 +200,8 @@ export function Trace({ invocationId }: { invocationId: string }) {
           <ul>
             {trace.data.approvals.map((a) => (
               <li key={a.id}>
-                <Link
-                  to="/inspect/approvals/$approvalId"
-                  params={{ approvalId: a.id }}
-                >
-                  {a.tool}
-                </Link>
-                : {a.status}
+                <ApprovalLink approvalId={a.id}>{a.tool}</ApprovalLink>:{" "}
+                {a.status}
               </li>
             ))}
           </ul>

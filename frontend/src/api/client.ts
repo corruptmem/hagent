@@ -348,10 +348,10 @@ export const api = {
     ).then((r) => r.trials),
 
   // Approvals
-  approvals: (status?: string) =>
+  approvals: (status?: string, agentId?: string) =>
     request<{ approvals: ApprovalRequest[]; can_answer: boolean }>(
       "GET",
-      `api/approvals${query({ status })}`,
+      `api/approvals${query({ status, agent_id: agentId })}`,
     ),
   approval: (id: string) =>
     request<ApprovalRequest>("GET", `api/approvals/${encodeURIComponent(id)}`),

@@ -276,4 +276,86 @@ describe("agent editor", () => {
       expect(putBody(api.calls)?.definition.budget.daily_usd).toBe(1.5);
     });
   });
+
+  it("sets the review model", async () => {
+    const api = fakeApi((call) =>
+      call.method === "PUT"
+        ? { status: 200, body: makeAgent({ version: 3 }) }
+        : undefined,
+    );
+    renderApp(`/agents/${AGENT_ID}`);
+    const toggle = await screen.findByLabelText("models.review: set");
+    expect(toggle).not.toBeChecked();
+    expect(
+      screen.getByText(/When not set, reviews use the chat model/),
+    ).toBeInTheDocument();
+    await userEvent.click(toggle);
+    await userEvent.selectOptions(
+      screen.getByLabelText("models.review.provider"),
+      "openrouter",
+    );
+    await userEvent.type(
+      screen.getByLabelText("models.review.model"),
+      "vendor/strong-model",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(putBody(api.calls)?.definition.models.review).toEqual({
+        provider: "openrouter",
+        model: "vendor/strong-model",
+      });
+    });
+  });
+
+  it("clears the review model", async () => {
+    const agent = makeAgent();
+    const withReview = makeAgent({
+      definition: {
+        ...agent.definition,
+        models: {
+          ...agent.definition.models,
+          review: { provider: "openai", model: "strong-model" },
+        },
+      },
+    });
+    const api = fakeApi((call) => {
+      if (call.method === "PUT") {
+        return { status: 200, body: makeAgent({ version: 3 }) };
+      }
+      return call.method === "GET" && call.path === `/api/agents/${AGENT_ID}`
+        ? { status: 200, body: withReview }
+        : undefined;
+    });
+    renderApp(`/agents/${AGENT_ID}`);
+    expect(await screen.findByDisplayValue("strong-model")).toBeInTheDocument();
+    await userEvent.click(screen.getByLabelText("models.review: set"));
+    expect(
+      screen.queryByLabelText("models.review.model"),
+    ).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(putBody(api.calls)?.definition.models.review).toBeNull();
+    });
+  });
+
+  it("loads a definition without a review model", async () => {
+    const models: Partial<AgentDefinition["models"]> = { ...DEFAULTS.models };
+    delete models.review;
+    fakeApi((call) =>
+      call.method === "GET" && call.path === `/api/agents/${AGENT_ID}`
+        ? {
+            status: 200,
+            body: makeAgent({
+              definition: {
+                ...makeAgent().definition,
+                models: models as AgentDefinition["models"],
+              },
+            }),
+          }
+        : undefined,
+    );
+    renderApp(`/agents/${AGENT_ID}`);
+    const toggle = await screen.findByLabelText("models.review: set");
+    expect(toggle).not.toBeChecked();
+  });
 });
