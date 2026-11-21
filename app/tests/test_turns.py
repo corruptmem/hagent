@@ -648,7 +648,7 @@ async def test_concurrent_turns_get_into_the_history_in_finish_order(
     summaries = {"running": 0, "max": 0, "count": 0}
 
     async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        prompt = str(messages[0].parts[-1].content)
+        prompt = str(messages[0].parts[-1].content)  # type: ignore[union-attr]
         if "slow" in prompt:
             await release.wait()
         return ModelResponse(parts=[TextPart("ok")])
