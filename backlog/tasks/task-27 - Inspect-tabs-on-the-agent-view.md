@@ -1,11 +1,11 @@
 ---
 id: TASK-27
 title: Inspect tabs on the agent view
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-21 21:05'
-updated_date: '2026-11-21 22:55'
+updated_date: '2026-11-21 22:57'
 labels:
   - frontend
   - app
