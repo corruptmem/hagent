@@ -1,11 +1,11 @@
 ---
 id: TASK-32
 title: Show modified settings and reset to default
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-21 21:24'
-updated_date: '2026-11-21 23:17'
+updated_date: '2026-11-21 23:19'
 labels:
   - frontend
   - app
