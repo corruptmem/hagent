@@ -72,6 +72,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     serves the UI files on every path that does not start with ``api/``.
     """
     from hagent_app.backtest import BacktestComponent  # noqa: PLC0415 - import cycle
+    from hagent_app.chat import ChatComponent  # noqa: PLC0415 - import cycle
     from hagent_app.inspection import InspectComponent  # noqa: PLC0415 - import cycle
     from hagent_app.knowledge import KnowledgeComponent  # noqa: PLC0415 - import cycle
     from hagent_app.link import LinkComponent  # noqa: PLC0415 - import cycle
@@ -163,6 +164,10 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         http.events, tools=tools, router=router, secrets=inspect_secrets
     )
     http.add_routes(inspect_area.routes())
+    # The chat screen: real chat turns through the router, a review and a
+    # manual compaction on request (task-23).
+    chat = ChatComponent(router, turns, secrets=inspect_secrets)
+    http.add_routes(chat.routes())
     catalog = CatalogComponent()
     http.add_routes(catalog.routes())
     ui = UiComponent()
@@ -181,6 +186,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         router,
         scheduler,
         inspect_area,
+        chat,
         link,
         catalog,
         ui,
