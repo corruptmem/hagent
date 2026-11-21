@@ -11,13 +11,17 @@ class TurnsConfig:
 
     - ``tool_result_max_chars``: the model receives at most this many
       characters of one tool result. History keeps the full result.
-    - ``recent_records``: the number of latest records of a source that go
-      into the prompt in full.
-    - ``summary_batch``: the summary model folds older records into the
-      running summary when more than ``recent_records + summary_batch``
-      records are not in the summary.
-    - ``record_max_chars``: the maximum length of one record in the prompt.
-    - ``summary_max_chars``: the maximum length of a running summary.
+    - ``history_max_chars``: the size limit of the history of an epoch:
+      the sum of the text lengths of its entries. At the start of the next
+      turn after the history reaches it, a new epoch starts.
+    - ``record_max_chars``: the maximum length of one turn entry or update
+      entry in the history.
+    - ``message_max_chars``: the maximum length of the entry of a
+      conversation turn (Assist or chat).
+    - ``summary_max_chars``: the maximum length of an epoch summary.
+    - ``carry_conversations`` and ``carry_messages``: a new epoch carries
+      the latest ``carry_messages`` turns of each of the latest
+      ``carry_conversations`` conversations of the old epoch in full.
     - ``compaction_target_tokens``: inside a turn, the compaction strategy
       clears old tool results when the context is larger than this.
     - ``compaction_min_clear_tokens``: the minimum saving of one clear. A
@@ -32,10 +36,12 @@ class TurnsConfig:
     """
 
     tool_result_max_chars: int = 8_000
-    recent_records: int = 5
-    summary_batch: int = 5
+    history_max_chars: int = 120_000
     record_max_chars: int = 1_000
+    message_max_chars: int = 4_000
     summary_max_chars: int = 4_000
+    carry_conversations: int = 3
+    carry_messages: int = 4
     compaction_target_tokens: int = 60_000
     compaction_min_clear_tokens: int = 4_000
     compaction_keep_pairs: int = 2

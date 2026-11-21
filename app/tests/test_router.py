@@ -12,7 +12,7 @@ import asyncio
 import json
 import sqlite3
 from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -44,7 +44,7 @@ from hagent_app.router import (
 from hagent_app.router import store as router_store
 from hagent_app.tools import StateView
 from hagent_app.turns import TurnHistory, TurnInput, TurnResult, TurnRunner
-from hagent_app.turns.models import TurnRecord
+from hagent_app.turns.models import FollowUp, TurnRecord
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
 from pydantic_ai.exceptions import ModelHTTPError
@@ -244,6 +244,96 @@ async def test_restart_cancels_the_running_invocation(env: Env) -> None:
     assert new.status == "ok"
     assert new.result == "new"
     assert (await env.row(old.invocation_id))["status"] == "cancelled"
+
+
+def with_follow_up(source: str = "review") -> Behaviour:
+    """The first turn asks for one follow-up, as after an instruction change."""
+
+    async def behaviour(agent: Agent, turn: TurnInput) -> TurnResult:
+        result = await ok_text(agent, turn)
+        if turn.source != "invoke":
+            return result
+        follow_up = FollowUp(
+            source,
+            {"review": {"reason": "instructions_changed"}},
+            {"review": "instructions_changed"},
+        )
+        return replace(result, follow_ups=(follow_up,))
+
+    return behaviour
+
+
+@pytest.mark.parametrize("mode", ["restart", "single", "queued"])
+async def test_a_follow_up_runs_after_the_turn_that_asked_for_it(
+    env: Env, mode: str
+) -> None:
+    """Task-24 AC9, AC10: the review neither cancels nor waits for its turn."""
+    agent = await env.agent(concurrency={"mode": mode})
+    env.turns.behaviour = with_follow_up()
+    first = await env.router.invoke(req(agent, "trigger"))
+    assert first.status == "ok" and first.result == "trigger"
+    await started(env.turns, 2)
+    review = env.turns.calls[1].turn
+    assert review.source == "review"
+    assert review.data["review"] == {"reason": "instructions_changed"}
+    assert not env.turns.calls[0].cancelled
+    assert (await env.row(first.invocation_id))["status"] == "ok"
+
+    def rows(conn: sqlite3.Connection) -> list[Any]:
+        return conn.execute(
+            "SELECT status, source, request FROM invocations WHERE agent_id = ?"
+            " ORDER BY created_at",
+            (agent.id,),
+        ).fetchall()
+
+    await wait_until(lambda: env.turns.running == 0)
+    await wait_until(lambda: env.router.running_count(agent.id) == 0)
+    found = await env.h.db.run(rows)
+    assert [(r["status"], r["source"]) for r in found] == [
+        ("ok", "invoke"),
+        ("ok", "review"),
+    ]
+    caller = json.loads(found[1]["request"])["caller"]
+    assert caller == {
+        "review": "instructions_changed",
+        "after_invocation": first.invocation_id,
+    }
+
+
+async def test_a_failed_follow_up_is_logged_and_recorded(
+    env: Env, caplog: pytest.LogCaptureFixture
+) -> None:
+    agent = await env.agent()
+    env.turns.behaviour = with_follow_up()
+    submit = env.router.submit
+
+    async def broken(request: InvocationRequest) -> Any:
+        if request.source == "review":
+            msg = "the queue table is locked"
+            raise RuntimeError(msg)
+        return await submit(request)
+
+    env.router.submit = broken  # type: ignore[method-assign]
+    first = await env.router.invoke(req(agent, "trigger"))
+    assert first.status == "ok"
+
+    def failed(conn: sqlite3.Connection) -> list[Any]:
+        return conn.execute(
+            "SELECT error_code FROM invocations WHERE agent_id = ?"
+            " AND error_code = 'follow_up_failed'",
+            (agent.id,),
+        ).fetchall()
+
+    async def recorded() -> bool:
+        return bool(await env.h.db.run(failed))
+
+    for _ in range(100):
+        if await recorded():
+            break
+        await asyncio.sleep(0.01)
+    assert await recorded()
+    assert "cannot submit a follow-up" in caplog.text
+    assert len(env.turns.calls) == 1
 
 
 async def test_parallel_runs_both(env: Env) -> None:

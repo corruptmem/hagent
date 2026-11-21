@@ -18,9 +18,10 @@ a size limit (``main_file_max_chars``), so that one agent cannot make the
 turns of other agents large.
 
 Task-10 builds the prompt and calls ``build_turn_context``. The text holds
-no time or other value that changes between turns, so it changes only when
-files are added, renamed or removed, when a main file changes, or when the
-attachments change. This keeps the provider prompt cache working.
+no time or other value that changes between turns. Task-24 renders it once
+at the start of an epoch (design section 13.1). Later changes of files and
+main files go into the agent history as update entries: ``versions`` lets
+the runtime find changed files.
 """
 
 from __future__ import annotations
@@ -61,6 +62,9 @@ class StoreContext:
     main_file_size: int | None
     main_file_author: str | None
     size_limit: int
+    # The version of each item (path, version), for the update entries of
+    # the agent history (design section 13.1).
+    versions: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,6 +94,7 @@ async def build_turn_context(
     described = await service.describe(list(attachments))
     described.sort(key=lambda s: (str(s["name"]).lower(), s["id"]))
     items = await service.items_for_index([s["id"] for s in described])
+    versions = await service.item_versions([s["id"] for s in described])
     inject = [s for s, a in attachments.items() if a.inject_main]
     mains = await service.main_files(inject, main_file_max_chars) if inject else {}
     stores = []
@@ -110,6 +115,7 @@ async def build_turn_context(
                 main_file_size=main.size if main is not None else None,
                 main_file_author=main.author_agent_id if main is not None else None,
                 size_limit=int(s["size_limit"]),
+                versions=tuple(sorted(versions.get(s["id"], {}).items())),
             )
         )
     return TurnContext(tuple(stores), render(stores), {"stores": len(stores)})

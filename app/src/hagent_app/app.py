@@ -14,11 +14,11 @@ import contextlib
 import logging
 import sqlite3
 import uuid
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from hagent_app.agents import AgentsComponent
 from hagent_app.approvals import ApprovalsComponent
@@ -29,6 +29,9 @@ from hagent_app.http import HttpServer
 from hagent_app.ingress import IngressGuard, UiComponent
 from hagent_app.storage import Database, transaction
 from hagent_app.tools import ToolsComponent
+
+if TYPE_CHECKING:
+    from hagent_app.router import RouterComponent
 
 _LOG = logging.getLogger(__name__)
 
@@ -129,6 +132,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     turns.history.rules = rules.store
     router = RouterComponent(turns, tools=tools, rules=backtest, models=models)
     http.add_routes(router.routes())
+    turns.review_queue = review_queue(router)
     # The scheduler holds the agent state of the self tools and sees each
     # agent service call, to find own writes (design section 12).
     scheduler = SchedulerComponent(router, tools, http.events)
@@ -182,6 +186,35 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         ui,
         http,
     ]
+
+
+def review_queue(
+    router: RouterComponent,
+) -> Callable[[str, Mapping[str, Any]], Awaitable[None]]:
+    """Queue a review invocation after a change of instructions (task-24).
+
+    The turns component calls it from inside a turn, so it submits and does
+    not wait for the result.
+    """
+    from hagent_app.router.models import (  # noqa: PLC0415 - import cycle
+        InvocationRequest,
+    )
+
+    async def queue(agent_id: str, data: Mapping[str, Any]) -> None:
+        reason = data.get("review", {}).get("reason")
+        handle = await router.submit(
+            InvocationRequest(agent_id, "review", data=data, caller={"review": reason})
+        )
+        if handle.done():
+            result = await handle.result()
+            if result.status in {"error", "cancelled"}:
+                _LOG.warning(
+                    "the review of agent %s was not queued: %s",
+                    agent_id,
+                    result.error_code,
+                )
+
+    return queue
 
 
 class App:

@@ -7,7 +7,8 @@ Scope rules:
   ``read_write`` access. A search passes the attached store IDs only.
 - ``memory``: the scope is the agent's own history. The agent ID comes from
   the invocation, never from the arguments. Rule statistics need a rule
-  that the agent owns.
+  that the agent owns. ``memory.read_turn`` needs a turn that the agent
+  owns.
 - ``self``: the scope is the agent's own rules, schedules and
   subscriptions. A change needs an item that the agent owns. Each spec kind
   has a strict model: unknown keys fail. A state subscription must name
@@ -304,6 +305,7 @@ class MemorySearchArgs(Args):
     """Arguments of ``memory.search``."""
 
     query: Query
+    kind: Literal["turn", "tool_call", "summary", "update"] | None = None
     source: Annotated[str, StringConstraints(max_length=200)] | None = None
     since: Annotated[str, StringConstraints(max_length=40)] | None = None
     until: Annotated[str, StringConstraints(max_length=40)] | None = None
@@ -311,11 +313,16 @@ class MemorySearchArgs(Args):
 
 
 class MemorySearch(Tool):
-    """Search the agent's own history and conversations."""
+    """Search the agent's own history and conversations, in all epochs."""
 
     name = "memory.search"
     group = "memory"
-    description = "Search your own history and conversations."
+    description = (
+        "Search your own history and conversations, in all epochs: turns, "
+        "tool calls, epoch summaries and update entries. Each hit gives its "
+        "kind and its turn_id (open it with memory.read_turn) or its epoch. "
+        "Set 'kind' to search one kind only."
+    )
     args_model = MemorySearchArgs
 
     async def authorize(
@@ -327,6 +334,45 @@ class MemorySearch(Tool):
         args: MemorySearchArgs = prepared.payload
         filters = args.model_dump(exclude={"query", "limit"}, exclude_none=True)
         return await _history(env).search(ctx.agent.id, args.query, filters, args.limit)
+
+
+class ReadTurnArgs(Args):
+    """Arguments of ``memory.read_turn``."""
+
+    turn_id: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{32}$")]
+
+
+class MemoryReadTurn(Tool):
+    """Read one of the agent's own turns in full.
+
+    The scope is the agent's own history: ``authorize`` reads only the
+    owner of the turn, and refuses a turn of another agent (or no turn)
+    before ``run`` reads the record.
+    """
+
+    name = "memory.read_turn"
+    group = "memory"
+    description = (
+        "Read one of your turns in full: input, result, status, each tool "
+        "call with its arguments and result (long results are clipped), and "
+        "the services that it called. Get turn IDs from the history entries "
+        "or from memory.search."
+    )
+    args_model = ReadTurnArgs
+
+    async def authorize(
+        self, ctx: ToolContext, env: ToolEnv, args: ReadTurnArgs
+    ) -> Prepared:
+        owner = await _history(env).turn_owner(args.turn_id)
+        if owner != ctx.agent.id:
+            raise ScopeDeniedError("not_owner", "the turn does not belong to the agent")
+        return Prepared(args.model_dump(), args.turn_id)
+
+    async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
+        record = await _history(env).read_turn(ctx.agent.id, prepared.payload)
+        if record is None:
+            raise ScopeDeniedError("not_owner", "the turn does not belong to the agent")
+        return record
 
 
 class RuleStatsArgs(Args):
@@ -836,6 +882,7 @@ STORE_TOOLS: tuple[Tool, ...] = (
     KnowledgeWrite(),
     KnowledgeDelete(),
     MemorySearch(),
+    MemoryReadTurn(),
     RuleStats(),
     SelfList(),
     SelfCreate(),

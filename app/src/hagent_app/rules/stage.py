@@ -356,7 +356,10 @@ class RuleEngine:
                 # The visible entities. A registry change that moves an
                 # entity out of the scope starts empty too.
                 scope,
-                request.request.source_key,
+                # The source, not the conversation: the agent has one
+                # history (design section 13.1). Templates see the source,
+                # so two sources never share a cached result.
+                request.request.source,
                 values,
             ],
             sort_keys=True,
@@ -376,9 +379,7 @@ class RuleEngine:
             if cached is not None and cached[0] > self._monotonic():
                 return _Answer(cached[1], cache_hit=True)
 
-        context = await self.context.collect(
-            ctx, executor, spec.context, request.request.source_key
-        )
+        context = await self.context.collect(ctx, executor, spec.context)
         variables: dict[str, Any] = {
             "source": request.request.source,
             "inputs": dict(request.inputs),

@@ -293,6 +293,10 @@ each attachment.
 
 - Search history and conversations, with filters and hybrid ranking
   (`memory.search`, section 13.3).
+- Read one turn in full: input, result, status, each tool call with its
+  arguments and result, and the services that it called
+  (`memory.read_turn`). The scope is the agent's own turns. The runtime
+  reads only the owner of the turn before the scope check.
 - Read rule statistics (section 10.4).
 
 **`ha`** — Home Assistant, at one of four levels:
@@ -462,11 +466,17 @@ parts come first, so that the provider prompt cache works (section 13.2):
 3. The attached knowledge stores, with descriptions and access, the index of
    their contents, and the injected main files (section 13.4).
 4. A short description of the agent's rules, schedules and scopes.
-5. Recent history for this source: a running summary plus the latest
-   records, within a size limit (section 13.1).
+5. The history of the current epoch: the entries of all sources, in order
+   (section 13.1).
 6. Automatic recall results, only if the definition turns recall on
    (section 13.3).
 7. The invocation: source, current time, inputs and caller data.
+
+Parts 1 to 4 are the **base prompt**. The runtime renders parts 2 to 4 once,
+at the start of an epoch, and sends the same text for each turn of the
+epoch. Parts 3 and 4 therefore show the stores, rules, schedules and
+subscriptions as they were at the start of the epoch. Later changes are in
+part 5 as update entries (section 13.1).
 
 The model then calls tools in a loop until it returns a result. The runtime
 checks each tool call against the scope, and records it. The turn stops when
@@ -541,7 +551,7 @@ an agent answer repeated invocations at low or zero cost.
 | Action | `template` or `decision` (below). |
 | Result | A template that builds the final result from the action output. It can also return "decline", which passes the invocation to an agent turn. |
 | Writes | Optional output entities to set from the result. They must be in scope, and must not need approval. |
-| Cache | Optional. A time window and a list of inputs. If an invocation arrives with the same values for those inputs within the window, the runtime returns the previous result without running the action. Off by default. |
+| Cache | Optional. A time window and a list of inputs. If an invocation from the same source arrives with the same values for those inputs within the window, the runtime returns the previous result without running the action. Off by default. |
 | Agreement | A template that compares the rule result with an agent turn result, and returns true when they agree. For example: "the two flow temperatures differ by 3 °C or less". Backtests and trials use it. |
 | Trial | Optional. When on, the runtime also runs an agent turn on a sample of matches, and compares the two results with the agreement template. The trial agent turn writes nothing: only the rule result takes effect. The default sample rate is 1 in 5. Each rule can set its own rate. Trial agent turns count towards the budget, and stop when the budget is spent. |
 
@@ -648,7 +658,7 @@ decision request.
 | `history` | Statistics for entities in scope over a time window, for example hourly mean, minimum and maximum for 24 hours. |
 | `action_response` | The response of an HA action that only returns data, for example `weather.get_forecasts`. The action and its target must be in the agent's `ha` scope. |
 | `store_file` | The content of a file in an attached knowledge store, for example the main file. |
-| `invocation_history` | A summary of the agent's recent invocations from the same source. |
+| `invocation_history` | The agent's recent invocations from all sources. Each item names its source and conversation (section 13.1). |
 
 Each item can set a cache time, so that a rule called every 5 minutes does
 not fetch a 24-hour history every time. The scope check applies to every
@@ -778,10 +788,11 @@ An agent remembers through two kinds of data:
   user uploads. Each agent has a private store, and can attach shared stores
   (section 13.4).
 - **History** is a record of each invocation: its inputs, path, tool calls,
-  result and cost. Each agent has its own history. The agent searches it with
-  the `memory.search` tool. A daily task summarises old history and deletes
-  raw records after a retention period, 30 days by default. Retention does
-  not apply to knowledge stores.
+  result and cost. Each agent has one history for all sources (section
+  13.1). The agent searches it with the `memory.search` tool and reads one
+  turn with the `memory.read_turn` tool. A daily task summarises old history
+  and deletes raw records after a retention period, 30 days by default.
+  Retention does not apply to knowledge stores.
 
 ### 13.1 Context compaction
 
@@ -799,10 +810,9 @@ compaction in three places:
   runtime cuts each tool result to a size limit, and keeps the full result in
   history. When the turn reaches a token limit, a compaction strategy
   compacts the older part of the turn.
-- **Across turns of one conversation or source.** An Assist conversation, or
-  a series of invocations from one source, keeps a running summary plus the
-  latest records, instead of a full transcript. The summary model in the
-  definition writes the summary.
+- **Across turns.** Each agent has one append-only history in epochs (see
+  below). When an epoch ends, the summary model in the definition compacts
+  it into a summary.
 - **Main files.** When an injected main file (section 13.4) reaches 80
   percent of its size limit, the runtime asks the agent to move detail into
   other files and rewrite the main file shorter. The runtime does not cut the
@@ -811,6 +821,64 @@ compaction in three places:
 The invocation trace in the management UI shows each compaction and the
 summary that replaced the original text.
 
+**One history for each agent.** The history of an agent is one timeline.
+It holds one entry for each finished turn, from all sources: automations,
+schedules, events, reviews, AI Tasks, Assist and chat. A chat therefore
+sees what the agent did for an automation. Each turn entry names the turn
+ID, the source and, for Assist and chat, the conversation. It holds the
+request, the inputs, the caller data, the names of the tools that the turn
+called, the status and the result.
+
+The history is **append-only**. The runtime renders the text of an entry
+once and stores it. Each turn adds its entry to the end when the turn
+finishes. Two turns that run at the same time both get into the history, in
+finish order. Earlier entries never change, so the prompt of a turn starts
+with the same bytes as the prompt of the turn before it. The provider
+prompt cache then covers the base prompt and all earlier history.
+
+An **epoch** is one base prompt (section 9.5) plus the history that follows
+it. These events start a new epoch:
+
+- a change of the base prompt settings: the instructions, the tool
+  definitions or scopes of the definition, or the store settings (name,
+  description, access, main-file injection);
+- a history that reaches its size limit (`turns.history_max_chars`);
+- a manual request, for example from the chat screen.
+
+**Lazy compaction.** The runtime checks for a new epoch only at the start
+of a turn. Many changes between two turns therefore cause one compaction.
+One lock for each agent makes sure that compaction never runs twice at the
+same time for one agent. The summary model compacts the entries of the old
+epoch into one summary. The new epoch starts with the new base prompt, a
+summary entry, and the latest messages of each recent conversation in
+full. An entry that a turn adds during the compaction moves to the end of
+the new epoch, so no entry is lost. The trace of the turn that starts an
+epoch shows the epoch change, its reason and the summary.
+
+**Update entries.** Parts that change often do not start a new epoch.
+Changes to rules, schedules, subscriptions, store files, the store index
+and main files go into the history as short update entries. At the start
+of each turn, the runtime compares the current state with the state of the
+epoch, and writes one update entry for the differences. A changed main file
+appears in the update entry as a clipped data block. The next epoch takes
+the new state into its base prompt.
+
+**Change of instructions.** When a change of instructions starts a new
+epoch, the summary request says that the instructions changed. The runtime
+then queues one review invocation (section 14). The router submits it when
+the job of the turn that started the epoch ends, so the review never
+cancels that turn or waits for it. Its caller data gives the reason
+`instructions_changed` and the old and the new definition version. A
+failed submit goes into the log and into the invocation records.
+Rules, schedules and queued invocations continue as normal: the runtime
+does not pause or change them. A restore of an earlier version counts as a
+change of instructions when its instructions differ. Changes to other
+fields, for example the budget, do not start an epoch or queue a review.
+
+Test invocations (dry runs) and cancelled turns do not go into the history.
+A test invocation reads the history, but never starts an epoch or writes an
+entry.
+
 ### 13.2 Caching
 
 hagent uses four caches:
@@ -818,6 +886,10 @@ hagent uses four caches:
 - **Provider prompt cache.** Providers charge less for a prompt that starts
   with the same text as a recent prompt. The agent turn therefore puts the
   most stable parts first and the parts that change last (section 9.5). The
+  base prompt and the history of the epoch do not change between turns
+  (section 13.1). Each history entry is its own part of the user message,
+  and a cache marker follows the last entry. The prompt of the next turn
+  contains the same parts up to that marker, so the cache can reuse it. The
   current time and input values go last, so that they do not stop the cache
   from working. OpenAI caches automatically. Through OpenRouter, some models
   (Anthropic and Gemini) need cache markers. The Pydantic AI `Caching`
@@ -877,9 +949,13 @@ necessary.
 
 - `knowledge.search` searches the knowledge stores that the agent can read
   (section 13.4).
-- `memory.search` searches history and conversations. It accepts filters for
-  time range, source and record type, so that it combines exact filters with
-  ranked search.
+- `memory.search` searches history and conversations, in all epochs. The
+  index holds each turn, each tool call (tool name, arguments and a short
+  result), each epoch summary and each update entry. Each hit gives its
+  kind (`turn`, `tool_call`, `summary` or `update`) and its turn ID or
+  epoch, so that the agent can open the full turn with `memory.read_turn`.
+  It accepts filters for time range, source and kind, so that it combines
+  exact filters with ranked search.
 - `ha.find_entities` finds entities from a description, for example "the
   radiator in the back bedroom". It returns only entities in the agent's
   scope.
@@ -1028,7 +1104,8 @@ A review is an invocation with the source `review`. The definition sets the
 schedule, daily by default. An agent can also schedule extra reviews with the
 `self` tools.
 
-hagent does not define what a review does. The instructions and the
+The runtime also queues one review after a change of instructions (section
+13.1). hagent does not define what a review does. The instructions and the
 knowledge stores of the agent define it. A typical review reads rule
 statistics and recent history, then changes rules and store files.
 
@@ -1108,8 +1185,9 @@ keys to HA and never writes them to logs.
   cache writes for decision calls. Task-3 did not verify these rates.
 - Rule result caches skip repeated rule actions.
 - The prompt order lets providers cache the stable part of each prompt.
-- Knowledge stores, running summaries and compaction replace large context
-  rebuilds.
+- Knowledge stores, epoch summaries and compaction replace large context
+  rebuilds. The append-only history keeps the prompt prefix the same
+  between turns (section 13.1).
 - Retrieval is agent-driven, so that no turn pays for passages that it does
   not need.
 - Embeddings are created once for each unique text.

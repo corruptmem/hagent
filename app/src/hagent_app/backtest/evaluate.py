@@ -49,7 +49,7 @@ from hagent_app.providers.decisions import (
 from hagent_app.providers.errors import BudgetExceededError
 from hagent_app.router.overlay import StateOverlay, sample_state
 from hagent_app.rules.checks import _check_store, check_action_response, check_writes
-from hagent_app.rules.context import RuleFailure
+from hagent_app.rules.context import RuleFailure, recent_invocations
 from hagent_app.rules.spec import (
     ActionResponseItem,
     ContextItem,
@@ -251,39 +251,11 @@ class HistoryContext:
     async def _invocations(
         self, agent_id: str, item: InvocationHistoryItem, past: PastInvocation
     ) -> list[dict[str, Any]]:
-        def run(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-            rows = conn.execute(
-                "SELECT created_at, finished_at, status, path, rule_id,"
-                " rule_version, request, result FROM invocations"
-                " WHERE agent_id = ? AND source_key = ? AND dry_run = 0"
-                " AND id != ? AND created_at < ?"
-                " AND status IN ('ok', 'fallback', 'error')"
-                " ORDER BY created_at DESC LIMIT ?",
-                (
-                    agent_id,
-                    past.source_key,
-                    past.invocation_id,
-                    past.at.isoformat(),
-                    item.limit,
-                ),
-            ).fetchall()
-            return [
-                {
-                    "created_at": row["created_at"],
-                    "finished_at": row["finished_at"],
-                    "status": row["status"],
-                    "path": row["path"],
-                    "rule_id": row["rule_id"],
-                    "rule_version": row["rule_version"],
-                    "data": json.loads(row["request"]).get("data") or {},
-                    "result": (
-                        None if row["result"] is None else json.loads(row["result"])
-                    ),
-                }
-                for row in rows
-            ]
-
-        return await self._db.run(run)
+        return await self._db.run(
+            lambda c: recent_invocations(
+                c, agent_id, past.invocation_id, item.limit, past.at.isoformat()
+            )
+        )
 
 
 def _same(a: Any, b: Any) -> bool:
