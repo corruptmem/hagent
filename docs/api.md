@@ -134,6 +134,8 @@ every default value.
 | `scheduling.debounce_seconds` | number | 5 | 0 to 3600. The default for each subscription. |
 | `review.enabled` | true or false | `true` | |
 | `review.cron` | cron text | `0 4 * * *` | Five fields. The default is daily at 04:00. |
+| `review.prompt` | text or `null` | `null` | 1 to 20,000 characters, not blank. The request text of each review turn. `null` uses the review prompt of the settings, or else the built-in default (see "Prompts"). |
+| `summary.instructions` | text or `null` | `null` | 1 to 20,000 characters, not blank. The instructions of the summary model. `null` uses the summary instructions of the settings, or else the built-in default (see "Prompts"). |
 
 Formats:
 
@@ -204,7 +206,11 @@ The API returns an agent as this object:
   "created_at": "<time>",
   "updated_at": "<time>",
   "private_store": {"id": "<store ID>", "name": "heating_private"},
-  "definition": {"name": "Heating", "...": "..."}
+  "definition": {"name": "Heating", "...": "..."},
+  "prompts": {
+    "review_prompt": {"text": "<effective text>", "level": "default"},
+    "summary_instructions": {"text": "<effective text>", "level": "agent"}
+  }
 }
 ```
 
@@ -212,7 +218,24 @@ The API returns an agent as this object:
 - `enabled` is not part of the definition. A change to it adds no version.
 - `private_store` is `null` only if the store is missing.
 
-A list returns the same object without `definition`.
+- `prompts` holds the effective text of each prompt and the level that
+  supplied it (see "Prompts").
+
+A list returns the same object without `definition` and `prompts`.
+
+### Prompts
+
+The review prompt and the summary instructions each have three levels
+(design section 7.1). The first level that sets a text supplies the
+**effective text**. The `level` names that level:
+
+1. `agent`: `review.prompt` or `summary.instructions` of the definition.
+2. `settings`: `review_prompt` or `summary_instructions` of the settings.
+3. `default`: the built-in text of the app.
+
+`null` at a level means "not set". The next level then supplies the text.
+The runtime always adds the size limit of the summary and the rule that the
+history is data after the summary instructions, also after a custom text.
 
 ## Endpoints
 
@@ -344,9 +367,12 @@ current definition, the app adds no version. `base_version` works as in
 ### Definition schema and defaults
 
 - `GET api/agents/schema` returns the JSON schema of a definition.
-- `GET api/agents/defaults` returns `{"definition": <definition>}` with
-  every default value, for a new-agent form. `budget.daily_usd` is the
-  current default agent budget of the settings.
+- `GET api/agents/defaults` returns `{"definition": <definition>,
+  "prompts": <prompts>}` with every default value, for a new-agent form.
+  `budget.daily_usd` is the current default agent budget of the settings.
+  `review.prompt` and `summary.instructions` stay `null`. `prompts` holds
+  the texts that apply when a definition sets none: the settings text
+  (`level` `settings`) or the built-in default (`level` `default`).
 
 ### Test invocation
 
@@ -748,7 +774,8 @@ Terms:
 - **Stored value**: a value that the user set. `null` means that the user
   set no value.
 - **Default**: the value from the app options. The app uses it when the
-  stored value is `null`.
+  stored value is `null`. For `review_prompt` and `summary_instructions`,
+  the default is the built-in text of the app.
 - **Hint**: the masked form of an API key: `…` and the last four
   characters. A key with fewer than 20 characters has no hint.
 
@@ -771,7 +798,9 @@ The app never writes a key to the log.
     "price_overrides": null,
     "genai_prices_auto_update": null,
     "decision_models": null,
-    "approvals": null
+    "approvals": null,
+    "review_prompt": null,
+    "summary_instructions": null
   },
   "defaults": {
     "installation_daily_budget_usd": 5.0,
@@ -779,7 +808,9 @@ The app never writes a key to the log.
     "price_overrides": {},
     "genai_prices_auto_update": false,
     "decision_models": [],
-    "approvals": null
+    "approvals": null,
+    "review_prompt": "<built-in review prompt>",
+    "summary_instructions": "<built-in summary instructions>"
   },
   "built_in_decision_models": [
     {"provider": "openai", "model": "gpt-6-luna"}
@@ -802,6 +833,8 @@ The settings:
 | `genai_prices_auto_update` | `true` lets genai-prices fetch its newest price data from GitHub once an hour. The default is `false`. |
 | `decision_models` | Extra decision models, as `{"provider": ..., "model": ...}` objects. They extend `built_in_decision_models`. |
 | `approvals` | The approval settings (see "Approval settings"). When it is `null`, the app uses the `approvals` option section. |
+| `review_prompt` | Text, 1 to 20,000 characters, not blank. It replaces the built-in review prompt for all agents. A definition with `review.prompt` replaces it for one agent (see "Prompts"). |
+| `summary_instructions` | Text, 1 to 20,000 characters, not blank. It replaces the built-in summary instructions for all agents. A definition with `summary.instructions` replaces it for one agent (see "Prompts"). |
 
 A change takes effect for the next call. It needs no restart.
 
