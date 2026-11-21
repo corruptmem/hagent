@@ -124,6 +124,19 @@ class TurnUsage:
 
 
 @dataclass(frozen=True, slots=True)
+class FollowUp:
+    """An invocation that the router submits after the turn's job ends.
+
+    The router submits it when the lane has freed the job, so that it never
+    cancels or waits for the turn that asked for it (design section 13.1).
+    """
+
+    source: str
+    data: Mapping[str, Any] = field(default_factory=dict)
+    caller: Mapping[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
 class TurnResult:
     """The outcome of an agent turn, for the router.
 
@@ -139,6 +152,7 @@ class TurnResult:
     stop_reason: StopReason | None = None
     error: str | None = None
     usage: TurnUsage = TurnUsage()
+    follow_ups: tuple[FollowUp, ...] = ()
 
     @property
     def ok(self) -> bool:

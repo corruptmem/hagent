@@ -606,9 +606,13 @@ under one lock for each agent:
 - Otherwise: the differences between the epoch state and the current
   state go into one update entry.
 
-A new epoch for a change of instructions calls `TurnsComponent.review_queue`
-(set in `default_components()`), which submits one `review` invocation and
-does not wait. `TurnsComponent.start_epoch(agent)` starts a new epoch on
+A new epoch for a change of instructions puts one `review` follow-up in
+`TurnResult.follow_ups`. The router submits each follow-up in `_done()`,
+after the lane frees the job, and never waits for it. A failed submit is
+logged and recorded as an invocation with the error code
+`follow_up_failed`. `start_epoch` runs outside the router, so it queues the
+review through `TurnsComponent.review_queue` (set in
+`default_components()`). `TurnsComponent.start_epoch(agent)` starts a new epoch on
 request (manual compaction, task-23). `SUMMARY_INSTRUCTIONS` and
 `summary_model_ref` (`turns/summaries.py`) hold the summary instructions and
 the summary model. `turn_model_ref` (`turns/runner.py`) holds the chat model

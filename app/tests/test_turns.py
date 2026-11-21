@@ -28,6 +28,7 @@ from hagent_app.turns import (
     TurnsConfig,
     model_tool_name,
 )
+from hagent_app.turns.models import FollowUp
 from hagent_app.turns.runner import PLACEHOLDER
 from helpers.tools import Harness, harness
 from pydantic_ai.messages import (
@@ -599,20 +600,21 @@ async def test_instruction_change_queues_one_review(h: Harness) -> None:
     agent = await make_agent(h, models=TWO_MODELS)
     summary = Script(default=text("S"))
     run = runner(h, Models(Script(default=text("ok")), summary))
-    reviews: list[tuple[str, Mapping[str, Any]]] = []
+    reviews: list[FollowUp] = []
 
-    async def review(agent_id: str, data: Mapping[str, Any]) -> None:
-        reviews.append((agent_id, data))
+    async def turn(agent: Agent) -> None:
+        result = await run.run_turn(agent, TurnInput("invoke"))
+        assert result.ok
+        reviews.extend(result.follow_ups)
 
-    run.epochs.review = review
-    await run.run_turn(agent, TurnInput("invoke"))
+    await turn(agent)
     v1 = agent.version
     agent = await _edit(h, agent, instructions="Keep the rooms cool.")
     agent = await _edit(h, agent, instructions="Keep the rooms cooler.")
-    await run.run_turn(agent, TurnInput("invoke"))
+    await turn(agent)
     assert reviews == [
-        (
-            agent.id,
+        FollowUp(
+            "review",
             {
                 "review": {
                     "reason": "instructions_changed",
@@ -621,6 +623,7 @@ async def test_instruction_change_queues_one_review(h: Harness) -> None:
                     "epoch": 2,
                 }
             },
+            {"review": "instructions_changed"},
         )
     ]
     assert "the instructions of the agent changed" in summary.calls[0].user_prompt
@@ -628,13 +631,13 @@ async def test_instruction_change_queues_one_review(h: Harness) -> None:
     assert all(c[0] == "list_items" for c in h.agent_state.calls)
     # A change of another field queues no review.
     agent = await _edit(h, agent, budget={"max_tool_calls": 7})
-    await run.run_turn(agent, TurnInput("invoke"))
+    await turn(agent)
     assert len(reviews) == 1
     # A restore of an earlier version with other instructions counts.
     agent = await h.agents.restore(agent.id, v1)
-    await run.run_turn(agent, TurnInput("invoke"))
+    await turn(agent)
     assert len(reviews) == 2
-    assert reviews[1][1]["review"]["new_version"] == agent.version
+    assert reviews[1].data["review"]["new_version"] == agent.version
     epoch = await TurnHistory(h.db).current_epoch(agent.id)
     assert epoch is not None and "instructions" in epoch.reasons
 
@@ -732,23 +735,20 @@ async def test_dry_runs_never_change_the_history(h: Harness) -> None:
     summary = Script(default=text("S"))
     chat = Script(default=text("hi"))
     run = runner(h, Models(chat, summary))
-    reviews: list[Any] = []
-
-    async def review(agent_id: str, data: Mapping[str, Any]) -> None:
-        reviews.append(data)
-
-    run.epochs.review = review
     history = TurnHistory(h.db)
     await run.run_turn(agent, TurnInput("invoke", data={"t": "dry"}, dry_run=True))
     assert await history.current_epoch(agent.id) is None
     await run.run_turn(agent, TurnInput("invoke", data={"t": "real"}))
     agent = await _edit(h, agent, instructions="New instructions.")
-    await run.run_turn(agent, TurnInput("invoke", data={"t": "dry2"}, dry_run=True))
+    dry_result = await run.run_turn(
+        agent, TurnInput("invoke", data={"t": "dry2"}, dry_run=True)
+    )
+    assert dry_result.follow_ups == ()
     # The test turn used the new instructions, and saw the real history.
     dry = chat.calls[-1]
     assert "New instructions." in (dry.info.instructions or "")
     assert any('"real"' in e for e in dry.history)
-    assert summary.calls == [] and reviews == []
+    assert summary.calls == []
     epoch = await history.current_epoch(agent.id)
     assert epoch is not None and epoch.epoch == 1
     entries = await history.entries(agent.id, 1)

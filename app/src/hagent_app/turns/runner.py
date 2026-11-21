@@ -34,7 +34,7 @@ import json
 import logging
 import uuid
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
@@ -253,6 +253,8 @@ class TurnRunner:
 
         if not turn.dry_run and result.status != "cancelled":
             await self._append(agent, state.turn_id)
+        if view.change is not None and view.change.follow_ups:
+            result = replace(result, follow_ups=view.change.follow_ups)
         return result
 
     async def start_epoch(self, agent: Agent) -> EpochChange:

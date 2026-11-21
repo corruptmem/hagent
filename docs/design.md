@@ -865,8 +865,11 @@ the new state into its base prompt.
 
 **Change of instructions.** When a change of instructions starts a new
 epoch, the summary request says that the instructions changed. The runtime
-then queues one review invocation (section 14). Its caller data gives the
-reason `instructions_changed` and the old and the new definition version.
+then queues one review invocation (section 14). The router submits it when
+the job of the turn that started the epoch ends, so the review never
+cancels that turn or waits for it. Its caller data gives the reason
+`instructions_changed` and the old and the new definition version. A
+failed submit goes into the log and into the invocation records.
 Rules, schedules and queued invocations continue as normal: the runtime
 does not pause or change them. A restore of an earlier version counts as a
 change of instructions when its instructions differ. Changes to other

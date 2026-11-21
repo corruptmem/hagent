@@ -40,8 +40,10 @@ class TurnsComponent:
     The router (task-12) calls ``run_turn``. The Inspect screens (task-19)
     read ``history``. ``default_components`` sets ``history.index`` and
     ``knowledge_context`` from the knowledge component (task-11), and
-    ``review_queue`` from the router: a new epoch for a change of
-    instructions queues one review invocation through it.
+    ``review_queue`` from the router. A turn returns the review after a
+    change of instructions in ``TurnResult.follow_ups``, and the router
+    submits it. ``start_epoch`` runs outside the router, so it queues the
+    review through ``review_queue``.
     """
 
     name = "turns"
@@ -91,7 +93,11 @@ class TurnsComponent:
         summary model if that fails (the history then does not change).
         Return the epoch change, with the new epoch number and the summary.
         """
-        return await self.runner.start_epoch(agent)
+        change = await self.runner.start_epoch(agent)
+        if self.review_queue is not None:
+            for follow_up in change.follow_ups:
+                await self.review_queue(agent.id, follow_up.data)
+        return change
 
     async def start(self, ctx: AppContext) -> None:
         """Bind the history to the database and build the runner."""
@@ -107,7 +113,6 @@ class TurnsComponent:
             config,
             self.knowledge_context,
         )
-        self._runner.epochs.review = self.review_queue
 
     async def stop(self) -> None:
         """Stop the background work and release the database."""

@@ -20,9 +20,10 @@ makes sure that compaction for one agent never runs twice at the same time.
 Turns add their entry when they finish (``TurnHistory.append_entry``),
 without the lock.
 
-A new epoch for a change of instructions queues one review invocation
-(design section 14) through ``review``. Test invocations (dry runs) never
-change the history.
+A new epoch for a change of instructions asks for one review invocation
+(design section 14): ``EpochChange.follow_ups`` holds it. The router
+submits it after the job of the turn ends. Test invocations (dry runs)
+never change the history.
 """
 
 from __future__ import annotations
@@ -42,7 +43,12 @@ from hagent_app.turns.entries import (
     update_lines,
 )
 from hagent_app.turns.history import NewEntry, TurnHistory, now_iso
-from hagent_app.turns.models import EpochReason, EpochRecord, HistoryEntry
+from hagent_app.turns.models import (
+    EpochReason,
+    EpochRecord,
+    FollowUp,
+    HistoryEntry,
+)
 from hagent_app.turns.prompt import BaseParts
 from hagent_app.turns.summaries import (
     ModelFactory,
@@ -71,7 +77,7 @@ class EpochChange:
     summary_error: str | None
     agent_version: int
     previous_version: int | None
-    review_queued: bool = False
+    follow_ups: tuple[FollowUp, ...] = ()
 
     def detail(self) -> dict[str, Any]:
         """The JSON detail of the compaction record of the trace."""
@@ -83,7 +89,7 @@ class EpochChange:
             "summary_error": self.summary_error,
             "agent_version": self.agent_version,
             "previous_version": self.previous_version,
-            "review_queued": self.review_queued,
+            "review_queued": bool(self.follow_ups),
         }
 
 
@@ -114,7 +120,6 @@ class EpochManager:
         self._model_for = model_for
         self._config = config
         self._locks: dict[str, asyncio.Lock] = {}
-        self.review: ReviewQueue | None = None
 
     def _lock(self, agent_id: str) -> asyncio.Lock:
         return self._locks.setdefault(agent_id, asyncio.Lock())
@@ -259,9 +264,9 @@ class EpochManager:
         # new epoch. With no old entries, every entry of the old epoch moves.
         after_seq = None if current is None else (old[-1].seq if old else 0)
         written = await self._history.create_epoch(record, first, after_seq=after_seq)
-        queued = False
+        follow_ups: tuple[FollowUp, ...] = ()
         if current is not None and "instructions" in reasons:
-            queued = await self._queue_review(agent, current, number)
+            follow_ups = (review_follow_up(agent, current, number),)
         change = EpochChange(
             epoch=number,
             previous_epoch=current.epoch if current else None,
@@ -271,7 +276,7 @@ class EpochManager:
             summary_error=error,
             agent_version=agent.version,
             previous_version=current.agent_version if current else None,
-            review_queued=queued,
+            follow_ups=follow_ups,
         )
         return change, written
 
@@ -304,25 +309,21 @@ class EpochManager:
             next_state(current.state, parts),
         )
 
-    async def _queue_review(
-        self, agent: Agent, current: EpochRecord, epoch: int
-    ) -> bool:
-        if self.review is None:
-            return False
-        data = {
+
+def review_follow_up(agent: Agent, current: EpochRecord, epoch: int) -> FollowUp:
+    """The review invocation after a change of instructions."""
+    return FollowUp(
+        source="review",
+        data={
             "review": {
                 "reason": REVIEW_REASON,
                 "old_version": current.agent_version,
                 "new_version": agent.version,
                 "epoch": epoch,
             }
-        }
-        try:
-            await self.review(agent.id, data)
-        except Exception:
-            _LOG.exception("cannot queue the review of %s", agent.id)
-            return False
-        return True
+        },
+        caller={"review": REVIEW_REASON},
+    )
 
 
 def _changed_parts(current: EpochRecord, parts: BaseParts) -> list[EpochReason]:
