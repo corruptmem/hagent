@@ -16,6 +16,7 @@ from aiohttp import web
 from hagent_app.http.errors import ApiError
 from hagent_app.inspection import queries
 from hagent_app.providers.meter import local_now
+from hagent_app.tools.executor import HA_CHANGE_TOOLS
 
 if TYPE_CHECKING:
     from hagent_app.inspection.component import InspectComponent
@@ -29,6 +30,7 @@ INVOCATION_STATUSES = frozenset(
 )
 PATHS = frozenset({"rule", "agent_turn", "fallback"})
 DECISIONS = frozenset({"allowed", "denied"})
+VIEWS = frozenset({"all", "changes"})
 MAX_LIMIT = 500
 MAX_DAYS = 366
 MAX_TEXT = 200
@@ -150,16 +152,22 @@ class InspectApi:
         return self._json(found)
 
     async def audit(self, request: web.Request) -> web.Response:
-        """The audit log: changes to HA and denied calls, newest first."""
+        """The audit log, newest first.
+
+        ``view=changes`` is the "Changes to HA" view: it leaves out the
+        permitted calls that do not change HA, for example ``manage`` reads.
+        """
         before = request.query.get("before")
         if before is not None and not before.isdigit():
             raise ApiError(400, "invalid_query", "before must be an audit row ID")
+        view = _choice(request, "view", VIEWS)
         filters = queries.AuditFilter(
             agent_id=_agent_id(request),
             decision=_choice(request, "decision", DECISIONS),
             tool=_text(request, "tool"),
             before=None if before is None else int(before),
             limit=_limit(request),
+            change_tools=HA_CHANGE_TOOLS if view == "changes" else None,
         )
 
         def run(conn: sqlite3.Connection) -> list[dict[str, Any]]:

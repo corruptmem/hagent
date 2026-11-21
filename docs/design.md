@@ -273,8 +273,10 @@ The management UI is a web application in the app. It has four areas.
 - Schedules and subscriptions: what is active, and when each one last ran.
 - Permissions: the effective scope of each tool, resolved to entity IDs, and
   a log of denied calls.
-- Changes to HA: the audit log, with the previous version of each `admin`
-  change. The log also holds each denied call and each `manage` call.
+- Changes to HA: the changes to HA from the audit log, with the previous
+  version of each `admin` change, and the denied calls. The full audit log
+  also holds each `manage` call. The Changes to HA view leaves those calls
+  out, because they do not change HA.
 - Cost: by agent, by day and by path, including cached tokens and embedding
   cost.
 - Approvals: pending approval requests, as an alternative to the HA

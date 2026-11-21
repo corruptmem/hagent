@@ -56,6 +56,9 @@ from hagent_app.tools.stores import StoreError
 _LOG = logging.getLogger(__name__)
 
 ALL_TOOLS: tuple[Tool, ...] = HA_TOOLS + STORE_TOOLS + MANAGE_TOOLS
+# The tools whose permitted calls change HA. The "Changes to HA" view of
+# the audit log shows only these permitted calls (design section 7).
+HA_CHANGE_TOOLS: frozenset[str] = frozenset(t.name for t in ALL_TOOLS if t.changes_ha)
 
 
 APPROVAL_DENIAL_CODES = frozenset(

@@ -158,7 +158,11 @@ export const invocationsQuery = (filters: InvocationFilters) =>
 export const traceQuery = (id: string) =>
   queryOptions({ queryKey: keys.trace(id), queryFn: () => api.trace(id) });
 
-export const auditQuery = (filters: { agent_id?: string; decision?: string }) =>
+export const auditQuery = (filters: {
+  agent_id?: string;
+  decision?: string;
+  view?: string;
+}) =>
   queryOptions({
     queryKey: keys.audit(filters),
     queryFn: () => api.audit(filters),
