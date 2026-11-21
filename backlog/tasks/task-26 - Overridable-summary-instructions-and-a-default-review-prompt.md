@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-21 21:03'
-updated_date: '2026-11-21 23:09'
+updated_date: '2026-11-21 23:11'
 labels:
   - app
   - frontend
@@ -72,6 +72,8 @@ Implementation:
 AC9 note: the AC cites design section 5, but section 5 is 'Prior art' and has no place for this content. I updated sections 7.1 (fields and prompt levels), 7.2 (agent form and settings area), 13.1 and 14, and docs/api.md. I left AC9 unchecked for the lead to decide.
 task-32 (settings marks, reset, history) was not in impl2 when I merged (merge 84ff173), so this task does not use its marks.
 Validation: mise run check passed after the merge of impl2 (exit 0): ruff, mypy strict, 1189 app tests, integration type check and tests, frontend eslint, prettier, tsc and 130 vitest tests.
+
+Review follow-up: a real-runner test proves that the review prompt appears as 'Request text' and not in the caller-data block, and that the review reason stays in the caller data. A settings change event now also invalidates the agent defaults and agent queries in the UI, so the inherited prompt text refreshes. Behaviour note: each review turn now carries the full prompt text in its history entry. A long custom prompt therefore grows the epoch faster. mise run check passes again (1190 app tests, 130 frontend tests).
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
