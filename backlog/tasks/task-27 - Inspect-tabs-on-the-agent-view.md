@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-21 21:05'
-updated_date: '2026-11-21 22:54'
+updated_date: '2026-11-21 22:55'
 labels:
   - frontend
   - app
@@ -65,10 +65,11 @@ Decisions:
 Validation:
 - app/tests/test_approvals.py::test_api_filters_by_agent: the agent filter, an empty result for another agent, 400 invalid_query for bad IDs.
 - frontend/src/screens/inspect/AgentTabs.test.tsx (17 tests): each of the 7 tabs requests only its agent, has no agent select and keeps its other filter; the tab URLs; trace, rule and approval links stay in the agent view; back links return to the tab; direct load of a detail URL; inspect-area agent links; the active tab scroll.
-- Headless Chrome screenshots at 375 px of /agents/<id>/rules and /agents/<id>/approvals (Vite dev server, no app): the tab bar scrolls sideways, the active tab is in view, the page does not scroll sideways.
+- Headless Chrome screenshots at 375 px of /agents/<id>/rules and /agents/<id>/approvals (Vite dev server, no app): the tab bar scrolls sideways and the active tab is in view. The screenshots hide scrollbars, so they do not prove the page width. The CSS rule (TableWrap, scroll-x bars) is unchanged.
 - mise run check after git merge impl2: ruff, mypy, 1151 app tests, integration tests, frontend check (126 tests) pass.
 
 Note: vite preview of the build shows a blank page on a deep URL, because the relative asset paths need the <base> element that the app adds. This is expected and outside this task.
+- docs/design.md section 7.2: one paragraph about the inspect tabs on the agent view.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
