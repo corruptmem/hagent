@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-21 20:51'
-updated_date: '2026-11-21 23:26'
+updated_date: '2026-11-21 23:34'
 labels:
   - app
   - frontend
@@ -77,6 +77,12 @@ Implementation (task-23):
 - Screenshots: 390 px and 1280 px, light and dark, in the lead scratchpad task23-shots (mock API, headless Chrome).
 - Validation: mise run check passes after merge of impl2 (1246 app tests, 166 frontend tests, integration tests).
 Proposals for follow-up (not created): (1) a live install check of a chat approval through real Ingress; (2) a per-conversation delete or archive action; (3) streaming of turn progress through the events WebSocket instead of a 2 s poll.
+
+Security review 2, L1 fixed:
+- (a) Migration 0403_chat (not yet on impl2) now also creates chat_conversations (id, agent_id, created_at). POST .../chat/conversations records the ID. Send refuses an ID that create did not make for this agent: 404 conversation_not_found. The unused conversation_exists helper is gone.
+- (b) RouterConfig.chat_max_lanes (default 3, at least 1, ConfigError otherwise) caps the chat lanes of one agent that have queued or running messages. The router checks it under its lock. One more busy lane gets queue_full (HTTP 429). A message to a busy lane only queues.
+- Tests: test_send_refuses_a_conversation_id_that_create_did_not_make, test_busy_chat_conversations_of_an_agent_are_capped, test_chat_lane_limit_option_is_checked. Docs: docs/api.md Chat, design 9.1, app/README router steps.
+- mise run check passes (1249 app tests, 166 frontend tests, integration).
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
