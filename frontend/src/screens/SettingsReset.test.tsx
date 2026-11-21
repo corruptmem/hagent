@@ -1,0 +1,330 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import type {
+  SettingValues,
+  SettingsHistoryEntry,
+  SettingsResponse,
+} from "../api/types";
+import { fakeApi, type Call } from "../test/fakeApi";
+import { renderApp } from "../test/render";
+
+const ok = (body: unknown) => ({ status: 200, body });
+const USER = "c".repeat(32);
+
+const EMPTY: SettingValues = {
+  installation_daily_budget_usd: null,
+  agent_daily_budget_usd: null,
+  price_overrides: null,
+  genai_prices_auto_update: null,
+  decision_models: null,
+  approvals: null,
+};
+
+const DEFAULTS: SettingValues = {
+  installation_daily_budget_usd: 5,
+  agent_daily_budget_usd: 0.5,
+  price_overrides: {},
+  genai_prices_auto_update: false,
+  decision_models: [],
+  approvals: { approvers: [], notify_services: {}, timeout_seconds: 300 },
+};
+
+function makeSettings(
+  settings: Partial<SettingValues> = {},
+  keySource: "settings" | "options" = "options",
+): SettingsResponse {
+  return {
+    keys: {
+      openai: { set: true, hint: "…abcd", source: keySource },
+      openrouter: { set: false, hint: null, source: null },
+    },
+    settings: { ...EMPTY, ...settings },
+    defaults: DEFAULTS,
+    built_in_decision_models: [],
+  };
+}
+
+const CHANGED = {
+  installation_daily_budget_usd: 3,
+  approvals: { approvers: [USER], notify_services: {}, timeout_seconds: 60 },
+};
+
+function settingsApi(
+  data: SettingsResponse,
+  extra: (call: Call) => unknown = () => undefined,
+  history: SettingsHistoryEntry[] = [],
+) {
+  return fakeApi((call) => {
+    const special = extra(call);
+    if (special) return special as { status: number; body: unknown };
+    if (call.method === "GET" && call.path === "/api/settings") return ok(data);
+    if (call.method === "GET" && call.path.startsWith("/api/settings/history"))
+      return ok({ entries: history });
+    if (call.method === "GET" && call.path === "/api/knowledge/settings")
+      return ok({ embedding: null });
+    if (call.method === "GET" && call.path === "/api/knowledge/status")
+      return ok({ search_mode: "keyword", pending_embeddings: 0 });
+    if (call.method === "GET" && call.path === "/api/ha/users")
+      return ok({ source: null, reason: "test", users: [] });
+    return undefined;
+  });
+}
+
+async function openSettings() {
+  renderApp("/settings");
+  await screen.findByRole("heading", { name: "Settings" });
+  await screen.findByText("Providers and API keys");
+}
+
+function dialog() {
+  return screen.getByRole("dialog");
+}
+
+describe("settings defaults", () => {
+  it("marks modified settings and shows the defaults in the help text", async () => {
+    settingsApi(makeSettings(CHANGED));
+    await openSettings();
+    expect(
+      screen.getByRole("button", {
+        name: "Reset Installation budget (USD per day) to default",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", {
+        name: "Reset Default agent budget (USD per day) to default",
+      }),
+    ).toBeNull();
+    expect(screen.getByText("Default: 5.")).toBeInTheDocument();
+    expect(screen.getByText("Default: 0.5.")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Reset Approvers to default" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Default: 300\./)).toBeInTheDocument();
+    expect(screen.getByText("Default: none.")).toBeInTheDocument();
+  });
+
+  it("does not mark a stored value that equals its default", async () => {
+    settingsApi(makeSettings({ installation_daily_budget_usd: 5 }));
+    await openSettings();
+    expect(screen.queryByText("Modified")).toBeNull();
+  });
+
+  it("resets one setting after a confirmation", async () => {
+    const api = settingsApi(makeSettings(CHANGED), (call) =>
+      call.method === "POST" && call.path === "/api/settings/reset"
+        ? ok(makeSettings({ approvals: CHANGED.approvals }))
+        : undefined,
+    );
+    await openSettings();
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: "Reset Installation budget (USD per day) to default",
+      }),
+    );
+    expect(dialog()).toHaveTextContent("installation_daily_budget_usd: 3 → 5");
+    expect(dialog()).toHaveTextContent("settings history");
+    await userEvent.click(
+      within(dialog()).getByRole("button", { name: "Reset" }),
+    );
+    await waitFor(() => {
+      expect(api.calls).toContainEqual({
+        method: "POST",
+        path: "/api/settings/reset",
+        body: { settings: ["installation_daily_budget_usd"] },
+      });
+    });
+  });
+
+  it("resets one part of a setting with a change", async () => {
+    const api = settingsApi(makeSettings(CHANGED), (call) =>
+      call.method === "PATCH" ? ok(makeSettings()) : undefined,
+    );
+    await openSettings();
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: "Reset Time limit (seconds) to default",
+      }),
+    );
+    expect(dialog()).toHaveTextContent("approvals.timeout_seconds: 60 → 300");
+    await userEvent.click(
+      within(dialog()).getByRole("button", { name: "Reset" }),
+    );
+    await waitFor(() => {
+      expect(api.calls).toContainEqual({
+        method: "PATCH",
+        path: "/api/settings",
+        body: {
+          approvals: {
+            approvers: [USER],
+            notify_services: {},
+            timeout_seconds: 300,
+          },
+        },
+      });
+    });
+  });
+
+  it("resets a section", async () => {
+    const api = settingsApi(
+      makeSettings({ ...CHANGED, agent_daily_budget_usd: 1 }),
+      (call) => (call.method === "POST" ? ok(makeSettings()) : undefined),
+    );
+    await openSettings();
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: "Reset the section Budgets to default",
+      }),
+    );
+    expect(within(dialog()).getAllByRole("listitem")).toHaveLength(2);
+    await userEvent.click(
+      within(dialog()).getByRole("button", { name: "Reset" }),
+    );
+    await waitFor(() => {
+      expect(api.calls).toContainEqual({
+        method: "POST",
+        path: "/api/settings/reset",
+        body: {
+          settings: ["installation_daily_budget_usd", "agent_daily_budget_usd"],
+        },
+      });
+    });
+  });
+
+  it("resets all settings and keeps the API keys unless selected", async () => {
+    const api = settingsApi(makeSettings(CHANGED, "settings"), (call) => {
+      if (call.path !== "/api/settings/reset") return undefined;
+      const body = call.body as { preview?: boolean; api_keys?: boolean };
+      if (body.preview)
+        return ok({
+          preview: true,
+          changes: [
+            {
+              name: "installation_daily_budget_usd",
+              old: 3,
+              new: null,
+              default: 5,
+            },
+          ],
+          api_keys: body.api_keys ? ["openai"] : [],
+        });
+      return ok(makeSettings());
+    });
+    await openSettings();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Reset all settings" }),
+    );
+    const box = screen.getByRole("dialog", { name: "Reset all settings" });
+    expect(
+      await within(box).findByRole("list", { name: "Changes" }),
+    ).toHaveTextContent("installation_daily_budget_usd: 3 → 5");
+    expect(within(box).queryByText(/API keys are deleted/)).toBeNull();
+    await userEvent.click(
+      within(box).getByLabelText("Also delete the API keys set here"),
+    );
+    expect(
+      await within(box).findByText(/API keys are deleted: OpenAI/),
+    ).toBeInTheDocument();
+    await userEvent.click(
+      within(box).getByLabelText("Also delete the API keys set here"),
+    );
+    await waitFor(() => {
+      expect(within(box).queryByText(/API keys are deleted/)).toBeNull();
+    });
+    await userEvent.click(
+      within(box).getByRole("button", { name: "Reset all" }),
+    );
+    await waitFor(() => {
+      expect(api.calls).toContainEqual({
+        method: "POST",
+        path: "/api/settings/reset",
+        body: { api_keys: false },
+      });
+    });
+  });
+
+  it("deletes the API keys only with the option", async () => {
+    const api = settingsApi(makeSettings(CHANGED, "settings"), (call) =>
+      call.path === "/api/settings/reset"
+        ? (call.body as { preview?: boolean }).preview
+          ? ok({ preview: true, changes: [], api_keys: ["openai"] })
+          : ok(makeSettings())
+        : undefined,
+    );
+    await openSettings();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Reset all settings" }),
+    );
+    const box = screen.getByRole("dialog", { name: "Reset all settings" });
+    await userEvent.click(
+      within(box).getByLabelText("Also delete the API keys set here"),
+    );
+    await within(box).findByText(/API keys are deleted/);
+    await userEvent.click(
+      within(box).getByRole("button", { name: "Reset all" }),
+    );
+    await waitFor(() => {
+      expect(api.calls).toContainEqual({
+        method: "POST",
+        path: "/api/settings/reset",
+        body: { api_keys: true },
+      });
+    });
+  });
+
+  it("undoes a reset from the settings history", async () => {
+    const entry: SettingsHistoryEntry = {
+      id: 7,
+      changed_at: "2026-11-21T10:00:00+00:00",
+      actor: { kind: "person", id: null },
+      action: "reset",
+      names: ["installation_daily_budget_usd"],
+      before: { ...EMPTY, installation_daily_budget_usd: 3 },
+      after: EMPTY,
+      keys_before: { openai: false, openrouter: false },
+      keys_after: { openai: false, openrouter: false },
+      restored_from: null,
+    };
+    const api = settingsApi(
+      makeSettings(),
+      (call) =>
+        call.method === "POST" ? ok(makeSettings(CHANGED)) : undefined,
+      [entry],
+    );
+    await openSettings();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Undo change 7" }),
+    );
+    expect(dialog()).toHaveTextContent(
+      "installation_daily_budget_usd: default → 3",
+    );
+    await userEvent.click(
+      within(dialog()).getByRole("button", { name: "Undo" }),
+    );
+    await waitFor(() => {
+      expect(api.calls).toContainEqual({
+        method: "POST",
+        path: "/api/settings/history/7/restore",
+        body: { to: "before" },
+      });
+    });
+  });
+
+  it("reaches the reset actions with the keyboard", async () => {
+    settingsApi(makeSettings(CHANGED));
+    await openSettings();
+    const user = userEvent.setup();
+    const target = screen.getByRole("button", {
+      name: "Reset Installation budget (USD per day) to default",
+    });
+    for (let i = 0; i < 60 && document.activeElement !== target; i++) {
+      await user.tab();
+    }
+    expect(document.activeElement).toBe(target);
+    await user.keyboard("{Enter}");
+    expect(dialog()).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(target);
+  });
+});

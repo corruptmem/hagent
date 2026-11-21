@@ -1056,7 +1056,7 @@ function ResetAllDialog({
   const [embeddingOff, setEmbeddingOff] = useState(false);
   const embedding = useQuery(knowledgeSettingsQuery());
   const preview = useQuery({
-    queryKey: [...keys.settings, "reset-preview", apiKeys],
+    queryKey: ["settings-reset-preview", apiKeys],
     queryFn: () => api.previewSettingsReset({ api_keys: apiKeys }),
     staleTime: 0,
   });

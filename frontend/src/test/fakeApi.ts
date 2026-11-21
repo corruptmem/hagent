@@ -111,6 +111,11 @@ export function fakeApi(handler: Handler = () => undefined, base = "") {
         return { status: 200, body: { definition: DEFAULTS } };
       case `GET /api/agents/${AGENT_ID}`:
         return { status: 200, body: agent };
+      case `GET /api/agents/${AGENT_ID}/defaults`:
+        return {
+          status: 200,
+          body: { definition: agent.definition, builtin: false },
+        };
       case `GET /api/agents/${AGENT_ID}/versions`:
         return { status: 200, body: { versions: VERSIONS } };
       case "GET /api/ha/catalog":

@@ -30,7 +30,7 @@ export function AgentResetDialog({
   const [keep, setKeep] = useState<ResetKeep>({ name: true, knowledge: true });
   const [rulesOff, setRulesOff] = useState(false);
   const preview = useQuery({
-    queryKey: [...keys.agent(agent.id), "reset-preview", keep],
+    queryKey: ["agent-reset-preview", agent.id, keep],
     queryFn: () => api.previewAgentReset(agent.id, keep),
     staleTime: 0,
   });
