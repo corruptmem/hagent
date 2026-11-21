@@ -697,6 +697,28 @@ def test_the_fixture_invoke_command_parses() -> None:
     assert command.on_timeout == "continue"
 
 
+@pytest.mark.parametrize(
+    ("value", "ok"),
+    [
+        ("01JD6K3Q9Z8X7W6V5T4S3R2Q1P", True),
+        ("c1", True),
+        ("a\n### Update", False),
+        ("", False),
+        ("x" * 129, False),
+    ],
+)
+def test_the_conversation_id_has_a_safe_form(value: str, ok: bool) -> None:
+    """Task-24: the ID goes into the agent history, so no line breaks."""
+    from hagent_app.link.protocol import LinkError, parse_invoke  # noqa: PLC0415
+
+    message = {"agent_id": "agent-1", "source": "assist", "conversation_id": value}
+    if ok:
+        assert parse_invoke(message).request.conversation_id == value
+    else:
+        with pytest.raises(LinkError):
+            parse_invoke(message)
+
+
 # ----------------------------------------------------------- discovery
 
 

@@ -296,7 +296,8 @@ each attachment.
 - Read one turn in full: input, result, status, each tool call with its
   arguments and result, and the services that it called
   (`memory.read_turn`). The scope is the agent's own turns. The runtime
-  reads only the owner of the turn before the scope check.
+  reads only the owner of the turn before the scope check. Test
+  invocations are not part of the history, so the tool refuses them.
 - Read rule statistics (section 10.4).
 
 **`ha`** — Home Assistant, at one of four levels:
@@ -866,10 +867,21 @@ the new state into its base prompt.
 **Change of instructions.** When a change of instructions starts a new
 epoch, the summary request says that the instructions changed. The runtime
 then queues one review invocation (section 14). The router submits it when
-the job of the turn that started the epoch ends, so the review never
-cancels that turn or waits for it. Its caller data gives the reason
-`instructions_changed` and the old and the new definition version. A
+the job of the turn that started the epoch ends. A review waits as in the
+mode `queued` in every concurrency mode: it never cancels other work, a
+busy agent never refuses it, and the mode `restart` never cancels it. Its
+caller data gives the reason `instructions_changed`, the epoch, and the old
+and the new definition version. The epoch keeps the review as pending until
+a review turn for it finishes. Until then, each turn of the agent asks the
+router for it again, and the router keeps only one queued copy. A review
+that a stop, a cancel or a failed submit lost therefore still runs. A
 failed submit goes into the log and into the invocation records.
+
+**Old snapshots.** The router reads the agent definition when an
+invocation starts. A slow turn can reach the epoch check after a newer
+version started an epoch. A turn whose definition version is older than
+the version of the current epoch reads the history only: it never starts
+an epoch and never writes an update entry.
 Rules, schedules and queued invocations continue as normal: the runtime
 does not pause or change them. A restore of an earlier version counts as a
 change of instructions when its instructions differ. Changes to other

@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -106,6 +107,11 @@ def _attachments(value: Any) -> tuple[Attachment, ...]:
     return tuple(items)
 
 
+# The conversation IDs of HA (chat log IDs, ULIDs) match this. The ID goes
+# into the agent history, so it must not hold a line break (task-24).
+CONVERSATION_ID = re.compile(r"[A-Za-z0-9_.:\-]{1,128}")
+
+
 def parse_invoke(msg: Mapping[str, Any]) -> InvokeCommand:
     """Parse an ``invoke`` command. Raise ``LinkError`` if it is not valid."""
     agent_id = msg.get("agent_id")
@@ -118,8 +124,14 @@ def parse_invoke(msg: Mapping[str, Any]) -> InvokeCommand:
     if text is not None and not isinstance(text, str):
         raise LinkError(INVALID_MESSAGE, "'text' must be a text")
     conversation_id = msg.get("conversation_id")
-    if conversation_id is not None and not isinstance(conversation_id, str):
-        raise LinkError(INVALID_MESSAGE, "'conversation_id' must be a text")
+    if conversation_id is not None and (
+        not isinstance(conversation_id, str)
+        or not CONVERSATION_ID.fullmatch(conversation_id)
+    ):
+        raise LinkError(
+            INVALID_MESSAGE,
+            "'conversation_id' must be 1 to 128 letters, digits, '_', '-', '.' or ':'",
+        )
     schema = msg.get("result_schema")
     result_schema = None if schema is None else _mapping(schema, "result_schema")
     wait = msg.get("wait", True)

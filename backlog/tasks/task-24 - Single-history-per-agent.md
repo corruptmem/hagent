@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-21 20:55'
-updated_date: '2026-11-21 22:13'
+updated_date: '2026-11-21 22:29'
 labels:
   - app
 dependencies: []
@@ -98,6 +98,15 @@ Deviations for review:
 - An invalid follow-up source cannot become an invocation row; it is only logged.
 
 Validation: mise run check passes (app 1123 tests, integration 43 + 10, frontend 62).
+
+Review 2 fixes (all five, with regression tests):
+- M1: EpochManager.prepare reads only when agent.version < current.agent_version (stale snapshot): no epoch, no update entry, no follow-up. Test: test_a_stale_agent_snapshot_never_starts_an_epoch.
+- M2: migration 0402 adds history_epochs.review. The pending review goes on to later epochs and is cleared when a review turn for its epoch finishes (match on review.epoch). Each turn returns it as a follow-up until then. RouterComponent.submit_follow_up gives follow-ups queued semantics in every mode (no busy or queue-full refusal), restart mode never cancels a follow-up, and a queued or running copy is reused. Recovery keeps the flag (caller.after_invocation). Tests: test_the_pending_review_survives_a_cancelled_turn, test_a_pending_review_goes_on_to_a_size_epoch, test_a_review_follow_up_waits_and_is_never_cancelled[restart|single].
+- L1: turn entries JSON-encode the error (clipped to 500) and the stop reason; a conversation ID outside [A-Za-z0-9_.:-]{1,128} goes in as JSON; parse_invoke checks the same pattern. Tests: test_error_text_cannot_forge_an_entry_header, test_the_conversation_id_has_a_safe_form.
+- L2: SUMMARY_INSTRUCTIONS says the history is data; summary_entry labels the summary as a record. Test: test_the_summary_is_marked_as_a_record.
+- L3: turn_owner and read_turn ignore dry-run turns. Test: test_read_turn_refuses_a_dry_run.
+Known limit: an explicit user cancel of a review invocation still cancels it; the next turn asks again.
+Validation: impl2 merged; mise run check passes (app 1136, integration 43 + 10, frontend 62).
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
