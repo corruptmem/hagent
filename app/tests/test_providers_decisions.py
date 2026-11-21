@@ -23,7 +23,9 @@ from hagent_app.providers.config import ProvidersConfig
 from hagent_app.providers.decisions import (
     decision_models,
     openai_body,
+    openai_usage,
     openrouter_body,
+    openrouter_usage,
     parse_openai,
 )
 from helpers.fake_providers import (
@@ -217,3 +219,30 @@ async def test_openai_decision_cache_tokens_reach_the_record(
     [row] = await env.calls()
     assert row["input_tokens"] == 2666
     assert row["cache_read_tokens"] == 2563
+
+
+def test_decision_usage_reads_reasoning_tokens() -> None:
+    openai, _ = openai_usage(
+        {
+            "usage": {
+                "input_tokens": 50,
+                "output_tokens": 30,
+                "output_tokens_details": {"reasoning_tokens": 25},
+            }
+        }
+    )
+    assert (openai.output_tokens, openai.reasoning_tokens) == (30, 25)
+    routed, cost = openrouter_usage(
+        {
+            "usage": {
+                "input_tokens": 50,
+                "output_tokens": 30,
+                "cost": 0.001,
+                "completion_tokens_details": {"reasoning_tokens": 12},
+            }
+        }
+    )
+    assert routed.reasoning_tokens == 12
+    assert cost is not None
+    plain, _ = openrouter_usage({"usage": {"input_tokens": 5, "output_tokens": 2}})
+    assert plain.reasoning_tokens == 0

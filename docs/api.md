@@ -1344,7 +1344,9 @@ Returns the newest invocations first:
   "finished_at": "...", "status": "ok", "path": "agent_turn",
   "fallback_reason": null, "error_code": null, "agent_version": 3,
   "rule_id": null, "rule_version": null, "turn_id": "<turn ID>",
-  "cost_usd": 0.0021}]}
+  "cost_usd": 0.0021, "input_tokens": 900, "uncached_input_tokens": 300,
+  "cache_read_tokens": 600, "cache_write_tokens": 0, "output_tokens": 40,
+  "reasoning_tokens": 12}]}
 ```
 
 | Parameter | Content |
@@ -1359,6 +1361,16 @@ Returns the newest invocations first:
 `cost_usd` is the cost that the router recorded when the invocation ended.
 The trace sums the provider calls, which can include later background
 cost.
+
+The token fields are the sums of the provider calls of the invocation:
+
+- **Uncached input** is the input tokens without the cache-read and
+  cache-write tokens. The sum clamps each call at 0.
+- `input_tokens` includes the cache-read and cache-write tokens.
+- `output_tokens` includes `reasoning_tokens`. **Reasoning tokens** are
+  the output tokens that the model used to reason. The provider bills them
+  as output.
+- An invocation without provider calls has 0 in each token field.
 
 ### Read an invocation trace
 
@@ -1378,18 +1390,32 @@ cost.
    "compactions": [{"id": 1, "kind": "tool_result_cut", "detail": {},
                     "summary": null}]}],
  "audit": [<audit entry>],
- "provider_calls": [{"id": 1, "call_type": "chat", "provider": "openai",
-   "model": "...", "status": "ok", "input_tokens": 900,
-   "cache_read_tokens": 600, "cache_write_tokens": 0, "output_tokens": 40,
-   "cost_usd": 0.0021, "cost_source": "price_table"}],
+ "provider_calls": [{"id": 1, "started_at": "...", "finished_at": "...",
+   "call_type": "chat", "purpose": "turn", "provider": "openai",
+   "model": "...", "status": "ok", "error": null, "input_tokens": 900,
+   "uncached_input_tokens": 300, "cache_read_tokens": 600,
+   "cache_write_tokens": 0, "output_tokens": 40, "reasoning_tokens": 12,
+   "cache_hit_ratio": 0.667,
+   "rates": {"input": 2.0, "cache_read": 0.5, "cache_write": 2.0,
+             "output": 8.0},
+   "costs": {"input": 0.0006, "cache_read": 0.0003, "cache_write": 0.0,
+             "output": 0.00032},
+   "cost_usd": 0.00122, "cost_source": "price_table",
+   "computed_cost_usd": 0.00122, "provider_cost_usd": null, "drift": null,
+   "price_source": "override", "price_version": null,
+   "reserved_usd": 0.01}],
  "trials": [{"id": "<32 hex>", "rule_id": "<32 hex>", "version": 2,
    "status": "agreed", "rule_result": 21.5, "agent_result": 21.5,
    "cost_usd": 0.0012}],
  "approvals": [{"id": "<32 hex>", "tool": "ha.call_service",
                 "status": "accepted"}],
- "cost": {"total_usd": 0.0021, "input_tokens": 900,
-          "cache_read_tokens": 600, "cache_write_tokens": 0,
-          "output_tokens": 40}}
+ "cost": {"total_usd": 0.00122, "input_tokens": 900,
+          "uncached_input_tokens": 300, "cache_read_tokens": 600,
+          "cache_write_tokens": 0, "output_tokens": 40,
+          "reasoning_tokens": 12, "cache_hit_ratio": 0.667,
+          "costs": {"input": 0.0006, "cache_read": 0.0003,
+                    "cache_write": 0.0, "output": 0.00032},
+          "unpriced_calls": 0}}
 ```
 
 - `turns` lists every agent turn of the invocation, also trial turns. A
@@ -1399,6 +1425,39 @@ cost.
 - `invocation.rule_id` and `invocation.rule_version` name the rule
   version that answered. Read its spec with "Read a version" in "Rules".
 - `tool_calls[].audit` is the audit row of the call, or `null`.
+- `provider_calls` lists every provider call of the invocation: chat,
+  decision and embedding calls. Each call has the same fields.
+- `purpose` says why the app made the call: `turn`, `review` (a review
+  turn), `summary` (an epoch summary), `decision`, `embedding` (a document
+  passage) or `recall` (a search query). It is `null` for calls from
+  before this field.
+- `cache_hit_ratio` is the cache-read tokens as a share of the input
+  tokens. It is `null` when the call has no input tokens.
+- `rates` holds the price table rates of the call, in USD per million
+  tokens, for each token type. `input` is the rate of uncached input. A
+  cache rate is the input rate when the price has no cache rate. When the
+  price has tiers, the rates are those of the tier that applied. The meter
+  stores the rates when the call ends, so a later price change does not
+  change them.
+- `costs` holds the tokens of each type times its rate, in USD.
+- `rates` and `costs` are `null` when the meter knew no price for the
+  call.
+- `cost_usd` is the cost that counts against the budgets. `cost_source`
+  says where it comes from:
+  - `provider`: the provider reported the cost (OpenRouter).
+    `provider_cost_usd` holds it. `costs` and `computed_cost_usd` still
+    show the price table cost, and `drift` is (provider - computed) /
+    computed.
+  - `price_table`: the meter computed the cost from the price table.
+  - `reserved`: no price was known, so the reserved amount
+    (`reserved_usd`) counts.
+  - `none`: no usage is known and the reservation did not count, for
+    example a call that failed before the provider answered.
+- `price_source` is the price table entry that the meter used:
+  `override`, `openrouter` or `genai-prices:<provider>`. `price_version`
+  is the version of that entry, or `null`.
+- `cost.costs` sums `costs` over the calls with a price.
+  `cost.unpriced_calls` counts the calls without one.
 
 Error: 404 `invocation_not_found`.
 
@@ -1486,12 +1545,16 @@ by local day of HA, with today included:
 ```json
 {"since": "2026-10-17",
  "total": {"calls": 40, "cost_usd": 0.42, "embedding_cost_usd": 0.01,
-           "input_tokens": 50000, "cache_read_tokens": 30000,
-           "cache_write_tokens": 0, "output_tokens": 2000},
+           "input_tokens": 50000, "uncached_input_tokens": 20000,
+           "cache_read_tokens": 30000, "cache_write_tokens": 0,
+           "output_tokens": 2000, "reasoning_tokens": 500},
  "by_agent": [{"agent_id": "<32 hex>", "...": "the total fields"}],
  "by_day": [{"day": "2026-11-15", "...": "the total fields"}],
  "by_path": [{"path": "agent_turn", "...": "the total fields"}],
- "by_type": [{"call_type": "chat", "...": "the total fields"}]}
+ "by_type": [{"call_type": "chat", "...": "the total fields"}],
+ "by_purpose": [{"purpose": "turn", "...": "the total fields"}],
+ "by_day_agent": [{"day": "2026-11-15", "agent_id": "<32 hex>",
+                   "...": "the total fields"}]}
 ```
 
 - `by_agent` has `agent_id` `null` for cost that belongs to no agent, for
@@ -1500,6 +1563,10 @@ by local day of HA, with today included:
   `fallback`. A call without an invocation has `embedding` or `other`. An
   invocation that did not finish has `none`.
 - `call_type` is `chat`, `decision` or `embedding`.
+- `purpose` has the values of `purpose` in the trace. `null` groups the
+  calls from before that field.
+- `by_day_agent` gives the totals of each agent on each day.
+- The token fields have the same meaning as in the invocation list.
 
 ## Change events
 

@@ -64,8 +64,10 @@ class FakeEmbeddings:
     fail: bool = False
     # Agents whose budget refuses each call.
     over_budget: set[str] = field(default_factory=set)
+    # The purpose of each call, in call order.
+    purposes: list[str] = field(default_factory=list)
 
-    async def embed(
+    async def embed(  # noqa: PLR0913
         self,
         provider: Provider,
         model: str,
@@ -73,6 +75,7 @@ class FakeEmbeddings:
         *,
         agent_id: str | None,
         dimensions: int | None = None,
+        purpose: str = "embedding",
     ) -> EmbeddingResult:
         if self.fail:
             msg = "the fake provider is down"
@@ -81,6 +84,7 @@ class FakeEmbeddings:
             msg = "the agent budget is spent"
             raise BudgetExceededError(msg, "agent")
         self.calls.append((model, tuple(texts), agent_id))
+        self.purposes.append(purpose)
         return EmbeddingResult(model, [fake_vector(t) for t in texts], TokenUsage())
 
     def embedded_texts(self) -> list[str]:
