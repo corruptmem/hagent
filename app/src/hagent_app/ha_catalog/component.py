@@ -4,9 +4,11 @@ The catalogue joins the state cache with the HA registries. It sends only
 the fixed read commands in ``REGISTRY_COMMANDS`` to HA. No request value
 reaches HA, so the endpoint cannot change HA.
 
-This endpoint is not an agent tool. Only the management UI uses it, and HA
-has authenticated the user before Ingress forwards the request. Agent tools
-read HA only through the tool executor, which checks the scope.
+The management UI uses this endpoint, and HA has authenticated the user
+before Ingress forwards the request. The ``manage.ha_catalog`` tool reads
+the same data through ``catalog()``, for an agent that has the ``manage``
+tool group (task-31). The tool executor checks that group first. Other
+agent tools read HA only through the scope check of the ``ha`` group.
 
 The component keeps the registry data for ``REGISTRY_TTL`` seconds. When HA
 is offline, it returns the last data that it has, with ``stale`` set.
@@ -52,6 +54,10 @@ USERS_PATH = "/api/ha/users"
 USERS_COMMAND = "config/auth/list"
 
 
+class CatalogUnavailableError(RuntimeError):
+    """The catalog component has not started."""
+
+
 @dataclass
 class _Registries:
     data: dict[str, Any] = field(default_factory=dict)
@@ -84,13 +90,22 @@ class CatalogComponent:
         """Release the context."""
         self._ctx = None
 
-    async def _catalog(self, _request: web.Request) -> web.Response:
+    async def catalog(self) -> dict[str, Any]:
+        """The catalogue with its ``stale`` flag. Raise before start."""
         ctx = self._ctx
         if ctx is None:
-            raise ApiError(503, "not_ready", "the catalog component is not running")
+            msg = "the catalog component is not running"
+            raise CatalogUnavailableError(msg)
         registries = await self._load(ctx)
         body = build_catalog(ctx, registries.data)
         body["stale"] = ctx.states.stale or not registries.complete
+        return body
+
+    async def _catalog(self, _request: web.Request) -> web.Response:
+        try:
+            body = await self.catalog()
+        except CatalogUnavailableError as err:
+            raise ApiError(503, "not_ready", str(err)) from err
         return web.json_response(body)
 
     async def _users(self, _request: web.Request) -> web.Response:

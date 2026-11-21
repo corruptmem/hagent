@@ -19,6 +19,7 @@ import pytest
 from hagent_app.agents import Agent
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.tools import ALL_TOOLS
+from hagent_app.tools.manage import MANAGE_TOOLS
 from helpers.fake_ha import FakeHA
 from helpers.tools import Harness, RecordingGate, harness
 from helpers.wait import wait_until
@@ -710,6 +711,9 @@ CASES = [
         setup="other_owner",
     ),
     *RULE_CASES,
+    # The manage group is the scope of each manage tool (task-31). With the
+    # group off, the executor refuses the call before the tool reads data.
+    *(Case(tool.name, {}, "tool_off") for tool in MANAGE_TOOLS),
     # Unknown tool names.
     Case("ha.run_anything", {}, "unknown_tool"),
     *REVIEW_8_CASES,
@@ -727,14 +731,18 @@ FILTER_TOOLS = {
     "self.list": "test_memory_and_self_use_the_invocation_agent",
 }
 NOT_SCOPE_CODES = {"tool_off", "invalid_arguments", "unknown_tool"}
+# Tools whose whole scope is their group: "tool_off" is their scope denial.
+GROUP_SCOPE_TOOLS = {tool.name for tool in MANAGE_TOOLS}
 
 
 def test_every_tool_has_an_out_of_scope_case() -> None:
     names = {tool.name for tool in ALL_TOOLS}
     covered = {case.tool for case in CASES if case.code not in NOT_SCOPE_CODES}
-    assert names - covered == set(FILTER_TOOLS)
+    assert names - covered == set(FILTER_TOOLS) | GROUP_SCOPE_TOOLS
     for test in FILTER_TOOLS.values():
         assert test in globals()
+    group_off = {case.tool for case in CASES if case.code == "tool_off"}
+    assert group_off >= GROUP_SCOPE_TOOLS
 
 
 async def _agent_for(h: Harness, case: Case) -> Agent:

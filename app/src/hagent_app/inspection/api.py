@@ -37,6 +37,19 @@ MAX_TEXT = 200
 REDACTED = "[redacted]"
 
 
+def redact_secrets_text(text: str, secrets: list[str]) -> str:
+    """JSON text with each secret value replaced by ``REDACTED``."""
+    for secret in secrets:
+        if secret:
+            text = text.replace(json.dumps(secret)[1:-1], REDACTED)
+    return text
+
+
+def cost_since(days: int) -> str:
+    """The first local day of a cost report of ``days`` days."""
+    return (local_now().date() - timedelta(days=days - 1)).isoformat()
+
+
 def _limit(request: web.Request, default: int = 100) -> int:
     text = request.query.get("limit", str(default))
     try:
@@ -103,8 +116,7 @@ class InspectApi:
     def _json(self, data: Any) -> web.Response:
         """A JSON response with each secret value replaced."""
         text = json.dumps(data, ensure_ascii=False)
-        for secret in self._component.secrets():
-            text = text.replace(json.dumps(secret)[1:-1], REDACTED)
+        text = redact_secrets_text(text, self._component.secrets())
         return web.json_response(text=text)
 
     async def invocations(self, request: web.Request) -> web.Response:
@@ -171,7 +183,7 @@ class InspectApi:
         if not 1 <= days <= MAX_DAYS:
             raise ApiError(400, "invalid_query", f"days must be 1 to {MAX_DAYS}")
         agent_id = _agent_id(request)
-        since = (local_now().date() - timedelta(days=days - 1)).isoformat()
+        since = cost_since(days)
 
         def run(conn: sqlite3.Connection) -> dict[str, Any]:
             return queries.cost(conn, since, agent_id)

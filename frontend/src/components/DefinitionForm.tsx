@@ -41,7 +41,7 @@ const FALLBACK: readonly FallbackMode[] = [
   "no_change",
   "error",
 ];
-const TOOL_GROUPS = ["self", "knowledge", "memory", "ha"] as const;
+const TOOL_GROUPS = ["self", "knowledge", "memory", "ha", "manage"] as const;
 const TOOL_REFS: PickerOption[] = TOOL_GROUPS.flatMap((g) => [
   { value: g, label: `${g} (group)` },
   { value: `${g}.*`, label: `${g}.* (all tools)` },
@@ -234,6 +234,13 @@ export function DefinitionForm({
             onChange={set("tools.memory")}
           />
         </div>
+        <Checkbox
+          path="tools.manage"
+          label="Manage tools"
+          value={d.tools.manage}
+          onChange={set("tools.manage")}
+          help="Read the management data of the whole installation: every agent, its rules, history and cost, all knowledge stores, the audit log, approvals, the settings (API keys masked) and the HA catalogue. The HA access level does not limit these tools. Turn on only for an agent that manages other agents."
+        />
         <Field
           path="tools.ha.level"
           label="HA access level"

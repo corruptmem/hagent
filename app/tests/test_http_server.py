@@ -154,6 +154,7 @@ async def test_default_components_serve_the_api(
         "inspect",
         "link",
         "ha_catalog",
+        "manage",
         "ui",
         "http",
     ]

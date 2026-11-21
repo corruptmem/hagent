@@ -307,6 +307,25 @@ describe("agent editor", () => {
     });
   });
 
+  it("turns on the manage tools, with help text", async () => {
+    const api = fakeApi((call) =>
+      call.method === "PUT"
+        ? { status: 200, body: makeAgent({ version: 3 }) }
+        : undefined,
+    );
+    renderApp(`/agents/${AGENT_ID}`);
+    const box = await screen.findByLabelText("Manage tools");
+    expect(box).not.toBeChecked();
+    expect(
+      screen.getByText(/Read the management data of the whole installation/),
+    ).toBeInTheDocument();
+    await userEvent.click(box);
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(putBody(api.calls)?.definition.tools.manage).toBe(true);
+    });
+  });
+
   it("clears the review model", async () => {
     const agent = makeAgent();
     const withReview = makeAgent({

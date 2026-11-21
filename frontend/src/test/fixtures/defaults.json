@@ -36,7 +36,8 @@
           "domains": []
         },
         "services": []
-      }
+      },
+      "manage": false
     },
     "knowledge": [],
     "retrieval": {

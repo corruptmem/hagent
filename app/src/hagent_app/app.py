@@ -75,6 +75,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     from hagent_app.inspection import InspectComponent  # noqa: PLC0415 - import cycle
     from hagent_app.knowledge import KnowledgeComponent  # noqa: PLC0415 - import cycle
     from hagent_app.link import LinkComponent  # noqa: PLC0415 - import cycle
+    from hagent_app.manage import ManageComponent  # noqa: PLC0415 - import cycle
     from hagent_app.providers import ProvidersComponent  # noqa: PLC0415 - import cycle
     from hagent_app.providers.config import PROVIDERS  # noqa: PLC0415 - import cycle
     from hagent_app.router import (  # noqa: PLC0415 - import cycle
@@ -169,6 +170,18 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     http.add_routes(inspect_area.routes())
     catalog = CatalogComponent()
     http.add_routes(catalog.routes())
+    # The read view of the manage tools (task-31). It uses the service code
+    # of the management API, and it redacts the same secrets as Inspect. It
+    # must not hold the link component, which holds a definition writer.
+    manage = ManageComponent(
+        settings=settings,
+        catalog=catalog,
+        approvals=approvals,
+        knowledge=knowledge,
+        history=turns.history,
+        rules=rules.store,
+    )
+    tools.manage = manage
     ui = UiComponent()
     http.add_routes(ui.routes())
     return [
@@ -187,6 +200,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         inspect_area,
         link,
         catalog,
+        manage,
         ui,
         http,
     ]
