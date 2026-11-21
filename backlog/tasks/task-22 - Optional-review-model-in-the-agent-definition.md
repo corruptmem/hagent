@@ -1,11 +1,11 @@
 ---
 id: TASK-22
 title: Optional review model in the agent definition
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-21 20:50'
-updated_date: '2026-11-21 22:49'
+updated_date: '2026-11-21 22:50'
 labels:
   - app
   - frontend
