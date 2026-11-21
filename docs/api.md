@@ -207,6 +207,7 @@ The API returns an agent as this object:
   "updated_at": "<time>",
   "private_store": {"id": "<store ID>", "name": "heating_private"},
   "definition": {"name": "Heating", "...": "..."},
+  "builtin": false,
   "prompts": {
     "review_prompt": {"text": "<effective text>", "level": "default"},
     "summary_instructions": {"text": "<effective text>", "level": "agent"}
@@ -217,6 +218,10 @@ The API returns an agent as this object:
 - `version` is the current version.
 - `enabled` is not part of the definition. A change to it adds no version.
 - `private_store` is `null` only if the store is missing.
+- `builtin` is `true` when the agent has a **built-in definition**: a
+  default definition that the app supplies for an agent that it creates
+  itself (for example the admin agent). "Reset to default" returns such an
+  agent to its built-in definition.
 
 - `prompts` holds the effective text of each prompt and the level that
   supplied it (see "Prompts").
@@ -373,6 +378,57 @@ current definition, the app adds no version. `base_version` works as in
   `review.prompt` and `summary.instructions` stay `null`. `prompts` holds
   the texts that apply when a definition sets none: the settings text
   (`level` `settings`) or the built-in default (`level` `default`).
+- `GET api/agents/{id}/defaults` returns
+  `{"definition": <definition>, "builtin": <boolean>}`: the **default
+  definition** of one agent. It is the definition that "Reset to default"
+  saves with the default choices. The UI marks each field that differs
+  from it.
+
+### Reset to default
+
+`POST api/agents/{id}/reset`
+
+Body (each field is optional):
+
+```json
+{"keep": {"name": true, "knowledge": true}, "preview": false,
+ "base_version": 4}
+```
+
+The reset target:
+
+- An agent with a built-in definition returns to its built-in definition.
+  The app ignores `keep`.
+- Another agent returns to the definition of `GET api/agents/defaults`,
+  but `budget.daily_usd` is `null`: the agent then follows the default
+  agent budget of the settings, also after a later change. `keep.name`
+  (default `true`) keeps the agent name. `keep.knowledge`
+  (default `true`) keeps every knowledge attachment. With `false`, only
+  the private store stays attached, with the default attachment settings.
+- The private store always stays attached. A reset never deletes a store
+  or its items, and never changes rules. The UI turns rules off through
+  "Turn a rule off or on" when the person selects that.
+
+With `"preview": true`, the app saves nothing and returns:
+
+```json
+{"preview": true, "builtin": false, "version": 4,
+ "definition": {"...": "..."},
+ "changes": [{"path": "retrieval.mode", "old": "all", "new": "off"}]}
+```
+
+`changes` has the format of "Compare two versions".
+
+Without `preview`, the app adds a normal new version (`change` is `edit`)
+and returns the agent. A restore of the previous version undoes the reset.
+`base_version` works as in "Edit an agent". If the target is equal to the
+current definition, the app adds no version.
+
+Errors: 400 `invalid_body` (an unknown field, or a `keep` or `preview`
+value that is not `true` or `false`), 404 `agent_not_found`, 409
+`name_conflict` (`keep.name` is `false` and another agent has the default
+name), 409 `version_conflict`, 422 `definition_invalid` (for example a
+built-in definition that attaches a store that is gone).
 
 ### Test invocation
 
@@ -789,8 +845,10 @@ The app never writes a key to the log.
 ```json
 {
   "keys": {
-    "openai": {"set": true, "hint": "…abcd", "source": "settings"},
-    "openrouter": {"set": false, "hint": null, "source": null}
+    "openai": {"set": true, "hint": "…abcd", "source": "settings",
+               "default_source": "environment"},
+    "openrouter": {"set": false, "hint": null, "source": null,
+                   "default_source": null}
   },
   "settings": {
     "installation_daily_budget_usd": 5.0,
@@ -808,7 +866,8 @@ The app never writes a key to the log.
     "price_overrides": {},
     "genai_prices_auto_update": false,
     "decision_models": [],
-    "approvals": null,
+    "approvals": {"approvers": [], "notify_services": {},
+                  "timeout_seconds": 300.0},
     "review_prompt": "<built-in review prompt>",
     "summary_instructions": "<built-in summary instructions>"
   },
@@ -822,6 +881,9 @@ The app never writes a key to the log.
 `settings` (the UI), `environment` (`HAGENT_OPENAI_API_KEY` or
 `HAGENT_OPENROUTER_API_KEY`), `options` (the `providers` option section),
 or `null` (no key). A key in the settings wins over the other sources.
+`keys.<provider>.default_source` is the source that the app uses when the
+settings hold no key: `environment`, `options` or `null`. A key with
+`source` `settings` is therefore modified.
 
 The settings:
 
@@ -832,7 +894,7 @@ The settings:
 | `price_overrides` | Prices in USD per million tokens, keyed by `"<price provider>:<model>"`, for example `"openai:gpt-6"`. Each value has `input`, and can have `output`, `cache_read` and `cache_write`. An override wins over the other price sources. |
 | `genai_prices_auto_update` | `true` lets genai-prices fetch its newest price data from GitHub once an hour. The default is `false`. |
 | `decision_models` | Extra decision models, as `{"provider": ..., "model": ...}` objects. They extend `built_in_decision_models`. |
-| `approvals` | The approval settings (see "Approval settings"). When it is `null`, the app uses the `approvals` option section. |
+| `approvals` | The approval settings (see "Approval settings"). When it is `null`, the app uses the `approvals` option section. Its default is that option section, without `dev_trust_user_header`. |
 | `review_prompt` | Text, 1 to 20,000 characters, not blank. It replaces the built-in review prompt for all agents. A definition with `review.prompt` replaces it for one agent (see "Prompts"). |
 | `summary_instructions` | Text, 1 to 20,000 characters, not blank. It replaces the built-in summary instructions for all agents. A definition with `summary.instructions` replaces it for one agent (see "Prompts"). |
 
@@ -851,6 +913,82 @@ The response is the settings object.
 Errors: 400 `invalid_json`, 400 `invalid_body` (the body is not an
 object), 422 `settings_invalid` (`details` lists the errors in the format
 of `definition_invalid`; an unknown setting is an error too).
+
+`defaults` holds the default of each setting. A setting is **modified**
+when its stored value is not `null` and differs from its default.
+`review_prompt` and `summary_instructions` inherit the built-in text, so
+each of them is modified when its stored value is not `null`.
+
+To reset one setting or some settings, send `null` for each of them with
+`PATCH api/settings`, or use "Reset settings".
+
+### Reset settings
+
+`POST api/settings/reset`
+
+Body (each field is optional):
+
+```json
+{"settings": ["installation_daily_budget_usd"], "api_keys": false,
+ "preview": false}
+```
+
+- `settings` lists the settings to reset. Without it, the app resets every
+  setting.
+- `api_keys: true` also deletes the API keys that the settings hold. The
+  default is `false`: the keys stay. The app never deletes a key from the
+  environment or the app options.
+- `"preview": true` saves nothing and returns
+  `{"preview": true, "changes": [{"name": ..., "old": <stored value>,
+  "new": null, "default": <default>}], "api_keys": ["openai"]}`.
+  `api_keys` lists the providers whose key the reset deletes.
+
+Without `preview`, the app makes one settings change and returns the
+settings object. The settings history records it.
+
+Errors: 400 `invalid_body` (an unknown field or setting name, or a flag
+that is not `true` or `false`).
+
+### Settings history
+
+The app records each settings change: a change, a reset, a restore, and
+each change of an API key. A history entry holds the stored values before
+and after the change. It never holds the value of an API key: it holds
+only whether the settings held a key for each provider.
+
+`GET api/settings/history?limit=50&before=<entry ID>` returns the newest
+entries first. `limit` is 1 to 200. `before` returns older entries only.
+
+```json
+{"entries": [{
+  "id": 7,
+  "changed_at": "<time>",
+  "actor": {"kind": "person", "id": "<HA user ID or null>"},
+  "action": "reset",
+  "names": ["installation_daily_budget_usd"],
+  "before": {"installation_daily_budget_usd": 3.0, "...": null},
+  "after": {"installation_daily_budget_usd": null, "...": null},
+  "keys_before": {"openai": true, "openrouter": false},
+  "keys_after": {"openai": true, "openrouter": false},
+  "restored_from": null
+}]}
+```
+
+- `actor.kind` is `person` (a request through the management API),
+  `agent` or `app`. For a person, `actor.id` is the HA user ID from the
+  Ingress header, only when the Supervisor sent the request. Otherwise it
+  is `null`.
+- `action` is `change`, `reset`, `restore`, `key_set` or `key_delete`.
+- `names` lists the changed settings. A key change names
+  `api_key.<provider>`.
+
+`POST api/settings/history/{entry_id}/restore` with `{"to": "before"}` or
+`{"to": "after"}` (the default) returns the settings to the state before
+or after that entry. `before` undoes the change. The restore is a new
+settings change with `action` `restore` and `restored_from` set. A restore
+never changes an API key. It returns the settings object.
+
+Errors: 400 `invalid_body`, 404 `history_not_found`.
 
 ### Approval settings
 

@@ -145,6 +145,7 @@ async def test_get_shows_keys_only_masked(env: Env) -> None:
         "set": True,
         "hint": "…" + OPENAI_KEY[-4:],
         "source": "options",
+        "default_source": "options",
     }
     _no_key(json.dumps(body))
     status, body = await env.request(
@@ -155,6 +156,7 @@ async def test_get_shows_keys_only_masked(env: Env) -> None:
         "set": True,
         "hint": "…abcd",
         "source": "settings",
+        "default_source": "options",
     }
     _no_key(json.dumps(body))
     _no_key(json.dumps([e.to_json() for e in env.events]))

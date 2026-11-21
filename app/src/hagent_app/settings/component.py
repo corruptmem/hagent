@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 from hagent_app.agents.prompts import PromptName
+from hagent_app.approvals.config import ApprovalsConfig
 from hagent_app.providers.config import ProvidersConfig
 from hagent_app.settings.api import SettingsApi
 from hagent_app.settings.keys import SettingsKeySource
@@ -58,6 +59,7 @@ class SettingsComponent:
         self._service: SettingsService | None = None
         self._keys: SettingsKeySource | None = None
         self._base: ProvidersConfig | None = None
+        self._approvals_base: ApprovalsConfig | None = None
         self._pending: list[Listener] = []
 
     def routes(self) -> list[web.RouteDef]:
@@ -66,6 +68,7 @@ class SettingsComponent:
 
     async def start(self, ctx: AppContext) -> None:
         self._base = ctx.config.section("providers", ProvidersConfig)
+        self._approvals_base = ctx.config.section("approvals", ApprovalsConfig)
         service = SettingsService(ctx.db)
         await service.load()
         for listener in self._pending:
@@ -93,6 +96,13 @@ class SettingsComponent:
         if self._base is None:
             raise SettingsNotStartedError(self.name)
         return self._base
+
+    @property
+    def approvals_base(self) -> ApprovalsConfig:
+        """The ``approvals`` option section: the default of ``approvals``."""
+        if self._approvals_base is None:
+            raise SettingsNotStartedError(self.name)
+        return self._approvals_base
 
     def subscribe(self, listener: Listener) -> Callable[[], None]:
         """Call ``listener`` with the changed names after each change."""

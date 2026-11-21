@@ -96,5 +96,10 @@ class SettingsKeySource:
             return None, None
         return fallback
 
+    def default_source(self, provider: Provider) -> KeySourceName | None:
+        """The source that the app uses when the settings hold no key."""
+        fallback = self._fallback.get(provider)
+        return fallback[0] if fallback is not None else None
+
     def __repr__(self) -> str:
         return "SettingsKeySource()"

@@ -21,6 +21,7 @@ import {
   Select,
   TextInput,
 } from "./fields";
+import { FormSection } from "./defaults";
 import { KnowledgeEditor } from "./KnowledgeEditor";
 import { Picker, type PickerOption } from "./Picker";
 import type { PickerOptions } from "./pickerOptions";
@@ -80,7 +81,7 @@ export function DefinitionForm({
     opts: PickerOption[],
     disabled = false,
   ) => (
-    <Field path={path} label="" issues={is(path)}>
+    <Field path={path} label="" name={label} issues={is(path)}>
       <Picker
         path={path}
         label={label}
@@ -96,8 +97,7 @@ export function DefinitionForm({
 
   return (
     <div className="definition-form">
-      <fieldset>
-        <legend>General</legend>
+      <FormSection legend="General" paths={["name", "instructions"]}>
         <Field path="name" label="Name" issues={is("name")}>
           <TextInput path="name" value={d.name} onChange={set("name")} />
         </Field>
@@ -113,10 +113,9 @@ export function DefinitionForm({
             multiline
           />
         </Field>
-      </fieldset>
+      </FormSection>
 
-      <fieldset>
-        <legend>Models</legend>
+      <FormSection legend="Models" paths={["models"]}>
         <Field path="models.chat" label="Chat model" issues={is("models.chat")}>
           <ModelField
             path="models.chat"
@@ -164,10 +163,12 @@ export function DefinitionForm({
             emptyLabel="Chat model"
           />
         </Field>
-      </fieldset>
+      </FormSection>
 
-      <fieldset>
-        <legend>Inputs and outputs</legend>
+      <FormSection
+        legend="Inputs and outputs"
+        paths={["inputs", "outputs", "result"]}
+      >
         {picker("inputs.entities", "Input entities", options.entities)}
         {picker("inputs.devices", "Input devices", options.devices)}
         {picker(
@@ -210,10 +211,9 @@ export function DefinitionForm({
             disabled={d.result.type !== "structured"}
           />
         </Field>
-      </fieldset>
+      </FormSection>
 
-      <fieldset>
-        <legend>Tools and scopes</legend>
+      <FormSection legend="Tools and scopes" paths={["tools"]}>
         <div className="row">
           <Checkbox
             path="tools.self"
@@ -302,10 +302,9 @@ export function DefinitionForm({
           options.services,
           d.tools.ha.level !== "control",
         )}
-      </fieldset>
+      </FormSection>
 
-      <fieldset>
-        <legend>Knowledge</legend>
+      <FormSection legend="Knowledge" paths={["knowledge", "retrieval"]}>
         <Field
           path="knowledge"
           label="Attached stores"
@@ -359,10 +358,9 @@ export function DefinitionForm({
             />
           </Field>
         </div>
-      </fieldset>
+      </FormSection>
 
-      <fieldset>
-        <legend>Approval</legend>
+      <FormSection legend="Approval" paths={["approval"]}>
         {picker("approval.tools", "Tools that need approval", TOOL_REFS)}
         {picker(
           "approval.services",
@@ -374,10 +372,12 @@ export function DefinitionForm({
           "Entities that need approval",
           options.entities,
         )}
-      </fieldset>
+      </FormSection>
 
-      <fieldset>
-        <legend>Assist, budget and limits</legend>
+      <FormSection
+        legend="Assist, budget and limits"
+        paths={["assist", "budget", "concurrency", "fallback"]}
+      >
         <Checkbox
           path="assist.enabled"
           label="Expose to Assist"
@@ -488,10 +488,12 @@ export function DefinitionForm({
             disabled={d.fallback.mode !== "fixed"}
           />
         </Field>
-      </fieldset>
+      </FormSection>
 
-      <fieldset>
-        <legend>Scheduling and review</legend>
+      <FormSection
+        legend="Scheduling and review"
+        paths={["scheduling", "review.enabled", "review.cron"]}
+      >
         <div className="row">
           <Field
             path="scheduling.min_interval_seconds"
@@ -552,10 +554,12 @@ export function DefinitionForm({
             onChange={set("review.cron")}
           />
         </Field>
-      </fieldset>
+      </FormSection>
 
-      <fieldset>
-        <legend>Prompts</legend>
+      <FormSection
+        legend="Prompts"
+        paths={["review.prompt", "summary.instructions"]}
+      >
         <Field
           path="review.prompt"
           label="Review prompt"
@@ -582,7 +586,7 @@ export function DefinitionForm({
             onChange={set("summary.instructions")}
           />
         </Field>
-      </fieldset>
+      </FormSection>
     </div>
   );
 }
