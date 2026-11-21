@@ -1,11 +1,11 @@
 ---
 id: TASK-26
 title: Overridable summary instructions and a default review prompt
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-21 21:03'
-updated_date: '2026-11-21 23:11'
+updated_date: '2026-11-21 23:13'
 labels:
   - app
   - frontend
@@ -43,7 +43,7 @@ This task gives both prompts a built-in default, an installation-wide setting th
 - [x] #6 The summary instructions keep the size limit of the summary: the runtime adds the limit to the text or enforces it, also for custom text
 - [x] #7 The settings screen and the agent definition form can set, clear and show the default text of both prompts
 - [x] #8 A change of the agent review prompt or summary instructions creates a new definition version, as for other definition fields
-- [ ] #9 Design sections 5, 13.1 and 14 and docs/api.md describe both prompts and the three levels
+- [x] #9 Design sections 5, 13.1 and 14 and docs/api.md describe both prompts and the three levels
 - [x] #10 Tests cover each level and the fallback order for both prompts; tests do not call a provider API
 <!-- AC:END -->
 
@@ -74,6 +74,8 @@ task-32 (settings marks, reset, history) was not in impl2 when I merged (merge 8
 Validation: mise run check passed after the merge of impl2 (exit 0): ruff, mypy strict, 1189 app tests, integration type check and tests, frontend eslint, prettier, tsc and 130 vitest tests.
 
 Review follow-up: a real-runner test proves that the review prompt appears as 'Request text' and not in the caller-data block, and that the review reason stays in the caller data. A settings change event now also invalidates the agent defaults and agent queries in the UI, so the inherited prompt text refreshes. Behaviour note: each review turn now carries the full prompt text in its history entry. A long custom prompt therefore grows the epoch faster. mise run check passes again (1190 app tests, 130 frontend tests).
+
+Lead: AC 9 cites section 5 in error; the definition table is section 7.1. The docs in 7.1, 7.2, 13.1, 14 and docs/api.md meet the intent.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
