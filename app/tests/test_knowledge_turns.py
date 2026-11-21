@@ -19,7 +19,7 @@ from hagent_app.knowledge import KnowledgeComponent
 from hagent_app.turns import TurnHistory, TurnInput, TurnRunner, TurnsConfig
 from hagent_app.turns.component import TurnsComponent
 from helpers.knowledge import MODEL, KnowledgeEnv, knowledge_env
-from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models import Model
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
@@ -224,3 +224,102 @@ async def test_knowledge_search_charges_the_query_to_the_agent(tmp_path: Path) -
         )
         assert status == 200
         assert k.embeddings.calls == [(MODEL.model, ("pump pressure",), None)]
+
+
+# ------------------------------------ task-24: history kinds and read_turn
+
+
+class SpyHistory(TurnHistory):
+    """A turn history that counts full record reads."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.reads: list[str] = []
+
+    async def get(self, turn_id: str, *, agent_id: str | None = None) -> Any:
+        self.reads.append(turn_id)
+        return await super().get(turn_id, agent_id=agent_id)
+
+
+class ToolThenDone:
+    """Calls ``knowledge.read`` once per turn, then answers. Summaries say
+    'radiator'."""
+
+    def __call__(self, ref: ModelRef, agent_id: str) -> Model:
+        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            if "You compact the history" in (info.instructions or ""):
+                return ModelResponse(parts=[TextPart("The radiator was bled.")])
+            if len(messages) == 1:
+                return ModelResponse(
+                    parts=[
+                        ToolCallPart(
+                            "knowledge__read",
+                            {"store_id": self.store_id, "path": "pump-notes.md"},
+                        )
+                    ]
+                )
+            return ModelResponse(parts=[TextPart("done")])
+
+        return FunctionModel(respond, model_name="chat")
+
+    store_id = ""
+
+
+async def test_memory_search_finds_tool_calls_summaries_and_updates(
+    tmp_path: Path,
+) -> None:
+    """AC15, AC19, AC20, AC21: search and read the history across epochs."""
+    history = SpyHistory()
+    async with knowledge_env(tmp_path, model=MODEL, history=history) as k:
+        history.bind(k.h.db)
+        history.index = k.component.history_index
+        a = await k.agent("Alpha")
+        b = await k.agent("Beta")
+        assert a.private_store is not None
+        models = ToolThenDone()
+        models.store_id = a.private_store.id
+        run = _runner(k, history, models)  # type: ignore[arg-type]
+        first = await run.run_turn(a, TurnInput("invoke", now=NOW))
+        assert first.ok, first.error
+        await k.service.put_file(a.private_store.id, "valve-schedule.md", "x", None)
+        await run.run_turn(a, TurnInput("schedule", now=NOW))
+        change = await run.start_epoch(a)
+        assert change.epoch == 2
+        other = await run.run_turn(b, TurnInput("invoke", now=NOW))
+        await run.drain()
+        await k.idle()
+
+        tool = await k.call(a, "memory.search", {"query": "pump-notes"})
+        assert tool.ok, tool
+        hit = next(h for h in tool.data if h["kind"] == "tool_call")
+        assert hit["turn_id"] == first.turn_id and hit["seq"] == 1
+
+        update = await k.call(a, "memory.search", {"query": "valve-schedule"})
+        hit = next(h for h in update.data if h["kind"] == "update")
+        assert hit["epoch"] == 1
+
+        summary = await k.call(a, "memory.search", {"query": "radiator"})
+        hit = next(h for h in summary.data if h["kind"] == "summary")
+        assert hit["epoch"] == 2
+
+        only = await k.call(a, "memory.search", {"query": "valve", "kind": "update"})
+        assert only.ok and only.data
+        assert {h["kind"] for h in only.data} == {"update"}
+        # Beta's turn is never a hit for Alpha.
+        found = await k.call(a, "memory.search", {"query": "pump-notes"})
+        assert other.turn_id not in {h.get("turn_id") for h in found.data}
+
+        # memory.read_turn: the full turn of the agent itself.
+        read = await k.call(a, "memory.read_turn", {"turn_id": first.turn_id})
+        assert read.ok, read
+        assert read.data["source"] == "invoke"
+        [call] = read.data["tool_calls"]
+        assert call["tool"] == "knowledge.read"
+        assert call["arguments"]["path"] == "pump-notes.md"
+        assert read.data["services"] == []
+
+        # Another agent's turn: a scope error before any read of the record.
+        history.reads.clear()
+        denied = await k.call(a, "memory.read_turn", {"turn_id": other.turn_id})
+        assert not denied.ok and denied.error_code == "not_owner"
+        assert history.reads == []
