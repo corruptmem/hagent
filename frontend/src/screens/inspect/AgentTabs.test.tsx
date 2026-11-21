@@ -23,6 +23,8 @@ const TOTALS = {
   cache_read_tokens: 0,
   cache_write_tokens: 0,
   output_tokens: 10,
+  uncached_input_tokens: 100,
+  reasoning_tokens: 0,
 };
 
 const PERMISSIONS: Permissions = {
@@ -89,6 +91,8 @@ function inspectReply(
         by_day: [],
         by_path: [],
         by_type: [],
+        by_purpose: [],
+        by_day_agent: [],
       });
     case "/api/approvals":
       return ok({ approvals: [makeApproval()], can_answer: false });

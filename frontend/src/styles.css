@@ -649,6 +649,7 @@ textarea.json {
 }
 
 .field > label,
+.field-label > label,
 .picker-label {
   font-weight: var(--hg-font-weight-medium);
 }
@@ -665,6 +666,61 @@ textarea.json {
 .field.invalid textarea,
 .field.invalid select {
   border-color: var(--hg-color-error-text);
+}
+
+/* The "modified" mark and the reset actions (components/defaults.tsx). */
+.field-label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hg-space-1) var(--hg-space-2);
+}
+
+.modified {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hg-space-2);
+}
+
+.field.is-modified,
+.checkbox-field.is-modified {
+  padding-left: var(--hg-space-2);
+  border-left: 3px solid var(--hg-color-primary-fill);
+}
+
+.checkbox-field {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--hg-space-2);
+  margin-bottom: var(--hg-space-3);
+}
+
+.checkbox-field > .checkbox {
+  margin-bottom: 0;
+}
+
+.checkbox-field > .help {
+  flex-basis: 100%;
+}
+
+button.reset-field {
+  min-height: 32px;
+  padding: 0 var(--hg-space-2);
+  font-size: var(--hg-font-size-s);
+}
+
+.section-reset {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: var(--hg-space-2);
+}
+
+.change-list {
+  max-height: 40vh;
+  overflow: auto;
+  padding-left: var(--hg-space-4);
+  overflow-wrap: anywhere;
 }
 
 .field.key p {
@@ -738,6 +794,7 @@ form.inline,
 
 .help {
   font-size: var(--hg-font-size-s);
+  overflow-wrap: anywhere;
 }
 
 p.help {

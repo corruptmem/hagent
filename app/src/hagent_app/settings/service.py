@@ -12,15 +12,24 @@ holds one.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import sqlite3
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from hagent_app.providers.config import PROVIDERS, Provider, Secret
-from hagent_app.settings.model import SETTING_NAMES, Approvals
+from hagent_app.settings.model import (
+    APP_ACTOR,
+    SETTING_NAMES,
+    Actor,
+    Approvals,
+    HistoryAction,
+    HistoryEntry,
+)
 from hagent_app.storage import transaction
 
 if TYPE_CHECKING:
@@ -31,6 +40,39 @@ _KEY_PREFIX = "api_key."
 
 type Listener = Callable[[frozenset[str]], None]
 
+_HISTORY_SELECT = """
+SELECT id, changed_at, actor_kind, actor_id, action, names, before, after,
+       keys_before, keys_after, restored_from
+FROM app_settings_history
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class _Record:
+    """The history data of one change. ``after`` holds the stored values."""
+
+    actor: Actor
+    action: HistoryAction
+    names: tuple[str, ...]
+    after: Mapping[str, Any]
+    keys_after: Mapping[str, bool]
+    restored_from: int | None = None
+
+
+def _entry(row: Any) -> HistoryEntry:
+    return HistoryEntry(
+        id=row[0],
+        changed_at=row[1],
+        actor=Actor(row[2], row[3]),
+        action=row[4],
+        names=tuple(json.loads(row[5])),
+        before=json.loads(row[6]),
+        after=json.loads(row[7]),
+        keys_before=json.loads(row[8]),
+        keys_after=json.loads(row[9]),
+        restored_from=row[10],
+    )
+
 
 class SettingsService:
     """The stored settings and the API keys. See the module docstring."""
@@ -40,6 +82,9 @@ class SettingsService:
         self._values: dict[str, Any] = {}
         self._keys: dict[str, Secret] = {}
         self._listeners: list[Listener] = []
+        # One change at a time: each change reads the memory copy, writes the
+        # database and its history row, then replaces the memory copy.
+        self._lock = asyncio.Lock()
 
     async def load(self) -> None:
         """Read every row into memory."""
@@ -100,31 +145,178 @@ class SettingsService:
         self._listeners.append(listener)
         return lambda: self._listeners.remove(listener)
 
-    async def update(self, changes: Mapping[str, Any]) -> None:
-        """Store validated values. ``None`` deletes the row (back to default)."""
+    async def update(
+        self,
+        changes: Mapping[str, Any],
+        actor: Actor = APP_ACTOR,
+        *,
+        action: HistoryAction = "change",
+        restored_from: int | None = None,
+    ) -> None:
+        """Store validated values. ``None`` deletes the row (back to default).
+
+        The change and its history row use one transaction.
+        """
+        async with self._lock:
+            await self._update(changes, actor, action, restored_from)
+
+    async def _update(
+        self,
+        changes: Mapping[str, Any],
+        actor: Actor,
+        action: HistoryAction,
+        restored_from: int | None,
+    ) -> None:
         unknown = set(changes) - set(SETTING_NAMES)
         if unknown:
             msg = f"unknown settings: {sorted(unknown)}"
             raise ValueError(msg)
-        await self._write(dict(changes))
+        after = dict(self._values)
         for name, value in changes.items():
             if value is None:
-                self._values.pop(name, None)
+                after.pop(name, None)
             else:
-                self._values[name] = value
+                after[name] = value
+        await self._write(
+            dict(changes),
+            _Record(
+                actor, action, tuple(changes), after, self._key_flags(), restored_from
+            ),
+        )
+        self._values = after
         self._notify(frozenset(changes))
 
-    async def set_key(self, provider: Provider, value: str | None) -> None:
+    async def set_key(
+        self, provider: Provider, value: str | None, actor: Actor = APP_ACTOR
+    ) -> None:
         """Store or delete the API key of ``provider``."""
-        await self._write({_KEY_PREFIX + provider: value})
-        if value is None:
-            self._keys.pop(provider, None)
-        else:
-            self._keys[provider] = Secret(value)
-        self._notify(frozenset({_KEY_PREFIX + provider}))
+        await self.change_keys({provider: value}, actor)
 
-    async def _write(self, rows: Mapping[str, Any]) -> None:
+    async def change_keys(
+        self, keys: Mapping[Provider, str | None], actor: Actor = APP_ACTOR
+    ) -> None:
+        """Store or delete API keys. ``None`` deletes the key."""
+        async with self._lock:
+            await self._change_keys(keys, actor)
+
+    async def _change_keys(
+        self, keys: Mapping[Provider, str | None], actor: Actor
+    ) -> None:
+        flags = self._key_flags()
+        for provider, value in keys.items():
+            flags[provider] = value is not None
+        action: HistoryAction = (
+            "key_delete" if all(v is None for v in keys.values()) else "key_set"
+        )
+        names = tuple(_KEY_PREFIX + p for p in keys)
+        await self._write(
+            {_KEY_PREFIX + p: v for p, v in keys.items()},
+            _Record(actor, action, names, dict(self._values), flags),
+        )
+        for provider, value in keys.items():
+            if value is None:
+                self._keys.pop(provider, None)
+            else:
+                self._keys[provider] = Secret(value)
+        self._notify(frozenset(names))
+
+    async def reset(
+        self,
+        names: Sequence[str] | None = None,
+        *,
+        api_keys: bool = False,
+        actor: Actor = APP_ACTOR,
+    ) -> frozenset[str]:
+        """Return settings to their defaults in one change.
+
+        ``names`` ``None`` means every setting. ``api_keys`` also deletes
+        the API keys that the settings hold. Return the changed names.
+        """
+        async with self._lock:
+            return await self._reset(names, api_keys=api_keys, actor=actor)
+
+    async def _reset(
+        self, names: Sequence[str] | None, *, api_keys: bool, actor: Actor
+    ) -> frozenset[str]:
+        chosen = list(SETTING_NAMES) if names is None else list(names)
+        unknown = set(chosen) - set(SETTING_NAMES)
+        if unknown:
+            msg = f"unknown settings: {sorted(unknown)}"
+            raise ValueError(msg)
+        rows: dict[str, Any] = {n: None for n in chosen if n in self._values}
+        keys = list(self._keys) if api_keys else []
+        rows.update({_KEY_PREFIX + p: None for p in keys})
+        if not rows:
+            return frozenset()
+        after = {n: v for n, v in self._values.items() if n not in rows}
+        flags = self._key_flags()
+        for provider in keys:
+            flags[provider] = False
+        await self._write(rows, _Record(actor, "reset", tuple(rows), after, flags))
+        self._values = after
+        for provider in keys:
+            self._keys.pop(provider, None)
+        changed = frozenset(rows)
+        self._notify(changed)
+        return changed
+
+    async def restore(
+        self, entry_id: int, *, to: Literal["before", "after"], actor: Actor
+    ) -> frozenset[str]:
+        """Return the settings to the state before or after a history entry.
+
+        API keys never change. Return the changed names. Raise ``KeyError``
+        when the entry does not exist.
+        """
+        entry = await self.history_entry(entry_id)
+        if entry is None:
+            raise KeyError(entry_id)
+        target = entry.before if to == "before" else entry.after
+        async with self._lock:
+            changes = {
+                name: target.get(name)
+                for name in SETTING_NAMES
+                if target.get(name) != self._values.get(name)
+            }
+            if not changes:
+                return frozenset()
+            await self._update(changes, actor, "restore", entry_id)
+        return frozenset(changes)
+
+    # History
+
+    async def history(
+        self, limit: int = 50, before: int | None = None
+    ) -> list[HistoryEntry]:
+        """The newest history entries first. ``before`` pages by entry ID."""
+        sql = _HISTORY_SELECT
+        params: list[Any] = []
+        if before is not None:
+            sql += " WHERE id < ?"
+            params.append(before)
+        sql += " ORDER BY id DESC LIMIT ?"
+        params.append(limit)
+        rows = await self._db.run(lambda c: c.execute(sql, params).fetchall())
+        return [_entry(r) for r in rows]
+
+    async def history_entry(self, entry_id: int) -> HistoryEntry | None:
+        """One history entry, or ``None``."""
+        row = await self._db.run(
+            lambda c: c.execute(
+                _HISTORY_SELECT + " WHERE id = ?",
+                (entry_id,),
+            ).fetchone()
+        )
+        return _entry(row) if row is not None else None
+
+    def _key_flags(self) -> dict[str, bool]:
+        return {p: p in self._keys for p in PROVIDERS}
+
+    async def _write(self, rows: Mapping[str, Any], record: _Record) -> None:
         now = datetime.now(UTC).isoformat()
+        before = self.stored_values()
+        keys_before = self._key_flags()
+        after = {name: record.after.get(name) for name in SETTING_NAMES}
 
         def run(conn: sqlite3.Connection) -> None:
             with transaction(conn):
@@ -138,6 +330,23 @@ class SettingsService:
                             "value = excluded.value, updated_at = excluded.updated_at",
                             (name, json.dumps(value), now),
                         )
+                conn.execute(
+                    "INSERT INTO app_settings_history (changed_at, actor_kind, "
+                    "actor_id, action, names, before, after, keys_before, "
+                    "keys_after, restored_from) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        now,
+                        record.actor.kind,
+                        record.actor.id,
+                        record.action,
+                        json.dumps(list(record.names)),
+                        json.dumps(before),
+                        json.dumps(after),
+                        json.dumps(keys_before),
+                        json.dumps(record.keys_after),
+                        record.restored_from,
+                    ),
+                )
 
         await self._db.run(run)
 

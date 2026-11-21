@@ -61,6 +61,13 @@ current_invocation: ContextVar[str | None] = ContextVar(
     "hagent_current_invocation", default=None
 )
 
+# Why the current provider calls happen (task-30), for example "summary".
+# A caller sets it around a block of calls. ``CallSpec.purpose`` wins over
+# it. ``Meter`` records the purpose in ``provider_calls.purpose``.
+current_purpose: ContextVar[str | None] = ContextVar(
+    "hagent_current_purpose", default=None
+)
+
 Clock = Callable[[], datetime]
 # An async function: agent ID -> budget.daily_usd of its definition, or None.
 type BudgetLookup = Callable[[str], Awaitable[float | None]]
@@ -77,7 +84,8 @@ class CallSpec:
 
     ``agent_id`` is ``None`` for a cost that belongs to no agent.
     ``price_provider`` is the provider name of the price table (see
-    ``prices``).
+    ``prices``). ``purpose`` says why the app makes the call. ``None``
+    takes ``current_purpose``.
     """
 
     agent_id: str | None
@@ -85,6 +93,7 @@ class CallSpec:
     call_type: str
     model: str
     price_provider: str
+    purpose: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,6 +132,7 @@ class MeteredCall:
     provider_cost_usd: Decimal | None = None
     charge_reservation: bool = False
     invocation_id: str | None = None
+    purpose: str | None = None
 
     def complete(
         self, usage: TokenUsage, provider_cost_usd: Decimal | float | None = None
@@ -277,7 +287,11 @@ class Meter:
         amount, priced = self.estimate(spec, estimate)
         reservation = await self.reserve(spec, amount, priced)
         call = MeteredCall(
-            spec, reservation, self._clock(), invocation_id=current_invocation.get()
+            spec,
+            reservation,
+            self._clock(),
+            invocation_id=current_invocation.get(),
+            purpose=spec.purpose or current_purpose.get(),
         )
         try:
             yield call
@@ -314,6 +328,17 @@ class Meter:
             cost, source = call.reservation.amount_pusd, "reserved"
         else:
             cost, source = 0, "none"
+        rates = None if computed is None else computed.rates
+        rate_columns = (
+            (None, None, None, None)
+            if rates is None
+            else (
+                to_pusd(rates.input),
+                to_pusd(rates.cache_read_rate),
+                to_pusd(rates.cache_write_rate),
+                to_pusd(rates.output),
+            )
+        )
         drift = None
         if provider_pusd is not None and computed_pusd:
             drift = (provider_pusd - computed_pusd) / computed_pusd
@@ -349,6 +374,9 @@ class Meter:
             None if computed is None else computed.version,
             call.reservation.amount_pusd,
             call.invocation_id,
+            usage.reasoning_tokens,
+            call.purpose,
+            *rate_columns,
         )
         reservation_id = call.reservation.id
 
@@ -367,8 +395,10 @@ _INSERT_CALL = (
     " provider, call_type, model, status, error, input_tokens, cache_read_tokens,"
     " cache_write_tokens, output_tokens, cost_pusd, cost_source,"
     " computed_cost_pusd, provider_cost_pusd, drift, price_source, price_version,"
-    " reserved_pusd, invocation_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
-    " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    " reserved_pusd, invocation_id, reasoning_tokens, purpose, input_rate_pusd,"
+    " cache_read_rate_pusd, cache_write_rate_pusd, output_rate_pusd)"
+    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
+    " ?, ?, ?, ?, ?, ?)"
 )
 
 

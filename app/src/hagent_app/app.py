@@ -101,6 +101,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     agents = AgentsComponent(
         http.events,
         default_budget=lambda: settings.providers_config().agent_daily_budget_usd,
+        prompt_settings=settings.prompt_text,
     )
     http.add_routes(agents.routes())
     providers = ProvidersComponent(settings=settings)
@@ -120,6 +121,8 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     )
     # TurnsComponent plugs its history into tools.history.
     turns = TurnsComponent(providers, tools, model_for=models)
+    # The review prompt and summary instructions of the settings (task-26).
+    turns.prompt_settings = settings.prompt_text
     turns.history.index = knowledge.history_index
     turns.knowledge_context = knowledge.turn_context
     # The rule store serves the rule kind of the scheduler's state store.
@@ -132,6 +135,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     http.add_routes(backtest.routes())
     turns.history.rules = rules.store
     router = RouterComponent(turns, tools=tools, rules=backtest, models=models)
+    router.prompt_settings = settings.prompt_text
     http.add_routes(router.routes())
     turns.review_queue = review_queue(router)
     # The scheduler holds the agent state of the self tools and sees each

@@ -178,6 +178,7 @@ class Embedder:
                 [text],
                 agent_id=agent_id,
                 dimensions=model.dimensions,
+                purpose="recall",
             )
             cached = result.vectors[0]
             if len(self._query_cache) >= QUERY_CACHE_SIZE:

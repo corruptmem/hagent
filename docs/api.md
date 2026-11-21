@@ -134,6 +134,8 @@ every default value.
 | `scheduling.debounce_seconds` | number | 5 | 0 to 3600. The default for each subscription. |
 | `review.enabled` | true or false | `true` | |
 | `review.cron` | cron text | `0 4 * * *` | Five fields. The default is daily at 04:00. |
+| `review.prompt` | text or `null` | `null` | 1 to 20,000 characters, not blank. The request text of each review turn. `null` uses the review prompt of the settings, or else the built-in default (see "Prompts"). |
+| `summary.instructions` | text or `null` | `null` | 1 to 20,000 characters, not blank. The instructions of the summary model. `null` uses the summary instructions of the settings, or else the built-in default (see "Prompts"). |
 
 Formats:
 
@@ -204,15 +206,41 @@ The API returns an agent as this object:
   "created_at": "<time>",
   "updated_at": "<time>",
   "private_store": {"id": "<store ID>", "name": "heating_private"},
-  "definition": {"name": "Heating", "...": "..."}
+  "definition": {"name": "Heating", "...": "..."},
+  "builtin": false,
+  "prompts": {
+    "review_prompt": {"text": "<effective text>", "level": "default"},
+    "summary_instructions": {"text": "<effective text>", "level": "agent"}
+  }
 }
 ```
 
 - `version` is the current version.
 - `enabled` is not part of the definition. A change to it adds no version.
 - `private_store` is `null` only if the store is missing.
+- `builtin` is `true` when the agent has a **built-in definition**: a
+  default definition that the app supplies for an agent that it creates
+  itself (for example the admin agent). "Reset to default" returns such an
+  agent to its built-in definition.
 
-A list returns the same object without `definition`.
+- `prompts` holds the effective text of each prompt and the level that
+  supplied it (see "Prompts").
+
+A list returns the same object without `definition` and `prompts`.
+
+### Prompts
+
+The review prompt and the summary instructions each have three levels
+(design section 7.1). The first level that sets a text supplies the
+**effective text**. The `level` names that level:
+
+1. `agent`: `review.prompt` or `summary.instructions` of the definition.
+2. `settings`: `review_prompt` or `summary_instructions` of the settings.
+3. `default`: the built-in text of the app.
+
+`null` at a level means "not set". The next level then supplies the text.
+The runtime always adds the size limit of the summary and the rule that the
+history is data after the summary instructions, also after a custom text.
 
 ## Endpoints
 
@@ -344,9 +372,63 @@ current definition, the app adds no version. `base_version` works as in
 ### Definition schema and defaults
 
 - `GET api/agents/schema` returns the JSON schema of a definition.
-- `GET api/agents/defaults` returns `{"definition": <definition>}` with
-  every default value, for a new-agent form. `budget.daily_usd` is the
-  current default agent budget of the settings.
+- `GET api/agents/defaults` returns `{"definition": <definition>,
+  "prompts": <prompts>}` with every default value, for a new-agent form.
+  `budget.daily_usd` is the current default agent budget of the settings.
+  `review.prompt` and `summary.instructions` stay `null`. `prompts` holds
+  the texts that apply when a definition sets none: the settings text
+  (`level` `settings`) or the built-in default (`level` `default`).
+- `GET api/agents/{id}/defaults` returns
+  `{"definition": <definition>, "builtin": <boolean>}`: the **default
+  definition** of one agent. It is the definition that "Reset to default"
+  saves with the default choices. The UI marks each field that differs
+  from it.
+
+### Reset to default
+
+`POST api/agents/{id}/reset`
+
+Body (each field is optional):
+
+```json
+{"keep": {"name": true, "knowledge": true}, "preview": false,
+ "base_version": 4}
+```
+
+The reset target:
+
+- An agent with a built-in definition returns to its built-in definition.
+  The app ignores `keep`.
+- Another agent returns to the definition of `GET api/agents/defaults`,
+  but `budget.daily_usd` is `null`: the agent then follows the default
+  agent budget of the settings, also after a later change. `keep.name`
+  (default `true`) keeps the agent name. `keep.knowledge`
+  (default `true`) keeps every knowledge attachment. With `false`, only
+  the private store stays attached, with the default attachment settings.
+- The private store always stays attached. A reset never deletes a store
+  or its items, and never changes rules. The UI turns rules off through
+  "Turn a rule off or on" when the person selects that.
+
+With `"preview": true`, the app saves nothing and returns:
+
+```json
+{"preview": true, "builtin": false, "version": 4,
+ "definition": {"...": "..."},
+ "changes": [{"path": "retrieval.mode", "old": "all", "new": "off"}]}
+```
+
+`changes` has the format of "Compare two versions".
+
+Without `preview`, the app adds a normal new version (`change` is `edit`)
+and returns the agent. A restore of the previous version undoes the reset.
+`base_version` works as in "Edit an agent". If the target is equal to the
+current definition, the app adds no version.
+
+Errors: 400 `invalid_body` (an unknown field, or a `keep` or `preview`
+value that is not `true` or `false`), 404 `agent_not_found`, 409
+`name_conflict` (`keep.name` is `false` and another agent has the default
+name), 409 `version_conflict`, 422 `definition_invalid` (for example a
+built-in definition that attaches a store that is gone).
 
 ### Test invocation
 
@@ -948,7 +1030,8 @@ Terms:
 - **Stored value**: a value that the user set. `null` means that the user
   set no value.
 - **Default**: the value from the app options. The app uses it when the
-  stored value is `null`.
+  stored value is `null`. For `review_prompt` and `summary_instructions`,
+  the default is the built-in text of the app.
 - **Hint**: the masked form of an API key: `…` and the last four
   characters. A key with fewer than 20 characters has no hint.
 
@@ -962,8 +1045,10 @@ The app never writes a key to the log.
 ```json
 {
   "keys": {
-    "openai": {"set": true, "hint": "…abcd", "source": "settings"},
-    "openrouter": {"set": false, "hint": null, "source": null}
+    "openai": {"set": true, "hint": "…abcd", "source": "settings",
+               "default_source": "environment"},
+    "openrouter": {"set": false, "hint": null, "source": null,
+                   "default_source": null}
   },
   "settings": {
     "installation_daily_budget_usd": 5.0,
@@ -971,7 +1056,9 @@ The app never writes a key to the log.
     "price_overrides": null,
     "genai_prices_auto_update": null,
     "decision_models": null,
-    "approvals": null
+    "approvals": null,
+    "review_prompt": null,
+    "summary_instructions": null
   },
   "defaults": {
     "installation_daily_budget_usd": 5.0,
@@ -979,7 +1066,10 @@ The app never writes a key to the log.
     "price_overrides": {},
     "genai_prices_auto_update": false,
     "decision_models": [],
-    "approvals": null
+    "approvals": {"approvers": [], "notify_services": {},
+                  "timeout_seconds": 300.0},
+    "review_prompt": "<built-in review prompt>",
+    "summary_instructions": "<built-in summary instructions>"
   },
   "built_in_decision_models": [
     {"provider": "openai", "model": "gpt-6-luna"}
@@ -991,6 +1081,9 @@ The app never writes a key to the log.
 `settings` (the UI), `environment` (`HAGENT_OPENAI_API_KEY` or
 `HAGENT_OPENROUTER_API_KEY`), `options` (the `providers` option section),
 or `null` (no key). A key in the settings wins over the other sources.
+`keys.<provider>.default_source` is the source that the app uses when the
+settings hold no key: `environment`, `options` or `null`. A key with
+`source` `settings` is therefore modified.
 
 The settings:
 
@@ -1001,7 +1094,9 @@ The settings:
 | `price_overrides` | Prices in USD per million tokens, keyed by `"<price provider>:<model>"`, for example `"openai:gpt-6"`. Each value has `input`, and can have `output`, `cache_read` and `cache_write`. An override wins over the other price sources. |
 | `genai_prices_auto_update` | `true` lets genai-prices fetch its newest price data from GitHub once an hour. The default is `false`. |
 | `decision_models` | Extra decision models, as `{"provider": ..., "model": ...}` objects. They extend `built_in_decision_models`. |
-| `approvals` | The approval settings (see "Approval settings"). When it is `null`, the app uses the `approvals` option section. |
+| `approvals` | The approval settings (see "Approval settings"). When it is `null`, the app uses the `approvals` option section. Its default is that option section, without `dev_trust_user_header`. |
+| `review_prompt` | Text, 1 to 20,000 characters, not blank. It replaces the built-in review prompt for all agents. A definition with `review.prompt` replaces it for one agent (see "Prompts"). |
+| `summary_instructions` | Text, 1 to 20,000 characters, not blank. It replaces the built-in summary instructions for all agents. A definition with `summary.instructions` replaces it for one agent (see "Prompts"). |
 
 A change takes effect for the next call. It needs no restart.
 
@@ -1018,6 +1113,82 @@ The response is the settings object.
 Errors: 400 `invalid_json`, 400 `invalid_body` (the body is not an
 object), 422 `settings_invalid` (`details` lists the errors in the format
 of `definition_invalid`; an unknown setting is an error too).
+
+`defaults` holds the default of each setting. A setting is **modified**
+when its stored value is not `null` and differs from its default.
+`review_prompt` and `summary_instructions` inherit the built-in text, so
+each of them is modified when its stored value is not `null`.
+
+To reset one setting or some settings, send `null` for each of them with
+`PATCH api/settings`, or use "Reset settings".
+
+### Reset settings
+
+`POST api/settings/reset`
+
+Body (each field is optional):
+
+```json
+{"settings": ["installation_daily_budget_usd"], "api_keys": false,
+ "preview": false}
+```
+
+- `settings` lists the settings to reset. Without it, the app resets every
+  setting.
+- `api_keys: true` also deletes the API keys that the settings hold. The
+  default is `false`: the keys stay. The app never deletes a key from the
+  environment or the app options.
+- `"preview": true` saves nothing and returns
+  `{"preview": true, "changes": [{"name": ..., "old": <stored value>,
+  "new": null, "default": <default>}], "api_keys": ["openai"]}`.
+  `api_keys` lists the providers whose key the reset deletes.
+
+Without `preview`, the app makes one settings change and returns the
+settings object. The settings history records it.
+
+Errors: 400 `invalid_body` (an unknown field or setting name, or a flag
+that is not `true` or `false`).
+
+### Settings history
+
+The app records each settings change: a change, a reset, a restore, and
+each change of an API key. A history entry holds the stored values before
+and after the change. It never holds the value of an API key: it holds
+only whether the settings held a key for each provider.
+
+`GET api/settings/history?limit=50&before=<entry ID>` returns the newest
+entries first. `limit` is 1 to 200. `before` returns older entries only.
+
+```json
+{"entries": [{
+  "id": 7,
+  "changed_at": "<time>",
+  "actor": {"kind": "person", "id": "<HA user ID or null>"},
+  "action": "reset",
+  "names": ["installation_daily_budget_usd"],
+  "before": {"installation_daily_budget_usd": 3.0, "...": null},
+  "after": {"installation_daily_budget_usd": null, "...": null},
+  "keys_before": {"openai": true, "openrouter": false},
+  "keys_after": {"openai": true, "openrouter": false},
+  "restored_from": null
+}]}
+```
+
+- `actor.kind` is `person` (a request through the management API),
+  `agent` or `app`. For a person, `actor.id` is the HA user ID from the
+  Ingress header, only when the Supervisor sent the request. Otherwise it
+  is `null`.
+- `action` is `change`, `reset`, `restore`, `key_set` or `key_delete`.
+- `names` lists the changed settings. A key change names
+  `api_key.<provider>`.
+
+`POST api/settings/history/{entry_id}/restore` with `{"to": "before"}` or
+`{"to": "after"}` (the default) returns the settings to the state before
+or after that entry. `before` undoes the change. The restore is a new
+settings change with `action` `restore` and `restored_from` set. A restore
+never changes an API key. It returns the settings object.
+
+Errors: 400 `invalid_body`, 404 `history_not_found`.
 
 ### Approval settings
 
@@ -1551,7 +1722,9 @@ Returns the newest invocations first:
   "finished_at": "...", "status": "ok", "path": "agent_turn",
   "fallback_reason": null, "error_code": null, "agent_version": 3,
   "rule_id": null, "rule_version": null, "turn_id": "<turn ID>",
-  "cost_usd": 0.0021}]}
+  "cost_usd": 0.0021, "input_tokens": 900, "uncached_input_tokens": 300,
+  "cache_read_tokens": 600, "cache_write_tokens": 0, "output_tokens": 40,
+  "reasoning_tokens": 12}]}
 ```
 
 | Parameter | Content |
@@ -1566,6 +1739,16 @@ Returns the newest invocations first:
 `cost_usd` is the cost that the router recorded when the invocation ended.
 The trace sums the provider calls, which can include later background
 cost.
+
+The token fields are the sums of the provider calls of the invocation:
+
+- **Uncached input** is the input tokens without the cache-read and
+  cache-write tokens. The sum clamps each call at 0.
+- `input_tokens` includes the cache-read and cache-write tokens.
+- `output_tokens` includes `reasoning_tokens`. **Reasoning tokens** are
+  the output tokens that the model used to reason. The provider bills them
+  as output.
+- An invocation without provider calls has 0 in each token field.
 
 ### Read an invocation trace
 
@@ -1585,18 +1768,32 @@ cost.
    "compactions": [{"id": 1, "kind": "tool_result_cut", "detail": {},
                     "summary": null}]}],
  "audit": [<audit entry>],
- "provider_calls": [{"id": 1, "call_type": "chat", "provider": "openai",
-   "model": "...", "status": "ok", "input_tokens": 900,
-   "cache_read_tokens": 600, "cache_write_tokens": 0, "output_tokens": 40,
-   "cost_usd": 0.0021, "cost_source": "price_table"}],
+ "provider_calls": [{"id": 1, "started_at": "...", "finished_at": "...",
+   "call_type": "chat", "purpose": "turn", "provider": "openai",
+   "model": "...", "status": "ok", "error": null, "input_tokens": 900,
+   "uncached_input_tokens": 300, "cache_read_tokens": 600,
+   "cache_write_tokens": 0, "output_tokens": 40, "reasoning_tokens": 12,
+   "cache_hit_ratio": 0.667,
+   "rates": {"input": 2.0, "cache_read": 0.5, "cache_write": 2.0,
+             "output": 8.0},
+   "costs": {"input": 0.0006, "cache_read": 0.0003, "cache_write": 0.0,
+             "output": 0.00032},
+   "cost_usd": 0.00122, "cost_source": "price_table",
+   "computed_cost_usd": 0.00122, "provider_cost_usd": null, "drift": null,
+   "price_source": "override", "price_version": null,
+   "reserved_usd": 0.01}],
  "trials": [{"id": "<32 hex>", "rule_id": "<32 hex>", "version": 2,
    "status": "agreed", "rule_result": 21.5, "agent_result": 21.5,
    "cost_usd": 0.0012}],
  "approvals": [{"id": "<32 hex>", "tool": "ha.call_service",
                 "status": "accepted"}],
- "cost": {"total_usd": 0.0021, "input_tokens": 900,
-          "cache_read_tokens": 600, "cache_write_tokens": 0,
-          "output_tokens": 40}}
+ "cost": {"total_usd": 0.00122, "input_tokens": 900,
+          "uncached_input_tokens": 300, "cache_read_tokens": 600,
+          "cache_write_tokens": 0, "output_tokens": 40,
+          "reasoning_tokens": 12, "cache_hit_ratio": 0.667,
+          "costs": {"input": 0.0006, "cache_read": 0.0003,
+                    "cache_write": 0.0, "output": 0.00032},
+          "unpriced_calls": 0}}
 ```
 
 - `turns` lists every agent turn of the invocation, also trial turns. A
@@ -1606,6 +1803,39 @@ cost.
 - `invocation.rule_id` and `invocation.rule_version` name the rule
   version that answered. Read its spec with "Read a version" in "Rules".
 - `tool_calls[].audit` is the audit row of the call, or `null`.
+- `provider_calls` lists every provider call of the invocation: chat,
+  decision and embedding calls. Each call has the same fields.
+- `purpose` says why the app made the call: `turn`, `review` (a review
+  turn), `summary` (an epoch summary), `decision`, `embedding` (a document
+  passage) or `recall` (a search query). It is `null` for calls from
+  before this field.
+- `cache_hit_ratio` is the cache-read tokens as a share of the input
+  tokens. It is `null` when the call has no input tokens.
+- `rates` holds the price table rates of the call, in USD per million
+  tokens, for each token type. `input` is the rate of uncached input. A
+  cache rate is the input rate when the price has no cache rate. When the
+  price has tiers, the rates are those of the tier that applied. The meter
+  stores the rates when the call ends, so a later price change does not
+  change them.
+- `costs` holds the tokens of each type times its rate, in USD.
+- `rates` and `costs` are `null` when the meter knew no price for the
+  call.
+- `cost_usd` is the cost that counts against the budgets. `cost_source`
+  says where it comes from:
+  - `provider`: the provider reported the cost (OpenRouter).
+    `provider_cost_usd` holds it. `costs` and `computed_cost_usd` still
+    show the price table cost, and `drift` is (provider - computed) /
+    computed.
+  - `price_table`: the meter computed the cost from the price table.
+  - `reserved`: no price was known, so the reserved amount
+    (`reserved_usd`) counts.
+  - `none`: no usage is known and the reservation did not count, for
+    example a call that failed before the provider answered.
+- `price_source` is the price table entry that the meter used:
+  `override`, `openrouter` or `genai-prices:<provider>`. `price_version`
+  is the version of that entry, or `null`.
+- `cost.costs` sums `costs` over the calls with a price.
+  `cost.unpriced_calls` counts the calls without one.
 
 Error: 404 `invocation_not_found`.
 
@@ -1693,12 +1923,16 @@ by local day of HA, with today included:
 ```json
 {"since": "2026-10-17",
  "total": {"calls": 40, "cost_usd": 0.42, "embedding_cost_usd": 0.01,
-           "input_tokens": 50000, "cache_read_tokens": 30000,
-           "cache_write_tokens": 0, "output_tokens": 2000},
+           "input_tokens": 50000, "uncached_input_tokens": 20000,
+           "cache_read_tokens": 30000, "cache_write_tokens": 0,
+           "output_tokens": 2000, "reasoning_tokens": 500},
  "by_agent": [{"agent_id": "<32 hex>", "...": "the total fields"}],
  "by_day": [{"day": "2026-11-15", "...": "the total fields"}],
  "by_path": [{"path": "agent_turn", "...": "the total fields"}],
- "by_type": [{"call_type": "chat", "...": "the total fields"}]}
+ "by_type": [{"call_type": "chat", "...": "the total fields"}],
+ "by_purpose": [{"purpose": "turn", "...": "the total fields"}],
+ "by_day_agent": [{"day": "2026-11-15", "agent_id": "<32 hex>",
+                   "...": "the total fields"}]}
 ```
 
 - `by_agent` has `agent_id` `null` for cost that belongs to no agent, for
@@ -1707,6 +1941,10 @@ by local day of HA, with today included:
   `fallback`. A call without an invocation has `embedding` or `other`. An
   invocation that did not finish has `none`.
 - `call_type` is `chat`, `decision` or `embedding`.
+- `purpose` has the values of `purpose` in the trace. `null` groups the
+  calls from before that field.
+- `by_day_agent` gives the totals of each agent on each day.
+- The token fields have the same meaning as in the invocation list.
 
 ## Change events
 

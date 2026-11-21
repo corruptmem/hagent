@@ -67,7 +67,25 @@ export interface AgentDefinition {
     max_schedules: number;
     debounce_seconds: number;
   };
-  review: { enabled: boolean; cron: string };
+  review: { enabled: boolean; cron: string; prompt: string | null };
+  summary: { instructions: string | null };
+}
+
+// The review prompt and the summary instructions (docs/api.md, "Prompts").
+export type PromptName = "review_prompt" | "summary_instructions";
+export type PromptLevel = "agent" | "settings" | "default";
+
+export interface EffectivePrompt {
+  text: string;
+  level: PromptLevel;
+}
+
+export type Prompts = Record<PromptName, EffectivePrompt>;
+
+export interface AgentDefaults {
+  definition: AgentDefinition;
+  /** The texts that a new agent inherits (settings or built-in). */
+  prompts: Prompts;
 }
 
 export interface StoreRef {
@@ -87,6 +105,29 @@ export interface AgentSummary {
 
 export interface Agent extends AgentSummary {
   definition: AgentDefinition;
+  prompts: Prompts;
+  /** true: the agent has a built-in default definition. */
+  builtin?: boolean;
+}
+
+/** The default definition of one agent (`GET api/agents/{id}/defaults`). */
+export interface AgentResetDefaults {
+  definition: AgentDefinition;
+  builtin: boolean;
+}
+
+/** What a reset to the new-agent defaults keeps. */
+export interface ResetKeep {
+  name: boolean;
+  knowledge: boolean;
+}
+
+export interface AgentResetPreview {
+  preview: true;
+  builtin: boolean;
+  version: number;
+  definition: AgentDefinition;
+  changes: FieldChange[];
 }
 
 export type VersionChange = "create" | "edit" | "copy" | "restore";
@@ -268,6 +309,8 @@ export interface KeyInfo {
   set: boolean;
   hint: string | null;
   source: "settings" | "environment" | "options" | null;
+  /** The source in use when the settings hold no key. */
+  default_source?: "environment" | "options" | null;
 }
 
 export interface PriceOverride {
@@ -290,6 +333,8 @@ export interface SettingValues {
   genai_prices_auto_update: boolean | null;
   decision_models: ModelRef[] | null;
   approvals: ApprovalSettings | null;
+  review_prompt: string | null;
+  summary_instructions: string | null;
 }
 
 export interface SettingsResponse {
@@ -297,6 +342,27 @@ export interface SettingsResponse {
   settings: SettingValues;
   defaults: SettingValues;
   built_in_decision_models: ModelRef[];
+}
+
+export type SettingName = keyof SettingValues;
+
+export interface SettingsResetPreview {
+  preview: true;
+  changes: { name: SettingName; old: unknown; new: null; default: unknown }[];
+  api_keys: Provider[];
+}
+
+export interface SettingsHistoryEntry {
+  id: number;
+  changed_at: string;
+  actor: { kind: "person" | "agent" | "app"; id: string | null };
+  action: "change" | "reset" | "restore" | "key_set" | "key_delete";
+  names: string[];
+  before: SettingValues;
+  after: SettingValues;
+  keys_before: Record<Provider, boolean>;
+  keys_after: Record<Provider, boolean>;
+  restored_from: number | null;
 }
 
 export interface HaUser {
@@ -338,6 +404,19 @@ export interface InvocationSummary {
   turn_id: string | null;
   cost_usd: number;
 }
+
+/**
+ * The token sums of the provider calls of an invocation. Uncached input is
+ * the input tokens without cache reads and cache writes. Output includes
+ * the reasoning tokens.
+ */
+export interface BilledTokens extends Tokens {
+  uncached_input_tokens: number;
+  reasoning_tokens: number;
+}
+
+/** An invocation in the list, with the token sums of its provider calls. */
+export type InvocationListItem = InvocationSummary & BilledTokens;
 
 export interface InvocationFilters {
   agent_id?: string;
@@ -415,16 +494,47 @@ export interface TraceTurn {
   compactions: TraceCompaction[];
 }
 
-export interface ProviderCall extends Tokens {
+/** The token types that the price table prices. */
+export type TokenType = "input" | "cache_read" | "cache_write" | "output";
+
+/** One value for each token type. "input" is the uncached input. */
+export type ByTokenType = Record<TokenType, number>;
+
+/** Where the cost of a provider call comes from. */
+export type CostSource = "provider" | "price_table" | "reserved" | "none";
+
+export interface ProviderCall extends BilledTokens {
   id: number;
   started_at: string;
+  finished_at: string;
   provider: string;
   call_type: "chat" | "decision" | "embedding";
+  /** turn, review, summary, decision, embedding or recall; null on old rows. */
+  purpose: string | null;
   model: string;
   status: string;
   error: string | null;
+  /** Cache-read tokens as a share of input tokens; null without input. */
+  cache_hit_ratio: number | null;
+  /** USD per million tokens; null when no price was known. */
+  rates: ByTokenType | null;
+  /** Tokens times rate, in USD; null when no price was known. */
+  costs: ByTokenType | null;
   cost_usd: number;
-  cost_source: string;
+  cost_source: CostSource;
+  computed_cost_usd: number | null;
+  provider_cost_usd: number | null;
+  drift: number | null;
+  price_source: string | null;
+  price_version: string | null;
+  reserved_usd: number;
+}
+
+export interface TraceCost extends BilledTokens {
+  total_usd: number;
+  cache_hit_ratio: number | null;
+  costs: ByTokenType;
+  unpriced_calls: number;
 }
 
 export interface Trace {
@@ -447,7 +557,7 @@ export interface Trace {
     cost_usd: number;
   }[];
   approvals: { id: string; tool: string; status: string }[];
-  cost: Tokens & { total_usd: number };
+  cost: TraceCost;
 }
 
 export interface ScopeView {
@@ -510,7 +620,7 @@ export interface Schedules {
   reviews: (ScheduleRun & { agent_id: string })[];
 }
 
-export interface CostTotals extends Tokens {
+export interface CostTotals extends BilledTokens {
   calls: number;
   cost_usd: number;
   embedding_cost_usd: number;
@@ -523,6 +633,8 @@ export interface CostReport {
   by_day: (CostTotals & { day: string })[];
   by_path: (CostTotals & { path: string })[];
   by_type: (CostTotals & { call_type: string })[];
+  by_purpose: (CostTotals & { purpose: string | null })[];
+  by_day_agent: (CostTotals & { day: string; agent_id: string | null })[];
 }
 
 export type RuleState = "draft" | "active" | "off";

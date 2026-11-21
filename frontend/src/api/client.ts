@@ -1,6 +1,9 @@
 import { appUrl } from "../base";
 import type {
   Agent,
+  AgentDefaults,
+  AgentResetDefaults,
+  AgentResetPreview,
   ApprovalRequest,
   ChatConversation,
   ChatConversationDetail,
@@ -10,7 +13,7 @@ import type {
   Backtest,
   CostReport,
   InvocationFilters,
-  InvocationSummary,
+  InvocationListItem,
   Permissions,
   RuleDetail,
   RuleState,
@@ -30,7 +33,11 @@ import type {
   ItemVersion,
   KnowledgeStatus,
   Provider,
+  ResetKeep,
+  SettingName,
   SettingValues,
+  SettingsHistoryEntry,
+  SettingsResetPreview,
   SettingsResponse,
   Store,
   TestRequest,
@@ -151,10 +158,7 @@ export const api = {
       (r) => r.agents,
     ),
   getAgent: (id: string) => request<Agent>("GET", agentPath(id)),
-  defaults: () =>
-    request<{ definition: AgentDefinition }>("GET", "api/agents/defaults").then(
-      (r) => r.definition,
-    ),
+  defaults: () => request<AgentDefaults>("GET", "api/agents/defaults"),
   createAgent: (definition: AgentDefinition) =>
     request<Agent>("POST", "api/agents", { definition }),
   updateAgent: (id: string, definition: AgentDefinition, baseVersion: number) =>
@@ -182,6 +186,18 @@ export const api = {
     request<Diff>("GET", `${agentPath(id)}/diff?from=${from}&to=${to}`),
   restore: (id: string, version: number, baseVersion: number) =>
     request<Agent>("POST", `${agentPath(id)}/versions/${version}/restore`, {
+      base_version: baseVersion,
+    }),
+  agentDefaults: (id: string) =>
+    request<AgentResetDefaults>("GET", `${agentPath(id)}/defaults`),
+  previewAgentReset: (id: string, keep: ResetKeep) =>
+    request<AgentResetPreview>("POST", `${agentPath(id)}/reset`, {
+      keep,
+      preview: true,
+    }),
+  resetAgent: (id: string, keep: ResetKeep, baseVersion: number) =>
+    request<Agent>("POST", `${agentPath(id)}/reset`, {
+      keep,
       base_version: baseVersion,
     }),
   testInvocation: (id: string, body: TestRequest) =>
@@ -275,6 +291,28 @@ export const api = {
   settings: () => request<SettingsResponse>("GET", "api/settings"),
   patchSettings: (changes: Partial<SettingValues>) =>
     request<SettingsResponse>("PATCH", "api/settings", changes),
+  /** Reset the named settings, or every setting when `settings` is absent. */
+  resetSettings: (body: { settings?: SettingName[]; api_keys?: boolean }) =>
+    request<SettingsResponse>("POST", "api/settings/reset", body),
+  previewSettingsReset: (body: {
+    settings?: SettingName[];
+    api_keys?: boolean;
+  }) =>
+    request<SettingsResetPreview>("POST", "api/settings/reset", {
+      ...body,
+      preview: true,
+    }),
+  settingsHistory: (limit = 20) =>
+    request<{ entries: SettingsHistoryEntry[] }>(
+      "GET",
+      `api/settings/history?limit=${limit}`,
+    ).then((r) => r.entries),
+  restoreSettings: (entryId: number, to: "before" | "after") =>
+    request<SettingsResponse>(
+      "POST",
+      `api/settings/history/${entryId}/restore`,
+      { to },
+    ),
   setKey: (provider: Provider, key: string) =>
     request<SettingsResponse>("PUT", `api/settings/keys/${provider}`, { key }),
   deleteKey: (provider: Provider) =>
@@ -282,7 +320,7 @@ export const api = {
 
   // Inspect
   invocations: (filters: InvocationFilters) =>
-    request<{ invocations: InvocationSummary[] }>(
+    request<{ invocations: InvocationListItem[] }>(
       "GET",
       `api/inspect/invocations${query({ ...filters })}`,
     ).then((r) => r.invocations),

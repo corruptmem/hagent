@@ -11,6 +11,7 @@ export const keys = {
   diff: (id: string, from: number, to: number) =>
     ["agents", id, "diff", from, to] as const,
   defaults: ["defaults"] as const,
+  agentDefaults: (id: string) => ["agents", id, "defaults"] as const,
   catalog: ["catalog"] as const,
   haUsers: ["ha", "users"] as const,
   knowledge: ["knowledge"] as const,
@@ -24,6 +25,7 @@ export const keys = {
   knowledgeStatus: ["knowledge", "status"] as const,
   knowledgeSettings: ["knowledge", "settings"] as const,
   settings: ["settings"] as const,
+  settingsHistory: ["settings", "history"] as const,
   inspect: ["inspect"] as const,
   invocations: (filters: InvocationFilters) =>
     ["inspect", "invocations", filters] as const,
@@ -123,6 +125,18 @@ export const knowledgeSettingsQuery = () =>
   queryOptions({
     queryKey: keys.knowledgeSettings,
     queryFn: api.knowledgeSettings,
+  });
+
+export const agentDefaultsQuery = (id: string) =>
+  queryOptions({
+    queryKey: keys.agentDefaults(id),
+    queryFn: () => api.agentDefaults(id),
+  });
+
+export const settingsHistoryQuery = () =>
+  queryOptions({
+    queryKey: keys.settingsHistory,
+    queryFn: () => api.settingsHistory(),
   });
 
 export const settingsQuery = () =>

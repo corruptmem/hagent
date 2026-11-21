@@ -15,6 +15,24 @@ import {
 } from "../../components/ui";
 
 const PATHS = ["rule", "agent_turn", "fallback"];
+// The browser keeps the choice to show the token columns.
+const TOKEN_COLUMNS_KEY = "hagent.inspect.tokenColumns";
+
+function readTokenColumns(): boolean {
+  try {
+    return window.localStorage.getItem(TOKEN_COLUMNS_KEY) !== "hidden";
+  } catch {
+    return true;
+  }
+}
+
+function writeTokenColumns(show: boolean): void {
+  try {
+    window.localStorage.setItem(TOKEN_COLUMNS_KEY, show ? "shown" : "hidden");
+  } catch {
+    // No storage (private mode): the choice lasts until the page reloads.
+  }
+}
 const STATUSES = ["queued", "running", "ok", "fallback", "error", "cancelled"];
 
 /**
@@ -24,6 +42,7 @@ const STATUSES = ["queued", "running", "ok", "fallback", "error", "cancelled"];
 export function Invocations() {
   const [filters, setFilters] = useState<InvocationFilters>({});
   const [search, setSearch] = useState("");
+  const [showTokens, setShowTokens] = useState(readTokenColumns);
   const scoped = useScopedAgent();
   const list = useQuery(
     invocationsQuery(scoped ? { ...filters, agent_id: scoped } : filters),
@@ -103,6 +122,17 @@ export function Invocations() {
           </label>
           <button type="submit">Search</button>
         </form>
+        <label className="checkbox">
+          <input
+            type="checkbox"
+            checked={showTokens}
+            onChange={(e) => {
+              setShowTokens(e.target.checked);
+              writeTokenColumns(e.target.checked);
+            }}
+          />
+          Show token columns
+        </label>
       </div>
       <ErrorMessage error={list.error} />
       {list.isPending ? (
@@ -119,6 +149,18 @@ export function Invocations() {
                 <th>Source</th>
                 <th>Path</th>
                 <th>Result</th>
+                {showTokens ? (
+                  <>
+                    <th title="Input tokens without cache reads and cache writes">
+                      Uncached input
+                    </th>
+                    <th>Cache read</th>
+                    <th>Cache write</th>
+                    <th title="Output tokens, with the reasoning tokens">
+                      Output
+                    </th>
+                  </>
+                ) : null}
                 <th>Cost</th>
               </tr>
             </thead>
@@ -142,6 +184,14 @@ export function Invocations() {
                     {inv.error_code ? ` (${inv.error_code})` : ""}
                     {inv.fallback_reason ? ` (${inv.fallback_reason})` : ""}
                   </td>
+                  {showTokens ? (
+                    <>
+                      <td>{inv.uncached_input_tokens}</td>
+                      <td>{inv.cache_read_tokens}</td>
+                      <td>{inv.cache_write_tokens}</td>
+                      <td>{inv.output_tokens}</td>
+                    </>
+                  ) : null}
                   <td>{formatUsd(inv.cost_usd)}</td>
                 </tr>
               ))}

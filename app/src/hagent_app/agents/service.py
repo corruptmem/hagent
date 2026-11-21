@@ -11,12 +11,15 @@ write publishes a change event on the ``agents`` topic.
 
 from __future__ import annotations
 
+from typing import Any
+
 from hagent_app.agents import store
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.agents.models import (
     Agent,
     AgentVersion,
     FieldChange,
+    ResetKeep,
     StoreChoice,
 )
 from hagent_app.http.events import ChangeEvents
@@ -146,6 +149,39 @@ class AgentService:
                 c, agent_id, version, base_version=base_version
             )
         )
+        if changed:
+            self._publish("updated", agent)
+        return agent
+
+    async def reset_target(
+        self, agent_id: str, defaults: dict[str, Any], keep: ResetKeep
+    ) -> tuple[Agent, AgentDefinition, list[FieldChange]]:
+        """The agent, its reset definition and the fields that would change.
+
+        It saves nothing. ``defaults`` is the new-agent definition data.
+        """
+        agent, target = await self._db.run(
+            lambda c: store.reset_target(c, agent_id, defaults, keep)
+        )
+        return agent, target, store.diff_definitions(agent.definition, target)
+
+    async def reset(
+        self,
+        agent_id: str,
+        defaults: dict[str, Any],
+        keep: ResetKeep,
+        base_version: int | None = None,
+    ) -> Agent:
+        """Save the reset definition as a normal new version (an edit).
+
+        A restore of the previous version undoes it.
+        """
+
+        def run(conn: Any) -> tuple[Agent, bool]:
+            _, target = store.reset_target(conn, agent_id, defaults, keep)
+            return store.update_agent(conn, agent_id, target, base_version=base_version)
+
+        agent, changed = await self._db.run(run)
         if changed:
             self._publish("updated", agent)
         return agent

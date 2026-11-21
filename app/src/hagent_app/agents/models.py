@@ -36,6 +36,7 @@ class Agent:
     private_store: StoreRef | None
     created_at: str
     updated_at: str
+    builtin: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +103,20 @@ class StoreInUseError(AgentError):
     """Other agents attach the private store, so it cannot be deleted."""
 
     code = "private_store_in_use"
+
+
+@dataclass(frozen=True, slots=True)
+class ResetKeep:
+    """What a reset to the new-agent defaults keeps.
+
+    ``name``: the agent name. ``knowledge``: the shared knowledge
+    attachments and the settings of the private store attachment. The
+    private store always stays attached. A reset to a built-in definition
+    ignores these choices.
+    """
+
+    name: bool = True
+    knowledge: bool = True
 
 
 @dataclass(frozen=True, slots=True)

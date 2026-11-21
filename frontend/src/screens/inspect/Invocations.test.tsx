@@ -25,6 +25,56 @@ describe("invocations", () => {
     expect(link).toHaveAttribute("href", `/inspect/invocations/${INV_ID}`);
   });
 
+  it("shows token columns by type and lets a person hide them", async () => {
+    window.localStorage.clear();
+    fakeApi((call) =>
+      call.path.startsWith("/api/inspect/invocations")
+        ? {
+            status: 200,
+            body: {
+              invocations: [
+                makeInvocation({
+                  uncached_input_tokens: 321,
+                  cache_read_tokens: 654,
+                  cache_write_tokens: 87,
+                  output_tokens: 49,
+                }),
+              ],
+            },
+          }
+        : undefined,
+    );
+    renderApp("/inspect/invocations");
+    const table = await screen.findByRole("table", { name: "Invocations" });
+    const headers = within(table)
+      .getAllByRole("columnheader")
+      .map((h) => h.textContent);
+    expect(headers).toEqual([
+      "Time",
+      "Agent",
+      "Source",
+      "Path",
+      "Result",
+      "Uncached input",
+      "Cache read",
+      "Cache write",
+      "Output",
+      "Cost",
+    ]);
+    for (const value of ["321", "654", "87", "49", "$0.0021"]) {
+      expect(within(table).getByText(value)).toBeInTheDocument();
+    }
+    await userEvent.click(screen.getByLabelText("Show token columns"));
+    expect(within(table).queryByText("321")).not.toBeInTheDocument();
+    expect(
+      within(table).queryByRole("columnheader", { name: "Cache read" }),
+    ).not.toBeInTheDocument();
+    expect(within(table).getByText("$0.0021")).toBeInTheDocument();
+    expect(window.localStorage.getItem("hagent.inspect.tokenColumns")).toBe(
+      "hidden",
+    );
+  });
+
   it("sends the filters and the history search", async () => {
     const api = fakeApi((call) =>
       call.path.startsWith("/api/inspect/invocations")

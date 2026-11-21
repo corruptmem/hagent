@@ -12,17 +12,63 @@ from typing import TYPE_CHECKING, Any, cast
 from aiohttp import web
 from pydantic import ValidationError
 
+from hagent_app.agents.prompts import DEFAULTS
+from hagent_app.approvals.api import SUPERVISOR_ADDRESS, USER_HEADER
 from hagent_app.http.errors import ApiError, read_json
 from hagent_app.providers.config import PROVIDERS, Provider
 from hagent_app.providers.decisions import DEFAULT_DECISION_MODELS
 from hagent_app.settings.keys import KeyFormatError, check_key, hint
-from hagent_app.settings.model import parse_patch, validation_details
+from hagent_app.settings.model import (
+    SETTING_NAMES,
+    USER_ID,
+    Actor,
+    HistoryEntry,
+    parse_patch,
+    validation_details,
+)
 
 if TYPE_CHECKING:
     from hagent_app.settings.component import SettingsComponent
 
 _BASE = "/api/settings"
 _KEY = _BASE + "/keys/{provider:openai|openrouter}"
+_ENTRY = _BASE + "/history/{entry_id:[0-9]{1,12}}"
+_MAX_HISTORY = 200
+
+
+def request_actor(request: web.Request) -> Actor:
+    """The person of a management request.
+
+    The HA user ID comes from the Ingress header, and only when the
+    Supervisor sent the request. Otherwise the ID is ``None``.
+    """
+    user_id = request.headers.get(USER_HEADER, "").strip()
+    if request.remote == SUPERVISOR_ADDRESS and USER_ID.fullmatch(user_id):
+        return Actor("person", user_id)
+    return Actor("person")
+
+
+def history_json(entry: HistoryEntry) -> dict[str, Any]:
+    """The JSON form of a history entry. It holds no API key."""
+    return {
+        "id": entry.id,
+        "changed_at": entry.changed_at,
+        "actor": {"kind": entry.actor.kind, "id": entry.actor.id},
+        "action": entry.action,
+        "names": list(entry.names),
+        "before": entry.before,
+        "after": entry.after,
+        "keys_before": entry.keys_before,
+        "keys_after": entry.keys_after,
+        "restored_from": entry.restored_from,
+    }
+
+
+def _flag(body: dict[str, Any], key: str) -> bool:
+    value = body.get(key, False)
+    if not isinstance(value, bool):
+        raise ApiError(400, "invalid_body", f"{key} must be true or false")
+    return value
 
 
 class SettingsApi:
@@ -35,6 +81,9 @@ class SettingsApi:
         return [
             web.get(_BASE, self.get_settings),
             web.patch(_BASE, self.patch_settings),
+            web.post(_BASE + "/reset", self.reset),
+            web.get(_BASE + "/history", self.history),
+            web.post(_ENTRY + "/restore", self.restore),
             web.put(_KEY, self.put_key),
             web.delete(_KEY, self.delete_key),
         ]
@@ -47,6 +96,7 @@ class SettingsApi:
         except RuntimeError as err:
             raise ApiError(503, "not_ready", "the settings are not loaded") from err
         base = component.base
+        approvals = component.approvals_base
         key_info = {}
         for provider in PROVIDERS:
             source, secret = keys.lookup(provider)
@@ -54,6 +104,7 @@ class SettingsApi:
                 "set": bool(secret),
                 "hint": hint(secret),
                 "source": source,
+                "default_source": keys.default_source(provider),
             }
         return {
             "keys": key_info,
@@ -64,7 +115,15 @@ class SettingsApi:
                 "price_overrides": dict(base.price_overrides),
                 "genai_prices_auto_update": base.genai_prices_auto_update,
                 "decision_models": [dict(m) for m in base.decision_models],
-                "approvals": None,
+                "approvals": {
+                    "approvers": list(approvals.approvers),
+                    "notify_services": {
+                        k: list(v) for k, v in approvals.notify_services.items()
+                    },
+                    "timeout_seconds": approvals.timeout_seconds,
+                },
+                "review_prompt": DEFAULTS["review_prompt"],
+                "summary_instructions": DEFAULTS["summary_instructions"],
             },
             "built_in_decision_models": [
                 dataclasses.asdict(m) for m in DEFAULT_DECISION_MODELS
@@ -90,7 +149,7 @@ class SettingsApi:
             ) from err
         changes = patch.changes()
         if changes:
-            await self._component.service().update(changes)
+            await self._component.service().update(changes, request_actor(request))
             self._component.publish_change()
         return web.json_response(self._body())
 
@@ -104,13 +163,100 @@ class SettingsApi:
             value = check_key(raw["key"])
         except KeyFormatError as err:
             raise ApiError(422, "invalid_key", str(err)) from None
-        await self._component.service().set_key(provider, value)
+        await self._component.service().set_key(provider, value, request_actor(request))
         self._component.publish_change()
         return web.json_response(self._body())
 
     async def delete_key(self, request: web.Request) -> web.Response:
         self._body()
         provider = cast("Provider", request.match_info["provider"])
-        await self._component.service().set_key(provider, None)
+        await self._component.service().set_key(provider, None, request_actor(request))
         self._component.publish_change()
+        return web.json_response(self._body())
+
+    async def reset(self, request: web.Request) -> web.Response:
+        """POST /api/settings/reset: return settings to their defaults."""
+        body = self._body()
+        raw = await read_json(request) if request.can_read_body else {}
+        if not isinstance(raw, dict) or set(raw) - {"settings", "api_keys", "preview"}:
+            raise ApiError(
+                400,
+                "invalid_body",
+                "the body takes only settings, api_keys and preview",
+            )
+        names = raw.get("settings")
+        if names is not None and (
+            not isinstance(names, list)
+            or not all(isinstance(n, str) and n in SETTING_NAMES for n in names)
+        ):
+            raise ApiError(
+                400,
+                "invalid_body",
+                f"settings must be a list of setting names: {list(SETTING_NAMES)}",
+            )
+        api_keys = _flag(raw, "api_keys")
+        service = self._component.service()
+        chosen = list(SETTING_NAMES) if names is None else list(dict.fromkeys(names))
+        if _flag(raw, "preview"):
+            stored = body["settings"]
+            return web.json_response(
+                {
+                    "preview": True,
+                    "changes": [
+                        {
+                            "name": name,
+                            "old": stored[name],
+                            "new": None,
+                            "default": body["defaults"][name],
+                        }
+                        for name in chosen
+                        if stored[name] is not None
+                    ],
+                    "api_keys": [
+                        p for p in PROVIDERS if api_keys and service.key(p) is not None
+                    ],
+                }
+            )
+        changed = await service.reset(
+            chosen, api_keys=api_keys, actor=request_actor(request)
+        )
+        if changed:
+            self._component.publish_change()
+        return web.json_response(self._body())
+
+    async def history(self, request: web.Request) -> web.Response:
+        """GET /api/settings/history?limit=N&before=ID: newest first."""
+        self._body()
+        try:
+            limit = int(request.query.get("limit", "50"))
+            before_text = request.query.get("before")
+            before = int(before_text) if before_text is not None else None
+        except ValueError as err:
+            raise ApiError(
+                400, "invalid_query", "limit and before must be integers"
+            ) from err
+        limit = max(1, min(limit, _MAX_HISTORY))
+        entries = await self._component.service().history(limit, before)
+        return web.json_response({"entries": [history_json(e) for e in entries]})
+
+    async def restore(self, request: web.Request) -> web.Response:
+        """POST /api/settings/history/{id}/restore with {"to": before|after}."""
+        self._body()
+        raw = await read_json(request) if request.can_read_body else {}
+        if not isinstance(raw, dict) or set(raw) - {"to"}:
+            raise ApiError(400, "invalid_body", 'the body takes only "to"')
+        to = raw.get("to", "after")
+        if to not in {"before", "after"}:
+            raise ApiError(400, "invalid_body", 'to must be "before" or "after"')
+        entry_id = int(request.match_info["entry_id"])
+        try:
+            changed = await self._component.service().restore(
+                entry_id, to=to, actor=request_actor(request)
+            )
+        except KeyError as err:
+            raise ApiError(
+                404, "history_not_found", f"no settings change {entry_id}"
+            ) from err
+        if changed:
+            self._component.publish_change()
         return web.json_response(self._body())

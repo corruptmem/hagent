@@ -26,3 +26,8 @@ export function formatRate(value: number | null | undefined): string {
 export function when(value: string | null | undefined): string {
   return value ? new Date(value).toLocaleString() : "–";
 }
+
+/** A rate in USD per million tokens, for example "$2.5/M". */
+export function formatPerMillion(value: number): string {
+  return `$${String(Number(value.toPrecision(4)))}/M`;
+}

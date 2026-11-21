@@ -1,9 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../../api/client";
 import { traceQuery } from "../../api/queries";
-import type { Trace as TraceData, TraceTurn } from "../../api/types";
+import type { TraceTurn } from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { ApprovalLink, InspectListLink, Json, RuleLink } from "./common";
+import { TraceCost } from "./TraceCost";
 import { formatUsd, useAgentNames, when } from "./format";
 import {
   Card,
@@ -137,47 +138,6 @@ function TurnView({ turn }: { turn: TraceTurn }) {
   );
 }
 
-function CostView({ trace }: { trace: TraceData }) {
-  return (
-    <div className="panel">
-      <h2>Cost: {formatUsd(trace.cost.total_usd)}</h2>
-      <p className="muted">
-        {trace.cost.input_tokens} input tokens ({trace.cost.cache_read_tokens}{" "}
-        cached read, {trace.cost.cache_write_tokens} cached write) ·{" "}
-        {trace.cost.output_tokens} output tokens
-      </p>
-      {trace.provider_calls.length > 0 ? (
-        <TableWrap>
-          <table className="data" aria-label="Provider calls">
-            <thead>
-              <tr>
-                <th>Type</th>
-                <th>Model</th>
-                <th>Tokens in / cached / out</th>
-                <th>Cost</th>
-              </tr>
-            </thead>
-            <tbody>
-              {trace.provider_calls.map((c) => (
-                <tr key={c.id}>
-                  <td>{c.call_type}</td>
-                  <td>
-                    {c.provider}/{c.model}
-                  </td>
-                  <td>
-                    {c.input_tokens} / {c.cache_read_tokens} / {c.output_tokens}
-                  </td>
-                  <td>{formatUsd(c.cost_usd)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </TableWrap>
-      ) : null}
-    </div>
-  );
-}
-
 /** The full trace of one invocation (design section 7.2). */
 export function Trace({ invocationId }: { invocationId: string }) {
   const trace = useQuery(traceQuery(invocationId));
@@ -250,7 +210,7 @@ export function Trace({ invocationId }: { invocationId: string }) {
       <Card title="Result">
         <Json label="Result" value={inv.result} />
       </Card>
-      <CostView trace={trace.data} />
+      <TraceCost trace={trace.data} />
     </section>
   );
 }
