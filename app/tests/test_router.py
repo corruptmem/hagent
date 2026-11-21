@@ -918,3 +918,85 @@ def test_request_validation_and_json() -> None:
     )
     assert InvocationRequest.from_json(request.to_json()) == request
     assert request.turn_data == {"k": 1, "text": "t"}
+
+
+# ------------------------------------------ task-26: the review prompt
+
+
+SCHEDULED_REVIEW = {
+    "review": {
+        "schedule": "definition",
+        "cron": "0 4 * * *",
+        "due_at": "2026-01-01T04:00:00+00:00",
+        "missed_count": 1,
+    }
+}
+
+
+async def test_a_review_gets_the_default_review_prompt(env: Env) -> None:
+    """Task-26 AC2: the request text, with the schedule data and reason."""
+    from hagent_app.agents.prompts import DEFAULT_REVIEW_PROMPT  # noqa: PLC0415
+
+    agent = await env.agent()
+    result = await env.router.invoke(
+        InvocationRequest(
+            agent.id, "review", data=SCHEDULED_REVIEW, caller={"review": "definition"}
+        )
+    )
+    assert result.status == "ok"
+    turn = env.turns.calls[0].turn
+    assert turn.source == "review"
+    assert turn.data["text"] == DEFAULT_REVIEW_PROMPT
+    assert turn.data["review"] == SCHEDULED_REVIEW["review"]
+    # An extra review of the self tools keeps its schedule data too.
+    extra = {"schedule": {"id": "s1", "type": "timer"}, "data": {"k": 1}}
+    await env.router.invoke(InvocationRequest(agent.id, "review", data=extra))
+    turn = env.turns.calls[1].turn
+    assert turn.data["text"] == DEFAULT_REVIEW_PROMPT
+    assert turn.data["schedule"] == extra["schedule"]
+    assert turn.data["data"] == {"k": 1}
+
+
+async def test_the_review_prompt_follows_the_three_levels(env: Env) -> None:
+    """Task-26 AC4, AC5, AC10: agent, then settings, then default."""
+    from hagent_app.agents.prompts import DEFAULT_REVIEW_PROMPT  # noqa: PLC0415
+
+    stored: dict[str, str] = {}
+    env.router.prompt_settings = stored.get
+    agent = await env.agent()
+
+    async def review_text() -> str:
+        await env.router.invoke(InvocationRequest(agent.id, "review"))
+        return str(env.turns.calls[-1].turn.data["text"])
+
+    assert await review_text() == DEFAULT_REVIEW_PROMPT
+    stored["review_prompt"] = "Settings review."
+    assert await review_text() == "Settings review."
+    agent = await env.edit(
+        agent, review={"enabled": True, "cron": "0 4 * * *", "prompt": "Own review."}
+    )
+    assert await review_text() == "Own review."
+    agent = await env.edit(
+        agent, review={"enabled": True, "cron": "0 4 * * *", "prompt": None}
+    )
+    assert await review_text() == "Settings review."
+    del stored["review_prompt"]
+    assert await review_text() == DEFAULT_REVIEW_PROMPT
+    # Other sources get no review prompt.
+    await env.router.invoke(req(agent, "hello"))
+    assert env.turns.calls[-1].turn.data["text"] == "hello"
+    await env.router.invoke(InvocationRequest(agent.id, "schedule"))
+    assert "text" not in env.turns.calls[-1].turn.data
+
+
+async def test_a_review_follow_up_gets_the_review_prompt(env: Env) -> None:
+    """Task-26: the review after a change of instructions uses the prompt."""
+    env.router.prompt_settings = {"review_prompt": "Settings review."}.get
+    agent = await env.agent()
+    env.turns.behaviour = with_follow_up()
+    await env.router.invoke(req(agent, "trigger"))
+    await started(env.turns, 2)
+    review = env.turns.calls[1].turn
+    assert review.source == "review"
+    assert review.data["text"] == "Settings review."
+    assert review.data["review"] == {"reason": "instructions_changed"}

@@ -15,11 +15,13 @@ import {
   type HaUser,
   type ModelRef,
   type PriceOverride,
+  type PromptName,
   type Provider,
   type SettingValues,
   type SettingsResponse,
 } from "../api/types";
 import { ErrorMessage } from "../components/ErrorMessage";
+import { Field, PromptField } from "../components/fields";
 import { Loading, PageHeader, TableWrap } from "../components/ui";
 
 const PROVIDER_NAMES: Record<Provider, string> = {
@@ -52,6 +54,13 @@ export function Settings() {
           />
           <DecisionModels
             key={JSON.stringify(settings.data.settings.decision_models)}
+            data={settings.data}
+          />
+          <PromptSettings
+            key={JSON.stringify([
+              settings.data.settings.review_prompt,
+              settings.data.settings.summary_instructions,
+            ])}
             data={settings.data}
           />
         </>
@@ -874,6 +883,67 @@ function DecisionModels({ data }: { data: SettingsResponse }) {
         Save decision models
       </button>
       <SettingsError error={patch.error} />
+    </fieldset>
+  );
+}
+
+// ---------------------------------------------------------------- prompts
+
+const PROMPT_FIELDS: {
+  name: PromptName;
+  label: string;
+  help: string;
+}[] = [
+  {
+    name: "review_prompt",
+    label: "Review prompt",
+    help: "The request text of each review turn. An agent definition can replace it for one agent.",
+  },
+  {
+    name: "summary_instructions",
+    label: "Summary instructions",
+    help: "The instructions of the summary model when it compacts the history of an agent. The app always adds the size limit. An agent definition can replace it for one agent.",
+  },
+];
+
+/** The review prompt and the summary instructions of all agents (task-26). */
+function PromptSettings({ data }: { data: SettingsResponse }) {
+  const patch = usePatch();
+  const [values, setValues] = useState<Record<PromptName, string | null>>({
+    review_prompt: data.settings.review_prompt,
+    summary_instructions: data.settings.summary_instructions,
+  });
+  return (
+    <fieldset>
+      <legend>Prompts</legend>
+      <p className="help">
+        Each text replaces the built-in default for all agents. When a text is
+        not set, the agents use the built-in default.
+      </p>
+      {PROMPT_FIELDS.map(({ name, label, help }) => (
+        <Field key={name} path={`settings-${name}`} label={label} help={help}>
+          <PromptField
+            path={`settings-${name}`}
+            value={values[name]}
+            inherited={{ text: data.defaults[name] ?? "", level: "default" }}
+            onChange={(value) => {
+              setValues((current) => ({ ...current, [name]: value }));
+            }}
+          />
+        </Field>
+      ))}
+      <SettingsError error={patch.error} />
+      <button
+        type="button"
+        className="primary"
+        disabled={patch.isPending}
+        aria-busy={patch.isPending}
+        onClick={() => {
+          patch.mutate(values);
+        }}
+      >
+        Save prompts
+      </button>
     </fieldset>
   );
 }

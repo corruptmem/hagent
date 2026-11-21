@@ -21,7 +21,7 @@ export function NewAgent() {
   const defaults = useQuery(defaultsQuery());
   if (defaults.error) return <ErrorMessage error={defaults.error} />;
   if (!defaults.data) return <Loading />;
-  return <Editor initial={defaults.data} agent={null} />;
+  return <Editor initial={defaults.data.definition} agent={null} />;
 }
 
 /** The form for an existing agent. */
@@ -56,6 +56,8 @@ function Editor({ initial, agent, onReload }: EditorProps) {
   // The store picker. If the list does not load, the knowledge editor
   // falls back to a store ID field.
   const storeList = useQuery(storesQuery());
+  // The prompt texts that apply when the definition sets none.
+  const defaults = useQuery(defaultsQuery());
   const stores = storeList.isError
     ? undefined
     : (storeList.data ?? []).map((s) => ({
@@ -152,6 +154,7 @@ function Editor({ initial, agent, onReload }: EditorProps) {
         issues={issues}
         options={pickerOptions(catalog.data)}
         privateStore={agent?.private_store ?? null}
+        inheritedPrompts={defaults.data?.prompts}
         {...(stores ? { stores } : {})}
         onJsonValidity={(path, valid) => {
           setBadJson((current) => {

@@ -3,6 +3,7 @@ import type {
   ConcurrencyMode,
   FallbackMode,
   HaLevel,
+  Prompts,
   ResultType,
   RetrievalMode,
   StoreRef,
@@ -16,6 +17,7 @@ import {
   ModelField,
   NumberInput,
   OptionalNumberInput,
+  PromptField,
   Select,
   TextInput,
 } from "./fields";
@@ -52,6 +54,8 @@ interface DefinitionFormProps {
   privateStore: StoreRef | null;
   stores?: StoreRef[];
   onJsonValidity: (path: string, valid: boolean) => void;
+  /** The prompt texts that apply when the definition sets none. */
+  inheritedPrompts?: Prompts | undefined;
 }
 
 /** The form for every field of an agent definition (design section 7.1). */
@@ -63,6 +67,7 @@ export function DefinitionForm({
   privateStore,
   stores,
   onJsonValidity,
+  inheritedPrompts,
 }: DefinitionFormProps) {
   const set = (path: string) => (value: unknown) => {
     onChange(setPath(d, path, value));
@@ -545,6 +550,36 @@ export function DefinitionForm({
             path="review.cron"
             value={d.review.cron}
             onChange={set("review.cron")}
+          />
+        </Field>
+      </fieldset>
+
+      <fieldset>
+        <legend>Prompts</legend>
+        <Field
+          path="review.prompt"
+          label="Review prompt"
+          issues={is("review.prompt")}
+          help="The request text of each review turn. When not set, the agent uses the review prompt of the settings, or else the built-in default."
+        >
+          <PromptField
+            path="review.prompt"
+            value={d.review.prompt}
+            inherited={inheritedPrompts?.review_prompt}
+            onChange={set("review.prompt")}
+          />
+        </Field>
+        <Field
+          path="summary.instructions"
+          label="Summary instructions"
+          issues={is("summary.instructions")}
+          help="The instructions of the summary model when it compacts the history into a summary. The app always adds the size limit. When not set, the agent uses the summary instructions of the settings, or else the built-in default."
+        >
+          <PromptField
+            path="summary.instructions"
+            value={d.summary.instructions}
+            inherited={inheritedPrompts?.summary_instructions}
+            onChange={set("summary.instructions")}
           />
         </Field>
       </fieldset>
