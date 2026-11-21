@@ -110,6 +110,12 @@ Give `Field` a `name` when its `label` is empty, for the button label.
 | Installation settings | `defaults` of `GET api/settings`. The values are the stored values, or the default when a value is not stored.                 | `POST api/settings/reset` when each changed setting returns fully to its default, else `PATCH api/settings`. The settings history records it, and Undo restores it. |
 | Embedding model       | No model (keyword search only).                                                                                                | Turns off the embedding model.                                                                                                                                      |
 
+A field that inherits a text when it is `null` (the prompt fields of
+task-26) has the default `null`. It is therefore modified when its value
+is not `null`, and a reset returns it to the inherited text. The settings
+screen replaces the built-in texts with `null` in its mark defaults for
+this reason (`markDefaults`).
+
 An API key is not a form value, so it does not use the context. A key set
 in the settings shows the mark, and the help text names `default_source`
 (the environment key, the option key or no key). "Remove key" asks for a
