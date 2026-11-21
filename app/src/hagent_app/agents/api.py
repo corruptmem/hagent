@@ -168,6 +168,16 @@ class AgentsApi:
                 data["budget"]["daily_usd"] = self._default_budget()
         return data
 
+    @staticmethod
+    def _reset_defaults() -> dict[str, Any]:
+        """The new-agent defaults for a reset.
+
+        ``budget.daily_usd`` stays ``None``, so that the agent follows the
+        default agent budget of the settings, also after a later change of
+        that setting.
+        """
+        return default_definition_data()
+
     async def defaults(self, _request: web.Request) -> web.Response:
         """GET /api/agents/defaults: a definition with every default value.
 
@@ -183,7 +193,7 @@ class AgentsApi:
         choices. The UI marks the fields that differ from it.
         """
         agent, target, _ = await self._service().reset_target(
-            request.match_info["agent_id"], self._defaults(), ResetKeep()
+            request.match_info["agent_id"], self._reset_defaults(), ResetKeep()
         )
         return web.json_response(
             {"definition": target.to_data(), "builtin": agent.builtin}
@@ -207,7 +217,7 @@ class AgentsApi:
         agent_id = request.match_info["agent_id"]
         if preview:
             agent, target, changes = await self._service().reset_target(
-                agent_id, self._defaults(), keep
+                agent_id, self._reset_defaults(), keep
             )
             return web.json_response(
                 {
@@ -219,7 +229,7 @@ class AgentsApi:
                 }
             )
         agent = await self._service().reset(
-            agent_id, self._defaults(), keep, _optional_int(body, "base_version")
+            agent_id, self._reset_defaults(), keep, _optional_int(body, "base_version")
         )
         return web.json_response(agent_json(agent))
 

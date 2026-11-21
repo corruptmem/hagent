@@ -57,14 +57,18 @@ export function formatValue(value: unknown): string {
   if (typeof value === "boolean") return value ? "on" : "off";
   if (typeof value === "string") return value === "" ? "empty" : value;
   if (typeof value === "number") return String(value);
-  if (Array.isArray(value) && value.length === 0) return "none";
-  if (
-    typeof value === "object" &&
-    !Array.isArray(value) &&
-    Object.keys(value).length === 0
-  )
+  if (Array.isArray(value)) {
+    if (value.length === 0) return "none";
+    if (value.every((v) => typeof v !== "object" || v === null))
+      return shorten(value.map((v) => formatValue(v)).join(", "));
+    return value.length === 1 ? "1 entry" : `${value.length} entries`;
+  }
+  if (typeof value === "object" && Object.keys(value).length === 0)
     return "none";
-  const text = JSON.stringify(value);
+  return shorten(JSON.stringify(value));
+}
+
+function shorten(text: string): string {
   return text.length > 120 ? `${text.slice(0, 117)}…` : text;
 }
 

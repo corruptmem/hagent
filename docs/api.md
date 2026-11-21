@@ -372,8 +372,9 @@ The reset target:
 
 - An agent with a built-in definition returns to its built-in definition.
   The app ignores `keep`.
-- Another agent returns to the definition of `GET api/agents/defaults`.
-  `keep.name` (default `true`) keeps the agent name. `keep.knowledge`
+- Another agent returns to the definition of `GET api/agents/defaults`,
+  but `budget.daily_usd` is `null`: the agent then follows the default
+  agent budget of the settings, also after a later change. `keep.name` (default `true`) keeps the agent name. `keep.knowledge`
   (default `true`) keeps every knowledge attachment. With `false`, only
   the private store stays attached, with the default attachment settings.
 - The private store always stays attached. A reset never deletes a store

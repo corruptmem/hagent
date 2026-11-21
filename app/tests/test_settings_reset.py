@@ -11,8 +11,11 @@ import json
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
+from aiohttp.test_utils import make_mocked_request
+from hagent_app.settings.api import request_actor
 from test_settings import APPROVER, NEW_KEY, Env, _start, _stop
 
 BUDGETS = {"installation_daily_budget_usd": 3.0, "agent_daily_budget_usd": 0.2}
@@ -192,3 +195,19 @@ async def test_history_pages(env: Env) -> None:
     assert [e["id"] for e in rest["entries"]] == [entry_id - 1]
     status, body = await env.request("GET", "/api/settings/history?limit=x")
     assert (status, body["error"]["code"]) == (400, "invalid_query")
+
+
+def test_request_actor_trusts_the_user_header_only_from_the_supervisor() -> None:
+    def request(peer: str, user: str) -> Any:
+        transport = Mock()
+        transport.get_extra_info.return_value = (peer, 1234)
+        return make_mocked_request(
+            "PATCH",
+            "/api/settings",
+            headers={"X-Remote-User-Id": user},
+            transport=transport,
+        )
+
+    assert request_actor(request("172.30.32.2", APPROVER)).id == APPROVER
+    assert request_actor(request("127.0.0.1", APPROVER)).id is None
+    assert request_actor(request("172.30.32.2", "not-an-id")).id is None

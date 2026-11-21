@@ -56,7 +56,8 @@ async def test_agent_defaults_and_builtin_flag(api: Api) -> None:
     assert data["definition"]["name"] == "Heating"
     assert data["definition"]["knowledge"] == agent["definition"]["knowledge"]
     assert data["definition"]["instructions"] == "Describe what the agent is for."
-    assert data["definition"]["budget"]["daily_usd"] == 0.75
+    # The reset keeps the agent on the default budget of the settings.
+    assert data["definition"]["budget"]["daily_usd"] is None
 
 
 async def test_preview_lists_changes_and_saves_nothing(api: Api) -> None:
@@ -86,7 +87,7 @@ async def test_reset_keeps_name_store_and_attachments(api: Api) -> None:
     assert d["name"] == "Heating"
     assert d["retrieval"]["mode"] == "off"
     assert d["review"]["enabled"] is True
-    assert d["budget"]["daily_usd"] == 0.75
+    assert d["budget"]["daily_usd"] is None
     assert d["knowledge"] == agent["definition"]["knowledge"]
     assert data["private_store"] == agent["private_store"]
     _, versions = await api.call("GET", f"/api/agents/{agent['id']}/versions")

@@ -794,6 +794,7 @@ form.inline,
 
 .help {
   font-size: var(--hg-font-size-s);
+  overflow-wrap: anywhere;
 }
 
 p.help {

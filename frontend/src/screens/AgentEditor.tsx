@@ -194,6 +194,15 @@ function Editor({ initial, defaults, agent, onReload }: EditorProps) {
             setDraft(next as AgentDefinition);
             setFormKey((n) => n + 1);
           },
+          format: (path, value) => {
+            if (path === "budget.daily_usd" && value === null)
+              return "the settings default";
+            if (path === "knowledge" && Array.isArray(value))
+              return value.length === 1
+                ? "1 attached store"
+                : `${value.length} attached stores`;
+            return undefined;
+          },
           note: agent
             ? "The reset changes the form. Save it to make a new version. A restore of the earlier version undoes it."
             : "The reset changes the form.",
