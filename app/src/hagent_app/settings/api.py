@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, cast
 from aiohttp import web
 from pydantic import ValidationError
 
+from hagent_app.agents.prompts import DEFAULTS
 from hagent_app.http.errors import ApiError, read_json
 from hagent_app.providers.config import PROVIDERS, Provider
 from hagent_app.providers.decisions import DEFAULT_DECISION_MODELS
@@ -65,6 +66,8 @@ class SettingsApi:
                 "genai_prices_auto_update": base.genai_prices_auto_update,
                 "decision_models": [dict(m) for m in base.decision_models],
                 "approvals": None,
+                "review_prompt": DEFAULTS["review_prompt"],
+                "summary_instructions": DEFAULTS["summary_instructions"],
             },
             "built_in_decision_models": [
                 dataclasses.asdict(m) for m in DEFAULT_DECISION_MODELS

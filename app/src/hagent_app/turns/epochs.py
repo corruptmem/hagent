@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from hagent_app.agents.models import Agent
+from hagent_app.agents.prompts import PromptSettings, effective_prompt
 from hagent_app.turns.config import TurnsConfig
 from hagent_app.turns.entries import (
     next_state,
@@ -123,6 +124,8 @@ class EpochManager:
         self._model_for = model_for
         self._config = config
         self._locks: dict[str, asyncio.Lock] = {}
+        # The stored prompt texts of the settings (task-26), or None.
+        self.prompt_settings: PromptSettings | None = None
 
     def _lock(self, agent_id: str) -> asyncio.Lock:
         return self._locks.setdefault(agent_id, asyncio.Lock())
@@ -236,6 +239,9 @@ class EpochManager:
                     reasons,
                     limit=self._config.summary_max_chars,
                     previous_version=current.agent_version if current else None,
+                    instructions=effective_prompt(
+                        agent.definition, "summary_instructions", self.prompt_settings
+                    ).text,
                 )
             except asyncio.CancelledError:
                 raise
