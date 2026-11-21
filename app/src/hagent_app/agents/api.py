@@ -15,6 +15,7 @@ from hagent_app.agents.models import (
     AgentError,
     AgentVersion,
     FieldChange,
+    ResetKeep,
     StoreChoice,
 )
 from hagent_app.agents.service import AgentService
@@ -52,6 +53,7 @@ def agent_json(agent: Agent) -> dict[str, Any]:
             else None
         ),
         "definition": agent.definition.to_data(),
+        "builtin": agent.builtin,
     }
 
 
@@ -138,6 +140,8 @@ class AgentsApi:
             web.get(f"/api/agents/{_ID}/versions/{_VERSION}", h(self.version)),
             web.post(f"/api/agents/{_ID}/versions/{_VERSION}/restore", h(self.restore)),
             web.get(f"/api/agents/{_ID}/diff", h(self.diff)),
+            web.get(f"/api/agents/{_ID}/defaults", h(self.agent_defaults)),
+            web.post(f"/api/agents/{_ID}/reset", h(self.reset)),
         ]
 
     @staticmethod
@@ -157,17 +161,67 @@ class AgentsApi:
             AgentDefinition.model_json_schema(by_alias=True, mode="validation")
         )
 
+    def _defaults(self) -> dict[str, Any]:
+        data = default_definition_data()
+        if self._default_budget is not None:
+            with contextlib.suppress(RuntimeError):
+                data["budget"]["daily_usd"] = self._default_budget()
+        return data
+
     async def defaults(self, _request: web.Request) -> web.Response:
         """GET /api/agents/defaults: a definition with every default value.
 
         ``budget.daily_usd`` is the current default agent budget of the
         settings. If the settings are not loaded, it stays ``None``.
         """
-        data = default_definition_data()
-        if self._default_budget is not None:
-            with contextlib.suppress(RuntimeError):
-                data["budget"]["daily_usd"] = self._default_budget()
-        return web.json_response({"definition": data})
+        return web.json_response({"definition": self._defaults()})
+
+    async def agent_defaults(self, request: web.Request) -> web.Response:
+        """GET /api/agents/{id}/defaults: the default definition of one agent.
+
+        It is the definition that "Reset to default" saves with the default
+        choices. The UI marks the fields that differ from it.
+        """
+        agent, target, _ = await self._service().reset_target(
+            request.match_info["agent_id"], self._defaults(), ResetKeep()
+        )
+        return web.json_response(
+            {"definition": target.to_data(), "builtin": agent.builtin}
+        )
+
+    async def reset(self, request: web.Request) -> web.Response:
+        """POST /api/agents/{id}/reset: return the agent to its default."""
+        body = _object(await read_json(request)) if request.can_read_body else {}
+        unknown = set(body) - {"keep", "preview", "base_version"}
+        if unknown:
+            raise ApiError(400, "invalid_body", f"unknown fields: {sorted(unknown)}")
+        keep_raw = body.get("keep", {})
+        if not isinstance(keep_raw, dict) or set(keep_raw) - {"name", "knowledge"}:
+            raise ApiError(400, "invalid_body", "keep takes only name and knowledge")
+        if not all(isinstance(v, bool) for v in keep_raw.values()):
+            raise ApiError(400, "invalid_body", "keep values must be true or false")
+        keep = ResetKeep(**keep_raw)
+        preview = body.get("preview", False)
+        if not isinstance(preview, bool):
+            raise ApiError(400, "invalid_body", "preview must be true or false")
+        agent_id = request.match_info["agent_id"]
+        if preview:
+            agent, target, changes = await self._service().reset_target(
+                agent_id, self._defaults(), keep
+            )
+            return web.json_response(
+                {
+                    "preview": True,
+                    "builtin": agent.builtin,
+                    "version": agent.version,
+                    "definition": target.to_data(),
+                    "changes": [_change_json(c) for c in changes],
+                }
+            )
+        agent = await self._service().reset(
+            agent_id, self._defaults(), keep, _optional_int(body, "base_version")
+        )
+        return web.json_response(agent_json(agent))
 
     async def index(self, _request: web.Request) -> web.Response:
         """GET /api/agents."""
