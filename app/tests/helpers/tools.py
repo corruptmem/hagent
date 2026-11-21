@@ -83,6 +83,13 @@ class FakeHistory:
         self.calls.append(("search", agent_id, query))
         return []
 
+    async def turn_owner(self, turn_id: str) -> str | None:
+        return self.owners.get(turn_id)
+
+    async def read_turn(self, agent_id: str, turn_id: str) -> dict[str, Any] | None:
+        self.calls.append(("read_turn", agent_id, turn_id))
+        return {"turn_id": turn_id}
+
     async def rule_owner(self, rule_id: str) -> str | None:
         return self.owners.get(rule_id)
 

@@ -67,18 +67,15 @@ class ContextCollector:
         ctx: ToolContext,
         executor: ToolExecutor,
         items: list[ContextItem],
-        source_key: str,
     ) -> dict[str, Any]:
         """Collect every item. Raise ``RuleFailure`` or ``ScopeDeniedError``."""
         values: dict[str, Any] = {}
         for item in items:
-            values[item.name] = await self._one(ctx, executor, item, source_key)
+            values[item.name] = await self._one(ctx, executor, item)
         return values
 
-    def _key(self, ctx: ToolContext, item: ContextItem, source_key: str) -> str:
+    def _key(self, ctx: ToolContext, item: ContextItem) -> str:
         data = item.model_dump(mode="json", exclude={"cache_seconds", "name"})
-        if isinstance(item, InvocationHistoryItem):
-            data["source_key"] = source_key
         return json.dumps(
             [ctx.agent.id, ctx.agent.version, data], sort_keys=True, default=str
         )
@@ -88,15 +85,14 @@ class ContextCollector:
         ctx: ToolContext,
         executor: ToolExecutor,
         item: ContextItem,
-        source_key: str,
     ) -> Any:
-        key = self._key(ctx, item, source_key)
+        key = self._key(ctx, item)
         now = self._clock()
         cached = self._cache.get(key)
         if cached is not None and item.cache_seconds and cached[0] > now:
             self._recheck(ctx, executor, item)
             return cached[1]
-        value = await self._fetch(ctx, executor, item, source_key)
+        value = await self._fetch(ctx, executor, item)
         if item.cache_seconds:
             self._cache[key] = (now + item.cache_seconds, value)
             self._cache.move_to_end(key)
@@ -123,7 +119,6 @@ class ContextCollector:
         ctx: ToolContext,
         executor: ToolExecutor,
         item: ContextItem,
-        source_key: str,
     ) -> Any:
         if isinstance(item, HistoryItem):
             start = datetime.now(UTC) - timedelta(hours=item.hours)
@@ -158,43 +153,59 @@ class ContextCollector:
             if item.section is not None:
                 arguments["section"] = item.section
             return await _call(executor, ctx, item.name, "knowledge.read", arguments)
-        return await self._invocations(ctx, item, source_key)
+        return await self._invocations(ctx, item)
 
     async def _invocations(
-        self, ctx: ToolContext, item: InvocationHistoryItem, source_key: str
+        self, ctx: ToolContext, item: InvocationHistoryItem
     ) -> list[dict[str, Any]]:
         agent_id = ctx.agent.id
         current = ctx.invocation_id or ""
+        return await self._db.run(
+            lambda c: recent_invocations(c, agent_id, current, item.limit)
+        )
 
-        def run(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-            rows = conn.execute(
-                "SELECT created_at, finished_at, status, path, rule_id,"
-                " rule_version, request, result FROM invocations"
-                " WHERE agent_id = ? AND source_key = ? AND dry_run = 0"
-                " AND id != ? AND status IN ('ok', 'fallback', 'error')"
-                " ORDER BY created_at DESC LIMIT ?",
-                (agent_id, source_key, current, item.limit),
-            ).fetchall()
-            found = []
-            for row in rows:
-                request = json.loads(row["request"])
-                found.append(
-                    {
-                        "created_at": row["created_at"],
-                        "finished_at": row["finished_at"],
-                        "status": row["status"],
-                        "path": row["path"],
-                        "rule_id": row["rule_id"],
-                        "rule_version": row["rule_version"],
-                        "data": request.get("data") or {},
-                        "result": (
-                            None if row["result"] is None else json.loads(row["result"])
-                        ),
-                    }
-                )
-            return found
 
-        return await self._db.run(run)
+def recent_invocations(
+    conn: sqlite3.Connection,
+    agent_id: str,
+    exclude_id: str,
+    limit: int,
+    before: str | None = None,
+) -> list[dict[str, Any]]:
+    """The latest finished invocations of the agent, from all sources.
+
+    The agent has one history (design section 13.1), so the
+    ``invocation_history`` item reads every source. Each item names its
+    source and conversation. ``before`` limits the result to invocations
+    before a time (backtests).
+    """
+    sql = (
+        "SELECT created_at, finished_at, status, path, rule_id, rule_version,"
+        " source, conversation_id, request, result FROM invocations"
+        " WHERE agent_id = ? AND dry_run = 0 AND id != ?"
+        " AND status IN ('ok', 'fallback', 'error')"
+    )
+    args: list[Any] = [agent_id, exclude_id]
+    if before is not None:
+        sql += " AND created_at < ?"
+        args.append(before)
+    sql += " ORDER BY created_at DESC LIMIT ?"
+    args.append(limit)
+    return [
+        {
+            "created_at": row["created_at"],
+            "finished_at": row["finished_at"],
+            "status": row["status"],
+            "path": row["path"],
+            "rule_id": row["rule_id"],
+            "rule_version": row["rule_version"],
+            "source": row["source"],
+            "conversation_id": row["conversation_id"],
+            "data": json.loads(row["request"]).get("data") or {},
+            "result": None if row["result"] is None else json.loads(row["result"]),
+        }
+        for row in conn.execute(sql, args)
+    ]
 
 
 async def _call(

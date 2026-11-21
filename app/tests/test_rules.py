@@ -494,6 +494,22 @@ async def test_the_cache_returns_the_previous_result(env: Env) -> None:
     assert stats["versions"][0]["answered"] == 5
 
 
+async def test_the_cache_key_uses_the_source_not_a_per_source_history(
+    env: Env,
+) -> None:
+    """Task-24: the key holds the source, so sources never share a result."""
+    agent = await env.agent()
+    await env.rule(
+        agent,
+        action={"type": "template", "template": "{{ source }}-{{ data.n }}"},
+        cache={"seconds": 60, "keys": ["data.room"]},
+    )
+    assert (await env.invoke(agent, {"room": "a", "n": 1})).result == "invoke-1"
+    second = await env.invoke(agent, {"room": "a", "n": 2}, source="schedule")
+    assert second.result == "schedule-2"
+    assert (await env.invoke(agent, {"room": "a", "n": 3})).result == "invoke-1"
+
+
 async def test_a_cached_result_does_not_outlive_a_scope_change(env: Env) -> None:
     """Review finding L2: a registry change that moves an entity out of the
     scope must not let the cache answer with its old value."""
@@ -561,7 +577,7 @@ async def test_a_cached_context_item_is_checked_against_the_scope(env: Env) -> N
         cache_seconds=300,
     )
     ctx = ToolContext(agent, invocation_id="inv-1")
-    await env.engine.context.collect(ctx, env.executor, [item], "invoke")
+    await env.engine.context.collect(ctx, env.executor, [item])
     # The same definition version, but a scope without the entity: the
     # cached value must not pass.
     data = agent.definition.to_data()
@@ -570,7 +586,7 @@ async def test_a_cached_context_item_is_checked_against_the_scope(env: Env) -> N
     env.h.reset()
     with pytest.raises(ScopeDeniedError) as err:
         await env.engine.context.collect(
-            ToolContext(narrowed, invocation_id="inv-2"), env.executor, [item], "invoke"
+            ToolContext(narrowed, invocation_id="inv-2"), env.executor, [item]
         )
     assert err.value.code == "out_of_scope"
     assert env.h.ha.ha_commands() == []
@@ -582,7 +598,7 @@ async def test_an_out_of_scope_history_item_never_reaches_ha(env: Env) -> None:
     env.h.reset()
     with pytest.raises(RuleFailure, match="out_of_scope"):
         await env.engine.context.collect(
-            ToolContext(agent, invocation_id="inv"), env.executor, [item], "invoke"
+            ToolContext(agent, invocation_id="inv"), env.executor, [item]
         )
     assert env.h.ha.ha_commands() == []
 
@@ -662,7 +678,10 @@ async def test_store_file_context_needs_an_attached_store(env: Env) -> None:
     assert env.h.knowledge.calls == []
 
 
-async def test_invocation_history_reads_own_invocations_only(env: Env) -> None:
+async def test_invocation_history_reads_every_source_of_the_own_agent(
+    env: Env,
+) -> None:
+    # One history per agent (task-24): every source, never another agent.
     agent = await env.agent()
     other = await env.agent(name="Other")
     for owner, source, value in (
@@ -690,10 +709,14 @@ async def test_invocation_history_reads_own_invocations_only(env: Env) -> None:
         context=[{"type": "invocation_history", "name": "recent", "limit": 5}],
         action={
             "type": "template",
-            "template": "{{ context.recent | map(attribute='result') | list }}",
+            "template": (
+                "{{ context.recent | map(attribute='result') | list }}"
+                "|{{ context.recent | map(attribute='source') | list }}"
+            ),
         },
     )
-    assert (await env.invoke(agent)).result == ["mine"]
+    result = (await env.invoke(agent)).result
+    assert result == "['other source', 'mine']|['schedule', 'invoke']"
 
 
 # -------------------------------------------------- AC3: decision action

@@ -351,6 +351,27 @@ class _TurnIndex:
             agent_id, conversation_id, record
         )
 
+    async def index_record(  # noqa: PLR0913
+        self,
+        agent_id: str,
+        record_id: str,
+        text: str,
+        *,
+        kind: str,
+        source: str | None = None,
+        conversation_id: str | None = None,
+        at: str | None = None,
+    ) -> None:
+        await _history(self._component).index_record(
+            agent_id,
+            record_id,
+            text,
+            kind=kind,
+            source=source,
+            conversation_id=conversation_id,
+            at=at,
+        )
+
     async def search_history(
         self, agent_id: str, query: str, filters: Mapping[str, Any], limit: int
     ) -> list[dict[str, Any]]:

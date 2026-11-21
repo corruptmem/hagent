@@ -3,7 +3,10 @@
 ``TurnRunner.run_turn(agent, turn)`` is the single entry point for the
 router (task-12). It runs these steps:
 
-1. Build the prompt in the order of design section 9.5 (``prompt.py``).
+1. Read the base prompt parts and bring the agent history up to date
+   (``epochs.py``): start a new epoch, or add an update entry. Build the
+   prompt in the order of design section 9.5 (``prompt.py``): the base
+   prompt, the history of the epoch, then the invocation.
 2. Record the turn in the history with status ``running``.
 3. Give the model the tools of ``ToolExecutor.tools_for``. Each tool call
    goes to ``ToolExecutor.execute``, which checks the scope. History keeps
@@ -14,8 +17,9 @@ router (task-12). It runs these steps:
    when the context is larger than ``compaction_target_tokens``.
 5. Validate a structured result against its JSON schema. On a failure, the
    model gets one correction attempt.
-6. Record the result, the messages, the usage and each compaction. Start
-   the running summary update in the background.
+6. Record the result, the messages, the usage and each compaction. Add the
+   turn entry to the end of the agent history, then index the turn in the
+   background. Dry runs and cancelled turns do not go into the history.
 
 The runner never raises for a model, provider or limit failure. It returns
 a ``TurnResult`` with ``status`` and ``stop_reason``, and the router returns
@@ -26,12 +30,11 @@ and raises ``CancelledError`` again.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
 import uuid
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
@@ -48,6 +51,7 @@ from pydantic_ai.exceptions import (
 )
 from pydantic_ai.messages import (
     BinaryContent,
+    CachePoint,
     ModelMessage,
     ModelMessagesTypeAdapter,
     ModelResponse,
@@ -57,12 +61,15 @@ from pydantic_ai.usage import UsageLimits
 from pydantic_ai_harness.compaction import ClearToolResults, TieredCompaction
 from pydantic_ai_harness.warn_on_cache_busts import WarnOnCacheBusts
 
+from hagent_app.agents.definition import ModelRef
 from hagent_app.agents.models import Agent
 from hagent_app.providers.errors import BudgetExceededError, ProviderError
 from hagent_app.tools import StateView, ToolContext, ToolExecutor
 from hagent_app.tools.base import ToolSpec
 from hagent_app.turns.config import TurnsConfig
-from hagent_app.turns.history import TurnHistory
+from hagent_app.turns.entries import turn_entry
+from hagent_app.turns.epochs import EpochChange, EpochManager, EpochView
+from hagent_app.turns.history import NewEntry, TurnHistory
 from hagent_app.turns.models import (
     ATTACHMENT_BINARY_TYPES,
     StopReason,
@@ -71,8 +78,13 @@ from hagent_app.turns.models import (
     TurnStatus,
     TurnUsage,
 )
-from hagent_app.turns.prompt import KnowledgeContextSource, Prompt, PromptBuilder
-from hagent_app.turns.summaries import ModelFactory, SummaryWriter
+from hagent_app.turns.prompt import (
+    KnowledgeContextSource,
+    Prompt,
+    PromptBuilder,
+    sha256,
+)
+from hagent_app.turns.summaries import ModelFactory
 
 _LOG = logging.getLogger(__name__)
 
@@ -84,6 +96,12 @@ _NAME_SEPARATOR = "__"
 def model_tool_name(name: str) -> str:
     """The provider-safe name of a tool: ``ha.get_state`` -> ``ha__get_state``."""
     return name.replace(".", _NAME_SEPARATOR)
+
+
+def turn_model_ref(agent: Agent, turn: TurnInput) -> ModelRef:
+    """The chat model of one turn of the agent."""
+    del turn  # Later tasks choose by source, for example for reviews.
+    return agent.definition.models.chat
 
 
 @dataclass(slots=True)
@@ -111,7 +129,8 @@ class TurnRunner:
         self._model_for = model_for
         self._knowledge_context = knowledge_context
         self.config = config or TurnsConfig()
-        self.summaries = SummaryWriter(history, model_for, self.config)
+        history.tool_result_max_chars = self.config.tool_result_max_chars
+        self.epochs = EpochManager(history, model_for, self.config)
         self._background: set[asyncio.Task[None]] = set()
 
     async def run_turn(
@@ -132,24 +151,40 @@ class TurnRunner:
             dry_run=turn.dry_run,
         )
         now = turn.now or datetime.now().astimezone()
-        prompt = await PromptBuilder(
-            executor, self._history, self.config, self._knowledge_context
-        ).build(ctx, turn, now)
+        builder = PromptBuilder(executor, self.config, self._knowledge_context)
+        parts = await builder.base_parts(ctx)
+        view = await self.epochs.prepare(agent, parts, dry_run=turn.dry_run)
+        self._index_written(agent.id, view)
+        prompt = await builder.build(
+            ctx,
+            turn,
+            now,
+            base=view.base,
+            history=view.entries,
+            requests=parts.main_file_requests,
+        )
         await self._history.begin(
             turn_id=state.turn_id,
             agent_id=agent.id,
             agent_version=agent.version,
             invocation_id=turn.invocation_id,
             source=turn.source,
-            source_key=turn.source_key,
             conversation_id=turn.conversation_id,
             dry_run=turn.dry_run,
             input_data=prompt.input_data,
-            instructions_sha256=hashlib.sha256(
-                prompt.instructions.encode()
-            ).hexdigest(),
+            instructions_sha256=sha256(prompt.instructions),
             prompt=prompt.user_prompt,
+            epoch=view.epoch,
+            history_seq=view.last_seq,
         )
+        if view.change is not None and view.change.previous_epoch is not None:
+            # The trace shows each epoch change. The first epoch is no change.
+            await self._history.add_compaction(
+                state.turn_id,
+                "epoch",
+                view.change.detail(),
+                summary=view.change.summary,
+            )
         for request in prompt.main_file_requests:
             await self._history.add_compaction(
                 state.turn_id,
@@ -217,8 +252,51 @@ class TurnRunner:
             result = await self._finish(state, messages, status="ok", output=result)
 
         if not turn.dry_run and result.status != "cancelled":
-            self._spawn(self._after_turn(agent, turn.source_key, state.turn_id))
+            await self._append(agent, state.turn_id)
+        if view.change is not None and view.change.follow_ups:
+            result = replace(result, follow_ups=view.change.follow_ups)
         return result
+
+    async def start_epoch(self, agent: Agent) -> EpochChange:
+        """Start a new epoch of the agent now, on request (manual compaction).
+
+        The summary model compacts the current epoch. Raise if the summary
+        model fails. See ``TurnsComponent.start_epoch``.
+        """
+        executor = self._executor()
+        ctx = ToolContext(agent, invocation_id=uuid.uuid4().hex)
+        builder = PromptBuilder(executor, self.config, self._knowledge_context)
+        parts = await builder.base_parts(ctx)
+        view = await self.epochs.prepare(agent, parts, manual=True)
+        self._index_written(agent.id, view)
+        assert view.change is not None  # noqa: S101 - manual always starts one
+        return view.change
+
+    async def _append(self, agent: Agent, turn_id: str) -> None:
+        """Add the entry of a finished turn to the end of the agent history."""
+        record = await self._history.get(turn_id)
+        if record is None:
+            return
+        limit = (
+            self.config.message_max_chars
+            if record.conversation_id
+            else self.config.record_max_chars
+        )
+        await self._history.append_entry(
+            agent.id,
+            NewEntry(
+                "turn",
+                turn_entry(record, limit),
+                record.id,
+                record.source,
+                record.conversation_id,
+            ),
+        )
+        self._spawn(self._history.index_turn(record))
+
+    def _index_written(self, agent_id: str, view: EpochView) -> None:
+        if view.written:
+            self._spawn(self._history.index_entries(agent_id, view.written))
 
     async def _run(  # noqa: PLR0913
         self,
@@ -251,7 +329,7 @@ class TurnRunner:
             for spec in executor.tools_for(definition)
         ]
         model_agent: ModelAgent[None, Any] = ModelAgent(
-            self._model_for(definition.models.chat, agent.id),
+            self._model_for(turn_model_ref(agent, turn), agent.id),
             instructions=prompt.instructions,
             tools=tools,
             output_type=output_type,
@@ -277,7 +355,7 @@ class TurnRunner:
                 return output
 
         run = await model_agent.run(
-            user_prompt(prompt.user_prompt, turn),
+            user_prompt(prompt.user_prompt, turn, prompt.history),
             usage_limits=UsageLimits(
                 request_limit=None,
                 tool_calls_limit=definition.budget.max_tool_calls,
@@ -398,12 +476,6 @@ class TurnRunner:
             usage=usage,
         )
 
-    async def _after_turn(self, agent: Agent, source_key: str, turn_id: str) -> None:
-        record = await self._history.get(turn_id)
-        if record is not None:
-            await self._history.index_turn(record)
-        await self.summaries.update(agent, source_key, turn_id)
-
     def _spawn(self, coro: Any) -> None:
         task: asyncio.Task[None] = asyncio.create_task(coro)
         self._background.add(task)
@@ -415,7 +487,7 @@ class TurnRunner:
             _LOG.error("background work after a turn failed", exc_info=err)
 
     async def drain(self) -> None:
-        """Wait for the background work of finished turns (summaries)."""
+        """Wait for the background work of finished turns (search index)."""
         while self._background:
             await asyncio.gather(*list(self._background), return_exceptions=True)
 
@@ -447,16 +519,25 @@ def _usage(messages: list[ModelMessage], tool_calls: int) -> TurnUsage:
     )
 
 
-def user_prompt(text: str, turn: TurnInput) -> str | list[str | BinaryContent]:
-    """The user prompt with the attachments of the invocation.
+def user_prompt(
+    text: str, turn: TurnInput, history: Sequence[str] = ()
+) -> str | list[str | BinaryContent | CachePoint]:
+    """The user prompt: the history entries, the invocation and attachments.
+
+    Each history entry is its own text part, and a cache point follows the
+    last entry. The provider prompt cache can then reuse the prompt of the
+    previous turn of the epoch, which ends at the same part boundary.
 
     Images and PDF files go to the model as binary parts. Text files go as
     text, marked as data, because text from outside the instructions can
     hold planted instructions (design section 19).
     """
-    if not turn.attachments:
+    if not turn.attachments and not history:
         return text
-    parts: list[str | BinaryContent] = [text]
+    parts: list[str | BinaryContent | CachePoint] = []
+    if history:
+        parts += [*history, CachePoint()]
+    parts.append(text)
     for item in turn.attachments:
         if item.mime_type in ATTACHMENT_BINARY_TYPES:
             parts.append(

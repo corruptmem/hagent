@@ -9,9 +9,17 @@ executor, and the search sees the records of that agent only.
 
 Terms:
 
-- **History record**: a short text for one invocation (source, decision,
-  result), a review report or a compaction summary.
-- **Conversation record**: one Assist message.
+- **History record**: a short text for one turn (source, inputs, data,
+  status, result), one tool call (tool, arguments, short result), one epoch
+  summary or one update entry (design section 13.1). ``record_type`` is the
+  kind: ``turn``, ``tool_call``, ``summary`` or ``update``.
+- **Conversation record**: one Assist or chat turn (``record_type``
+  ``message``).
+
+Record IDs: the turn ID for a turn, ``<turn ID>#<seq>`` for a tool call,
+and ``<kind>:<epoch>:<seq>`` for a summary or an update entry. Each
+``memory.search`` hit gives its ``kind`` and its ``turn_id`` or ``epoch``,
+so that the agent can open the full record with ``memory.read_turn``.
 
 Embeddings of these texts count towards the budget of the agent.
 """
@@ -34,6 +42,16 @@ from hagent_app.knowledge.index import (
 )
 from hagent_app.knowledge.text import Section, split
 from hagent_app.storage import Database, transaction
+
+# The kind of a ``memory.search`` hit for each record type. It matches
+# ``turns.history.HIT_KINDS``; the knowledge area must not import turns.
+HIT_KINDS = {
+    "turn": "turn",
+    "message": "turn",
+    "tool_call": "tool_call",
+    "summary": "summary",
+    "update": "update",
+}
 
 type RecordCollection = Literal["history", "conversation"]
 
@@ -110,13 +128,43 @@ class HistoryIndex:
             agent_id, record, "conversation", "message", conversation_id
         )
 
+    async def index_record(  # noqa: PLR0913
+        self,
+        agent_id: str,
+        record_id: str,
+        text: str,
+        *,
+        kind: str,
+        source: str | None = None,
+        conversation_id: str | None = None,
+        at: str | None = None,
+    ) -> None:
+        """Index one tool call, epoch summary or update entry."""
+        if conversation_id:
+            text = f"conversation: {conversation_id}\n{text}"
+        await self.add(
+            agent_id,
+            record_id,
+            text,
+            source=source,
+            record_type=kind,
+            at=at,
+        )
+
     async def search_history(
         self, agent_id: str, query: str, filters: Mapping[str, Any], limit: int
     ) -> list[dict[str, Any]]:
-        """Search the turns and conversations of one agent (``memory.search``)."""
+        """Search the history of one agent (``memory.search``), all epochs.
+
+        Each hit gets ``kind`` (turn, tool call, summary or update) and the
+        ``turn_id`` (turn, tool call) or the ``epoch`` (summary, update).
+        """
+        filters = dict(filters)
+        if (kind := filters.pop("kind", None)) is not None:
+            filters["record_types"] = [t for t, k in HIT_KINDS.items() if k == kind]
         hits = await self.search(agent_id, query, filters, limit)
         for hit in hits:
-            hit["turn_id"] = hit["record_id"]
+            hit.update(record_ref(hit.get("record_type"), str(hit["record_id"])))
         return hits
 
     async def _index_turn(
@@ -170,6 +218,18 @@ class HistoryIndex:
                 data["search_mode"] = "keyword"
             hits.append(data)
         return hits
+
+
+def record_ref(record_type: Any, record_id: str) -> dict[str, Any]:
+    """The kind and the turn or epoch of an indexed history record."""
+    kind = HIT_KINDS.get(str(record_type), "turn")
+    if kind == "tool_call":
+        turn_id, _, seq = record_id.partition("#")
+        return {"kind": kind, "turn_id": turn_id, "seq": int(seq or 0)}
+    if kind in {"summary", "update"}:
+        parts = record_id.split(":")
+        return {"kind": kind, "epoch": int(parts[1]), "seq": int(parts[2])}
+    return {"kind": kind, "turn_id": record_id}
 
 
 def _opt(value: Any) -> str | None:

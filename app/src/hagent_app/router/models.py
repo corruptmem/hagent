@@ -43,6 +43,9 @@ CANCELLED = "cancelled"
 NO_LAST_RESULT = "no_last_result"
 FALLBACK_ERROR = "fallback_error"
 NOT_RUNNING = "not_running"
+# A follow-up invocation of a turn (a review after a change of
+# instructions) could not be submitted.
+FOLLOW_UP_FAILED = "follow_up_failed"
 
 # Fallback reasons (design section 9.7).
 type FallbackReason = Literal[

@@ -107,6 +107,14 @@ class HistoryStore(Protocol):
         """Search the history of one agent."""
         ...
 
+    async def turn_owner(self, turn_id: str) -> str | None:
+        """The ID of the agent that owns the turn, or ``None``."""
+        ...
+
+    async def read_turn(self, agent_id: str, turn_id: str) -> dict[str, Any] | None:
+        """One turn of the agent in full, or ``None``."""
+        ...
+
     async def rule_owner(self, rule_id: str) -> str | None:
         """The ID of the agent that owns the rule, or ``None``."""
         ...

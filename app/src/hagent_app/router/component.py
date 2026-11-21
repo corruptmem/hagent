@@ -52,6 +52,7 @@ from hagent_app.router.models import (
     BUSY,
     CANCELLED,
     FALLBACK_ERROR,
+    FOLLOW_UP_FAILED,
     NO_LAST_RESULT,
     NO_RULE_SOURCES,
     NOT_RUNNING,
@@ -63,7 +64,7 @@ from hagent_app.router.models import (
 from hagent_app.router.overlay import StateOverlay, sample_state
 from hagent_app.router.retry import RetryingModel, RetryPolicy
 from hagent_app.router.rules import NoRules, RuleOutcome, RuleRequest, RuleStage
-from hagent_app.turns.models import TurnInput, TurnRecord, TurnResult
+from hagent_app.turns.models import FollowUp, TurnInput, TurnRecord, TurnResult
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -228,6 +229,7 @@ class RouterComponent:
         self._lock = asyncio.Lock()
         self._listeners: list[ResultListener] = []
         self._activity: list[ActivityListener] = []
+        self._follow_ups: set[asyncio.Task[None]] = set()
         self._stopping = False
 
     # ------------------------------------------------------------ lifecycle
@@ -265,6 +267,8 @@ class RouterComponent:
         tasks = [j.task for j in jobs if j.task is not None]
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        if self._follow_ups:
+            await asyncio.gather(*list(self._follow_ups), return_exceptions=True)
         for lane in self._lanes.values():
             for job in lane.waiting:
                 if not job.future.done():
@@ -477,6 +481,65 @@ class RouterComponent:
             if not lane.running and not lane.waiting:
                 self._lanes.pop(lane.key, None)
         self._notify_activity(job.request.agent_id)
+        self._start_follow_ups(job)
+
+    def _start_follow_ups(self, job: _Job) -> None:
+        """Submit the follow-up invocations of the turn of a finished job.
+
+        The lane has freed the job, so a follow-up never cancels or waits
+        for the turn that asked for it. It goes through ``submit`` like any
+        other invocation: in mode ``restart`` it cancels the next running
+        job, in mode ``single`` a busy lane refuses it. Never raises.
+        """
+        try:
+            if job.turn is None or job.dry_run or self._stopping:
+                return
+            for follow_up in job.turn.follow_ups:
+                task = asyncio.create_task(self._submit_follow_up(job, follow_up))
+                self._follow_ups.add(task)
+                task.add_done_callback(self._follow_ups.discard)
+        except Exception:
+            _LOG.exception("cannot start the follow-ups of invocation %s", job.id)
+
+    async def _submit_follow_up(self, job: _Job, follow_up: FollowUp) -> None:
+        """Submit one follow-up. Log and record a failure; never raise."""
+        request: InvocationRequest | None = None
+        try:
+            request = InvocationRequest(
+                job.request.agent_id,
+                follow_up.source,
+                data=follow_up.data,
+                caller={**follow_up.caller, "after_invocation": job.id},
+            )
+            handle = await self.submit(request)
+        except Exception as err:
+            _LOG.exception("cannot submit a follow-up of invocation %s", job.id)
+            if request is not None:
+                await self._record_failed_follow_up(request, err)
+            return
+        if handle.done():
+            # A refusal (for example busy, mode single). ``submit`` records
+            # it in the invocations table.
+            result = await handle.result()
+            if result.status == "error":
+                _LOG.warning(
+                    "the %s follow-up of invocation %s was refused: %s",
+                    follow_up.source,
+                    job.id,
+                    result.error_code,
+                )
+
+    async def _record_failed_follow_up(
+        self, request: InvocationRequest, err: Exception
+    ) -> None:
+        """Record a follow-up that ``submit`` could not take, as an error."""
+        try:
+            failed = _Job(
+                uuid.uuid4().hex, request, asyncio.get_running_loop().create_future()
+            )
+            await self._refuse(failed, FOLLOW_UP_FAILED, f"{type(err).__name__}: {err}")
+        except Exception:
+            _LOG.exception("cannot record a failed follow-up of %s", request.agent_id)
 
     def _cancel_job(self, lane: _Lane, job: _Job, reason: str) -> None:
         job.cancel_reason = reason

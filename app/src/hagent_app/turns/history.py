@@ -1,12 +1,19 @@
-"""The turn history: records of agent turns, tool calls and compactions.
+"""The turn history: turns, tool calls, compactions, epochs and entries.
 
 ``TurnHistory`` has two roles:
 
 - It is the write and read interface of the turn history (design section
   13). The turn runner writes. The Inspect screens (task-19) read with
-  ``list_turns``, ``get``, ``summary`` and ``recent``.
+  ``list_turns`` and ``get``.
 - It implements the ``HistoryStore`` protocol of the tool executor, so that
-  ``memory.search`` can search the history of the invoking agent.
+  ``memory.search`` and ``memory.read_turn`` read the history of the
+  invoking agent.
+
+Each agent has one append-only history (design section 13.1). The history
+is a list of entries: turn entries, update entries, epoch summaries and
+carried conversation messages. Each entry holds its rendered text, which
+never changes. An **epoch** is one base prompt plus the entries that follow
+it. ``history_epochs`` holds the epochs, ``history_entries`` the entries.
 
 Each read filters by agent ID in SQL. An agent therefore never sees the
 history of another agent.
@@ -21,6 +28,7 @@ import json
 import logging
 import sqlite3
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
@@ -29,7 +37,10 @@ from hagent_app.tools.base import ToolUnavailableError
 from hagent_app.turns.models import (
     CompactionKind,
     CompactionRecord,
-    SourceSummary,
+    EntryKind,
+    EpochReason,
+    EpochRecord,
+    HistoryEntry,
     ToolCallRecord,
     TurnRecord,
     TurnStatus,
@@ -38,8 +49,25 @@ from hagent_app.turns.models import (
 
 _LOG = logging.getLogger(__name__)
 
-# Turns in these states count as history for the prompt and the summaries.
-_FINISHED = ("ok", "stopped", "failed")
+
+def conversation_key(source: str, conversation_id: str | None) -> str:
+    """The value of ``turns.source_key``: a label for the Inspect screens.
+
+    The history does not group turns by it (design section 13.1). The
+    router uses the same form for ``last_result``.
+    """
+    return f"assist:{conversation_id}" if conversation_id else source
+
+
+@dataclass(frozen=True, slots=True)
+class NewEntry:
+    """An entry to write: its kind, text and origin."""
+
+    kind: EntryKind
+    text: str
+    turn_id: str | None = None
+    source: str | None = None
+    conversation_id: str | None = None
 
 
 def now_iso() -> str:
@@ -85,6 +113,25 @@ class HistoryIndex(Protocol):
         """Index one turn record of an Assist conversation."""
         ...
 
+    async def index_record(  # noqa: PLR0913
+        self,
+        agent_id: str,
+        record_id: str,
+        text: str,
+        *,
+        kind: str,
+        source: str | None = None,
+        conversation_id: str | None = None,
+        at: str | None = None,
+    ) -> None:
+        """Index one tool call, epoch summary or update entry.
+
+        ``kind`` is ``tool_call``, ``summary`` or ``update``. ``record_id``
+        is ``<turn ID>#<seq>`` for a tool call and ``<kind>:<epoch>:<seq>``
+        for an entry.
+        """
+        ...
+
     async def search_history(
         self, agent_id: str, query: str, filters: Mapping[str, Any], limit: int
     ) -> list[dict[str, Any]]:
@@ -98,6 +145,9 @@ class TurnHistory:
     def __init__(self, db: Database | None = None) -> None:
         self._db = db
         self.index: HistoryIndex | None = None
+        # ``memory.read_turn`` clips each tool result to this length, as the
+        # turn prompt does. The turns component sets it from the config.
+        self.tool_result_max_chars = 8_000
         # The rule store (task-13). ``default_components`` sets it.
         self.rules: RuleStats | None = None
 
@@ -123,34 +173,42 @@ class TurnHistory:
         agent_version: int,
         invocation_id: str | None,
         source: str,
-        source_key: str,
         conversation_id: str | None,
         dry_run: bool,
         input_data: Any,
         instructions_sha256: str,
         prompt: str,
+        epoch: int | None = None,
+        history_seq: int | None = None,
     ) -> str:
-        """Record a turn that starts. Return its start time."""
+        """Record a turn that starts. Return its start time.
+
+        ``prompt`` is the part of the user prompt after the history (recall
+        and invocation). ``epoch`` and ``history_seq`` name the history
+        entries before it, so that the turn row does not copy them.
+        """
         started_at = now_iso()
         await self.db.run(
             lambda c: c.execute(
                 "INSERT INTO turns (id, agent_id, agent_version, invocation_id,"
                 " source, source_key, conversation_id, dry_run, started_at,"
-                " status, input, instructions_sha256, prompt)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)",
+                " status, input, instructions_sha256, prompt, epoch, history_seq)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?)",
                 (
                     turn_id,
                     agent_id,
                     agent_version,
                     invocation_id,
                     source,
-                    source_key,
+                    conversation_key(source, conversation_id),
                     conversation_id,
                     int(dry_run),
                     started_at,
                     _json(input_data),
                     instructions_sha256,
                     prompt,
+                    epoch,
+                    history_seq,
                 ),
             )
         )
@@ -255,26 +313,6 @@ class TurnHistory:
             )
         )
 
-    async def set_summary(
-        self,
-        agent_id: str,
-        source_key: str,
-        summary: str,
-        covers_until: str,
-        turn_count: int,
-    ) -> None:
-        """Write the running summary of one source."""
-        await self.db.run(
-            lambda c: c.execute(
-                "INSERT INTO source_summaries (agent_id, source_key, summary,"
-                " covers_until, turn_count, updated_at) VALUES (?, ?, ?, ?, ?, ?)"
-                " ON CONFLICT (agent_id, source_key) DO UPDATE SET"
-                " summary = excluded.summary, covers_until = excluded.covers_until,"
-                " turn_count = excluded.turn_count, updated_at = excluded.updated_at",
-                (agent_id, source_key, summary, covers_until, turn_count, now_iso()),
-            )
-        )
-
     async def fail_running(self) -> int:
         """Mark the turns that were running when the app stopped as failed.
 
@@ -293,19 +331,8 @@ class TurnHistory:
 
         return await self.db.run(run)
 
-    async def earliest_running(self, agent_id: str, source_key: str) -> str | None:
-        """The start time of the earliest running turn of a source, or None."""
-        row = await self.db.run(
-            lambda c: c.execute(
-                "SELECT MIN(started_at) FROM turns WHERE agent_id = ?"
-                " AND source_key = ? AND status = 'running'",
-                (agent_id, source_key),
-            ).fetchone()
-        )
-        return None if row is None or row[0] is None else str(row[0])
-
     async def index_turn(self, record: TurnRecord) -> None:
-        """Give a finished turn to the search index, if there is one."""
+        """Give a finished turn and its tool calls to the search index."""
         if self.index is None or record.dry_run:
             return
         data = brief(record)
@@ -316,18 +343,238 @@ class TurnHistory:
                 )
             else:
                 await self.index.index_history(record.agent_id, data)
+            for call in record.tool_call_records:
+                await self.index.index_record(
+                    record.agent_id,
+                    f"{record.id}#{call.seq}",
+                    tool_call_text(call),
+                    kind="tool_call",
+                    source=record.source,
+                    conversation_id=record.conversation_id,
+                    at=call.created_at,
+                )
         except Exception:
             _LOG.exception("cannot index turn %s", record.id)
 
+    async def index_entries(
+        self, agent_id: str, entries: Sequence[HistoryEntry]
+    ) -> None:
+        """Give epoch summaries and update entries to the search index.
+
+        Turn entries and carried messages are not indexed here: the index
+        holds their turns already (``index_turn``).
+        """
+        if self.index is None:
+            return
+        for entry in entries:
+            if entry.kind not in {"summary", "update"}:
+                continue
+            try:
+                await self.index.index_record(
+                    agent_id,
+                    f"{entry.kind}:{entry.epoch}:{entry.seq}",
+                    entry.text,
+                    kind=entry.kind,
+                    source=entry.source,
+                    at=entry.created_at,
+                )
+            except Exception:
+                _LOG.exception("cannot index history entry %d", entry.seq)
+
+    # ------------------------------------------------------------ epochs
+
+    async def current_epoch(self, agent_id: str) -> EpochRecord | None:
+        """The latest epoch of the agent, or ``None``."""
+
+        def run(conn: sqlite3.Connection) -> EpochRecord | None:
+            row = conn.execute(
+                "SELECT * FROM history_epochs WHERE agent_id = ?"
+                " ORDER BY epoch DESC LIMIT 1",
+                (agent_id,),
+            ).fetchone()
+            return None if row is None else _epoch(row)
+
+        return await self.db.run(run)
+
+    async def epochs(self, agent_id: str, limit: int = 50) -> list[EpochRecord]:
+        """The epochs of the agent, newest first."""
+
+        def run(conn: sqlite3.Connection) -> list[EpochRecord]:
+            return [
+                _epoch(r)
+                for r in conn.execute(
+                    "SELECT * FROM history_epochs WHERE agent_id = ?"
+                    " ORDER BY epoch DESC LIMIT ?",
+                    (agent_id, limit),
+                )
+            ]
+
+        return await self.db.run(run)
+
+    async def entries(self, agent_id: str, epoch: int) -> list[HistoryEntry]:
+        """The entries of one epoch, in order."""
+
+        def run(conn: sqlite3.Connection) -> list[HistoryEntry]:
+            return [
+                _entry(r)
+                for r in conn.execute(
+                    "SELECT * FROM history_entries WHERE agent_id = ? AND epoch = ?"
+                    " ORDER BY seq",
+                    (agent_id, epoch),
+                )
+            ]
+
+        return await self.db.run(run)
+
+    async def entries_size(self, agent_id: str, epoch: int) -> tuple[int, int]:
+        """The text length of the entries of one epoch: all, and the part
+        that turns and updates added after the start of the epoch."""
+        row = await self.db.run(
+            lambda c: c.execute(
+                "SELECT COALESCE(SUM(LENGTH(text)), 0), COALESCE(SUM(CASE WHEN"
+                " kind IN ('turn', 'update') THEN LENGTH(text) END), 0)"
+                " FROM history_entries WHERE agent_id = ? AND epoch = ?",
+                (agent_id, epoch),
+            ).fetchone()
+        )
+        return int(row[0]), int(row[1])
+
+    async def append_entry(self, agent_id: str, entry: NewEntry) -> HistoryEntry | None:
+        """Add one entry to the end of the current epoch of the agent.
+
+        The entry goes into the epoch that is current when it is written,
+        so concurrent turns get into the history in finish order. Return
+        ``None`` if the agent has no epoch yet.
+        """
+
+        def run(conn: sqlite3.Connection) -> HistoryEntry | None:
+            with transaction(conn):
+                row = conn.execute(
+                    "SELECT MAX(epoch) FROM history_epochs WHERE agent_id = ?",
+                    (agent_id,),
+                ).fetchone()
+                if row is None or row[0] is None:
+                    return None
+                return _insert_entry(conn, agent_id, int(row[0]), entry)
+
+        return await self.db.run(run)
+
+    async def add_update(
+        self,
+        agent_id: str,
+        epoch: int,
+        entry: NewEntry,
+        state: Mapping[str, Any],
+    ) -> HistoryEntry | None:
+        """Add an update entry and save the new state of the epoch.
+
+        Both writes are one transaction. Return ``None``, and write
+        nothing, if ``epoch`` is no longer the current epoch.
+        """
+
+        def run(conn: sqlite3.Connection) -> HistoryEntry | None:
+            with transaction(conn):
+                row = conn.execute(
+                    "SELECT MAX(epoch) FROM history_epochs WHERE agent_id = ?",
+                    (agent_id,),
+                ).fetchone()
+                if row is None or row[0] != epoch:
+                    return None
+                conn.execute(
+                    "UPDATE history_epochs SET state = ? WHERE agent_id = ?"
+                    " AND epoch = ?",
+                    (_json(state), agent_id, epoch),
+                )
+                return _insert_entry(conn, agent_id, epoch, entry)
+
+        return await self.db.run(run)
+
+    async def create_epoch(
+        self,
+        epoch: EpochRecord,
+        entries: Sequence[NewEntry],
+        *,
+        after_seq: int | None = None,
+    ) -> list[HistoryEntry]:
+        """Start a new epoch with its first entries, in one transaction.
+
+        ``after_seq`` is the last entry of the previous epoch that the
+        summary covers. Entries that turns added to the previous epoch
+        after it (during the summary request) move to the end of the new
+        epoch, so that no entry is lost. Return the written entries.
+        """
+
+        def run(conn: sqlite3.Connection) -> list[HistoryEntry]:
+            with transaction(conn):
+                conn.execute(
+                    "INSERT INTO history_epochs (agent_id, epoch, created_at,"
+                    " reasons, agent_version, previous_version,"
+                    " instructions_sha256, fingerprint, parts, base, state,"
+                    " summary, summary_model, summary_error)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        epoch.agent_id,
+                        epoch.epoch,
+                        epoch.created_at,
+                        _json(list(epoch.reasons)),
+                        epoch.agent_version,
+                        epoch.previous_version,
+                        epoch.instructions_sha256,
+                        epoch.fingerprint,
+                        _json(dict(epoch.parts)),
+                        epoch.base,
+                        _json(dict(epoch.state)),
+                        epoch.summary,
+                        epoch.summary_model,
+                        epoch.summary_error,
+                    ),
+                )
+                late: list[sqlite3.Row] = []
+                if after_seq is not None:
+                    late = conn.execute(
+                        "SELECT * FROM history_entries WHERE agent_id = ?"
+                        " AND epoch = ? AND seq > ? ORDER BY seq",
+                        (epoch.agent_id, epoch.epoch - 1, after_seq),
+                    ).fetchall()
+                    conn.execute(
+                        "DELETE FROM history_entries WHERE agent_id = ?"
+                        " AND epoch = ? AND seq > ?",
+                        (epoch.agent_id, epoch.epoch - 1, after_seq),
+                    )
+                moved = [
+                    NewEntry(
+                        r["kind"],
+                        r["text"],
+                        r["turn_id"],
+                        r["source"],
+                        r["conversation_id"],
+                    )
+                    for r in late
+                ]
+                return [
+                    _insert_entry(conn, epoch.agent_id, epoch.epoch, e)
+                    for e in [*entries, *moved]
+                ]
+
+        return await self.db.run(run)
+
     # ------------------------------------------------------------- reads
 
-    async def get(self, turn_id: str) -> TurnRecord | None:
-        """One turn with its messages, tool calls and compactions."""
+    async def get(
+        self, turn_id: str, *, agent_id: str | None = None
+    ) -> TurnRecord | None:
+        """One turn with its messages, tool calls and compactions.
+
+        With ``agent_id``, return ``None`` for a turn of another agent.
+        """
 
         def run(conn: sqlite3.Connection) -> TurnRecord | None:
-            row = conn.execute(
-                "SELECT * FROM turns WHERE id = ?", (turn_id,)
-            ).fetchone()
+            sql = "SELECT * FROM turns WHERE id = ?"
+            args: list[Any] = [turn_id]
+            if agent_id is not None:
+                sql += " AND agent_id = ?"
+                args.append(agent_id)
+            row = conn.execute(sql, args).fetchone()
             if row is None:
                 return None
             calls = tuple(
@@ -352,7 +599,7 @@ class TurnHistory:
         self,
         agent_id: str | None = None,
         *,
-        source_key: str | None = None,
+        source: str | None = None,
         status: str | None = None,
         invocation_id: str | None = None,
         before: str | None = None,
@@ -365,7 +612,7 @@ class TurnHistory:
             args: list[Any] = []
             for column, value in (
                 ("agent_id", agent_id),
-                ("source_key", source_key),
+                ("source", source),
                 ("status", status),
                 ("invocation_id", invocation_id),
             ):
@@ -384,60 +631,6 @@ class TurnHistory:
 
         return await self.db.run(run)
 
-    async def summary(self, agent_id: str, source_key: str) -> SourceSummary | None:
-        """The running summary of one source, or ``None``."""
-
-        def run(conn: sqlite3.Connection) -> SourceSummary | None:
-            row = conn.execute(
-                "SELECT * FROM source_summaries WHERE agent_id = ? AND source_key = ?",
-                (agent_id, source_key),
-            ).fetchone()
-            if row is None:
-                return None
-            return SourceSummary(
-                agent_id=row["agent_id"],
-                source_key=row["source_key"],
-                summary=row["summary"],
-                covers_until=row["covers_until"],
-                turn_count=row["turn_count"],
-                updated_at=row["updated_at"],
-            )
-
-        return await self.db.run(run)
-
-    async def unsummarized(
-        self, agent_id: str, source_key: str, after: str | None
-    ) -> list[TurnRecord]:
-        """Finished turns of a source after ``after``, oldest first.
-
-        Dry runs do not count: a test invocation is not part of the history
-        that the agent sees.
-        """
-
-        def run(conn: sqlite3.Connection) -> list[TurnRecord]:
-            sql = (
-                "SELECT * FROM turns WHERE agent_id = ? AND source_key = ?"
-                " AND dry_run = 0 AND status IN (?, ?, ?)"
-            )
-            args: list[Any] = [agent_id, source_key, *_FINISHED]
-            if after is not None:
-                sql += " AND started_at > ?"
-                args.append(after)
-            sql += " ORDER BY started_at, rowid"
-            return [_turn(r) for r in conn.execute(sql, args)]
-
-        return await self.db.run(run)
-
-    async def recent(
-        self, agent_id: str, source_key: str, limit: int
-    ) -> tuple[SourceSummary | None, list[TurnRecord]]:
-        """The running summary and the latest ``limit`` records after it."""
-        summary = await self.summary(agent_id, source_key)
-        records = await self.unsummarized(
-            agent_id, source_key, summary.covers_until if summary else None
-        )
-        return summary, records[-limit:] if limit > 0 else []
-
     # ------------------------------------------------ HistoryStore protocol
 
     async def search(
@@ -448,26 +641,59 @@ class TurnHistory:
             return await self.index.search_history(agent_id, query, filters, limit)
 
         def run(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-            sql = (
-                "SELECT * FROM turns WHERE agent_id = ? AND dry_run = 0"
-                " AND (input LIKE ? ESCAPE '\\' OR result LIKE ? ESCAPE '\\')"
-            )
             pattern = "%" + _escape_like(query) + "%"
-            args: list[Any] = [agent_id, pattern, pattern]
-            if source := filters.get("source"):
-                sql += " AND (source = ? OR source_key = ?)"
-                args += [source, source]
-            if since := filters.get("since"):
-                sql += " AND started_at >= ?"
-                args.append(since)
-            if until := filters.get("until"):
-                sql += " AND started_at <= ?"
-                args.append(until)
-            sql += " ORDER BY started_at DESC LIMIT ?"
+            # Turn entries, updates and summaries from the entry text, and
+            # tool calls from their tool name and arguments.
+            sql = (
+                "SELECT kind, turn_id, epoch, seq, source, created_at AS at,"
+                " text FROM history_entries WHERE agent_id = ?"
+                " AND kind != 'message' AND text LIKE ? ESCAPE '\\'"
+            )
+            args: list[Any] = [agent_id, pattern]
+            sql, args = _filtered(sql, args, filters, "created_at")
+            kind = filters.get("kind")
+            if kind is not None:
+                sql += " AND kind = ?"
+                args.append(kind)
+            if kind not in {None, "tool_call"}:
+                # Entries only: the tool calls come from turn_tool_calls.
+                sql += " ORDER BY at DESC LIMIT ?"
+                args.append(limit)
+                return [_fallback_hit(r) for r in conn.execute(sql, args)]
+            sql += (
+                " UNION ALL SELECT 'tool_call', c.turn_id, t.epoch, c.seq,"
+                " t.source, c.created_at, c.tool || ' ' || c.arguments"
+                " FROM turn_tool_calls c JOIN turns t ON t.id = c.turn_id"
+                " WHERE t.agent_id = ? AND t.dry_run = 0"
+                " AND (c.tool LIKE ? ESCAPE '\\' OR c.arguments LIKE ? ESCAPE '\\')"
+            )
+            args += [agent_id, pattern, pattern]
+            sql, args = _filtered(sql, args, filters, "c.created_at", "t.source")
+            sql += " ORDER BY at DESC LIMIT ?"
             args.append(limit)
-            return [brief(_turn(r)) for r in conn.execute(sql, args)]
+            return [_fallback_hit(r) for r in conn.execute(sql, args)]
 
         return await self.db.run(run)
+
+    async def turn_owner(self, turn_id: str) -> str | None:
+        """The agent that owns the turn, or ``None``. Reads no other field."""
+        row = await self.db.run(
+            lambda c: c.execute(
+                "SELECT agent_id FROM turns WHERE id = ?", (turn_id,)
+            ).fetchone()
+        )
+        return None if row is None else str(row[0])
+
+    async def read_turn(self, agent_id: str, turn_id: str) -> dict[str, Any] | None:
+        """One turn of the agent in full, for ``memory.read_turn``.
+
+        The query filters by agent ID, so a turn of another agent is never
+        read. Each tool result is clipped to ``tool_result_max_chars``.
+        """
+        record = await self.get(turn_id, agent_id=agent_id)
+        if record is None:
+            return None
+        return turn_detail(record, self.tool_result_max_chars)
 
     async def rule_owner(self, rule_id: str) -> str | None:
         """The agent that owns the rule, from the rule store (task-13)."""
@@ -489,12 +715,191 @@ def brief(record: TurnRecord) -> dict[str, Any]:
         "invocation_id": record.invocation_id,
         "source": record.source,
         "source_key": record.source_key,
+        "conversation_id": record.conversation_id,
         "started_at": record.started_at,
         "status": record.status,
         "stop_reason": record.stop_reason,
         "input": record.input,
         "result": record.result,
     }
+
+
+# The search text of a tool call holds at most this much of its result.
+_TOOL_CALL_RESULT_CHARS = 300
+_SERVICE_TOOL = "ha.call_service"
+
+
+def _clip(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    return text[:limit] + f" [cut: {len(text) - limit} more characters]"
+
+
+def tool_call_text(call: ToolCallRecord) -> str:
+    """The search text of one tool call: tool, arguments and a short result."""
+    status = "ok" if call.ok else f"error {call.error_code or ''}".strip()
+    return "\n".join(
+        [
+            f"tool: {call.tool}",
+            "arguments: " + _json(call.arguments),
+            f"status: {status}",
+            "result: " + _clip(_json(call.result), _TOOL_CALL_RESULT_CHARS),
+        ]
+    )
+
+
+def turn_detail(record: TurnRecord, result_max_chars: int) -> dict[str, Any]:
+    """The full JSON form of a turn, with clipped tool results."""
+    calls = []
+    services = []
+    for call in record.tool_call_records:
+        text = _json(call.result)
+        result: Any = call.result
+        if len(text) > result_max_chars:
+            result = _clip(text, result_max_chars)
+        calls.append(
+            {
+                "seq": call.seq,
+                "tool": call.tool,
+                "arguments": call.arguments,
+                "ok": call.ok,
+                "error_code": call.error_code,
+                "result": result,
+            }
+        )
+        args = call.arguments if isinstance(call.arguments, Mapping) else {}
+        if call.tool == _SERVICE_TOOL:
+            service: dict[str, Any] = {
+                "service": f"{args.get('domain')}.{args.get('service')}",
+                "ok": call.ok,
+            }
+            if args.get("target") is not None:
+                service["target"] = args["target"]
+            services.append(service)
+    return {
+        "turn_id": record.id,
+        "source": record.source,
+        "conversation_id": record.conversation_id,
+        "dry_run": record.dry_run,
+        "agent_version": record.agent_version,
+        "epoch": record.epoch,
+        "started_at": record.started_at,
+        "finished_at": record.finished_at,
+        "status": record.status,
+        "stop_reason": record.stop_reason,
+        "error": record.error,
+        "input": record.input,
+        "result": record.result,
+        "tool_calls": calls,
+        "services": services,
+    }
+
+
+def _filtered(
+    sql: str,
+    args: list[Any],
+    filters: Mapping[str, Any],
+    at: str,
+    source: str = "source",
+) -> tuple[str, list[Any]]:
+    if value := filters.get("source"):
+        sql += f" AND {source} = ?"
+        args = [*args, value]
+    if since := filters.get("since"):
+        sql += f" AND {at} >= ?"
+        args = [*args, since]
+    if until := filters.get("until"):
+        sql += f" AND {at} <= ?"
+        args = [*args, until]
+    return sql, args
+
+
+def _fallback_hit(row: sqlite3.Row) -> dict[str, Any]:
+    kind = str(row["kind"])
+    hit: dict[str, Any] = {
+        "kind": kind,
+        "source": row["source"],
+        "at": row["at"],
+        "text": _clip(str(row["text"]), 500),
+        "search_mode": "text",
+    }
+    if kind in {"turn", "tool_call"}:
+        hit["turn_id"] = row["turn_id"]
+    if kind == "tool_call":
+        hit["seq"] = row["seq"]
+    if row["epoch"] is not None:
+        hit["epoch"] = row["epoch"]
+    return hit
+
+
+def _insert_entry(
+    conn: sqlite3.Connection, agent_id: str, epoch: int, entry: NewEntry
+) -> HistoryEntry:
+    row = conn.execute(
+        "SELECT COALESCE(MAX(seq), 0) + 1 FROM history_entries WHERE agent_id = ?",
+        (agent_id,),
+    ).fetchone()
+    seq = int(row[0])
+    created_at = now_iso()
+    conn.execute(
+        "INSERT INTO history_entries (agent_id, seq, epoch, created_at, kind,"
+        " turn_id, source, conversation_id, text)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            agent_id,
+            seq,
+            epoch,
+            created_at,
+            entry.kind,
+            entry.turn_id,
+            entry.source,
+            entry.conversation_id,
+            entry.text,
+        ),
+    )
+    return HistoryEntry(
+        seq=seq,
+        epoch=epoch,
+        created_at=created_at,
+        kind=entry.kind,
+        turn_id=entry.turn_id,
+        source=entry.source,
+        conversation_id=entry.conversation_id,
+        text=entry.text,
+    )
+
+
+def _entry(row: sqlite3.Row) -> HistoryEntry:
+    return HistoryEntry(
+        seq=row["seq"],
+        epoch=row["epoch"],
+        created_at=row["created_at"],
+        kind=row["kind"],
+        turn_id=row["turn_id"],
+        source=row["source"],
+        conversation_id=row["conversation_id"],
+        text=row["text"],
+    )
+
+
+def _epoch(row: sqlite3.Row) -> EpochRecord:
+    reasons: list[EpochReason] = _load(row["reasons"])
+    return EpochRecord(
+        agent_id=row["agent_id"],
+        epoch=row["epoch"],
+        created_at=row["created_at"],
+        reasons=tuple(reasons),
+        agent_version=row["agent_version"],
+        previous_version=row["previous_version"],
+        instructions_sha256=row["instructions_sha256"],
+        fingerprint=row["fingerprint"],
+        parts=_load(row["parts"]),
+        base=row["base"],
+        state=_load(row["state"]),
+        summary=row["summary"],
+        summary_model=row["summary_model"],
+        summary_error=row["summary_error"],
+    )
 
 
 def _escape_like(text: str) -> str:
@@ -534,6 +939,8 @@ def _turn(
             cache_write_tokens=row["cache_write_tokens"],
             output_tokens=row["output_tokens"],
         ),
+        epoch=row["epoch"],
+        history_seq=row["history_seq"],
         messages=_load(row["messages"]) if with_messages else None,
         tool_call_records=tuple(calls),
         compactions=tuple(compactions),

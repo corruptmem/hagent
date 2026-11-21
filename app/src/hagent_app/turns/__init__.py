@@ -1,4 +1,4 @@
-"""Agent turns, the turn history and running summaries (task-10).
+"""Agent turns and the agent history in epochs (task-10, task-24).
 
 See ``app/README.md`` (section "How to run an agent turn") and design
 sections 9.5, 11, 13.1 and 13.2.
@@ -6,11 +6,13 @@ sections 9.5, 11, 13.1 and 13.2.
 
 from hagent_app.turns.component import TurnsComponent, TurnsUnavailableError
 from hagent_app.turns.config import TurnsConfig
+from hagent_app.turns.epochs import EpochChange, EpochManager
 from hagent_app.turns.history import HistoryIndex, TurnHistory
 from hagent_app.turns.models import (
     Attachment,
     CompactionRecord,
-    SourceSummary,
+    EpochRecord,
+    HistoryEntry,
     StopReason,
     ToolCallRecord,
     TurnInput,
@@ -20,18 +22,21 @@ from hagent_app.turns.models import (
     TurnUsage,
 )
 from hagent_app.turns.prompt import Prompt, PromptBuilder
-from hagent_app.turns.runner import TurnRunner, model_tool_name
-from hagent_app.turns.summaries import SummaryWriter
+from hagent_app.turns.runner import TurnRunner, model_tool_name, turn_model_ref
+from hagent_app.turns.summaries import SUMMARY_INSTRUCTIONS, summary_model_ref
 
 __all__ = [
+    "SUMMARY_INSTRUCTIONS",
     "Attachment",
     "CompactionRecord",
+    "EpochChange",
+    "EpochManager",
+    "EpochRecord",
+    "HistoryEntry",
     "HistoryIndex",
     "Prompt",
     "PromptBuilder",
-    "SourceSummary",
     "StopReason",
-    "SummaryWriter",
     "ToolCallRecord",
     "TurnHistory",
     "TurnInput",
@@ -44,4 +49,6 @@ __all__ = [
     "TurnsConfig",
     "TurnsUnavailableError",
     "model_tool_name",
+    "summary_model_ref",
+    "turn_model_ref",
 ]
