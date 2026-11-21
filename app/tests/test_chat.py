@@ -16,10 +16,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import aiohttp
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import Agent
+from hagent_app.app import App, default_components
 from hagent_app.chat import ChatComponent
+from hagent_app.config import Config
 from hagent_app.http import HttpServer
 from hagent_app.link.protocol import LinkError, parse_invoke
 from hagent_app.providers.errors import BudgetExceededError
@@ -28,6 +31,7 @@ from hagent_app.router.models import InvocationRequest
 from hagent_app.tools import StateView
 from hagent_app.turns import TurnHistory, TurnInput, TurnResult, TurnRunner
 from hagent_app.turns.epochs import EpochChange
+from helpers.fake_ha import FakeHA
 from helpers.wait import wait_until
 from pydantic_ai.messages import ModelResponse
 from test_approvals import APPROVE, APPROVER, CALL, approval_env, light_calls
@@ -584,3 +588,38 @@ async def test_compact_now_reports_a_failed_summary(env: Env) -> None:
     status, body = await env.post(env.url(agent.id, "/compact"))
     assert status == 502
     assert body["error"]["code"] == "compaction_failed"
+
+
+async def test_default_app_guards_every_chat_route(
+    fake_ha: FakeHA, tmp_path: Path
+) -> None:
+    """The Ingress guard refuses each chat route from a peer it does not allow."""
+    components = default_components()
+    config = Config(
+        ha_url=fake_ha.url, ha_token=fake_ha.token, data_dir=tmp_path, port=0
+    )
+    app = App(config, components)
+    await app.start()
+    try:
+        http = components[-1]
+        assert isinstance(http, HttpServer)
+        base = f"http://127.0.0.1:{http.port}/api/agents/{'a' * 32}/chat"
+        conversation = "c" * 32
+        routes = [
+            ("GET", "/conversations"),
+            ("POST", "/conversations"),
+            ("GET", f"/conversations/{conversation}"),
+            ("POST", f"/conversations/{conversation}/messages"),
+            ("POST", "/review"),
+            ("POST", "/compact"),
+            ("GET", "/epochs/1"),
+        ]
+        async with aiohttp.ClientSession() as session:
+            for method, path in routes:
+                async with session.request(
+                    method, base + path, json={"text": "hello"}
+                ) as resp:
+                    assert resp.status == 403, path
+                    assert (await resp.json())["error"]["code"] == "forbidden"
+    finally:
+        await app.stop()
