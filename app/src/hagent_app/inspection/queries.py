@@ -15,7 +15,7 @@ import sqlite3
 from dataclasses import dataclass
 from typing import Any
 
-from hagent_app.providers.prices import from_pusd
+from hagent_app.providers.prices import MILLION, from_pusd, uncached_input
 from hagent_app.scheduler.redact import redact
 
 # An invocation row without its large text columns.
@@ -25,6 +25,23 @@ _LIST_COLUMNS = (
     " agent_version, rule_id, rule_version, turn_id, cost_pusd"
 )
 _TOKENS = ("input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens")
+# The token types that the price table prices, and their rate columns.
+_TYPES = ("input", "cache_read", "cache_write", "output")
+_TYPE_TOKENS = {
+    "input": "uncached_input_tokens",
+    "cache_read": "cache_read_tokens",
+    "cache_write": "cache_write_tokens",
+    "output": "output_tokens",
+}
+# Uncached input of one row. Clamp each row, as the price table does.
+_UNCACHED = "MAX(input_tokens - cache_read_tokens - cache_write_tokens, 0)"
+# The token sums of a group of provider calls, with uncached input.
+_TOKEN_SUMS = ", ".join(
+    [f"SUM({k}) AS {k}" for k in _TOKENS]
+    + [f"SUM({_UNCACHED}) AS uncached_input_tokens"]
+    + ["SUM(reasoning_tokens) AS reasoning_tokens"]
+)
+_ALL_TOKENS = (*_TOKENS, "uncached_input_tokens", "reasoning_tokens")
 
 
 def _load(text: str | None) -> Any:
@@ -33,6 +50,14 @@ def _load(text: str | None) -> Any:
 
 def _usd(pusd: int | None) -> float:
     return float(from_pusd(int(pusd or 0)))
+
+
+def _usd_or_none(pusd: int | None) -> float | None:
+    return None if pusd is None else _usd(pusd)
+
+
+def _ratio(part: int, whole: int) -> float | None:
+    return None if whole <= 0 else part / whole
 
 
 def _escape_like(text: str) -> str:
@@ -103,7 +128,28 @@ def list_invocations(
         " ORDER BY i.created_at DESC, i.rowid DESC LIMIT ?"
     )
     args.append(filters.limit)
-    return [_invocation_brief(r) for r in conn.execute(sql, args)]
+    items = [_invocation_brief(r) for r in conn.execute(sql, args)]
+    _add_token_sums(conn, items)
+    return items
+
+
+def _add_token_sums(conn: sqlite3.Connection, items: list[dict[str, Any]]) -> None:
+    """Add the token sums of the provider calls of each invocation."""
+    zero = dict.fromkeys(_ALL_TOKENS, 0)
+    for item in items:
+        item.update(zero)
+    by_id = {item["id"]: item for item in items}
+    ids = list(by_id)
+    # SQLite allows 32766 parameters; the list limit is far below that.
+    if not ids:
+        return
+    marks = ", ".join("?" * len(ids))
+    sql = (
+        f"SELECT invocation_id, {_TOKEN_SUMS} FROM provider_calls"  # noqa: S608 - fixed clauses
+        f" WHERE invocation_id IN ({marks}) GROUP BY invocation_id"
+    )
+    for row in conn.execute(sql, ids):
+        by_id[row["invocation_id"]].update({k: int(row[k] or 0) for k in _ALL_TOKENS})
 
 
 def _audit(row: sqlite3.Row) -> dict[str, Any]:
@@ -129,18 +175,51 @@ def _audit(row: sqlite3.Row) -> dict[str, Any]:
 
 
 def _provider_call(row: sqlite3.Row) -> dict[str, Any]:
+    """One provider call with its token, rate and cost detail.
+
+    ``rates`` are USD per million tokens. ``costs`` are the price table cost
+    of each token type: tokens times rate. Both are ``None`` when the meter
+    knew no price. ``cost_usd`` is the cost that counts; ``cost_source``
+    says where it comes from.
+    """
+    tokens = {k: int(row[k]) for k in _TOKENS}
+    tokens["uncached_input_tokens"] = uncached_input(
+        tokens["input_tokens"],
+        tokens["cache_read_tokens"],
+        tokens["cache_write_tokens"],
+    )
+    tokens["reasoning_tokens"] = int(row["reasoning_tokens"])
+    rate_pusd = {t: row[f"{t}_rate_pusd"] for t in _TYPES}
+    rates: dict[str, float] | None = None
+    costs: dict[str, float] | None = None
+    if all(v is not None for v in rate_pusd.values()):
+        rates = {t: _usd(rate_pusd[t]) for t in _TYPES}
+        costs = {
+            t: float(from_pusd(tokens[_TYPE_TOKENS[t]] * rate_pusd[t]) / MILLION)
+            for t in _TYPES
+        }
     return {
         "id": row["id"],
         "started_at": row["started_at"],
         "finished_at": row["finished_at"],
         "provider": row["provider"],
         "call_type": row["call_type"],
+        "purpose": row["purpose"],
         "model": row["model"],
         "status": row["status"],
         "error": row["error"],
-        **{k: row[k] for k in _TOKENS},
+        **tokens,
+        "cache_hit_ratio": _ratio(tokens["cache_read_tokens"], tokens["input_tokens"]),
+        "rates": rates,
+        "costs": costs,
         "cost_usd": _usd(row["cost_pusd"]),
         "cost_source": row["cost_source"],
+        "computed_cost_usd": _usd_or_none(row["computed_cost_pusd"]),
+        "provider_cost_usd": _usd_or_none(row["provider_cost_pusd"]),
+        "drift": row["drift"],
+        "price_source": row["price_source"],
+        "price_version": row["price_version"],
+        "reserved_usd": _usd(row["reserved_pusd"]),
     }
 
 
@@ -267,7 +346,6 @@ def invocation_trace(
             (invocation_id,),
         )
     ]
-    cost = sum(c["cost_usd"] for c in calls)
     return {
         "invocation": invocation,
         "turns": turns,
@@ -275,10 +353,24 @@ def invocation_trace(
         "provider_calls": calls,
         "trials": trials,
         "approvals": approvals,
-        "cost": {
-            "total_usd": cost,
-            **{k: sum(int(c[k]) for c in calls) for k in _TOKENS},
-        },
+        "cost": _trace_cost(calls),
+    }
+
+
+def _trace_cost(calls: list[dict[str, Any]]) -> dict[str, Any]:
+    """The totals of the provider calls of a trace.
+
+    ``costs`` sums the cost of each token type over the calls with a known
+    price. ``unpriced_calls`` counts the calls without one.
+    """
+    tokens = {k: sum(int(c[k]) for c in calls) for k in _ALL_TOKENS}
+    priced = [c for c in calls if c["costs"] is not None]
+    return {
+        "total_usd": sum(c["cost_usd"] for c in calls),
+        **tokens,
+        "cache_hit_ratio": _ratio(tokens["cache_read_tokens"], tokens["input_tokens"]),
+        "costs": {t: sum(c["costs"][t] for c in priced) for t in _TYPES},
+        "unpriced_calls": len(calls) - len(priced),
     }
 
 
@@ -390,14 +482,15 @@ def _totals(row: sqlite3.Row) -> dict[str, Any]:
         "calls": int(row["calls"] or 0),
         "cost_usd": _usd(row["cost"]),
         "embedding_cost_usd": _usd(row["embedding_cost"]),
-        **{k: int(row[k] or 0) for k in _TOKENS},
+        **{k: int(row[k] or 0) for k in _ALL_TOKENS},
     }
 
 
 def cost(
     conn: sqlite3.Connection, since_day: str, agent_id: str | None
 ) -> dict[str, Any]:
-    """Provider cost from ``since_day`` (local date), by agent, day and path.
+    """Provider cost from ``since_day`` (local date), by agent, day, path,
+    call type, purpose, and day and agent together.
 
     The path is the path of the linked invocation. A call without an
     invocation has the path ``embedding`` for an embedding, else ``other``.
@@ -406,7 +499,10 @@ def cost(
     sums = (
         "COUNT(*) AS calls, SUM(p.cost_pusd) AS cost,"
         " SUM(CASE WHEN p.call_type = 'embedding' THEN p.cost_pusd ELSE 0 END)"
-        " AS embedding_cost, " + ", ".join(f"SUM(p.{k}) AS {k}" for k in _TOKENS)
+        " AS embedding_cost, "
+        + ", ".join(f"SUM(p.{k}) AS {k}" for k in (*_TOKENS, "reasoning_tokens"))
+        + ", SUM(MAX(p.input_tokens - p.cache_read_tokens - p.cache_write_tokens, 0))"
+        " AS uncached_input_tokens"
     )
     path = (
         "CASE WHEN p.invocation_id IS NULL THEN"
@@ -426,6 +522,15 @@ def cost(
         sql = f"SELECT {key} AS k, {sums}{base} GROUP BY k ORDER BY k"
         return [{name: r["k"], **_totals(r)} for r in conn.execute(sql, args)]
 
+    day_agent_sql = (
+        f"SELECT p.budget_day AS k_day, p.agent_id AS k_agent, {sums}{base}"
+        " GROUP BY k_day, k_agent ORDER BY k_day, k_agent"
+    )
+    by_day_agent = [
+        {"day": r["k_day"], "agent_id": r["k_agent"], **_totals(r)}
+        for r in conn.execute(day_agent_sql, args)
+    ]
+
     total = conn.execute(f"SELECT {sums}{base}", args).fetchone()
     return {
         "since": since_day,
@@ -434,6 +539,8 @@ def cost(
         "by_day": group("p.budget_day", "day"),
         "by_path": group(path, "path"),
         "by_type": group("p.call_type", "call_type"),
+        "by_purpose": group("p.purpose", "purpose"),
+        "by_day_agent": by_day_agent,
     }
 
 

@@ -11,7 +11,7 @@ import httpx2
 import pytest
 from hagent_app.providers import PriceTable, PriceUnknownError, TokenUsage
 from hagent_app.providers.openrouter_prices import OpenRouterPriceRefresher
-from hagent_app.providers.prices import from_pusd, to_pusd
+from hagent_app.providers.prices import Rates, from_pusd, to_pusd
 from helpers.fake_providers import OPENROUTER_BASE, OPENROUTER_KEY, Reply, route
 from helpers.providers_env import ProvidersEnv
 
@@ -158,3 +158,75 @@ async def test_refresh_http_error_raises(providers_env: StartEnv) -> None:
         )
         with pytest.raises(httpx2.HTTPStatusError):
             await refresher.refresh()
+
+
+def _type_costs(rates: Rates, usage: TokenUsage) -> Decimal:
+    """The cost from the rates of each token type, in USD."""
+    return (
+        usage.uncached_input_tokens * rates.input
+        + usage.cache_read_tokens * rates.cache_read_rate
+        + usage.cache_write_tokens * rates.cache_write_rate
+        + usage.output_tokens * rates.output
+    ) / 1_000_000
+
+
+@pytest.mark.parametrize(
+    ("provider", "model", "input_tokens"),
+    [
+        ("openai", "gpt-5-mini", 1_000_000),
+        # A tiered price: the tier applies above 200,000 input tokens.
+        ("anthropic", "claude-sonnet-4-5", 150_000),
+        ("anthropic", "claude-sonnet-4-5", 1_000_000),
+    ],
+)
+def test_genai_prices_give_the_rates_of_the_tier(
+    provider: str, model: str, input_tokens: int
+) -> None:
+    usage = TokenUsage(
+        input_tokens=input_tokens,
+        cache_read_tokens=input_tokens // 4,
+        cache_write_tokens=input_tokens // 4,
+        output_tokens=1000,
+    )
+    priced = PriceTable().cost(provider, model, usage)
+    assert priced.rates is not None
+    assert _type_costs(priced.rates, usage) == pytest.approx(priced.usd)
+
+
+def test_sonnet_tier_rates() -> None:
+    table = PriceTable()
+    low = table.cost("anthropic", "claude-sonnet-4-5", TokenUsage(input_tokens=10))
+    high = table.cost(
+        "anthropic", "claude-sonnet-4-5", TokenUsage(input_tokens=300_000)
+    )
+    assert low.rates is not None and high.rates is not None
+    assert (low.rates.input, high.rates.input) == (Decimal(3), Decimal(6))
+
+
+def test_override_and_openrouter_give_their_rates() -> None:
+    table = PriceTable(
+        overrides={"openai:m": {"input": 1, "output": 4}},
+        openrouter={
+            "v/m": {
+                "prompt": "0.000001",
+                "completion": "0.000002",
+                "input_cache_read": "0.0000001",
+                "overrides": [{"min_prompt_tokens": 1000, "prompt": "0.000003"}],
+            }
+        },
+    )
+    override = table.cost("openai", "m", TokenUsage(input_tokens=5))
+    assert override.rates is not None
+    assert override.rates.cache_read_rate == Decimal(1)
+    small = table.cost("openrouter", "v/m", TokenUsage(input_tokens=10))
+    big = table.cost("openrouter", "v/m", TokenUsage(input_tokens=1000))
+    assert small.rates is not None and big.rates is not None
+    assert small.rates.input == Decimal(1)
+    assert small.rates.cache_read == Decimal("0.1")
+    assert big.rates.input == Decimal(3)
+
+
+def test_uncached_input_never_goes_below_zero() -> None:
+    usage = TokenUsage(input_tokens=10, cache_read_tokens=8, cache_write_tokens=5)
+    assert usage.uncached_input_tokens == 0
+    assert TokenUsage(input_tokens=10, cache_read_tokens=4).uncached_input_tokens == 6

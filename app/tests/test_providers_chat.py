@@ -154,3 +154,42 @@ async def test_unmetered_paths_are_refused(providers_env: StartEnv) -> None:
         await model.compact_messages(None)
     with pytest.raises(NotImplementedError, match="batch"):
         await model.batch_create([])
+
+
+@pytest.mark.parametrize(
+    ("provider", "model", "path", "name", "details"),
+    [
+        ("openai", "gpt-4o-mini", "/responses", "chat-openai", "output_tokens_details"),
+        (
+            "openrouter",
+            "openai/gpt-4o-mini",
+            "/chat/completions",
+            "chat-openrouter",
+            "completion_tokens_details",
+        ),
+    ],
+)
+async def test_chat_records_reasoning_tokens(  # noqa: PLR0913, PLR0917 - parametrized
+    providers_env: StartEnv,
+    provider: str,
+    model: str,
+    path: str,
+    name: str,
+    details: str,
+) -> None:
+    env = await providers_env()
+    body = fixture(name)["response"]
+    output = "output_tokens" if provider == "openai" else "completion_tokens"
+    body["usage"][output] = 40
+    body["usage"][details]["reasoning_tokens"] = 37
+    env.fake.reply(route(provider, path), Reply(json_body=body))
+    metered = env.component.chat_model(provider, model, agent_id="a1")  # type: ignore[arg-type]
+    await _run(metered, stream=False)
+    [row] = await env.calls()
+    # Reasoning tokens are part of the output tokens.
+    assert (row["output_tokens"], row["reasoning_tokens"]) == (40, 37)
+    assert row["purpose"] is None
+    if provider == "openai":
+        # genai-prices: gpt-4o-mini costs USD 0.15 per million input tokens.
+        assert row["input_rate_pusd"] == 150_000_000_000
+        assert row["output_rate_pusd"] == 600_000_000_000
