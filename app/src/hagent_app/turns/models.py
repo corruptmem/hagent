@@ -259,3 +259,5 @@ class EpochRecord:
     summary: str | None
     summary_model: str | None
     summary_error: str | None
+    # The caller data of the pending review, or ``None`` (migration 0402).
+    review: Mapping[str, Any] | None = None

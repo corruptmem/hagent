@@ -439,6 +439,20 @@ class TurnHistory:
         )
         return int(row[0]), int(row[1])
 
+    async def clear_review(self, agent_id: str, review_epoch: int) -> None:
+        """Mark the review that epoch ``review_epoch`` asked for as done.
+
+        A later epoch can carry the same pending review, so the update
+        matches the epoch in the review data, not the epoch row.
+        """
+        await self.db.run(
+            lambda c: c.execute(
+                "UPDATE history_epochs SET review = NULL WHERE agent_id = ?"
+                " AND json_extract(review, '$.review.epoch') = ?",
+                (agent_id, review_epoch),
+            )
+        )
+
     async def append_entry(self, agent_id: str, entry: NewEntry) -> HistoryEntry | None:
         """Add one entry to the end of the current epoch of the agent.
 
@@ -510,8 +524,8 @@ class TurnHistory:
                     "INSERT INTO history_epochs (agent_id, epoch, created_at,"
                     " reasons, agent_version, previous_version,"
                     " instructions_sha256, fingerprint, parts, base, state,"
-                    " summary, summary_model, summary_error)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " summary, summary_model, summary_error, review)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         epoch.agent_id,
                         epoch.epoch,
@@ -527,6 +541,7 @@ class TurnHistory:
                         epoch.summary,
                         epoch.summary_model,
                         epoch.summary_error,
+                        None if epoch.review is None else _json(dict(epoch.review)),
                     ),
                 )
                 late: list[sqlite3.Row] = []
@@ -676,10 +691,14 @@ class TurnHistory:
         return await self.db.run(run)
 
     async def turn_owner(self, turn_id: str) -> str | None:
-        """The agent that owns the turn, or ``None``. Reads no other field."""
+        """The agent that owns the turn, or ``None``. Reads no other field.
+
+        A test invocation (dry run) is not part of the history, so it has no
+        owner here, and ``memory.read_turn`` refuses it.
+        """
         row = await self.db.run(
             lambda c: c.execute(
-                "SELECT agent_id FROM turns WHERE id = ?", (turn_id,)
+                "SELECT agent_id FROM turns WHERE id = ? AND dry_run = 0", (turn_id,)
             ).fetchone()
         )
         return None if row is None else str(row[0])
@@ -691,7 +710,7 @@ class TurnHistory:
         read. Each tool result is clipped to ``tool_result_max_chars``.
         """
         record = await self.get(turn_id, agent_id=agent_id)
-        if record is None:
+        if record is None or record.dry_run:
             return None
         return turn_detail(record, self.tool_result_max_chars)
 
@@ -899,6 +918,7 @@ def _epoch(row: sqlite3.Row) -> EpochRecord:
         summary=row["summary"],
         summary_model=row["summary_model"],
         summary_error=row["summary_error"],
+        review=_load(row["review"]),
     )
 
 

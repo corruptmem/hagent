@@ -100,6 +100,8 @@ class EpochView:
     ``entries`` holds the text of each entry, in order. ``last_seq`` is the
     last entry. ``written`` holds the entries that ``prepare`` wrote
     (summary, carried messages and update entries), for the search index.
+    ``follow_ups`` holds the pending review of the epoch, if any: each turn
+    asks the router for it until a review turn for the epoch finishes.
     """
 
     base: str
@@ -108,6 +110,7 @@ class EpochView:
     last_seq: int | None
     change: EpochChange | None = None
     written: tuple[HistoryEntry, ...] = field(default=())
+    follow_ups: tuple[FollowUp, ...] = ()
 
 
 class EpochManager:
@@ -137,11 +140,20 @@ class EpochManager:
         ``manual`` starts a new epoch even if nothing changed. A dry run
         reads only: it uses the new base prompt if a settings part changed,
         and shows pending updates without writing them.
+
+        A stale snapshot (an agent version older than the version that
+        started the current epoch) also reads only. The router reads the
+        agent before the rule stage and the inputs, so a slow turn can reach
+        this point after a newer version started an epoch. It must not
+        start an epoch with the old settings or write an old state.
         """
         if dry_run:
-            return await self._dry_view(agent, parts)
+            current = await self._history.current_epoch(agent.id)
+            return await self._read_view(current, parts)
         async with self._lock(agent.id):
             current = await self._history.current_epoch(agent.id)
+            if current is not None and agent.version < current.agent_version:
+                return await self._read_view(current, parts)
             reasons = await self._reasons(current, parts, manual=manual)
             change: EpochChange | None = None
             written: list[HistoryEntry] = []
@@ -163,13 +175,16 @@ class EpochManager:
             last_seq=entries[-1].seq if entries else None,
             change=change,
             written=tuple(written),
+            follow_ups=pending_review(epoch),
         )
 
-    async def _dry_view(self, agent: Agent, parts: BaseParts) -> EpochView:
-        current = await self._history.current_epoch(agent.id)
+    async def _read_view(
+        self, current: EpochRecord | None, parts: BaseParts
+    ) -> EpochView:
+        """A view that writes nothing (dry runs and stale snapshots)."""
         if current is None:
             return EpochView(parts.render(), (), None, None)
-        entries = await self._history.entries(agent.id, current.epoch)
+        entries = await self._history.entries(current.agent_id, current.epoch)
         texts = [e.text for e in entries]
         last = entries[-1].seq if entries else None
         if _changed_parts(current, parts):
@@ -234,6 +249,13 @@ class EpochManager:
                 _LOG.exception("cannot summarise the history of %s", agent.id)
                 error = f"{type(err).__name__}: {err}"
         number = current.epoch + 1 if current is not None else 1
+        follow_ups: tuple[FollowUp, ...] = ()
+        if current is not None and "instructions" in reasons:
+            follow_ups = (review_follow_up(agent, current, number),)
+        # A review that is still pending goes on to the new epoch.
+        review = follow_ups[0].data if follow_ups else None
+        if review is None and current is not None:
+            review = current.review
         hashes = parts.hashes()
         record = EpochRecord(
             agent_id=agent.id,
@@ -250,6 +272,7 @@ class EpochManager:
             summary=summary,
             summary_model=model,
             summary_error=error,
+            review=review,
         )
         first: list[NewEntry] = []
         if current is not None:
@@ -264,9 +287,6 @@ class EpochManager:
         # new epoch. With no old entries, every entry of the old epoch moves.
         after_seq = None if current is None else (old[-1].seq if old else 0)
         written = await self._history.create_epoch(record, first, after_seq=after_seq)
-        follow_ups: tuple[FollowUp, ...] = ()
-        if current is not None and "instructions" in reasons:
-            follow_ups = (review_follow_up(agent, current, number),)
         change = EpochChange(
             epoch=number,
             previous_epoch=current.epoch if current else None,
@@ -308,6 +328,22 @@ class EpochManager:
             NewEntry("update", update_entry(lines, now_iso())),
             next_state(current.state, parts),
         )
+
+
+def pending_review(epoch: EpochRecord) -> tuple[FollowUp, ...]:
+    """The pending review of the epoch as a follow-up, or nothing."""
+    if epoch.review is None:
+        return ()
+    return (FollowUp("review", dict(epoch.review), {"review": REVIEW_REASON}),)
+
+
+def review_epoch(data: Mapping[str, Any]) -> int | None:
+    """The epoch of a review invocation after a change of instructions."""
+    review = data.get("review")
+    if not isinstance(review, Mapping) or review.get("reason") != REVIEW_REASON:
+        return None
+    epoch = review.get("epoch")
+    return epoch if isinstance(epoch, int) else None
 
 
 def review_follow_up(agent: Agent, current: EpochRecord, epoch: int) -> FollowUp:
