@@ -193,26 +193,17 @@ def review_queue(
 ) -> Callable[[str, Mapping[str, Any]], Awaitable[None]]:
     """Queue a review invocation after a change of instructions (task-24).
 
-    The turns component calls it from inside a turn, so it submits and does
-    not wait for the result.
+    ``TurnsComponent.start_epoch`` uses it: a manual epoch runs outside a
+    router job. It submits a follow-up (queued semantics in every mode) and
+    does not wait for the result.
     """
-    from hagent_app.router.models import (  # noqa: PLC0415 - import cycle
-        InvocationRequest,
-    )
+    from hagent_app.turns.models import FollowUp  # noqa: PLC0415 - import cycle
 
     async def queue(agent_id: str, data: Mapping[str, Any]) -> None:
         reason = data.get("review", {}).get("reason")
-        handle = await router.submit(
-            InvocationRequest(agent_id, "review", data=data, caller={"review": reason})
+        await router.submit_follow_up(
+            agent_id, FollowUp("review", data, {"review": reason})
         )
-        if handle.done():
-            result = await handle.result()
-            if result.status in {"error", "cancelled"}:
-                _LOG.warning(
-                    "the review of agent %s was not queued: %s",
-                    agent_id,
-                    result.error_code,
-                )
 
     return queue
 

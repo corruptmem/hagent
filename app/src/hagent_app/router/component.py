@@ -75,6 +75,17 @@ if TYPE_CHECKING:
 _LOG = logging.getLogger(__name__)
 
 
+def _mode_refusal(mode: Mode, size: int, lane: _Lane) -> tuple[str, str] | None:
+    """The refusal of the concurrency mode for a new invocation, or None."""
+    if mode == "single" and lane.busy:
+        return BUSY, "the agent is busy (mode single)"
+    if mode == "queued" and lane.busy and len(lane.waiting) >= size:
+        return QUEUE_FULL, f"the queue holds {size}"
+    if mode == "parallel" and len(lane.active) >= size:
+        return QUEUE_FULL, f"{size} invocations run"
+    return None
+
+
 def _agent_refusal(agent: Agent, request: InvocationRequest) -> tuple[str, str] | None:
     """The code and message if the agent cannot take the request now.
 
@@ -138,6 +149,10 @@ class _Job:
     samples: Mapping[str, State] = field(default_factory=dict)
     states: StateView | None = None
     turn: TurnResult | None = None
+    # A follow-up of a turn (a review after a change of instructions). It
+    # waits as in mode ``queued`` in every mode, and mode ``restart`` never
+    # cancels it.
+    follow_up: bool = False
 
 
 @dataclass(eq=False, slots=True)
@@ -331,18 +346,60 @@ class RouterComponent:
 
     async def submit(self, request: InvocationRequest) -> InvocationHandle:
         """Accept one invocation and return its handle at once."""
+        return await self._submit(request)
+
+    async def submit_follow_up(
+        self, agent_id: str, follow_up: FollowUp, *, after: str | None = None
+    ) -> InvocationHandle:
+        """Accept a follow-up invocation of a turn (design section 13.1).
+
+        A follow-up waits as in mode ``queued`` in every concurrency mode: it
+        never cancels other work, a busy lane never refuses it, and mode
+        ``restart`` never cancels it. If the same follow-up is already queued
+        or running for the agent, return the handle of that invocation.
+        ``after`` names the invocation that asked for it.
+        """
+        caller = dict(follow_up.caller)
+        if after is not None:
+            caller["after_invocation"] = after
+        request = InvocationRequest(
+            agent_id, follow_up.source, data=follow_up.data, caller=caller
+        )
+        return await self._submit(request, follow_up=True)
+
+    def _same_follow_up(self, request: InvocationRequest) -> _Job | None:
+        for lane in self._lanes.values():
+            for job in [*lane.running, *lane.waiting]:
+                if (
+                    job.follow_up
+                    and job.cancel_reason is None
+                    and job.request.agent_id == request.agent_id
+                    and job.request.source == request.source
+                    and dict(job.request.data) == dict(request.data)
+                ):
+                    return job
+        return None
+
+    async def _submit(
+        self, request: InvocationRequest, *, follow_up: bool = False
+    ) -> InvocationHandle:
         if self._ctx is None:
             msg = "the router is not running"
             raise RouterNotRunningError(msg)
         db = self._ctx.db
         job = _Job(
-            uuid.uuid4().hex, request, asyncio.get_running_loop().create_future()
+            uuid.uuid4().hex,
+            request,
+            asyncio.get_running_loop().create_future(),
+            follow_up=follow_up,
         )
         handle = InvocationHandle(job.id, job.future)
         async with self._lock:
             if self._stopping:
                 msg = "the router is not running"
                 raise RouterNotRunningError(msg)
+            if follow_up and (same := self._same_follow_up(request)) is not None:
+                return InvocationHandle(same.id, same.future)
             agent = await self._agents().get(request.agent_id)
             if agent is None:
                 job.future.set_result(
@@ -355,23 +412,22 @@ class RouterComponent:
             lane = self._lanes.setdefault(request.queue_key, _Lane(request.queue_key))
             mode, size = self._mode(agent, request)
             lane.mode = mode
-            if mode == "single" and lane.busy:
-                await self._refuse(job, BUSY, "the agent is busy (mode single)")
-                return handle
-            if mode == "queued" and lane.busy and len(lane.waiting) >= size:
-                await self._refuse(job, QUEUE_FULL, f"the queue holds {size}")
-                return handle
-            if mode == "parallel" and len(lane.active) >= size:
-                await self._refuse(job, QUEUE_FULL, f"{size} invocations run")
+            # A follow-up waits as in mode queued, with no size limit (see
+            # ``submit_follow_up``).
+            refusal = None if follow_up else _mode_refusal(mode, size, lane)
+            if refusal is not None:
+                await self._refuse(job, *refusal)
                 return handle
             await db.run(lambda c: store.insert(c, job.id, request, status="queued"))
             # A job of this lane can end during the insert, and its done
             # callback then removes the empty lane. Only ``submit`` creates
             # lanes, under the lock, so the same lane object goes back.
             self._lanes[request.queue_key] = lane
-            if mode == "restart":
+            if mode == "restart" and not follow_up:
+                # A follow-up (a review) is never cancelled by a restart.
                 for other in [*lane.running, *lane.waiting]:
-                    self._cancel_job(lane, other, "cancelled")
+                    if not other.follow_up:
+                        self._cancel_job(lane, other, "cancelled")
             lane.waiting.append(job)
             self._pump(lane)
         return handle
@@ -503,23 +559,24 @@ class RouterComponent:
 
     async def _submit_follow_up(self, job: _Job, follow_up: FollowUp) -> None:
         """Submit one follow-up. Log and record a failure; never raise."""
-        request: InvocationRequest | None = None
         try:
-            request = InvocationRequest(
-                job.request.agent_id,
-                follow_up.source,
-                data=follow_up.data,
-                caller={**follow_up.caller, "after_invocation": job.id},
+            handle = await self.submit_follow_up(
+                job.request.agent_id, follow_up, after=job.id
             )
-            handle = await self.submit(request)
         except Exception as err:
             _LOG.exception("cannot submit a follow-up of invocation %s", job.id)
-            if request is not None:
-                await self._record_failed_follow_up(request, err)
+            try:
+                request = InvocationRequest(
+                    job.request.agent_id,
+                    follow_up.source,
+                    data=follow_up.data,
+                    caller={**follow_up.caller, "after_invocation": job.id},
+                )
+            except ValueError:
+                return
+            await self._record_failed_follow_up(request, err)
             return
         if handle.done():
-            # A refusal (for example busy, mode single). ``submit`` records
-            # it in the invocations table.
             result = await handle.result()
             if result.status == "error":
                 _LOG.warning(
@@ -793,7 +850,13 @@ class RouterComponent:
                     except Exception:
                         _LOG.exception("a result listener failed")
                 continue
-            job = _Job(row.id, row.request, asyncio.get_running_loop().create_future())
+            job = _Job(
+                row.id,
+                row.request,
+                asyncio.get_running_loop().create_future(),
+                # A follow-up keeps its queued semantics after a restart.
+                follow_up="after_invocation" in row.request.caller,
+            )
             lane = self._lanes.setdefault(
                 row.request.queue_key, _Lane(row.request.queue_key)
             )

@@ -606,9 +606,13 @@ under one lock for each agent:
 - Otherwise: the differences between the epoch state and the current
   state go into one update entry.
 
-A new epoch for a change of instructions puts one `review` follow-up in
-`TurnResult.follow_ups`. The router submits each follow-up in `_done()`,
-after the lane frees the job, and never waits for it. A failed submit is
+A new epoch for a change of instructions stores a pending review in
+`history_epochs.review` (migration `0402`). Each turn returns it in
+`TurnResult.follow_ups` until a review turn for that epoch finishes. The
+router submits each follow-up in `_done()`, after the lane frees the job,
+through `submit_follow_up`: queued semantics in every mode, never cancelled
+by mode `restart`, and one copy for each agent. A turn with an agent
+snapshot older than the current epoch reads only. A failed submit is
 logged and recorded as an invocation with the error code
 `follow_up_failed`. `start_epoch` runs outside the router, so it queues the
 review through `TurnsComponent.review_queue` (set in

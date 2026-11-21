@@ -68,7 +68,12 @@ from hagent_app.tools import StateView, ToolContext, ToolExecutor
 from hagent_app.tools.base import ToolSpec
 from hagent_app.turns.config import TurnsConfig
 from hagent_app.turns.entries import turn_entry
-from hagent_app.turns.epochs import EpochChange, EpochManager, EpochView
+from hagent_app.turns.epochs import (
+    EpochChange,
+    EpochManager,
+    EpochView,
+    review_epoch,
+)
 from hagent_app.turns.history import NewEntry, TurnHistory
 from hagent_app.turns.models import (
     ATTACHMENT_BINARY_TYPES,
@@ -253,9 +258,26 @@ class TurnRunner:
 
         if not turn.dry_run and result.status != "cancelled":
             await self._append(agent, state.turn_id)
-        if view.change is not None and view.change.follow_ups:
-            result = replace(result, follow_ups=view.change.follow_ups)
+        if not turn.dry_run:
+            result = await self._review_follow_ups(agent, turn, view, result)
         return result
+
+    async def _review_follow_ups(
+        self, agent: Agent, turn: TurnInput, view: EpochView, result: TurnResult
+    ) -> TurnResult:
+        """End a pending review, or ask the router for it again.
+
+        A finished review turn for an instruction change ends the pending
+        review. Until then, each turn of the agent returns it as a
+        follow-up, and the router drops a copy of a queued review.
+        """
+        reviewed = review_epoch(turn.data)
+        if reviewed is not None:
+            await self._history.clear_review(agent.id, reviewed)
+        follow_ups = tuple(
+            f for f in view.follow_ups if review_epoch(f.data) != reviewed
+        )
+        return replace(result, follow_ups=follow_ups) if follow_ups else result
 
     async def start_epoch(self, agent: Agent) -> EpochChange:
         """Start a new epoch of the agent now, on request (manual compaction).

@@ -300,20 +300,59 @@ async def test_a_follow_up_runs_after_the_turn_that_asked_for_it(
     }
 
 
+REVIEW = FollowUp(
+    "review",
+    {"review": {"reason": "instructions_changed", "epoch": 2}},
+    {"review": "instructions_changed"},
+)
+
+
+@pytest.mark.parametrize("mode", ["restart", "single"])
+async def test_a_review_follow_up_waits_and_is_never_cancelled(
+    env: Env, mode: str
+) -> None:
+    """Review 2, M2: queued semantics for a follow-up in every mode."""
+    agent = await env.agent(concurrency={"mode": mode})
+    env.turns.gated = True
+    user = await env.router.submit(req(agent, "user work"))
+    await started(env.turns, 1)
+    review = await env.router.submit_follow_up(agent.id, REVIEW, after="x")
+    # The same follow-up again: the router keeps one.
+    again = await env.router.submit_follow_up(agent.id, REVIEW, after="y")
+    assert again.invocation_id == review.invocation_id
+    assert not review.done()
+    # The user work is not cancelled, and the review was not refused.
+    assert not env.turns.calls[0].cancelled
+    env.turns.calls[0].release.set()
+    assert (await user.result()).status == "ok"
+    await started(env.turns, 2)
+    assert env.turns.calls[1].turn.source == "review"
+    if mode == "restart":
+        # A new trigger in restart mode does not cancel the running review.
+        trigger = await env.router.submit(req(agent, "trigger"))
+        await asyncio.sleep(0.05)
+        assert not env.turns.calls[1].cancelled
+        env.turns.calls[1].release.set()
+        assert (await review.result()).status == "ok"
+        await started(env.turns, 3)
+        env.turns.calls[2].release.set()
+        assert (await trigger.result()).status == "ok"
+    else:
+        env.turns.calls[1].release.set()
+        assert (await review.result()).status == "ok"
+
+
 async def test_a_failed_follow_up_is_logged_and_recorded(
     env: Env, caplog: pytest.LogCaptureFixture
 ) -> None:
     agent = await env.agent()
     env.turns.behaviour = with_follow_up()
-    submit = env.router.submit
 
-    async def broken(request: InvocationRequest) -> Any:
-        if request.source == "review":
-            msg = "the queue table is locked"
-            raise RuntimeError(msg)
-        return await submit(request)
+    async def broken(agent_id: str, follow_up: FollowUp, **_: Any) -> Any:
+        msg = "the queue table is locked"
+        raise RuntimeError(msg)
 
-    env.router.submit = broken  # type: ignore[method-assign]
+    env.router.submit_follow_up = broken  # type: ignore[method-assign]
     first = await env.router.invoke(req(agent, "trigger"))
     assert first.status == "ok"
 
