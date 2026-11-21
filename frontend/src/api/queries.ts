@@ -42,6 +42,14 @@ export const keys = {
   approvalList: (status: string, agentId = "") =>
     ["approvals", "list", status, agentId] as const,
   approval: (id: string) => ["approvals", id] as const,
+  // Under "inspect", so that the invocations events update the chat.
+  chat: ["inspect", "chat"] as const,
+  chatConversations: (agentId: string) =>
+    ["inspect", "chat", agentId, "list"] as const,
+  chatConversation: (agentId: string, conversationId: string) =>
+    ["inspect", "chat", agentId, "conversation", conversationId] as const,
+  chatEpoch: (agentId: string, epoch: number) =>
+    ["inspect", "chat", agentId, "epoch", epoch] as const,
 };
 
 export const agentsQuery = () =>
@@ -194,4 +202,37 @@ export const approvalQuery = (id: string) =>
   queryOptions({
     queryKey: keys.approval(id),
     queryFn: () => api.approval(id),
+  });
+
+export const chatConversationsQuery = (agentId: string) =>
+  queryOptions({
+    queryKey: keys.chatConversations(agentId),
+    queryFn: () => api.chatConversations(agentId),
+  });
+
+/** Statuses of a chat message that can still change. */
+const OPEN_CHAT = new Set(["queued", "running", "waiting_approval"]);
+
+export const chatConversationQuery = (
+  agentId: string,
+  conversationId: string,
+) =>
+  queryOptions({
+    queryKey: keys.chatConversation(agentId, conversationId),
+    queryFn: () => api.chatConversation(agentId, conversationId),
+    // The change events update the chat. A poll every 2 s while a turn
+    // runs also shows tool calls as they arrive.
+    refetchInterval: (query) =>
+      query.state.data?.messages.some((m) => OPEN_CHAT.has(m.status))
+        ? 2000
+        : false,
+  });
+
+export const chatEpochQuery = (agentId: string, epoch: number) =>
+  queryOptions({
+    queryKey: keys.chatEpoch(agentId, epoch),
+    queryFn: () => api.chatEpoch(agentId, epoch),
+    // Poll until the first turn of the epoch records it in its trace.
+    refetchInterval: (query) =>
+      query.state.data && !query.state.data.trace_invocation_id ? 3000 : false,
   });

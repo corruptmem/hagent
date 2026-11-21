@@ -11,6 +11,7 @@ import { AgentShell, Shell } from "./screens/Shell";
 import { AgentsList } from "./screens/AgentsList";
 import { EditAgent, NewAgent } from "./screens/AgentEditor";
 import { TestPanel } from "./screens/TestPanel";
+import { Chat } from "./screens/Chat";
 import { Versions } from "./screens/Versions";
 import { Settings } from "./screens/Settings";
 import { KnowledgeList } from "./screens/knowledge/KnowledgeList";
@@ -90,6 +91,21 @@ const agentTestRoute = createRoute({
   component: function AgentTestPage() {
     const { agentId } = agentTestRoute.useParams();
     return <TestPanel agentId={agentId} />;
+  },
+});
+
+// The chat with the agent. `c` selects a conversation.
+const agentChatRoute = createRoute({
+  getParentRoute: () => agentRoute,
+  path: "/chat",
+  validateSearch: (search: Record<string, unknown>): { c?: string } =>
+    typeof search.c === "string" && /^[a-f0-9]{32}$/.test(search.c)
+      ? { c: search.c }
+      : {},
+  component: function AgentChatPage() {
+    const { agentId } = agentChatRoute.useParams();
+    const { c } = agentChatRoute.useSearch();
+    return <Chat agentId={agentId} conversationId={c} />;
   },
 });
 
@@ -278,6 +294,7 @@ export const routeTree = rootRoute.addChildren([
     agentDefinitionRoute,
     agentVersionsRoute,
     agentTestRoute,
+    agentChatRoute,
     agentInvocationsRoute,
     agentTraceRoute,
     agentRulesRoute,
