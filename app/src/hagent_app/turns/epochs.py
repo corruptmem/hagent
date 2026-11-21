@@ -178,10 +178,12 @@ class EpochManager:
         if manual:
             reasons.append("manual")
         if not reasons:
-            size = len(current.base) + await self._history.entries_size(
+            total, grown = await self._history.entries_size(
                 current.agent_id, current.epoch
             )
-            if size >= self._config.history_max_chars:
+            # Only a history that grew in this epoch can start a new one, so
+            # that a long summary never causes a compaction on each turn.
+            if grown and total >= self._config.history_max_chars:
                 reasons.append("size")
         return reasons
 

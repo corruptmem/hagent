@@ -177,7 +177,8 @@ class TurnRunner:
             epoch=view.epoch,
             history_seq=view.last_seq,
         )
-        if view.change is not None:
+        if view.change is not None and view.change.previous_epoch is not None:
+            # The trace shows each epoch change. The first epoch is no change.
             await self._history.add_compaction(
                 state.turn_id,
                 "epoch",

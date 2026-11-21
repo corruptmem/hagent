@@ -1,4 +1,7 @@
-"""Tests of the agent turn (task-10): prompt order, tools, limits, history.
+"""Tests of the agent turn (task-10) and the agent history (task-24).
+
+Task-10: prompt order, tools, limits. Task-24: one append-only history per
+agent, epochs, update entries, lazy compaction and ``memory.read_turn``.
 
 The models are Pydantic AI ``FunctionModel`` instances. No test calls a
 provider or a live HA instance.
@@ -28,6 +31,7 @@ from hagent_app.turns import (
 from hagent_app.turns.runner import PLACEHOLDER
 from helpers.tools import Harness, harness
 from pydantic_ai.messages import (
+    CachePoint,
     ModelMessage,
     ModelRequest,
     ModelResponse,
@@ -67,11 +71,26 @@ class Call:
     info: AgentInfo
 
     @property
-    def user_prompt(self) -> str:
+    def content(self) -> list[Any]:
         first = self.messages[0]
         assert isinstance(first, ModelRequest)
         parts = [p for p in first.parts if isinstance(p, UserPromptPart)]
-        return str(parts[0].content)
+        content = parts[0].content
+        return [content] if isinstance(content, str) else list(content)
+
+    @property
+    def history(self) -> list[str]:
+        """The history entries: the text parts before the cache point."""
+        content = self.content
+        if not any(isinstance(c, CachePoint) for c in content):
+            return []
+        end = next(i for i, c in enumerate(content) if isinstance(c, CachePoint))
+        return [str(c) for c in content[:end]]
+
+    @property
+    def user_prompt(self) -> str:
+        """The whole user prompt as text: history entries, then invocation."""
+        return "\n\n".join(c for c in self.content if isinstance(c, str))
 
     @property
     def tools(self) -> list[tuple[str, str, Any]]:
@@ -217,28 +236,29 @@ async def test_prompt_follows_section_9_5_and_prefix_is_stable(h: Harness) -> No
     assert all("." not in name for name, _, _ in one.tools)
     assert "ha__get_state" in [name for name, _, _ in one.tools]
 
-    # Parts 2, 3 and 4 in order. The index is sorted by name.
+    # The base prompt in order. The index is sorted by name.
     order = [
         "# Instructions",
         "Keep the rooms warm.",
         "# Knowledge stores",
-        "Description: My notes.",
+        "My notes.",
         "- a.md: Alpha\n- b.md",
-        "### Main file MAIN.md",
+        "## Main files",
         "Main notes.",
         "# Your rules, schedules and scopes",
         "HA level: read.",
+        "# History",
     ]
     positions = [instructions.index(marker) for marker in order]
     assert positions == sorted(positions)
 
-    # Parts 5 and 7 in the user prompt: history first, the invocation last.
-    assert "# Recent history" not in one.user_prompt
+    # Then the history of the epoch, then the invocation last.
+    assert one.history == []
+    [entry] = two.history
+    assert entry.startswith(f"### Turn {first.turn_id} | source invoke")
+    assert 'Inputs: {"sensor.t":"19.5"}' in entry
     prompt = two.user_prompt
-    assert prompt.index("# Recent history of source invoke") < prompt.index(
-        "# Invocation"
-    )
-    assert '{"sensor.t":"19.5"}' in prompt.split("# Invocation")[0]
+    assert prompt.index("### Turn") < prompt.index("# Invocation")
     invocation = prompt.split("# Invocation")[1]
     assert "Time: 2026-11-15T08:05:00+00:00" in invocation
     assert 'Inputs: {"sensor.t":"21.0"}' in invocation
@@ -270,7 +290,7 @@ async def test_recall_goes_after_history_and_before_the_invocation(
     await run.run_turn(agent, TurnInput("invoke", data={"text": "boiler"}, now=NOW))
     prompt = chat.calls[1].user_prompt
     assert (
-        prompt.index("# Recent history")
+        prompt.index("### Turn")
         < prompt.index("# Recall")
         < prompt.index("# Invocation")
     )
@@ -357,98 +377,434 @@ async def test_in_turn_compaction_clears_old_tool_results(h: Harness) -> None:
     assert all(c.result["ok"] for c in record.tool_call_records)
 
 
-# ------------------------------------------------- AC3: running summaries
+# ------------------------------------------ task-24: one history per agent
 
 
-async def test_summary_model_writes_running_summary_per_source(h: Harness) -> None:
-    agent = await make_agent(h, models=TWO_MODELS)
-    chat = Script(default=text("answer"))
-    summary = Script(default=text("SUMMARY-OF-OLD-TURNS"))
-    models = Models(chat, summary)
-    run = runner(h, models, recent_records=1, summary_batch=1)
+def _base_change(agent: Agent, **fields: Any) -> AgentDefinition:
+    data = agent.definition.to_data()
+    data.update(fields)
+    return AgentDefinition.from_json(json.dumps(data))
 
-    for i in range(3):
-        await run.run_turn(agent, TurnInput("invoke", data={"n": i}, now=NOW))
-        await run.drain()
 
-    history = TurnHistory(h.db)
-    stored = await history.summary(agent.id, "invoke")
-    assert stored is not None
-    assert stored.summary == "SUMMARY-OF-OLD-TURNS"
-    assert stored.turn_count == 2
-    # The summary model wrote it, from the two older records.
-    [request] = summary.calls
-    assert '"n":0' in request.user_prompt and '"n":1' in request.user_prompt
-    assert '"n":2' not in request.user_prompt
-    assert "running summary" in (request.info.instructions or "")
-    assert all("running summary" not in (c.info.instructions or "") for c in chat.calls)
+async def _edit(h: Harness, agent: Agent, **fields: Any) -> Agent:
+    return await h.agents.update(agent.id, _base_change(agent, **fields))
 
-    # The next prompt holds the summary plus the latest record only.
-    await run.run_turn(agent, TurnInput("invoke", data={"n": 3}, now=NOW))
-    prompt = chat.calls[-1].user_prompt
-    assert "Summary of earlier invocations (2):\nSUMMARY-OF-OLD-TURNS" in prompt
-    history_part = prompt.split("# Invocation")[0]
-    assert '"n":2' in history_part
-    assert '"n":0' not in history_part
 
-    # The trace shows the compaction and the summary that replaced the text.
-    turns = await history.list_turns(agent.id)
-    compactions = [
-        c
-        for t in turns
-        for c in (await history.get(t.id) or t).compactions
-        if c.kind == "running_summary"
+async def test_one_history_holds_every_source_in_order(h: Harness) -> None:
+    """AC1, AC2: one timeline; each entry names its source and conversation."""
+    agent = await make_agent(h)
+    chat = Script(default=text("ok"))
+    run = runner(h, Models(chat))
+    turns = [
+        TurnInput("invoke", data={"n": 1}),
+        TurnInput("assist", data={"text": "hello"}, conversation_id="c1"),
+        TurnInput("schedule", data={"n": 3}),
+        TurnInput("assist", data={"text": "other"}, conversation_id="c2"),
+        TurnInput("event", data={"n": 5}),
     ]
-    [compaction] = compactions
-    assert compaction.summary == "SUMMARY-OF-OLD-TURNS"
-    assert compaction.detail["model"]["model"] == "summary-model"
+    ids = [(await run.run_turn(agent, t)).turn_id for t in turns]
+    last = chat.calls[-1]
+    assert len(last.history) == 4
+    heads = [e.splitlines()[0] for e in last.history]
+    assert heads[0].startswith(f"### Turn {ids[0]} | source invoke |")
+    assert heads[1].startswith(f"### Turn {ids[1]} | source assist | conversation c1")
+    assert heads[2].startswith(f"### Turn {ids[2]} | source schedule |")
+    assert heads[3].startswith(f"### Turn {ids[3]} | source assist | conversation c2")
+    assert 'Request: "hello"' in last.history[1]
+    assert "Result: " in last.history[1]
+    # An Assist conversation sees what the agent did for an automation.
+    assert '"n":1' in chat.calls[1].user_prompt
 
 
-async def test_each_assist_conversation_has_its_own_summary(h: Harness) -> None:
-    agent = await make_agent(h, models=TWO_MODELS)
-    models = Models(Script(default=text("hi")), Script(default=text("CONV-1")))
-    run = runner(h, models, recent_records=1, summary_batch=1)
-    for i in range(3):
-        await run.run_turn(
-            agent, TurnInput("assist", data={"text": f"q{i}"}, conversation_id="c1")
-        )
+async def test_prefix_is_byte_identical_across_turns_of_different_sources(
+    h: Harness,
+) -> None:
+    """AC3: base prompt, tools and earlier entries do not change."""
+    agent = await make_agent(h, main=True, tools__self=True)
+    set_store(h, items=[{"path": "a.md", "version": 1}])
+    chat = Script(default=text("ok"))
+    run = runner(h, Models(chat))
+    await run.run_turn(agent, TurnInput("invoke", inputs={"s": "1"}, now=NOW))
     await run.run_turn(
-        agent, TurnInput("assist", data={"text": "other"}, conversation_id="c2")
+        agent,
+        TurnInput("assist", data={"text": "hi"}, conversation_id="c1", now=NOW),
     )
-    await run.drain()
-    history = TurnHistory(h.db)
-    one = await history.summary(agent.id, "assist:c1")
-    assert one is not None and one.summary == "CONV-1"
-    assert await history.summary(agent.id, "assist:c2") is None
-    # The second conversation does not see the first one.
-    await run.run_turn(
-        agent, TurnInput("assist", data={"text": "again"}, conversation_id="c2")
-    )
-    prompt = models.chat.calls[-1].user_prompt
-    assert "q0" not in prompt and "CONV-1" not in prompt
-    assert '"text":"other"' in prompt
+    await run.run_turn(agent, TurnInput("schedule", now=NOW + timedelta(hours=1)))
+    _, two, three = chat.calls
+    assert two.tools == three.tools
+    assert (two.info.instructions or "").encode() == (
+        three.info.instructions or ""
+    ).encode()
+    # The history of turn 3 starts with the history of turn 2, byte for byte.
+    assert len(two.history) == 1 and len(three.history) == 2
+    assert three.history[: len(two.history)] == two.history
+    prefix_two = "".join(two.history).encode()
+    assert "".join(three.history).encode().startswith(prefix_two)
+    # A cache point follows the last history entry, before the invocation.
+    content = three.content
+    assert isinstance(content[2], CachePoint)
+    assert str(content[3]).startswith("# Invocation")
 
 
-async def test_summary_defaults_to_the_chat_model(h: Harness) -> None:
-    agent = await make_agent(h)
-    chat = Script(default=text("CHAT-SUMMARY"))
+async def test_state_changes_go_into_the_history_as_update_entries(
+    h: Harness,
+) -> None:
+    """AC4, AC5: the base prompt keeps the state from the start of the epoch."""
+    agent = await make_agent(h, main=True, tools__self=True)
+    items: list[dict[str, Any]] = [{"path": "a.md", "version": 1}]
+    set_store(h, main_text="Old main.", items=items)
+    rules: list[dict[str, Any]] = []
+
+    async def list_items(agent_id: str, kind: str) -> list[dict[str, Any]]:
+        return list(rules) if kind == "rule" else []
+
+    h.agent_state.list_items = list_items  # type: ignore[method-assign]
+    chat = Script(default=text("ok"))
     models = Models(chat)
-    run = runner(h, models, recent_records=1, summary_batch=1)
-    for _ in range(3):
-        await run.run_turn(agent, TurnInput("invoke"))
-    await run.drain()
-    stored = await TurnHistory(h.db).summary(agent.id, "invoke")
-    assert stored is not None and stored.summary == "CHAT-SUMMARY"
-    assert models.summary.calls == []
+    run = runner(h, models)
+    await run.run_turn(agent, TurnInput("invoke", now=NOW))
+    base = chat.calls[0].info.instructions or ""
+    for part in ("Keep the rooms warm.", "- a.md", "Old main.", "Rules (0):"):
+        assert part in base
+    # The tools are part of the base prompt settings.
+    assert chat.calls[0].tools
+
+    rules.append({"id": "r1", "name": "warm", "enabled": True, "fires": 3})
+    items.append({"path": "b.md", "version": 1})
+    items[0] = {"path": "a.md", "version": 2}
+    set_store(h, main_text="New main.", items=items)
+    await run.run_turn(agent, TurnInput("invoke", now=NOW))
+    second = chat.calls[1]
+    assert second.info.instructions == base
+    [_turn, update] = second.history
+    assert update.startswith("### Update")
+    assert '- rule added: {"enabled":true,"id":"r1","name":"warm"}' in update
+    assert "- store notes: files added: b.md; changed: a.md" in update
+    assert "the main file MAIN.md changed" in update and "New main." in update
+    # No change, no update entry. Volatile fields never cause one.
+    rules[0] = {**rules[0], "fires": 9}
+    await run.run_turn(agent, TurnInput("invoke", now=NOW))
+    assert [e.split(" ")[1] for e in chat.calls[2].history] == [
+        "Turn",
+        "Update",
+        "Turn",
+    ]
+    # No compaction for state changes.
+    assert models.used.count("summary-model") == 0
+    epoch = await TurnHistory(h.db).current_epoch(agent.id)
+    assert epoch is not None and epoch.epoch == 1
 
 
-async def test_dry_runs_stay_out_of_the_running_history(h: Harness) -> None:
-    agent = await make_agent(h)
-    models = Models(Script(default=text("hi")))
-    run = runner(h, models, recent_records=5)
+async def test_base_change_starts_one_epoch_at_the_next_turn(h: Harness) -> None:
+    """AC6: lazy compaction, many changes between two turns cost one."""
+    agent = await make_agent(h, models=TWO_MODELS)
+    chat = Script(default=text("ok"))
+    summary = Script(default=text("EPOCH-ONE"))
+    run = runner(h, Models(chat, summary))
+    await run.run_turn(agent, TurnInput("invoke", data={"n": 1}))
+    agent = await _edit(h, agent, outputs=["input_number.a"])
+    agent = await _edit(h, agent, outputs=["input_number.b"])
+    agent = await _edit(h, agent, outputs=["input_number.c"])
+    # Nothing compacts before the next turn.
+    assert summary.calls == []
+    result = await run.run_turn(agent, TurnInput("invoke", data={"n": 2}))
+    assert len(summary.calls) == 1
+    history = TurnHistory(h.db)
+    epoch = await history.current_epoch(agent.id)
+    assert epoch is not None
+    assert epoch.epoch == 2 and epoch.reasons == ("definition",)
+    assert "input_number.c" in (chat.calls[1].info.instructions or "")
+    # A store settings change is a base change too.
+    await run.run_turn(agent, TurnInput("invoke"))
+    assert agent.private_store is not None
+    [attached] = agent.definition.knowledge
+    agent = await _edit(
+        h,
+        agent,
+        knowledge=[
+            {
+                "store_id": agent.private_store.id,
+                "access": "read_write",
+                "inject_main": not attached.inject_main,
+            }
+        ],
+    )
+    await run.run_turn(agent, TurnInput("invoke"))
+    epoch = await history.current_epoch(agent.id)
+    assert epoch is not None and epoch.reasons == ("stores",)
+    record = await history.get(result.turn_id)
+    assert record is not None and record.epoch == 2
+
+
+async def test_history_size_limit_starts_a_new_epoch(h: Harness) -> None:
+    """AC7."""
+    agent = await make_agent(h, models=TWO_MODELS)
+    summary = Script(default=text("SHORT"))
+    run = runner(h, Models(Script(default=text("ok")), summary), history_max_chars=600)
+    history = TurnHistory(h.db)
+    await run.run_turn(agent, TurnInput("invoke"))
+    epoch = await history.current_epoch(agent.id)
+    assert epoch is not None and epoch.epoch == 1
+    # One turn entry is under the limit.
+    await run.run_turn(agent, TurnInput("invoke"))
+    epoch = await history.current_epoch(agent.id)
+    assert epoch is not None and epoch.epoch == 1
+    await run.run_turn(agent, TurnInput("invoke", data={"pad": "x" * 600}))
+    await run.run_turn(agent, TurnInput("invoke"))
+    epoch = await history.current_epoch(agent.id)
+    assert epoch is not None and epoch.epoch == 2 and epoch.reasons == ("size",)
+    assert len(summary.calls) == 1
+
+
+async def test_new_epoch_starts_with_summary_and_latest_messages(h: Harness) -> None:
+    """AC8: summary, carried conversation messages, and the trace."""
+    agent = await make_agent(h, models=TWO_MODELS)
+    chat = Script(default=text("ok"))
+    summary = Script(default=text("WHAT HAPPENED"))
+    run = runner(h, Models(chat, summary), carry_conversations=2, carry_messages=2)
+    for t in [
+        TurnInput("assist", data={"text": "c1-q1"}, conversation_id="c1"),
+        TurnInput("assist", data={"text": "c1-q2"}, conversation_id="c1"),
+        TurnInput("assist", data={"text": "c1-q3"}, conversation_id="c1"),
+        TurnInput("invoke", data={"n": "auto"}),
+        TurnInput("assist", data={"text": "c2-q1"}, conversation_id="c2"),
+        TurnInput("assist", data={"text": "c3-q1"}, conversation_id="c3"),
+    ]:
+        await run.run_turn(agent, t)
+    agent = await _edit(h, agent, outputs=["input_number.a"])
+    result = await run.run_turn(agent, TurnInput("invoke", data={"n": "next"}))
+    entries = chat.calls[-1].history
+    assert entries[0].startswith("### Summary of epoch 1")
+    assert "Epoch 2 started: definition." in entries[0]
+    assert "WHAT HAPPENED" in entries[0]
+    carried = "\n".join(entries[1:])
+    # The two latest conversations, the two latest messages of each.
+    assert "c3-q1" in carried and "c2-q1" in carried
+    assert "c1-q" not in carried and '"auto"' not in carried
+    # The summary request held the whole old epoch.
+    [request] = summary.calls
+    assert "c1-q1" in request.user_prompt and '"auto"' in request.user_prompt
+    # The trace of the turn shows the epoch change, its reason and summary.
+    record = await TurnHistory(h.db).get(result.turn_id)
+    assert record is not None
+    [change] = [c for c in record.compactions if c.kind == "epoch"]
+    assert change.summary == "WHAT HAPPENED"
+    assert change.detail["reasons"] == ["definition"]
+    assert change.detail["epoch"] == 2
+    assert change.detail["model"] == "openai/summary-model"
+
+
+async def test_instruction_change_queues_one_review(h: Harness) -> None:
+    """AC9, AC10, AC11."""
+    agent = await make_agent(h, models=TWO_MODELS)
+    summary = Script(default=text("S"))
+    run = runner(h, Models(Script(default=text("ok")), summary))
+    reviews: list[tuple[str, Mapping[str, Any]]] = []
+
+    async def review(agent_id: str, data: Mapping[str, Any]) -> None:
+        reviews.append((agent_id, data))
+
+    run.epochs.review = review
+    await run.run_turn(agent, TurnInput("invoke"))
+    v1 = agent.version
+    agent = await _edit(h, agent, instructions="Keep the rooms cool.")
+    agent = await _edit(h, agent, instructions="Keep the rooms cooler.")
+    await run.run_turn(agent, TurnInput("invoke"))
+    assert reviews == [
+        (
+            agent.id,
+            {
+                "review": {
+                    "reason": "instructions_changed",
+                    "old_version": v1,
+                    "new_version": agent.version,
+                    "epoch": 2,
+                }
+            },
+        )
+    ]
+    assert "the instructions of the agent changed" in summary.calls[0].user_prompt
+    # Rules, schedules and subscriptions are not touched.
+    assert all(c[0] == "list_items" for c in h.agent_state.calls)
+    # A change of another field queues no review.
+    agent = await _edit(h, agent, budget={"max_tool_calls": 7})
+    await run.run_turn(agent, TurnInput("invoke"))
+    assert len(reviews) == 1
+    # A restore of an earlier version with other instructions counts.
+    agent = await h.agents.restore(agent.id, v1)
+    await run.run_turn(agent, TurnInput("invoke"))
+    assert len(reviews) == 2
+    assert reviews[1][1]["review"]["new_version"] == agent.version
+    epoch = await TurnHistory(h.db).current_epoch(agent.id)
+    assert epoch is not None and "instructions" in epoch.reasons
+
+
+async def test_concurrent_turns_get_into_the_history_in_finish_order(
+    h: Harness,
+) -> None:
+    """AC12: both turns get in, in finish order; one compaction at a time."""
+    agent = await make_agent(h, models=TWO_MODELS)
+    release = asyncio.Event()
+    summaries = {"running": 0, "max": 0, "count": 0}
+
+    async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        prompt = str(messages[0].parts[-1].content)
+        if "slow" in prompt:
+            await release.wait()
+        return ModelResponse(parts=[TextPart("ok")])
+
+    async def summarize(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        summaries["running"] += 1
+        summaries["count"] += 1
+        summaries["max"] = max(summaries["max"], summaries["running"])
+        await asyncio.sleep(0.05)
+        summaries["running"] -= 1
+        return ModelResponse(parts=[TextPart("S")])
+
+    def models(ref: ModelRef, agent_id: str) -> Model:
+        if ref.model == "summary-model":
+            return FunctionModel(summarize)
+        return FunctionModel(respond)
+
+    history = TurnHistory(h.db)
+    run = TurnRunner(lambda: h.executor, history, models)
+    await run.run_turn(agent, TurnInput("invoke", data={"n": "first"}))
+    slow = asyncio.create_task(
+        run.run_turn(agent, TurnInput("invoke", data={"slow": 1}))
+    )
+    await asyncio.sleep(0.05)
+    fast = await run.run_turn(agent, TurnInput("schedule", data={"fast": 1}))
+    release.set()
+    late = await slow
+    epoch = await history.current_epoch(agent.id)
+    assert epoch is not None
+    entries = await history.entries(agent.id, epoch.epoch)
+    assert [e.turn_id for e in entries][-2:] == [fast.turn_id, late.turn_id]
+
+    # Concurrent turns after a base change: one compaction.
+    agent = await _edit(h, agent, outputs=["input_number.a"])
+    await asyncio.gather(
+        *(run.run_turn(agent, TurnInput("invoke", data={"k": i})) for i in range(3))
+    )
+    assert summaries["count"] == 1 and summaries["max"] == 1
+    epoch = await history.current_epoch(agent.id)
+    assert epoch is not None and epoch.epoch == 2
+    assert len(await history.entries(agent.id, 2)) == 4
+
+
+async def test_a_turn_that_finishes_during_compaction_is_not_lost(
+    h: Harness,
+) -> None:
+    """AC12: an entry added to the old epoch during the summary moves on."""
+    agent = await make_agent(h, models=TWO_MODELS)
+    history = TurnHistory(h.db)
+    run = runner(h, Models(Script(default=text("ok"))))
+    await run.run_turn(agent, TurnInput("invoke"))
+    lagging = await run.run_turn(agent, TurnInput("invoke", data={"late": 1}))
+    epoch = await history.current_epoch(agent.id)
+    assert epoch is not None
+    entries = await history.entries(agent.id, 1)
+    # The summary covers only the first entry; the second arrived later.
+    from hagent_app.turns.history import NewEntry  # noqa: PLC0415
+
+    new = EpochRecordFactory.next(epoch)
+    written = await history.create_epoch(
+        new, [NewEntry("summary", "SUMMARY")], after_seq=entries[0].seq
+    )
+    assert [e.kind for e in written] == ["summary", "turn"]
+    assert written[1].turn_id == lagging.turn_id
+    assert await history.entries(agent.id, 1) == entries[:1]
+
+
+class EpochRecordFactory:
+    """Builds the next epoch record from the current one."""
+
+    @staticmethod
+    def next(current: Any) -> Any:
+        from dataclasses import replace  # noqa: PLC0415
+
+        return replace(current, epoch=current.epoch + 1, reasons=("manual",))
+
+
+async def test_dry_runs_never_change_the_history(h: Harness) -> None:
+    """AC13: no entry, no epoch, no compaction, no review."""
+    agent = await make_agent(h, models=TWO_MODELS)
+    summary = Script(default=text("S"))
+    chat = Script(default=text("hi"))
+    run = runner(h, Models(chat, summary))
+    reviews: list[Any] = []
+
+    async def review(agent_id: str, data: Mapping[str, Any]) -> None:
+        reviews.append(data)
+
+    run.epochs.review = review
+    history = TurnHistory(h.db)
     await run.run_turn(agent, TurnInput("invoke", data={"t": "dry"}, dry_run=True))
+    assert await history.current_epoch(agent.id) is None
     await run.run_turn(agent, TurnInput("invoke", data={"t": "real"}))
-    assert "# Recent history" not in models.chat.calls[-1].user_prompt
+    agent = await _edit(h, agent, instructions="New instructions.")
+    await run.run_turn(agent, TurnInput("invoke", data={"t": "dry2"}, dry_run=True))
+    # The test turn used the new instructions, and saw the real history.
+    dry = chat.calls[-1]
+    assert "New instructions." in (dry.info.instructions or "")
+    assert any('"real"' in e for e in dry.history)
+    assert summary.calls == [] and reviews == []
+    epoch = await history.current_epoch(agent.id)
+    assert epoch is not None and epoch.epoch == 1
+    entries = await history.entries(agent.id, 1)
+    assert len(entries) == 1 and '"dry' not in entries[0].text
+    await run.run_turn(agent, TurnInput("invoke"))
+    assert '"dry' not in chat.calls[-1].user_prompt
+
+
+async def test_manual_epoch_on_request(h: Harness) -> None:
+    """AC16: the internal function for the manual compaction (task-23)."""
+    agent = await make_agent(h, models=TWO_MODELS)
+    summary = Script(default=text("MANUAL"))
+    run = runner(h, Models(Script(default=text("ok")), summary))
+    await run.run_turn(
+        agent, TurnInput("assist", data={"text": "q"}, conversation_id="c")
+    )
+    change = await run.start_epoch(agent)
+    assert change.epoch == 2 and change.reasons == ("manual",)
+    assert change.summary == "MANUAL"
+    entries = await TurnHistory(h.db).entries(agent.id, 2)
+    assert [e.kind for e in entries] == ["summary", "message"]
+
+    # A failed summary raises, and the history does not change.
+    def down(_call: Call) -> ModelResponse:
+        msg = "summary model down"
+        raise RuntimeError(msg)
+
+    summary.default = down
+    with pytest.raises(RuntimeError, match="summary model down"):
+        await run.start_epoch(agent)
+    epoch = await TurnHistory(h.db).current_epoch(agent.id)
+    assert epoch is not None and epoch.epoch == 2
+
+
+async def test_summary_failure_on_a_base_change_still_starts_the_epoch(
+    h: Harness,
+) -> None:
+    agent = await make_agent(h, models=TWO_MODELS)
+
+    def broken(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        msg = "summary model down"
+        raise RuntimeError(msg)
+
+    def models(ref: ModelRef, agent_id: str) -> Model:
+        if ref.model == "summary-model":
+            return FunctionModel(broken)
+        return FunctionModel(lambda _m, _i: ModelResponse(parts=[TextPart("ok")]))
+
+    run = TurnRunner(lambda: h.executor, TurnHistory(h.db), models)
+    await run.run_turn(agent, TurnInput("invoke"))
+    agent = await _edit(h, agent, instructions="Other.")
+    result = await run.run_turn(agent, TurnInput("invoke"))
+    assert result.ok
+    epoch = await TurnHistory(h.db).current_epoch(agent.id)
+    assert epoch is not None and epoch.epoch == 2
+    assert epoch.summary is None and "summary model down" in (epoch.summary_error or "")
 
 
 # ------------------------------------------------------ AC4: main files
@@ -632,11 +988,12 @@ async def test_history_search_sees_only_the_agents_own_turns(h: Harness) -> None
     one = await make_agent(h)
     two = await make_agent(h)
     run = runner(h, Models(Script(default=text("boiler is fine"))))
-    await run.run_turn(one, TurnInput("invoke", data={"q": "boiler"}))
+    result = await run.run_turn(one, TurnInput("invoke", data={"q": "boiler"}))
     history = TurnHistory(h.db)
     found = await history.search(one.id, "boiler", {}, 10)
     assert len(found) == 1
-    assert found[0]["result"] == "boiler is fine"
+    assert found[0]["kind"] == "turn" and found[0]["turn_id"] == result.turn_id
+    assert "boiler is fine" in found[0]["text"]
     assert await history.search(two.id, "boiler", {}, 10) == []
     # LIKE wildcards in the query match only themselves.
     assert await history.search(one.id, "%", {}, 10) == []
@@ -655,6 +1012,19 @@ class FakeIndex:
         self, agent_id: str, conversation_id: str, record: Mapping[str, Any]
     ) -> None:
         self.calls.append(("conversation", agent_id, conversation_id))
+
+    async def index_record(  # noqa: PLR0913
+        self,
+        agent_id: str,
+        record_id: str,
+        text: str,
+        *,
+        kind: str,
+        source: str | None = None,
+        conversation_id: str | None = None,
+        at: str | None = None,
+    ) -> None:
+        self.calls.append((kind, agent_id, record_id))
 
     async def search_history(
         self, agent_id: str, query: str, filters: Mapping[str, Any], limit: int
@@ -718,31 +1088,6 @@ async def test_rule_state_changes_do_not_break_the_stable_prefix(h: Harness) -> 
     instructions = one.info.instructions or ""
     assert '"name":"a rule"' in instructions
     assert "last_run" not in instructions
-
-
-async def test_summary_does_not_skip_a_running_turn(h: Harness) -> None:
-    agent = await make_agent(h, models=TWO_MODELS)
-    models = Models(Script(default=text("ok")), Script(default=text("SUM")))
-    run = runner(h, models, recent_records=1, summary_batch=1)
-    history = TurnHistory(h.db)
-    # An older turn of the same source that still runs.
-    await history.begin(
-        turn_id="old",
-        agent_id=agent.id,
-        agent_version=agent.version,
-        invocation_id=None,
-        source="invoke",
-        conversation_id=None,
-        dry_run=False,
-        input_data={},
-        instructions_sha256="x",
-        prompt="",
-    )
-    for _ in range(3):
-        await run.run_turn(agent, TurnInput("invoke"))
-    await run.drain()
-    assert await history.summary(agent.id, "invoke") is None
-    assert models.summary.calls == []
 
 
 async def test_component_start_fails_turns_from_the_last_run(

@@ -56,6 +56,9 @@ ADMIN_LOCK_APPROVAL = {
 
 # Regressions for review-8 (security review of task-8). Each one was a
 # working bypass before the fix.
+# A turn of another agent, for memory.read_turn.
+OTHER_TURN = "a" * 32
+
 REVIEW_8_CASES = [
     # Finding 1: a cross-domain service with unscoped selectors in its data.
     Case(
@@ -645,6 +648,11 @@ CASES = [
     ),
     Case("memory.search", {"query": "heating"}, "tool_off", {"tools__memory": False}),
     Case("memory.rule_stats", {"rule_id": "r1"}, "not_owner", setup="other_owner"),
+    # A turn of another agent: the owner check fails before any read.
+    Case("memory.read_turn", {"turn_id": OTHER_TURN}, "not_owner", setup="other_owner"),
+    # A turn that does not exist looks the same as another agent's turn.
+    Case("memory.read_turn", {"turn_id": "0" * 32}, "not_owner"),
+    Case("memory.read_turn", {"turn_id": "../x"}, "invalid_arguments"),
     # self
     Case("self.list", {"kind": "rule"}, "tool_off"),
     Case(
@@ -783,6 +791,7 @@ async def _agent_for(h: Harness, case: Case) -> Agent:
         h.history.rule_owner = boom  # type: ignore[method-assign]
     if case.setup == "other_owner":
         h.history.owners["r1"] = "another-agent"
+        h.history.owners[OTHER_TURN] = "another-agent"
         h.agent_state.owners["r1"] = "another-agent"
     if case.setup == "own_item":
         h.agent_state.owners["s1"] = agent.id
@@ -924,6 +933,10 @@ async def test_memory_and_self_use_the_invocation_agent(h: Harness) -> None:
     h.agent_state.owners["r1"] = agent.id
     assert (await h.call(agent, "memory.search", {"query": "q"})).ok
     assert (await h.call(agent, "memory.rule_stats", {"rule_id": "r1"})).ok
+    h.history.owners["b" * 32] = agent.id
+    read = await h.call(agent, "memory.read_turn", {"turn_id": "b" * 32})
+    assert read.ok and read.data == {"turn_id": "b" * 32}
+    assert ("read_turn", agent.id, "b" * 32) in h.history.calls
     assert (await h.call(agent, "self.delete", {"kind": "rule", "item_id": "r1"})).ok
     agent_ids = {call[1] for call in h.store_calls()}
     assert agent_ids == {agent.id}

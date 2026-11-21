@@ -11,9 +11,9 @@ class TurnsConfig:
 
     - ``tool_result_max_chars``: the model receives at most this many
       characters of one tool result. History keeps the full result.
-    - ``history_max_chars``: the size limit of an epoch: the base prompt
-      plus its history entries. At the start of the next turn after the
-      epoch reaches it, a new epoch starts.
+    - ``history_max_chars``: the size limit of the history of an epoch:
+      the sum of the text lengths of its entries. At the start of the next
+      turn after the history reaches it, a new epoch starts.
     - ``record_max_chars``: the maximum length of one turn entry or update
       entry in the history.
     - ``message_max_chars``: the maximum length of the entry of a

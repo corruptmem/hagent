@@ -426,16 +426,18 @@ class TurnHistory:
 
         return await self.db.run(run)
 
-    async def entries_size(self, agent_id: str, epoch: int) -> int:
-        """The sum of the text lengths of the entries of one epoch."""
+    async def entries_size(self, agent_id: str, epoch: int) -> tuple[int, int]:
+        """The text length of the entries of one epoch: all, and the part
+        that turns and updates added after the start of the epoch."""
         row = await self.db.run(
             lambda c: c.execute(
-                "SELECT COALESCE(SUM(LENGTH(text)), 0) FROM history_entries"
-                " WHERE agent_id = ? AND epoch = ?",
+                "SELECT COALESCE(SUM(LENGTH(text)), 0), COALESCE(SUM(CASE WHEN"
+                " kind IN ('turn', 'update') THEN LENGTH(text) END), 0)"
+                " FROM history_entries WHERE agent_id = ? AND epoch = ?",
                 (agent_id, epoch),
             ).fetchone()
         )
-        return int(row[0])
+        return int(row[0]), int(row[1])
 
     async def append_entry(self, agent_id: str, entry: NewEntry) -> HistoryEntry | None:
         """Add one entry to the end of the current epoch of the agent.
