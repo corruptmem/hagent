@@ -130,9 +130,15 @@ class ManageReader(Protocol):
         ...
 
     async def search_history(
-        self, agent_id: str, query: str, filters: Mapping[str, Any], limit: int
+        self,
+        agent_id: str,
+        query: str,
+        filters: Mapping[str, Any],
+        limit: int,
+        charge_agent_id: str,
     ) -> list[dict[str, Any]]:
-        """Search the history of one agent."""
+        """Search the history of one agent. The search costs count towards
+        ``charge_agent_id``, the agent that searches."""
         ...
 
     async def read_turn(self, agent_id: str, turn_id: str) -> dict[str, Any]:
@@ -262,6 +268,17 @@ def page(items: list[dict[str, Any]], limit: int) -> dict[str, Any]:
     data: dict[str, Any] = {"items": items[:limit], "total": len(items)}
     if len(items) > limit:
         data["truncated"] = True
+    return data
+
+
+def page_more(items: list[dict[str, Any]], limit: int) -> dict[str, Any]:
+    """The first ``limit`` items of a query that read ``limit + 1`` rows.
+
+    It has no total count. ``more: true`` says that older items exist.
+    """
+    data: dict[str, Any] = {"items": items[:limit]}
+    if len(items) > limit:
+        data["more"] = True
     return data
 
 
@@ -576,7 +593,7 @@ class ListInvocations(ManageTool):
         filters = args.model_dump(exclude={"limit"})
         # One more than the limit, to know if there are more.
         filters["limit"] = args.limit + 1
-        return page(await reader.list_invocations(filters), args.limit)
+        return page_more(await reader.list_invocations(filters), args.limit)
 
 
 class InvocationArgs(Args):
@@ -633,7 +650,7 @@ class SearchHistory(ManageTool):
             exclude={"agent_id", "query", "limit"}, exclude_none=True
         )
         hits = await reader.search_history(
-            args.agent_id, args.query, filters, args.limit
+            args.agent_id, args.query, filters, args.limit, ctx.agent.id
         )
         return page(hits, args.limit)
 
@@ -776,7 +793,7 @@ class ReadAudit(ManageTool):
     ) -> dict[str, Any]:
         filters = args.model_dump(exclude={"limit"})
         filters["limit"] = args.limit + 1
-        return page(await reader.audit(filters), args.limit)
+        return page_more(await reader.audit(filters), args.limit)
 
 
 # -------------------------------------------------------------- approvals
@@ -812,7 +829,7 @@ class ListApprovals(ManageTool):
         self, reader: ManageReader, ctx: ToolContext, args: ApprovalsArgs
     ) -> dict[str, Any]:
         items = await reader.list_approvals(args.status, args.agent_id, args.limit + 1)
-        return page(items, args.limit)
+        return page_more(items, args.limit)
 
 
 class ApprovalArgs(Args):

@@ -15,15 +15,18 @@ each manage tool through the wired executor. They prove:
 from __future__ import annotations
 
 import json
+import sqlite3
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from hagent_app.agents import Agent, AgentReader, AgentsComponent, AgentService
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.app import App, default_components
+from hagent_app.backtest import store as backtest_store
 from hagent_app.config import Config
 from hagent_app.knowledge import KnowledgeComponent
 from hagent_app.link import LinkComponent
@@ -37,6 +40,7 @@ from hagent_app.tools.manage import (
     ManageReader,
     fit,
     page,
+    page_more,
 )
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
@@ -310,9 +314,7 @@ async def test_inspect_and_rule_tools_return_lists(running: Running) -> None:
         ("manage.list_rules", {"agent_id": other.id}),
         ("manage.list_backtests", {"agent_id": other.id, "rule_id": UNKNOWN}),
         ("manage.list_trials", {"agent_id": other.id, "rule_id": UNKNOWN}),
-        ("manage.list_invocations", {"agent_id": other.id}),
         ("manage.list_stores", {}),
-        ("manage.list_approvals", {"status": "pending"}),
         ("manage.search_history", {"agent_id": other.id, "query": "hall"}),
     ]
     for tool, args in calls:
@@ -320,6 +322,13 @@ async def test_inspect_and_rule_tools_return_lists(running: Running) -> None:
         assert result.ok, (tool, result.error)
         assert isinstance(result.data["items"], list), tool
         assert "total" in result.data
+    for tool, args in (
+        ("manage.list_invocations", {"agent_id": other.id}),
+        ("manage.list_approvals", {"status": "pending"}),
+    ):
+        result = await running.call(admin, tool, args)
+        assert result.ok, (tool, result.error)
+        assert result.data == {"items": []}, tool
     result = await running.call(admin, "manage.list_schedules", {})
     assert result.ok, result.error
     assert set(result.data) >= {"items", "runs", "events"}
@@ -460,6 +469,11 @@ def test_page_marks_a_cut_list() -> None:
     assert page([{"a": 1}], 5) == {"items": [{"a": 1}], "total": 1}
 
 
+def test_page_more_has_no_total() -> None:
+    assert page_more([{"a": 1}, {"a": 2}], 1) == {"items": [{"a": 1}], "more": True}
+    assert page_more([{"a": 1}], 1) == {"items": [{"a": 1}]}
+
+
 def test_fit_clips_text_then_cuts_lists() -> None:
     small = {"text": "x" * 3000}
     clipped = fit(small)
@@ -515,3 +529,269 @@ async def test_manage_approval_ref_holds_the_call(h: Harness) -> None:
     assert h.manage.calls == []
     result = await h.call(agent, "manage.list_agents", {})
     assert result.ok, result.error
+
+
+# ------------------------------------------------------------ seeded data
+
+
+async def _sql(db: Database, statement: str, *args: Any) -> None:
+    def run(conn: sqlite3.Connection) -> None:
+        conn.execute(statement, args)
+
+    await db.run(run)
+
+
+async def _seed(running: Running, other: Agent) -> dict[str, str]:
+    """A rule with a backtest and a trial, an invocation with a turn whose
+    input and request hold the API key, and a pending approval request."""
+    ctx = ToolContext(other, invocation_id=None)
+    executor = running.tools.executor()
+    created = await executor.execute(
+        ctx,
+        "self.create",
+        {
+            "kind": "rule",
+            "spec": {
+                "name": "probe",
+                "match": "{{ true }}",
+                "action": {"type": "template", "template": "on"},
+            },
+        },
+    )
+    assert created.ok, created.error
+    rule_id = created.data["id"]
+    ids = {
+        "rule": rule_id,
+        "backtest": "b" * 32,
+        "invocation": "c" * 32,
+        "turn": "d" * 32,
+        "approval": "e" * 32,
+    }
+    now = datetime.now(UTC).isoformat()
+
+    def backtest(conn: sqlite3.Connection) -> None:
+        backtest_store.insert_backtest(
+            conn,
+            ids["backtest"],
+            agent_id=other.id,
+            rule_id=rule_id,
+            version=1,
+            agent_version=other.version,
+            since=now,
+            until=now,
+            max_cases=None,
+        )
+
+    await running.db.run(backtest)
+    await _sql(
+        running.db,
+        "INSERT INTO invocations (id, agent_id, queue_key, source, source_key,"
+        " dry_run, request, created_at, started_at, finished_at, status, path,"
+        " result, agent_version, turn_id, cost_pusd)"
+        " VALUES (?, ?, ?, 'invoke', 'invoke', 0, ?, ?, ?, ?, 'ok', 'agent_turn',"
+        " ?, ?, ?, 0)",
+        ids["invocation"],
+        other.id,
+        other.id,
+        json.dumps({"data": {"note": f"key {KEY}"}}),
+        now,
+        now,
+        now,
+        json.dumps("done"),
+        other.version,
+        ids["turn"],
+    )
+    await _sql(
+        running.db,
+        "INSERT INTO turns (id, agent_id, agent_version, invocation_id, source,"
+        " source_key, dry_run, started_at, finished_at, status, input,"
+        " instructions_sha256, prompt, result, messages, requests, tool_calls,"
+        " input_tokens, cache_read_tokens, output_tokens) VALUES"
+        " (?, ?, ?, ?, 'invoke', 'invoke', 0, ?, ?, 'ok', ?, 'x', 'prompt',"
+        " ?, '[]', 1, 0, 10, 0, 5)",
+        ids["turn"],
+        other.id,
+        other.version,
+        ids["invocation"],
+        now,
+        now,
+        json.dumps({"text": f"the hall key is {KEY}"}),
+        json.dumps("done"),
+    )
+    await _sql(
+        running.db,
+        "INSERT INTO rule_trials (id, agent_id, rule_id, version, invocation_id,"
+        " created_at, status, rule_result, agent_result, cost_pusd)"
+        " VALUES (?, ?, ?, 1, ?, ?, 'agreed', '1', '1', 5)",
+        "f" * 32,
+        other.id,
+        rule_id,
+        ids["invocation"],
+        now,
+    )
+    await _sql(
+        running.db,
+        "INSERT INTO approval_requests (id, created_at, expires_at, agent_id,"
+        " agent_version, invocation_id, tool, summary, request, approvers, status)"
+        " VALUES (?, ?, ?, ?, ?, ?, 'ha.call_service', 'Agent asks.', ?, '[]',"
+        " 'pending')",
+        ids["approval"],
+        now,
+        now,
+        other.id,
+        other.version,
+        ids["invocation"],
+        json.dumps({"domain": "light", "service": "turn_on"}),
+    )
+    return ids
+
+
+async def test_detail_tools_read_seeded_data(running: Running) -> None:
+    admin, other = await _setup(running)
+    other = await running.agents.get(other.id)
+    data = other.definition.to_data()
+    data["tools"]["self"] = True
+    other = await running.agents.update(
+        other.id, AgentDefinition.from_json(json.dumps(data))
+    )
+    ids = await _seed(running, other)
+    agent_id = other.id
+
+    result = await running.call(
+        admin, "manage.get_rule", {"agent_id": agent_id, "rule_id": ids["rule"]}
+    )
+    assert result.ok, result.error
+    assert result.data["spec_version"] == 1
+    assert result.data["spec"]["name"] == "probe"
+    result = await running.call(
+        admin,
+        "manage.get_rule",
+        {"agent_id": agent_id, "rule_id": ids["rule"], "version": 7},
+    )
+    assert result.error_code == "version_not_found"
+    result = await running.call(admin, "manage.list_rules", {"agent_id": agent_id})
+    assert [r["id"] for r in result.data["items"]] == [ids["rule"]]
+
+    result = await running.call(
+        admin,
+        "manage.list_backtests",
+        {"agent_id": agent_id, "rule_id": ids["rule"]},
+    )
+    assert [b["id"] for b in result.data["items"]] == [ids["backtest"]]
+    result = await running.call(
+        admin,
+        "manage.get_backtest",
+        {"agent_id": agent_id, "backtest_id": ids["backtest"]},
+    )
+    assert result.ok, result.error
+    assert result.data["rule_id"] == ids["rule"]
+    result = await running.call(
+        admin, "manage.list_trials", {"agent_id": agent_id, "rule_id": ids["rule"]}
+    )
+    assert [t["status"] for t in result.data["items"]] == ["agreed"]
+
+    # Another agent's ID never reads this agent's backtest.
+    result = await running.call(
+        admin,
+        "manage.get_backtest",
+        {"agent_id": admin.id, "backtest_id": ids["backtest"]},
+    )
+    assert result.error_code == "backtest_not_found"
+
+    result = await running.call(
+        admin, "manage.get_trace", {"invocation_id": ids["invocation"]}
+    )
+    assert result.ok, result.error
+    assert result.data["invocation"]["id"] == ids["invocation"]
+    result = await running.call(
+        admin, "manage.read_turn", {"agent_id": agent_id, "turn_id": ids["turn"]}
+    )
+    assert result.ok, result.error
+    assert result.data["turn_id"] == ids["turn"]
+    # The turn belongs to another agent than the one named.
+    result = await running.call(
+        admin, "manage.read_turn", {"agent_id": admin.id, "turn_id": ids["turn"]}
+    )
+    assert result.error_code == "turn_not_found"
+
+    result = await running.call(
+        admin, "manage.get_approval", {"request_id": ids["approval"]}
+    )
+    assert result.ok, result.error
+    assert result.data["status"] == "pending"
+    assert result.data["answers"] == []
+    result = await running.call(admin, "manage.list_approvals", {})
+    assert [a["id"] for a in result.data["items"]] == [ids["approval"]]
+
+
+async def test_history_and_trace_never_show_a_key(running: Running) -> None:
+    admin, other = await _setup(running)
+    data = other.definition.to_data()
+    data["tools"]["self"] = True
+    other = await running.agents.update(
+        other.id, AgentDefinition.from_json(json.dumps(data))
+    )
+    ids = await _seed(running, other)
+    calls: list[tuple[str, dict[str, Any]]] = [
+        ("manage.get_trace", {"invocation_id": ids["invocation"]}),
+        ("manage.read_turn", {"agent_id": other.id, "turn_id": ids["turn"]}),
+        ("manage.list_invocations", {"agent_id": other.id}),
+        ("manage.list_invocations", {"query": "hall"}),
+        ("manage.search_history", {"agent_id": other.id, "query": "hall"}),
+    ]
+    for tool, args in calls:
+        result = await running.call(admin, tool, args)
+        assert result.ok, (tool, result.error)
+        assert KEY not in json.dumps(result.data), tool
+    result = await running.call(
+        admin, "manage.get_trace", {"invocation_id": ids["invocation"]}
+    )
+    assert "[redacted]" in json.dumps(result.data)
+
+
+async def test_history_search_charges_the_searching_agent(
+    running: Running, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    admin, other = await _setup(running)
+    history = running.knowledge.history
+    assert history is not None
+    index = history._index
+    charged: list[str | None] = []
+    original = index.search
+
+    async def spy(*args: Any, charge_agent_id: str | None = None, **kw: Any) -> Any:
+        charged.append(charge_agent_id)
+        return await original(*args, charge_agent_id=charge_agent_id, **kw)
+
+    monkeypatch.setattr(index, "search", spy)
+    result = await running.call(
+        admin, "manage.search_history", {"agent_id": other.id, "query": "hall"}
+    )
+    assert result.ok, result.error
+    assert charged == [admin.id]
+
+
+def test_choices_match_the_api_constants() -> None:
+    from hagent_app.approvals.api import STATUSES  # noqa: PLC0415
+    from hagent_app.inspection.api import INVOCATION_STATUSES, PATHS  # noqa: PLC0415
+    from hagent_app.tools.manage import ApprovalsArgs, InvocationsArgs  # noqa: PLC0415
+
+    def choices(model: Any, name: str) -> set[str]:
+        annotation = model.model_fields[name].annotation
+        (literal, _none) = get_args(annotation)
+        return set(get_args(literal))
+
+    assert choices(InvocationsArgs, "status") == INVOCATION_STATUSES
+    assert choices(InvocationsArgs, "path") == PATHS
+    assert choices(ApprovalsArgs, "status") == STATUSES
+
+
+async def test_manage_redacts_the_same_secrets_as_inspect(running: Running) -> None:
+    from hagent_app.inspection import InspectComponent  # noqa: PLC0415
+
+    await running.settings.service().set_key("openai", KEY)
+    await running.settings.service().set_key("openrouter", OTHER_KEY)
+    inspect = next(
+        c for c in running.app._components if isinstance(c, InspectComponent)
+    )
+    assert set(running.manage.secrets()) == set(inspect.secrets())

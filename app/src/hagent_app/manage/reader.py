@@ -258,10 +258,18 @@ class ManageComponent:
     # ---------------------------------------------------------- history
 
     async def search_history(
-        self, agent_id: str, query: str, filters: Mapping[str, Any], limit: int
+        self,
+        agent_id: str,
+        query: str,
+        filters: Mapping[str, Any],
+        limit: int,
+        charge_agent_id: str,
     ) -> list[dict[str, Any]]:
         await self._require_agent(agent_id)
-        return await self._history.search(agent_id, query, filters, limit)
+        # The query embedding counts towards the agent that searches.
+        return await self._history.search(
+            agent_id, query, filters, limit, charge_agent_id=charge_agent_id
+        )
 
     async def read_turn(self, agent_id: str, turn_id: str) -> dict[str, Any]:
         found = await self._history.read_turn(agent_id, turn_id)

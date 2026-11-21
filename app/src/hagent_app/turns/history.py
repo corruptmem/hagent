@@ -138,9 +138,19 @@ class HistoryIndex(Protocol):
         ...
 
     async def search_history(
-        self, agent_id: str, query: str, filters: Mapping[str, Any], limit: int
+        self,
+        agent_id: str,
+        query: str,
+        filters: Mapping[str, Any],
+        limit: int,
+        *,
+        charge_agent_id: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Search the history of one agent."""
+        """Search the history of one agent.
+
+        The query embedding counts towards ``charge_agent_id``, or towards
+        ``agent_id`` if it is ``None``.
+        """
         ...
 
 
@@ -709,11 +719,24 @@ class TurnHistory:
     # ------------------------------------------------ HistoryStore protocol
 
     async def search(
-        self, agent_id: str, query: str, filters: Mapping[str, Any], limit: int
+        self,
+        agent_id: str,
+        query: str,
+        filters: Mapping[str, Any],
+        limit: int,
+        *,
+        charge_agent_id: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Search the history of one agent (the ``memory.search`` tool)."""
+        """Search the history of one agent (the ``memory.search`` tool).
+
+        The query embedding counts towards ``charge_agent_id``, or towards
+        ``agent_id`` if it is ``None``. ``manage.search_history`` charges
+        the agent that searches, not the agent whose history it reads.
+        """
         if self.index is not None:
-            return await self.index.search_history(agent_id, query, filters, limit)
+            return await self.index.search_history(
+                agent_id, query, filters, limit, charge_agent_id=charge_agent_id
+            )
 
         def run(conn: sqlite3.Connection) -> list[dict[str, Any]]:
             pattern = "%" + _escape_like(query) + "%"
