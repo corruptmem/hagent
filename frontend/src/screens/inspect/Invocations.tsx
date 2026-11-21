@@ -1,11 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { invocationsQuery } from "../../api/queries";
 import type { InvocationFilters } from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
-import { AgentSelect } from "./common";
-import { formatUsd, useAgentNames, when } from "./format";
+import { AgentLink, AgentSelect, InvocationLink } from "./common";
+import { useScopedAgent } from "./scope";
+import { formatUsd, when } from "./format";
 import {
   EmptyState,
   Loading,
@@ -15,6 +15,24 @@ import {
 } from "../../components/ui";
 
 const PATHS = ["rule", "agent_turn", "fallback"];
+// The browser keeps the choice to show the token columns.
+const TOKEN_COLUMNS_KEY = "hagent.inspect.tokenColumns";
+
+function readTokenColumns(): boolean {
+  try {
+    return window.localStorage.getItem(TOKEN_COLUMNS_KEY) !== "hidden";
+  } catch {
+    return true;
+  }
+}
+
+function writeTokenColumns(show: boolean): void {
+  try {
+    window.localStorage.setItem(TOKEN_COLUMNS_KEY, show ? "shown" : "hidden");
+  } catch {
+    // No storage (private mode): the choice lasts until the page reloads.
+  }
+}
 const STATUSES = ["queued", "running", "ok", "fallback", "error", "cancelled"];
 
 /**
@@ -24,8 +42,11 @@ const STATUSES = ["queued", "running", "ok", "fallback", "error", "cancelled"];
 export function Invocations() {
   const [filters, setFilters] = useState<InvocationFilters>({});
   const [search, setSearch] = useState("");
-  const list = useQuery(invocationsQuery(filters));
-  const agentName = useAgentNames();
+  const [showTokens, setShowTokens] = useState(readTokenColumns);
+  const scoped = useScopedAgent();
+  const list = useQuery(
+    invocationsQuery(scoped ? { ...filters, agent_id: scoped } : filters),
+  );
   const set = (name: keyof InvocationFilters, value: string) => {
     setFilters((current) =>
       Object.fromEntries(
@@ -101,6 +122,17 @@ export function Invocations() {
           </label>
           <button type="submit">Search</button>
         </form>
+        <label className="checkbox">
+          <input
+            type="checkbox"
+            checked={showTokens}
+            onChange={(e) => {
+              setShowTokens(e.target.checked);
+              writeTokenColumns(e.target.checked);
+            }}
+          />
+          Show token columns
+        </label>
       </div>
       <ErrorMessage error={list.error} />
       {list.isPending ? (
@@ -117,6 +149,18 @@ export function Invocations() {
                 <th>Source</th>
                 <th>Path</th>
                 <th>Result</th>
+                {showTokens ? (
+                  <>
+                    <th title="Input tokens without cache reads and cache writes">
+                      Uncached input
+                    </th>
+                    <th>Cache read</th>
+                    <th>Cache write</th>
+                    <th title="Output tokens, with the reasoning tokens">
+                      Output
+                    </th>
+                  </>
+                ) : null}
                 <th>Cost</th>
               </tr>
             </thead>
@@ -124,14 +168,13 @@ export function Invocations() {
               {list.data.map((inv) => (
                 <tr key={inv.id}>
                   <td>
-                    <Link
-                      to="/inspect/invocations/$invocationId"
-                      params={{ invocationId: inv.id }}
-                    >
+                    <InvocationLink invocationId={inv.id}>
                       {when(inv.created_at)}
-                    </Link>
+                    </InvocationLink>
                   </td>
-                  <td>{agentName(inv.agent_id)}</td>
+                  <td>
+                    <AgentLink agentId={inv.agent_id} tab="invocations" />
+                  </td>
                   <td>{inv.source}</td>
                   <td>{inv.path ?? "–"}</td>
                   <td>
@@ -141,6 +184,14 @@ export function Invocations() {
                     {inv.error_code ? ` (${inv.error_code})` : ""}
                     {inv.fallback_reason ? ` (${inv.fallback_reason})` : ""}
                   </td>
+                  {showTokens ? (
+                    <>
+                      <td>{inv.uncached_input_tokens}</td>
+                      <td>{inv.cache_read_tokens}</td>
+                      <td>{inv.cache_write_tokens}</td>
+                      <td>{inv.output_tokens}</td>
+                    </>
+                  ) : null}
                   <td>{formatUsd(inv.cost_usd)}</td>
                 </tr>
               ))}

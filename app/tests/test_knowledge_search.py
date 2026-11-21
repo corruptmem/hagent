@@ -76,6 +76,9 @@ async def test_knowledge_search_is_hybrid_and_limited_to_attached_stores(
         direct = await k.service.search_stores([mine], "boiler", 5)
         assert direct.mode == "hybrid"
 
+        # A search query embedding is a recall; document passages are not.
+        assert "recall" in k.embeddings.purposes
+        assert "embedding" in k.embeddings.purposes
         # Naming a store that is not attached fails before any store or
         # provider call.
         before = len(k.embeddings.calls)

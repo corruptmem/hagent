@@ -93,6 +93,78 @@ const agentTestRoute = createRoute({
   },
 });
 
+// The inspect screens as tabs of the agent view. `AgentShell` gives them
+// the agent, so they show only its data and link inside the agent view.
+
+const agentInvocationsRoute = createRoute({
+  getParentRoute: () => agentRoute,
+  path: "/invocations",
+  component: Invocations,
+});
+
+const agentTraceRoute = createRoute({
+  getParentRoute: () => agentRoute,
+  path: "/invocations/$invocationId",
+  component: function AgentTracePage() {
+    const { invocationId } = agentTraceRoute.useParams();
+    return <Trace key={invocationId} invocationId={invocationId} />;
+  },
+});
+
+const agentRulesRoute = createRoute({
+  getParentRoute: () => agentRoute,
+  path: "/rules",
+  component: Rules,
+});
+
+const agentRuleRoute = createRoute({
+  getParentRoute: () => agentRoute,
+  path: "/rules/$ruleId",
+  component: function AgentRulePage() {
+    const { agentId, ruleId } = agentRuleRoute.useParams();
+    return <RuleView key={ruleId} agentId={agentId} ruleId={ruleId} />;
+  },
+});
+
+const agentSchedulesRoute = createRoute({
+  getParentRoute: () => agentRoute,
+  path: "/schedules",
+  component: Schedules,
+});
+
+const agentPermissionsRoute = createRoute({
+  getParentRoute: () => agentRoute,
+  path: "/permissions",
+  component: Permissions,
+});
+
+const agentChangesRoute = createRoute({
+  getParentRoute: () => agentRoute,
+  path: "/changes",
+  component: Changes,
+});
+
+const agentCostRoute = createRoute({
+  getParentRoute: () => agentRoute,
+  path: "/cost",
+  component: Cost,
+});
+
+const agentApprovalsRoute = createRoute({
+  getParentRoute: () => agentRoute,
+  path: "/approvals",
+  component: Approvals,
+});
+
+const agentApprovalRoute = createRoute({
+  getParentRoute: () => agentRoute,
+  path: "/approvals/$approvalId",
+  component: function AgentApprovalPage() {
+    const { approvalId } = agentApprovalRoute.useParams();
+    return <ApprovalView key={approvalId} approvalId={approvalId} />;
+  },
+});
+
 const knowledgeRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/knowledge",
@@ -206,6 +278,16 @@ export const routeTree = rootRoute.addChildren([
     agentDefinitionRoute,
     agentVersionsRoute,
     agentTestRoute,
+    agentInvocationsRoute,
+    agentTraceRoute,
+    agentRulesRoute,
+    agentRuleRoute,
+    agentSchedulesRoute,
+    agentPermissionsRoute,
+    agentChangesRoute,
+    agentCostRoute,
+    agentApprovalsRoute,
+    agentApprovalRoute,
   ]),
   knowledgeRoute,
   storeRoute,

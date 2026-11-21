@@ -19,6 +19,8 @@ function totals(cost: number, change: Partial<CostTotals> = {}): CostTotals {
     cache_read_tokens: 60,
     cache_write_tokens: 0,
     output_tokens: 10,
+    uncached_input_tokens: 40,
+    reasoning_tokens: 0,
     ...change,
   };
 }
@@ -80,6 +82,17 @@ describe("cost", () => {
         { path: "rule", ...totals(0.25) },
       ],
       by_type: [{ call_type: "chat", ...totals(0.5) }],
+      by_purpose: [
+        { purpose: null, ...totals(0.125) },
+        { purpose: "summary", ...totals(0.75) },
+      ],
+      by_day_agent: [
+        {
+          day: "2026-11-15",
+          agent_id: AGENT_ID,
+          ...totals(0.75, { uncached_input_tokens: 1234 }),
+        },
+      ],
     };
     const api = fakeApi((call) =>
       call.path.startsWith("/api/inspect/cost")
@@ -97,6 +110,17 @@ describe("cost", () => {
     expect(
       screen.getByRole("table", { name: "Cost by day" }),
     ).toHaveTextContent("2026-11-15");
+    const byDayAgent = screen.getByRole("table", {
+      name: "Cost by day and agent",
+    });
+    expect(byDayAgent).toHaveTextContent("2026-11-15 · Test agent");
+    expect(within(byDayAgent).getByText("1234")).toBeInTheDocument();
+    expect(
+      within(byDayAgent).getByRole("columnheader", { name: "Uncached input" }),
+    ).toBeInTheDocument();
+    const byPurpose = screen.getByRole("table", { name: "Cost by purpose" });
+    expect(within(byPurpose).getByText("summary")).toBeInTheDocument();
+    expect(within(byPurpose).getByText("unknown")).toBeInTheDocument();
     const byPath = screen.getByRole("table", { name: "Cost by path" });
     expect(within(byPath).getByText("embedding")).toBeInTheDocument();
     expect(within(byPath).getByText("rule")).toBeInTheDocument();

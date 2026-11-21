@@ -18,6 +18,8 @@ def _parse(data: dict[str, Any]) -> AgentDefinition:
 def test_defaults_match_the_design() -> None:
     d = _parse(definition())
     assert d.models.summary_model == d.models.chat
+    assert d.models.review is None
+    assert d.models.review_model == d.models.chat
     assert d.models.decision is None
     assert d.result.type == "text"
     assert d.tools.ha.level == "none"
@@ -36,6 +38,20 @@ def test_defaults_match_the_design() -> None:
     assert d.review.enabled is True
 
 
+def test_a_definition_without_a_review_model_loads() -> None:
+    """Stored definitions from before the review slot have no such key."""
+    data = definition(models={"chat": {"provider": "openai", "model": "c"}})
+    assert "review" not in data["models"]
+    d = _parse(data)
+    assert d.models.review is None
+    assert d.models.review_model.model == "c"
+    # A set review model wins, and the data round-trips.
+    data["models"]["review"] = {"provider": "openrouter", "model": "x/r"}
+    d = _parse(data)
+    assert d.models.review_model.model == "x/r"
+    assert _parse(d.to_data()) == d
+
+
 def test_default_data_round_trips() -> None:
     data = default_definition_data()
     assert _parse(data).to_data() == data
@@ -50,6 +66,11 @@ VALID: list[tuple[str, dict[str, Any]]] = [
         "decision model",
         definition(models__decision={"provider": "openai", "model": "m"}),
     ),
+    (
+        "review model",
+        definition(models__review={"provider": "openrouter", "model": "x/y"}),
+    ),
+    ("no review model", definition(models__review=None)),
     ("inputs", definition(inputs={"entities": ["sensor.t"], "devices": ["abc123"]})),
     (
         "structured result",
@@ -109,6 +130,21 @@ INVALID: list[tuple[str, dict[str, Any], str]] = [
         "empty model",
         definition(models__chat={"provider": "openai", "model": " "}),
         "models.chat.model",
+    ),
+    (
+        "bad review provider",
+        definition(models__review={"provider": "acme", "model": "m"}),
+        "models.review.provider",
+    ),
+    (
+        "empty review model",
+        definition(models__review={"provider": "openai", "model": " "}),
+        "models.review.model",
+    ),
+    (
+        "review model without name",
+        definition(models__review={"provider": "openai"}),
+        "models.review.model",
     ),
     # Inputs
     (

@@ -40,7 +40,7 @@ class EmbeddingResult:
 class EmbeddingClient(Protocol):
     """One interface for embedding calls on both providers."""
 
-    async def embed(
+    async def embed(  # noqa: PLR0913
         self,
         provider: Provider,
         model: str,
@@ -48,8 +48,13 @@ class EmbeddingClient(Protocol):
         *,
         agent_id: str | None,
         dimensions: int | None = None,
+        purpose: str = "embedding",
     ) -> EmbeddingResult:
-        """Embed ``texts``. Charge the cost to ``agent_id`` (None: installation)."""
+        """Embed ``texts``. Charge the cost to ``agent_id`` (None: installation).
+
+        ``purpose`` is the purpose of the call record: ``embedding`` for
+        documents, ``recall`` for a search query.
+        """
 
 
 def parse_embeddings(
@@ -91,7 +96,7 @@ class EmbeddingAdapter:
         self._http = http
         self._meter = meter
 
-    async def embed(
+    async def embed(  # noqa: PLR0913
         self,
         provider: Provider,
         model: str,
@@ -99,6 +104,7 @@ class EmbeddingAdapter:
         *,
         agent_id: str | None,
         dimensions: int | None = None,
+        purpose: str = "embedding",
     ) -> EmbeddingResult:
         if not texts:
             return EmbeddingResult(model, [], TokenUsage())
@@ -109,7 +115,7 @@ class EmbeddingAdapter:
         }
         if dimensions is not None:
             body["dimensions"] = dimensions
-        spec = CallSpec(agent_id, provider, "embedding", model, provider)
+        spec = CallSpec(agent_id, provider, "embedding", model, provider, purpose)
         chars = sum(len(t) for t in texts)
         estimate = TokenUsage(input_tokens=chars // CHARS_PER_TOKEN + len(texts))
         url = f"{self._http.base_url(provider)}/embeddings"

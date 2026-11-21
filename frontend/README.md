@@ -210,7 +210,8 @@ fail the contrast rule. The UI cannot correct that.
 | Path                           | Screen                      | Content                                                                                                                                                                                           |
 | ------------------------------ | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `agents`                       | `AgentsList`                | The agents. Create, copy, turn on or off, delete.                                                                                                                                                 |
-| `agents/<id>`                  | `AgentShell`                | The definition, the versions and the test panel of one agent.                                                                                                                                     |
+| `agents/<id>`                  | `AgentShell`                | The definition, the versions and the test panel of one agent, and its inspect tabs.                                                                                                               |
+| `agents/<id>/<tab>`            | inspect screens             | The inspect screens of one agent (see "Inspect tabs of an agent").                                                                                                                                |
 | `knowledge`                    | `KnowledgeList`             | The stores, their size and the agents that attach each store. Create a store.                                                                                                                     |
 | `knowledge/<id>`               | `StoreView`                 | One store: its settings, its agents and its items. Upload, replace and delete documents. Create, edit and delete files. See the history of a path, also of a deleted file, and restore a version. |
 | `inspect/invocations`          | `Invocations`               | The invocation list with filters by agent, source, path and result, and the history search. The `invocations` change events update it live.                                                       |
@@ -223,6 +224,27 @@ fail the contrast rule. The UI cannot correct that.
 | `inspect/cost`                 | `Cost`                      | Cost by agent, day, path and call type, with cached tokens and embedding cost.                                                                                                                    |
 | `inspect/approvals`            | `Approvals`, `ApprovalView` | Approval requests. An approver accepts or rejects a pending request.                                                                                                                              |
 | `settings`                     | `Settings`                  | API keys, the embedding model, budgets, approvers, price overrides, the genai-prices auto-update and decision models. Modified marks, reset actions and the settings history with Undo.           |
+
+### Inspect tabs of an agent
+
+The agent view has a tab for each inspect screen: `invocations`, `rules`,
+`schedules`, `permissions`, `changes`, `cost` and `approvals`. The detail
+routes are `invocations/<id>`, `rules/<rule>` and `approvals/<id>`, below
+`agents/<id>/`.
+
+- The tabs use the screen components of the inspect area. They do not copy
+  them.
+- `AgentShell` gives the agent ID to the tabs through a React context
+  (`InspectAgentScope` in `src/screens/inspect/common.tsx`). A screen reads
+  it with `useScopedAgent` or `useAgentFilter` (`scope.ts`).
+- In the agent view, a screen shows only the data of that agent. It has no
+  agent filter. Its other filters stay.
+- The link components (`InvocationLink`, `RuleLink`, `ApprovalLink`,
+  `InspectListLink`) open the agent route in the agent view and the
+  inspect route in the inspect area. Use them for each link between
+  inspect screens.
+- In the inspect area, `AgentLink` makes the agent name in a row a link to
+  the same tab of that agent. A deleted agent shows only its text.
 
 ## Packaging
 

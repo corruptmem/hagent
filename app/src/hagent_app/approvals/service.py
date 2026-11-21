@@ -514,16 +514,26 @@ class ApprovalService:
         return await self._db.run(run)
 
     async def list_requests(
-        self, *, status: str | None = None, limit: int = 100
+        self,
+        *,
+        status: str | None = None,
+        agent_id: str | None = None,
+        limit: int = 100,
     ) -> list[ApprovalRecord]:
-        """The newest requests first, optionally of one status."""
+        """The newest requests first, optionally of one status and one agent."""
 
         def run(conn: sqlite3.Connection) -> list[ApprovalRecord]:
             sql = f"SELECT {_COLUMNS} FROM approval_requests"  # noqa: S608
+            where: list[str] = []
             params: list[Any] = []
             if status is not None:
-                sql += " WHERE status = ?"
+                where.append("status = ?")
                 params.append(status)
+            if agent_id is not None:
+                where.append("agent_id = ?")
+                params.append(agent_id)
+            if where:
+                sql += " WHERE " + " AND ".join(where)
             sql += " ORDER BY created_at DESC, id LIMIT ?"
             params.append(limit)
             return [ApprovalRecord.from_row(r) for r in conn.execute(sql, params)]

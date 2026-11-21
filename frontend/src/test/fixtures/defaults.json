@@ -8,7 +8,8 @@
         "model": "gpt-5-mini"
       },
       "decision": null,
-      "summary": null
+      "summary": null,
+      "review": null
     },
     "inputs": {
       "entities": [],

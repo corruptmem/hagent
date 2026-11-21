@@ -1,22 +1,21 @@
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { auditQuery } from "../../api/queries";
 import { ErrorMessage } from "../../components/ErrorMessage";
-import { AgentSelect, Json } from "./common";
-import { useAgentNames, when } from "./format";
+import { AgentLink, AgentSelect, InvocationLink, Json } from "./common";
+import { useAgentFilter } from "./scope";
+import { when } from "./format";
 import { EmptyState, Loading, TableWrap } from "../../components/ui";
 
 /** The audit log: each change to HA, with the previous version of admin changes. */
 export function Changes() {
-  const [agentId, setAgentId] = useState("");
+  const [agentId, setAgentId] = useAgentFilter();
   const [decision, setDecision] = useState("allowed");
   const filters = {
     ...(agentId ? { agent_id: agentId } : {}),
     ...(decision ? { decision } : {}),
   };
   const log = useQuery(auditQuery(filters));
-  const agentName = useAgentNames();
   return (
     <section>
       <div className="toolbar">
@@ -59,17 +58,16 @@ export function Changes() {
                   <td>
                     {e.invocation_id &&
                     /^[0-9a-f]{32}$/.test(e.invocation_id) ? (
-                      <Link
-                        to="/inspect/invocations/$invocationId"
-                        params={{ invocationId: e.invocation_id }}
-                      >
+                      <InvocationLink invocationId={e.invocation_id}>
                         {when(e.created_at)}
-                      </Link>
+                      </InvocationLink>
                     ) : (
                       when(e.created_at)
                     )}
                   </td>
-                  <td>{agentName(e.agent_id)}</td>
+                  <td>
+                    <AgentLink agentId={e.agent_id} tab="changes" />
+                  </td>
                   <td>
                     {e.tool} ({e.level})
                   </td>

@@ -144,6 +144,20 @@ export function DefinitionForm({
             emptyLabel="Chat model"
           />
         </Field>
+        <Field
+          path="models.review"
+          label="Review model"
+          issues={is("models.review")}
+          help="The model for review turns. When not set, reviews use the chat model."
+        >
+          <ModelField
+            path="models.review"
+            value={d.models.review ?? null}
+            onChange={set("models.review")}
+            optional
+            emptyLabel="Chat model"
+          />
+        </Field>
       </FormSection>
 
       <FormSection

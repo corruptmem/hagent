@@ -42,6 +42,7 @@ async def test_embeddings_on_both_providers(
     [row] = await env.calls()
     assert row["call_type"] == "embedding"
     assert row["input_tokens"] == 10
+    assert row["purpose"] == "embedding"
     # text-embedding-3-small costs USD 0.02 per million tokens.
     assert row["computed_cost_pusd"] == 10 * 20_000
     if provider == "openrouter":
@@ -74,3 +75,20 @@ async def test_vector_count_mismatch_is_an_error(providers_env: StartEnv) -> Non
     [row] = await env.calls()
     assert row["status"] == "error"
     assert row["cost_source"] == "price_table"
+
+
+async def test_a_search_query_embedding_has_the_purpose_recall(
+    providers_env: StartEnv,
+) -> None:
+    env = await providers_env()
+    env.fake.reply(route("openai", "/embeddings"), Reply("embeddings-openai"))
+    await env.component.embeddings.embed(
+        "openai",
+        "text-embedding-3-small",
+        TEXTS,
+        agent_id="a1",
+        dimensions=8,
+        purpose="recall",
+    )
+    [row] = await env.calls()
+    assert row["purpose"] == "recall"

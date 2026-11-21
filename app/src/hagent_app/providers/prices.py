@@ -12,7 +12,14 @@ A **price provider** is the provider name that the price layers use. It is
 OpenAI Decisions API, and ``openrouter`` for all OpenRouter calls.
 
 Token counts follow the Pydantic AI convention: ``input_tokens`` includes
-the cache-read and cache-write tokens.
+the cache-read and cache-write tokens. **Uncached input** is the input
+tokens without the cache-read and cache-write tokens. ``output_tokens``
+includes the reasoning tokens, so no layer prices the reasoning tokens
+again.
+
+Each computed cost also gives the **rates**: the USD per million tokens of
+each token type that the layer used. When a model has tiers, the rates are
+those of the tier that applied.
 """
 
 from __future__ import annotations
@@ -24,6 +31,7 @@ from decimal import Decimal
 from typing import Any
 
 from genai_prices import Usage, calc_price
+from genai_prices.types import TieredPrices
 
 from hagent_app.providers.errors import PriceUnknownError
 
@@ -49,6 +57,20 @@ class TokenUsage:
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
     output_tokens: int = 0
+    # Part of output_tokens. Only a record: no layer prices it again.
+    reasoning_tokens: int = 0
+
+    @property
+    def uncached_input_tokens(self) -> int:
+        """The input tokens without cache reads and cache writes."""
+        return uncached_input(
+            self.input_tokens, self.cache_read_tokens, self.cache_write_tokens
+        )
+
+
+def uncached_input(input_tokens: int, cache_read: int, cache_write: int) -> int:
+    """The input tokens without cache reads and cache writes (never below 0)."""
+    return max(input_tokens - cache_read - cache_write, 0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,16 +87,21 @@ class Rates:
     cache_write: Decimal | None = None
     min_input_tokens: int = 0
 
+    @property
+    def cache_read_rate(self) -> Decimal:
+        """The cache-read rate that applies (the input rate when unset)."""
+        return self.input if self.cache_read is None else self.cache_read
+
+    @property
+    def cache_write_rate(self) -> Decimal:
+        """The cache-write rate that applies (the input rate when unset)."""
+        return self.input if self.cache_write is None else self.cache_write
+
     def cost(self, usage: TokenUsage) -> Decimal:
-        uncached = max(
-            usage.input_tokens - usage.cache_read_tokens - usage.cache_write_tokens, 0
-        )
-        read = self.input if self.cache_read is None else self.cache_read
-        write = self.input if self.cache_write is None else self.cache_write
         total = (
-            uncached * self.input
-            + usage.cache_read_tokens * read
-            + usage.cache_write_tokens * write
+            usage.uncached_input_tokens * self.input
+            + usage.cache_read_tokens * self.cache_read_rate
+            + usage.cache_write_tokens * self.cache_write_rate
             + usage.output_tokens * self.output
         )
         return total / MILLION
@@ -87,12 +114,16 @@ class ModelPrice:
     tiers: tuple[Rates, ...]
     dynamic: bool = False
 
-    def cost(self, usage: TokenUsage) -> Decimal:
+    def rates_for(self, usage: TokenUsage) -> Rates:
+        """The tier that applies to ``usage``."""
         rates = self.tiers[0]
         for tier in self.tiers[1:]:
             if usage.input_tokens >= tier.min_input_tokens:
                 rates = tier
-        return rates.cost(usage)
+        return rates
+
+    def cost(self, usage: TokenUsage) -> Decimal:
+        return self.rates_for(usage).cost(usage)
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +133,7 @@ class PricedCost:
     usd: Decimal
     source: str
     version: str | None = None
+    rates: Rates | None = None
 
 
 def _dec(value: Any) -> Decimal | None:
@@ -198,13 +230,17 @@ class PriceTable:
         """Compute the cost of ``usage``. Raise ``PriceUnknownError``."""
         override = self._overrides.get(f"{price_provider}:{model}")
         if override is not None:
-            return PricedCost(override.cost(usage), "override")
+            rates = override.rates_for(usage)
+            return PricedCost(rates.cost(usage), "override", rates=rates)
         if price_provider == "openrouter" and model in self._openrouter:
             price = self._openrouter[model]
             if price.dynamic:
                 msg = f"OpenRouter lists a dynamic price for {model}"
                 raise PriceUnknownError(msg)
-            return PricedCost(price.cost(usage), "openrouter", self._openrouter_version)
+            rates = price.rates_for(usage)
+            return PricedCost(
+                rates.cost(usage), "openrouter", self._openrouter_version, rates
+            )
         return self._genai_prices(price_provider, model, usage)
 
     def _genai_prices(
@@ -235,10 +271,48 @@ class PriceTable:
                 else "snapshot"
             )
             return PricedCost(
-                Decimal(result.total_price), f"genai-prices:{provider_id}", version
+                Decimal(result.total_price),
+                f"genai-prices:{provider_id}",
+                version,
+                _genai_rates(result.model_price, usage.input_tokens),
             )
         msg = f"no price for {price_provider}:{model}"
         raise PriceUnknownError(msg)
+
+
+def _genai_tier(value: Any, input_tokens: int) -> Decimal | None:
+    """The rate of a genai-prices price at ``input_tokens``.
+
+    genai-prices applies a tier when the input is above its start, and then
+    applies it to all tokens.
+    """
+    if value is None:
+        return None
+    if isinstance(value, TieredPrices):
+        rate = value.base
+        for tier in value.tiers:
+            if input_tokens > tier.start:
+                rate = tier.price
+        return Decimal(rate)
+    return Decimal(value)
+
+
+def _genai_rates(model_price: Any, input_tokens: int) -> Rates | None:
+    """The token rates of a genai-prices model price, or ``None``."""
+    rate = _genai_tier(getattr(model_price, "input_mtok", None), input_tokens)
+    if rate is None:
+        return None
+    return Rates(
+        input=rate,
+        output=_genai_tier(getattr(model_price, "output_mtok", None), input_tokens)
+        or Decimal(0),
+        cache_read=_genai_tier(
+            getattr(model_price, "cache_read_mtok", None), input_tokens
+        ),
+        cache_write=_genai_tier(
+            getattr(model_price, "cache_write_mtok", None), input_tokens
+        ),
+    )
 
 
 def load_openrouter_rows(rows: list[tuple[str, str, str]]) -> dict[str, Any]:

@@ -204,7 +204,7 @@ therefore cannot widen its own scope, outputs, store access or budget.
 | Field | Content |
 |---|---|
 | Name and instructions | What the agent is for, in plain text. |
-| Models | A chat model; an optional decision model; and an optional low-cost model for compaction summaries. The summary model defaults to the chat model. Each model has a provider. |
+| Models | A chat model; an optional decision model; an optional low-cost model for compaction summaries; and an optional review model for review turns (section 14). The summary model and the review model default to the chat model. Each model has a provider. |
 | Inputs | Entities or devices whose current values go into every invocation. |
 | Outputs | Entities that the agent may set. |
 | Result type | `none`, `text`, or `structured` with a JSON schema. |
@@ -264,6 +264,10 @@ The management UI is a web application in the app. It has four areas.
   cost.
 - Approvals: pending approval requests, as an alternative to the HA
   notification.
+
+The Inspect area shows the data of all agents. The agent view of one agent
+also has each Inspect screen as a tab. A tab shows only the data of that
+agent.
 
 **Settings**
 
@@ -1120,6 +1124,13 @@ The runtime also queues one review after a change of instructions (section
 13.1). hagent does not define what a review does. The instructions and the
 knowledge stores of the agent define it. A typical review reads rule
 statistics and recent history, then changes rules and store files.
+
+A review turn uses the review model of the definition (`models.review`). If
+the definition sets no review model, the review turn uses the chat model.
+Turns from all other sources use the chat model. A user can thus set a
+stronger model for reviews and a low-cost model for frequent turns. The
+review model has the same budget checks as the chat model. Its cost records
+and the trace name the model that the review turn used.
 
 ## 15. Assist exposure
 

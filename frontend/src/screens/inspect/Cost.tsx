@@ -1,10 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { costQuery } from "../../api/queries";
 import type { CostTotals } from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
-import { AgentSelect } from "./common";
-import { formatUsd, useAgentNames } from "./format";
+import { AgentLink, AgentSelect } from "./common";
+import { useAgentFilter } from "./scope";
+import { formatUsd } from "./format";
 import { TableWrap } from "../../components/ui";
 
 function Rows({
@@ -14,7 +15,7 @@ function Rows({
 }: {
   label: string;
   name: string;
-  rows: (CostTotals & { key: string })[];
+  rows: (CostTotals & { key: string; label?: ReactNode })[];
 }) {
   return (
     <TableWrap>
@@ -25,20 +26,20 @@ function Rows({
             <th>Cost</th>
             <th>Embeddings</th>
             <th>Calls</th>
-            <th>Input tokens</th>
-            <th>Cached read</th>
-            <th>Cached write</th>
+            <th>Uncached input</th>
+            <th>Cache read</th>
+            <th>Cache write</th>
             <th>Output tokens</th>
           </tr>
         </thead>
         <tbody>
           {rows.map((r) => (
             <tr key={r.key}>
-              <td>{r.key}</td>
+              <td>{r.label ?? r.key}</td>
               <td>{formatUsd(r.cost_usd)}</td>
               <td>{formatUsd(r.embedding_cost_usd)}</td>
               <td>{r.calls}</td>
-              <td>{r.input_tokens}</td>
+              <td>{r.uncached_input_tokens}</td>
               <td>{r.cache_read_tokens}</td>
               <td>{r.cache_write_tokens}</td>
               <td>{r.output_tokens}</td>
@@ -50,12 +51,14 @@ function Rows({
   );
 }
 
-/** Cost by agent, by day and by path, with cached tokens and embeddings. */
+/**
+ * Cost by agent, day, path, call type, purpose, and day and agent, with
+ * the tokens of each type and the embedding cost.
+ */
 export function Cost() {
   const [days, setDays] = useState(30);
-  const [agentId, setAgentId] = useState("");
+  const [agentId, setAgentId] = useAgentFilter();
   const report = useQuery(costQuery(days, agentId));
-  const agentName = useAgentNames();
   const data = report.data;
   return (
     <section>
@@ -93,7 +96,13 @@ export function Cost() {
             name="Agent"
             rows={data.by_agent.map((r) => ({
               ...r,
-              key: r.agent_id === null ? "No agent" : agentName(r.agent_id),
+              key: r.agent_id ?? "none",
+              label:
+                r.agent_id === null ? (
+                  "No agent"
+                ) : (
+                  <AgentLink agentId={r.agent_id} tab="cost" />
+                ),
             }))}
           />
           <h3>By day</h3>
@@ -113,6 +122,34 @@ export function Cost() {
             label="Cost by call type"
             name="Type"
             rows={data.by_type.map((r) => ({ ...r, key: r.call_type }))}
+          />
+          <h3>By purpose</h3>
+          <Rows
+            label="Cost by purpose"
+            name="Purpose"
+            rows={data.by_purpose.map((r) => ({
+              ...r,
+              key: r.purpose ?? "unknown",
+            }))}
+          />
+          <h3>By day and agent</h3>
+          <Rows
+            label="Cost by day and agent"
+            name="Day · agent"
+            rows={data.by_day_agent.map((r) => ({
+              ...r,
+              key: `${r.day} ${r.agent_id ?? "none"}`,
+              label: (
+                <>
+                  {r.day} ·{" "}
+                  {r.agent_id === null ? (
+                    "No agent"
+                  ) : (
+                    <AgentLink agentId={r.agent_id} tab="cost" />
+                  )}
+                </>
+              ),
+            }))}
           />
         </>
       ) : null}
