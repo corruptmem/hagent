@@ -104,9 +104,15 @@ def model_tool_name(name: str) -> str:
 
 
 def turn_model_ref(agent: Agent, turn: TurnInput) -> ModelRef:
-    """The chat model of one turn of the agent."""
-    del turn  # Later tasks choose by source, for example for reviews.
-    return agent.definition.models.chat
+    """The model of one turn of the agent.
+
+    A review turn uses the review model, or the chat model if the definition
+    sets none. Turns from all other sources use the chat model.
+    """
+    models = agent.definition.models
+    if turn.source == "review":
+        return models.review_model
+    return models.chat
 
 
 @dataclass(slots=True)

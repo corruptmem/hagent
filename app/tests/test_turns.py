@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -24,12 +24,15 @@ from hagent_app.providers.errors import BudgetExceededError
 from hagent_app.turns import (
     TurnHistory,
     TurnInput,
+    TurnResult,
     TurnRunner,
     TurnsConfig,
     model_tool_name,
+    turn_model_ref,
 )
 from hagent_app.turns.models import FollowUp
 from hagent_app.turns.runner import PLACEHOLDER
+from helpers.providers_env import ProvidersEnv
 from helpers.tools import Harness, harness
 from pydantic_ai.messages import (
     CachePoint,
@@ -1438,3 +1441,85 @@ async def test_read_turn_refuses_a_dry_run(h: Harness) -> None:
     dry = await run.run_turn(agent, TurnInput("test", dry_run=True))
     assert await history.turn_owner(dry.turn_id) is None
     assert await history.read_turn(agent.id, dry.turn_id) is None
+
+
+# ------------------------------------------------- review model (task-22)
+
+REVIEW_MODELS = {
+    "chat": {"provider": "openai", "model": "chat-model"},
+    "review": {"provider": "openrouter", "model": "x/review-model"},
+}
+
+
+@pytest.mark.parametrize(
+    ("models", "source", "expected"),
+    [
+        (REVIEW_MODELS, "review", "x/review-model"),
+        ({"chat": REVIEW_MODELS["chat"]}, "review", "chat-model"),
+        *[
+            (REVIEW_MODELS, source, "chat-model")
+            for source in ("invoke", "assist", "schedule", "automation", "test")
+        ],
+    ],
+)
+async def test_the_turn_source_chooses_the_model(
+    h: Harness, models: dict[str, Any], source: str, expected: str
+) -> None:
+    """A review turn uses models.review, else models.chat; others use chat."""
+    agent = await make_agent(h, models=models)
+    used: list[ModelRef] = []
+    chat = Script(default=text("ok"))
+
+    def model_for(ref: ModelRef, agent_id: str) -> Model:
+        used.append(ref)
+        return chat.model(ref.model)
+
+    run = TurnRunner(lambda: h.executor, TurnHistory(h.db), model_for, TurnsConfig())
+    dry = source == "test"
+    result = await run.run_turn(agent, TurnInput(source, dry_run=dry, now=NOW))
+    assert result.ok
+    assert [r.model for r in used] == [expected]
+    assert turn_model_ref(agent, TurnInput(source)).model == expected
+    # The trace of the turn shows the model that answered.
+    trace = await TurnHistory(h.db).get(result.turn_id)
+    assert trace is not None
+    assert expected in json.dumps(trace.messages)
+
+
+async def test_review_turn_cost_and_budget_use_the_review_model(
+    h: Harness, providers_env: Callable[..., Awaitable[ProvidersEnv]]
+) -> None:
+    """Cost records name the review model, and its budget check applies."""
+    from helpers.fake_providers import Reply, route  # noqa: PLC0415
+
+    models = {
+        "chat": {"provider": "openai", "model": "gpt-5-mini"},
+        "review": {"provider": "openai", "model": "gpt-4o-mini"},
+    }
+    agent = await make_agent(h, models=models)
+
+    async def run_review(env: ProvidersEnv) -> TurnResult:
+        env.fake.reply(route("openai", "/responses"), Reply("chat-openai"))
+
+        def model_for(ref: ModelRef, agent_id: str) -> Model:
+            return env.component.chat_model(ref.provider, ref.model, agent_id=agent_id)
+
+        run = TurnRunner(
+            lambda: h.executor, TurnHistory(h.db), model_for, TurnsConfig()
+        )
+        return await run.run_turn(agent, TurnInput("review", now=NOW))
+
+    env = await providers_env()
+    result = await run_review(env)
+    assert result.ok
+    [row] = await env.calls()
+    assert (row["provider"], row["model"]) == ("openai", "gpt-4o-mini")
+    assert row["agent_id"] == agent.id
+    assert row["cost_pusd"] > 0
+
+    # USD 0.001 cannot cover the reservation for the review model.
+    poor = await providers_env(agent_daily_budget_usd=0.001)
+    result = await run_review(poor)
+    assert result.status == "failed"
+    assert result.stop_reason == "budget"
+    assert poor.fake.seen == []
