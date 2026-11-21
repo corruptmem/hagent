@@ -817,8 +817,10 @@ The app never writes a key to the log.
 ```json
 {
   "keys": {
-    "openai": {"set": true, "hint": "…abcd", "source": "settings"},
-    "openrouter": {"set": false, "hint": null, "source": null}
+    "openai": {"set": true, "hint": "…abcd", "source": "settings",
+               "default_source": "environment"},
+    "openrouter": {"set": false, "hint": null, "source": null,
+                   "default_source": null}
   },
   "settings": {
     "installation_daily_budget_usd": 5.0,
@@ -847,6 +849,9 @@ The app never writes a key to the log.
 `settings` (the UI), `environment` (`HAGENT_OPENAI_API_KEY` or
 `HAGENT_OPENROUTER_API_KEY`), `options` (the `providers` option section),
 or `null` (no key). A key in the settings wins over the other sources.
+`keys.<provider>.default_source` is the source that the app uses when the
+settings hold no key: `environment`, `options` or `null`. A key with
+`source` `settings` is therefore modified.
 
 The settings:
 

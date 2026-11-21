@@ -12,6 +12,7 @@ holds one.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import sqlite3
@@ -81,6 +82,9 @@ class SettingsService:
         self._values: dict[str, Any] = {}
         self._keys: dict[str, Secret] = {}
         self._listeners: list[Listener] = []
+        # One change at a time: each change reads the memory copy, writes the
+        # database and its history row, then replaces the memory copy.
+        self._lock = asyncio.Lock()
 
     async def load(self) -> None:
         """Read every row into memory."""
@@ -153,6 +157,16 @@ class SettingsService:
 
         The change and its history row use one transaction.
         """
+        async with self._lock:
+            await self._update(changes, actor, action, restored_from)
+
+    async def _update(
+        self,
+        changes: Mapping[str, Any],
+        actor: Actor,
+        action: HistoryAction,
+        restored_from: int | None,
+    ) -> None:
         unknown = set(changes) - set(SETTING_NAMES)
         if unknown:
             msg = f"unknown settings: {sorted(unknown)}"
@@ -182,6 +196,12 @@ class SettingsService:
         self, keys: Mapping[Provider, str | None], actor: Actor = APP_ACTOR
     ) -> None:
         """Store or delete API keys. ``None`` deletes the key."""
+        async with self._lock:
+            await self._change_keys(keys, actor)
+
+    async def _change_keys(
+        self, keys: Mapping[Provider, str | None], actor: Actor
+    ) -> None:
         flags = self._key_flags()
         for provider, value in keys.items():
             flags[provider] = value is not None
@@ -212,6 +232,12 @@ class SettingsService:
         ``names`` ``None`` means every setting. ``api_keys`` also deletes
         the API keys that the settings hold. Return the changed names.
         """
+        async with self._lock:
+            return await self._reset(names, api_keys=api_keys, actor=actor)
+
+    async def _reset(
+        self, names: Sequence[str] | None, *, api_keys: bool, actor: Actor
+    ) -> frozenset[str]:
         chosen = list(SETTING_NAMES) if names is None else list(names)
         unknown = set(chosen) - set(SETTING_NAMES)
         if unknown:
@@ -246,14 +272,15 @@ class SettingsService:
         if entry is None:
             raise KeyError(entry_id)
         target = entry.before if to == "before" else entry.after
-        changes = {
-            name: target.get(name)
-            for name in SETTING_NAMES
-            if target.get(name) != self._values.get(name)
-        }
-        if not changes:
-            return frozenset()
-        await self.update(changes, actor, action="restore", restored_from=entry_id)
+        async with self._lock:
+            changes = {
+                name: target.get(name)
+                for name in SETTING_NAMES
+                if target.get(name) != self._values.get(name)
+            }
+            if not changes:
+                return frozenset()
+            await self._update(changes, actor, "restore", entry_id)
         return frozenset(changes)
 
     # History

@@ -103,6 +103,7 @@ class SettingsApi:
                 "set": bool(secret),
                 "hint": hint(secret),
                 "source": source,
+                "default_source": keys.default_source(provider),
             }
         return {
             "keys": key_info,

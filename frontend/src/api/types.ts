@@ -290,6 +290,8 @@ export interface KeyInfo {
   set: boolean;
   hint: string | null;
   source: "settings" | "environment" | "options" | null;
+  /** The source in use when the settings hold no key. */
+  default_source?: "environment" | "options" | null;
 }
 
 export interface PriceOverride {

@@ -36,7 +36,12 @@ function makeSettings(
 ): SettingsResponse {
   return {
     keys: {
-      openai: { set: true, hint: "…abcd", source: keySource },
+      openai: {
+        set: true,
+        hint: "…abcd",
+        source: keySource,
+        default_source: "options",
+      },
       openrouter: { set: false, hint: null, source: null },
     },
     settings: { ...EMPTY, ...settings },
@@ -326,5 +331,33 @@ describe("settings defaults", () => {
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.activeElement).toBe(target);
+  });
+
+  it("marks a key set here and removes it only after a confirmation", async () => {
+    const api = settingsApi(makeSettings({}, "settings"), (call) =>
+      call.method === "DELETE" ? ok(makeSettings()) : undefined,
+    );
+    await openSettings();
+    const form = screen.getByRole("form", { name: "OpenAI API key" });
+    expect(within(form).getByText("Modified")).toBeInTheDocument();
+    expect(
+      within(form).getByText("Default: the key from the app options."),
+    ).toBeInTheDocument();
+    await userEvent.click(
+      within(form).getByRole("button", { name: "Remove key" }),
+    );
+    expect(api.calls.some((c) => c.method === "DELETE")).toBe(false);
+    const box = screen.getByRole("dialog", { name: "Remove the OpenAI key" });
+    expect(box).toHaveTextContent("It then uses the key from the app options");
+    await userEvent.click(
+      within(box).getByRole("button", { name: "Remove key" }),
+    );
+    await waitFor(() => {
+      expect(api.calls).toContainEqual({
+        method: "DELETE",
+        path: "/api/settings/keys/openai",
+        body: undefined,
+      });
+    });
   });
 });

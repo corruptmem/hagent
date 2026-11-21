@@ -110,6 +110,11 @@ Give `Field` a `name` when its `label` is empty, for the button label.
 | Installation settings | `defaults` of `GET api/settings`. The values are the stored values, or the default when a value is not stored.                 | `POST api/settings/reset` when each changed setting returns fully to its default, else `PATCH api/settings`. The settings history records it, and Undo restores it. |
 | Embedding model       | No model (keyword search only).                                                                                                | Turns off the embedding model.                                                                                                                                      |
 
+An API key is not a form value, so it does not use the context. A key set
+in the settings shows the mark, and the help text names `default_source`
+(the environment key, the option key or no key). "Remove key" asks for a
+confirmation first.
+
 "Reset to default" of an agent (`AgentResetDialog`) and "Reset all
 settings" load a preview from the API and list each change before the
 person confirms. "Reset all settings" keeps the API keys and the embedding

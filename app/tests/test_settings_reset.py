@@ -7,6 +7,7 @@ a history that a person can restore. No history entry holds an API key.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -211,3 +212,18 @@ def test_request_actor_trusts_the_user_header_only_from_the_supervisor() -> None
     assert request_actor(request("172.30.32.2", APPROVER)).id == APPROVER
     assert request_actor(request("127.0.0.1", APPROVER)).id is None
     assert request_actor(request("172.30.32.2", "not-an-id")).id is None
+
+
+async def test_concurrent_changes_keep_each_other(env: Env) -> None:
+    service = env.settings.service()
+    await asyncio.gather(
+        service.update({"installation_daily_budget_usd": 1.0}),
+        service.update({"agent_daily_budget_usd": 2.0}),
+        service.reset(["approvals"]),
+    )
+    stored = service.stored_values()
+    assert stored["installation_daily_budget_usd"] == 1.0
+    assert stored["agent_daily_budget_usd"] == 2.0
+    newest = (await service.history(limit=1))[0]
+    assert newest.after["installation_daily_budget_usd"] == 1.0
+    assert newest.after["agent_daily_budget_usd"] == 2.0

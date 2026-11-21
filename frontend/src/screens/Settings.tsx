@@ -293,17 +293,30 @@ function ApiKey({
     mutationFn: () => api.deleteKey(provider),
     onSuccess,
   });
+  const [confirmRemove, setConfirmRemove] = useState(false);
   const label = PROVIDER_NAMES[provider];
+  const modified = info.source === "settings";
+  const defaultText =
+    info.default_source === "environment"
+      ? "the key from the environment variable"
+      : info.default_source === "options"
+        ? "the key from the app options"
+        : "no key";
   return (
     <form
-      className="field key"
+      className={modified ? "field key is-modified" : "field key"}
       aria-label={`${label} API key`}
       onSubmit={(e) => {
         e.preventDefault();
         save.mutate();
       }}
     >
-      <label htmlFor={`key-${provider}`}>{label}</label>
+      <div className="field-label">
+        <label htmlFor={`key-${provider}`}>{label}</label>
+        {modified ? (
+          <span className="badge info modified-mark">Modified</span>
+        ) : null}
+      </div>
       <p data-testid={`key-status-${provider}`}>
         {info.set ? (
           <>
@@ -335,18 +348,60 @@ function ApiKey({
         >
           Save key
         </button>
-        {info.source === "settings" ? (
+        {modified ? (
           <button
             type="button"
             onClick={() => {
-              remove.mutate();
+              setConfirmRemove(true);
             }}
           >
             Remove key
           </button>
         ) : null}
       </div>
+      <small className="help">Default: {defaultText}.</small>
       <ErrorMessage error={save.error ?? remove.error} />
+      {confirmRemove ? (
+        <Dialog
+          label={`Remove the ${label} key`}
+          onClose={() => {
+            setConfirmRemove(false);
+          }}
+          actions={
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmRemove(false);
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="primary"
+                disabled={remove.isPending}
+                aria-busy={remove.isPending}
+                onClick={() => {
+                  remove.mutate(undefined, {
+                    onSettled: () => {
+                      setConfirmRemove(false);
+                    },
+                  });
+                }}
+              >
+                Remove key
+              </button>
+            </>
+          }
+        >
+          <p>
+            The app deletes the {label} key set here. It then uses {defaultText}
+            . The settings history records the change, but a restore does not
+            bring the key back.
+          </p>
+        </Dialog>
+      ) : null}
     </form>
   );
 }
@@ -1158,7 +1213,10 @@ function ResetAllDialog({
         </p>
       ) : null}
       {embeddingOff && hasEmbedding ? (
-        <p role="note">The embedding model is turned off.</p>
+        <p role="note">
+          The embedding model is turned off. Undo in the settings history does
+          not turn it on again: choose the model again.
+        </p>
       ) : null}
       <p className="help">{UNDO_NOTE}</p>
     </Dialog>
