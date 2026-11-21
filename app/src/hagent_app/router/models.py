@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Literal
 
+from hagent_app.turns.history import conversation_key
 from hagent_app.turns.models import Attachment, check_attachments
 
 type InvocationStatus = Literal[
@@ -17,7 +18,10 @@ type InvocationStatus = Literal[
 type Path = Literal["rule", "agent_turn", "fallback"]
 
 # Sources of design section 9.1. ``test`` is a test invocation from the
-# management UI. Rules do not answer review, Assist and test invocations.
+# management UI. ``chat`` is a message from the chat screen of the
+# management UI. Only the chat API makes it: the link refuses it, because
+# approvals of a chat turn go to the chat and not to the approver chain.
+# Rules do not answer review, Assist, chat and test invocations.
 SOURCES = frozenset(
     {
         "invoke",
@@ -27,10 +31,13 @@ SOURCES = frozenset(
         "event",
         "review",
         "assist",
+        "chat",
         "test",
     }
 )
-NO_RULE_SOURCES = frozenset({"review", "assist", "test"})
+NO_RULE_SOURCES = frozenset({"review", "assist", "chat", "test"})
+# Sources that run in a conversation: each one needs a conversation ID.
+CONVERSATION_SOURCES = frozenset({"assist", "chat"})
 
 # Stable error codes of a result with status ``error`` or ``cancelled``.
 AGENT_NOT_FOUND = "agent_not_found"
@@ -95,8 +102,8 @@ class InvocationRequest:
         if self.source not in SOURCES:
             msg = f"unknown invocation source {self.source!r}"
             raise ValueError(msg)
-        if self.source == "assist" and not self.conversation_id:
-            msg = "an Assist invocation needs a conversation ID"
+        if self.source in CONVERSATION_SOURCES and not self.conversation_id:
+            msg = f"a {self.source} invocation needs a conversation ID"
             raise ValueError(msg)
 
     @property
@@ -105,15 +112,14 @@ class InvocationRequest:
 
         It matches ``TurnInput.source_key``.
         """
-        if self.conversation_id:
-            return f"assist:{self.conversation_id}"
-        return self.source
+        return conversation_key(self.source, self.conversation_id)
 
     @property
     def queue_key(self) -> str:
         """The queue of the invocation: the agent, or the conversation."""
         if self.conversation_id:
-            return f"{self.agent_id}/assist:{self.conversation_id}"
+            key = conversation_key(self.source, self.conversation_id)
+            return f"{self.agent_id}/{key}"
         return self.agent_id
 
     @property

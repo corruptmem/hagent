@@ -508,6 +508,217 @@ Response (status 200):
 Errors: `agent_not_found`, `definition_invalid`, `invalid_body`, and 503
 `not_ready` when the runtime is not running.
 
+### Chat
+
+A **chat conversation** is a series of chat messages from the management
+UI to one agent. Each message runs one real agent turn: the invocation
+has the source `chat` and the conversation ID (design section 9.1). The
+router runs the messages of one conversation in order, in the queue of the
+conversation, as for Assist (design section 9.6). The turn has the tools,
+scopes, approvals, budget, history and knowledge stores of the agent.
+Rules do not answer a chat message. The integration link refuses the
+source `chat`, so only these routes make chat turns.
+
+The app makes each conversation ID and records it for the agent ("Start a
+conversation"). A message is accepted only for such an ID, so a client
+cannot open a new conversation queue with an ID of its own. The list and
+the messages of a conversation come from its invocations. The turn of each
+message goes into the one history of the agent (design section 13.1), so a
+later epoch keeps the latest messages of the conversation in full.
+
+Each chat conversation has its own queue, outside the concurrency mode of
+the agent. The router option `router.chat_max_lanes` (default 3) caps the
+chat conversations of one agent that have queued or running messages at
+the same time.
+
+An approval request of a chat turn has the channel `chat` (see "Approval
+request object"). The app sends no notification for it. The chat shows it
+as a card, and an approver answers it with "Answer an approval request".
+That route takes the approver only from the `X-Remote-User-Id` header.
+The chat routes never take an approver.
+
+The chat, review and compaction actions refuse an agent that is turned
+off with 409 `agent_off`. The read routes also work for an agent that is
+turned off. An unknown agent gets 404 `agent_not_found`.
+
+#### List conversations
+
+`GET api/agents/{id}/chat/conversations?limit=<n>`
+
+Returns the recent conversations of the agent, newest first. `limit` is 1
+to 100. The default is 20.
+
+```json
+{"conversations": [
+  {"id": "<32 hex>", "title": "Is the <room> warm enough?",
+   "started_at": "2026-11-21T10:00:00+00:00",
+   "last_at": "2026-11-21T10:05:00+00:00", "messages": 3, "cost_usd": 0.004}
+]}
+```
+
+`title` is the first 80 characters of the first message.
+
+#### Start a conversation
+
+`POST api/agents/{id}/chat/conversations`
+
+Returns status 201 with a new conversation ID: `{"id": "<32 hex>",
+"messages": []}`. The app records the ID for the agent. The conversation
+shows in the list after its first message.
+
+#### Read a conversation
+
+`GET api/agents/{id}/chat/conversations/{conversation_id}`
+
+Returns the messages of the conversation, oldest first. An unknown
+conversation has no messages.
+
+```json
+{
+  "id": "<32 hex>",
+  "agent_id": "<agent ID>",
+  "agent_enabled": true,
+  "messages": [
+    {
+      "invocation_id": "<32 hex>",
+      "text": "Turn on the <room> light",
+      "created_at": "2026-11-21T10:00:00+00:00",
+      "finished_at": null,
+      "status": "waiting_approval",
+      "invocation_status": "running",
+      "path": null,
+      "fallback_reason": null,
+      "error": null,
+      "reply": null,
+      "turn_id": "<32 hex>",
+      "stop_reason": null,
+      "tool_calls": [
+        {"seq": 1, "tool": "ha.call_service", "arguments": {"...": "..."},
+         "ok": false, "error_code": null, "result": "...", "result_cut": false}
+      ],
+      "approvals": [
+        {"id": "<32 hex>", "status": "pending", "tool": "ha.call_service",
+         "summary": "Agent 'Lights' asks to run ha.call_service. ...",
+         "created_at": "...", "expires_at": "...", "finished_at": null,
+         "answered_by": null, "reason": null, "channel": "chat"}
+      ],
+      "cost_usd": 0.0011
+    }
+  ]
+}
+```
+
+| `status` | Meaning |
+|---|---|
+| `queued` | The message waits in the queue of the conversation. |
+| `running` | The agent turn runs. |
+| `waiting_approval` | The turn waits for an answer to an approval request of the message. |
+| `ok` | The agent answered. `reply` holds the result. |
+| `budget` | The budget blocked the turn. The fallback of the definition answered (`fallback_reason` is `budget`). |
+| `failed` | The turn failed. `fallback_reason` and `error` say why. |
+| `cancelled` | The invocation was cancelled. |
+
+- `reply` is the result of the invocation. Its type follows `result.type`
+  of the definition. A fallback result also shows here.
+- `tool_calls` lists the tool calls of the turn in order. `result` holds
+  at most 2000 characters. `result_cut` is then true. The trace holds the
+  full result.
+- `cost_usd` is the cost of the provider calls of the message. While the
+  turn runs, it is the cost so far.
+- `invocation_id` opens the trace ("Read an invocation trace").
+- The app replaces each API key and the link secret with `[redacted]`.
+
+#### Send a message
+
+`POST api/agents/{id}/chat/conversations/{conversation_id}/messages`
+
+```json
+{"text": "Is the <room> warm enough?"}
+```
+
+`text` is 1 to 8000 characters. The app submits the invocation and
+returns at once with status 202:
+
+```json
+{"invocation_id": "<32 hex>", "conversation_id": "<32 hex>"}
+```
+
+The turn runs in the background. The `invocations` change events and
+"Read a conversation" show its progress.
+
+Errors: 400 `invalid_body`; 404 `agent_not_found`; 404
+`conversation_not_found` when "Start a conversation" did not make this ID
+for this agent; 409 `agent_off`; 409 `conversation_not_chat` when another
+source (for example Assist) uses the conversation ID; 429 `queue_full`
+when the queue of the conversation is full, or when the message would
+make more than `router.chat_max_lanes` chat conversations of the agent
+busy; 503 `not_ready`.
+
+#### Run a review now
+
+`POST api/agents/{id}/chat/review`
+
+Submits one invocation with the source `review` (design section 14).
+Returns status 202 with `{"invocation_id": "<32 hex>"}`. The caller data
+holds `{"review": {"reason": "manual"}}`. The review waits as a follow-up
+(design section 13.1): it never cancels running work, a busy agent never
+refuses it, and the mode `restart` never cancels it. While a manual review
+of the agent is queued or running, a new request returns the ID of that
+review and queues no other one. "Read an invocation trace" shows its status and trace.
+
+#### Compact now
+
+`POST api/agents/{id}/chat/compact`
+
+Starts a new history epoch of the agent at once (design section 13.1). The
+summary model of the definition compacts the current epoch. The new epoch
+starts with the current base prompt, the summary and the latest messages
+of each recent conversation in full. The call waits for the summary
+model. The provider call counts against the budget of the agent.
+
+Response (status 200):
+
+```json
+{
+  "epoch": 4,
+  "previous_epoch": 3,
+  "reasons": ["manual"],
+  "summary": "<the summary that replaced the old entries>",
+  "model": "openai/<model>",
+  "summary_error": null,
+  "review_queued": false
+}
+```
+
+A manual epoch starts outside an agent turn. The first turn of the new
+epoch therefore records the epoch change and the summary in its trace (a
+compaction with kind `epoch`). "Read an epoch" names that turn.
+
+Errors: 404 `agent_not_found`; 409 `agent_off`; 409 `budget_exceeded`
+when the budget blocks the summary call; 502 `compaction_failed` when the
+summary model fails (the history does not change); 503 `not_ready`.
+
+#### Read an epoch
+
+`GET api/agents/{id}/chat/epochs/{epoch}`
+
+```json
+{
+  "epoch": 4,
+  "created_at": "2026-11-21T10:00:00+00:00",
+  "reasons": ["manual"],
+  "summary": "<summary>",
+  "model": "openai/<model>",
+  "summary_error": null,
+  "trace_turn_id": "<32 hex or null>",
+  "trace_invocation_id": "<32 hex or null>"
+}
+```
+
+`trace_invocation_id` is the invocation whose trace shows the start of a
+manual epoch. It is null until the first turn of the epoch starts.
+Errors: 404 `agent_not_found`, 404 `epoch_not_found`.
+
 ## HA catalogue
 
 `GET api/ha/catalog`
@@ -1136,7 +1347,8 @@ Errors:
   "finished_at": null,
   "answered_by": null,
   "answered_via": null,
-  "reason": null
+  "reason": null,
+  "channel": "notify"
 }
 ```
 
@@ -1159,6 +1371,12 @@ Errors:
 - `targets` lists the notify services that received the notification.
 - `problems` lists why an approver or a device received no notification.
 - `answered_via` is `notification` or `api`.
+- `channel` is `notify` or `chat`. The app derives it from the source of
+  the invocation. A request of a chat turn (source `chat`) has `chat`: the
+  app sends no notification for it, `targets` stays empty, and only an
+  answer through this API decides it. A notification action for it has
+  the outcome `not_approver`. Expiry, the re-check after accept and the
+  answer records are the same as for `notify`.
 
 ### Approval options
 

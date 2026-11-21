@@ -54,9 +54,14 @@ def conversation_key(source: str, conversation_id: str | None) -> str:
     """The value of ``turns.source_key``: a label for the Inspect screens.
 
     The history does not group turns by it (design section 13.1). The
-    router uses the same form for ``last_result``.
+    router uses the same form for ``last_result`` and for the queue of the
+    conversation. A chat conversation of the management UI has the prefix
+    ``chat:``; every other conversation (Assist) has ``assist:``.
     """
-    return f"assist:{conversation_id}" if conversation_id else source
+    if not conversation_id:
+        return source
+    prefix = "chat" if source == "chat" else "assist"
+    return f"{prefix}:{conversation_id}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -438,6 +443,61 @@ class TurnHistory:
             ).fetchone()
         )
         return int(row[0]), int(row[1])
+
+    async def claim_epoch_trace(
+        self, agent_id: str, epoch: int, turn_id: str
+    ) -> EpochRecord | None:
+        """Make ``turn_id`` the trace turn of a manual epoch, once.
+
+        A manual epoch (design section 13.1) starts outside a turn. The
+        first turn of the epoch records the epoch change in its trace. One
+        conditional UPDATE picks that turn. Return the epoch if this turn
+        won, else ``None`` (not manual, or another turn recorded it).
+        """
+
+        def run(conn: sqlite3.Connection) -> EpochRecord | None:
+            cur = conn.execute(
+                "UPDATE history_epochs SET trace_turn_id = ? WHERE agent_id = ?"
+                " AND epoch = ? AND trace_turn_id IS NULL AND EXISTS ("
+                " SELECT 1 FROM json_each(reasons) WHERE value = 'manual')",
+                (turn_id, agent_id, epoch),
+            )
+            if cur.rowcount != 1:
+                return None
+            row = conn.execute(
+                "SELECT * FROM history_epochs WHERE agent_id = ? AND epoch = ?",
+                (agent_id, epoch),
+            ).fetchone()
+            return None if row is None else _epoch(row)
+
+        return await self.db.run(run)
+
+    async def epoch_trace(self, agent_id: str, epoch: int) -> dict[str, Any] | None:
+        """One epoch, with the turn and invocation of its trace, or ``None``."""
+
+        def run(conn: sqlite3.Connection) -> dict[str, Any] | None:
+            row = conn.execute(
+                "SELECT e.epoch, e.created_at, e.reasons, e.summary,"
+                " e.summary_model, e.summary_error, e.trace_turn_id,"
+                " t.invocation_id FROM history_epochs e"
+                " LEFT JOIN turns t ON t.id = e.trace_turn_id"
+                " WHERE e.agent_id = ? AND e.epoch = ?",
+                (agent_id, epoch),
+            ).fetchone()
+            if row is None:
+                return None
+            return {
+                "epoch": row["epoch"],
+                "created_at": row["created_at"],
+                "reasons": _load(row["reasons"]),
+                "summary": row["summary"],
+                "model": row["summary_model"],
+                "summary_error": row["summary_error"],
+                "trace_turn_id": row["trace_turn_id"],
+                "trace_invocation_id": row["invocation_id"],
+            }
+
+        return await self.db.run(run)
 
     async def clear_review(self, agent_id: str, review_epoch: int) -> None:
         """Mark the review that epoch ``review_epoch`` asked for as done.

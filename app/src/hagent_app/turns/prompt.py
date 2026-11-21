@@ -399,7 +399,8 @@ class PromptBuilder:
         retrieval = ctx.definition.retrieval
         if retrieval.mode == "off" or not ctx.definition.knowledge:
             return ""
-        if retrieval.mode == "assist" and turn.source != "assist":
+        # Retrieval mode "assist" serves the conversations: Assist and chat.
+        if retrieval.mode == "assist" and turn.source not in {"assist", "chat"}:
             return ""
         query = _recall_query(turn)
         if not query:
