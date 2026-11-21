@@ -1,28 +1,53 @@
 import { useState, type ReactNode } from "react";
 import type { ModelRef, ValidationIssue } from "../api/types";
 import { PROVIDERS } from "../api/types";
+import { ModifiedMark } from "./defaults";
+import { useDefault } from "./defaultsContext";
 
 interface FieldProps {
   path: string;
   label: string;
   issues?: ValidationIssue[];
   help?: ReactNode;
+  /** The field name in the reset button label. Default: label, else path. */
+  name?: string;
   children: ReactNode;
 }
 
-/** A label, a control, help text and the validation messages of one field. */
+/**
+ * A label, a control, help text and the validation messages of one field.
+ * Inside a `DefaultsProvider`, it also shows the "modified" mark, the
+ * default value and a reset button (see `defaults.tsx`).
+ */
 export function Field({
   path,
   label,
   issues = [],
   help,
+  name,
   children,
 }: FieldProps) {
+  const fieldName = name ?? (label || path);
+  const state = useDefault(path, fieldName);
+  const classes = ["field"];
+  if (issues.length) classes.push("invalid");
+  if (state?.modified) classes.push("is-modified");
   return (
-    <div className={issues.length ? "field invalid" : "field"}>
-      {label ? <label htmlFor={path}>{label}</label> : null}
+    <div className={classes.join(" ")}>
+      {label || state?.modified ? (
+        <div className="field-label">
+          {label ? <label htmlFor={path}>{label}</label> : null}
+          <ModifiedMark state={state} name={fieldName} />
+        </div>
+      ) : null}
       {children}
-      {help ? <small className="help">{help}</small> : null}
+      {help || state ? (
+        <small className="help">
+          {help}
+          {help && state ? " " : null}
+          {state ? `Default: ${state.defaultText}.` : null}
+        </small>
+      ) : null}
       {issues.map((issue, i) => (
         <small key={i} className="error" role="alert">
           {issue.msg}
@@ -192,7 +217,8 @@ export function Checkbox({
   onChange,
   disabled = false,
 }: Common<boolean> & { label: string }) {
-  return (
+  const state = useDefault(path, label);
+  const box = (
     <label className="checkbox">
       <input
         id={path}
@@ -206,6 +232,18 @@ export function Checkbox({
       />
       {label}
     </label>
+  );
+  if (!state) return box;
+  return (
+    <div
+      className={
+        state.modified ? "checkbox-field is-modified" : "checkbox-field"
+      }
+    >
+      {box}
+      <ModifiedMark state={state} name={label} />
+      <small className="help">Default: {state.defaultText}.</small>
+    </div>
   );
 }
 

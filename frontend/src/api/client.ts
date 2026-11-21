@@ -1,6 +1,8 @@
 import { appUrl } from "../base";
 import type {
   Agent,
+  AgentDefaults,
+  AgentResetPreview,
   ApprovalRequest,
   AuditEntry,
   Backtest,
@@ -26,7 +28,11 @@ import type {
   ItemVersion,
   KnowledgeStatus,
   Provider,
+  ResetKeep,
+  SettingName,
   SettingValues,
+  SettingsHistoryEntry,
+  SettingsResetPreview,
   SettingsResponse,
   Store,
   TestRequest,
@@ -180,6 +186,18 @@ export const api = {
     request<Agent>("POST", `${agentPath(id)}/versions/${version}/restore`, {
       base_version: baseVersion,
     }),
+  agentDefaults: (id: string) =>
+    request<AgentDefaults>("GET", `${agentPath(id)}/defaults`),
+  previewAgentReset: (id: string, keep: ResetKeep) =>
+    request<AgentResetPreview>("POST", `${agentPath(id)}/reset`, {
+      keep,
+      preview: true,
+    }),
+  resetAgent: (id: string, keep: ResetKeep, baseVersion: number) =>
+    request<Agent>("POST", `${agentPath(id)}/reset`, {
+      keep,
+      base_version: baseVersion,
+    }),
   testInvocation: (id: string, body: TestRequest) =>
     request<TestResponse>("POST", `${agentPath(id)}/test`, body),
   catalog: () => request<Catalog>("GET", "api/ha/catalog"),
@@ -271,6 +289,28 @@ export const api = {
   settings: () => request<SettingsResponse>("GET", "api/settings"),
   patchSettings: (changes: Partial<SettingValues>) =>
     request<SettingsResponse>("PATCH", "api/settings", changes),
+  /** Reset the named settings, or every setting when `settings` is absent. */
+  resetSettings: (body: { settings?: SettingName[]; api_keys?: boolean }) =>
+    request<SettingsResponse>("POST", "api/settings/reset", body),
+  previewSettingsReset: (body: {
+    settings?: SettingName[];
+    api_keys?: boolean;
+  }) =>
+    request<SettingsResetPreview>("POST", "api/settings/reset", {
+      ...body,
+      preview: true,
+    }),
+  settingsHistory: (limit = 20) =>
+    request<{ entries: SettingsHistoryEntry[] }>(
+      "GET",
+      `api/settings/history?limit=${limit}`,
+    ).then((r) => r.entries),
+  restoreSettings: (entryId: number, to: "before" | "after") =>
+    request<SettingsResponse>(
+      "POST",
+      `api/settings/history/${entryId}/restore`,
+      { to },
+    ),
   setKey: (provider: Provider, key: string) =>
     request<SettingsResponse>("PUT", `api/settings/keys/${provider}`, { key }),
   deleteKey: (provider: Provider) =>

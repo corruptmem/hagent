@@ -86,6 +86,28 @@ export interface AgentSummary {
 
 export interface Agent extends AgentSummary {
   definition: AgentDefinition;
+  /** true: the agent has a built-in default definition. */
+  builtin?: boolean;
+}
+
+/** The default definition of one agent (`GET api/agents/{id}/defaults`). */
+export interface AgentDefaults {
+  definition: AgentDefinition;
+  builtin: boolean;
+}
+
+/** What a reset to the new-agent defaults keeps. */
+export interface ResetKeep {
+  name: boolean;
+  knowledge: boolean;
+}
+
+export interface AgentResetPreview {
+  preview: true;
+  builtin: boolean;
+  version: number;
+  definition: AgentDefinition;
+  changes: FieldChange[];
 }
 
 export type VersionChange = "create" | "edit" | "copy" | "restore";
@@ -296,6 +318,27 @@ export interface SettingsResponse {
   settings: SettingValues;
   defaults: SettingValues;
   built_in_decision_models: ModelRef[];
+}
+
+export type SettingName = keyof SettingValues;
+
+export interface SettingsResetPreview {
+  preview: true;
+  changes: { name: SettingName; old: unknown; new: null; default: unknown }[];
+  api_keys: Provider[];
+}
+
+export interface SettingsHistoryEntry {
+  id: number;
+  changed_at: string;
+  actor: { kind: "person" | "agent" | "app"; id: string | null };
+  action: "change" | "reset" | "restore" | "key_set" | "key_delete";
+  names: string[];
+  before: SettingValues;
+  after: SettingValues;
+  keys_before: Record<Provider, boolean>;
+  keys_after: Record<Provider, boolean>;
+  restored_from: number | null;
 }
 
 export interface HaUser {
