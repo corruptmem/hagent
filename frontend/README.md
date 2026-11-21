@@ -183,7 +183,7 @@ fail the contrast rule. The UI cannot correct that.
 | `inspect/changes`              | `Changes`                   | The audit log of changes to HA, with the previous version of each admin change.                                                                                                                   |
 | `inspect/cost`                 | `Cost`                      | Cost by agent, day, path and call type, with cached tokens and embedding cost.                                                                                                                    |
 | `inspect/approvals`            | `Approvals`, `ApprovalView` | Approval requests. An approver accepts or rejects a pending request.                                                                                                                              |
-| `settings`                     | `Settings`                  | API keys, the embedding model, budgets, approvers, price overrides, the genai-prices auto-update and decision models.                                                                             |
+| `settings`                     | `Settings`                  | API keys, the embedding model, budgets, approvers, price overrides, the genai-prices auto-update, decision models and the prompt cache lifetime settings.                                         |
 
 ### Inspect tabs of an agent
 

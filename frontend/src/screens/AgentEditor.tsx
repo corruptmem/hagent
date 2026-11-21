@@ -4,6 +4,7 @@ import { useState } from "react";
 import { ApiError, api } from "../api/client";
 import {
   agentQuery,
+  cacheLifetimesQuery,
   catalogQuery,
   defaultsQuery,
   keys,
@@ -53,6 +54,7 @@ function Editor({ initial, agent, onReload }: EditorProps) {
   const client = useQueryClient();
   const navigate = useNavigate();
   const catalog = useQuery(catalogQuery());
+  const cacheLifetimes = useQuery(cacheLifetimesQuery());
   // The store picker. If the list does not load, the knowledge editor
   // falls back to a store ID field.
   const storeList = useQuery(storesQuery());
@@ -153,6 +155,9 @@ function Editor({ initial, agent, onReload }: EditorProps) {
         options={pickerOptions(catalog.data)}
         privateStore={agent?.private_store ?? null}
         {...(stores ? { stores } : {})}
+        {...(cacheLifetimes.data
+          ? { cacheLifetimes: cacheLifetimes.data }
+          : {})}
         onJsonValidity={(path, valid) => {
           setBadJson((current) => {
             const next = new Set(current);

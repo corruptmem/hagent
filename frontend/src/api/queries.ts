@@ -24,6 +24,8 @@ export const keys = {
   knowledgeStatus: ["knowledge", "status"] as const,
   knowledgeSettings: ["knowledge", "settings"] as const,
   settings: ["settings"] as const,
+  // Below "settings", so that a settings change event refreshes it.
+  cacheLifetimes: ["settings", "cache-lifetimes"] as const,
   inspect: ["inspect"] as const,
   invocations: (filters: InvocationFilters) =>
     ["inspect", "invocations", filters] as const,
@@ -75,6 +77,13 @@ export const defaultsQuery = () =>
     queryKey: keys.defaults,
     queryFn: api.defaults,
     staleTime: Infinity,
+  });
+
+export const cacheLifetimesQuery = () =>
+  queryOptions({
+    queryKey: keys.cacheLifetimes,
+    queryFn: api.cacheLifetimes,
+    staleTime: 60_000,
   });
 
 export const catalogQuery = () =>

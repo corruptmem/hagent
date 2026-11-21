@@ -1,5 +1,6 @@
 import { appUrl } from "../base";
 import type {
+  CacheLifetimeTable,
   Agent,
   ApprovalRequest,
   AuditEntry,
@@ -151,6 +152,8 @@ export const api = {
     request<{ definition: AgentDefinition }>("GET", "api/agents/defaults").then(
       (r) => r.definition,
     ),
+  cacheLifetimes: () =>
+    request<CacheLifetimeTable>("GET", "api/agents/cache-lifetimes"),
   createAgent: (definition: AgentDefinition) =>
     request<Agent>("POST", "api/agents", { definition }),
   updateAgent: (id: string, definition: AgentDefinition, baseVersion: number) =>

@@ -2,6 +2,7 @@ import { vi } from "vitest";
 import type {
   Agent,
   AgentDefinition,
+  CacheLifetimeTable,
   Catalog,
   VersionSummary,
 } from "../api/types";
@@ -60,6 +61,53 @@ export const VERSIONS: VersionSummary[] = [
   },
 ];
 
+/** A small lifetime table: one model of each request form. */
+export const CACHE_LIFETIMES: CacheLifetimeTable = {
+  lifetimes: [
+    { id: "in_memory", label: "In memory (5 to 10 minutes)" },
+    { id: "5m", label: "5 minutes" },
+    { id: "30m", label: "30 minutes" },
+    { id: "1h", label: "1 hour" },
+    { id: "12h", label: "12 hours" },
+    { id: "24h", label: "24 hours" },
+  ],
+  models: {
+    "openai:gpt-6-luna": {
+      form: "openai_ttl",
+      default: "30m",
+      lifetimes: [
+        {
+          id: "30m",
+          write_multiplier: 1.25,
+          effect: "30 minutes: cache writes cost 1.25x input",
+        },
+        {
+          id: "12h",
+          write_multiplier: 2.5,
+          effect: "12 hours: cache writes cost 2.5x input",
+        },
+      ],
+    },
+    "openai:gpt-5-mini": {
+      form: "openai_retention",
+      default: null,
+      lifetimes: [
+        {
+          id: "in_memory",
+          write_multiplier: 1,
+          effect: "In memory (5 to 10 minutes): no cache-write charge",
+        },
+        {
+          id: "24h",
+          write_multiplier: 1,
+          effect: "24 hours: no cache-write charge",
+        },
+      ],
+    },
+  },
+  default_cache_lifetime: null,
+};
+
 export const CATALOG: Catalog = {
   stale: false,
   entities: [
@@ -109,6 +157,8 @@ export function fakeApi(handler: Handler = () => undefined, base = "") {
         };
       case "GET /api/agents/defaults":
         return { status: 200, body: { definition: DEFAULTS } };
+      case "GET /api/agents/cache-lifetimes":
+        return { status: 200, body: CACHE_LIFETIMES };
       case `GET /api/agents/${AGENT_ID}`:
         return { status: 200, body: agent };
       case `GET /api/agents/${AGENT_ID}/versions`:

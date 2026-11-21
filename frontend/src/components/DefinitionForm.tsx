@@ -1,5 +1,7 @@
 import type {
   AgentDefinition,
+  CacheLifetime,
+  CacheLifetimeTable,
   ConcurrencyMode,
   FallbackMode,
   HaLevel,
@@ -44,6 +46,74 @@ const TOOL_REFS: PickerOption[] = TOOL_GROUPS.flatMap((g) => [
   { value: `${g}.*`, label: `${g}.* (all tools)` },
 ]);
 
+/**
+ * The cache lifetime of the chat model. The list holds only the lifetimes
+ * that the lifetime table gives for the chat model, each with its price
+ * effect. A value that the model does not support stays visible, so that
+ * the person sees why a save fails.
+ */
+function CacheLifetimeSelect({
+  definition: d,
+  table,
+  onChange,
+}: {
+  definition: AgentDefinition;
+  table: CacheLifetimeTable | undefined;
+  onChange: (value: CacheLifetime | null) => void;
+}) {
+  const path = "models.cache_lifetime";
+  const chat = d.models.chat;
+  const entry = table?.models[`${chat.provider}:${chat.model}`];
+  const supported = entry?.lifetimes ?? [];
+  const value = d.models.cache_lifetime;
+  const label = (id: string) =>
+    table?.lifetimes.find((l) => l.id === id)?.label ?? id;
+  const settingsDefault = table?.default_cache_lifetime ?? null;
+  const usesSettings =
+    settingsDefault !== null && supported.some((l) => l.id === settingsDefault);
+  const unsupported = value !== null && !supported.some((l) => l.id === value);
+  return (
+    <>
+      <select
+        id={path}
+        data-path={path}
+        value={value ?? ""}
+        onChange={(e) => {
+          onChange(e.target.value ? (e.target.value as CacheLifetime) : null);
+        }}
+      >
+        <option value="">
+          {usesSettings
+            ? `Settings default (${label(settingsDefault)})`
+            : "Provider default"}
+        </option>
+        {supported.map((l) => (
+          <option key={l.id} value={l.id}>
+            {l.effect}
+          </option>
+        ))}
+        {unsupported ? (
+          <option value={value}>
+            {label(value)} (not supported by the chat model)
+          </option>
+        ) : null}
+      </select>
+      {unsupported ? (
+        <small className="warning">
+          {chat.provider}:{chat.model} does not support this lifetime. Choose
+          another lifetime or the default, or the save fails.
+        </small>
+      ) : null}
+      {table && !entry ? (
+        <small className="muted">
+          The lifetime table has no entry for {chat.provider}:{chat.model}. The
+          provider default applies.
+        </small>
+      ) : null}
+    </>
+  );
+}
+
 interface DefinitionFormProps {
   definition: AgentDefinition;
   onChange: (definition: AgentDefinition) => void;
@@ -51,6 +121,8 @@ interface DefinitionFormProps {
   options: PickerOptions;
   privateStore: StoreRef | null;
   stores?: StoreRef[];
+  /** The cache lifetime table. Without it, the list shows only the default. */
+  cacheLifetimes?: CacheLifetimeTable;
   onJsonValidity: (path: string, valid: boolean) => void;
 }
 
@@ -62,6 +134,7 @@ export function DefinitionForm({
   options,
   privateStore,
   stores,
+  cacheLifetimes,
   onJsonValidity,
 }: DefinitionFormProps) {
   const set = (path: string) => (value: unknown) => {
@@ -157,6 +230,18 @@ export function DefinitionForm({
             onChange={set("models.review")}
             optional
             emptyLabel="Chat model"
+          />
+        </Field>
+        <Field
+          path="models.cache_lifetime"
+          label="Cache lifetime"
+          issues={is("models.cache_lifetime")}
+          help="How long the provider keeps the prompt cache of the chat model. The list shows only the lifetimes that the chat model supports. A longer lifetime keeps the cache warm between runs, but a cache write can cost more. The summary and review models use the same lifetime where they support it."
+        >
+          <CacheLifetimeSelect
+            definition={d}
+            table={cacheLifetimes}
+            onChange={set("models.cache_lifetime")}
           />
         </Field>
       </fieldset>
