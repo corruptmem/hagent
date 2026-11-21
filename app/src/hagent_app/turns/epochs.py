@@ -250,9 +250,10 @@ class EpochManager:
                 )
             )
             first += self._carry(old)
-        written = await self._history.create_epoch(
-            record, first, after_seq=old[-1].seq if old else None
-        )
+        # Entries that turns add to the old epoch after this read move to the
+        # new epoch. With no old entries, every entry of the old epoch moves.
+        after_seq = None if current is None else (old[-1].seq if old else 0)
+        written = await self._history.create_epoch(record, first, after_seq=after_seq)
         queued = False
         if current is not None and "instructions" in reasons:
             queued = await self._queue_review(agent, current, number)
