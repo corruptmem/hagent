@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-21 21:01'
-updated_date: '2026-11-21 21:44'
+updated_date: '2026-11-21 22:24'
 labels:
   - frontend
 dependencies: []
@@ -28,14 +28,14 @@ The UI opens inside HA through Ingress, so it should look like a part of HA. Thi
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 All screens (agents, agent editor, versions, test panel, inspect screens, knowledge, settings) use one shared set of components and design tokens for colour, type, spacing, radius and elevation
-- [ ] #2 The look matches the HA frontend: cards, buttons, inputs, tables, tabs, dialogs, status chips and empty states look like their HA counterparts
+- [x] #1 All screens (agents, agent editor, versions, test panel, inspect screens, knowledge, settings) use one shared set of components and design tokens for colour, type, spacing, radius and elevation
+- [x] #2 The look matches the HA frontend: cards, buttons, inputs, tables, tabs, dialogs, status chips and empty states look like their HA counterparts
 - [ ] #3 Inside HA, the UI follows the active HA theme, including a custom theme and its dark mode; outside HA, or if it cannot read the theme, it uses the HA default light or dark theme from the system setting
-- [ ] #4 Every screen works at phone width (the HA Companion app) and at desktop width, with no horizontal page scroll
-- [ ] #5 Loading, error, empty and saving states have a consistent look on every screen
-- [ ] #6 Text and controls meet WCAG 2.2 AA contrast in light and dark mode; all controls work with the keyboard and show a visible focus
+- [x] #4 Every screen works at phone width (the HA Companion app) and at desktop width, with no horizontal page scroll
+- [x] #5 Loading, error, empty and saving states have a consistent look on every screen
+- [x] #6 Text and controls meet WCAG 2.2 AA contrast in light and dark mode; all controls work with the keyboard and show a visible focus
 - [ ] #7 Each screen is checked in a real browser through Ingress, at phone and desktop width, in light and dark mode; the task notes record the result
-- [ ] #8 Existing frontend tests pass; tests cover the theme fallback; the smoke test (`mise run smoke-app`) passes
+- [x] #8 Existing frontend tests pass; tests cover the theme fallback; the smoke test (`mise run smoke-app`) passes
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -51,3 +51,32 @@ The UI opens inside HA through Ingress, so it should look like a part of HA. Thi
 8. Run the Vite dev server against a fake API, take headless Chrome screenshots of each screen at 390 px and 1280 px, light and dark. Fix the faults.
 9. Update frontend/README.md (tokens, components, theme). Run mise run check and mise run smoke-app.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Theme research (HA frontend source, dev branch, 2026-11): applyThemesOnElement() writes a custom theme and dark mode as inline style on the root element of the HA document. The HA stylesheets hold the default light theme. So the bridge reads getComputedStyle(parent root), not the inline style. Default primary is now #009ac7 (core.globals.ts), not #03a9f4.
+
+Decisions:
+- tokens.css layer 1 = HA variable names with the HA default light and dark values. Layer 2 = --hg-* tokens. Components use only layer 2.
+- data-scheme drives every dark token, not a media query. The bridge sets it from the luminance of the parent --primary-background-color, or from prefers-color-scheme in the fallback.
+- AC #6 conflicts with the HA defaults: #009ac7 with white text is about 3.1:1, #db4437 on white is about 4.3:1, divider borders are below 3:1. Text, link, chip and filled-button tokens mix the theme colour with black (light) or white (dark). Control borders mix text and card 50/50 (3:1 or more). These tokens still follow a custom theme colour. A custom theme can still fail contrast. The UI cannot correct that.
+- Confirm boxes are now modal dialogs (Dialog): focus moves in, Tab stays inside, Escape closes, focus returns. Phone width shows them as a bottom sheet.
+- Lists show no empty table on error (isError branch).
+- No new npm dependencies.
+
+Real-browser check (AC #7, not through Ingress): Vite dev server with a fake API. The fake API serves the responses that the vitest suite records from src/test fixtures. Headless Chrome (Playwright, channel chrome) took 20 screens x 390/1280 px x light/dark = 80 screenshots. Each screenshot run checks: horizontal page overflow (scrollWidth - innerWidth), and axe-core 4.10.3 rules color-contrast, button-name, label, link-name, nested-interactive, scrollable-region-focusable. Final run: 80 shots, 0 findings. Faults found and fixed on the way: knowledge table in the agent editor overflowed 7 px at 390 px; scrollable tables and code blocks had no keyboard access; td.actions was display:inline-flex; toolbars inside cards had the page colour; lists showed an empty table under an error.
+- Keyboard: Tab order through navigation, header action and table controls shows a 2 px solid focus ring in light and dark. The delete dialog takes focus on Cancel, Escape closes it, focus returns to Delete.
+- Parent-theme path in a real browser: a same-origin page with a custom theme as inline style on its root holds the UI in an iframe. The UI reports data-theme-source=ha, copies --primary-color, and selects light or dark from the background. A change of the parent root style switches the UI to dark at once.
+- Loading (held API request) and error (HTTP 500) states: screenshots at both widths and schemes.
+- Production build (vite build) served as static files: CSS and fallback theme work, no overflow.
+- Open: the check through HA Ingress in the real HA, and the live part of AC #3 (custom HA theme and its dark mode in the real HA frontend). This task must not touch the live HA.
+
+Validation: mise run check passed after the merge of impl2 (ruff, mypy, pytest 1123 passed, integration tests, frontend 106 tests including 44 theme and contrast tests). mise run smoke-app passed (UI index 200, clean stop, no ERROR lines). AC #2 is checked from screenshots against the HA frontend source values (palette, card radius and border, pill buttons, tabs, alerts, chips, dialogs); a side-by-side check with the live HA frontend is part of the open AC #7. AC #6 holds for the HA default light and dark themes. AC #3 stays open: the fake-parent tests (vitest) and the real-browser fake-parent check pass, but the live HA theme check needs the real HA.
+<!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Gave the management UI the HA look and the HA theme. Added src/theme/tokens.css (HA default palette plus --hg-* tokens for colour, type, spacing, radius and elevation), src/theme/haTheme.ts (copies the computed HA theme of the same-origin parent document, follows its changes with a MutationObserver, falls back to the HA default light or dark theme from prefers-color-scheme), and shared components in src/components/ui (PageHeader, Card, Tabs, TableWrap, CodeBlock, StatusChip, Dialog, Loading, EmptyState). Rewrote styles.css on the tokens and moved every screen to the components and the state rules. No API change, no new npm dependency. Verified with vitest (theme fallback, fake parent, contrast pairs), mise run check, mise run smoke-app, and 80 headless Chrome screenshots (20 screens, 390/1280 px, light/dark) with 0 overflow and 0 axe findings. Open: AC #7 through Ingress and the live part of AC #3.
+<!-- SECTION:FINAL_SUMMARY:END -->
