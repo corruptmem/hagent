@@ -1,6 +1,6 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Permissions } from "../../api/types";
 import { AGENT_ID, fakeApi, type Call } from "../../test/fakeApi";
 import {
@@ -236,6 +236,35 @@ describe("inspect tabs on the agent view", () => {
     expect(
       await screen.findByRole("link", { name: "All rules" }),
     ).toHaveAttribute("href", `/agents/${AGENT_ID}/rules`);
+  });
+});
+
+describe("the agent tab bar at phone width", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("scrolls the active tab into view", async () => {
+    // jsdom has no layout. A 375 px bar with the active tab at 800 px.
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: HTMLElement) {
+        const box = (left: number, width: number) =>
+          ({ left, width, right: left + width }) as DOMRect;
+        if (this.matches("nav.tabs")) return box(0, 375);
+        if (this.matches("nav.tabs a.active")) return box(800, 100);
+        return box(0, 0);
+      },
+    );
+    const scrolled: number[] = [];
+    vi.spyOn(HTMLElement.prototype, "scrollLeft", "set").mockImplementation(
+      function (this: HTMLElement, value: number) {
+        if (this.matches("nav.tabs")) scrolled.push(value);
+      },
+    );
+    fakeApi(inspectReply);
+    renderApp(`/agents/${AGENT_ID}/approvals`);
+    await screen.findByRole("table", { name: "Approval requests" });
+    expect(scrolled).toContain(800 - (375 - 100) / 2);
   });
 });
 
