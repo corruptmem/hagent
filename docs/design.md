@@ -236,6 +236,8 @@ The management UI is a web application in the app. It has four areas.
   approval.
 - Choose models, and set the budget, limits, retrieval and review schedule.
 - Run a test invocation with sample data, without changes to HA.
+- Chat with the agent (section 9.1). The chat screen also starts a review
+  now and a compaction now (sections 13.1 and 14).
 - See earlier versions of the definition, compare them, and restore one.
 
 **Knowledge**
@@ -363,6 +365,16 @@ waits for the answer, up to a time limit. Rules cannot wait for
 approval, so a rule cannot write an output that needs approval (section
 10.1).
 
+A turn that starts in the chat screen of the management UI (source
+`chat`, section 9.1) sends its approval requests to the chat, not to a
+phone. The chat shows each request as a card with Accept and Reject. The
+same approvers, time limit, re-check after accept and records apply. The
+app takes the person who answers only from the HA user of the Ingress
+request, never from the request body. A notification action cannot answer
+a chat request. If the person closes the chat, the request stays open
+until it expires, and the chat shows it again when the person reopens the
+conversation. The approvals screen lists chat requests too.
+
 **Audit.** The runtime records every call that changes HA. For `admin`
 changes, it also saves the previous version of the changed item.
 
@@ -382,6 +394,20 @@ An invocation comes from one of six sources:
 4. An HA event or state change that the agent subscribed to.
 5. The review schedule in the definition.
 6. A person, through Assist, if the definition allows it.
+
+The management UI adds two sources for a person. A test invocation
+(source `test`) runs one dry-run turn. A chat message (source `chat`)
+runs one real turn from the chat screen of an agent.
+
+A chat conversation is a series of agent turns, as an Assist conversation
+is: the same tools, scopes, approvals, budget, history and knowledge
+stores. Each conversation has its own queue (section 9.6). Rules do not
+answer chat messages. The chat does not need the Assist setting of the
+definition, because only HA administrators reach the management UI
+(section 6.1). The chat screen shows the reply, the tool calls, the cost,
+the status and a link to the trace of each message. Only the management
+API makes chat invocations: the integration link refuses the source
+`chat`, because approvals of chat turns go to the chat (section 8).
 
 Every invocation carries its source, the current input values and optional
 data from the caller.
@@ -503,8 +529,8 @@ as HA automation modes:
 | `restart` | The runtime cancels the current invocation, and starts the new one. A cancelled invocation writes nothing more. |
 | `parallel` | Both run. The user chooses this only for agents with no outputs. |
 
-Assist conversations have their own queue for each conversation, so that a
-person does not wait for background work.
+Assist and chat conversations have their own queue for each conversation,
+so that a person does not wait for background work.
 
 Changes to rules, schedules and the definition take effect between
 invocations, never during one. An invocation uses the versions that were
@@ -848,7 +874,10 @@ it. These events start a new epoch:
   definitions or scopes of the definition, or the store settings (name,
   description, access, main-file injection);
 - a history that reaches its size limit (`turns.history_max_chars`);
-- a manual request, for example from the chat screen.
+- a manual request, for example from the chat screen ("Compact now").
+  A manual epoch starts outside a turn. The first turn of the new epoch
+  therefore shows the epoch change and its summary in its trace. The
+  summary call counts against the budget of the agent.
 
 **Lazy compaction.** The runtime checks for a new epoch only at the start
 of a turn. Many changes between two turns therefore cause one compaction.
