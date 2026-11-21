@@ -20,6 +20,7 @@ import {
   type SettingsResponse,
 } from "../api/types";
 import { ErrorMessage } from "../components/ErrorMessage";
+import { Loading, PageHeader, TableWrap } from "../components/ui";
 
 const PROVIDER_NAMES: Record<Provider, string> = {
   openai: "OpenAI",
@@ -31,9 +32,7 @@ export function Settings() {
   const settings = useQuery(settingsQuery());
   return (
     <section>
-      <header className="page-header">
-        <h1>Settings</h1>
-      </header>
+      <PageHeader title="Settings" />
       <ErrorMessage error={settings.error} />
       {settings.data ? (
         <>
@@ -57,7 +56,7 @@ export function Settings() {
           />
         </>
       ) : settings.isPending ? (
-        <p className="muted">Loading…</p>
+        <Loading />
       ) : null}
     </section>
   );
@@ -186,6 +185,7 @@ function ApiKey({
           type="submit"
           className="primary"
           disabled={!value.trim() || save.isPending}
+          aria-busy={save.isPending}
         >
           Save key
         </button>
@@ -343,6 +343,7 @@ function EmbeddingForm({
         type="button"
         className="primary"
         disabled={!changed || save.isPending}
+        aria-busy={save.isPending}
         onClick={() => {
           save.mutate(draft);
         }}
@@ -424,6 +425,7 @@ function Budgets({ data }: { data: SettingsResponse }) {
         type="button"
         className="primary"
         disabled={patch.isPending}
+        aria-busy={patch.isPending}
         onClick={() => {
           patch.mutate({
             installation_daily_budget_usd: toValue(installation),
@@ -603,6 +605,7 @@ function Approvals({ data }: { data: SettingsResponse }) {
         type="button"
         className="primary"
         disabled={patch.isPending}
+        aria-busy={patch.isPending}
         onClick={() => {
           patch.mutate({ approvals: value });
         }}
@@ -679,64 +682,66 @@ function Prices({ data }: { data: SettingsResponse }) {
         <code>&lt;price provider&gt;:&lt;model&gt;</code>, for example{" "}
         <code>openai:gpt-6</code> or <code>openrouter:vendor/model</code>.
       </p>
-      <table className="data">
-        <thead>
-          <tr>
-            <th>Key</th>
-            <th>Input</th>
-            <th>Output</th>
-            <th>Cache read</th>
-            <th>Cache write</th>
-            <th />
-          </tr>
-        </thead>
-        <tbody>
-          {rows.length === 0 ? (
+      <TableWrap>
+        <table className="data">
+          <thead>
             <tr>
-              <td colSpan={6} className="muted">
-                No overrides.
-              </td>
+              <th>Key</th>
+              <th>Input</th>
+              <th>Output</th>
+              <th>Cache read</th>
+              <th>Cache write</th>
+              <th />
             </tr>
-          ) : null}
-          {rows.map((row, index) => (
-            <tr key={index}>
-              <td>
-                <input
-                  aria-label={`Price key ${index + 1}`}
-                  value={row.key}
-                  onChange={(e) => {
-                    update(index, { key: e.target.value });
-                  }}
-                />
-              </td>
-              {RATE_FIELDS.map((field) => (
-                <td key={field}>
+          </thead>
+          <tbody>
+            {rows.length === 0 ? (
+              <tr>
+                <td colSpan={6} className="muted">
+                  No overrides.
+                </td>
+              </tr>
+            ) : null}
+            {rows.map((row, index) => (
+              <tr key={index}>
+                <td>
                   <input
-                    type="number"
-                    min={0}
-                    step="any"
-                    aria-label={`${field} ${index + 1}`}
-                    value={row[field]}
+                    aria-label={`Price key ${index + 1}`}
+                    value={row.key}
                     onChange={(e) => {
-                      update(index, { [field]: e.target.value });
+                      update(index, { key: e.target.value });
                     }}
                   />
                 </td>
-              ))}
-              <td>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRows(rows.filter((_, i) => i !== index));
-                  }}
-                >
-                  Remove
-                </button>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+                {RATE_FIELDS.map((field) => (
+                  <td key={field}>
+                    <input
+                      type="number"
+                      min={0}
+                      step="any"
+                      aria-label={`${field} ${index + 1}`}
+                      value={row[field]}
+                      onChange={(e) => {
+                        update(index, { [field]: e.target.value });
+                      }}
+                    />
+                  </td>
+                ))}
+                <td>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRows(rows.filter((_, i) => i !== index));
+                    }}
+                  >
+                    Remove
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </TableWrap>
       <button
         type="button"
         onClick={() => {
@@ -752,6 +757,7 @@ function Prices({ data }: { data: SettingsResponse }) {
         type="button"
         className="primary"
         disabled={patch.isPending}
+        aria-busy={patch.isPending}
         onClick={() => {
           const overrides = fromRows(rows);
           patch.mutate({
@@ -767,6 +773,7 @@ function Prices({ data }: { data: SettingsResponse }) {
           type="checkbox"
           checked={autoUpdate}
           disabled={patch.isPending}
+          aria-busy={patch.isPending}
           onChange={(e) => {
             patch.mutate({ genai_prices_auto_update: e.target.checked });
           }}
@@ -856,6 +863,7 @@ function DecisionModels({ data }: { data: SettingsResponse }) {
         type="button"
         className="primary"
         disabled={patch.isPending}
+        aria-busy={patch.isPending}
         onClick={() => {
           const models = rows
             .map((r) => ({ ...r, model: r.model.trim() }))

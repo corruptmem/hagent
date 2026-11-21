@@ -14,6 +14,13 @@ import { ApiError, api } from "../api/client";
 import { agentsQuery, keys } from "../api/queries";
 import type { AgentSummary, DeleteChoice } from "../api/types";
 import { ErrorMessage } from "../components/ErrorMessage";
+import {
+  Dialog,
+  EmptyState,
+  Loading,
+  PageHeader,
+  TableWrap,
+} from "../components/ui";
 
 const features = tableFeatures({
   rowSortingFeature,
@@ -146,15 +153,48 @@ export function AgentsList() {
 
   return (
     <section>
-      <header className="page-header">
-        <h1>Agents</h1>
+      <PageHeader title="Agents">
         <Link to="/agents/new" className="button primary">
           New agent
         </Link>
-      </header>
+      </PageHeader>
       <ErrorMessage error={agents.error ?? actionError} />
       {deleting ? (
-        <div className="confirm" role="dialog" aria-label="Delete agent">
+        <Dialog
+          label="Delete agent"
+          onClose={() => {
+            setDeleting(null);
+          }}
+          actions={
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setDeleting(null);
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  remove.mutate({ agent: deleting, choice: "keep" });
+                }}
+              >
+                Delete agent, keep store
+              </button>
+              <button
+                type="button"
+                className="danger"
+                onClick={() => {
+                  remove.mutate({ agent: deleting, choice: "delete" });
+                }}
+              >
+                Delete agent and store
+              </button>
+            </>
+          }
+        >
           <p>
             Delete <strong>{deleting.name}</strong>? Its versions stay in the
             history. What happens to its private store
@@ -166,73 +206,50 @@ export function AgentsList() {
               Other agents attach the private store. Keep it instead.
             </p>
           ) : null}
-          <button
-            type="button"
-            onClick={() => {
-              remove.mutate({ agent: deleting, choice: "keep" });
-            }}
-          >
-            Delete agent, keep store
-          </button>
-          <button
-            type="button"
-            className="danger"
-            onClick={() => {
-              remove.mutate({ agent: deleting, choice: "delete" });
-            }}
-          >
-            Delete agent and store
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setDeleting(null);
-            }}
-          >
-            Cancel
-          </button>
-        </div>
+        </Dialog>
       ) : null}
       {agents.isPending ? (
-        <p className="muted">Loading…</p>
-      ) : agents.data?.length === 0 ? (
-        <p className="muted">No agents yet.</p>
+        <Loading />
+      ) : agents.isError ? null : agents.data.length === 0 ? (
+        <EmptyState>No agents yet.</EmptyState>
       ) : (
-        <table className="data">
-          <thead>
-            {table.getHeaderGroups().map((group) => (
-              <tr key={group.id}>
-                {group.headers.map((header) => (
-                  <th key={header.id}>
-                    {header.column.getCanSort() ? (
-                      <button
-                        type="button"
-                        className="link"
-                        onClick={header.column.getToggleSortingHandler()}
-                      >
+        <TableWrap>
+          <table className="data">
+            <thead>
+              {table.getHeaderGroups().map((group) => (
+                <tr key={group.id}>
+                  {group.headers.map((header) => (
+                    <th key={header.id}>
+                      {header.column.getCanSort() ? (
+                        <button
+                          type="button"
+                          className="link"
+                          onClick={header.column.getToggleSortingHandler()}
+                        >
+                          <table.FlexRender header={header} />
+                          {sortMark(header.column.getIsSorted())}
+                        </button>
+                      ) : (
                         <table.FlexRender header={header} />
-                        {sortMark(header.column.getIsSorted())}
-                      </button>
-                    ) : (
-                      <table.FlexRender header={header} />
-                    )}
-                  </th>
-                ))}
-              </tr>
-            ))}
-          </thead>
-          <tbody>
-            {table.getRowModel().rows.map((row) => (
-              <tr key={row.id}>
-                {row.getAllCells().map((cell) => (
-                  <td key={cell.id}>
-                    <table.FlexRender cell={cell} />
-                  </td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
+                      )}
+                    </th>
+                  ))}
+                </tr>
+              ))}
+            </thead>
+            <tbody>
+              {table.getRowModel().rows.map((row) => (
+                <tr key={row.id}>
+                  {row.getAllCells().map((cell) => (
+                    <td key={cell.id}>
+                      <table.FlexRender cell={cell} />
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </TableWrap>
       )}
     </section>
   );

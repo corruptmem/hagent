@@ -6,6 +6,13 @@ import type { Trace as TraceData, TraceTurn } from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { Json } from "./common";
 import { formatUsd, useAgentNames, when } from "./format";
+import {
+  Card,
+  CodeBlock,
+  EmptyState,
+  Loading,
+  TableWrap,
+} from "../../components/ui";
 
 /** The spec of the rule version that answered, from the rule routes. */
 function RuleSpec({
@@ -56,7 +63,7 @@ function TurnView({ turn }: { turn: TraceTurn }) {
       </details>
       <details>
         <summary>Prompt</summary>
-        <pre className="json">{turn.prompt}</pre>
+        <CodeBlock>{turn.prompt}</CodeBlock>
       </details>
       <details>
         <summary>Model messages</summary>
@@ -64,54 +71,58 @@ function TurnView({ turn }: { turn: TraceTurn }) {
       </details>
       <h3>Tool calls</h3>
       {turn.tool_calls.length === 0 ? (
-        <p className="muted">No tool calls.</p>
+        <EmptyState>No tool calls.</EmptyState>
       ) : (
-        <table className="data" aria-label="Tool calls">
-          <thead>
-            <tr>
-              <th>#</th>
-              <th>Tool</th>
-              <th>Scope decision</th>
-              <th>Result</th>
-            </tr>
-          </thead>
-          <tbody>
-            {turn.tool_calls.map((call) => (
-              <tr key={call.seq}>
-                <td>{call.seq}</td>
-                <td>
-                  <details>
-                    <summary>{call.tool}</summary>
-                    <Json label="Arguments" value={call.arguments} />
-                  </details>
-                </td>
-                <td>
-                  <span
-                    className={
-                      call.scope_decision === "denied" ? "badge error" : "badge"
-                    }
-                  >
-                    {call.scope_decision}
-                  </span>
-                  {call.audit?.reason ? ` ${call.audit.reason}` : ""}
-                </td>
-                <td>
-                  <details>
-                    <summary>
-                      {call.ok ? "ok" : (call.error_code ?? "error")}
-                      {call.cut ? " (cut for the model)" : ""}
-                    </summary>
-                    <Json label="Tool result" value={call.result} />
-                  </details>
-                </td>
+        <TableWrap>
+          <table className="data" aria-label="Tool calls">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Tool</th>
+                <th>Scope decision</th>
+                <th>Result</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {turn.tool_calls.map((call) => (
+                <tr key={call.seq}>
+                  <td>{call.seq}</td>
+                  <td>
+                    <details>
+                      <summary>{call.tool}</summary>
+                      <Json label="Arguments" value={call.arguments} />
+                    </details>
+                  </td>
+                  <td>
+                    <span
+                      className={
+                        call.scope_decision === "denied"
+                          ? "badge error"
+                          : "badge"
+                      }
+                    >
+                      {call.scope_decision}
+                    </span>
+                    {call.audit?.reason ? ` ${call.audit.reason}` : ""}
+                  </td>
+                  <td>
+                    <details>
+                      <summary>
+                        {call.ok ? "ok" : (call.error_code ?? "error")}
+                        {call.cut ? " (cut for the model)" : ""}
+                      </summary>
+                      <Json label="Tool result" value={call.result} />
+                    </details>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </TableWrap>
       )}
       <h3>Compactions</h3>
       {turn.compactions.length === 0 ? (
-        <p className="muted">No compactions.</p>
+        <EmptyState>No compactions.</EmptyState>
       ) : (
         <ul aria-label="Compactions">
           {turn.compactions.map((c) => (
@@ -137,30 +148,32 @@ function CostView({ trace }: { trace: TraceData }) {
         {trace.cost.output_tokens} output tokens
       </p>
       {trace.provider_calls.length > 0 ? (
-        <table className="data" aria-label="Provider calls">
-          <thead>
-            <tr>
-              <th>Type</th>
-              <th>Model</th>
-              <th>Tokens in / cached / out</th>
-              <th>Cost</th>
-            </tr>
-          </thead>
-          <tbody>
-            {trace.provider_calls.map((c) => (
-              <tr key={c.id}>
-                <td>{c.call_type}</td>
-                <td>
-                  {c.provider}/{c.model}
-                </td>
-                <td>
-                  {c.input_tokens} / {c.cache_read_tokens} / {c.output_tokens}
-                </td>
-                <td>{formatUsd(c.cost_usd)}</td>
+        <TableWrap>
+          <table className="data" aria-label="Provider calls">
+            <thead>
+              <tr>
+                <th>Type</th>
+                <th>Model</th>
+                <th>Tokens in / cached / out</th>
+                <th>Cost</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {trace.provider_calls.map((c) => (
+                <tr key={c.id}>
+                  <td>{c.call_type}</td>
+                  <td>
+                    {c.provider}/{c.model}
+                  </td>
+                  <td>
+                    {c.input_tokens} / {c.cache_read_tokens} / {c.output_tokens}
+                  </td>
+                  <td>{formatUsd(c.cost_usd)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </TableWrap>
       ) : null}
     </div>
   );
@@ -171,7 +184,7 @@ export function Trace({ invocationId }: { invocationId: string }) {
   const trace = useQuery(traceQuery(invocationId));
   const agentName = useAgentNames();
   if (trace.error) return <ErrorMessage error={trace.error} />;
-  if (!trace.data) return <p className="muted">Loading…</p>;
+  if (!trace.data) return <Loading />;
   const { invocation: inv } = trace.data;
   return (
     <section>
@@ -187,10 +200,9 @@ export function Trace({ invocationId }: { invocationId: string }) {
         Definition version {inv.agent_version ?? "–"}.
       </p>
       {inv.error ? <p className="error">{inv.error}</p> : null}
-      <div className="panel">
-        <h2>Inputs</h2>
+      <Card title="Inputs">
         <Json label="Request" value={inv.request} />
-      </div>
+      </Card>
       {inv.rule_id && inv.rule_version ? (
         <RuleSpec
           agentId={inv.agent_id}
@@ -202,8 +214,7 @@ export function Trace({ invocationId }: { invocationId: string }) {
         <TurnView key={turn.id} turn={turn} />
       ))}
       {trace.data.audit.length > 0 ? (
-        <div className="panel">
-          <h2>Audit rows</h2>
+        <Card title="Audit rows">
           <ul aria-label="Audit rows">
             {trace.data.audit.map((a) => (
               <li key={a.id}>
@@ -212,11 +223,10 @@ export function Trace({ invocationId }: { invocationId: string }) {
               </li>
             ))}
           </ul>
-        </div>
+        </Card>
       ) : null}
       {trace.data.trials.length > 0 ? (
-        <div className="panel">
-          <h2>Trials</h2>
+        <Card title="Trials">
           <ul>
             {trace.data.trials.map((t) => (
               <li key={t.id}>
@@ -224,11 +234,10 @@ export function Trace({ invocationId }: { invocationId: string }) {
               </li>
             ))}
           </ul>
-        </div>
+        </Card>
       ) : null}
       {trace.data.approvals.length > 0 ? (
-        <div className="panel">
-          <h2>Approvals</h2>
+        <Card title="Approvals">
           <ul>
             {trace.data.approvals.map((a) => (
               <li key={a.id}>
@@ -242,12 +251,11 @@ export function Trace({ invocationId }: { invocationId: string }) {
               </li>
             ))}
           </ul>
-        </div>
+        </Card>
       ) : null}
-      <div className="panel">
-        <h2>Result</h2>
+      <Card title="Result">
         <Json label="Result" value={inv.result} />
-      </div>
+      </Card>
       <CostView trace={trace.data} />
     </section>
   );

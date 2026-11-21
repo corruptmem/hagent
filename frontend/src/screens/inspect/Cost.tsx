@@ -5,6 +5,7 @@ import type { CostTotals } from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { AgentSelect } from "./common";
 import { formatUsd, useAgentNames } from "./format";
+import { TableWrap } from "../../components/ui";
 
 function Rows({
   label,
@@ -16,34 +17,36 @@ function Rows({
   rows: (CostTotals & { key: string })[];
 }) {
   return (
-    <table className="data" aria-label={label}>
-      <thead>
-        <tr>
-          <th>{name}</th>
-          <th>Cost</th>
-          <th>Embeddings</th>
-          <th>Calls</th>
-          <th>Input tokens</th>
-          <th>Cached read</th>
-          <th>Cached write</th>
-          <th>Output tokens</th>
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((r) => (
-          <tr key={r.key}>
-            <td>{r.key}</td>
-            <td>{formatUsd(r.cost_usd)}</td>
-            <td>{formatUsd(r.embedding_cost_usd)}</td>
-            <td>{r.calls}</td>
-            <td>{r.input_tokens}</td>
-            <td>{r.cache_read_tokens}</td>
-            <td>{r.cache_write_tokens}</td>
-            <td>{r.output_tokens}</td>
+    <TableWrap>
+      <table className="data" aria-label={label}>
+        <thead>
+          <tr>
+            <th>{name}</th>
+            <th>Cost</th>
+            <th>Embeddings</th>
+            <th>Calls</th>
+            <th>Input tokens</th>
+            <th>Cached read</th>
+            <th>Cached write</th>
+            <th>Output tokens</th>
           </tr>
-        ))}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.key}>
+              <td>{r.key}</td>
+              <td>{formatUsd(r.cost_usd)}</td>
+              <td>{formatUsd(r.embedding_cost_usd)}</td>
+              <td>{r.calls}</td>
+              <td>{r.input_tokens}</td>
+              <td>{r.cache_read_tokens}</td>
+              <td>{r.cache_write_tokens}</td>
+              <td>{r.output_tokens}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </TableWrap>
   );
 }
 

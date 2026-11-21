@@ -14,12 +14,13 @@ import { DefinitionForm } from "../components/DefinitionForm";
 import { pickerOptions } from "../components/pickerOptions";
 import { ErrorMessage } from "../components/ErrorMessage";
 import { issuePath } from "../definition";
+import { Loading } from "../components/ui";
 
 /** The form for a new agent. */
 export function NewAgent() {
   const defaults = useQuery(defaultsQuery());
   if (defaults.error) return <ErrorMessage error={defaults.error} />;
-  if (!defaults.data) return <p className="muted">Loading…</p>;
+  if (!defaults.data) return <Loading />;
   return <Editor initial={defaults.data} agent={null} />;
 }
 
@@ -28,7 +29,7 @@ export function EditAgent({ agentId }: { agentId: string }) {
   const agent = useQuery(agentQuery(agentId));
   const [reset, setReset] = useState(0);
   if (agent.error) return <ErrorMessage error={agent.error} />;
-  if (!agent.data) return <p className="muted">Loading…</p>;
+  if (!agent.data) return <Loading />;
   return (
     <Editor
       key={`${agentId}-${reset}`}
@@ -105,6 +106,7 @@ function Editor({ initial, agent, onReload }: EditorProps) {
           disabled={
             save.isPending || badJson.size > 0 || (agent !== null && !dirty)
           }
+          aria-busy={save.isPending}
         >
           {agent ? "Save" : "Create agent"}
         </button>

@@ -6,6 +6,13 @@ import { keys, storesQuery } from "../../api/queries";
 import type { Store } from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { formatBytes } from "../../components/format";
+import {
+  EmptyState,
+  Loading,
+  PageHeader,
+  StatusChip,
+  TableWrap,
+} from "../../components/ui";
 
 /** The agents that attach a store, as links. */
 export function AttachedAgents({ store }: { store: Store }) {
@@ -35,8 +42,7 @@ export function KnowledgeList() {
 
   return (
     <section>
-      <header className="page-header">
-        <h1>Knowledge</h1>
+      <PageHeader title="Knowledge">
         <button
           type="button"
           className="primary"
@@ -46,7 +52,7 @@ export function KnowledgeList() {
         >
           New store
         </button>
-      </header>
+      </PageHeader>
       {creating ? (
         <CreateStore
           onClose={() => {
@@ -56,45 +62,50 @@ export function KnowledgeList() {
       ) : null}
       <ErrorMessage error={stores.error} />
       {stores.isPending ? (
-        <p className="muted">Loading…</p>
-      ) : stores.data?.length === 0 ? (
-        <p className="muted">No stores yet.</p>
+        <Loading />
+      ) : stores.isError ? null : stores.data.length === 0 ? (
+        <EmptyState>No stores yet.</EmptyState>
       ) : (
-        <table className="data">
-          <thead>
-            <tr>
-              <th>Name</th>
-              <th>Description</th>
-              <th>Size</th>
-              <th>Files</th>
-              <th>Documents</th>
-              <th>Attached to</th>
-            </tr>
-          </thead>
-          <tbody>
-            {stores.data?.map((store) => (
-              <tr key={store.id}>
-                <td>
-                  <Link to="/knowledge/$storeId" params={{ storeId: store.id }}>
-                    {store.name}
-                  </Link>
-                  {store.private ? (
-                    <span className="badge">private</span>
-                  ) : null}
-                </td>
-                <td>{store.description}</td>
-                <td>
-                  {formatBytes(store.size)} of {formatBytes(store.size_limit)}
-                </td>
-                <td>{store.files}</td>
-                <td>{store.documents}</td>
-                <td>
-                  <AttachedAgents store={store} />
-                </td>
+        <TableWrap>
+          <table className="data">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Description</th>
+                <th>Size</th>
+                <th>Files</th>
+                <th>Documents</th>
+                <th>Attached to</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {stores.data.map((store) => (
+                <tr key={store.id}>
+                  <td>
+                    <Link
+                      to="/knowledge/$storeId"
+                      params={{ storeId: store.id }}
+                    >
+                      {store.name}
+                    </Link>
+                    {store.private ? (
+                      <StatusChip tone="info">private</StatusChip>
+                    ) : null}
+                  </td>
+                  <td>{store.description}</td>
+                  <td>
+                    {formatBytes(store.size)} of {formatBytes(store.size_limit)}
+                  </td>
+                  <td>{store.files}</td>
+                  <td>{store.documents}</td>
+                  <td>
+                    <AttachedAgents store={store} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </TableWrap>
       )}
     </section>
   );
@@ -173,6 +184,7 @@ function CreateStore({ onClose }: { onClose: () => void }) {
         type="submit"
         className="primary"
         disabled={!name.trim() || create.isPending}
+        aria-busy={create.isPending}
       >
         Create store
       </button>{" "}

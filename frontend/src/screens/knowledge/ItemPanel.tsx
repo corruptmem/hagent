@@ -5,6 +5,13 @@ import { historyQuery, itemQuery, keys } from "../../api/queries";
 import type { ItemContent, ItemVersion } from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { formatBytes, formatTime } from "../../components/format";
+import {
+  CodeBlock,
+  Dialog,
+  EmptyState,
+  Loading,
+  TableWrap,
+} from "../../components/ui";
 
 interface PanelProps {
   storeId: string;
@@ -44,7 +51,7 @@ export function ItemPanel({ storeId, path, onClose }: PanelProps) {
           onDeleted={onClose}
         />
       ) : item.isPending ? (
-        <p className="muted">Loading…</p>
+        <Loading />
       ) : null}
       <History
         storeId={storeId}
@@ -135,9 +142,9 @@ function ItemBody({
           }}
         />
       ) : (
-        <pre className="content" aria-label="Item text">
+        <CodeBlock variant="content" label="Item text">
           {item.content}
-        </pre>
+        </CodeBlock>
       )}
       {conflict ? (
         <div className="error-box" role="alert">
@@ -158,6 +165,7 @@ function ItemBody({
             type="button"
             className="primary"
             disabled={draft === item.content || save.isPending}
+            aria-busy={save.isPending}
             onClick={() => {
               save.mutate();
             }}
@@ -179,31 +187,40 @@ function ItemBody({
         </button>
       </div>
       {confirmDelete ? (
-        <div className="confirm" role="dialog" aria-label="Delete item">
+        <Dialog
+          label="Delete item"
+          onClose={() => {
+            setConfirmDelete(false);
+          }}
+          actions={
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmDelete(false);
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="danger"
+                onClick={() => {
+                  remove.mutate();
+                }}
+              >
+                Delete item
+              </button>
+            </>
+          }
+        >
           <p>
             Delete <strong>{item.path}</strong>?{" "}
             {item.kind === "file"
               ? "The history keeps its versions, so you can restore it."
               : "A document cannot be restored. Upload it again if you need it."}
           </p>
-          <button
-            type="button"
-            className="danger"
-            onClick={() => {
-              remove.mutate();
-            }}
-          >
-            Delete item
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setConfirmDelete(false);
-            }}
-          >
-            Cancel
-          </button>
-        </div>
+        </Dialog>
       ) : null}
     </div>
   );
@@ -228,14 +245,14 @@ function ReplaceDocument({ storeId, path }: { storeId: string; path: string }) {
           ref={input}
           type="file"
           aria-label="Replace document"
-          hidden
+          className="visually-hidden"
           onChange={(e) => {
             const file = e.target.files?.[0];
             if (file) replace.mutate(file);
           }}
         />
       </label>
-      {replace.isPending ? <span className="muted"> Uploading…</span> : null}
+      {replace.isPending ? <Loading inline text="Uploading…" /> : null}
       <ErrorMessage error={replace.error} />
     </span>
   );
@@ -268,7 +285,7 @@ function History({
 
   if (history.error) {
     return history.error instanceof ApiError && history.error.status === 404 ? (
-      <p className="muted">No history for this path.</p>
+      <EmptyState>No history for this path.</EmptyState>
     ) : (
       <ErrorMessage error={history.error} />
     );
@@ -278,59 +295,61 @@ function History({
     <div>
       <h3>History</h3>
       <ErrorMessage error={view.error ?? restore.error} />
-      <table className="data">
-        <thead>
-          <tr>
-            <th>Version</th>
-            <th>Change</th>
-            <th>Author</th>
-            <th>Size</th>
-            <th>Time</th>
-            <th />
-          </tr>
-        </thead>
-        <tbody>
-          {history.data.map((v) => {
-            const restorable =
-              v.kind === "file" && !v.deleted && v.version !== currentVersion;
-            return (
-              <tr key={v.version}>
-                <td>{v.version}</td>
-                <td>{v.change}</td>
-                <td>{v.author}</td>
-                <td>{formatBytes(v.size)}</td>
-                <td>{formatTime(v.created_at)}</td>
-                <td className="actions">
-                  {v.kind === "file" && !v.deleted ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        view.mutate(v.version);
-                      }}
-                    >
-                      View {v.version}
-                    </button>
-                  ) : null}
-                  {restorable ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        restore.mutate(v.version);
-                      }}
-                    >
-                      Restore {v.version}
-                    </button>
-                  ) : null}
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
+      <TableWrap>
+        <table className="data">
+          <thead>
+            <tr>
+              <th>Version</th>
+              <th>Change</th>
+              <th>Author</th>
+              <th>Size</th>
+              <th>Time</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {history.data.map((v) => {
+              const restorable =
+                v.kind === "file" && !v.deleted && v.version !== currentVersion;
+              return (
+                <tr key={v.version}>
+                  <td>{v.version}</td>
+                  <td>{v.change}</td>
+                  <td>{v.author}</td>
+                  <td>{formatBytes(v.size)}</td>
+                  <td>{formatTime(v.created_at)}</td>
+                  <td className="actions">
+                    {v.kind === "file" && !v.deleted ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          view.mutate(v.version);
+                        }}
+                      >
+                        View {v.version}
+                      </button>
+                    ) : null}
+                    {restorable ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          restore.mutate(v.version);
+                        }}
+                      >
+                        Restore {v.version}
+                      </button>
+                    ) : null}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </TableWrap>
       {viewing ? (
         <div className="panel" aria-label={`Version ${viewing.version}`}>
           <p className="muted">Version {viewing.version}</p>
-          <pre className="content">{viewing.content ?? ""}</pre>
+          <CodeBlock variant="content">{viewing.content ?? ""}</CodeBlock>
           <button
             type="button"
             onClick={() => {

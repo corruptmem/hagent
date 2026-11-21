@@ -1,16 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, Outlet } from "@tanstack/react-router";
 import { agentsQuery } from "../../api/queries";
+import { CodeBlock, PageHeader, Tabs } from "../../components/ui";
 
 /** The frame of the inspect area, with its tabs (design section 7.2). */
 export function InspectShell() {
   const tab = { activeProps: { className: "active" } };
   return (
     <section>
-      <header className="page-header">
-        <h1>Inspect</h1>
-      </header>
-      <nav className="tabs">
+      <PageHeader title="Inspect" />
+      <Tabs label="Inspect">
         <Link to="/inspect/invocations" {...tab}>
           Invocations
         </Link>
@@ -32,7 +31,7 @@ export function InspectShell() {
         <Link to="/inspect/approvals" {...tab}>
           Approvals
         </Link>
-      </nav>
+      </Tabs>
       <Outlet />
     </section>
   );
@@ -73,8 +72,8 @@ export function AgentSelect({
 /** JSON data in a block. */
 export function Json({ value, label }: { value: unknown; label?: string }) {
   return (
-    <pre className="json" aria-label={label}>
+    <CodeBlock label={label}>
       {value === undefined ? "" : JSON.stringify(value, null, 2)}
-    </pre>
+    </CodeBlock>
   );
 }

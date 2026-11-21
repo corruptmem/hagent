@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, Outlet, useParams } from "@tanstack/react-router";
 import { agentQuery } from "../api/queries";
+import { PageHeader, StatusChip, Tabs } from "../components/ui";
 import { useChangeEvents } from "../events";
 
 /** The page frame: navigation and the change-event status. */
@@ -8,26 +9,32 @@ export function Shell() {
   const events = useChangeEvents();
   return (
     <div className="shell">
-      <nav className="sidebar">
-        <span className="brand">hagent</span>
-        <Link to="/agents" activeProps={{ className: "active" }}>
-          Agents
-        </Link>
-        <Link to="/knowledge" activeProps={{ className: "active" }}>
-          Knowledge
-        </Link>
-        <Link to="/inspect" activeProps={{ className: "active" }}>
-          Inspect
-        </Link>
-        <Link to="/settings" activeProps={{ className: "active" }}>
-          Settings
-        </Link>
-        <span className={`status ${events}`} title="Change events">
-          {events === "open" ? "live" : events}
-        </span>
+      <nav className="sidebar" aria-label="Main">
+        <div className="sidebar-inner">
+          <span className="brand">hagent</span>
+          <div className="nav-links scroll-x">
+            <Link to="/agents" activeProps={{ className: "active" }}>
+              Agents
+            </Link>
+            <Link to="/knowledge" activeProps={{ className: "active" }}>
+              Knowledge
+            </Link>
+            <Link to="/inspect" activeProps={{ className: "active" }}>
+              Inspect
+            </Link>
+            <Link to="/settings" activeProps={{ className: "active" }}>
+              Settings
+            </Link>
+          </div>
+          <span className={`status ${events}`} title="Change events">
+            {events === "open" ? "live" : events}
+          </span>
+        </div>
       </nav>
       <main>
-        <Outlet />
+        <div className="content">
+          <Outlet />
+        </div>
       </main>
     </div>
   );
@@ -39,13 +46,17 @@ export function AgentShell() {
   const agent = useQuery(agentQuery(agentId));
   return (
     <section>
-      <header className="page-header">
-        <h1>{agent.data?.name ?? "Agent"}</h1>
-        {agent.data && !agent.data.enabled ? (
-          <span className="badge">off</span>
-        ) : null}
-      </header>
-      <nav className="tabs">
+      <PageHeader
+        title={
+          <>
+            {agent.data?.name ?? "Agent"}{" "}
+            {agent.data && !agent.data.enabled ? (
+              <StatusChip>off</StatusChip>
+            ) : null}
+          </>
+        }
+      />
+      <Tabs label="Agent">
         <Link
           to="/agents/$agentId"
           params={{ agentId }}
@@ -68,7 +79,7 @@ export function AgentShell() {
         >
           Test
         </Link>
-      </nav>
+      </Tabs>
       <Outlet />
     </section>
   );

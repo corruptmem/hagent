@@ -3,6 +3,7 @@ import { useState } from "react";
 import { ApiError, api } from "../api/client";
 import type { TestRequest } from "../api/types";
 import { ErrorMessage } from "../components/ErrorMessage";
+import { CodeBlock } from "../components/ui";
 
 const SAMPLE_STATES = `{
   "sensor.<room>_temperature": {"state": "19.5", "attributes": {}}
@@ -105,7 +106,12 @@ export function TestPanel({ agentId }: { agentId: string }) {
           }}
         />
       </div>
-      <button type="submit" className="primary" disabled={run.isPending}>
+      <button
+        type="submit"
+        className="primary"
+        disabled={run.isPending}
+        aria-busy={run.isPending}
+      >
         Run test
       </button>
       {inputError ? (
@@ -124,13 +130,17 @@ export function TestPanel({ agentId }: { agentId: string }) {
       {run.data ? (
         <div className="panel" aria-label="Test result">
           <h3>Result</h3>
-          <pre>{JSON.stringify(run.data.result, null, 2)}</pre>
+          <CodeBlock>{JSON.stringify(run.data.result, null, 2)}</CodeBlock>
           <h3>Planned service calls</h3>
-          <pre>{JSON.stringify(run.data.planned_calls, null, 2)}</pre>
+          <CodeBlock>
+            {JSON.stringify(run.data.planned_calls, null, 2)}
+          </CodeBlock>
           {run.data.denied_calls.length ? (
             <>
               <h3>Denied calls</h3>
-              <pre>{JSON.stringify(run.data.denied_calls, null, 2)}</pre>
+              <CodeBlock>
+                {JSON.stringify(run.data.denied_calls, null, 2)}
+              </CodeBlock>
             </>
           ) : null}
           <p className="muted">

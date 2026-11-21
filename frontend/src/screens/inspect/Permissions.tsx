@@ -5,6 +5,7 @@ import type { ScopeView } from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { AgentSelect, Json } from "./common";
 import { when } from "./format";
+import { Card, EmptyState, TableWrap } from "../../components/ui";
 
 function Scope({
   title,
@@ -15,8 +16,7 @@ function Scope({
 }) {
   if (!scope) return null;
   return (
-    <div className="panel">
-      <h3>{title}</h3>
+    <Card title={title}>
       {scope.all ? (
         <p>Every entity (admin).</p>
       ) : (
@@ -25,7 +25,7 @@ function Scope({
             <p className="muted">Domains: {scope.domains.join(", ")}</p>
           ) : null}
           {scope.entities.length === 0 ? (
-            <p className="muted">No entities.</p>
+            <EmptyState>No entities.</EmptyState>
           ) : (
             <ul className="chips" aria-label={`${title} entities`}>
               {scope.entities.map((e) => (
@@ -37,7 +37,7 @@ function Scope({
           )}
         </>
       )}
-    </div>
+    </Card>
   );
 }
 
@@ -74,8 +74,7 @@ export function Permissions() {
           {data.ha.services.length > 0 ? (
             <p>Extra services: {data.ha.services.join(", ")}</p>
           ) : null}
-          <div className="panel">
-            <h3>Tools</h3>
+          <Card title="Tools">
             <ul className="chips" aria-label="Tools">
               {data.tools.map((t) => (
                 <li key={t.name} className="chip">
@@ -97,35 +96,37 @@ export function Permissions() {
               {data.approval.services.join(", ") || "none"}; entities{" "}
               {data.approval.entities.join(", ") || "none"}.
             </p>
-          </div>
+          </Card>
           <h3>Denied calls</h3>
           {data.denied.length === 0 ? (
-            <p className="muted">No denied calls.</p>
+            <EmptyState>No denied calls.</EmptyState>
           ) : (
-            <table className="data" aria-label="Denied calls">
-              <thead>
-                <tr>
-                  <th>Time</th>
-                  <th>Tool</th>
-                  <th>Reason</th>
-                  <th>Request</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.denied.map((d) => (
-                  <tr key={d.id}>
-                    <td>{when(d.created_at)}</td>
-                    <td>{d.tool}</td>
-                    <td>
-                      {d.reason_code}: {d.reason}
-                    </td>
-                    <td>
-                      <Json value={d.request} />
-                    </td>
+            <TableWrap>
+              <table className="data" aria-label="Denied calls">
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Tool</th>
+                    <th>Reason</th>
+                    <th>Request</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {data.denied.map((d) => (
+                    <tr key={d.id}>
+                      <td>{when(d.created_at)}</td>
+                      <td>{d.tool}</td>
+                      <td>
+                        {d.reason_code}: {d.reason}
+                      </td>
+                      <td>
+                        <Json value={d.request} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </TableWrap>
           )}
         </>
       )}
