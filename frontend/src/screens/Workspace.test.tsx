@@ -47,6 +47,7 @@ function folderOf(files: FakeFile[], path: string): WorkspaceFolderEntry[] {
         modified,
         entries: 0,
         total_bytes: 0,
+        addressable: true,
       };
       dir.entries = (dir.entries ?? 0) + 1;
       dir.total_bytes = (dir.total_bytes ?? 0) + size;
@@ -59,13 +60,26 @@ function folderOf(files: FakeFile[], path: string): WorkspaceFolderEntry[] {
         kind: "file",
         size,
         modified,
+        addressable: !name.includes(":"),
       });
     }
   }
   return [...entries.values()];
 }
 
-function listFolder(files: FakeFile[], path: string, query: URLSearchParams) {
+type Flags = Partial<
+  Pick<
+    WorkspaceFolder,
+    "listing_truncated" | "totals_truncated" | "used_partial"
+  >
+>;
+
+function listFolder(
+  files: FakeFile[],
+  path: string,
+  query: URLSearchParams,
+  flags: Flags = {},
+) {
   const sort = query.get("sort") ?? "name";
   const order = query.get("order") ?? "asc";
   const offset = Number(query.get("offset") ?? 0);
@@ -96,6 +110,10 @@ function listFolder(files: FakeFile[], path: string, query: URLSearchParams) {
     order: order as WorkspaceFolder["order"],
     truncated: end < all.length,
     next_offset: end < all.length ? end : null,
+    listing_truncated: false,
+    totals_truncated: false,
+    used_partial: false,
+    ...flags,
     used_bytes: 2048,
     workspace_entries: files.length,
     quota_bytes: 100 * 1024 * 1024,
@@ -139,7 +157,7 @@ function readFile(file: FakeFile, query: URLSearchParams): WorkspaceFilePart {
   };
 }
 
-function withFiles(files: FakeFile[], workspaceOn = true) {
+function withFiles(files: FakeFile[], workspaceOn = true, flags: Flags = {}) {
   const state = { files: [...files] };
   const api = fakeApi((call: Call) => {
     if (call.path === `/api/agents/${AGENT_ID}`) {
@@ -166,7 +184,7 @@ function withFiles(files: FakeFile[], workspaceOn = true) {
     if (call.method === "GET" && rest.startsWith("/folders")) {
       return {
         status: 200,
-        body: listFolder(state.files, target, url.searchParams),
+        body: listFolder(state.files, target, url.searchParams, flags),
       };
     }
     if (call.method === "GET" && rest.startsWith("/files/")) {
@@ -705,7 +723,88 @@ describe("workspace explorer: delete", () => {
   });
 });
 
+describe("workspace explorer: review fixes", () => {
+  it("never opens or deletes an entry that the routes cannot name", async () => {
+    withFiles([
+      { path: "bad:name.txt", content: "x" },
+      { path: "ok.txt", content: "y" },
+    ]);
+    renderApp(`/agents/${AGENT_ID}/workspace`);
+    const table = await folderTable();
+    expect(
+      within(table).queryByRole("button", { name: "Preview bad:name.txt" }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(table).getByRole("button", { name: "Delete bad:name.txt" }),
+    ).toBeDisabled();
+    expect(
+      within(table).getByText(/cannot open or delete bad:name.txt/),
+    ).toBeInTheDocument();
+    expect(
+      within(table).getByRole("button", { name: "Delete ok.txt" }),
+    ).toBeEnabled();
+  });
+
+  it("says when a walk stopped at the entry limit", async () => {
+    withFiles(SMALL, true, {
+      listing_truncated: true,
+      totals_truncated: true,
+      used_partial: true,
+    });
+    renderApp(`/agents/${AGENT_ID}/workspace`);
+    await folderTable();
+    expect(screen.getByRole("note")).toHaveTextContent(
+      "more entries than the entry limit",
+    );
+    expect(
+      screen.getByText(/folder sizes and entry counts are the least values/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/the space in use is the least value/),
+    ).toBeInTheDocument();
+  });
+
+  it("caps quote nesting and stays fast on hostile Markdown", async () => {
+    const deep = `${">".repeat(60)} deep`;
+    const hostile = `${"[".repeat(20000)}\n\n${"*a".repeat(10000)}\n\n${"|-".repeat(10000)}`;
+    withFiles([{ path: "x.md", content: `${deep}\n\n${hostile}` }]);
+    const start = performance.now();
+    renderApp(`/agents/${AGENT_ID}/workspace?file=x.md`);
+    const region = await screen.findByRole("region", {
+      name: "Preview of x.md",
+    });
+    await waitFor(() => {
+      expect(region.querySelector(".ws-md")).not.toBeNull();
+    });
+    expect(performance.now() - start).toBeLessThan(5000);
+    expect(region.querySelectorAll("blockquote").length).toBeLessThanOrEqual(
+      10,
+    );
+    expect(region.querySelector("blockquote pre")).not.toBeNull();
+  });
+
+  it("shows large Markdown as plain text", async () => {
+    withFiles([{ path: "big.md", content: `# Big\n${"x".repeat(70000)}` }]);
+    renderApp(`/agents/${AGENT_ID}/workspace?file=big.md`);
+    const region = await screen.findByRole("region", {
+      name: "Preview of big.md",
+    });
+    expect(
+      await within(region).findByText(/too large to format as Markdown/),
+    ).toBeInTheDocument();
+    expect(within(region).queryByRole("heading", { name: "Big" })).toBeNull();
+  });
+});
+
 describe("workspace CSV parser", () => {
+  it("keeps at most 200 columns of a row", () => {
+    const wide = Array.from({ length: 250 }, (_, i) => `c${i}`).join(",");
+    const table = parseCsv(`${wide}\n1,2\n`, 10);
+    expect(table.rows[0]).toHaveLength(200);
+    expect(table.rows[1]).toEqual(["1", "2"]);
+    expect(table.wide).toBe(true);
+  });
+
   it("handles quotes, commas, line breaks and the cap", () => {
     const table = parseCsv(
       'a,b\n"x, y","say ""hi"""\r\n"multi\nline",2\n3,4',
@@ -723,6 +822,7 @@ describe("workspace CSV parser", () => {
         ["1", "2"],
       ],
       more: false,
+      wide: false,
     });
   });
 });

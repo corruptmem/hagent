@@ -6,13 +6,15 @@ import { Explain } from "../../components/Explain";
 import { formatBytes } from "../../components/format";
 import { ErrorMessage, Loading } from "../../components/ui";
 import { NOTES } from "../../help";
-import { parseCsv, wholeLines } from "./csv";
+import { MAX_COLUMNS, parseCsv, wholeLines } from "./csv";
 import { JsonTree } from "./JsonTree";
 import { Markdown } from "./Markdown";
 import { baseName, previewKind, type PreviewKind } from "./paths";
 
 /** The most CSV rows that the preview table shows. */
 export const CSV_ROW_CAP = 500;
+/** Above this file size in bytes, Markdown shows as plain text. */
+export const MARKDOWN_MAX_BYTES = 65_536;
 
 type View = "formatted" | "plain";
 
@@ -140,6 +142,7 @@ export function Preview({
           <Body
             kind={view === "plain" ? "text" : kind}
             text={text}
+            size={first.size}
             complete={complete}
           />
           {!complete ? (
@@ -168,13 +171,24 @@ export function Preview({
 function Body({
   kind,
   text,
+  size,
   complete,
 }: {
   kind: PreviewKind;
   text: string;
+  size: number;
   complete: boolean;
 }) {
-  if (kind === "markdown") return <Markdown text={text} />;
+  if (kind === "markdown") {
+    if (size > MARKDOWN_MAX_BYTES || text.length > MARKDOWN_MAX_BYTES)
+      return (
+        <>
+          <p className="help">{NOTES.workspaceMarkdownLarge}</p>
+          <pre className="ws-text">{text}</pre>
+        </>
+      );
+    return <Markdown text={text} />;
+  }
   if (kind === "json") return <JsonBody text={text} complete={complete} />;
   if (kind === "csv")
     return <CsvBody text={complete ? text : wholeLines(text)} />;
@@ -229,6 +243,9 @@ function CsvBody({ text }: { text: string }) {
       </div>
       {table.more ? (
         <p className="help">{NOTES.workspaceCsvCap(String(CSV_ROW_CAP))}</p>
+      ) : null}
+      {table.wide ? (
+        <p className="help">{NOTES.workspaceCsvWide(String(MAX_COLUMNS))}</p>
       ) : null}
     </>
   );

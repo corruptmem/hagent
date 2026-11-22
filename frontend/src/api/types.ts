@@ -472,6 +472,8 @@ export interface WorkspaceFolderEntry {
   /** Folders only: the entries and the file bytes below the folder. */
   entries?: number;
   total_bytes?: number;
+  /** false: the routes cannot name the path, so no open or delete. */
+  addressable: boolean;
 }
 
 export type WorkspaceSort = "name" | "size" | "modified";
@@ -488,7 +490,10 @@ export interface WorkspaceFolder {
   order: SortOrder;
   truncated: boolean;
   next_offset: number | null;
+  listing_truncated: boolean;
+  totals_truncated: boolean;
   used_bytes: number;
+  used_partial: boolean;
   workspace_entries: number;
   quota_bytes: number;
   max_entries: number;

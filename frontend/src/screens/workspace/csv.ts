@@ -2,10 +2,15 @@
 // 4180: a comma between fields, double quotes around a field with a comma,
 // a quote or a line break, and "" for a quote inside quotes.
 
+/** The most columns that the preview keeps of each row. */
+export const MAX_COLUMNS = 200;
+
 export interface CsvTable {
   rows: string[][];
   /** True when the text has more rows than the cap. */
   more: boolean;
+  /** True when a row had more than MAX_COLUMNS columns. */
+  wide: boolean;
 }
 
 /** Parse at most `maxRows` rows of `text`. */
@@ -14,10 +19,15 @@ export function parseCsv(text: string, maxRows: number): CsvTable {
   let row: string[] = [];
   let field = "";
   let quoted = false;
+  let wide = false;
   let index = 0;
-  const endRow = () => {
-    row.push(field);
+  const endField = () => {
+    if (row.length < MAX_COLUMNS) row.push(field);
+    else wide = true;
     field = "";
+  };
+  const endRow = () => {
+    endField();
     rows.push(row);
     row = [];
   };
@@ -37,8 +47,7 @@ export function parseCsv(text: string, maxRows: number): CsvTable {
     } else if (char === '"' && field === "") {
       quoted = true;
     } else if (char === ",") {
-      row.push(field);
-      field = "";
+      endField();
     } else if (char === "\n" || char === "\r") {
       if (char === "\r" && text[index + 1] === "\n") index += 1;
       endRow();
@@ -50,7 +59,7 @@ export function parseCsv(text: string, maxRows: number): CsvTable {
   }
   if (rows.length <= maxRows && (field !== "" || row.length > 0)) endRow();
   const more = rows.length > maxRows;
-  return { rows: rows.slice(0, maxRows), more };
+  return { rows: rows.slice(0, maxRows), more, wide };
 }
 
 /** The text up to the last line break, for a part that stops mid-row. */

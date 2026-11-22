@@ -188,6 +188,14 @@ export function Workspace({
                   ask({ kind: "file", path: p });
                 }}
               />
+              {head.listing_truncated ? (
+                <p className="warning-box" role="note">
+                  {NOTES.workspaceListingCapped(head.count.toLocaleString())}
+                </p>
+              ) : null}
+              {head.totals_truncated ? (
+                <p className="help">{NOTES.workspaceTotalsPartial}</p>
+              ) : null}
               {folder.hasNextPage ? (
                 <div className="ws-more">
                   <p className="help">
@@ -296,6 +304,12 @@ function Quota({
             ? "quota of the definition"
             : "default quota of the settings"}
           ) <Explain term="workspace.quota" />
+          {data.used_partial ? (
+            <span className="ws-quota-partial">
+              {" "}
+              {NOTES.workspaceUsagePartial}
+            </span>
+          ) : null}
           <span className="ws-quota-entries">
             {data.workspace_entries.toLocaleString()} of{" "}
             {data.max_entries.toLocaleString()} entries{" "}
@@ -425,7 +439,7 @@ function Entries({
                 dayKey(entry.modified) !==
                   dayKey(entries[index - 1]?.modified ?? ""));
             return (
-              <Fragment key={entry.path}>
+              <Fragment key={`${index}:${entry.path}`}>
                 {header ? (
                   <tr className="ws-day">
                     <th colSpan={4} scope="colgroup">
@@ -460,7 +474,8 @@ function Row({
   onDelete: (path: string) => void;
 }) {
   const turn = entry.kind === "dir" && isTurnFolder(entry.path);
-  const canOpen = entry.kind === "dir" || entry.kind === "file";
+  const canOpen =
+    entry.addressable && (entry.kind === "dir" || entry.kind === "file");
   const label = turn ? turnLabel(entry.name) : entry.name;
   return (
     <tr className={selected ? "selected" : undefined}>
@@ -488,6 +503,11 @@ function Row({
           </span>
         )}
         {turn ? <code className="ws-turn-id">{entry.name}</code> : null}
+        {entry.addressable ? null : (
+          <small className="help">
+            {NOTES.workspaceNotAddressable(entry.name)}
+          </small>
+        )}
       </td>
       <td className="ws-size">
         {entry.kind === "dir"
@@ -501,6 +521,7 @@ function Row({
         <button
           type="button"
           className="danger"
+          disabled={!entry.addressable}
           aria-label={`Delete ${entry.path}`}
           onClick={() => {
             onDelete(entry.path);

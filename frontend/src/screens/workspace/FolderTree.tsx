@@ -73,7 +73,8 @@ function Children({
   );
   const first = folder.data?.pages[0];
   if (!first) return null;
-  const dirs = first.entries.filter((e) => e.kind === "dir");
+  // The tree can open only a folder that the routes can name.
+  const dirs = first.entries.filter((e) => e.kind === "dir" && e.addressable);
   // Folders come first, so a full page that ends with a folder may have
   // more folders after it.
   const more =
@@ -81,11 +82,11 @@ function Children({
   if (dirs.length === 0) return null;
   return (
     <ul>
-      {dirs.map((dir) => {
+      {dirs.map((dir, index) => {
         const open = expanded.has(dir.path);
         const hasChildren = (dir.entries ?? 0) > 0;
         return (
-          <li key={dir.path}>
+          <li key={`${index}:${dir.path}`}>
             <div className="ws-tree-row">
               {hasChildren ? (
                 <button

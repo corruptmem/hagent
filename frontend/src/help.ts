@@ -928,6 +928,18 @@ export const NOTES = {
   workspaceCopied: (path: string) => `Copied ${path}.`,
   workspaceCopyFailed:
     "The browser does not let the app copy. Select the path below and copy it.",
+  workspaceMarkdownLarge:
+    "The file is too large to format as Markdown, so the preview shows plain text.",
+  workspaceCsvWide: (columns: string) =>
+    `The table shows the first ${columns} columns of each row.`,
+  workspaceListingCapped: (limit: string) =>
+    `This folder has more entries than the entry limit. The table shows only the first ${limit} entries that the app found, in no fixed order.`,
+  workspaceTotalsPartial:
+    "The workspace has more entries than the entry limit, so the folder sizes and entry counts are the least values.",
+  workspaceUsagePartial:
+    "The workspace has more entries than the entry limit, so the space in use is the least value. Delete files or clear the workspace.",
+  workspaceNotAddressable: (name: string) =>
+    `The app cannot open or delete ${name}: the name has characters that a workspace path does not permit, or the path is too deep. Clear the workspace, or let the agent remove it in the sandbox.`,
   workspaceTreeMore:
     "This folder has more sub-folders. Open the folder to see all of them.",
   chatComposer:

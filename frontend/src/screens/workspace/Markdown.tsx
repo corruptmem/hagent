@@ -1,13 +1,20 @@
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 
 // A small Markdown renderer for the workspace preview (task-45). Sandbox
 // code can write any file, so it builds React elements only and never
 // injects HTML. It knows headings, paragraphs, lists, block quotes, code
 // blocks, tables, rules, and inline code, bold, italic and links. Raw
 // HTML stays text. A link opens only for http and https addresses.
+//
+// Each token has a length limit and no line break, so a failed match
+// stops early and a long line costs linear time. Block quotes nest at most
+// MAX_DEPTH levels; deeper text shows as plain text.
+
+/** The deepest nesting of block quotes that the renderer formats. */
+export const MAX_DEPTH = 10;
 
 const INLINE =
-  /(`[^`]+`)|(\*\*[^*]+\*\*|__[^_]+__)|(\*[^*\s][^*]*\*|_[^_\s][^_]*_)|(\[[^\]]+\]\([^)\s]+\))/g;
+  /(`[^`\n]{1,500}`)|(\*\*[^*\n]{1,500}\*\*|__[^_\n]{1,500}__)|(\*[^*\s][^*\n]{0,500}\*|_[^_\s][^_\n]{0,500}_)|(\[[^\]\n]{1,300}\]\([^)\s]{1,2000}\))/g;
 
 function inline(text: string, key: string): ReactNode[] {
   const out: ReactNode[] = [];
@@ -49,7 +56,11 @@ const HEADING = /^(#{1,6})\s+(.*)$/;
 const RULE = /^(\*\s*){3,}$|^(-\s*){3,}$|^(_\s*){3,}$/;
 const BULLET = /^\s*[-*+]\s+(.*)$/;
 const NUMBERED = /^\s*\d+[.)]\s+(.*)$/;
-const TABLE_SEP = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
+
+/** True for the line below a table header, for example "|---|:-:|". */
+function isTableSep(line: string): boolean {
+  return line.includes("-") && line.includes("|") && /^[\s|:-]+$/.test(line);
+}
 
 function cells(line: string): string[] {
   return line
@@ -60,8 +71,13 @@ function cells(line: string): string[] {
     .map((c) => c.trim());
 }
 
-/** Markdown text as React elements. */
+/** Markdown text as React elements. The parse runs once for each text. */
 export function Markdown({ text }: { text: string }) {
+  const blocks = useMemo(() => parse(text, 0), [text]);
+  return <div className="ws-md">{blocks}</div>;
+}
+
+function parse(text: string, depth: number): ReactNode[] {
   const lines = text.split(/\r?\n/);
   const blocks: ReactNode[] = [];
   let index = 0;
@@ -114,16 +130,16 @@ export function Markdown({ text }: { text: string }) {
       }
       blocks.push(
         <blockquote key={key()}>
-          <Markdown text={quote.join("\n")} />
+          {depth + 1 < MAX_DEPTH ? (
+            parse(quote.join("\n"), depth + 1)
+          ) : (
+            <pre className="ws-text">{quote.join("\n")}</pre>
+          )}
         </blockquote>,
       );
       continue;
     }
-    if (
-      line.includes("|") &&
-      TABLE_SEP.test(lines[index + 1] ?? "") &&
-      (lines[index + 1] ?? "").includes("-")
-    ) {
+    if (line.includes("|") && isTableSep(lines[index + 1] ?? "")) {
       const head = cells(line);
       const body: string[][] = [];
       index += 2;
@@ -199,5 +215,5 @@ export function Markdown({ text }: { text: string }) {
     }
     blocks.push(<p key={key()}>{inline(para.join(" "), key())}</p>);
   }
-  return <div className="ws-md">{blocks}</div>;
+  return blocks;
 }
