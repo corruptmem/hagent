@@ -740,10 +740,16 @@ async def test_the_process_limit_applies(
     data = await sandbox.run(
         workspaces.get(AGENT_A),
         limits(processes=8, wall_seconds=5),
-        "bash",
-        "for i in $(seq 30); do sleep 2 & done; wait",
+        "python",
+        # bash retries a failed fork with a back-off; Python fails at once.
+        "import os, time\n"
+        "for _ in range(30):\n"
+        "    if os.fork() == 0:\n"
+        "        time.sleep(3)\n"
+        "        os._exit(0)\n",
     )
-    assert data["limit"] == "processes"
+    assert data["limit"] == "processes", data
+    assert "BlockingIOError" in data["stderr"]
 
 
 # ------------------------------------------------------------ parts
