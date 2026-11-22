@@ -1,11 +1,11 @@
 ---
 id: TASK-49
 title: Knowledge stores in the shared file explorer
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-22 20:38'
-updated_date: '2026-11-22 21:13'
+updated_date: '2026-11-22 21:16'
 labels:
   - feature
   - frontend
@@ -49,6 +49,8 @@ AC5 evidence: local app (fake HA URL 127.0.0.1:9, no provider keys, temp data di
 Checks: mise run check passed after git merge impl2 (pytest 1864 passed, vitest 329 passed, ruff, mypy, integration).
 
 Review round 1: (1) The whole-item read has no placeholder data. Edit requires a server response with no section, page or part, one part, and no placeholder; the save sends the version and text captured when Edit started. Test: section, then whole item with a held read: no Edit until the whole text arrives, PUT sends the whole text. (5) The item body is keyed by section only, so a new version keeps the editor and the draft; a note names the new version and the save fails with version_conflict (test with a change event). (3) sort=updated_by groups user changes before agent changes, then by name (backend test, docs/api.md, help text). (4) The route drops empty path parts in ?path= and ?file=. (7) Tree open state, highlight and row selection use lower-case keys in the store view. (6) Outline headings read through the new heading query parameter, which never reads a part or a page (backend and vitest tests). (2) The per-request subtree scan is documented in docs/design.md 13.4, docs/api.md and service.py. mise run check passed after git merge impl2 (pytest 1865 passed, vitest 333 passed).
+
+Independent review: one must-fix (editor could save section text over the whole file) and optional items; all fixed in 716d057. Merged into impl2; mise run check (1865 app, 333 frontend) and smoke-app passed. Released in app 0.3.6.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
