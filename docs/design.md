@@ -1886,9 +1886,10 @@ tested the design below in a container with the Supervisor settings.
   `sys.path` for each Python that the code starts.
 - Lock: the run holds the workspace lock from start to end. A tool write
   and a run of the same workspace never overlap.
-- Quota and entry limit: a file counts with its size or its disk blocks,
-  whichever is larger, so `fallocate` with `FALLOC_FL_KEEP_SIZE` cannot
-  hide data. The seccomp filter also refuses `fallocate` with a mode. The
+- Quota and entry limit: each entry counts with its size or its disk
+  blocks, whichever is larger, so `fallocate` with `FALLOC_FL_KEEP_SIZE`
+  cannot hide data. Folders, symlinks and the workspace folder itself count
+  too: a folder keeps its blocks after its entries are deleted. The seccomp filter also refuses `fallocate` with a mode. The
   file size rlimit is the free quota at the start, at most 64 MiB. While the code runs, the app counts the workspace about every
   0.5 s and stops the run at the quota or the entry limit. Code can pass a
   limit between two counts. Then the files stay, the result says so, and
@@ -1903,7 +1904,7 @@ tested the design below in a container with the Supervisor settings.
   64 open files times the processes. So a run does not start, and a
   running one stops (`disk_space`), when the data folder has less free
   space than `sandbox_min_free_disk_mb` (default 1024 MiB). The watch
-  checks it about every 0.5 s. A separate file system for the workspaces
+  checks the free space every 0.1 s, and walks the workspace every 0.5 s. A separate file system for the workspaces
   would close this path fully, but it needs privileges that the app does
   not have.
 - Limits: the `sandbox_limits` setting, else the built-in defaults, is a
@@ -1913,7 +1914,11 @@ tested the design below in a container with the Supervisor settings.
   The app lowers the process limit until memory per process times
   processes fits in the memory per run. RLIMIT_AS limits each process;
   without cgroups this product is the only bound of a run. `/tmp` is a
-  64 MiB tmpfs, and each process has at most 64 open files. The CPU hard
+  64 MiB tmpfs, and each process has at most 64 open files. `/dev` is
+  read-only, because the `/dev` tmpfs of bwrap has no size limit. The
+  seccomp filter refuses `memfd_create` and `memfd_secret`: memory files
+  are outside RLIMIT_AS, and code can park them in a socket. The process
+  limit adds 2 for the processes of bwrap itself. The CPU hard
   limit is one second above the soft limit, so SIGXCPU names the CPU limit.
   Memory, process and file-size limits make a system call fail; the result
   gives them as `limit_hint` from the error text, because the code can
@@ -1921,7 +1926,12 @@ tested the design below in a container with the Supervisor settings.
 - Priority and keys: the chain runs the code with `nice` 19 and
   `SCHED_IDLE`, so it never starves HA Core. `keyctl session -` gives each
   run a new anonymous session keyring, and the seccomp filter refuses the
-  keyring calls, so runs cannot share data through keys.
+  keyring calls, so runs cannot share data through keys. The launcher
+  removes the "Joined session keyring" line of keyctl from stderr.
+- Init process: the outer bwrap processes end as children of PID 1 of the
+  container, and RLIMIT_NPROC counts them until PID 1 reaps them. s6 (the
+  app entry point) does that. A setup without a reaping init breaks the
+  sandbox after a few runs.
 - Seccomp prefix: it also refuses `bpf`, `perf_event_open`, `userfaultfd`,
   `modify_ldt`, `kexec_*`, `open_by_handle_at`, `fanotify_init`, the new
   mount calls (`fsopen` and the others) and `mount_setattr`. A test checks

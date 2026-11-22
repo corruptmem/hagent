@@ -41,15 +41,18 @@ READ_HALL = {"tools__ha": {"level": "read", "scope": {"entities": ["light.hall"]
 
 
 def disk_usage(root: Path) -> int:
-    """The quota size of every regular file below ``root``.
+    """The quota size of the workspace: every entry and the folder itself.
 
-    A file counts with its disk blocks when they pass its size (review-36
-    H1), so a small file counts one block.
+    An entry counts with its disk blocks when they pass its size (review-36
+    H1, review-36b H1-a), so a small file counts one block, and a folder
+    counts its blocks.
     """
-    return sum(
+    return disk_size(root.lstat()) + sum(
         disk_size(p.lstat())
         for p in root.rglob("*")
-        if p.is_file() and not p.is_symlink() and not p.name.startswith(".hagent-tmp-")
+        if not (
+            p.name.startswith(".hagent-tmp-") and p.is_file() and not p.is_symlink()
+        )
     )
 
 
@@ -94,7 +97,10 @@ def test_check_path_accepts_a_relative_path() -> None:
 async def test_write_read_list_and_delete(tmp_path: Path) -> None:
     ws = _workspace(tmp_path)
     result = await ws.write_bytes("data/a.csv", b"x,y\n1,2\n")
-    assert result == {"path": "data/a.csv", "bytes": 8, "used_bytes": 8}
+    # used_bytes also counts the folders (review-36b H1-a).
+    assert result["path"] == "data/a.csv"
+    assert result["bytes"] == 8
+    assert result["used_bytes"] >= 8
     assert (ws.root / "data" / "a.csv").read_bytes() == b"x,y\n1,2\n"
     listing = await ws.listing()
     assert [(f["path"], f["kind"], f["size"]) for f in listing["files"]] == [

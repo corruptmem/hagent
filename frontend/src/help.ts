@@ -141,7 +141,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "sandbox.processes": {
     label: "Processes",
-    help: "The most processes of one workspace at a time, 1 to 64. The app lowers this value until memory per process times processes fits in the memory per run. A fork after the limit fails. The value of the settings is a ceiling: a value here can only lower it. Empty: the default sandbox limit of the settings.",
+    help: "The most processes and threads of the code at a time, 1 to 64. The app lowers this value until memory per process times processes fits in the memory per run (with the defaults: 4096 / 1024 = 4). The two processes of the sandbox program do not count. A fork after the limit fails. The value of the settings is a ceiling: a value here can only lower it. Empty: the default sandbox limit of the settings.",
   },
   "sandbox.run_memory_mb": {
     label: "Memory per run (MiB)",
@@ -395,7 +395,7 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   },
   "sandbox_limits.processes": {
     label: "Default processes",
-    help: "The most processes of one workspace at a time, 1 to 64. The app lowers this value until memory per process times processes fits in the memory per run. A fork after the limit fails. It is also the ceiling for the value in an agent definition. Empty: 8.",
+    help: "The most processes and threads of the code at a time, 1 to 64. The app lowers this value until memory per process times processes fits in the memory per run (with the defaults: 4096 / 1024 = 4). The two processes of the sandbox program do not count. A fork after the limit fails. It is also the ceiling for the value in an agent definition. Empty: 8.",
   },
   "sandbox_limits.run_memory_mb": {
     label: "Default memory per run (MiB)",

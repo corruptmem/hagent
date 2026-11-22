@@ -89,6 +89,10 @@ _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 # quota. With OPEN_FILES and the process limit it bounds the blocks of
 # unlinked files between two checks of the disk guard.
 _FILE_LIMIT = 64 * MIB
+# The watch checks the free disk space at each tick, and walks the
+# workspace at every WALK_EVERY-th tick.
+WATCH_SECONDS = 0.1
+WALK_EVERY = 5
 # The least address space of one process: Python with numpy, pandas and
 # scipy needs about 200 MiB.
 MIN_PROCESS_MEMORY_MB = 256
@@ -245,30 +249,36 @@ def snapshot(root: Path, limit: int) -> tuple[dict[str, _Entry], bool]:
         if len(entries) >= limit:
             return entries, False
         kind = _kind(info.st_mode)
-        file = kind == "file"
         entries[path] = _Entry(
             kind,
-            info.st_size if file else 0,
+            info.st_size if kind == "file" else 0,
             info.st_mtime_ns,
             info.st_ino,
-            disk_size(info) if file else 0,
+            # Every kind counts: folders keep their blocks (review-36b).
+            disk_size(info),
         )
     return entries, True
 
 
 def usage(root: Path, limit: int) -> tuple[int, int]:
-    """The size of the regular files and the count of entries.
+    """The quota size of the workspace and the count of entries.
 
-    The walk stops after ``limit`` + 1 entries.
+    The size counts every entry and the workspace folder itself
+    (``disk_size``). The walk stops after ``limit`` + 1 entries.
     """
-    size = count = 0
+    size = root_size(root)
+    count = 0
     for *_, info in _walk(root):
         count += 1
-        if stat.S_ISREG(info.st_mode):
-            size += disk_size(info)
+        size += disk_size(info)
         if count > limit:
             break
     return size, count
+
+
+def root_size(root: Path) -> int:
+    """The quota size of the workspace folder itself."""
+    return disk_size(os.lstat(root))
 
 
 def free_disk(path: Path) -> int:
@@ -566,7 +576,7 @@ class Sandbox:
                     "folders, so the sandbox cannot start. Delete files with "
                     "workspace.delete.",
                 )
-            used = sum(e.quota for e in before.values())
+            used = sum(e.quota for e in before.values()) + root_size(root)
             free = workspace.quota_bytes - used
             if free <= 0:
                 return self._over_quota(workspace, used)
@@ -600,9 +610,17 @@ class Sandbox:
                 output_bytes=limits.output_kb * 1024,
             )
 
+            ticks = 0
+
             async def watch() -> LimitName | None:
-                if await asyncio.to_thread(free_disk, root) < min_free:
+                # statvfs is cheap: every tick (0.1 s). The walk costs more:
+                # every fifth tick (0.5 s).
+                nonlocal ticks
+                ticks += 1
+                if free_disk(root) < min_free:
                     return "disk_space"
+                if ticks % WALK_EVERY:
+                    return None
                 total, count = await asyncio.to_thread(usage, root, max_entries)
                 if count > max_entries:
                     return "workspace_entries"
@@ -616,6 +634,7 @@ class Sandbox:
                 language=language,
                 code=code,
                 watch=watch,
+                watch_seconds=WATCH_SECONDS,
             )
             after, complete = await asyncio.to_thread(
                 snapshot, root, 2 * max_entries + 1
@@ -643,7 +662,7 @@ class Sandbox:
         *,
         complete: bool,
     ) -> dict[str, Any]:
-        used = sum(e.quota for e in after.values())
+        used = sum(e.quota for e in after.values()) + root_size(workspace.root)
         over = used > workspace.quota_bytes
         too_many = not complete or len(after) > workspace.max_entries
         limit = result.limit

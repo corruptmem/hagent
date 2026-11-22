@@ -77,6 +77,10 @@ TMP_BYTES = 64 * MIB
 # Few open files: each one can hold disk blocks of an unlinked file
 # that no walk sees (review-36 H1).
 OPEN_FILES = 64
+# The processes of bwrap itself in each run.
+BWRAP_PROCESSES = 2
+# The line that "keyctl session -" writes to stderr.
+_KEYRING_LINE = re.compile(rb"\AJoined session keyring: \d+\n")
 # How long the launcher waits for the output pipes to close after a kill.
 _DRAIN_SECONDS = 5.0
 _CHUNK = 65536
@@ -244,6 +248,12 @@ def bwrap_argv(  # noqa: PLR0913 - one argument for each launch part
         str(limits.tmp_bytes),
         "--tmpfs",
         "/dev/shm",  # noqa: S108 - a private tmpfs inside the sandbox
+        # The /dev tmpfs of bwrap has no size limit, and its pages are
+        # outside RLIMIT_AS. Read-only, it holds only the device nodes
+        # (review-36b M1-a). /dev/shm is a separate mount and stays
+        # writable with its size limit.
+        "--remount-ro",
+        "/dev",
         "--dir",
         CODE_DIR,
         "--perms",
@@ -323,8 +333,10 @@ def launch_argv(  # noqa: PLR0913 - one argument for each launch part
             "--",
         ]
         # RLIMIT_NPROC counts every process of the outer UID. One UID per
-        # workspace makes it a limit for that workspace.
-        rlimits.append(f"--nproc={limits.processes}")
+        # workspace makes it a limit for that workspace. bwrap itself uses
+        # two processes (the outer one and PID 1 of the namespace), so the
+        # code gets the full process limit (review-36b M1-b).
+        rlimits.append(f"--nproc={limits.processes + BWRAP_PROCESSES}")
     chain += ["prlimit", *rlimits, "--"]
     return chain + bwrap_argv(
         runtime,
@@ -376,6 +388,14 @@ class _Capture:
                 self.data += chunk[:room]
             if self.total > self.limit:
                 self._on_full()
+
+
+def strip_keyring_line(data: bytes) -> bytes:
+    """Remove the first stderr line of ``keyctl session -``, if it is there.
+
+    Only that exact line goes. Other keyctl errors stay visible.
+    """
+    return _KEYRING_LINE.sub(b"", data, count=1)
 
 
 def _limit_from(code: int) -> LimitName | None:
@@ -512,13 +532,19 @@ async def run(  # noqa: PLR0912, PLR0913, PLR0915 - one linear launch sequence
         # The chain itself died of a signal (the wall time kill).
         code_exit = _SIGNAL_BASE - code_exit
     limit: LimitName | None = stopped[0] if stopped else _limit_from(code_exit)
-    hint = None if limit is not None else _hint_from(code_exit, bytes(err.data))
+    stderr = bytes(err.data)
+    stderr_total = err.total
+    if runtime.new_keyring:
+        clean = strip_keyring_line(stderr)
+        stderr_total -= len(stderr) - len(clean)
+        stderr = clean
+    hint = None if limit is not None else _hint_from(code_exit, stderr)
     return RunResult(
         exit_code=code_exit,
         stdout=bytes(out.data),
-        stderr=bytes(err.data),
+        stderr=stderr,
         stdout_bytes=out.total,
-        stderr_bytes=err.total,
+        stderr_bytes=stderr_total,
         seconds=seconds,
         limit=limit,
         limit_hint=hint,

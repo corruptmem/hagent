@@ -55,6 +55,10 @@ DENIED: dict[str, dict[str, int]] = {
         "fsmount": 432,
         "fspick": 433,
         "mount_setattr": 442,
+        # Memory files are outside RLIMIT_AS and can be parked in a socket
+        # (review-36b M1-a). libffi falls back to other allocators.
+        "memfd_create": 319,
+        "memfd_secret": 447,
     },
     "aarch64": {
         "unshare": 97,
@@ -75,6 +79,8 @@ DENIED: dict[str, dict[str, int]] = {
         "fsmount": 432,
         "fspick": 433,
         "mount_setattr": 442,
+        "memfd_create": 279,
+        "memfd_secret": 447,
     },
 }
 # clone (flags in args[0]), clone3 and fallocate (mode in args[1]).

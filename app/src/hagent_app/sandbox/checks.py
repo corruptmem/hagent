@@ -131,6 +131,8 @@ check("write_root", lambda: blocked(lambda: open("/etc/hagent-check", "w")))
 check("no_new_privs", no_new_privs)
 check("keyring", keyring)
 check("fallocate_keep_size", fallocate_keep_size)
+check("memfd", lambda: blocked(lambda: os.memfd_create("hagent")))
+check("dev_read_only", lambda: blocked(lambda: open("/dev/hagent-check", "w")))
 check("write_workspace", write_workspace)
 print("HAGENT-CHECKS " + json.dumps(r))
 """

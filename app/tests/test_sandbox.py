@@ -36,6 +36,7 @@ from hagent_app.sandbox.launcher import (
     command_for,
     launch_argv,
     run,
+    strip_keyring_line,
 )
 from hagent_app.sandbox.seccomp import (
     SeccompUnavailableError,
@@ -225,7 +226,8 @@ def test_the_chain_drops_to_the_workspace_uid_as_root() -> None:
     assert "--regid=200001" in argv
     assert "--clear-groups" in argv
     assert "--inh-caps=-all" in argv
-    assert "--nproc=7" in argv
+    # bwrap itself uses two processes (review-36b M1-b).
+    assert "--nproc=9" in argv
     assert "--cpu=5:6" in argv
     assert "--fsize=1000" in argv
     assert "--core=0" in argv
@@ -405,6 +407,10 @@ CHECKS = [
     "keyring",
     # The seccomp prefix blocks fallocate with a mode (hidden disk blocks).
     "fallocate_keep_size",
+    # memfd files are outside RLIMIT_AS (review-36b M1-a).
+    "memfd",
+    # The /dev tmpfs has no size limit, so it is read-only.
+    "dev_read_only",
     "write_workspace",
 ]
 
@@ -600,7 +606,8 @@ async def test_a_file_cannot_pass_the_free_quota(
     )
     assert data["limit_hint"] == "file_size"
     assert "File too large" in data["stderr"]
-    assert await workspace.usage() <= workspace.quota_bytes
+    # The file stops at the free quota; folder blocks can add a few KiB.
+    assert await workspace.usage() <= workspace.quota_bytes + 64 * 1024
 
 
 async def test_the_quota_covers_files_that_sandbox_code_writes(
@@ -795,6 +802,67 @@ async def test_limit_text_from_the_code_is_only_a_hint(
     assert data["limit_hint"] == "memory"
 
 
+def _fs_type(path: Path) -> str:
+    """The file system type of the mount that holds ``path``."""
+    best, kind = "", ""
+    for line in Path("/proc/self/mounts").read_text().splitlines():
+        _, point, fs, *_ = line.split()
+        if str(path).startswith(point.rstrip("/") + "/") and len(point) > len(best):
+            best, kind = point, fs
+    return kind
+
+
+async def test_folder_blocks_count_for_the_quota(
+    runtime: Runtime, tmp_path: Path, workspaces: Workspaces, db: Database
+) -> None:
+    # Review-36b H1-a: a folder keeps its blocks after its entries go, so a
+    # loop of "fill and empty" folders took disk space that no count saw.
+    if _fs_type(tmp_path) == "tmpfs":
+        pytest.skip("tmpfs folders have no disk blocks; the test needs ext4")
+    sandbox = await sandbox_for(runtime, tmp_path / "data", db)
+    workspace = workspaces.get(AGENT_A)
+    code = (
+        "import os\n"
+        "for k in range(400):\n"
+        "    os.mkdir(f'g{k}')\n"
+        "    names = [f'g{k}/' + 'n' * 200 + str(i) for i in range(400)]\n"
+        "    for n in names:\n"
+        "        open(n, 'w').close()\n"
+        "    for n in names:\n"
+        "        os.remove(n)\n"
+    )
+    data = await sandbox.run(workspace, limits(), "python", code)
+    assert data["limit"] == "workspace_quota", data
+    assert data["used_bytes"] > workspace.quota_bytes
+    assert await workspace.usage() > workspace.quota_bytes
+
+
+async def test_ctypes_callbacks_work_without_memfd(
+    runtime: Runtime, tmp_path: Path, workspaces: Workspaces, db: Database
+) -> None:
+    # libffi falls back to other allocators when memfd_create fails.
+    sandbox = await sandbox_for(runtime, tmp_path / "data", db)
+    code = (
+        "import ctypes\n"
+        "cb = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int)(lambda v: v + 1)\n"
+        "print(cb(41))\n"
+    )
+    data = await sandbox.run(workspaces.get(AGENT_A), limits(), "python", code)
+    assert data["stdout"] == "42\n", data
+    assert data["stderr"] == ""
+
+
+def test_the_keyctl_line_leaves_stderr() -> None:
+    # Review-36b M3-a: only the exact first line goes.
+    line = b"Joined session keyring: 425320527\n"
+    assert strip_keyring_line(line + b"err\n") == b"err\n"
+    assert strip_keyring_line(line) == b""
+    assert strip_keyring_line(b"x\n" + line) == b"x\n" + line
+    assert strip_keyring_line(b"keyctl: Operation not permitted\n") == (
+        b"keyctl: Operation not permitted\n"
+    )
+
+
 async def test_a_run_holds_the_workspace_lock(
     runtime: Runtime, tmp_path: Path, workspaces: Workspaces, db: Database
 ) -> None:
@@ -973,7 +1041,7 @@ def test_the_filter_has_the_reviewed_content() -> None:
     # Review-36 N2: a harness update that changes the filter, or a change
     # of the prefix, needs a new review of this hash.
     digest = hashlib.sha256(seccomp_filter()).hexdigest()
-    assert digest == "c7f5ce8d279d14e2a9f29c322ae4efd77199d2aaaa88429f23a246d935fcdc94"
+    assert digest == "cfabeece6307230af52197547efcd4bdf5c3d659ac619250ffa3c96b79d250fa"
 
 
 def test_without_root_the_sandbox_needs_an_opt_in(tmp_path: Path) -> None:
