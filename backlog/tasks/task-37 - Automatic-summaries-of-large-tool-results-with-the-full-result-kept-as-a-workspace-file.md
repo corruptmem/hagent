@@ -6,6 +6,7 @@ title: >-
 status: To Do
 assignee: []
 created_date: '2026-11-22 03:29'
+updated_date: '2026-11-22 03:30'
 labels:
   - feature
 dependencies:
@@ -31,3 +32,9 @@ The summary model of the definition writes the summary, with fixed rules: the re
 - [ ] #5 Summary calls count against the agent budget and appear in the trace and cost records with their own purpose; the trace shows the full result, the summary and the file
 - [ ] #6 A file written this way follows the workspace quota; when the quota is full the runtime falls back to the cut result and says so; docs/design.md and docs/api.md describe the behaviour; mise run check passes
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Reference (lead): use pydantic-ai-harness ToolOutputLimits (tool_output_limits: Band, Spill, Summarize, Truncate, per_tool, read_tool_result, OverflowStore). It already spills full results to a workspace store and has a Summarize action that uses a model. The wanted default is both: full result spilled to the agent workspace and a model summary with the handle. Use a custom summarize function or store over the harness pieces, not a parallel implementation. The definition setting maps to the bands (off = passthrough below the hard limit).
+<!-- SECTION:NOTES:END -->

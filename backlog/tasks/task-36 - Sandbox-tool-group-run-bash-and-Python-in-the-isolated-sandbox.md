@@ -4,6 +4,7 @@ title: 'Sandbox tool group: run bash and Python in the isolated sandbox'
 status: To Do
 assignee: []
 created_date: '2026-11-22 03:28'
+updated_date: '2026-11-22 03:30'
 labels:
   - feature
 dependencies:
@@ -30,3 +31,9 @@ Limits come from the definition, with settings defaults: CPU time, wall time, me
 - [ ] #5 The app image builds with the sandbox root file system; mise run smoke-app passes and runs one sandbox command in the built image
 - [ ] #6 config.yaml, README, DOCS, docs/design.md and docs/api.md describe the sandbox, its privileges and its limits; mise run check passes
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Reference (lead): use the harness BubblewrapSandbox / Shell capabilities around the TASK-35 workspace, with the hardening that TASK-34 finds, unless TASK-34 shows they cannot be made a real boundary.
+<!-- SECTION:NOTES:END -->

@@ -4,6 +4,7 @@ title: Analysis workspace and file output from existing tools
 status: To Do
 assignee: []
 created_date: '2026-11-22 03:28'
+updated_date: '2026-11-22 03:30'
 labels:
   - feature
 dependencies: []
@@ -28,3 +29,9 @@ Tools to cover: ha.get_history, ha.get_statistics, memory.search, memory.read_tu
 - [ ] #5 Each data tool with an output file has a test that an out-of-scope call writes no file and never reaches HA or the store
 - [ ] #6 The management UI shows the workspace files of an agent and can delete files and clear the workspace; docs/api.md and docs/design.md describe the workspace and the output-file argument; mise run check passes
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Reference (lead): build the workspace on pydantic_ai.workspaces (Workspace / LocalWorkspace) and the harness FileSystem capability where they fit, so that TASK-36 (BubblewrapSandbox around the same workspace) and TASK-37 (ToolOutputLimits spills into the same workspace) share one folder per agent.
+<!-- SECTION:NOTES:END -->

@@ -4,6 +4,7 @@ title: 'Spike: network-isolated sandbox runtime inside the app container'
 status: To Do
 assignee: []
 created_date: '2026-11-22 03:28'
+updated_date: '2026-11-22 03:30'
 labels:
   - spike
 dependencies: []
@@ -28,3 +29,9 @@ The app runs as an HA app (Docker, Debian base, amd64) under the Supervisor. It 
 - [ ] #5 The result gives the image size increase for a sandbox root file system with bash, Python, pandas, numpy and scipy, and the start-up time of one sandbox run
 - [ ] #6 The result lists what must be checked on a live HA OS install (for example kernel features, AppArmor) and docs/design.md records the decision
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Reference (lead, 2026-11-22): prefer what the framework already has. pydantic-ai-harness 0.68 (pinned in app/pyproject.toml) ships BubblewrapSandbox / BubblewrapWorkspace (bwrap + seccomp socket filter, no network), a Shell capability, a FileSystem capability, and core pydantic_ai.workspaces (Workspace, LocalWorkspace). Evaluate BubblewrapSandbox(LocalWorkspace(...)) first. Its README says it is NOT a boundary by default: it mounts the host files read-only, shares the PID namespace and needs user namespaces. Check which bwrap_args (for example --unshare-pid, --tmpfs /data, --clearenv, a separate read-only root) and which Supervisor settings make it a real boundary inside the app container. Pyodide/WASM is ruled out (retired by its maintainers in 2026, sandbox-escape CVEs).
+<!-- SECTION:NOTES:END -->
