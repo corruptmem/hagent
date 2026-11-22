@@ -24,7 +24,7 @@ import {
   TextInput,
 } from "./fields";
 import { FormSection } from "./defaults";
-import { fieldProps } from "./helpProps";
+import { fieldProps, helpId } from "./helpProps";
 import {
   DEFINITION_FIELDS,
   DEFINITION_OPTIONS,
@@ -89,6 +89,7 @@ function CacheLifetimeSelect({
       <select
         id={path}
         data-path={path}
+        aria-describedby={helpId(path)}
         value={value ?? ""}
         onChange={(e) => {
           onChange(e.target.value ? (e.target.value as CacheLifetime) : null);

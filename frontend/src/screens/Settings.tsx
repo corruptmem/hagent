@@ -563,7 +563,7 @@ function EmbeddingForm({
             </label>
             <select
               id="embedding-provider"
-              aria-describedby={helpId("embedding.provider")}
+              aria-describedby={`${helpId("embedding.provider")} ${helpId("embedding")}`}
               value={provider}
               onChange={(e) => {
                 setProvider(e.target.value as Provider);
@@ -586,7 +586,7 @@ function EmbeddingForm({
             </label>
             <input
               id="embedding-model"
-              aria-describedby={helpId("embedding.model")}
+              aria-describedby={`${helpId("embedding.model")} ${helpId("embedding")}`}
               placeholder="text-embedding-3-small"
               value={model}
               onChange={(e) => {
@@ -601,7 +601,7 @@ function EmbeddingForm({
             </label>
             <input
               id="embedding-dimensions"
-              aria-describedby={helpId("embedding.dimensions")}
+              aria-describedby={`${helpId("embedding.dimensions")} ${helpId("embedding")}`}
               type="number"
               min={1}
               placeholder="Model default"

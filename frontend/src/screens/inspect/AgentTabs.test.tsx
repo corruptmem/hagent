@@ -14,6 +14,7 @@ import {
   makeTrace,
 } from "../../test/inspectFixtures";
 import { renderApp } from "../../test/render";
+import { INTROS } from "../../help";
 
 const TOTALS = {
   calls: 1,
@@ -169,6 +170,11 @@ describe("inspect tabs on the agent view", () => {
       expect(screen.queryByRole("combobox", { name: "Agent" })).toBeNull();
       expect(screen.queryByText(/Select an agent/)).toBeNull();
       if (filter) expect(screen.getByLabelText(filter)).toBeInTheDocument();
+      // The introduction speaks of this agent, not of all agents.
+      const intro = INTROS[tab as keyof typeof INTROS];
+      expect(
+        screen.getByText("agent" in intro ? intro.agent : intro.all),
+      ).toBeInTheDocument();
     },
   );
 
@@ -291,6 +297,9 @@ describe("the inspect area for all agents", () => {
       tab !== "approvals",
     );
     expect(api.calls.some((c) => c.path.includes("agent_id="))).toBe(false);
+    expect(
+      screen.getByText(INTROS[tab as keyof typeof INTROS].all),
+    ).toBeInTheDocument();
   });
 
   it("keeps the trace links in the inspect area", async () => {
