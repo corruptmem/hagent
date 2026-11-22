@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-22 03:29'
-updated_date: '2026-11-22 04:30'
+updated_date: '2026-11-22 04:47'
 labels:
   - feature
 dependencies:
@@ -45,6 +45,8 @@ The summary model of the definition writes the summary, with fixed rules: the re
 6. Trace: tool call record keeps the full result; compaction kind tool_result_cut (no migration) holds action, file, size, mode, summary source, model, tokens and error, with the summary text. The provider call with purpose tool_summary shows the cost in the trace.
 7. Frontend: definition form and settings fields with help text, fixtures. Docs: design.md and api.md.
 8. Tests: data-not-instructions prompt, quota full fallback, budget refused fallback, trace content, modes, hard limit never exceeded, reserved name collision, out-of-scope (path) file never written outside the workspace folder.
+
+Review-37 fixes: M1 escape and clip keys in the runtime header. M2 summary runs add their usage to the turn usage (they count toward budget.max_tokens), a pre-check falls back to the structural summary when the turn has no room, and max_tokens caps the summary output. M3 retention for tool-results/: delete turn folders older than tool_results.retention_days (setting tool_result_retention_days, default 7) and keep the folder within a share of the quota (turns option tool_result_quota_share, default 0.25) before each write. L1 summary between random marker lines. L2 stored arguments equal executed arguments; result_mode only on plain object schemas. L3 hash of the raw call ID in the file name. L4 parse once, in a thread above 1 MB. L5 ASCII-only result file. L6 error results keep ok and error.code in the header and get no summary call.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -67,6 +69,19 @@ Decisions:
 - Known cost: result_mode adds about 50 tokens to each tool definition.
 
 Validation: mise run check passes (app 1572, frontend 200, integration 53). app/tests/test_tool_results.py has 40 tests.
+
+Review-37 fixes (d3dd3a9, 6d918c7):
+- M1: the header quotes each data key with json.dumps (ASCII, no control characters) and clips it to 40 characters. Test: an injected key with a line break stays inside one quoted item, and the read hint is still at the end of the header.
+- M2: chosen approach: count AND cap. The summary run gets the turn RunUsage (usage=ctx.usage), so its tokens count toward budget.max_tokens. Before the call, the runtime estimates the tokens; without room it uses the structural summary (summary_error token_limit). The model setting max_tokens = tool_summary_max_chars / 3 + 200 caps the output. Tests: budget.max_tokens 1000 gives no summary call; max_tokens reaches the model; model_summary adds its usage to the given RunUsage.
+- M3: retention before each write. It deletes result folders of other turns older than tool_results.retention_days (definition) or tool_result_retention_days (setting, default 7), then the oldest folders until the result files fit in tool_result_quota_share of the quota (turns option, default 0.25). A larger file is not written (result_share). Other workspace files are never deleted. Form and settings fields have help text. Tests: old folder deleted, share enforced, file over the share refused, definition before setting.
+- L1: the summary is between two lines with a random SUMMARY- marker that the header names. Test with a forged runtime block in the summary.
+- L2: the tool call record stores the executed arguments; the compaction detail holds the mode. result_mode is added only to plain object schemas (no oneOf, anyOf, allOf, not, $ref, if).
+- L3: the file name has the first 8 hex digits of SHA-256 of the raw call ID. Test: a:1 and a/1 give two files.
+- L4: one parse per result; parsing and encoding run in asyncio.to_thread above 1,000,000 characters. Test counts the parses and checks the thread.
+- L5: the result file is ASCII JSON, so a page never splits a character and the read envelope is at most twice the page. Test pages control and multibyte text with the hinted size: no cut, no U+FFFD, contiguous.
+- L6: ok:false results get no summary call; the header keeps the error code. Test.
+- N4: design 13.6 now states that large results go to the summary model provider. N5 (record failure after recorded=True) left as is.
+Validation: mise run check passes (app 1604, frontend 200, integration 53); test_tool_results.py has 52 tests.
 <!-- SECTION:NOTES:END -->
 
 ## Comments
