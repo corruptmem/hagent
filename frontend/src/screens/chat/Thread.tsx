@@ -106,8 +106,17 @@ function useFillHeight(ref: RefObject<HTMLElement | null>): number | null {
     };
     update();
     window.addEventListener("resize", update);
+    // Content above the panel (a compaction summary, a warning) can
+    // change its top after the first render.
+    const above = el.parentElement;
+    const observer =
+      above && typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(update)
+        : null;
+    observer?.observe(above as Element);
     return () => {
       window.removeEventListener("resize", update);
+      observer?.disconnect();
     };
   }, [ref]);
   return height;
@@ -350,7 +359,11 @@ export function Thread({
           aria-busy={fetchingOlder}
           style={{ height: virtualizer.getTotalSize() }}
         >
-          <div className="chat-older" style={{ height: OLDER_ROW }}>
+          <div
+            className="chat-older"
+            role="listitem"
+            style={{ height: OLDER_ROW }}
+          >
             {fetchingOlder ? (
               <Loading inline text="Loading older entries…" />
             ) : hasOlder ? (

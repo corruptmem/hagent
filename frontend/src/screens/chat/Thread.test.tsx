@@ -156,7 +156,9 @@ describe("Chat thread with a long history", () => {
         ).toBe(true);
       });
       await waitFor(() => {
-        expect(scroller().getAttribute("data-busy")).toBeNull();
+        expect(
+          screen.getByRole("list", { name: "Chat history" }),
+        ).toHaveAttribute("aria-busy", "false");
         expect(
           screen.queryByText("Loading older entries…"),
         ).not.toBeInTheDocument();

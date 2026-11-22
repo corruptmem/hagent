@@ -350,6 +350,7 @@ describe("Chat", () => {
     expect(screen.queryByText(/Line 79 of the reply/)).not.toBeInTheDocument();
     const more = screen.getByRole("button", { name: "Show more" });
     expect(more).toHaveAttribute("aria-expanded", "false");
+    expect(more).toHaveAccessibleDescription(/This text is long/);
     await userEvent.click(more);
     expect(screen.getByText(/Line 79 of the reply/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Show less" }));
