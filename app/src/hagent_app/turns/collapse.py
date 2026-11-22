@@ -133,7 +133,7 @@ def compact_form(
         if read_hint:
             header += " " + read_hint
     elif chars > HEAD_CHARS:
-        header += " Only the start is kept. Call the tool again for more."
+        header += " Only the start is kept."
     header += "]"
     if reduced is not None and reduced.summary is not None:
         return header + "\n" + reduced.summary

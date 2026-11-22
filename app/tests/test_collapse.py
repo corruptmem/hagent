@@ -254,14 +254,14 @@ async def test_compact_form_keeps_tool_arguments_status_and_head(h: Harness) -> 
     assert 'Tool: "knowledge.read"' in compact
     assert '"path":"file-1.md"' in compact
     assert "Status: ok." in compact
-    assert "Only the start is kept. Call the tool again for more." in compact
+    assert "Only the start is kept.]" in compact
     full = returns(chat.calls[1])[0]
     assert f"The full result has {len(full)} characters." in compact
     assert full[:100] in compact
     assert len(compact) < len(full)
 
 
-async def test_failed_call_keeps_its_error_code(h: Harness) -> None:
+async def test_short_failed_call_stays_as_it_is(h: Harness) -> None:
     agent = await make_agent(h)
     serve_rows(h)
     chat = Script(
@@ -273,13 +273,20 @@ async def test_failed_call_keeps_its_error_code(h: Harness) -> None:
     )
     await run(h, agent, chat)
     full = returns(chat.calls[1])[0]
-    code = json.loads(full)["error"]["code"]
-    compact = returns(chat.calls[2])[0]
-    if compact.startswith(COLLAPSED):
-        assert f'Status: error "{code}".' in compact
-    else:
-        # A short error is shorter than its compact form: it stays as it is.
-        assert compact == full
+    assert json.loads(full)["ok"] is False
+    # A short error is shorter than its compact form: it stays as it is.
+    assert returns(chat.calls[2])[0] == full
+
+
+def test_compact_form_of_a_failed_call_keeps_its_error_code() -> None:
+    content = json.dumps(
+        {"ok": False, "error": {"code": "not_found", "message": "m" * 2_000}}
+    )
+    form = compact_form(
+        tool="t.read", arguments="{}", content=content, reduced=None, read_hint=None
+    )
+    assert 'Status: error "not_found".' in form
+    assert len(form) < len(content)
 
 
 def serve_big(h: Harness) -> None:
@@ -439,6 +446,12 @@ async def test_trace_and_read_turn_keep_the_full_results(h: Harness) -> None:
     assert entry.kind == "in_turn"
     assert entry.detail["collapsed_tool_results"] == 2
     assert entry.detail["kept_chars"] < entry.detail["chars"]
+    # The agent history entry (compaction across turns) has no compact form.
+    epoch = await history.current_epoch(agent.id)
+    assert epoch is not None
+    entries = await history.entries(agent.id, epoch.epoch)
+    assert entries and entries[-1].turn_id == result.turn_id
+    assert COLLAPSED not in entries[-1].text
     # memory.read_turn reads the full results too.
     turn = await history.read_turn(agent.id, result.turn_id, full=True)
     assert turn is not None
@@ -480,3 +493,25 @@ async def test_collapse_cuts_the_sent_tokens_of_a_long_turn(
     # compact form once more. The rise is at most the size of the compact
     # forms, here about a fifth of the full results.
     assert off["written"] < on["written"] < off["written"] * 1.3
+
+
+async def test_history_entry_is_the_same_with_and_without_collapse(
+    h: Harness,
+) -> None:
+    texts: list[str] = []
+    for collapse in (True, False):
+        agent = await make_agent(h, tool_results__collapse=collapse)
+        serve_rows(h)
+        chat = Script(replies=[*reads(agent, 3), text("done")])
+        result = await run(h, agent, chat)
+        history = TurnHistory(h.db)
+        epoch = await history.current_epoch(agent.id)
+        assert epoch is not None
+        [entry] = [
+            e
+            for e in await history.entries(agent.id, epoch.epoch)
+            if e.turn_id == result.turn_id
+        ]
+        # The heading line holds the turn ID and the time.
+        texts.append(entry.text.split("\n", 1)[1])
+    assert texts[0] == texts[1]
