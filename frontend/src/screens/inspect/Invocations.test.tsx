@@ -32,7 +32,11 @@ function params(call: Call | undefined): URLSearchParams {
 function scrollTo(list: HTMLElement, top: number) {
   const box = list.parentElement;
   if (!box) throw new Error("no scroll box");
-  Object.defineProperty(box, "scrollTop", { configurable: true, value: top });
+  Object.defineProperty(box, "scrollTop", {
+    configurable: true,
+    writable: true,
+    value: top,
+  });
   fireEvent.scroll(box);
 }
 
@@ -297,6 +301,7 @@ describe("invocation activity log", () => {
       ).findByText("the newest answer"),
     ).toBeInTheDocument();
     expect(pageCalls(api.calls)).toHaveLength(pages + 1);
+    expect(list.parentElement?.scrollTop).toBe(0);
   });
 
   it("updates the list live while it shows the newest page", async () => {
@@ -319,6 +324,44 @@ describe("invocation activity log", () => {
         rows(screen.getByRole("list", { name: "Invocations" })),
       ).toHaveLength(4);
     });
+  });
+  it("shows the end of a running invocation without a person's action", async () => {
+    const state = { rows: makeLog(3) };
+    const createdAt = state.rows[0]?.created_at ?? "";
+    state.rows[0] = {
+      ...state.rows[0],
+      ...makeInvocation({
+        id: logId(1),
+        created_at: createdAt,
+        status: "running",
+        finished_at: null,
+        result_preview: null,
+      }),
+    };
+    const api = fakeApi(logApi(state));
+    renderApp("/inspect/invocations");
+    const list = await screen.findByRole("list", { name: "Invocations" });
+    const first = rows(list)[0];
+    if (!first) throw new Error("no row");
+    expect(within(first).getByText("running")).toBeInTheDocument();
+    const pages = pageCalls(api.calls).length;
+    state.rows[0] = {
+      ...state.rows[0],
+      ...makeInvocation({
+        id: logId(1),
+        created_at: createdAt,
+        status: "ok",
+        result_preview: "done now",
+      }),
+    };
+    emitFinished(logId(1));
+    expect(await within(list).findByText("done now")).toBeInTheDocument();
+    expect(within(list).queryByText("running")).toBeNull();
+    // One page again for the event, and no loop after it.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(pageCalls(api.calls)).toHaveLength(pages + 1);
+    // The same list element stays: the reload keeps the focus.
+    expect(screen.getByRole("list", { name: "Invocations" })).toBe(list);
   });
 });
 
@@ -391,6 +434,24 @@ describe("the trace side panel", () => {
     expect(router.state.location.pathname).toBe(
       `/agents/${AGENT_ID}/invocations`,
     );
+  });
+
+  it("closes an open explanation on Escape before the panel", async () => {
+    renderWith({ rows: makeLog(5) }, `/inspect/invocations?trace=${logId(3)}`);
+    await screen.findByRole("complementary", { name: "Invocation trace" });
+    const about = (
+      await screen.findAllByRole("button", { name: "About Path" })
+    )[0];
+    if (!about) throw new Error("no explanation");
+    await userEvent.click(about);
+    expect(about).toHaveAttribute("aria-expanded", "true");
+    await userEvent.keyboard("{Escape}");
+    expect(about).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByRole("complementary")).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.queryByRole("complementary")).toBeNull();
+    });
   });
 
   it("ignores a trace parameter that is not an invocation ID", async () => {

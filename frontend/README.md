@@ -96,9 +96,10 @@ To test the build with the app, run `npm run build`. The app serves
 - The invocation log (`Invocations`) keeps a fixed end time. Its query
   key (`invocation-log`) is not below `inspect`, so a change event does
   not load every page again. The summary and a query for the invocations
-  after the end time are below `inspect`. New invocations show at once
-  while the log shows only its first page and is at the top; else a
-  button shows them. The list renders only the rows in view
+  after the end time are below `inspect`. While the log shows only its
+  first page and is at the top, each change event loads that page again
+  from now: new invocations show, and a running invocation shows its end.
+  Else a button shows the new invocations and scrolls to the top. The list renders only the rows in view
   (`VirtualList`, fixed row height).
 - The trace side panel uses `Trace` with `compact`: the tool calls, each
   large result and the provider call tables open only on request

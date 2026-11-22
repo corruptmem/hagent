@@ -25,6 +25,7 @@ export function VirtualList<T>({
   onNearEnd,
   onScroll,
   overscan = 8,
+  topKey,
 }: {
   items: T[];
   rowHeight: number;
@@ -34,6 +35,8 @@ export function VirtualList<T>({
   onNearEnd?: () => void;
   onScroll?: (scrollTop: number) => void;
   overscan?: number;
+  /** A change scrolls the list back to the top. */
+  topKey?: number;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
@@ -54,6 +57,17 @@ export function VirtualList<T>({
       observer.disconnect();
     };
   }, []);
+
+  // A new `topKey` resets the window during render, and the effect moves
+  // the scroll box (React: "adjusting state when a prop changes").
+  const [lastTopKey, setLastTopKey] = useState(topKey);
+  if (topKey !== lastTopKey) {
+    setLastTopKey(topKey);
+    setScrollTop(0);
+  }
+  useEffect(() => {
+    if (topKey !== undefined && box.current) box.current.scrollTop = 0;
+  }, [topKey]);
 
   const first = Math.max(0, Math.floor(scrollTop / rowHeight) - overscan);
   const last = Math.min(

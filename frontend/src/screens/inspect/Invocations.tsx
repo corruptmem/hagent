@@ -163,6 +163,17 @@ function TracePanel({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented) return;
+      // Escape closes an open explanation or dialog first, and clears a
+      // search field. It does not close the panel at the same time.
+      const target = e.target as Element | null;
+      if (
+        document.querySelector(
+          '.explain-button[aria-expanded="true"], [role="dialog"], dialog[open]',
+        ) ||
+        target?.closest("input, select, textarea")
+      ) {
+        return;
+      }
       void (agentId
         ? navigate({
             to: "/agents/$agentId/invocations",
@@ -283,6 +294,8 @@ export function Invocations({
   const [snapshot, setSnapshot] = useState(() => new Date().toISOString());
   const [showTokens, setShowTokens] = useState(readTokenColumns);
   const atTop = useRef(true);
+  // A press of "Show new invocations" scrolls the list to the top.
+  const [top, setTop] = useState(0);
 
   const refresh = useCallback(() => {
     atTop.current = true;
@@ -339,9 +352,19 @@ export function Invocations({
     ? (fresh.data ?? []).filter((i) => !loaded.has(i.id)).length
     : 0;
   const pages = log.data?.pages.length ?? 0;
+  // While the list shows only its first page at the top, each change
+  // event loads it again from now: new rows show, and the rows that ran
+  // show their end. The first load of `fresh` for an end time does not
+  // count as an event, so the reload does not repeat.
+  const seen = useRef({ snapshot: "", at: 0 });
+  const freshAt = fresh.dataUpdatedAt;
   useEffect(() => {
-    if (newCount > 0 && pages <= 1 && atTop.current) refresh();
-  }, [newCount, pages, refresh]);
+    if (!freshAt) return;
+    const first = seen.current.snapshot !== snapshot;
+    if (!first && seen.current.at === freshAt) return;
+    seen.current = { snapshot, at: freshAt };
+    if ((newCount > 0 || !first) && pages <= 1 && atTop.current) refresh();
+  }, [freshAt, snapshot, newCount, pages, refresh]);
 
   // The rule names of the rule answers, from the rule routes.
   const ruleAgents = useMemo(
@@ -525,7 +548,13 @@ export function Invocations({
         </div>
         {newCount > 0 ? (
           <p className="activity-new" role="status">
-            <button type="button" onClick={refresh}>
+            <button
+              type="button"
+              onClick={() => {
+                refresh();
+                setTop((n) => n + 1);
+              }}
+            >
               Show {newCount === LOG_PAGE ? `${String(LOG_PAGE)}+` : newCount}{" "}
               new invocation{newCount === 1 ? "" : "s"}
             </button>
@@ -539,9 +568,11 @@ export function Invocations({
         ) : (
           <>
             <VirtualList
-              key={JSON.stringify(listFilters)}
+              // Not the end time: a live reload keeps the list and the focus.
+              key={JSON.stringify({ base, bucket, range })}
               items={items}
               rowHeight={ROW_HEIGHT}
+              topKey={top}
               label="Invocations"
               getKey={(inv) => inv.id}
               onNearEnd={loadMore}
