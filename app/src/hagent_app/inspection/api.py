@@ -117,6 +117,23 @@ def _utc_text(value: datetime | None) -> str | None:
     return None if value is None else value.astimezone(UTC).isoformat()
 
 
+def _cursor(request: web.Request) -> str | None:
+    """``before`` of the invocation list.
+
+    A time with a time zone becomes UTC text, so that it compares with the
+    stored ``created_at``. Other text stays as it is (the ``created_at`` of
+    an item).
+    """
+    value = _text(request, "before")
+    if value is None:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return value
+    return value if parsed.tzinfo is None else _utc_text(parsed)
+
+
 def _limit(request: web.Request, default: int = 100) -> int:
     text = request.query.get("limit", str(default))
     try:
@@ -195,7 +212,7 @@ class InspectApi:
             path=_choice(request, "path", PATHS),
             status=_choice(request, "status", INVOCATION_STATUSES),
             query=_text(request, "q"),
-            before=_text(request, "before"),
+            before=_cursor(request),
             since=_utc_text(_time(request, "since")),
             dry_run=_flag(request, "dry_run"),
             limit=_limit(request),

@@ -2303,7 +2303,7 @@ Returns the newest invocations first:
 | `status` | `queued`, `running`, `ok`, `fallback`, `error` or `cancelled`. |
 | `q` | The history search. A text match that ignores case, on the request, the result and the error of the invocation, and on the input and the result of its agent turns. At most 200 characters. |
 | `since` | An ISO time with a time zone. Only invocations created at or after it. With `before`, it gives a date range. |
-| `before` | An ISO time. Only invocations created before it. Use the `created_at` of the last item to load the next page. |
+| `before` | An ISO time. Only invocations created before it. Use the `created_at` of the last item to load the next page. The app converts a time with another offset to UTC first. |
 | `dry_run` | `true` adds test invocations. The default is `false`. |
 
 `result_preview` is the first line of the result, or of the error when

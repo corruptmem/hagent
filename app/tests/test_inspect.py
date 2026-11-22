@@ -275,6 +275,13 @@ async def test_the_invocation_list_has_a_date_range_and_a_result_preview(
         _hex("3"),
         _hex("2"),
     ]
+    # A bucket edge from the summary has a local offset.
+    edge = (base + timedelta(hours=3)).astimezone(ZoneInfo("Europe/Paris"))
+    assert await ids(f"before={edge.isoformat().replace('+', '%2B')}") == [
+        _hex("3"),
+        _hex("2"),
+        _hex("1"),
+    ]
     for bad in ("since=2026-11-20T10:00:00", "since=yesterday"):
         status, body = await _get(api, f"/api/inspect/invocations?{bad}")
         assert (status, body["error"]["code"]) == (400, "invalid_query"), bad
