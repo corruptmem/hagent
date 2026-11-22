@@ -400,6 +400,29 @@ export function DefinitionForm({
             />
           </Field>
         </div>
+        <div className="row">
+          <Checkbox
+            path="tool_results.summaries"
+            {...c("tool_results.summaries")}
+            value={d.tool_results.summaries}
+            onChange={set("tool_results.summaries")}
+          />
+          <Field
+            path="tool_results.threshold_chars"
+            {...t("tool_results.threshold_chars")}
+            issues={is("tool_results.threshold_chars")}
+          >
+            <OptionalNumberInput
+              path="tool_results.threshold_chars"
+              value={d.tool_results.threshold_chars}
+              step={100}
+              min={500}
+              max={1000000}
+              placeholder="Settings default"
+              onChange={set("tool_results.threshold_chars")}
+            />
+          </Field>
+        </div>
         <Field
           path="tools.ha.level"
           {...t("tools.ha.level")}

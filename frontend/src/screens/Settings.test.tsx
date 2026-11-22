@@ -31,6 +31,7 @@ function makeSettings(
     default_cache_lifetime: null,
     cache_lifetime_overrides: null,
     workspace_quota_mb: null,
+    tool_result_threshold_chars: null,
     workspace_max_entries: null,
   };
   return {

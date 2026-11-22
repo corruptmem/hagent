@@ -143,6 +143,8 @@ every default value.
 | `review.prompt` | text or `null` | `null` | 1 to 20,000 characters, not blank. The request text of each review turn. `null` uses the review prompt of the settings, or else the built-in default (see "Prompts"). |
 | `summary.instructions` | text or `null` | `null` | 1 to 20,000 characters, not blank. The instructions of the summary model. `null` uses the summary instructions of the settings, or else the built-in default (see "Prompts"). |
 | `workspace.quota_mb` | integer or `null` | `null` | 1 to 100,000. The quota of the agent workspace in MiB. `null` uses `workspace_quota_mb` of the settings (see "Workspaces"). |
+| `tool_results.summaries` | true or false | `true` | Automatic summaries of large tool results (see "Large tool results"). `false`: the model receives each result in full, up to the hard limit. |
+| `tool_results.threshold_chars` | integer or `null` | `null` | 500 to 1,000,000. A tool result larger than this many characters gets a summary and a result file. `null` uses `tool_result_threshold_chars` of the settings. The hard limit caps it. |
 
 Formats:
 
@@ -942,6 +944,48 @@ the invocation agent. No tool takes an agent ID.
 | `workspace.copy` | yes | Copy a file to another workspace path, in parts of 1 MiB. The quota and the entry limit apply. |
 | `workspace.save_to_store` | yes | Save a UTF-8 text file of at most 200,000 characters to a knowledge store, as `knowledge.write` with mode `create` or `append`. It needs a `read_write` attachment and the `knowledge` tool group. Approval rules for `knowledge` and `knowledge.write` also apply to it. The check reads the file. The request holds `content_sha256` and `content_chars` of the text, and the call writes that text. If the file changes during an approval, the call fails with `approval_stale`. |
 
+### Large tool results
+
+Design section 13.6 describes this behaviour. Terms:
+
+- **Hard limit**: `tool_result_max_chars` of the `turns` option section
+  (default 8,000). The model never receives more characters of one tool
+  result.
+- **Threshold**: `tool_results.threshold_chars` of the definition, else the
+  `tool_result_threshold_chars` setting (default 4,000). The hard limit
+  caps it.
+- **Result file**: `tool-results/<turn ID>/<tool>-<tool call ID>.json` in
+  the workspace of the agent. It holds the full result as indented JSON.
+
+When a tool result is larger than the threshold, the app writes the result
+file and gives the model a header and a summary. The header holds the file
+path, the size in characters and the structure. The summary model of the
+definition writes the summary. The provider call has the purpose
+`tool_summary` and counts against the agent budget. If the call fails or the
+budget refuses it, the app writes a structural summary (shape, keys, first
+and last items) without a model call. The workspace quota applies to the
+result file. When the quota is full, the model gets the start and the end
+of the result up to the hard limit, with a note that says why.
+
+Each model tool has an optional reserved argument `result_mode`. The app
+removes it before the tool runs, and the trace records it with the
+arguments. No hagent tool uses this name for its own argument.
+
+| `result_mode` | What the model receives |
+|---|---|
+| `auto` (default) | The definition applies: a summary over the threshold, or, with `tool_results.summaries` off, the same as `full`. |
+| `full` | The result as it is, up to the hard limit. A larger result goes to the result file, and the model gets the start and the end up to the hard limit. |
+| `file` | Always the result file, the header and a short preview. No summary. |
+
+A test invocation (dry run) writes no result file: the model gets the
+summary or the preview without a path. An agent reads a result file with
+`workspace.read`. The header gives a `max_bytes` value that keeps each page
+inside the hard limit. A `workspace.read`
+result never gets a summary: the app cuts it at the hard limit. An agent
+without the `workspace` tool group gets the file too, and the header says
+that it cannot read it. `output_file` (see above) is different: the agent
+chooses the path and the format, and the data never goes into the prompt.
+
 ## HA catalogue
 
 `GET api/ha/catalog`
@@ -1307,6 +1351,7 @@ The app never writes a key to the log.
     "default_cache_lifetime": null,
     "cache_lifetime_overrides": null,
     "workspace_quota_mb": null,
+    "tool_result_threshold_chars": null,
     "workspace_max_entries": null
   },
   "defaults": {
@@ -1322,6 +1367,7 @@ The app never writes a key to the log.
     "default_cache_lifetime": null,
     "cache_lifetime_overrides": {},
     "workspace_quota_mb": 100,
+    "tool_result_threshold_chars": 4000,
     "workspace_max_entries": 10000
   },
   "built_in_decision_models": [
@@ -1353,6 +1399,7 @@ The settings:
 | `default_cache_lifetime` | The prompt cache lifetime for agents whose definition sets none. It applies only to models that support it. `null` uses the provider default. |
 | `cache_lifetime_overrides` | Entries of the lifetime table (see "Cache lifetimes"), keyed by `"<provider>:<model>"`. Each value is `{"form": ..., "lifetimes": {<lifetime>: <write multiplier>}, "default": <lifetime> or null, "default_needs_markers": true or false}`. The form must suit the provider, and each lifetime and the default must suit the form. An entry adds a model or replaces a built-in entry. An entry with no lifetimes removes the choice for a model. |
 | `workspace_quota_mb` | The default quota of an agent workspace in MiB, 1 to 100,000. It applies to an agent whose definition has `workspace.quota_mb` set to `null`. The default is 100. |
+| `tool_result_threshold_chars` | The default summary threshold of large tool results in characters, 500 to 1,000,000. It applies to an agent whose definition has `tool_results.threshold_chars` set to `null`. The hard limit caps it. The default is 4,000 (see "Large tool results"). |
 | `workspace_max_entries` | The most entries (files, folders and other entries) of one agent workspace, 100 to 1,000,000. The default is 10,000. |
 
 A change takes effect for the next call. It needs no restart.
@@ -2097,11 +2144,21 @@ The token fields are the sums of the provider calls of the invocation:
 - `invocation.rule_id` and `invocation.rule_version` name the rule
   version that answered. Read its spec with "Read a version" in "Rules".
 - `tool_calls[].audit` is the audit row of the call, or `null`.
+- `tool_calls[].result` is the full result. `cut` is `true` when the model
+  received less: a summary, a result file or a cut result.
+- A compaction of kind `tool_result_cut` records one large tool result.
+  `detail` holds `tool`, `tool_call_id`, `mode` (the result mode),
+  `action` (`summary`, `preview`, `file` or `cut`), `chars`, `kept_chars`,
+  `file` and `file_bytes` (or `null`), and `error` (why no file was kept,
+  or `null`). For `summary`, it also holds `summary_source` (`model` or
+  `structural`), `model`, `usage` (`requests`, `input_tokens`,
+  `output_tokens`) and `summary_error`. `summary` holds the summary text.
 - `provider_calls` lists every provider call of the invocation: chat,
   decision and embedding calls. Each call has the same fields.
 - `purpose` says why the app made the call: `turn`, `review` (a review
-  turn), `summary` (an epoch summary), `decision`, `embedding` (a document
-  passage) or `recall` (a search query). It is `null` for calls from
+  turn), `summary` (an epoch summary), `tool_summary` (the summary of a
+  large tool result), `decision`, `embedding` (a document passage) or
+  `recall` (a search query). It is `null` for calls from
   before this field.
 - `cache_hit_ratio` is the cache-read tokens as a share of the input
   tokens. It is `null` when the call has no input tokens.

@@ -37,6 +37,9 @@ PRICE_KEY = re.compile(r"[a-z0-9_-]+:\S+")
 MAX_APPROVAL_TIMEOUT = 3600.0
 # The default quota of an agent workspace in MiB (design section 13.5).
 DEFAULT_WORKSPACE_QUOTA_MB = 100
+# The default size in characters above which the runtime summarises a tool
+# result and keeps the full result in a workspace file (design section 13.6).
+DEFAULT_TOOL_RESULT_THRESHOLD_CHARS = 4_000
 # The default limit of entries (files and folders) in one agent workspace.
 DEFAULT_WORKSPACE_MAX_ENTRIES = 10_000
 
@@ -53,6 +56,7 @@ SETTING_NAMES = (
     "review_prompt",
     "summary_instructions",
     "workspace_quota_mb",
+    "tool_result_threshold_chars",
     "workspace_max_entries",
 )
 
@@ -177,6 +181,9 @@ class SettingsPatch(_Strict):
     review_prompt: PromptText | None = None
     summary_instructions: PromptText | None = None
     workspace_quota_mb: Annotated[int, Field(ge=1, le=100_000)] | None = None
+    tool_result_threshold_chars: Annotated[int, Field(ge=500, le=1_000_000)] | None = (
+        None
+    )
     workspace_max_entries: Annotated[int, Field(ge=100, le=1_000_000)] | None = None
 
     @model_validator(mode="after")
