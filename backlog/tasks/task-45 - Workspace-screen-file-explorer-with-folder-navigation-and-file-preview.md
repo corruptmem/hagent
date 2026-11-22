@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-22 14:21'
-updated_date: '2026-11-22 14:51'
+updated_date: '2026-11-22 14:57'
 labels:
   - feature
   - frontend
@@ -54,6 +54,8 @@ Decisions:
 - The preview sits above the table up to 1599 px and to the right of it from 1600 px. At 720 px or less the screen is one column: preview, tree, table.
 - The current folder and file are in the route search (path, file), so Back, breadcrumbs and deep links work.
 Evidence: mise run check passed (exit 0): app 1785 passed, 5 skipped; integration 43 and 10 passed; frontend 27 files, 230 tests after the last test. Screenshots: headless Chrome against a local server with the real workspace routes and the built UI, at 390 px and 1440 px, light and dark. The dump of the DOM shows data-scheme=dark and data-scheme=light from the theme fallback (HA default values, no HA parent). The live HA theme bridge was not exercised (no live systems).
+
+Final check after git merge impl2 (already up to date): mise run check exit 0 (app 1785 passed, 5 skipped; integration 43 and 10; frontend 230). One earlier run failed test_rules_python.py::test_n1_scratch_runs_of_one_agent_do_not_overlap on a timing assert (two agents' 0.4 s sandbox runs did not overlap under load). This task does not touch that code; the test passed three times alone and in the next full run.
 <!-- SECTION:NOTES:END -->
 
 ## Comments
