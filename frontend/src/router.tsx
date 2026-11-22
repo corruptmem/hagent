@@ -126,16 +126,7 @@ function searchText(value: unknown): string | undefined {
 const agentWorkspaceRoute = createRoute({
   getParentRoute: () => agentRoute,
   path: "/workspace",
-  validateSearch: (
-    search: Record<string, unknown>,
-  ): { path?: string; file?: string } => {
-    const result: { path?: string; file?: string } = {};
-    const path = searchText(search.path);
-    const file = searchText(search.file);
-    if (path) result.path = path;
-    if (file) result.file = file;
-    return result;
-  },
+  validateSearch: placeSearch,
   component: function AgentWorkspacePage() {
     const { agentId } = agentWorkspaceRoute.useParams();
     const search = agentWorkspaceRoute.useSearch();
@@ -252,12 +243,47 @@ const knowledgeRoute = createRoute({
   component: KnowledgeList,
 });
 
+/** The open folder and the selected file of an explorer in the URL. */
+function placeSearch(search: Record<string, unknown>): {
+  path?: string;
+  file?: string;
+} {
+  const result: { path?: string; file?: string } = {};
+  // A hand-written "docs/" or "a//b" has empty parts, which no route
+  // permits: drop them.
+  const clean = (value: string | undefined) =>
+    value?.split("/").filter(Boolean).join("/");
+  const path = clean(searchText(search.path));
+  const file = clean(searchText(search.file));
+  if (path) result.path = path;
+  if (file) result.file = file;
+  return result;
+}
+
+// One store as a file explorer (task-49), with the same search as the
+// workspace: `path` is the open folder and `file` the selected item.
 const storeRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/knowledge/$storeId",
+  validateSearch: placeSearch,
   component: function StorePage() {
     const { storeId } = storeRoute.useParams();
-    return <StoreView key={storeId} storeId={storeId} />;
+    const search = storeRoute.useSearch();
+    const navigate = storeRoute.useNavigate();
+    return (
+      <StoreView
+        key={storeId}
+        storeId={storeId}
+        path={searchText(search.path) ?? ""}
+        file={searchText(search.file) ?? null}
+        onOpen={(place) => {
+          const next: { path?: string; file?: string } = {};
+          if (place.path) next.path = place.path;
+          if (place.file) next.file = place.file;
+          void navigate({ search: next });
+        }}
+      />
+    );
   },
 });
 

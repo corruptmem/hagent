@@ -1584,6 +1584,13 @@ shows the change history of each file, and can restore an earlier version.
 - The user can replace a document with a new version, or delete it. The app
   updates the index.
 
+**Folders in the UI.** The management UI shows the items of a store as
+folders: a `/` in a path makes a folder. The folder route reads the
+metadata of each item below the folder on each request and groups it.
+For the top folder, this is the whole store. A store holds at most some
+ten thousand items, so the scan stays fast. If stores grow larger, a
+folder table in the database can replace the scan.
+
 **Example.** A heating agent attaches three stores:
 
 - its private store (`read_write`, main file injected);

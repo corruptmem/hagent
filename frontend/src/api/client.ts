@@ -42,6 +42,8 @@ import type {
   ItemContent,
   ItemVersion,
   KnowledgeStatus,
+  StoreFolder,
+  StoreFolderSort,
   Provider,
   ResetKeep,
   SettingName,
@@ -150,6 +152,9 @@ async function send<T>(path: string, init: RequestInit): Promise<T> {
 const agentPath = (id: string) => `api/agents/${encodeURIComponent(id)}`;
 const storePath = (id: string) =>
   `api/knowledge/stores/${encodeURIComponent(id)}`;
+
+/** The prefix of a heading in the `section` of `readItem`. */
+export const HEADING = "heading:";
 
 /** Encode each part of an item path, and keep the `/` between parts. */
 export function itemPath(path: string): string {
@@ -285,13 +290,41 @@ export const api = {
     request<{ items: Item[] }>("GET", `${storePath(id)}/items`).then(
       (r) => r.items,
     ),
-  readItem: (id: string, path: string, section?: string) =>
-    request<ItemContent>(
+  getStoreFolder: (
+    id: string,
+    path: string,
+    options: {
+      sort: StoreFolderSort;
+      order: SortOrder;
+      offset: number;
+      limit: number;
+    },
+  ) => {
+    const query = new URLSearchParams({
+      sort: options.sort,
+      order: options.order,
+      offset: String(options.offset),
+      limit: String(options.limit),
+    });
+    const folder = path ? `/${itemPath(path)}` : "";
+    return request<StoreFolder>(
       "GET",
-      `${storePath(id)}/items/${itemPath(path)}${
-        section ? `?section=${encodeURIComponent(section)}` : ""
-      }`,
-    ),
+      `${storePath(id)}/folders${folder}?${query.toString()}`,
+    );
+  },
+  /** Read an item. A `section` that starts with HEADING reads that
+   * heading, never a part or a page. */
+  readItem: (id: string, path: string, section?: string) => {
+    const query = !section
+      ? ""
+      : section.startsWith(HEADING)
+        ? `?heading=${encodeURIComponent(section.slice(HEADING.length))}`
+        : `?section=${encodeURIComponent(section)}`;
+    return request<ItemContent>(
+      "GET",
+      `${storePath(id)}/items/${itemPath(path)}${query}`,
+    );
+  },
   putFile: (id: string, path: string, content: string, baseVersion?: number) =>
     request<WriteResult>("PUT", `${storePath(id)}/files/${itemPath(path)}`, {
       content,
@@ -325,10 +358,13 @@ export const api = {
       version,
       ...(baseVersion === undefined ? {} : { base_version: baseVersion }),
     }),
-  uploadDocument: (id: string, file: File) =>
+  /** Upload a document. `folder` puts it in a folder of the store. */
+  uploadDocument: (id: string, file: File, folder = "") =>
     upload<UploadResult>(
       "POST",
-      `${storePath(id)}/documents?name=${encodeURIComponent(file.name)}`,
+      `${storePath(id)}/documents?name=${encodeURIComponent(
+        folder ? `${folder}/${file.name}` : file.name,
+      )}`,
       file,
     ),
   replaceDocument: (id: string, path: string, file: File) =>

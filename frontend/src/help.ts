@@ -701,7 +701,7 @@ export const INTROS = {
     all: "Knowledge stores hold notes that agents write and documents that you upload. Each agent has a private store, and can attach shared stores. Create a store here, or open one to edit it.",
   },
   store: {
-    all: "Change the settings of this store, see the agents that attach it, and manage its files and documents. Each change of a file keeps the earlier version.",
+    all: "Change the settings of this store, see the agents that attach it, and manage its files and documents. The items show as folders: a / in a path makes a folder. Open a folder in the tree or the table. Select an item to read it, edit a file, or replace a document. Each change of a file keeps the earlier version, so you can restore it from the history.",
   },
   inspect: {
     all: "See what the agents did and what they cost, for all agents. Each agent also has these screens as tabs.",
@@ -926,6 +926,18 @@ export const TERMS = {
     name: "Kind",
     text: "file: Markdown text that agents and you can write. document: a file that you uploaded. Agents can read and search a document, but cannot change it.",
   },
+  "store.updated_by": {
+    name: "Changed by",
+    text: "Who made the last change of the item: an agent, with its name when the agent still exists, or a user in this UI. A folder shows no author. A sort by this column puts the changes of users before the changes of agents, then sorts each group by name.",
+  },
+  "store.size": {
+    name: "Size",
+    text: "The UTF-8 bytes of the text of the item. For a document, this is the extracted text, not the uploaded file. A folder shows the size of all items below it and their number. The size of all items counts towards the size limit of the store.",
+  },
+  "store.preview": {
+    name: "Item preview",
+    text: "The preview formats a Markdown file or document, and shows JSON and CSV files as a tree or a table. Plain text shows the text as it is. An item with more than 20,000 characters arrives in parts: select a part, or use Previous part and Next part. Section opens one heading or page from the outline of the item, and a document also has page buttons. Edit changes the whole file, so it shows only for a file that arrives in one part, and only when the preview shows the whole file. A save names the version that you read. If an agent saved a newer version first, the save stops and you can load the current version.",
+  },
   "store.version": {
     name: "Version",
     text: "Each change of a file makes a new version. Open the history of a file to see or restore an earlier version.",
@@ -950,26 +962,26 @@ export const NOTES = {
     "Delete every file and folder in the workspace of this agent? This cannot be undone.",
   workspaceDelete: (path: string) =>
     `Delete ${path} from the workspace? A folder goes with all its content. This cannot be undone.`,
-  workspaceEmptyFolder: "This folder is empty.",
-  workspaceShown: (shown: string) =>
+  explorerEmptyFolder: "This folder is empty.",
+  explorerShown: (shown: string) =>
     `The table shows ${shown} entries. Load more shows the next entries.`,
-  workspaceNoFile: "Select a file to see a preview.",
+  explorerNoFile: "Select a file to see a preview.",
   workspaceBinary:
     "The file is binary, so the preview cannot show it. Download it to open it.",
   workspacePartial: (shown: string) =>
     `The preview shows the first ${shown} of the file.`,
-  workspaceJsonPartial:
+  explorerJsonPartial:
     "JSON formatting needs the whole file. Load more, or use plain text.",
-  workspaceJsonInvalid:
+  explorerJsonInvalid:
     "The file is not valid JSON, so the preview shows plain text.",
-  workspaceCsvCap: (rows: string) =>
+  explorerCsvCap: (rows: string) =>
     `The table shows the first ${rows} rows. Use plain text or download the file to see all rows.`,
   workspaceCopied: (path: string) => `Copied ${path}.`,
   workspaceCopyFailed:
     "The browser does not let the app copy. Select the path below and copy it.",
-  workspaceMarkdownLarge:
+  explorerMarkdownLarge:
     "The file is too large to format as Markdown, so the preview shows plain text.",
-  workspaceCsvWide: (columns: string) =>
+  explorerCsvWide: (columns: string) =>
     `The table shows the first ${columns} columns of each row.`,
   workspaceListingCapped: (limit: string) =>
     `This folder has more entries than the entry limit. The table shows only the first ${limit} entries that the app found, in no fixed order.`,
@@ -979,7 +991,28 @@ export const NOTES = {
     "The workspace has more entries than the entry limit, so the space in use is the least value. Delete files or clear the workspace.",
   workspaceNotAddressable: (name: string) =>
     `The app cannot open or delete ${name}: the name has characters that a workspace path does not permit, or the path is too deep. Clear the workspace, or let the agent remove it in the sandbox.`,
-  workspaceTreeMore:
+  storeEmpty: "The store has no items. Upload a document or create a file.",
+  storeNewFileFolder: (folder: string) =>
+    `The path starts with the open folder ${folder}/. Change it to put the file in another folder.`,
+  storeUpload:
+    "Upload a PDF with a text layer, a Markdown, text or HTML file. It goes into the open folder. Agents can read it, but not change it.",
+  storeOpenPath:
+    "Open an item by its full path. This also opens the history of a deleted file, so you can restore it.",
+  storeMissing:
+    "This path has no item now. If it was a file, restore a version from the history below.",
+  storePart: (shown: string) =>
+    `This item arrives in parts. The preview shows part ${shown}.`,
+  storeSection: (name: string) =>
+    `The preview shows only ${name}. Select Whole item to see the whole item or to edit a file.`,
+  storeLargeFile:
+    "Edit a file of more than one part through an agent: a save sends the whole file.",
+  storeBuiltin:
+    "The app writes this store itself, so you can read it but not change it.",
+  storeChangedWhileEditing: (version: string) =>
+    `Another change saved version ${version} while you edit. A save of your draft fails with a version conflict. Copy your text, then load the current version.`,
+  storeHistory:
+    "Each version of this path, newest first. View shows the text of a file version. Restore writes that text as a new version.",
+  explorerTreeMore:
     "This folder has more sub-folders. Open the folder to see all of them.",
   chatComposer:
     "The agent answers with its own tools and scopes. A call that needs approval waits here for an approver. Enter starts a new line. Ctrl+Enter (Cmd+Enter on a Mac) sends.",
