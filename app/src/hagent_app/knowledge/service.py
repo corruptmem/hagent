@@ -25,7 +25,7 @@ import json
 import re
 import sqlite3
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -641,8 +641,15 @@ class KnowledgeService:
         name: str | None = None,
         description: str | None = None,
         size_limit: int | None = None,
+        expected: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Change the name, description or size limit of a store."""
+        """Change the name, description or size limit of a store.
+
+        With ``expected``, the named store fields (``name``,
+        ``description``, ``size_limit``) must still hold those values. The
+        check runs in the write transaction; a mismatch raises
+        ``KnowledgeError`` with the code ``stale`` (task-31.2).
+        """
         if name is not None:
             _check_name(name)
         if size_limit is not None:
@@ -651,6 +658,10 @@ class KnowledgeService:
         def update(conn: sqlite3.Connection) -> None:
             with transaction(conn):
                 store = get_store(conn, store_id)
+                current = store.to_data()
+                for key, value in (expected or {}).items():
+                    if current.get(key) != value:
+                        raise _error(409, "stale", "the store changed")
                 if name is not None:
                     _check_free_name(conn, name, store_id)
                 if size_limit is not None and size_limit < store.size:
@@ -670,6 +681,34 @@ class KnowledgeService:
         await self._db.run(update)
         self._changed("updated", store_id, {})
         return await self.store(store_id)
+
+    @staticmethod
+    def check_store_fields(name: str | None, size_limit: int | None) -> None:
+        """Check a store name and size limit as create and update do."""
+        if name is not None:
+            _check_name(name)
+        if size_limit is not None:
+            _check_limit(size_limit)
+
+    async def file_state(self, store_id: str, path: str) -> dict[str, Any] | None:
+        """The kind, version and full text of one item, or ``None``.
+
+        Raise ``KnowledgeError`` if the store does not exist.
+        """
+
+        def read(conn: sqlite3.Connection) -> dict[str, Any] | None:
+            get_store(conn, store_id)
+            row = _item(conn, store_id, path)
+            if row is None:
+                return None
+            return {
+                "path": str(row["path"]),
+                "kind": str(row["kind"]),
+                "version": int(row["version"]),
+                "content": str(row["content"]),
+            }
+
+        return await self._db.run(read)
 
     async def delete_store(self, store_id: str) -> None:
         """Delete a store that no live agent attaches."""
@@ -808,12 +847,27 @@ class KnowledgeService:
     # ------------------------------------------------- user (management API)
 
     async def put_file(
-        self, store_id: str, path: str, content: str, base_version: int | None
+        self,
+        store_id: str,
+        path: str,
+        content: str,
+        base_version: int | None,
+        *,
+        author: str | None = None,
     ) -> dict[str, Any]:
-        """The user writes the whole text of a file."""
+        """Write the whole text of a file. ``author`` ``None`` is the user.
+
+        The ``manage.write_file`` tool passes the acting agent (task-31.2).
+        """
         result = await self._db.run(
             lambda c: put_text(
-                c, store_id, path, "put", content, base_version=base_version
+                c,
+                store_id,
+                path,
+                "put",
+                content,
+                base_version=base_version,
+                author=author,
             )
         )
         self._changed("file_changed", store_id, {"path": result["path"]})

@@ -7,6 +7,7 @@ only as a hint (see ``keys.py``).
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, cast
 
 from aiohttp import web
@@ -117,6 +118,26 @@ def settings_view(component: SettingsComponent) -> dict[str, Any]:
     }
 
 
+async def apply_settings_change(
+    component: SettingsComponent,
+    changes: dict[str, Any],
+    actor: Actor,
+    *,
+    expected: Mapping[str, Any] | None = None,
+) -> int | None:
+    """Store validated settings changes and publish the change event.
+
+    ``PATCH api/settings`` and ``manage.change_settings`` use it.
+    ``expected`` is the compare-and-swap of ``SettingsService.update``.
+    Return the ID of the history row, or ``None`` for no change.
+    """
+    if not changes:
+        return None
+    entry_id = await component.service().update(changes, actor, expected=expected)
+    component.publish_change()
+    return entry_id
+
+
 class SettingsApi:
     """The routes of the settings area."""
 
@@ -157,10 +178,9 @@ class SettingsApi:
                 "the settings are not valid",
                 validation_details(err),
             ) from err
-        changes = patch.changes()
-        if changes:
-            await self._component.service().update(changes, request_actor(request))
-            self._component.publish_change()
+        await apply_settings_change(
+            self._component, patch.changes(), request_actor(request)
+        )
         return web.json_response(self._body())
 
     async def put_key(self, request: web.Request) -> web.Response:

@@ -186,18 +186,26 @@ the app from a local app folder, and copies the integration into the HA
 ## 7. Ownership of data
 
 The app keeps three kinds of data apart. This separation makes scope
-enforcement possible: no agent tool can change data that the user owns.
+enforcement possible: an agent tool changes data that the user owns only
+through the `manage` group (section 8), and only when the definition turns
+on that group.
 
 | Data | Owner | Who changes it |
 |---|---|---|
-| Agent definitions | The user | The user, in the management UI. Each change creates a new version (section 10.6). |
-| Knowledge store configuration: name, description, size limit and attachments | The user | The user, in the management UI. |
+| Agent definitions | The user | The user, in the management UI. An agent with the `manage` group, through its change tools (section 8). Each change creates a new version (section 10.6). |
+| Knowledge store configuration: name, description, size limit and attachments | The user | The user, in the management UI. An agent with the `manage` group. |
 | Knowledge store content: files and documents | Shared | Files: agents with `read_write` access, and the user. Documents: the user only. |
-| Agent state: rules and schedules | The agent | The agent, through its tools. Each rule change creates a new version. The user can also turn off, delete or roll back rules and schedules. |
+| Agent state: rules and schedules | The agent | The agent, through its tools. Each rule change creates a new version. The user can also turn off, delete or roll back rules and schedules. An agent with the `manage` group can change the rules, schedules and subscriptions of any agent. |
 | History | The runtime | The runtime records it. Agents and the user only read it. Retention deletes old records (section 13). |
 
-An agent can read its own definition, but no tool writes to it. An agent
-therefore cannot widen its own scope, outputs, store access or budget.
+An agent can read its own definition. Only the `manage` change tools
+write to a definition. An agent without the `manage` group therefore
+cannot widen its own scope, outputs, store access or budget. An agent with
+the group can change any definition, also its own. The approval settings
+decide whether such a change waits for a person (section 8).
+
+The installation settings belong to the user. Only the user changes the
+API keys. An agent with the `manage` group can change the other settings.
 
 ### 7.1 Agent definition
 
@@ -349,7 +357,61 @@ API key value, the link secret and each approval action ID. Then the tool
 clips long text and shortens long lists, so that the result stays below
 the tool result limit of an agent turn. A cut result has `truncated: true`.
 The audit log records each `manage` call. Approval refs can name the group,
-`manage.*` or one tool.
+`manage.*` or one tool. `manage.read_text` reads a long text field of a
+definition or a store file in full, page by page, because the other read
+tools clip long text.
+
+**`manage` change tools** (task-31.2) change the management data:
+
+- agents: create, edit, copy, turn on or off, delete;
+- the rules, schedules and subscriptions of any agent: create, edit, turn
+  on or off, delete;
+- knowledge stores: create and edit; files: create and change the whole
+  text;
+- the installation settings, except API keys.
+
+Each change tool uses the same service code and validation as the
+management API. It returns the validation error to the agent. Terms:
+
+- A **merge patch** names only the changed fields (RFC 7386). A field set
+  to `null` returns to its default. `manage.create_agent` merges its patch
+  over the new-agent defaults, and `manage.update_agent` over the current
+  definition.
+- A **change plan** is the frozen result of the change, the diff against
+  the current state and a **base token**: the part of the current state
+  that the change depends on, for example the definition version.
+
+The scope check of a change tool runs in two steps. First, the group: the
+executor refuses each tool for a definition without `manage`, before the
+tool reads or writes. Second, the target: a rule, schedule or subscription
+spec must pass the spec check of the `self` tools against the definition of
+the target agent, not of the calling agent. Then the tool makes the change
+plan. It only reads. A change tool refuses text that holds the cut marker
+of a read tool, so that clipped text never goes back into a definition or
+a file.
+
+If the definition marks the call for approval, the approval request holds
+the diff of the change plan. The approval screens and the chat card show
+it. The notification shows only the target kind and ID. After an accept,
+the runtime compares the base token with the current state. If the target
+changed, the call fails with `approval_stale`. Otherwise the call runs
+exactly the frozen result that the approver saw. Where the service takes a
+base version (definitions, files), the check and the write use one
+transaction. The app records each change in `manage_changes`: the acting
+agent, the target and its new version, and for an approved call the
+approval request and the approver.
+
+The change tools have no other limits. They can change any agent, also the
+calling agent, its approval settings and tool scopes, and the
+installation settings, for example the approvers. Approval is the only
+gate. The approval of `manage.update_agent` (or `manage.*`) protects the
+approval list itself. The executor checks the definition of the
+invocation, so a call that removes an approval waits for approval when the
+current definition asks for it. The change takes effect only after the
+accept, and only for later invocations. If the definition requires
+approval for another tool but not for `manage.update_agent`, the agent can
+remove that approval without asking. The help text of the approval field
+states this.
 
 **`ha`** — Home Assistant, at one of four levels:
 
@@ -421,8 +483,8 @@ until it expires, and the chat shows it again when the person reopens the
 conversation. The approvals screen lists chat requests too.
 
 **Audit.** The runtime records every call that changes HA, every denied
-call and every `manage` call. It writes the row before the call runs. If
-the write fails, the call does not run. For `admin` changes, it also saves
+call and every `manage` call, also each change. It writes the row before
+the call runs. If the write fails, the call does not run. For `admin` changes, it also saves
 the previous version of the changed item.
 
 **Extension.** The tool system accepts more tool groups later, for example

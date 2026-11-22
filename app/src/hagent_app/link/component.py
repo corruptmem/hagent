@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING, Any
 import aiohttp
 from aiohttp import WSMsgType, web
 
-from hagent_app.agents import Agent, AgentReader, AgentService
+from hagent_app.agents import Agent, AgentReader, AgentSwitch
 from hagent_app.agents.models import AgentNotFoundError
 from hagent_app.config import SUPERVISOR_WS_URL
 from hagent_app.http.errors import ApiError
@@ -125,7 +125,8 @@ class LinkComponent:
         self._config = LinkConfig()
         self._secret = ""
         self._reader: AgentReader | None = None
-        self._service: AgentService | None = None
+        # Only the on/off switch: the link changes no definition.
+        self._service: AgentSwitch | None = None
         self._connections: set[_Connection] = set()
         self._dirty: set[str] = set()
         self._wake = asyncio.Event()
@@ -149,7 +150,7 @@ class LinkComponent:
         )
         self._ctx = ctx
         self._reader = AgentReader(ctx.db)
-        self._service = AgentService(ctx.db, self._events)
+        self._service = AgentSwitch(ctx.db, self._events)
         self._wake = asyncio.Event()
         self._unsubscribe = self._events.subscribe(self._on_change)
         self._tasks = [

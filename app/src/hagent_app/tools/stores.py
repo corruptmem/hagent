@@ -11,11 +11,17 @@ attached store IDs.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import sqlite3
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Literal, Protocol
 
 type StateKind = Literal["rule", "schedule", "subscription"]
 type WriteMode = Literal["create", "append", "replace"]
+# A check that runs in the same database call as a write, before it. It
+# raises ``StoreError`` with the code ``stale`` when the state that a change
+# depends on changed. The database runs one call at a time, so the check
+# and the write are atomic (the ``manage`` change tools, task-31.2).
+type Guard = Callable[[sqlite3.Connection], None]
 
 
 class StoreError(Exception):
@@ -136,24 +142,48 @@ class AgentStateStore(Protocol):
         ...
 
     async def create(
-        self, agent_id: str, kind: StateKind, spec: Mapping[str, Any]
+        self,
+        agent_id: str,
+        kind: StateKind,
+        spec: Mapping[str, Any],
+        *,
+        guard: Guard | None = None,
     ) -> dict[str, Any]:
         """Create an item for the agent."""
         ...
 
     async def update(
-        self, agent_id: str, kind: StateKind, item_id: str, spec: Mapping[str, Any]
+        self,
+        agent_id: str,
+        kind: StateKind,
+        item_id: str,
+        spec: Mapping[str, Any],
+        *,
+        guard: Guard | None = None,
     ) -> dict[str, Any]:
         """Change an item of the agent."""
         ...
 
     async def set_enabled(
-        self, agent_id: str, kind: StateKind, item_id: str, enabled: bool
+        self,
+        agent_id: str,
+        kind: StateKind,
+        item_id: str,
+        enabled: bool,
+        *,
+        guard: Guard | None = None,
     ) -> None:
         """Turn an item of the agent on or off."""
         ...
 
-    async def delete(self, agent_id: str, kind: StateKind, item_id: str) -> None:
+    async def delete(
+        self,
+        agent_id: str,
+        kind: StateKind,
+        item_id: str,
+        *,
+        guard: Guard | None = None,
+    ) -> None:
         """Delete an item of the agent."""
         ...
 

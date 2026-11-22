@@ -74,6 +74,10 @@ def _entry(row: Any) -> HistoryEntry:
     )
 
 
+class SettingsConflictError(Exception):
+    """A setting changed since the caller read it (task-31.2)."""
+
+
 class SettingsService:
     """The stored settings and the API keys. See the module docstring."""
 
@@ -152,13 +156,24 @@ class SettingsService:
         *,
         action: HistoryAction = "change",
         restored_from: int | None = None,
-    ) -> None:
+        expected: Mapping[str, Any] | None = None,
+    ) -> int:
         """Store validated values. ``None`` deletes the row (back to default).
 
-        The change and its history row use one transaction.
+        The change and its history row use one transaction. Return the ID
+        of the history row. With ``expected``, each named setting must
+        still hold that stored value (``None``: not stored). The check runs
+        under the same lock as the write; a mismatch raises
+        ``SettingsConflictError`` and changes nothing.
         """
         async with self._lock:
-            await self._update(changes, actor, action, restored_from)
+            for name, value in (expected or {}).items():
+                if json.dumps(self._values.get(name), sort_keys=True) != json.dumps(
+                    value, sort_keys=True
+                ):
+                    msg = f"the setting {name} changed"
+                    raise SettingsConflictError(msg)
+            return await self._update(changes, actor, action, restored_from)
 
     async def _update(
         self,
@@ -166,7 +181,7 @@ class SettingsService:
         actor: Actor,
         action: HistoryAction,
         restored_from: int | None,
-    ) -> None:
+    ) -> int:
         unknown = set(changes) - set(SETTING_NAMES)
         if unknown:
             msg = f"unknown settings: {sorted(unknown)}"
@@ -177,7 +192,7 @@ class SettingsService:
                 after.pop(name, None)
             else:
                 after[name] = value
-        await self._write(
+        entry_id = await self._write(
             dict(changes),
             _Record(
                 actor, action, tuple(changes), after, self._key_flags(), restored_from
@@ -185,6 +200,7 @@ class SettingsService:
         )
         self._values = after
         self._notify(frozenset(changes))
+        return entry_id
 
     async def set_key(
         self, provider: Provider, value: str | None, actor: Actor = APP_ACTOR
@@ -312,13 +328,14 @@ class SettingsService:
     def _key_flags(self) -> dict[str, bool]:
         return {p: p in self._keys for p in PROVIDERS}
 
-    async def _write(self, rows: Mapping[str, Any], record: _Record) -> None:
+    async def _write(self, rows: Mapping[str, Any], record: _Record) -> int:
+        """Write the rows and the history row. Return the history row ID."""
         now = datetime.now(UTC).isoformat()
         before = self.stored_values()
         keys_before = self._key_flags()
         after = {name: record.after.get(name) for name in SETTING_NAMES}
 
-        def run(conn: sqlite3.Connection) -> None:
+        def run(conn: sqlite3.Connection) -> int:
             with transaction(conn):
                 for name, value in rows.items():
                     if value is None:
@@ -330,7 +347,7 @@ class SettingsService:
                             "value = excluded.value, updated_at = excluded.updated_at",
                             (name, json.dumps(value), now),
                         )
-                conn.execute(
+                cur = conn.execute(
                     "INSERT INTO app_settings_history (changed_at, actor_kind, "
                     "actor_id, action, names, before, after, keys_before, "
                     "keys_after, restored_from) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -347,8 +364,9 @@ class SettingsService:
                         record.restored_from,
                     ),
                 )
+            return int(cur.lastrowid or 0)
 
-        await self._db.run(run)
+        return await self._db.run(run)
 
     def _notify(self, names: frozenset[str]) -> None:
         for listener in list(self._listeners):

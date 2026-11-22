@@ -34,7 +34,7 @@ from typing import Any
 from hagent_app.providers.prices import from_pusd
 from hagent_app.storage import Database, transaction
 from hagent_app.tools.base import ToolUnavailableError
-from hagent_app.tools.stores import StateKind, StoreError
+from hagent_app.tools.stores import Guard, StateKind, StoreError
 
 _COUNTERS = ("matched", "answered", "declined", "cache_hits", "errors")
 
@@ -117,15 +117,25 @@ class RuleStore:
         return await self._database().run(run)
 
     async def create(
-        self, agent_id: str, kind: StateKind, spec: Mapping[str, Any]
+        self,
+        agent_id: str,
+        kind: StateKind,
+        spec: Mapping[str, Any],
+        *,
+        guard: Guard | None = None,
     ) -> dict[str, Any]:
-        """Create a rule with version 1 in the state ``draft``, at the end."""
+        """Create a rule with version 1 in the state ``draft``, at the end.
+
+        ``guard`` runs in the write transaction, as in each write below.
+        """
         rule_id = uuid.uuid4().hex
         text = json.dumps(dict(spec), sort_keys=True)
 
         def run(conn: sqlite3.Connection) -> dict[str, Any]:
             now = _now()
             with transaction(conn):
+                if guard is not None:
+                    guard(conn)
                 row = conn.execute(
                     "SELECT COALESCE(MAX(position), -1) + 1 FROM rules"
                     " WHERE agent_id = ? AND deleted_at IS NULL",
@@ -143,7 +153,13 @@ class RuleStore:
         return await self._database().run(run)
 
     async def update(
-        self, agent_id: str, kind: StateKind, item_id: str, spec: Mapping[str, Any]
+        self,
+        agent_id: str,
+        kind: StateKind,
+        item_id: str,
+        spec: Mapping[str, Any],
+        *,
+        guard: Guard | None = None,
     ) -> dict[str, Any]:
         """Add a new version. It becomes current, in the state ``draft``."""
         text = json.dumps(dict(spec), sort_keys=True)
@@ -151,6 +167,8 @@ class RuleStore:
         def run(conn: sqlite3.Connection) -> dict[str, Any]:
             now = _now()
             with transaction(conn):
+                if guard is not None:
+                    guard(conn)
                 row = _own(conn, agent_id, item_id)
                 version = int(row["latest_version"]) + 1
                 _add_version(conn, item_id, version, text, now)
@@ -164,12 +182,20 @@ class RuleStore:
         return await self._database().run(run)
 
     async def set_enabled(
-        self, agent_id: str, kind: StateKind, item_id: str, enabled: bool
+        self,
+        agent_id: str,
+        kind: StateKind,
+        item_id: str,
+        enabled: bool,
+        *,
+        guard: Guard | None = None,
     ) -> None:
         """Set the state ``active`` or ``off``."""
 
         def run(conn: sqlite3.Connection) -> None:
             with transaction(conn):
+                if guard is not None:
+                    guard(conn)
                 _own(conn, agent_id, item_id)
                 conn.execute(
                     "UPDATE rules SET state = ?, updated_at = ?"
@@ -179,11 +205,20 @@ class RuleStore:
 
         await self._database().run(run)
 
-    async def delete(self, agent_id: str, kind: StateKind, item_id: str) -> None:
+    async def delete(
+        self,
+        agent_id: str,
+        kind: StateKind,
+        item_id: str,
+        *,
+        guard: Guard | None = None,
+    ) -> None:
         """Delete a rule. Its versions and statistics stay for history."""
 
         def run(conn: sqlite3.Connection) -> None:
             with transaction(conn):
+                if guard is not None:
+                    guard(conn)
                 _own(conn, agent_id, item_id)
                 conn.execute(
                     "UPDATE rules SET deleted_at = ?, state = 'off', updated_at = ?"
@@ -389,30 +424,58 @@ class AgentStateStores:
         return result
 
     async def create(
-        self, agent_id: str, kind: StateKind, spec: Mapping[str, Any]
+        self,
+        agent_id: str,
+        kind: StateKind,
+        spec: Mapping[str, Any],
+        *,
+        guard: Guard | None = None,
     ) -> dict[str, Any]:
         """Create an item."""
-        result: dict[str, Any] = await self._store(kind).create(agent_id, kind, spec)
+        result: dict[str, Any] = await self._store(kind).create(
+            agent_id, kind, spec, guard=guard
+        )
         return result
 
     async def update(
-        self, agent_id: str, kind: StateKind, item_id: str, spec: Mapping[str, Any]
+        self,
+        agent_id: str,
+        kind: StateKind,
+        item_id: str,
+        spec: Mapping[str, Any],
+        *,
+        guard: Guard | None = None,
     ) -> dict[str, Any]:
         """Change an item."""
         result: dict[str, Any] = await self._store(kind).update(
-            agent_id, kind, item_id, spec
+            agent_id, kind, item_id, spec, guard=guard
         )
         return result
 
     async def set_enabled(
-        self, agent_id: str, kind: StateKind, item_id: str, enabled: bool
+        self,
+        agent_id: str,
+        kind: StateKind,
+        item_id: str,
+        enabled: bool,
+        *,
+        guard: Guard | None = None,
     ) -> None:
         """Turn an item on or off."""
-        await self._store(kind).set_enabled(agent_id, kind, item_id, enabled)
+        await self._store(kind).set_enabled(
+            agent_id, kind, item_id, enabled, guard=guard
+        )
 
-    async def delete(self, agent_id: str, kind: StateKind, item_id: str) -> None:
+    async def delete(
+        self,
+        agent_id: str,
+        kind: StateKind,
+        item_id: str,
+        *,
+        guard: Guard | None = None,
+    ) -> None:
         """Delete an item."""
-        await self._store(kind).delete(agent_id, kind, item_id)
+        await self._store(kind).delete(agent_id, kind, item_id, guard=guard)
 
     async def reorder_rules(self, agent_id: str, rule_ids: Sequence[str]) -> list[str]:
         """Set the order of the agent's rules."""

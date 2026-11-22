@@ -276,4 +276,6 @@ def test_app_wires_the_definition_check_into_the_router() -> None:
     components = default_components()
     [router] = [c for c in components if isinstance(c, RouterComponent)]
     [agents] = [c for c in components if isinstance(c, AgentsComponent)]
-    assert router.definition_check == agents.check_definition
+    # The router gets the narrow checker, not a method of the agents
+    # component (task-31.2 review N1).
+    assert router.definition_check is agents.definition_check

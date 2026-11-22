@@ -1,14 +1,21 @@
-"""No tool can reach a definition writer (design section 7, task-7 AC #4).
+"""Only the manage change tools reach a definition writer (design section 7).
+
+Task-7 AC #4 kept every tool away from a definition writer. Task-31.2 adds
+one deliberate path: ``ToolEnv.manage_writer``, used only by the change
+tools in ``tools/manage_change.py``. The executor refuses those tools for a
+definition without the ``manage`` group. The checks below cover the rest.
 
 ``AgentReader`` holds the database, and ``Database.run`` can run any SQL, so
 an object walk alone proves little. These tests prove two things:
 
 - the tools package does not import ``AgentService``, the SQL module of the
   agents area, or the management API;
-- no ``AgentService`` instance is reachable from the executor or from a
-  running tools component. The walk stops at the shared core services
-  (``HAClient``, ``Database``, ``ChangeEvents``), because every component
-  registers callbacks there.
+- no file in the tools package except ``manage_change.py`` names
+  ``manage_writer``;
+- no ``AgentService`` instance is reachable from the executor of the test
+  harness (which has no manage writer) or from an unwired tools component.
+  The walk stops at the shared core services (``HAClient``, ``Database``,
+  ``ChangeEvents``), because every component registers callbacks there.
 """
 
 from __future__ import annotations
@@ -16,6 +23,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import concurrent.futures
+import dataclasses
 import gc
 import threading
 import types
@@ -66,6 +74,21 @@ def test_tools_package_imports_no_definition_writer() -> None:
     assert found == []
 
 
+def test_only_the_change_tools_use_the_manage_writer() -> None:
+    users = []
+    for path in sorted(TOOLS_DIR.glob("*.py")):
+        if path.name in {"manage_change.py", "base.py", "component.py"}:
+            # base.py declares the field; component.py passes it to the env.
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and node.attr == "manage_writer":
+                users.append(path.name)
+            if isinstance(node, ast.Name) and node.id == "manage_writer":
+                users.append(path.name)
+    assert users == []
+
+
 # Objects that link to the whole running program, not to the tool's own
 # state: the event loop, its tasks and coroutine frames, and threads.
 _STOP_TYPES: tuple[type, ...] = (
@@ -98,8 +121,10 @@ def _referents(obj: object) -> list[object]:
     return list(gc.get_referents(obj))
 
 
-def _path_to(root: object, cls: type) -> list[str]:
-    """The reference chain from ``root`` to an instance of ``cls``, or []."""
+def _path_to(root: object, cls: type, stop: tuple[type, ...] = ()) -> list[str]:
+    """The reference chain from ``root`` to an instance of ``cls``, or [].
+
+    The walk does not pass an instance of a ``stop`` type."""
     parents: dict[int, tuple[object, int | None]] = {}
     stack: list[tuple[object, int | None]] = [(root, None)]
     while stack:
@@ -114,7 +139,7 @@ def _path_to(root: object, cls: type) -> list[str]:
                 item, key = parents[key]
                 chain.append(type(item).__qualname__)
             return chain[::-1]
-        if isinstance(obj, _STOP_TYPES):
+        if isinstance(obj, _STOP_TYPES + stop):
             continue
         stack.extend((ref, id(obj)) for ref in _referents(obj))
     return []
@@ -145,22 +170,41 @@ async def test_walk_finds_a_planted_writer(h: Harness) -> None:
     assert _path_to(types.SimpleNamespace(fn=h.agents.update), AgentService) != []
 
 
-async def test_running_component_reaches_no_agent_service(
+async def test_wired_tools_reach_a_writer_only_through_the_manage_writer(
     fake_ha: FakeHA, tmp_path: Path
 ) -> None:
-    tools = ToolsComponent()
+    """The walk covers the tools component that the app wires (review N1).
+
+    Each field of the wired tool env, and the scope monitor, reaches no
+    ``AgentService`` unless the path passes ``ManageWriterComponent``: the
+    one allowed path, which only the manage change tools use.
+    """
+    from hagent_app.app import default_components  # noqa: PLC0415
+    from hagent_app.manage import ManageWriterComponent  # noqa: PLC0415
+
     config = Config(
         ha_url=fake_ha.url, ha_token=fake_ha.token, data_dir=tmp_path, port=0
     )
-    from hagent_app.app import default_components  # noqa: PLC0415
-
     components = default_components()
-    components.insert(-1, tools)
     app = App(config, components)
     await app.start()
     try:
-        assert _path_to(tools.executor(), AgentService) == []
+        tools = next(c for c in components if isinstance(c, ToolsComponent))
+        env = tools.executor().env
+        allowed = (ManageWriterComponent,)
+        for item in dataclasses.fields(env):
+            if item.name == "manage_writer":
+                continue
+            value = getattr(env, item.name)
+            path = _path_to(value, AgentService, allowed)
+            assert path == [], (item.name, " > ".join(path))
         assert tools.monitor is not None
-        assert _path_to(tools.monitor, AgentService) == []
+        assert _path_to(tools.monitor, AgentService, allowed) == []
+        assert _path_to(tools.executor(), AgentService, allowed) == []
+        # A control: the allowed path exists, through the manage writer.
+        assert isinstance(env.manage_writer, ManageWriterComponent)
+        path = _path_to(env.manage_writer, AgentService)
+        assert path[0] == "ManageWriterComponent"
+        assert path[-1] == "AgentService"
     finally:
         await app.stop()

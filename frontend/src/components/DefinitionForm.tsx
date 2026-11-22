@@ -44,10 +44,35 @@ const FALLBACK: readonly FallbackMode[] = [
   "error",
 ];
 const TOOL_GROUPS = ["self", "knowledge", "memory", "ha", "manage"] as const;
-const TOOL_REFS: PickerOption[] = TOOL_GROUPS.flatMap((g) => [
-  { value: g, label: `${g} (group)` },
-  { value: `${g}.*`, label: `${g}.* (all tools)` },
-]);
+// The manage tools that change data (task-31.2). Each can need approval
+// alone, for example manage.update_agent.
+const MANAGE_CHANGE_TOOLS = [
+  "create_agent",
+  "update_agent",
+  "copy_agent",
+  "set_agent_enabled",
+  "delete_agent",
+  "create_agent_item",
+  "update_agent_item",
+  "set_agent_item_enabled",
+  "delete_agent_item",
+  "create_store",
+  "update_store",
+  "write_file",
+  "change_settings",
+] as const;
+const TOOL_REFS: PickerOption[] = [
+  ...TOOL_GROUPS.flatMap((g) => [
+    { value: g, label: `${g} (group)` },
+    { value: `${g}.*`, label: `${g}.* (all tools)` },
+  ]),
+  ...MANAGE_CHANGE_TOOLS.map((t) => ({
+    value: `manage.${t}`,
+    label: `manage.${t}`,
+  })),
+];
+const APPROVAL_TOOLS_HELP =
+  "The tool calls that wait for an approver. A group or group.* holds every tool of the group. For an agent with the manage tools, approval for manage.update_agent (or manage.*) also protects this list: without it, the agent can remove an approval from its own definition without asking.";
 
 /**
  * The cache lifetime of the chat model. The list holds only the lifetimes
@@ -158,8 +183,9 @@ export function DefinitionForm({
     label: string,
     opts: PickerOption[],
     disabled = false,
+    help?: string,
   ) => (
-    <Field path={path} label="" name={label} issues={is(path)}>
+    <Field path={path} label="" name={label} issues={is(path)} help={help}>
       <Picker
         path={path}
         label={label}
@@ -329,7 +355,7 @@ export function DefinitionForm({
           label="Manage tools"
           value={d.tools.manage}
           onChange={set("tools.manage")}
-          help="Read the management data of the whole installation: every agent, its rules, history and cost, all knowledge stores, the audit log, approvals, the settings (API keys masked) and the HA catalogue. The HA access level does not limit these tools. Turn on only for an agent that manages other agents."
+          help="Read and change the management data of the whole installation: every agent (also this one), its rules, schedules, history and cost, all knowledge stores, the audit log, approvals, the settings (API keys masked; the tools cannot set keys) and the HA catalogue. The HA access level does not limit these tools. Changes need approval only if the approval list below names them. Turn on only for an agent that manages other agents."
         />
         <Field
           path="tools.ha.level"
@@ -458,7 +484,13 @@ export function DefinitionForm({
       </FormSection>
 
       <FormSection legend="Approval" paths={["approval"]}>
-        {picker("approval.tools", "Tools that need approval", TOOL_REFS)}
+        {picker(
+          "approval.tools",
+          "Tools that need approval",
+          TOOL_REFS,
+          false,
+          APPROVAL_TOOLS_HELP,
+        )}
         {picker(
           "approval.services",
           "Services that need approval",

@@ -373,6 +373,20 @@ def parse_snapshot(  # noqa: PLR0913
     )
 
 
+class RegistryHandle:
+    """The registry of the tools component, once it has started.
+
+    A component that only needs the registry gets this handle, not the
+    whole tools component (task-31.2 review N1): the handle leads to no
+    other tool service.
+    """
+
+    __slots__ = ("registry",)
+
+    def __init__(self) -> None:
+        self.registry: HARegistry | None = None
+
+
 class HARegistry:
     """The live registry snapshot, kept current over the WebSocket API.
 

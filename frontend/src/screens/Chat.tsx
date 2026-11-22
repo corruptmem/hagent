@@ -18,6 +18,7 @@ import type {
   ChatToolCall,
   CompactResult,
 } from "../api/types";
+import { ChangeDiff } from "../components/ChangeDiff";
 import { ErrorMessage } from "../components/ErrorMessage";
 import {
   Card,
@@ -362,6 +363,7 @@ function ApprovalCard({
       }
     >
       <CodeBlock>{approval.summary}</CodeBlock>
+      <ChangeDiff diff={approval.diff} />
       <p className="muted">
         {pending
           ? `Expires ${when(approval.expires_at)}.`

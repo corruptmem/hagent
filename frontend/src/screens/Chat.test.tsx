@@ -249,6 +249,56 @@ describe("Chat", () => {
     });
   });
 
+  it("shows the change of a manage call in the approval card", async () => {
+    chatApi({
+      messages: [
+        message({
+          status: "waiting_approval",
+          reply: null,
+          approvals: [
+            approval({
+              tool: "manage.update_agent",
+              diff: {
+                action: "agent.update",
+                target: {
+                  kind: "agent",
+                  id: "c".repeat(32),
+                  name: "Hall",
+                  version: 2,
+                },
+                changes: [
+                  { path: "name", old: "Hall", new: "Hall lights" },
+                  {
+                    path: "instructions",
+                    old: "Line one.\nLine two.\n",
+                    new: "Line one.\nLine three.\n",
+                    unified: [
+                      "--- old",
+                      "+++ new",
+                      "@@ -1,2 +1,2 @@",
+                      " Line one.",
+                      "-Line two.",
+                      "+Line three.",
+                    ],
+                  },
+                ],
+              },
+            }),
+          ],
+        }),
+      ],
+    });
+    renderApp(`/agents/${AGENT_ID}/chat?c=${CONV}`);
+    const card = await screen.findByRole("region", {
+      name: "Approval request",
+    });
+    const table = within(card).getByRole("table", { name: "Change" });
+    expect(within(table).getByText("Hall lights")).toHaveClass("new");
+    const lines = within(card).getByLabelText("Diff of instructions");
+    expect(within(lines).getByText("-Line two.")).toHaveClass("old");
+    expect(within(lines).getByText("+Line three.")).toHaveClass("new");
+  });
+
   it("does not let a non-approver answer", async () => {
     chatApi({
       canAnswer: false,
