@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-22 14:21'
-updated_date: '2026-11-22 14:58'
+updated_date: '2026-11-22 15:21'
 labels:
   - feature
   - frontend
@@ -55,6 +55,19 @@ Known limit: the default search parser of TanStack Router reads an all-digit tra
 Update: the stale-row limit is fixed. While the log shows only its first page at the top, each change event loads that page again from now, so a running row shows its end (test: 'shows the end of a running invocation without a person's action'). The list key leaves out the end time, so a live reload keeps the list element and the focus. 'Show N new invocations' scrolls to the top. Escape closes an open explanation or dialog before the panel (test added).
 AC #5 evidence detail: the theme check used the HA default light and dark tokens through prefers-color-scheme (contrast tests and screenshots). It was not tested inside a live HA parent theme.
 Proposals for the lead: (1) an index on invocations(created_at): the all-agents summary scans the table; it needs a migration number from the lead. (2) Take the bucket time zone from HA (get_config, as the rules component does) instead of TZ or the system offset; the Cost view has the same gap. (3) The router reads an all-digit trace ID in a hand-typed URL as a number; links from the app are not affected.
+
+Review fixes (lead review of task-46):
+- M2: the list response has now (the app time before the query). A preset list has no before; the query for new rows starts at now of the first page. Test: an app clock 10 minutes ahead shows its rows and makes no reload loop.
+- L6: SQL drops leading white space before the 2000-character head (ltrim). The preview drops the end of a cut head (64 characters or the longest JSON-escaped secret) after the replacement of whole secrets. Tests: the reviewer repros and two more cases.
+- L7: migration 1170_invocation_created_index.sql (index invocations_created on invocations(created_at)). Test: EXPLAIN QUERY PLAN of both summary statements uses invocations_created and no table scan. The summary key is no longer below inspect; it loads again after events at most every 10 s (timing.summaryMs). provider_calls needs no new index: the summary joins on provider_calls_invocation.
+- L8: since and until must be in the years 1970 to 9000 (400); a before that overflows stays text. Test added.
+- L9: closing the panel gives the focus back to the time link of the row, or else to the list box. Test added.
+- L3: after a failed page the list does not load by itself; Load more tries again. Test added.
+- N8: LazyDetails uses onToggle (uncontrolled details), so find in page can open it. Tests added.
+- N5: json_extract replaces ->> (works without SQLite 3.38).
+- N6, N7: noted here as the lead asked; no code change in this round.
+- N9: a move to @tanstack/react-virtual stays for later.
+Merged impl2 (TASK-42 and the workspace changes); conflicts in styles.css, help.ts and api/queries.ts were additive. mise run check passes.
 <!-- SECTION:NOTES:END -->
 
 ## Comments
