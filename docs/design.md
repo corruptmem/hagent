@@ -361,7 +361,7 @@ reads the item with its `manage` read tools.
 
 ## 8. Tools and scopes
 
-The definition turns on tool groups. hagent supplies five groups.
+The definition turns on tool groups. hagent supplies six groups.
 
 **`self`** — change agent state:
 
@@ -468,6 +468,11 @@ accept, and only for later invocations. If the definition requires
 approval for another tool but not for `manage.update_agent`, the agent can
 remove that approval without asking. The help text of the approval field
 states this.
+
+**`workspace`** — the analysis workspace of the agent (section 13.5): list,
+read (clipped), copy and delete workspace files, and save a text file to a
+knowledge store. It is off by default. It also turns on the `output_file`
+argument of the data tools.
 
 **`ha`** — Home Assistant, at one of four levels:
 
@@ -1344,6 +1349,81 @@ shows the change history of each file, and can restore an earlier version.
 - `household` (`read`), which holds facts about the occupants and their
   routines, written by a separate household agent.
 
+### 13.5 Analysis workspace
+
+Terms:
+
+- **Workspace**: a private folder of one agent for data files, at
+  `<data folder>/workspaces/<agent ID>`. No agent and no person can choose
+  this path.
+- **Output file**: a workspace path that a data tool writes its full result
+  to. The model then gets only a summary.
+- **Quota**: the most data that the regular files of the workspace can hold.
+
+Agents need data as files for analysis, for example a month of history for
+a statistic. Such data is too large for the prompt. So each agent has one
+workspace. The sandbox (TASK-36) runs code on its files, and large tool
+results (TASK-37) spill into it.
+
+**Output files.** `ha.get_history`, `ha.get_statistics`, `memory.search`,
+`memory.read_turn`, `memory.rule_stats`, `knowledge.read` and
+`knowledge.list` take an optional `output_file`. `memory.export_invocations`
+exports the agent's own invocations of a time range and always writes a
+file. With an output file, the tool writes its full result and returns only
+the path, the format, the size, the row count, the columns or keys, and the
+time range. The extension selects CSV (tabular data) or JSON (nested data).
+`knowledge.read` copies the item as it is, so an uploaded CSV file stays a
+CSV file. Parquet is not supported, because it needs a large dependency.
+
+**Scope.** Each data tool keeps its scope check. The tool checks the output
+file only after the scope check, and writes the file only in `run`. So a
+denied call writes no file and never reaches HA or the store. The file of
+`ha.get_history` and `ha.get_statistics` holds only the permitted entities,
+as the normal result does. A test invocation writes no file.
+
+**Path rules.** The workspace is the boundary, and its content can be
+hostile: later, sandboxed code can put symlinks, pipes or devices into it.
+The rules:
+
+- A workspace path is relative. The runtime refuses an absolute path, `.`,
+  `..`, an empty part and more than 8 parts.
+- Each file operation opens the folders one by one with `O_NOFOLLOW`. A
+  symlink anywhere on the path fails the call, also a symlink that points
+  into the workspace.
+- A read opens the file with `O_NOFOLLOW` and refuses a file that is not a
+  regular file.
+- A write goes to a temporary file in the target folder. Then a rename puts
+  it in place. The rename replaces a symlink, and never follows it.
+- `authorize` checks the path on disk too, so that a symlink is a denied
+  call in the audit log. `run` checks it again, because the folder can
+  change between the two steps.
+
+**Quota.** The quota comes from `workspace.quota_mb` of the definition, or
+else from the `workspace_quota_mb` setting (default 100 MiB). A write
+counts the regular files on disk, so it also counts files that another
+process wrote. A per-agent lock holds the check and the write together. A
+write that would pass the quota fails with `workspace_quota` and writes
+nothing.
+
+**One workspace object.** The runtime gives each agent one workspace
+object. Its tools use safe file operations. The object also gives the same
+folder as a `pydantic_ai` `Workspace` (with `LocalWorkspaceBackend`), for
+the sandbox (TASK-36) and for spilled tool results (TASK-37). That
+`Workspace` does not confine paths, so the runtime never gives it to the
+model as a tool. The harness `FileSystem` capability is not used: its tools
+would not pass through the tool executor, so they would skip the scope
+check and the denied-call log.
+
+**Life cycle.** The app deletes the workspace when the agent is deleted. At
+start, it deletes the workspace of each agent that no longer exists. A
+reset of the agent keeps the workspace. The management UI shows the files
+of each agent with size, and can delete one entry or clear the workspace.
+
+**Backups.** The app uses a cold backup. The workspaces hold derived data,
+and they can be large, so the backup leaves them out (`backup_exclude` in
+the app configuration). An agent that must keep a result saves it to a
+knowledge store, which is in the database and in the backup.
+
 ## 14. Review
 
 A review is an invocation with the source `review`. The definition sets the
@@ -1559,6 +1639,8 @@ keys to HA and never writes them to logs.
   HA administrators. It can change any agent definition, so it is as
   sensitive as HA admin access.
 - API keys stay in the app. The UI shows them only masked.
+- The workspace path rules refuse absolute paths, `..` and every symlink
+  (section 13.5). An output file never weakens the scope check of its tool.
 
 ## 20. Example: a heating agent
 
