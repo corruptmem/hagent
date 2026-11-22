@@ -40,6 +40,7 @@ from hagent_app.backtest.evaluate import (
     PastInvocation,
     fixed_clock,
     past_states,
+    sim_owner,
 )
 from hagent_app.backtest.records import item_key
 from hagent_app.backtest.runner import past_invocation
@@ -162,6 +163,9 @@ class TemplateTester:
             )
             clock = fixed_clock(self._clock().tz, past.at)
             values = self._past_variables(past, spec)
+            # The recorded inputs pass the current scope, like the states
+            # (task-42 review N4).
+            values["inputs"] = {k: v for k, v in values["inputs"].items() if visible(k)}
         else:
             view = ScopedStates.build(env.states, visible)
             clock = self._clock()
@@ -171,7 +175,9 @@ class TemplateTester:
             if name in allowed:
                 values[name] = value
         values = {k: v for k, v in values.items() if k in allowed}
-        engine = TemplateEngine(view, clock, self._render_seconds, owner=agent.id)
+        engine = TemplateEngine(
+            view, clock, self._render_seconds, owner=sim_owner(agent.id)
+        )
         answer: dict[str, Any] = {
             "kind": kind,
             "invocation_id": invocation_id,

@@ -41,6 +41,8 @@ _COUNTERS = ("matched", "answered", "declined", "cache_hits", "errors")
 
 type RuleState = Literal["active", "shadow", "off"]
 RULE_STATES: tuple[RuleState, ...] = ("active", "shadow", "off")
+# The most rules in the state shadow for one agent (design 10.9).
+MAX_SHADOW_RULES = 10
 
 
 def _now() -> str:
@@ -227,6 +229,18 @@ class RuleStore:
                 if guard is not None:
                     guard(conn)
                 row = _own(conn, agent_id, rule_id)
+                if state == "shadow" and row["state"] != "shadow":
+                    count = conn.execute(
+                        "SELECT COUNT(*) FROM rules WHERE agent_id = ?"
+                        " AND deleted_at IS NULL AND state = 'shadow'",
+                        (agent_id,),
+                    ).fetchone()[0]
+                    if count >= MAX_SHADOW_RULES:
+                        raise StoreError(
+                            "too_many_shadow_rules",
+                            f"an agent can have at most {MAX_SHADOW_RULES}"
+                            " shadow rules; set one to off or active first",
+                        )
                 conn.execute(
                     "UPDATE rules SET state = ?, updated_at = ?"
                     " WHERE id = ? AND agent_id = ?",
@@ -620,12 +634,28 @@ class AgentStateStores:
         return result
 
     async def set_rule_state(
-        self, agent_id: str, rule_id: str, state: RuleState
+        self,
+        agent_id: str,
+        rule_id: str,
+        state: RuleState,
+        *,
+        guard: Guard | None = None,
     ) -> dict[str, Any]:
-        """Set the state of one of the agent's rules (design 10.9)."""
+        """Set the state of one of the agent's rules (design 10.9).
+
+        It sends the ``rules`` change event ``updated``, as the rules API
+        does (task-42 review L5).
+        """
         result: dict[str, Any] = await self._store("rule").set_state(
-            agent_id, rule_id, state
+            agent_id, rule_id, state, guard=guard
         )
+        publish = getattr(self.backtests, "publish", None)
+        if publish is not None:
+            publish(
+                "updated",
+                rule_id,
+                {"agent_id": agent_id, "version": result.get("version")},
+            )
         return result
 
     async def invocation_owner(self, invocation_id: str) -> str | None:

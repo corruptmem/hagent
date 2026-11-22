@@ -9,16 +9,23 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import sqlite3
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import Agent
+from hagent_app.agents.store import delete_agent
+from hagent_app.backtest import store as backtest_store
+from hagent_app.backtest.store import Case
 from hagent_app.http import HttpServer
 from hagent_app.providers.errors import BudgetExceededError
+from hagent_app.rules.render_pool import shared_pool
 from hagent_app.tools import ToolContext
 from helpers.sandbox import SandboxSource, probe_or_skip
 from helpers.wait import wait_until
@@ -466,19 +473,221 @@ async def test_stop_cancels_running_shadow_runs(env: Env) -> None:
     agent = await env.agent(models__decision=DECISION)
     rule_id = await env.rule(agent, action=YES_NO)
     await _set_state(env, agent, rule_id, "shadow")
-    gate = __import__("asyncio").Event()
+    gate = asyncio.Event()
+    started = asyncio.Event()
     original = env.decisions.decide
 
     async def slow(request: Any, *, agent_id: str | None) -> Any:
+        started.set()
         await gate.wait()
         return await original(request, agent_id=agent_id)
 
     env.decisions.decide = slow  # type: ignore[method-assign]
     await env.invoke(agent)
-    await wait_until(lambda: len(env.backtest.shadows.tasks) == 1)
+    await asyncio.wait_for(started.wait(), 5)
     await env.backtest.shadows.stop()
     [row] = await _shadow_rows(env)
     assert row["status"] == "cancelled"
+
+
+async def test_a_cancel_before_the_match_records_nothing(env: Env) -> None:
+    """Review M2: a run that has not matched yet leaves no row."""
+    agent = await env.agent()
+    rule_id = await env.rule(agent)
+    await _set_state(env, agent, rule_id, "shadow")
+    shadows = env.backtest.shadows
+    reached = asyncio.Event()
+
+    async def held(_agent_id: str, _rule: Any) -> bool:
+        # Hold the run before its match, until the cancel arrives.
+        reached.set()
+        await asyncio.Event().wait()
+        return True
+
+    shadows._still_shadow = held  # type: ignore[method-assign,assignment]
+    await env.invoke(agent)
+    await asyncio.wait_for(reached.wait(), 5)
+    await shadows.stop()
+    assert await _shadow_rows(env) == []
+
+
+async def test_a_spent_budget_records_nothing_without_a_match(env: Env) -> None:
+    """Review M2: the budget check runs only after the (free) match."""
+    agent = await env.agent(models__decision=DECISION)
+    rule_id = await env.rule(agent, action=YES_NO, match="{{ false }}")
+    await _set_state(env, agent, rule_id, "shadow")
+    env.providers.fake_meter.remaining = 0  # type: ignore[assignment]
+    await env.invoke(agent)
+    await wait_until(lambda: not env.backtest.shadows.tasks)
+    assert await _shadow_rows(env) == []
+
+
+async def test_a_rule_changed_during_the_turn_gets_no_shadow_run(env: Env) -> None:
+    """Review L2: the capture is stale when the rule left shadow or changed."""
+    agent = await env.agent()
+    rule_id = await env.rule(agent)
+    await _set_state(env, agent, rule_id, "shadow")
+
+    def answer(_turn: Any) -> Any:
+        return "on"
+
+    env.turns.answer = answer
+    gate = asyncio.Event()
+    env.turns.gate = gate
+    task = asyncio.create_task(env.invoke(agent))
+    await wait_until(lambda: len(env.turns.turns) == 1)
+    # The agent turns the rule off during its own turn.
+    await _set_state(env, agent, rule_id, "off")
+    gate.set()
+    await task
+    await wait_until(lambda: not env.backtest.shadows.tasks)
+    assert await _shadow_rows(env) == []
+    # A new version during the turn: the captured version is stale too.
+    await _set_state(env, agent, rule_id, "shadow")
+    gate.clear()
+    task = asyncio.create_task(env.invoke(agent))
+    await wait_until(lambda: len(env.turns.turns) == 2)
+    await env.call(
+        agent,
+        "self.update",
+        {
+            "kind": "rule",
+            "item_id": rule_id,
+            "spec": {
+                "name": "v2",
+                "match": "{{ true }}",
+                "action": {"type": "template", "template": "on"},
+            },
+        },
+    )
+    await _set_state(env, agent, rule_id, "shadow")
+    gate.set()
+    await task
+    await wait_until(lambda: not env.backtest.shadows.tasks)
+    assert await _shadow_rows(env) == []
+
+
+async def test_shadow_renders_use_their_own_pool_owner(env: Env) -> None:
+    """Review L3: simulation renders never take the live render slots."""
+    owners: list[str] = []
+    pool = shared_pool()
+    original = pool.render
+
+    async def spy(*args: Any, owner: str = "", **kwargs: Any) -> Any:
+        owners.append(owner)
+        return await original(*args, owner=owner, **kwargs)
+
+    agent = await env.agent()
+    rule_id = await env.rule(agent)
+    await _set_state(env, agent, rule_id, "shadow")
+    env.turns.answer = _const("on")
+    pool.render = spy  # type: ignore[method-assign]
+    try:
+        await env.invoke(agent)
+        await wait_until(lambda: not env.backtest.shadows.tasks)
+        await _tool(env, agent, "self.test_template", {"template": "{{ 1 }}"})
+    finally:
+        del pool.render
+    assert owners
+    assert set(owners) == {f"{agent.id}:sim"}
+
+
+async def test_an_eleventh_shadow_rule_is_refused(env: Env) -> None:
+    """Review L4: no silent cap on the shadow rules of an agent."""
+    agent = await env.agent()
+    ids = [await env.rule(agent) for _ in range(11)]
+    for rule_id in ids[:10]:
+        await _set_state(env, agent, rule_id, "shadow")
+    result = await _tool(
+        env, agent, "self.set_rule_state", {"rule_id": ids[10], "state": "shadow"}
+    )
+    assert (result.ok, result.error_code) == (False, "too_many_shadow_rules")
+    # A rule that is in shadow already can be set to shadow again.
+    again = await _tool(
+        env, agent, "self.set_rule_state", {"rule_id": ids[0], "state": "shadow"}
+    )
+    assert again.ok
+
+
+async def test_the_self_tool_publishes_a_rule_change(env: Env) -> None:
+    """Review L5: the self path sends the same event as the rules API."""
+    events: list[tuple[str, str, Any]] = []
+    env.backtest.publish = lambda action, rule_id, data: events.append(  # type: ignore[method-assign]
+        (action, rule_id, data)
+    )
+    agent = await env.agent()
+    rule_id = await env.rule(agent)
+    await _set_state(env, agent, rule_id, "shadow")
+    assert events == [("updated", rule_id, {"agent_id": agent.id, "version": 1})]
+
+
+async def test_shadow_runs_are_purged_capped_and_go_with_the_agent(
+    env: Env,
+) -> None:
+    """Review M1: rule_shadow_runs does not grow without limit."""
+    agent = await env.agent()
+    rule_id = await env.rule(
+        agent, action={"type": "template", "template": "{{ 'x' * 3 }}"}
+    )
+    await _set_state(env, agent, rule_id, "shadow")
+    env.turns.answer = _const("y" * 10_000)
+    await env.invoke(agent)
+    await wait_until(lambda: not env.backtest.shadows.tasks)
+    [row] = await _shadow_rows(env)
+    assert len(row["agent_result"]) < 4100
+    assert '"truncated"' in row["agent_result"]
+    # The retention purge deletes old shadow runs.
+    old = (datetime.now(UTC) - timedelta(days=40)).isoformat()
+    await env.h.db.run(
+        lambda c: c.execute("UPDATE rule_shadow_runs SET created_at = ?", (old,))
+    )
+    _records, _cases, shadows = await env.backtest.purge()
+    assert shadows == 1
+    assert await _shadow_rows(env) == []
+    # The newest rows of a version stay, older rows go.
+    await env.h.db.run(lambda c: _fill_shadow_rows(c, agent.id, rule_id, 600))
+    assert len(await _shadow_rows(env)) == 500
+    # Deleting the agent deletes its shadow runs.
+    await env.h.db.run(lambda c: delete_agent(c, agent.id, "keep"))
+    assert await _shadow_rows(env) == []
+
+
+def _fill_shadow_rows(
+    conn: sqlite3.Connection, agent_id: str, rule_id: str, count: int
+) -> None:
+    for n in range(count):
+        backtest_store.insert_shadow_run(
+            conn,
+            f"{n:032x}",
+            agent_id=agent_id,
+            rule_id=rule_id,
+            version=1,
+            invocation_id="i",
+            turn_id=None,
+            case=Case("i", f"2026-11-22T00:{n // 60:02d}:{n % 60:02d}", "agreed"),
+            cost_pusd=0,
+        )
+
+
+async def test_test_template_filters_recorded_inputs_by_the_scope(env: Env) -> None:
+    """Review N4: recorded inputs outside today's scope do not show."""
+    agent = await env.agent()
+    [past] = await _history(env, agent, [("18", 40)])
+    await env.h.db.run(
+        lambda c: c.execute(
+            "UPDATE invocation_records SET inputs = ? WHERE invocation_id = ?",
+            (json.dumps({TEMP: "18", "light.hall": "on"}), past),
+        )
+    )
+    result = await _tool(
+        env,
+        agent,
+        "self.test_template",
+        {"template": "{{ inputs | count }}", "invocation_id": past},
+    )
+    assert result.ok, result.error
+    assert result.data["variables"]["inputs"] == {TEMP: "18"}
+    assert result.data["value"] == 1
 
 
 # ----------------------------------------------------- AC5: coverage
@@ -568,6 +777,14 @@ async def test_the_api_sets_shadow_and_lists_shadow_runs_and_coverage(
     assert status == 200
     assert (body["candidates"], body["matched"], body["answered"]) == (1, 1, 1)
     assert body["coverage"] == 1.0
+    # An eleventh shadow rule gives 409 (review L4).
+    for _ in range(9):
+        await _set_state(env, agent, await env.rule(agent), "shadow")
+    last = await env.rule(agent)
+    status, body = await _json(
+        await api.post(f"{base}/{last}/state", json={"state": "shadow"})
+    )
+    assert (status, body["error"]["code"]) == (409, "too_many_shadow_rules")
     status, _body = await _json(await api.get(f"{base}/coverage?days=99"))
     assert status == 400
     # Another agent sees none of the shadow runs.

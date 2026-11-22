@@ -194,7 +194,7 @@ class FakeAgentState:
         return {"id": "b" * 32, "rule_id": rule_id, "cases": []}
 
     async def set_rule_state(
-        self, agent_id: str, rule_id: str, state: Any
+        self, agent_id: str, rule_id: str, state: Any, *, guard: Any = None
     ) -> dict[str, Any]:
         self.calls.append(("set_rule_state", agent_id, rule_id, state))
         return {"id": rule_id, "state": state}

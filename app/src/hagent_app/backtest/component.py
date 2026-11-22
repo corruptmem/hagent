@@ -441,23 +441,26 @@ class BacktestComponent:
 
     # ------------------------------------------------------------ retention
 
-    async def purge(self) -> tuple[int, int]:
-        """Delete records and cases older than the retention period."""
+    async def purge(self) -> tuple[int, int, int]:
+        """Delete records, cases and shadow runs older than the retention."""
         db = self._db
         if db is None:
-            return 0, 0
+            return 0, 0, 0
         keep = self.config.keep_days
 
-        def run(conn: sqlite3.Connection) -> tuple[int, int]:
+        def run(conn: sqlite3.Connection) -> tuple[int, int, int]:
             return records.purge(conn, keep, datetime.now(UTC))
 
         try:
             found = await db.run(run)
         except Exception:
             _LOG.exception("cannot purge old invocation records")
-            return 0, 0
+            return 0, 0, 0
         if any(found):
-            _LOG.info("purged %d invocation records and %d backtest cases", *found)
+            _LOG.info(
+                "purged %d invocation records, %d backtest cases and %d shadow runs",
+                *found,
+            )
         return found
 
     async def _purge_loop(self) -> None:

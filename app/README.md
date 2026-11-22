@@ -1117,7 +1117,14 @@ steps and the replay rules. Points for maintainers:
   budgets first for a decision or python action. `stop()` cancels running
   runs, and each cancelled run records `cancelled`.
 - Migration `1150` holds `rule_shadow_runs`. A run with no match writes no
-  row.
+  row. The run reads the rule again first (`_still_shadow`) and checks the
+  budget only after the match (`after_match` of `evaluate`). A cancel
+  before the match writes no row.
+- `insert_shadow_run` caps each JSON value at 4,000 characters and keeps
+  the newest 500 rows of a version. `records.purge` deletes old rows, and
+  `delete_agent` deletes the rows of the agent.
+- At most 2 python shadow runs run at a time. Simulation renders use the
+  render pool owner `<agent ID>:sim` (`evaluate.sim_owner`).
 
 ### Template tests
 

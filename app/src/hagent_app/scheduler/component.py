@@ -271,10 +271,10 @@ class SchedulerStateStore:
         return await self._rules().backtest_rule(agent, rule_id, options)
 
     async def set_rule_state(
-        self, agent_id: str, rule_id: str, state: Any
+        self, agent_id: str, rule_id: str, state: Any, *, guard: Any = None
     ) -> dict[str, Any]:
         """Set the state of one of the agent's rules (task-42)."""
-        return await self._rules().set_rule_state(agent_id, rule_id, state)
+        return await self._rules().set_rule_state(agent_id, rule_id, state, guard=guard)
 
     async def invocation_owner(self, invocation_id: str) -> str | None:
         """The agent of an invocation (task-42)."""

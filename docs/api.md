@@ -227,6 +227,9 @@ The defaults are `read` and `false`.
   `manage.update_agent_item`, `manage.set_agent_item_enabled`,
   `manage.delete_agent_item`, `manage.create_store`,
   `manage.update_store`, `manage.write_file` and `manage.change_settings`.
+  `manage.set_agent_item_enabled` takes `enabled`, or `rule_state`
+  (`active`, `shadow` or `off`) for a rule. The change action is
+  `rule.enable`, `rule.shadow` or `rule.disable`.
   `approval.tools` can name each one, or `manage.*`.
 - The approval of `manage.update_agent` (or `manage.*`) protects the
   approval list itself. Without it, an agent with the `manage` group can
@@ -2021,6 +2024,7 @@ Errors of the rule routes:
 | 404 | `backtest_not_found` | The rule has no backtest with this ID. |
 | 409 | `backtest_running` | A backtest of this rule runs already. |
 | 409 | `rule_is_draft` | The user tried to activate a draft rule. |
+| 409 | `too_many_shadow_rules` | The agent has 10 shadow rules already. |
 | 422 | `invalid_rule` | The stored spec of the version is not valid any more. |
 | 503 | `not_ready` | The rule engine is not running. |
 
@@ -2114,12 +2118,14 @@ of the rule does not change. The response is
 `state` is `off`, `shadow` or `active`. `off` stops the rule: the router
 does not test it, so the agent turn answers. `shadow` runs the rule next to
 each agent turn with no effect (design section 10.9). The user can set
-`shadow` from each state. `active` turns an `off` or `shadow` rule on.
+`shadow` from each state. `active` turns an `off` or `shadow` rule on. The
+usual path to `active` is from `shadow`.
 The user cannot activate a `draft` rule. The agent activates a draft after
 its backtest (design section 10.7). The current version does not change.
 The response is `{"id": "<rule ID>", "version": 2, "state": "off"}`.
 
-Errors: 400 `invalid_body` for another `state`, 404 `rule_not_found` for
+Errors: 409 `too_many_shadow_rules` when the agent has 10 shadow rules
+already, 400 `invalid_body` for another `state`, 404 `rule_not_found` for
 a rule of another agent or a deleted rule, and 409 `rule_is_draft` for
 `active` on a draft rule.
 
@@ -2277,8 +2283,13 @@ Returns `{"shadow_runs": [...]}`: the newest 50 shadow runs of the rule
 ```
 
 - `status` is `agreed`, `disagreed`, `declined`, `error`, `skipped`,
-  `budget` (the budget was spent before or during the run) or
-  `cancelled` (the app stopped). A run with no match is not recorded.
+  `budget` (the budget was spent after the match, before or during the
+  run) or `cancelled` (the app stopped after the match). A run with no
+  match is not recorded.
+- `rule_result`, `agent_result` and `writes` hold at most 4,000
+  characters of JSON. A longer value is `{"truncated": "<start>"}`. Each
+  rule version keeps its newest 500 runs, and the app deletes runs after
+  the retention period (option `backtest.retention_days`).
 - `created_at` is the time of the invocation. `rule_result` never reached
   the caller.
 - `writes` lists the service calls that the rule would make. The app

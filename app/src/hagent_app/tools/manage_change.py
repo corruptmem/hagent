@@ -44,7 +44,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, Protocol
 
-from pydantic import Field, JsonValue, StringConstraints
+from pydantic import Field, JsonValue, StringConstraints, model_validator
 
 from hagent_app.tools.base import (
     Args,
@@ -176,6 +176,12 @@ class ManageWriter(Protocol):
         self, agent: Agent, kind: ItemKind, item_id: str, enabled: bool
     ) -> ChangePlan:
         """Turn a rule, schedule or subscription on or off."""
+        ...
+
+    async def plan_rule_state(
+        self, agent: Agent, rule_id: str, state: str
+    ) -> ChangePlan:
+        """Set a rule to active, shadow or off."""
         ...
 
     async def plan_delete_item(
@@ -522,12 +528,26 @@ class UpdateAgentItem(ManageChangeTool):
 
 
 class ItemEnabledArgs(Args):
-    """Arguments of ``manage.set_agent_item_enabled``."""
+    """Arguments of ``manage.set_agent_item_enabled``.
+
+    Give ``enabled``, or ``rule_state`` for a rule (task-42).
+    """
 
     agent_id: HexId
     kind: ItemKind
     item_id: ItemId
-    enabled: bool
+    enabled: bool | None = None
+    rule_state: Literal["active", "shadow", "off"] | None = None
+
+    @model_validator(mode="after")
+    def _one_change(self) -> ItemEnabledArgs:
+        if (self.enabled is None) == (self.rule_state is None):
+            msg = "give enabled, or rule_state for a rule"
+            raise ValueError(msg)
+        if self.rule_state is not None and self.kind != "rule":
+            msg = "rule_state is for a rule only"
+            raise ValueError(msg)
+        return self
 
 
 class SetAgentItemEnabled(ManageChangeTool):
@@ -536,7 +556,9 @@ class SetAgentItemEnabled(ManageChangeTool):
     name = "manage.set_agent_item_enabled"
     description = (
         "Turn a rule, a schedule or a subscription of an agent on or off. "
-        "A rule that is turned on becomes active."
+        "A rule that is turned on becomes active. For a rule, give "
+        "rule_state instead of enabled to set active, shadow or off: a "
+        "shadow rule runs next to the agent turn with no effect."
     )
     args_model = ItemEnabledArgs
 
@@ -544,8 +566,10 @@ class SetAgentItemEnabled(ManageChangeTool):
         self, writer: ManageWriter, ctx: ToolContext, env: ToolEnv, args: Any
     ) -> ChangePlan:
         agent, _ = await _target(writer, args.agent_id)
+        if args.rule_state is not None:
+            return await writer.plan_rule_state(agent, args.item_id, args.rule_state)
         return await writer.plan_item_enabled(
-            agent, args.kind, args.item_id, args.enabled
+            agent, args.kind, args.item_id, bool(args.enabled)
         )
 
 

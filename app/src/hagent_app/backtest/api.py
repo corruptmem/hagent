@@ -191,6 +191,8 @@ class RulesApi:
         try:
             await component.rules.store.set_state(agent.id, rule_id, state)
         except StoreError as err:
+            if err.code == "too_many_shadow_rules":
+                raise ApiError(409, err.code, err.message) from err
             raise ApiError(404, "rule_not_found", err.message) from err
         version = int(stats["current_version"])
         component.publish(

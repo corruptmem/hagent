@@ -35,7 +35,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, tzinfo
 from typing import Any
@@ -91,6 +91,19 @@ from hagent_app.tools.ha_tools import CallService, CallServiceArgs, scope_of
 from hagent_app.tools.scope import ScopeDeniedError, check_read
 
 _LOG = logging.getLogger(__name__)
+
+
+def sim_owner(agent_id: str) -> str:
+    """The render pool owner of the simulation renders of an agent.
+
+    Backtests, shadow runs and template tests use their own owner key, so
+    that they never take the render slots of the live rules of the agent
+    (task-42 review L3).
+    """
+    return f"{agent_id}:sim"
+
+
+type AfterMatch = Callable[[], Awaitable[str | None]]
 
 
 def fixed_clock(tz: tzinfo | None, at: datetime) -> TemplateClock:
@@ -390,6 +403,7 @@ class DryRunEvaluator:
         live_decisions: bool,
         explain: bool = False,
         view: ScopedStates | None = None,
+        after_match: AfterMatch | None = None,
     ) -> Case:
         """Run the rule for ``past`` and compare it with the agent result.
 
@@ -397,6 +411,10 @@ class DryRunEvaluator:
         values that the match template saw. ``view``: the scoped states to
         use instead of the recorded input states over the current states.
         A shadow run gives the snapshot of the live invocation.
+        ``after_match`` runs only when the match template returned true,
+        before the action. A text that it returns stops the case with the
+        outcome ``budget`` and that text as the detail (shadow runs check
+        the budget there).
 
         Raise ``BudgetExceededError`` when a live decision request finds the
         budget spent. The caller stops the backtest.
@@ -414,7 +432,7 @@ class DryRunEvaluator:
             view,
             fixed_clock(self._clock().tz, past.at),
             self._render_seconds,
-            owner=agent.id,
+            owner=sim_owner(agent.id),
         )
         variables: dict[str, Any] = {
             "source": past.source,
@@ -433,6 +451,11 @@ class DryRunEvaluator:
                 case.seen = match_explanation(view, spec.match, variables)
             return case
         case.matched = True
+        if after_match is not None:
+            stop = await after_match()
+            if stop is not None:
+                case.outcome, case.detail = "budget", stop
+                return case
         ctx = ToolContext(agent, invocation_id=run_id, dry_run=True)
         try:
             result = await self._result(

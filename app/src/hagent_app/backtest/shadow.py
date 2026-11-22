@@ -66,7 +66,7 @@ from hagent_app.providers.meter import current_invocation
 from hagent_app.router import store as invocations
 from hagent_app.router.rules import RuleRequest
 from hagent_app.rules.spec import DecisionAction, PythonAction, RuleSpec
-from hagent_app.rules.store import ActiveRule
+from hagent_app.rules.store import MAX_SHADOW_RULES, ActiveRule
 from hagent_app.rules.templates import ScopedStates
 from hagent_app.storage import Database
 
@@ -74,8 +74,9 @@ _LOG = logging.getLogger(__name__)
 
 # The most invocations that wait for the end of their agent turn.
 MAX_PENDING = 64
-# The most shadow rules that run for one invocation.
-MAX_SHADOW_RULES = 10
+# The most python shadow runs at a time, for all agents. Each one starts a
+# sandbox run (task-42 review L3).
+MAX_PYTHON_RUNS = 2
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,6 +102,7 @@ class ShadowRunner:
         self._evaluator = evaluator
         self._meter = meter
         self._pending: OrderedDict[str, Capture] = OrderedDict()
+        self._python = asyncio.Semaphore(MAX_PYTHON_RUNS)
         self._running: dict[str, asyncio.Task[None]] = {}
 
     @property
@@ -180,34 +182,79 @@ class ShadowRunner:
         request = found.request
         case = Case(request.invocation_id, found.at.isoformat(), "error")
         case.agent_result = result
+        matched = False
+        costly = isinstance(spec.action, (DecisionAction, PythonAction))
+
+        async def after_match() -> str | None:
+            # The match is free. The budget check runs only after a match,
+            # so a case with no match records nothing (review M2).
+            nonlocal matched
+            matched = True
+            return await self._spent(request.agent.id) if costly else None
+
         try:
-            spent = None
-            if isinstance(spec.action, (DecisionAction, PythonAction)):
-                spent = await self._spent(request.agent.id)
-            if spent is not None:
-                case.outcome, case.detail = "budget", spent
+            if not await self._still_shadow(request.agent.id, rule):
+                return
+            past = await self._past(found, result, turn_id)
+            if isinstance(spec.action, PythonAction):
+                async with self._python:
+                    case = await self._evaluate(
+                        found, spec, past, shadow_id, after_match
+                    )
             else:
-                past = await self._past(found, result, turn_id)
-                case = await self._evaluator.evaluate(
-                    request.agent,
-                    spec,
-                    past,
-                    run_id=shadow_id,
-                    live_decisions=True,
-                    view=found.view,
-                )
+                case = await self._evaluate(found, spec, past, shadow_id, after_match)
         except asyncio.CancelledError:
-            case.outcome, case.detail = "cancelled", "cancelled"
-            await asyncio.shield(self._record(shadow_id, found, rule, case, turn_id))
+            if matched:
+                case.outcome, case.detail = "cancelled", "cancelled"
+                await asyncio.shield(
+                    self._record(shadow_id, found, rule, case, turn_id)
+                )
             raise
         except BudgetExceededError as err:
             case.outcome, case.detail = "budget", str(err)
         except Exception as err:
             _LOG.exception("shadow run %s failed", shadow_id)
             case.outcome, case.detail = "error", f"{type(err).__name__}: {err}"
-        if case.outcome == "no_match":
+        if case.outcome == "no_match" or not matched:
             return
         await self._record(shadow_id, found, rule, case, turn_id)
+
+    async def _evaluate(
+        self,
+        found: Capture,
+        spec: RuleSpec,
+        past: PastInvocation,
+        shadow_id: str,
+        after_match: Callable[[], Any],
+    ) -> Case:
+        return await self._evaluator.evaluate(
+            found.request.agent,
+            spec,
+            past,
+            run_id=shadow_id,
+            live_decisions=True,
+            view=found.view,
+            after_match=after_match,
+        )
+
+    async def _still_shadow(self, agent_id: str, rule: ActiveRule) -> bool:
+        """True if the rule is still in shadow with the same version.
+
+        The capture is from the start of the invocation. The agent can
+        change the rule during its turn (task-42 review L2).
+        """
+
+        def run(conn: sqlite3.Connection) -> bool:
+            row = conn.execute(
+                "SELECT state, current_version FROM rules WHERE id = ?"
+                " AND agent_id = ? AND deleted_at IS NULL",
+                (rule.id, agent_id),
+            ).fetchone()
+            return (
+                row is not None and row[0] == "shadow" and int(row[1]) == rule.version
+            )
+
+        return await self._db.run(run)
 
     async def _past(
         self, found: Capture, result: Any, turn_id: str | None

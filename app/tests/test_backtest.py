@@ -375,7 +375,7 @@ async def test_retention_deletes_only_old_records(env: Env) -> None:
     await env.age(old, 31)
     await env.age(new, 29)
     assert env.backtest.config.keep_days == 30
-    deleted, _cases = await env.backtest.purge()
+    deleted, _cases, _shadows = await env.backtest.purge()
     assert deleted == 1
     assert await env.record(old) is None
     assert await env.record(new) is not None

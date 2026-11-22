@@ -948,7 +948,13 @@ up to 5 of these cases. With them, the agent can see why a rule matched no
 case, for example a match template that needs too many conditions at once.
 
 A new rule version starts in the state `draft`. The agent runs a backtest,
-reads the result, and then activates the rule or changes it. A backtest of a
+reads the result, and then changes the rule, sets it to `shadow` (section
+10.9), or activates it. The usual path to `active` is from `shadow`. State
+changes:
+
+- Each state to `shadow` or `off`: the agent or the user.
+- `shadow` or `off` to `active`: the agent or the user.
+- `draft` to `active`: the agent only, after a backtest. A backtest of a
 template rule costs nothing. A backtest of a decision rule costs one decision
 request for each past invocation, so the agent can limit the number of
 invocations that it tests. A backtest of a python rule costs no provider
@@ -1065,7 +1071,11 @@ to `shadow` again. Statistics belong to one version (section 10.6).
   answered the invocation. Only then is there an agent result to compare.
   A dry-run invocation and a failed turn start no shadow run.
 - Each shadow rule runs on its own. Every shadow rule that matches gets a
-  run, up to 10 shadow rules for each invocation.
+  run. An agent can have at most 10 shadow rules: an 11th one is refused
+  with `too_many_shadow_rules`.
+- Before the run, the runtime reads the rule again. If the rule left the
+  state `shadow` or has a new current version, the run does not start: the
+  copy of the states belongs to the old version.
 - The rule stage keeps a copy of the scoped states of the invocation. The
   shadow run starts after the turn, in its own task, so the caller never
   waits for it. It uses the copy, so it sees the states that the turn saw
@@ -1082,15 +1092,27 @@ to `shadow` again. Statistics belong to one version (section 10.6).
 - The run compares the rule result with the turn result through the
   agreement template, and records one row: `agreed`, `disagreed`,
   `declined`, `error`, `skipped`, `budget` or `cancelled`. A run with no
-  match records nothing.
+  match records nothing. A run that the app stops before the match
+  records nothing.
+- The row keeps at most 4,000 characters of each result and of the writes.
+  Each rule version keeps its newest 500 rows. The retention purge deletes
+  rows older than the record retention (30 days by default). A deleted
+  agent loses its shadow runs.
 - Cost: a template rule costs nothing. A decision rule can send one
   decision request for each run, and a python rule starts one sandbox run.
-  Before such a run, the runtime reads the budget. When the agent budget
+  The match costs nothing, so it runs first. After a match, and before
+  such a run, the runtime reads the budget. When the agent budget
   or the installation budget is spent, the run ends with `budget`. The
   provider calls of a run carry the run ID, so its cost is exact and
   counts towards the agent budget.
 - One shadow run at a time runs for each rule. A match during a run of the
-  same rule gets no run.
+  same rule gets no run. At most 2 python shadow runs run at a time in the
+  app.
+- Backtests, shadow runs and template tests render in the render pool
+  under their own owner key, not the key of the live rules of the agent.
+  So a simulation never takes the render slots of a live rule.
+- The manage tools can set a rule to `shadow` too
+  (`manage.set_agent_item_enabled` with `rule_state`).
 
 The rule statistics, `memory.rule_stats` and the management UI show, for
 each version, the shadow matches, the agreement rate and the cost.

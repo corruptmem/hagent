@@ -617,6 +617,9 @@ def delete_agent(
             "WHERE id = ?",
             (now, now, agent_id),
         )
+        # Shadow runs hold rule and turn results: they go with the agent
+        # (task-42 review M1).
+        conn.execute("DELETE FROM rule_shadow_runs WHERE agent_id = ?", (agent_id,))
 
 
 # ------------------------------------------------------------------ diff

@@ -356,6 +356,20 @@ def list_trials(
 # ------------------------------------------------------------ shadow runs
 
 
+# The most characters of the JSON form of a result in a shadow run row.
+MAX_SHADOW_VALUE = 4000
+# The most shadow run rows that one rule version keeps. Older rows go.
+MAX_SHADOW_RUNS = 500
+
+
+def _capped(value: Any) -> str | None:
+    """The JSON form of ``value``, or a truncation marker when too long."""
+    text = _dump(value)
+    if text is None or len(text) <= MAX_SHADOW_VALUE:
+        return text
+    return _dump({"truncated": text[:MAX_SHADOW_VALUE]})
+
+
 def insert_shadow_run(  # noqa: PLR0913
     conn: sqlite3.Connection,
     shadow_id: str,
@@ -368,7 +382,11 @@ def insert_shadow_run(  # noqa: PLR0913
     case: Case,
     cost_pusd: int,
 ) -> None:
-    """Write one finished shadow run (design 10.9)."""
+    """Write one finished shadow run (design 10.9).
+
+    The results are capped at ``MAX_SHADOW_VALUE`` characters, the writes
+    too. The version keeps its newest ``MAX_SHADOW_RUNS`` rows.
+    """
     at = now()
     conn.execute(
         "INSERT INTO rule_shadow_runs (id, agent_id, rule_id, version,"
@@ -385,12 +403,19 @@ def insert_shadow_run(  # noqa: PLR0913
             case.invocation_at,
             at,
             case.outcome,
-            _dump(case.rule_result),
-            _dump(case.agent_result),
-            _dump(case.writes) if case.writes else None,
+            _capped(case.rule_result),
+            _capped(case.agent_result),
+            _capped(case.writes) if case.writes else None,
             None if case.detail is None else case.detail[:2000],
             cost_pusd,
         ),
+    )
+    conn.execute(
+        "DELETE FROM rule_shadow_runs WHERE rule_id = ? AND version = ?"
+        " AND rowid NOT IN (SELECT rowid FROM rule_shadow_runs"
+        " WHERE rule_id = ? AND version = ?"
+        " ORDER BY created_at DESC, rowid DESC LIMIT ?)",
+        (rule_id, version, rule_id, version, MAX_SHADOW_RUNS),
     )
 
 

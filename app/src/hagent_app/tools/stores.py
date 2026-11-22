@@ -232,7 +232,7 @@ class AgentStateStore(Protocol):
         ...
 
     async def set_rule_state(
-        self, agent_id: str, rule_id: str, state: Any
+        self, agent_id: str, rule_id: str, state: Any, *, guard: Guard | None = None
     ) -> dict[str, Any]:
         """Set the state of the agent's rule: active, shadow or off."""
         ...
