@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-22 12:52'
-updated_date: '2026-11-22 13:09'
+updated_date: '2026-11-22 13:12'
 labels:
   - feature
 dependencies: []
@@ -21,11 +21,11 @@ HA records last_reported each time an entity reports, also when the value stays 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The state cache stores last_reported for each entity: from the initial load, from state_changed events, and from state_reported events (a report with an unchanged value updates only last_reported); an older event never moves it back
-- [x] #2 ha.get_state, ha.find_entities (where it returns states) and the input values shown to agents include last_reported; docs/api.md and docs/design.md describe the three timestamps and when to use each
-- [x] #3 Rule templates can read last_reported (for example states.<entity>.last_reported) in the sandboxed template environment, with a test
-- [x] #4 The subscription and scheduler logic is unchanged: state_reported events do not trigger subscriptions or count as changes
-- [x] #5 Tests with a fake HA cover the load, both event kinds, ordering, and the tool output; an out-of-scope entity still never reaches the agent
+- [x] #1 ha.get_state, ha.find_entities (where it returns states) and the input values shown to agents include last_reported; docs/api.md and docs/design.md describe the three timestamps and when to use each
+- [x] #2 Rule templates can read last_reported (for example states.<entity>.last_reported) in the sandboxed template environment, with a test
+- [x] #3 The subscription and scheduler logic is unchanged: state_reported events do not trigger subscriptions or count as changes
+- [x] #4 Tests with a fake HA cover the load, both event kinds, ordering, and the tool output; an out-of-scope entity still never reaches the agent
+- [x] #5 The state cache stores last_reported for each entity from the initial load and from state_changed events, and keeps it current with a periodic get_states refresh (HA does not let a WebSocket client subscribe to state_reported without a filter); a report never moves the time back and a refresh never changes the state or triggers subscriptions
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -52,6 +52,8 @@ Decision: inputs keep the shape entity -> value, because rules, Python rules, te
 AC1 stays unchecked: the cache handles state_reported events (tests), but live HA never delivers them to the app; the refresh replaces them with up to 60 s delay.
 
 Validation: mise run check passed (1744 app tests passed, 5 skipped; integration tests, mypy and frontend checks passed). New tests: test_state_cache.py (load, default, report_event, ordering, held reports, no subscribe, refresh, refresh interval), test_tool_executor.py::test_read_tools_return_last_reported, test_rule_templates.py::test_templates_read_last_reported, test_rule_render_pool.py (worker), test_router_test_api.py::test_the_prompt_shows_the_input_times, test_scheduler.py::test_a_report_with_the_same_value_triggers_no_subscription.
+
+Lead: AC on state_reported subscription replaced (HA Core refuses an unfiltered state_reported subscription over WebSocket: 'Event filter is required for event state_reported'). The periodic get_states refresh (states.report_refresh_seconds, default 60) meets the intent; test_state_cache.py covers load, refresh, ordering and no subscription. Lead re-ran mise run check: app 1744 passed, 5 skipped; frontend 212; integration 43+10.
 <!-- SECTION:NOTES:END -->
 
 ## Comments
