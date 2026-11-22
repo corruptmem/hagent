@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-22 14:20'
-updated_date: '2026-11-22 15:20'
+updated_date: '2026-11-22 15:24'
 labels:
   - feature
   - frontend
@@ -69,6 +69,8 @@ Review fixes (round 1):
 - L4: each head read goes into the bridge; a head page that does not meet the bridge loads the pages below it until they meet. Test: 40 new entries after one older page keeps the rows 140 to 239 with no hole and no jump, and the older pages do not start again.
 - L5: approvals events also invalidate the chat-history keys. Test with the fake WebSocket.
 - N3: &lt; &gt; &amp; &quot; &apos; &#39; decode as text (not in code spans). N4: isTableSep is a character check.
+
+Markdown consolidation (after TASK-45): components/Markdown.tsx is the one renderer for the chat and the workspace preview. It has a softBreaks option (the workspace joins paragraph lines with a space) and a className option (the workspace keeps .ws-md). The depth cap is 10, as in the workspace renderer; text beyond the cap, over 64 KiB, or after a render error shows in a pre.md-plain element. screens/workspace/Markdown.tsx is deleted. The workspace tests (hostile input timing, quote cap, large file, no raw HTML) pass against the shared renderer, and a new test checks the joined paragraph lines.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
