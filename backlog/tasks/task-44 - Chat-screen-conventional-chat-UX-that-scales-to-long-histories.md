@@ -1,11 +1,11 @@
 ---
 id: TASK-44
 title: 'Chat screen: conventional chat UX that scales to long histories'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-22 14:20'
-updated_date: '2026-11-22 15:24'
+updated_date: '2026-11-22 15:26'
 labels:
   - feature
   - frontend
@@ -71,6 +71,8 @@ Review fixes (round 1):
 - N3: &lt; &gt; &amp; &quot; &apos; &#39; decode as text (not in code spans). N4: isTableSep is a character check.
 
 Markdown consolidation (after TASK-45): components/Markdown.tsx is the one renderer for the chat and the workspace preview. It has a softBreaks option (the workspace joins paragraph lines with a space) and a className option (the workspace keeps .ws-md). The depth cap is 10, as in the workspace renderer; text beyond the cap, over 64 KiB, or after a render error shows in a pre.md-plain element. screens/workspace/Markdown.tsx is deleted. The workspace tests (hostile input timing, quote cap, large file, no raw HTML) pass against the shared renderer, and a new test checks the joined paragraph lines.
+
+Lead: independent review (review-44-46) found 0 high, 1 medium, 5 low, 4 notes; all fixed (a75f6c1, f494371). Markdown renderers consolidated into frontend/src/components/Markdown.tsx (48b6b2e), used by chat and workspace.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
