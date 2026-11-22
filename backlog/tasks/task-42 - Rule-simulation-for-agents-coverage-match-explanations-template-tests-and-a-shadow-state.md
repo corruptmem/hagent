@@ -3,11 +3,11 @@ id: TASK-42
 title: >-
   Rule simulation for agents: coverage, match explanations, template tests and a
   shadow state
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-22 14:09'
-updated_date: '2026-11-22 14:58'
+updated_date: '2026-11-22 15:01'
 labels:
   - feature
 dependencies: []
@@ -75,6 +75,8 @@ Review fixes (commit fd2145a), each with a test in app/tests/test_rule_simulatio
 - N4: a template test with an invocation_id filters the recorded inputs through the current scope. Test: test_test_template_filters_recorded_inputs_by_the_scope.
 - N1, N2, N3 and N5 of the review stay as they are, as the lead asked.
 Validation: git merge impl2 (up to date), mise run check passed: lint ok, 1812 app tests passed and 5 skipped, integration 43 + 10 passed, frontend 219 passed.
+
+Lead: independent review (review-42) found 0 high, 2 medium, 5 low, 5 notes; M1, M2, L1-L5 and N4 fixed (fd2145a). Upgrade check on a copy of the live 0.3.2-backup database (22807 rows, 1 rule with 3 versions and 3 backtests): migrations 1140 and 1150 applied, counts unchanged, rule state kept, fk and integrity ok. Lead re-ran mise run check after the fixes: app 1812 passed, 5 skipped; frontend 219; integration 43+10.
 <!-- SECTION:NOTES:END -->
 
 ## Comments
