@@ -9,11 +9,16 @@ refuse a symlink anywhere on the path.
 ``workspace.save_to_store`` writes to a knowledge store. It needs a
 ``read_write`` attachment, like ``knowledge.write``, and the knowledge
 tool group. Approval rules for ``knowledge`` and ``knowledge.write`` also
-apply to it (``approval_refs``).
+apply to it (``approval_refs``). ``authorize`` reads the file, and ``run``
+writes that text, so the store receives the content that the approver
+accepted. The approval request holds the SHA-256 and the size of the
+content. If the file changes during the approval, the call fails with
+``approval_stale``.
 """
 
 from __future__ import annotations
 
+import hashlib
 from typing import Annotated, Any, Literal
 
 from pydantic import Field
@@ -30,7 +35,9 @@ from hagent_app.tools.scope import ScopeDeniedError
 from hagent_app.tools.store_tools import PathArg, StoreIdArg, _attachment
 from hagent_app.workspace.files import (
     DEFAULT_READ_BYTES,
+    MAX_QUOTA_BYTES,
     MAX_READ_BYTES,
+    AgentWorkspace,
     WorkspaceError,
 )
 from hagent_app.workspace.output import WorkspacePath, check_target, workspace_of
@@ -70,7 +77,7 @@ class WorkspaceReadArgs(Args):
     """Arguments of ``workspace.read``."""
 
     path: WorkspacePath
-    offset: Annotated[int, Field(ge=0)] = 0
+    offset: Annotated[int, Field(ge=0, le=MAX_QUOTA_BYTES)] = 0
     max_bytes: Annotated[int, Field(ge=1, le=MAX_READ_BYTES)] = DEFAULT_READ_BYTES
 
 
@@ -88,7 +95,7 @@ class WorkspaceRead(_WorkspaceTool):
     async def authorize(
         self, ctx: ToolContext, env: ToolEnv, args: WorkspaceReadArgs
     ) -> Prepared:
-        await check_target(ctx, env, args.path, must_exist=True)
+        await check_target(ctx, env, args.path, must_exist=True, readable=True)
         return Prepared(args.model_dump(), args)
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
@@ -145,7 +152,7 @@ class WorkspaceCopy(_WorkspaceTool):
             raise ScopeDeniedError(
                 "invalid_arguments", "the source and the destination are the same"
             )
-        await check_target(ctx, env, args.source, must_exist=True)
+        await check_target(ctx, env, args.source, must_exist=True, readable=True)
         await check_target(ctx, env, args.destination)
         return Prepared(args.model_dump(), args)
 
@@ -185,27 +192,33 @@ class WorkspaceSaveToStore(_WorkspaceTool):
                 "tool_off", "the definition does not turn on the knowledge tool group"
             )
         _attachment(ctx, args.store_id, write=True)
-        await check_target(ctx, env, args.path, must_exist=True)
-        return Prepared(args.model_dump(), args)
+        await check_target(ctx, env, args.path, must_exist=True, readable=True)
+        workspace = workspace_of(ctx, env)
+        text = await _read_text(workspace, args.path)
+        digest = _digest(text)
+
+        async def recheck() -> str | None:
+            try:
+                now = await _read_text(workspace, args.path)
+            except WorkspaceError as err:
+                return f"the file can no longer be read: {err.message}"
+            if _digest(now) != digest:
+                return "the file changed after the approval request"
+            return None
+
+        request = {
+            **args.model_dump(),
+            "content_sha256": digest,
+            "content_chars": len(text),
+        }
+        return Prepared(request, (args, text), recheck=recheck)
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
-        args: SaveToStoreArgs = prepared.payload
+        args, text = prepared.payload
         if env.knowledge is None:
             msg = "knowledge stores are not available yet"
             raise ToolUnavailableError(msg)
-        data = await workspace_of(ctx, env).read_all(args.path, MAX_STORE_CHARS * 4)
-        try:
-            text = data.decode("utf-8")
-        except UnicodeDecodeError as err:
-            raise WorkspaceError(
-                "not_text", "the file is not UTF-8 text; a store holds text files"
-            ) from err
-        if len(text) > MAX_STORE_CHARS:
-            raise WorkspaceError(
-                "too_large",
-                f"the file has {len(text)} characters; a store write takes at "
-                f"most {MAX_STORE_CHARS}",
-            )
+        # The text from authorize: the content that the approver accepted.
         result = await env.knowledge.write(
             args.store_id,
             args.store_path,
@@ -215,7 +228,34 @@ class WorkspaceSaveToStore(_WorkspaceTool):
             base_version=args.base_version,
             actor_agent_id=ctx.agent.id,
         )
-        return {"saved": args.path, "store_id": args.store_id, **result}
+        return {
+            "saved": args.path,
+            "store_id": args.store_id,
+            "content_sha256": _digest(text),
+            **result,
+        }
+
+
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+async def _read_text(workspace: AgentWorkspace, path: str) -> str:
+    """The file as UTF-8 text of at most ``MAX_STORE_CHARS`` characters."""
+    data = await workspace.read_all(path, MAX_STORE_CHARS * 4)
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as err:
+        raise WorkspaceError(
+            "not_text", "the file is not UTF-8 text; a store holds text files"
+        ) from err
+    if len(text) > MAX_STORE_CHARS:
+        raise WorkspaceError(
+            "too_large",
+            f"the file has {len(text)} characters; a store write takes at "
+            f"most {MAX_STORE_CHARS}",
+        )
+    return text
 
 
 WORKSPACE_TOOLS: tuple[Tool, ...] = (

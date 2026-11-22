@@ -66,6 +66,7 @@ from hagent_app.workspace.output import (
     encode_rows,
     output_format,
     records,
+    redacted,
     write_output,
 )
 
@@ -466,6 +467,7 @@ class MemoryReadTurn(Tool):
             raise ScopeDeniedError("not_owner", "the turn does not belong to the agent")
         if output_file is None:
             return record
+        record = redacted(env, record)
         summary = await write_output(ctx, env, output_file, encode_document(record))
         summary["tool_calls"] = len(record.get("tool_calls") or [])
         return summary
@@ -568,7 +570,7 @@ class ExportInvocations(Tool):
             ctx,
             env,
             args.output_file,
-            records(rows),
+            records(redacted(env, rows)),
             first=("invocation_id", "source", "created_at", "status"),
             time_keys=("created_at",),
         )

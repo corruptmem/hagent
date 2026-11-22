@@ -825,32 +825,32 @@ class TurnHistory:
             args.append(limit)
             rows = conn.execute(sql, args).fetchall()
             calls: dict[str, list[dict[str, Any]]] = {}
-            ids = {r["id"] for r in rows}
-            call_sql = (
-                "SELECT t.invocation_id, c.tool, c.ok, c.error_code,"
-                " c.arguments, c.created_at FROM turn_tool_calls c"
-                " JOIN turns t ON t.id = c.turn_id"
-                " JOIN invocations i ON i.id = t.invocation_id"
-                " WHERE i.agent_id = ? AND t.agent_id = ? AND i.dry_run = 0"
-                " AND i.created_at >= ?"
-            )
-            call_args: list[Any] = [agent_id, agent_id, since]
-            if until is not None:
-                call_sql += " AND i.created_at < ?"
-                call_args.append(until)
-            call_sql += " ORDER BY c.created_at, c.seq"
-            for c in conn.execute(call_sql, call_args):
-                if c["invocation_id"] not in ids:
-                    continue
-                calls.setdefault(c["invocation_id"], []).append(
-                    {
-                        "tool": c["tool"],
-                        "ok": bool(c["ok"]),
-                        "error_code": c["error_code"],
-                        "arguments": _load(c["arguments"]),
-                        "at": c["created_at"],
-                    }
+            ids = [str(r["id"]) for r in rows]
+            # Only the tool calls of the selected invocations, in batches,
+            # so that the query never loads the whole time range.
+            for start in range(0, len(ids), _ID_BATCH):
+                batch = ids[start : start + _ID_BATCH]
+                marks = ",".join("?" * len(batch))
+                call_sql = (
+                    # Only "?" marks go into the text.
+                    "SELECT t.invocation_id, c.tool, c.ok, c.error_code,"  # noqa: S608
+                    " c.arguments, c.created_at, c.seq FROM turn_tool_calls c"
+                    " JOIN turns t ON t.id = c.turn_id"
+                    f" WHERE t.agent_id = ? AND t.invocation_id IN ({marks})"
                 )
+                for c in conn.execute(call_sql, [agent_id, *batch]):
+                    calls.setdefault(c["invocation_id"], []).append(
+                        {
+                            "tool": c["tool"],
+                            "ok": bool(c["ok"]),
+                            "error_code": c["error_code"],
+                            "arguments": _load(c["arguments"]),
+                            "at": c["created_at"],
+                            "seq": c["seq"],
+                        }
+                    )
+            for items in calls.values():
+                items.sort(key=lambda call: (call["at"], call.pop("seq")))
             return [_invocation_record(r, calls.get(r["id"], [])) for r in rows]
 
         return await self.db.run(run)
@@ -866,6 +866,10 @@ class TurnHistory:
         if self.rules is None:
             return {}
         return await self.rules.rule_stats(agent_id, rule_id)
+
+
+# The most invocation IDs in one ``IN`` list of the tool-call query.
+_ID_BATCH = 500
 
 
 def _invocation_record(row: sqlite3.Row, calls: list[dict[str, Any]]) -> dict[str, Any]:
