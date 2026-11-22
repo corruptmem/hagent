@@ -267,6 +267,44 @@ describe("approvals", () => {
     expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
   });
 
+  it("shows the change of a manage call", async () => {
+    fakeApi((call) =>
+      call.path === `/api/approvals/${APPROVAL_ID}`
+        ? {
+            status: 200,
+            body: makeApproval({
+              tool: "manage.update_agent",
+              answers: [],
+              diff: {
+                action: "agent.update",
+                target: {
+                  kind: "agent",
+                  id: "c".repeat(32),
+                  name: "Hall",
+                  version: 2,
+                },
+                changes: [
+                  { path: "name", old: "Hall", new: "Hall lights" },
+                  {
+                    path: "instructions",
+                    old: "Line one.\nLine two.\n",
+                    new: "Line one.\nLine three.\n",
+                    unified:
+                      "--- old\n+++ new\n@@ -1,2 +1,2 @@\n Line one.\n-Line two.\n+Line three.\n",
+                  },
+                ],
+              },
+            }),
+          }
+        : undefined,
+    );
+    renderApp(`/inspect/approvals/${APPROVAL_ID}`);
+    const table = await screen.findByRole("table", { name: "Change" });
+    expect(within(table).getByText("Hall")).toHaveClass("old");
+    expect(within(table).getByText("Hall lights")).toHaveClass("new");
+    expect(screen.getByText(/agent "Hall"/)).toBeInTheDocument();
+  });
+
   it("shows the refusal when the user is not an approver", async () => {
     fakeApi((call) => {
       if (call.path === `/api/approvals/${APPROVAL_ID}`) {

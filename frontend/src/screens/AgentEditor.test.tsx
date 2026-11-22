@@ -317,7 +317,15 @@ describe("agent editor", () => {
     const box = await screen.findByLabelText("Manage tools");
     expect(box).not.toBeChecked();
     expect(
-      screen.getByText(/Read the management data of the whole installation/),
+      screen.getByText(
+        /Read and change the management data of the whole installation/,
+      ),
+    ).toBeInTheDocument();
+    // The approval list explains that it protects itself (task-31.2).
+    expect(
+      screen.getByText(
+        /approval for manage.update_agent .* protects this list/,
+      ),
     ).toBeInTheDocument();
     await userEvent.click(box);
     await userEvent.click(screen.getByRole("button", { name: "Save" }));

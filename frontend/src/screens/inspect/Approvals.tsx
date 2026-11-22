@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { api } from "../../api/client";
 import { approvalQuery, approvalsQuery, keys } from "../../api/queries";
+import { ChangeDiff } from "../../components/ChangeDiff";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import {
   AgentLink,
@@ -135,6 +136,7 @@ export function ApprovalView({ approvalId }: { approvalId: string }) {
         expires {when(a.expires_at)}.
       </p>
       <CodeBlock label="Summary">{a.summary}</CodeBlock>
+      <ChangeDiff diff={a.diff} />
       <details>
         <summary>Request</summary>
         <Json value={a.request} />
