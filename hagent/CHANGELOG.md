@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.7
+
+- An agent at the read level can call a small allowlist of data-only HA
+  services, for example `weather.get_forecasts` and
+  `calendar.get_events`, when HA declares the service response-only, the
+  call asks for the response, and every target is in the read scope. The
+  `services` list of the HA scope can add more response-only services.
+  Rules can use these services as context. Approval by service or entity
+  now also works at the read level.
+
 ## 0.3.6
 
 - Knowledge stores use the shared file explorer: a folder tree, a sortable

@@ -1,11 +1,11 @@
 ---
 id: TASK-47
 title: Allow response-only HA services at the read level
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-22 20:36'
-updated_date: '2026-11-22 21:13'
+updated_date: '2026-11-22 21:22'
 labels:
   - feature
   - security
@@ -86,6 +86,8 @@ Review fixes (round 2):
 - docs/api.md lists every read-path denial code in a table.
 - Tests: approval holds a read-path call (service and entity approval, audit level read); area and floor targets that resolve to mixed entities never reach the fake HA; control keeps out_of_scope; read denial message.
 - Checks: lint, mypy, integration tests and app tests passed (1910 app tests, mise run test). In the full mise run check, two timing-sensitive frontend tests failed under load: a Markdown render-time limit (837 ms > 750 ms) and an Invocations event-wait count. They pass when run alone (59/59). This round changed only help.ts text in the frontend.
+
+Independent security review: no must-fix; optional items (allowlist, browse_media scope leak, per-call classification, audit level, codes, approval at read, tests, message) all fixed in two rounds. Merged into impl2; mise run check passed apart from one load-sensitive sandbox backtest test that passes alone (57/57); smoke-app passed. Released in app 0.3.7.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
