@@ -190,11 +190,13 @@ class Recorder:
             _LOG.exception("cannot write the record of invocation %s", invocation_id)
 
 
-def purge(conn: sqlite3.Connection, keep_days: int, now: datetime) -> tuple[int, int]:
-    """Delete invocation records and backtest cases older than ``keep_days``.
+def purge(
+    conn: sqlite3.Connection, keep_days: int, now: datetime
+) -> tuple[int, int, int]:
+    """Delete records, backtest cases and shadow runs older than ``keep_days``.
 
-    Return the number of deleted records and cases. The backtest summaries
-    stay: they hold no inputs.
+    Return the number of deleted records, cases and shadow runs. The
+    backtest summaries stay: they hold no inputs.
     """
     cutoff = (now - timedelta(days=keep_days)).isoformat()
     with transaction(conn):
@@ -206,7 +208,10 @@ def purge(conn: sqlite3.Connection, keep_days: int, now: datetime) -> tuple[int,
             " (SELECT id FROM rule_backtests WHERE started_at < ?)",
             (cutoff,),
         ).rowcount
-    return records, cases
+        shadows = conn.execute(
+            "DELETE FROM rule_shadow_runs WHERE created_at < ?", (cutoff,)
+        ).rowcount
+    return records, cases, shadows
 
 
 class RecordingContextCollector(ContextCollector):

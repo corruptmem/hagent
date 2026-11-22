@@ -46,6 +46,8 @@ function rulesApi(extra: (call: Call) => unknown = () => undefined) {
                 finished_at: "2026-11-15T09:00:01+00:00",
                 candidates: 5,
                 matched: 4,
+                answered: 4,
+                coverage: 0.8,
                 compared: 4,
                 agreed: 3,
                 disagreed: 1,
@@ -61,6 +63,34 @@ function rulesApi(extra: (call: Call) => unknown = () => undefined) {
         };
       case `${BASE}/${RULE_ID}/trials`:
         return { status: 200, body: { trials: [] } };
+      case `${BASE}/${RULE_ID}/shadow-runs`:
+        return { status: 200, body: { shadow_runs: [] } };
+      case `${BASE}/coverage?days=7`:
+        return {
+          status: 200,
+          body: {
+            days: 7,
+            since: "2026-11-08T10:00:00+00:00",
+            invocations: 10,
+            answered_by_rules: 4,
+            share: 0.4,
+            by_source: [
+              {
+                source: "schedule",
+                invocations: 8,
+                answered_by_rules: 4,
+                share: 0.5,
+              },
+              {
+                source: "state",
+                invocations: 2,
+                answered_by_rules: 0,
+                share: 0,
+              },
+            ],
+            rules: [],
+          },
+        };
       default:
         return undefined;
     }
@@ -232,5 +262,106 @@ describe("rules", () => {
     expect(await screen.findByText("deleted")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
     expect(screen.queryByRole("button", { name: /Roll back/ })).toBeNull();
+  });
+
+  it("shows the rule coverage of the agent", async () => {
+    rulesApi();
+    renderApp("/inspect/rules");
+    await screen.findByRole("option", { name: "Test agent" });
+    await userEvent.selectOptions(screen.getByLabelText("Agent"), AGENT_ID);
+    const block = await screen.findByLabelText("Rule coverage");
+    expect(block).toHaveTextContent(
+      "Rules answered 4 of 10 invocations in the last 7 days (40%)",
+    );
+    expect(block).toHaveTextContent("schedule: 4 / 8 (50%)");
+  });
+
+  it("shows shadow figures, shadow runs and backtest coverage", async () => {
+    const rule = makeRule({ state: "shadow" });
+    const [, current] = rule.versions;
+    if (current) {
+      current.shadow = {
+        matches: 6,
+        agreed: 3,
+        disagreed: 1,
+        declined: 1,
+        errors: 0,
+        skipped: 1,
+        budget: 0,
+        agreement_rate: 0.75,
+        cost_usd: 0,
+      };
+    }
+    const api = rulesApi((call) => {
+      if (call.path === `${BASE}/${RULE_ID}` && call.method === "GET") {
+        return { status: 200, body: rule };
+      }
+      if (call.path === `${BASE}/${RULE_ID}/shadow-runs`) {
+        return {
+          status: 200,
+          body: {
+            shadow_runs: [
+              {
+                id: "e".repeat(32),
+                version: 2,
+                invocation_id: "d".repeat(32),
+                created_at: "2026-11-15T10:00:00+00:00",
+                status: "disagreed",
+                rule_result: 40,
+                agent_result: 45,
+                writes: [{ service: "input_number.set_value" }],
+                detail: null,
+                cost_usd: 0,
+              },
+            ],
+          },
+        };
+      }
+      if (call.method === "POST" && call.path.endsWith("/state")) {
+        return {
+          status: 200,
+          body: { id: RULE_ID, version: 2, state: "active" },
+        };
+      }
+      return undefined;
+    });
+    renderApp(`/inspect/rules/${AGENT_ID}/${RULE_ID}`);
+    const versions = await screen.findByRole("table", { name: "Versions" });
+    const rows = within(versions).getAllByRole("row").slice(1);
+    expect(rows[1]).toHaveTextContent("75% (6 matches");
+    const runs = await screen.findByRole("table", { name: "Shadow runs" });
+    expect(within(runs).getByText("disagreed")).toBeInTheDocument();
+    expect(within(runs).getByText("45")).toBeInTheDocument();
+    const backtests = screen.getByRole("table", { name: "Backtests" });
+    expect(within(backtests).getByText("80% (4 / 5)")).toBeInTheDocument();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Promote to active" }),
+    );
+    await waitFor(() => {
+      expect(api.calls).toContainEqual({
+        method: "POST",
+        path: `${BASE}/${RULE_ID}/state`,
+        body: { state: "active" },
+      });
+    });
+  });
+
+  it("puts an active rule in shadow", async () => {
+    const api = rulesApi((call) =>
+      call.method === "POST" && call.path.endsWith("/state")
+        ? { status: 200, body: { id: RULE_ID, version: 2, state: "shadow" } }
+        : undefined,
+    );
+    renderApp(`/inspect/rules/${AGENT_ID}/${RULE_ID}`);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Shadow" }),
+    );
+    await waitFor(() => {
+      expect(api.calls).toContainEqual({
+        method: "POST",
+        path: `${BASE}/${RULE_ID}/state`,
+        body: { state: "shadow" },
+      });
+    });
   });
 });

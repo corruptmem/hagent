@@ -13,11 +13,13 @@ import csv
 import io
 import json
 import os
+import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
 import pytest
+from aiohttp import ClientPayloadError
 from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.http import ChangeEvents, HttpServer
@@ -28,6 +30,7 @@ from hagent_app.workspace import (
     WorkspacesComponent,
     check_path,
 )
+from hagent_app.workspace import component as component_module
 from hagent_app.workspace import files as files_module
 from hagent_app.workspace.files import disk_size
 from hagent_app.workspace.output import encode_rows, history_rows, statistics_rows
@@ -697,6 +700,348 @@ async def test_deleting_an_agent_removes_its_workspace(
     assert not (workspaces.base / AGENT).exists()
     await component.stop()
     assert any(e.topic == "workspaces" and e.id == AGENT for e in seen)
+
+
+# ------------------------------------- folder listing, preview, download
+
+
+async def test_api_lists_one_folder_with_totals(
+    api: tuple[TestClient[Any, Any], Any],
+) -> None:
+    client, (_component, workspaces, _events, _seen) = api
+    ws = workspaces.get(AGENT)
+    await ws.write_bytes("data/a.csv", b"12345")
+    await ws.write_bytes("data/deep/b.csv", b"123")
+    await ws.write_bytes("top.txt", b"1")
+    root = await (await client.get(f"/api/agents/{AGENT}/workspace/folders")).json()
+    assert root["path"] == ""
+    assert [(e["name"], e["kind"]) for e in root["entries"]] == [
+        ("data", "dir"),
+        ("top.txt", "file"),
+    ]
+    data = root["entries"][0]
+    # data holds a.csv, deep and deep/b.csv.
+    assert (data["entries"], data["total_bytes"]) == (3, 8)
+    assert root["count"] == 2
+    assert root["truncated"] is False
+    assert root["next_offset"] is None
+    assert root["used_bytes"] == disk_usage(ws.root)
+    assert root["workspace_entries"] == 5
+    assert root["quota_mb"] == 2
+    assert root["quota_source"] == "settings"
+    sub = await (
+        await client.get(f"/api/agents/{AGENT}/workspace/folders/data?sort=size")
+    ).json()
+    # Folders first, then the files in the sort order.
+    assert [e["path"] for e in sub["entries"]] == ["data/deep", "data/a.csv"]
+    assert sub["entries"][0]["entries"] == 1
+
+
+async def test_api_folder_pages_and_sorts(
+    api: tuple[TestClient[Any, Any], Any],
+) -> None:
+    client, (_component, workspaces, _events, _seen) = api
+    ws = workspaces.get(AGENT)
+    for index in range(25):
+        await ws.write_bytes(f"many/f{index:02d}.txt", b"x" * index)
+    url = f"/api/agents/{AGENT}/workspace/folders/many"
+    page = await (await client.get(url + "?limit=10&offset=20")).json()
+    assert [e["name"] for e in page["entries"]] == [f"f{i}.txt" for i in range(20, 25)]
+    assert page["truncated"] is False
+    first = await (await client.get(url + "?limit=10&sort=size&order=desc")).json()
+    assert first["entries"][0]["name"] == "f24.txt"
+    assert first["count"] == 25
+    assert first["truncated"] is True
+    assert first["next_offset"] == 10
+    for query in ("?sort=owner", "?order=up", "?limit=x", "?limit=5000"):
+        response = await client.get(url + query)
+        assert response.status == 400
+        assert (await response.json())["error"]["code"] == "invalid_query"
+
+
+async def test_api_folder_refuses_paths_that_leave(
+    api: tuple[TestClient[Any, Any], Any], tmp_path: Path
+) -> None:
+    client, (_component, workspaces, _events, _seen) = api
+    ws = workspaces.get(AGENT)
+    await ws.write_bytes("a.txt", b"1")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("secret")
+    (ws.root / "link").symlink_to(outside, target_is_directory=True)
+    base = f"/api/agents/{AGENT}/workspace"
+    for path in ("link", "link/x", "a/..%2F..", "a.txt"):
+        response = await client.get(f"{base}/folders/{path}")
+        assert response.status == 400, path
+        assert (await response.json())["error"]["code"] == "workspace_path"
+    response = await client.get(f"{base}/folders/nope")
+    assert response.status == 404
+    # The symlink shows as an entry, but the listing never enters it.
+    root = await (await client.get(f"{base}/folders")).json()
+    assert {e["name"]: e["kind"] for e in root["entries"]} == {
+        "link": "symlink",
+        "a.txt": "file",
+    }
+    missing = await client.get(f"/api/agents/{'c' * 32}/workspace/folders")
+    assert missing.status == 404
+    # A workspace that no write created yet is an empty folder.
+    other = await (await client.get(f"/api/agents/{OTHER}/workspace/folders")).json()
+    assert other["entries"] == []
+    assert other["count"] == 0
+
+
+async def test_api_folder_hides_temp_files(
+    api: tuple[TestClient[Any, Any], Any],
+) -> None:
+    client, (_component, workspaces, _events, _seen) = api
+    ws = workspaces.get(AGENT)
+    await ws.write_bytes("d/a.txt", b"1")
+    _orphan(ws, "d")
+    _orphan(ws)
+    root = await (await client.get(f"/api/agents/{AGENT}/workspace/folders")).json()
+    assert [e["name"] for e in root["entries"]] == ["d"]
+    assert root["entries"][0]["entries"] == 1
+
+
+async def test_api_reads_a_text_file_in_parts(
+    api: tuple[TestClient[Any, Any], Any],
+) -> None:
+    client, (_component, workspaces, _events, _seen) = api
+    ws = workspaces.get(AGENT)
+    text = "é" * 10  # 20 bytes, 2 bytes for each character
+    await ws.write_bytes("notes/a.md", text.encode())
+    url = f"/api/agents/{AGENT}/workspace/files/notes/a.md"
+    part = await (await client.get(url + "?length=7")).json()
+    # The part stops before the split character.
+    assert part["content"] == "ééé"
+    assert part["length"] == 6
+    assert part["truncated"] is True
+    assert part["next_offset"] == 6
+    assert part["binary"] is False
+    assert part["content_type"] == "text/markdown"
+    assert part["size"] == 20
+    rest = await (await client.get(url + "?offset=6")).json()
+    assert rest["content"] == "é" * 7
+    assert rest["truncated"] is False
+    assert rest["next_offset"] is None
+
+
+async def test_api_reads_a_binary_file_without_content(
+    api: tuple[TestClient[Any, Any], Any],
+) -> None:
+    client, (_component, workspaces, _events, _seen) = api
+    ws = workspaces.get(AGENT)
+    await ws.write_bytes("img.png", b"\x89PNG\r\n\x1a\n\x00\x00")
+    await ws.write_bytes("blob", b"\xff\xfe\xfa")
+    data = await (
+        await client.get(f"/api/agents/{AGENT}/workspace/files/img.png")
+    ).json()
+    assert data["binary"] is True
+    assert data["content"] is None
+    assert data["content_type"] == "image/png"
+    blob = await (await client.get(f"/api/agents/{AGENT}/workspace/files/blob")).json()
+    assert blob["binary"] is True
+    assert blob["content_type"] == "application/octet-stream"
+
+
+async def test_api_read_and_download_keep_the_path_rules(
+    api: tuple[TestClient[Any, Any], Any], tmp_path: Path
+) -> None:
+    client, (_component, workspaces, _events, _seen) = api
+    ws = workspaces.get(AGENT)
+    await ws.write_bytes("a.txt", b"1")
+    secret = tmp_path / "options.json"
+    secret.write_text('{"api_key": "secret"}')
+    (ws.root / "link.json").symlink_to(secret)
+    os.link(secret, ws.root / "hard.json")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "s.json").write_text("secret")
+    (ws.root / "dirlink").symlink_to(outside, target_is_directory=True)
+    os.mkfifo(ws.root / "pipe")
+    (ws.root / "folder").mkdir()
+    base = f"/api/agents/{AGENT}/workspace"
+    cases = {
+        "link.json": 400,
+        "hard.json": 400,
+        "dirlink/s.json": 400,
+        "pipe": 400,
+        "folder": 400,
+        "a.txt/..%2F..%2Foptions.json": 400,
+        "nope.txt": 404,
+    }
+    for route in ("files", "download"):
+        for path, status in cases.items():
+            response = await asyncio.wait_for(client.get(f"{base}/{route}/{path}"), 5)
+            body = await response.read()
+            assert response.status == status, (route, path)
+            assert b"secret" not in body
+    missing = await client.get(f"/api/agents/{'c' * 32}/workspace/files/a.txt")
+    assert missing.status == 404
+
+
+async def test_api_download_is_an_attachment_that_never_renders(
+    api: tuple[TestClient[Any, Any], Any],
+) -> None:
+    client, (_component, workspaces, _events, _seen) = api
+    ws = workspaces.get(AGENT)
+    page = b"<html><script>alert(1)</script></html>"
+    await ws.write_bytes("out/page.html", page)
+    response = await client.get(f"/api/agents/{AGENT}/workspace/download/out/page.html")
+    assert response.status == 200
+    assert await response.read() == page
+    headers = response.headers
+    assert headers["Content-Type"] == "application/octet-stream"
+    assert headers["Content-Disposition"] == 'attachment; filename="page.html"'
+    assert headers["X-Content-Type-Options"] == "nosniff"
+    assert headers["Content-Security-Policy"] == "default-src 'none'; sandbox"
+    assert headers["Content-Length"] == str(len(page))
+    # The preview gives JSON, never the HTML as a page.
+    preview = await client.get(f"/api/agents/{AGENT}/workspace/files/out/page.html")
+    assert preview.headers["Content-Type"].startswith("application/json")
+
+
+async def test_api_download_streams_a_large_file(
+    api: tuple[TestClient[Any, Any], Any],
+) -> None:
+    client, (_component, workspaces, _events, _seen) = api
+    ws = workspaces.get(AGENT)
+    data = os.urandom(files_module.DOWNLOAD_CHUNK_BYTES + 1234)
+    await ws.write_bytes("big.bin", data)
+    response = await client.get(f"/api/agents/{AGENT}/workspace/download/big.bin")
+    assert await response.read() == data
+
+
+async def test_folder_walks_stop_at_the_entry_limit(tmp_path: Path) -> None:
+    # Review M1: sandbox code can make more entries than the limit.
+    workspaces = Workspaces(tmp_path / "w", lambda: 10, max_entries=lambda: 5)
+    ws = workspaces.get(AGENT)
+    await ws.write_bytes("a.txt", b"1")
+    for index in range(8):
+        (ws.root / f"f{index}.txt").write_bytes(b"x")
+    (ws.root / "sub").mkdir()
+    for index in range(8):
+        (ws.root / "sub" / f"g{index}.txt").write_bytes(b"xy")
+    ws.changed()
+    root = await ws.folder("")
+    assert root["listing_truncated"] is True
+    assert root["count"] == 5
+    assert root["used_partial"] is True
+    assert root["workspace_entries"] == 5
+    sub_parent = Workspaces(tmp_path / "w2", lambda: 10, max_entries=lambda: 5)
+    ws2 = sub_parent.get(AGENT)
+    await ws2.write_bytes("sub/a.txt", b"1")
+    for index in range(8):
+        (ws2.root / "sub" / f"g{index}.txt").write_bytes(b"xy")
+    ws2.changed()
+    data = await ws2.folder("")
+    assert data["listing_truncated"] is False
+    assert data["totals_truncated"] is True
+    assert data["entries"][0]["entries"] == 5
+    small = await ws2.folder("sub", limit=3)
+    assert small["listing_truncated"] is True
+
+
+async def test_folder_results_come_from_the_cache_until_a_change(
+    tmp_path: Path,
+) -> None:
+    workspaces = Workspaces(tmp_path / "w", lambda: 10)
+    ws = workspaces.get(AGENT)
+    await ws.write_bytes("a.txt", b"1")
+    assert (await ws.folder(""))["count"] == 1
+    # A file that the app does not see (sandbox code during a run).
+    (ws.root / "b.txt").write_bytes(b"2")
+    again = workspaces.get(AGENT)
+    assert (await again.folder(""))["count"] == 1
+    # A change of the workspace makes a new generation.
+    again.changed()
+    assert (await ws.folder(""))["count"] == 2
+    # A result also expires after the time to live.
+    (ws.root / "c.txt").write_bytes(b"3")
+    monkey = workspaces._caches[AGENT]
+    monkey.ttl = 0
+    assert (await ws.folder(""))["count"] == 3
+
+
+async def test_folder_marks_names_that_the_routes_cannot_name(
+    tmp_path: Path,
+) -> None:
+    # Review L3: sandbox code can make names that check_path refuses.
+    ws = _workspace(tmp_path)
+    await ws.write_bytes("ok.txt", b"1")
+    (ws.root / "bad:name.txt").write_bytes(b"2")
+    (ws.root / os.fsdecode(b"raw\xff.txt")).write_bytes(b"3")
+    ws.changed()
+    entries = {e["name"]: e["addressable"] for e in (await ws.folder(""))["entries"]}
+    assert entries == {
+        "ok.txt": True,
+        "bad:name.txt": False,
+        "raw\\xff.txt": False,
+    }
+
+
+async def test_api_preview_always_moves_on(
+    api: tuple[TestClient[Any, Any], Any],
+) -> None:
+    # Review L4: a part shorter than one character made no progress.
+    client, (_component, workspaces, _events, _seen) = api
+    await workspaces.get(AGENT).write_bytes("e.txt", "\U0001f600ab".encode())
+    part = await (
+        await client.get(f"/api/agents/{AGENT}/workspace/files/e.txt?length=1")
+    ).json()
+    assert part["content"] == "\U0001f600"
+    assert part["length"] == 4
+    assert part["next_offset"] == 4
+
+
+async def test_api_download_fails_when_the_file_gets_shorter(
+    api: tuple[TestClient[Any, Any], Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Review L2: a short read must not look like a whole file.
+    client, (_component, workspaces, _events, _seen) = api
+    ws = workspaces.get(AGENT)
+    await ws.write_bytes("s.bin", b"x" * 100)
+    original = AgentWorkspace.open_for_download
+
+    def longer(self: AgentWorkspace, path: str) -> tuple[int, int]:
+        fd, size = original(self, path)
+        return fd, size + 50
+
+    monkeypatch.setattr(AgentWorkspace, "open_for_download", longer)
+    response = await client.get(f"/api/agents/{AGENT}/workspace/download/s.bin")
+    assert response.headers["Content-Length"] == "150"
+    with pytest.raises(ClientPayloadError):
+        await response.read()
+
+
+async def test_a_cancelled_download_open_closes_the_descriptor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws = _workspace(tmp_path)
+    await ws.write_bytes("a.bin", b"1")
+    opened: list[int] = []
+    original = AgentWorkspace.open_for_download
+
+    def slow(self: AgentWorkspace, path: str) -> tuple[int, int]:
+        time.sleep(0.2)
+        result = original(self, path)
+        opened.append(result[0])
+        return result
+
+    monkeypatch.setattr(AgentWorkspace, "open_for_download", slow)
+    task = asyncio.create_task(component_module._open_owned(ws, "a.bin"))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    for _ in range(100):
+        if opened:
+            break
+        await asyncio.sleep(0.01)
+    await asyncio.sleep(0.05)
+    with pytest.raises(OSError, match="Bad file descriptor"):
+        os.fstat(opened[0])
 
 
 # ------------------------------------------------- the invocation export

@@ -68,6 +68,8 @@ _LOG = logging.getLogger(__name__)
 UNIFIED_FROM = 200
 # The base token keys of an item, by kind.
 _RULE_BASE = ("state", "current_version", "latest_version", "spec")
+# The change action of each rule state (``rule.<action>``).
+_RULE_STATE_ACTIONS = {"active": "enable", "shadow": "shadow", "off": "disable"}
 _ITEM_BASE = ("enabled", "spec", "updated_at")
 _STORE_BASE = ("name", "description", "size_limit")
 
@@ -496,6 +498,23 @@ class ManageWriterComponent:
             owner_id=agent.id,
         )
 
+    async def plan_rule_state(
+        self, agent: Agent, rule_id: str, state: str
+    ) -> ChangePlan:
+        """Set a rule to ``active``, ``shadow`` or ``off`` (design 10.9)."""
+        item = await self._item(agent, "rule", rule_id)
+        old = item.get("state")
+        return _plan(
+            f"rule.{_RULE_STATE_ACTIONS[state]}",
+            "rule",
+            rule_id,
+            payload={"state": state},
+            base=self._item_base(agent, "rule", item),
+            changes=[] if old == state else [_change("state", old, state)],
+            target=self._item_target(agent, rule_id),
+            owner_id=agent.id,
+        )
+
     async def plan_item_enabled(
         self, agent: Agent, kind: ItemKind, item_id: str, enabled: bool
     ) -> ChangePlan:
@@ -634,6 +653,11 @@ class ManageWriterComponent:
         if plan.action.endswith(".delete"):
             await store.delete(owner, kind, item_id, guard=guard)
             return {"deleted": item_id}, item_id, None
+        if "state" in payload:
+            result = await store.set_rule_state(
+                owner, item_id, payload["state"], guard=guard
+            )
+            return dict(result), item_id, None
         await store.set_enabled(owner, kind, item_id, payload["enabled"], guard=guard)
         return {"item_id": item_id, "enabled": payload["enabled"]}, item_id, None
 

@@ -68,6 +68,7 @@ class RulesApi:
         return [
             web.post("/api/rules/check-template", self.check),
             web.get(_BASE, self.list_rules),
+            web.get(f"{_BASE}/coverage", self.coverage),
             web.get(f"{_BASE}/{_RULE}", self.get_rule),
             web.delete(f"{_BASE}/{_RULE}", self.delete_rule),
             web.post(f"{_BASE}/{_RULE}/state", self.set_state),
@@ -77,6 +78,7 @@ class RulesApi:
             web.post(f"{_BASE}/{_RULE}/backtests", self.backtest),
             web.get(f"{_BASE}/{_RULE}/backtests/{_BACKTEST}", self.get_backtest),
             web.get(f"{_BASE}/{_RULE}/trials", self.list_trials),
+            web.get(f"{_BASE}/{_RULE}/shadow-runs", self.list_shadow_runs),
         ]
 
     # ------------------------------------------------------------ helpers
@@ -166,16 +168,19 @@ class RulesApi:
         return web.json_response(result)
 
     async def set_state(self, request: web.Request) -> web.Response:
-        """Turn a rule off, or turn an ``off`` rule on again (design 7.2).
+        """Set a rule ``off``, ``shadow`` or ``active`` (design 7.2, 10.9).
 
         The user cannot activate a ``draft``: the agent activates a draft
-        after its backtest (design 10.7).
+        after its backtest (design 10.7). ``shadow`` has no effect on the
+        house, so the user can set it from each state.
         """
         agent = await self._agent(request)
         body = await _object(request)
         state = body.get("state")
-        if state not in {"active", "off"}:
-            raise ApiError(400, "invalid_body", "state must be 'active' or 'off'")
+        if state not in {"active", "shadow", "off"}:
+            raise ApiError(
+                400, "invalid_body", "state must be 'active', 'shadow' or 'off'"
+            )
         stats = await self._rule(request, agent)
         rule_id = stats["rule_id"]
         if state == "active" and stats["state"] == "draft":
@@ -184,10 +189,10 @@ class RulesApi:
         component = self._component()
         assert component.rules is not None  # noqa: S101 - set when running
         try:
-            await component.rules.store.set_enabled(
-                agent.id, "rule", rule_id, state == "active"
-            )
+            await component.rules.store.set_state(agent.id, rule_id, state)
         except StoreError as err:
+            if err.code == "too_many_shadow_rules":
+                raise ApiError(409, err.code, err.message) from err
             raise ApiError(404, "rule_not_found", err.message) from err
         version = int(stats["current_version"])
         component.publish(
@@ -269,3 +274,24 @@ class RulesApi:
             return store.list_trials(conn, agent.id, rule_id)
 
         return web.json_response({"trials": await self._component().db_run(run)})
+
+    async def list_shadow_runs(self, request: web.Request) -> web.Response:
+        """The shadow runs of the rule, newest first (design 10.9)."""
+        agent = await self._agent(request)
+        rule_id = request.match_info["rule_id"]
+
+        def run(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+            return store.list_shadow_runs(conn, agent.id, rule_id)
+
+        return web.json_response({"shadow_runs": await self._component().db_run(run)})
+
+    async def coverage(self, request: web.Request) -> web.Response:
+        """The rule coverage of the agent over ``days`` days (design 10.9)."""
+        agent = await self._agent(request)
+        text = request.query.get("days", "7")
+        if not text.isdigit() or not 1 <= int(text) <= 30:  # noqa: PLR2004
+            raise ApiError(400, "invalid_body", "days must be 1 to 30")
+        component = self._component()
+        assert component.rules is not None  # noqa: S101 - set when running
+        found = await component.rules.store.coverage(agent.id, int(text))
+        return web.json_response(found)

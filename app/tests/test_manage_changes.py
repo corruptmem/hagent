@@ -548,6 +548,46 @@ async def test_rule_life_cycle_for_another_agent(running: Running) -> None:
     assert {r["target_id"] for r in rows} == {rule_id}
 
 
+async def test_manage_sets_a_rule_to_shadow(running: Running) -> None:
+    """Task-42 review L5: the manage tools can set the state shadow."""
+    admin = await running.admin()
+    other = await running.agent(name="Other", tools__self=True)
+    created = await running.call(
+        admin,
+        "manage.create_agent_item",
+        {"agent_id": other.id, "kind": "rule", "spec": RULE},
+    )
+    rule_id = created.data["target"]["id"]
+    item = {"agent_id": other.id, "kind": "rule", "item_id": rule_id}
+    shadow = await running.call(
+        admin, "manage.set_agent_item_enabled", {**item, "rule_state": "shadow"}
+    )
+    assert shadow.ok, shadow.error
+    [rule] = await running.scheduler.state_store.list_items(other.id, "rule")
+    assert rule["state"] == "shadow"
+    active = await running.call(
+        admin, "manage.set_agent_item_enabled", {**item, "rule_state": "active"}
+    )
+    assert active.ok, active.error
+    [rule] = await running.scheduler.state_store.list_items(other.id, "rule")
+    assert rule["state"] == "active"
+    rows = await running.changes()
+    assert [r["action"] for r in rows][-2:] == ["rule.shadow", "rule.enable"]
+    # Both fields, or rule_state for a schedule, are invalid.
+    both = await running.call(
+        admin,
+        "manage.set_agent_item_enabled",
+        {**item, "rule_state": "off", "enabled": False},
+    )
+    assert both.error_code == "invalid_arguments"
+    schedule = await running.call(
+        admin,
+        "manage.set_agent_item_enabled",
+        {**item, "kind": "schedule", "rule_state": "off"},
+    )
+    assert schedule.error_code == "invalid_arguments"
+
+
 async def test_item_spec_must_pass_the_scope_of_the_target(running: Running) -> None:
     """The check uses the definition of the target agent, not of the caller."""
     admin = await running.admin(tools__ha={"level": "read", "scope": {"all": True}})

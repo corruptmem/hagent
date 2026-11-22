@@ -462,6 +462,59 @@ export interface WorkspaceListing {
   quota_source: "definition" | "settings";
 }
 
+/** One entry of a workspace folder (docs/api.md, "List one folder"). */
+export interface WorkspaceFolderEntry {
+  name: string;
+  path: string;
+  kind: "file" | "dir" | "symlink" | "other";
+  size: number;
+  modified: string;
+  /** Folders only: the entries and the file bytes below the folder. */
+  entries?: number;
+  total_bytes?: number;
+  /** false: the routes cannot name the path, so no open or delete. */
+  addressable: boolean;
+}
+
+export type WorkspaceSort = "name" | "size" | "modified";
+export type SortOrder = "asc" | "desc";
+
+/** One page of one workspace folder. */
+export interface WorkspaceFolder {
+  path: string;
+  entries: WorkspaceFolderEntry[];
+  count: number;
+  offset: number;
+  limit: number;
+  sort: WorkspaceSort;
+  order: SortOrder;
+  truncated: boolean;
+  next_offset: number | null;
+  listing_truncated: boolean;
+  totals_truncated: boolean;
+  used_bytes: number;
+  used_partial: boolean;
+  workspace_entries: number;
+  quota_bytes: number;
+  max_entries: number;
+  quota_mb: number;
+  quota_source: "definition" | "settings";
+}
+
+/** One part of a workspace file (docs/api.md, "Read a file"). */
+export interface WorkspaceFilePart {
+  path: string;
+  size: number;
+  offset: number;
+  length: number;
+  /** null for a binary part. */
+  content: string | null;
+  binary: boolean;
+  content_type: string;
+  truncated: boolean;
+  next_offset: number | null;
+}
+
 export interface SettingsResponse {
   keys: Record<Provider, KeyInfo>;
   settings: SettingValues;
@@ -814,7 +867,7 @@ export interface CostReport {
   by_day_agent: (CostTotals & { day: string; agent_id: string | null })[];
 }
 
-export type RuleState = "draft" | "active" | "off";
+export type RuleState = "draft" | "active" | "shadow" | "off";
 
 export interface RuleSummary {
   id: string;
@@ -835,6 +888,8 @@ export interface Backtest {
   finished_at: string | null;
   candidates: number;
   matched: number;
+  answered?: number;
+  coverage?: number | null;
   compared: number;
   agreed: number;
   disagreed: number;
@@ -882,6 +937,17 @@ export interface RuleVersionStats {
     agreement_rate: number | null;
     cost_usd: number;
   };
+  shadow?: {
+    matches: number;
+    agreed: number;
+    disagreed: number;
+    declined: number;
+    errors: number;
+    skipped: number;
+    budget: number;
+    agreement_rate: number | null;
+    cost_usd: number;
+  };
 }
 
 export interface RuleDetail {
@@ -904,6 +970,39 @@ export interface Trial {
   agent_result: unknown;
   detail: string | null;
   cost_usd: number;
+}
+
+export interface ShadowRun {
+  id: string;
+  version: number;
+  invocation_id: string;
+  created_at: string;
+  status: string;
+  rule_result: unknown;
+  agent_result: unknown;
+  writes: unknown[];
+  detail: string | null;
+  cost_usd: number;
+}
+
+export interface RuleCoverage {
+  days: number;
+  since: string;
+  invocations: number;
+  answered_by_rules: number;
+  share: number | null;
+  by_source: {
+    source: string;
+    invocations: number;
+    answered_by_rules: number;
+    share: number;
+  }[];
+  rules: {
+    rule_id: string;
+    answered: number;
+    not_answered: number;
+    share: number | null;
+  }[];
 }
 
 export type ApprovalStatus =

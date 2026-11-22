@@ -100,6 +100,10 @@ class RuleStats(Protocol):
         """The rule and the statistics of each version."""
         ...
 
+    async def coverage(self, agent_id: str, days: int) -> dict[str, Any]:
+        """The share of the agent's invocations that rules answered."""
+        ...
+
 
 class HistoryIndex(Protocol):
     """The search index of the knowledge area (task-11), as task-10 uses it.
@@ -866,6 +870,12 @@ class TurnHistory:
         if self.rules is None:
             return {}
         return await self.rules.rule_stats(agent_id, rule_id)
+
+    async def rule_coverage(self, agent_id: str, days: int) -> dict[str, Any]:
+        """The rule coverage of the agent over ``days`` days (design 10.9)."""
+        if self.rules is None:
+            return {}
+        return await self.rules.coverage(agent_id, days)
 
 
 # The most invocation IDs in one ``IN`` list of the tool-call query.

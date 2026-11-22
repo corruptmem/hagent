@@ -64,6 +64,10 @@ from hagent_app.storage import Database
 
 _LOG = logging.getLogger(__name__)
 
+# The most cases with no match for which a backtest records what the match
+# template saw (``Case.seen``).
+MAX_EXPLAINED = 10
+
 
 class BacktestError(Exception):
     """A backtest cannot start. ``code`` is stable."""
@@ -96,23 +100,28 @@ def _parse_time(text: str) -> datetime:
     return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
 
 
+_PAST_COLUMNS = (
+    "SELECT i.id, i.created_at, i.started_at, i.source, i.source_key,"
+    " i.request, i.result, i.path, i.status, i.turn_id,"
+    " r.created_at AS recorded_at, r.inputs, r.states, r.context,"
+    " r.decisions, tu.input AS turn_input,"
+    " (SELECT t.turn_id FROM rule_trials t WHERE t.invocation_id = i.id"
+    "  AND t.status IN ('agreed', 'disagreed') LIMIT 1) AS trial_turn,"
+    " (SELECT t.agent_result FROM rule_trials t WHERE t.invocation_id = i.id"
+    "  AND t.status IN ('agreed', 'disagreed') LIMIT 1) AS trial_result"
+    " FROM invocations i"
+    " LEFT JOIN invocation_records r ON r.invocation_id = i.id"
+    " LEFT JOIN turns tu ON tu.id = i.turn_id"
+)
+
+
 def _candidates(
     conn: sqlite3.Connection, agent_id: str, since: str, until: str, limit: int
 ) -> list[PastInvocation]:
     sources = json.dumps(sorted(NO_RULE_SOURCES))
     rows = conn.execute(
-        "SELECT i.id, i.created_at, i.started_at, i.source, i.source_key,"
-        " i.request, i.result, i.path, i.status, i.turn_id,"
-        " r.created_at AS recorded_at, r.inputs, r.states, r.context,"
-        " r.decisions, tu.input AS turn_input,"
-        " (SELECT t.turn_id FROM rule_trials t WHERE t.invocation_id = i.id"
-        "  AND t.status IN ('agreed', 'disagreed') LIMIT 1) AS trial_turn,"
-        " (SELECT t.agent_result FROM rule_trials t WHERE t.invocation_id = i.id"
-        "  AND t.status IN ('agreed', 'disagreed') LIMIT 1) AS trial_result"
-        " FROM invocations i"
-        " LEFT JOIN invocation_records r ON r.invocation_id = i.id"
-        " LEFT JOIN turns tu ON tu.id = i.turn_id"
-        " WHERE i.agent_id = ? AND i.dry_run = 0"
+        _PAST_COLUMNS  # noqa: S608 - fixed text
+        + " WHERE i.agent_id = ? AND i.dry_run = 0"
         " AND i.created_at >= ? AND i.created_at <= ?"
         " AND i.source NOT IN (SELECT value FROM json_each(?))"
         " AND ((i.path = 'agent_turn' AND i.status = 'ok')"
@@ -121,38 +130,59 @@ def _candidates(
         " ORDER BY i.created_at DESC, i.rowid DESC LIMIT ?",
         (agent_id, since, until, sources, limit),
     ).fetchall()
-    found = []
-    for row in rows:
-        request = InvocationRequest.from_json(row["request"])
-        turn_input = json.loads(row["turn_input"]) if row["turn_input"] else {}
-        if row["inputs"] is not None:
-            inputs = json.loads(row["inputs"])
-        else:
-            inputs = turn_input.get("inputs") or {}
-        if row["path"] == "agent_turn" and row["status"] == "ok":
-            result = None if row["result"] is None else json.loads(row["result"])
-            turn_id = row["turn_id"]
-        else:
-            raw = row["trial_result"]
-            result = None if raw is None else json.loads(raw)
-            turn_id = row["trial_turn"]
-        at = row["recorded_at"] or row["started_at"] or row["created_at"]
-        found.append(
-            PastInvocation(
-                invocation_id=row["id"],
-                at=_parse_time(at),
-                source=request.source,
-                source_key=request.source_key,
-                data=request.turn_data,
-                inputs=inputs,
-                agent_result=result,
-                turn_id=turn_id,
-                states=json.loads(row["states"]) if row["states"] else {},
-                context=json.loads(row["context"]) if row["context"] else {},
-                decisions=json.loads(row["decisions"]) if row["decisions"] else {},
-            )
-        )
-    return found
+    return [_past(row) for row in rows]
+
+
+def past_invocation(
+    conn: sqlite3.Connection, agent_id: str, invocation_id: str
+) -> PastInvocation | None:
+    """One past invocation of the agent with its record, or ``None``.
+
+    ``agent_result`` is ``None`` when no agent turn or trial answered it.
+    """
+    row = conn.execute(
+        _PAST_COLUMNS + " WHERE i.id = ? AND i.agent_id = ?",
+        (invocation_id, agent_id),
+    ).fetchone()
+    return None if row is None else _past(row)
+
+
+def invocation_owner(conn: sqlite3.Connection, invocation_id: str) -> str | None:
+    """The agent of an invocation, or ``None``."""
+    row = conn.execute(
+        "SELECT agent_id FROM invocations WHERE id = ?", (invocation_id,)
+    ).fetchone()
+    return None if row is None else str(row[0])
+
+
+def _past(row: sqlite3.Row) -> PastInvocation:
+    request = InvocationRequest.from_json(row["request"])
+    turn_input = json.loads(row["turn_input"]) if row["turn_input"] else {}
+    if row["inputs"] is not None:
+        inputs = json.loads(row["inputs"])
+    else:
+        inputs = turn_input.get("inputs") or {}
+    if row["path"] == "agent_turn" and row["status"] == "ok":
+        result = None if row["result"] is None else json.loads(row["result"])
+        turn_id = row["turn_id"]
+    else:
+        raw = row["trial_result"]
+        result = None if raw is None else json.loads(raw)
+        turn_id = row["trial_turn"]
+    at = row["recorded_at"] or row["started_at"] or row["created_at"]
+    return PastInvocation(
+        invocation_id=row["id"],
+        at=_parse_time(at),
+        source=request.source,
+        source_key=request.source_key,
+        data=request.turn_data,
+        inputs=inputs,
+        agent_result=result,
+        turn_id=turn_id,
+        states=json.loads(row["states"]) if row["states"] else {},
+        context=json.loads(row["context"]) if row["context"] else {},
+        decisions=json.loads(row["decisions"]) if row["decisions"] else {},
+    )
 
 
 def _current_version(
@@ -299,7 +329,12 @@ class Backtester:
             async with asyncio.timeout(seconds):
                 for item in past:
                     case = await self._evaluator.evaluate(
-                        agent, spec, item, run_id=backtest_id, live_decisions=live
+                        agent,
+                        spec,
+                        item,
+                        run_id=backtest_id,
+                        live_decisions=live,
+                        explain=totals.no_match < MAX_EXPLAINED,
                     )
                     cases.append(case)
                     totals.add(case)
