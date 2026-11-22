@@ -42,6 +42,8 @@ class RuleOutcome:
       rule change takes effect only between invocations (design 9.6).
     - ``reason``: why no rule answered, for example ``no_rule_matched``,
       ``declined`` or ``rule_error``.
+    - ``detail``: the text of the decline reason or the error, for the
+      invocation record.
     """
 
     answered: bool
@@ -50,6 +52,7 @@ class RuleOutcome:
     rule_version: int | None = None
     rules_version: int | None = None
     reason: str | None = None
+    detail: str | None = None
 
 
 NO_RULE_MATCHED = RuleOutcome(answered=False, reason="no_rule_matched")

@@ -82,7 +82,8 @@ def finish(conn: sqlite3.Connection, result: InvocationResult) -> None:
         "UPDATE invocations SET status = ?, finished_at = ?, path = ?,"
         " fallback_reason = ?, error_code = ?, error = ?, result = ?,"
         " agent_version = COALESCE(?, agent_version), rule_id = ?,"
-        " rule_version = ?, turn_id = ?, cost_pusd = ? WHERE id = ?",
+        " rule_version = ?, rule_detail = ?, turn_id = ?, cost_pusd = ?"
+        " WHERE id = ?",
         (
             result.status,
             now(),
@@ -94,6 +95,7 @@ def finish(conn: sqlite3.Connection, result: InvocationResult) -> None:
             result.agent_version,
             result.rule_id,
             result.rule_version,
+            None if result.rule_detail is None else result.rule_detail[:2000],
             result.turn_id,
             _pusd(result),
             result.invocation_id,

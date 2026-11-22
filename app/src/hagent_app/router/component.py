@@ -694,6 +694,8 @@ class RouterComponent:
 
         rule_id = outcome.rule_id if outcome else None
         rule_version = outcome.rule_version if outcome else None
+        # Why the rule declined or failed, for the trace (design 10.4).
+        rule_detail = outcome.detail if outcome else None
         try:
             turn = await self._turns.run_turn(
                 agent,
@@ -719,6 +721,7 @@ class RouterComponent:
                 error=f"{type(err).__name__}: {err}",
                 rule_id=rule_id,
                 rule_version=rule_version,
+                rule_detail=rule_detail,
             )
         job.turn = turn
         if turn.ok:
@@ -731,6 +734,7 @@ class RouterComponent:
                     turn_id=turn.turn_id,
                     rule_id=rule_id,
                     rule_version=rule_version,
+                    rule_detail=rule_detail,
                 )
             )
         reason = _REASONS.get(turn.stop_reason or "error", "turn_failed")
@@ -741,6 +745,7 @@ class RouterComponent:
             turn_id=turn.turn_id,
             rule_id=rule_id,
             rule_version=rule_version,
+            rule_detail=rule_detail,
         )
 
     def _turn_data(self, agent: Agent, request: InvocationRequest) -> dict[str, Any]:

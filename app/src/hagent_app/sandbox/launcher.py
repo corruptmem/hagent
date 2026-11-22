@@ -26,6 +26,10 @@ unnamed temporary file into the private ``/tmp`` of the sandbox (bwrap ``--file`
 and starts ``python3 -I`` or ``bash --noprofile --norc`` on that copy. So no
 workspace file runs because of its name.
 
+The launcher can send data to the standard input of the code through a
+pipe (rule scripts, design section 10.8). Without data, the standard input
+is ``/dev/null``.
+
 The launcher reads at most ``Limits.output_bytes`` of each output stream.
 More output stops the run. The app kills the process group of the chain at
 the wall time. ``--die-with-parent`` and the PID namespace then stop every
@@ -419,6 +423,20 @@ def _hint_from(code: int, stderr: bytes) -> LimitName | None:
     return None
 
 
+async def _feed(pipe: asyncio.StreamWriter, data: bytes) -> None:
+    """Write ``data`` to the standard input of the chain, then close it.
+
+    The code can exit before it reads everything: a closed pipe is not an
+    error.
+    """
+    with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+        pipe.write(data)
+        await pipe.drain()
+    with contextlib.suppress(BrokenPipeError, ConnectionResetError, OSError):
+        pipe.close()
+        await pipe.wait_closed()
+
+
 async def run(  # noqa: PLR0912, PLR0913, PLR0915 - one linear launch sequence
     runtime: Runtime,
     limits: Limits,
@@ -429,8 +447,13 @@ async def run(  # noqa: PLR0912, PLR0913, PLR0915 - one linear launch sequence
     code: str,
     watch: Callable[[], Awaitable[LimitName | None]] | None = None,
     watch_seconds: float = 0.5,
+    stdin: bytes | None = None,
 ) -> RunResult:
     """Run ``code`` in the sandbox and wait for it, at most the wall time.
+
+    ``stdin`` goes to the standard input of the code through a pipe. A
+    task writes it while the readers run, so a large input cannot block
+    the run. The code can exit without reading it.
 
     ``watch`` runs about every ``watch_seconds`` while the code runs. If it
     returns a limit name, the launcher stops the run with that limit. The
@@ -462,7 +485,11 @@ async def run(  # noqa: PLR0912, PLR0913, PLR0915 - one linear launch sequence
         try:
             proc = await asyncio.create_subprocess_exec(
                 *argv,
-                stdin=asyncio.subprocess.DEVNULL,
+                stdin=(
+                    asyncio.subprocess.DEVNULL
+                    if stdin is None
+                    else asyncio.subprocess.PIPE
+                ),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 env={"PATH": runtime.chain_path},
@@ -493,6 +520,11 @@ async def run(  # noqa: PLR0912, PLR0913, PLR0915 - one linear launch sequence
         asyncio.ensure_future(out.read(proc.stdout)),
         asyncio.ensure_future(err.read(proc.stderr)),
     ]
+    writer = (
+        None
+        if stdin is None or proc.stdin is None
+        else asyncio.ensure_future(_feed(proc.stdin, stdin))
+    )
     deadline = started + limits.wall_seconds
     try:
         while True:
@@ -525,7 +557,12 @@ async def run(  # noqa: PLR0912, PLR0913, PLR0915 - one linear launch sequence
         stop("killed")
         for task in readers:
             task.cancel()
+        if writer is not None:
+            writer.cancel()
         raise
+    finally:
+        if writer is not None and not writer.done():
+            writer.cancel()
     seconds = time.monotonic() - started
     code_exit = proc.returncode if proc.returncode is not None else -1
     if code_exit < 0:

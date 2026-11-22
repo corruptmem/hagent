@@ -10,6 +10,7 @@ Routes (``docs/api.md``, "Sandbox"):
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
@@ -79,6 +80,8 @@ class SandboxComponent:
             min_free_disk_mb=self._min_free_disk_mb,
         )
         self.handle.sandbox = sandbox
+        # Scratch folders of rule scripts that a stopped app left.
+        await asyncio.to_thread(sandbox.clear_scratch)
         await sandbox.probe()
 
     async def stop(self) -> None:

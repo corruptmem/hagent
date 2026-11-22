@@ -13,6 +13,10 @@ live rule stage (``rules/stage.py``), with these differences:
 - **Decisions**: the evaluator replays the recorded answers of the same
   request. Without a recorded answer, it sends the request only if the
   caller permits live requests. The case says ``replayed`` or ``live``.
+- **Scripts**: a python action runs in the code sandbox with the same input
+  document as the live stage, built from the recorded values. ``now`` is
+  the time of the past invocation. The script runs in a new empty scratch
+  folder, so it sees no workspace file and leaves nothing.
 - **Writes**: the evaluator runs the write checks, renders the data,
   checks the rendered call as the executor does, and records each write in
   the case. It never calls the tool executor for a
@@ -50,12 +54,14 @@ from hagent_app.providers.errors import BudgetExceededError
 from hagent_app.router.overlay import StateOverlay, sample_state
 from hagent_app.rules.checks import _check_store, check_action_response, check_writes
 from hagent_app.rules.context import RuleFailure, recent_invocations
+from hagent_app.rules.python import ScriptDeclined, run_script, script_input
 from hagent_app.rules.spec import (
     ActionResponseItem,
     ContextItem,
     DecisionAction,
     HistoryItem,
     InvocationHistoryItem,
+    PythonAction,
     RuleSpec,
     StoreFileItem,
     TemplateAction,
@@ -465,6 +471,25 @@ class DryRunEvaluator:
                 msg = "the action declined"
                 raise _Declined(msg)
             variables["output"] = parse_result(text)
+        elif isinstance(spec.action, PythonAction):
+            try:
+                document = script_input(
+                    source=past.source,
+                    inputs=variables["inputs"],
+                    data=variables["data"],
+                    context=context,
+                    now=engine.clock.now(),
+                )
+                variables["output"] = await run_script(
+                    ctx.agent.id,
+                    ctx.definition,
+                    executor.env,
+                    spec.action,
+                    document,
+                )
+            except ScriptDeclined as err:
+                msg = f"python: {err}"
+                raise _Declined(msg) from err
         else:
             answers = await self._decide(
                 ctx.agent, spec.action, variables, past, case, live=live_decisions

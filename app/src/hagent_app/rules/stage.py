@@ -10,7 +10,8 @@
 4. If the rule has a cache and a fresh entry for the same key values, return
    the cached result. The action and the writes do not run.
 5. Collect the context items (``rules/context.py``).
-6. Run the action: render the template, or send one decision request.
+6. Run the action: render the template, send one decision request, or run
+   the script in the code sandbox (``rules/python.py``).
 7. Render the result template. ``decline`` passes the invocation to an
    agent turn.
 8. Check every write again, then make each write through the tool executor,
@@ -19,7 +20,9 @@
 
 A rule that fails records an error, and the router starts an agent turn
 (design section 18). A decision call that fails after the retries makes the
-rule decline.
+rule decline. A script that fails makes the rule decline too. The decline
+reason goes to the statistics of the rule version and to the invocation
+record (``RuleOutcome.detail``).
 """
 
 from __future__ import annotations
@@ -55,10 +58,12 @@ from hagent_app.router.retry import RetryPolicy, retryable
 from hagent_app.router.rules import NO_RULE_MATCHED, RuleOutcome, RuleRequest
 from hagent_app.rules.checks import check_writes
 from hagent_app.rules.context import ContextCollector, RuleFailure
+from hagent_app.rules.python import ScriptDeclined, run_script, script_input
 from hagent_app.rules.spec import (
     ChoiceSpec,
     DecisionAction,
     Include,
+    PythonAction,
     RuleSpec,
     ScoreSpec,
     TemplateAction,
@@ -279,6 +284,7 @@ class RuleEngine:
             rule_id=rule.id,
             rule_version=rule.version,
             reason="rule_error",
+            detail=error,
         )
 
     async def _cost(self, invocation_id: str) -> int:
@@ -296,7 +302,12 @@ class RuleEngine:
             await self._store.record(
                 rule.id,
                 rule.version,
-                RuleRun(matched=True, declined=True, cost_pusd=cost),
+                RuleRun(
+                    matched=True,
+                    declined=True,
+                    decline_reason=str(err),
+                    cost_pusd=cost,
+                ),
             )
             _LOG.debug("rule %s v%d declined: %s", rule.id, rule.version, err)
             return RuleOutcome(
@@ -304,6 +315,7 @@ class RuleEngine:
                 rule_id=rule.id,
                 rule_version=rule.version,
                 reason="declined",
+                detail=str(err),
             )
         except (RuleFailure, TemplateError, ScopeDeniedError) as err:
             cost = await self._cost(request.invocation_id) - before
@@ -386,18 +398,8 @@ class RuleEngine:
             "data": request.request.turn_data,
             "context": context,
         }
-        if isinstance(spec.action, TemplateAction):
-            text = await engine.render(spec.action.template, variables)
-            if text == DECLINE:
-                msg = "the action declined"
-                raise _Declined(msg)
-            output: Any = parse_result(text)
-            variables["output"] = output
-        else:
-            answers = await self._decide(request.agent, spec.action, variables)
-            output = answers
-            variables["output"] = answers
-            variables["answers"] = answers
+        output = await self._action(spec, run, variables)
+        variables["output"] = output
 
         if spec.result is not None:
             text = await engine.render(spec.result, variables)
@@ -438,6 +440,40 @@ class RuleEngine:
             while len(self._cache) > self._max_cache:
                 self._cache.popitem(last=False)
         return _Answer(result)
+
+    async def _action(
+        self, spec: RuleSpec, run: _Run, variables: dict[str, Any]
+    ) -> Any:
+        """Run the action and return its output. Raise ``_Declined``."""
+        request, engine = run.request, run.engine
+        if isinstance(spec.action, TemplateAction):
+            text = await engine.render(spec.action.template, variables)
+            if text == DECLINE:
+                msg = "the action declined"
+                raise _Declined(msg)
+            return parse_result(text)
+        if isinstance(spec.action, PythonAction):
+            try:
+                document = script_input(
+                    source=request.request.source,
+                    inputs=variables["inputs"],
+                    data=variables["data"],
+                    context=variables["context"],
+                    now=engine.clock.now(),
+                )
+                return await run_script(
+                    request.agent.id,
+                    request.agent.definition,
+                    run.executor.env,
+                    spec.action,
+                    document,
+                )
+            except ScriptDeclined as err:
+                msg = f"python: {err}"
+                raise _Declined(msg) from err
+        answers = await self._decide(request.agent, spec.action, variables)
+        variables["answers"] = answers
+        return answers
 
     async def _decide(
         self, agent: Agent, action: DecisionAction, variables: Mapping[str, Any]

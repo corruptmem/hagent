@@ -62,6 +62,7 @@ class RuleRun:
     declined: bool = False
     cache_hit: bool = False
     error: str | None = None
+    decline_reason: str | None = None
     cost_pusd: int = 0
 
 
@@ -388,6 +389,12 @@ class RuleStore:
                         " WHERE rule_id = ? AND version = ?",
                         (run_.error[:2000], now, rule_id, version),
                     )
+                if run_.decline_reason is not None:
+                    conn.execute(
+                        "UPDATE rule_stats SET last_decline = ?, last_decline_at = ?"
+                        " WHERE rule_id = ? AND version = ?",
+                        (run_.decline_reason[:2000], now, rule_id, version),
+                    )
 
         await self._database().run(run)
 
@@ -549,4 +556,6 @@ def _stats_data(row: sqlite3.Row) -> dict[str, Any]:
         "last_used_at": row["last_used_at"],
         "last_error": row["last_error"],
         "last_error_at": row["last_error_at"],
+        "last_decline": row["last_decline"],
+        "last_decline_at": row["last_decline_at"],
     }

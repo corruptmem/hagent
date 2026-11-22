@@ -11,6 +11,8 @@ Checks at create time:
 - The spec validates against ``RuleSpec``. Unknown keys fail.
 - Each template is in the supported subset (``check_template``).
 - A decision action needs a decision model in the definition.
+- A python action needs ``tools.sandbox`` in the definition
+  (``sandbox_off``) and a sandbox that works (``sandbox_unavailable``).
 - A ``history`` item names entities in the read scope.
 - An ``action_response`` item names a service that only returns data, and
   the call passes ``check_service_call`` and needs no approval.
@@ -25,10 +27,12 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from hagent_app.rules.python import sandbox_problem
 from hagent_app.rules.spec import (
     ActionResponseItem,
     DecisionAction,
     HistoryItem,
+    PythonAction,
     RuleSpec,
     StoreFileItem,
     WriteSpec,
@@ -81,6 +85,10 @@ def check_rule_spec(ctx: ToolContext, env: ToolEnv, spec: Any) -> dict[str, Any]
         raise ScopeDeniedError(
             "no_decision_model", "a decision action needs models.decision"
         )
+    if isinstance(rule.action, PythonAction):
+        problem = sandbox_problem(ctx.definition, env)
+        if problem is not None:
+            raise ScopeDeniedError(*problem)
     for item in rule.context:
         if isinstance(item, HistoryItem):
             check_read(scope_of(ctx, env), item.entity_ids)

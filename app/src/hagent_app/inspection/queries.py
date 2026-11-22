@@ -22,7 +22,7 @@ from hagent_app.scheduler.redact import redact
 _LIST_COLUMNS = (
     "id, agent_id, source, source_key, conversation_id, dry_run, created_at,"
     " started_at, finished_at, status, path, fallback_reason, error_code,"
-    " agent_version, rule_id, rule_version, turn_id, cost_pusd"
+    " agent_version, rule_id, rule_version, rule_detail, turn_id, cost_pusd"
 )
 _TOKENS = ("input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens")
 # The token types that the price table prices, and their rate columns.

@@ -23,6 +23,10 @@ around the launcher:
   and a run never overlap, and two runs of one workspace never overlap.
 - **Probe**: at start, the service runs one tiny command. The result tells
   the UI and the tool whether the sandbox works on this system.
+- **Scratch runs**: a rule script (design section 10.8) runs in a new empty
+  folder under ``sandbox-rules`` instead of the agent workspace. The folder
+  belongs to the outer UID of the agent, has a small quota, and goes away
+  after the run. The service removes left-over folders at start.
 """
 
 from __future__ import annotations
@@ -34,6 +38,7 @@ import os
 import platform
 import shutil
 import stat
+import uuid
 from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
@@ -78,6 +83,13 @@ UID_MAX = 299_999
 # user, and the chain sets no process limit.
 SAME_UID_ENV = "HAGENT_SANDBOX_SAME_UID"
 PROBE_DIR = "sandbox-probe"
+# The parent of the scratch folders of rule scripts (design section 10.8).
+SCRATCH_DIR = "sandbox-rules"
+# The quota and the entry limit of one scratch folder. Rule scripts get
+# their data on stdin and give their result on stdout; files are for
+# temporary use only. /tmp (64 MiB) is also there.
+SCRATCH_QUOTA_BYTES = 16 * 1024 * 1024
+SCRATCH_MAX_ENTRIES = 100
 PROBE_TEXT = "hagent-sandbox-ok"
 # The most entries in each list of changed files.
 MAX_CHANGED = 200
@@ -371,6 +383,32 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def _remove_entry(parent: Path, name: str) -> bool:
+    """Remove ``name`` in ``parent``. Follow no symlink. Return True if done.
+
+    ``shutil.rmtree`` with ``dir_fd`` works on descriptors and follows no
+    symlink. An error leaves the entry and returns False.
+    """
+    try:
+        parent_fd = os.open(parent, _DIR_FLAGS)
+    except OSError:
+        return False
+    try:
+        info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        if stat.S_ISDIR(info.st_mode):
+            shutil.rmtree(name, dir_fd=parent_fd)
+        else:
+            os.unlink(name, dir_fd=parent_fd)
+    except FileNotFoundError:
+        return False
+    except OSError as err:
+        _LOG.warning("cannot remove %s/%s: %s", parent, name, err)
+        return False
+    finally:
+        os.close(parent_fd)
+    return True
+
+
 def _text(data: bytes) -> str:
     return data.decode("utf-8", errors="replace")
 
@@ -546,7 +584,7 @@ class Sandbox:
         while len(self._runs) > _MAX_COUNTED:
             self._runs.popitem(last=False)
 
-    async def run(
+    async def run(  # noqa: PLR0913 - keyword-only options
         self,
         workspace: AgentWorkspace,
         limits: EffectiveLimits,
@@ -554,10 +592,17 @@ class Sandbox:
         code: str,
         *,
         invocation_id: str | None = None,
+        stdin: bytes | None = None,
+        count: bool = True,
     ) -> dict[str, Any]:
-        """Run code in the workspace of an agent. Return the tool result."""
+        """Run code in the workspace of an agent. Return the tool result.
+
+        ``stdin`` goes to the standard input of the code. ``count`` False
+        leaves the run out of the runs of the invocation (scratch runs).
+        """
         self.require_available()
-        self._count(invocation_id)
+        if count:
+            self._count(invocation_id)
         root = workspace.root
         async with workspace.lock:
             workspace.workspace  # noqa: B018 - creates the folder
@@ -635,6 +680,7 @@ class Sandbox:
                 code=code,
                 watch=watch,
                 watch_seconds=WATCH_SECONDS,
+                stdin=stdin,
             )
             after, complete = await asyncio.to_thread(
                 snapshot, root, 2 * max_entries + 1
@@ -644,6 +690,65 @@ class Sandbox:
                 await asyncio.to_thread(give_to, root, uid)
         workspace.changed()
         return self._result(workspace, result, before, after, complete=complete)
+
+    # ------------------------------------------------------------ scratch
+
+    @property
+    def scratch_root(self) -> Path:
+        """The parent folder of the scratch folders."""
+        return self._data_dir / SCRATCH_DIR
+
+    def clear_scratch(self) -> int:
+        """Remove the scratch folders that a stopped app left. Return the count.
+
+        Call it at start only, before any scratch run.
+        """
+        root = self.scratch_root
+        try:
+            names = os.listdir(root)  # noqa: PTH208 - names only
+        except FileNotFoundError:
+            return 0
+        count = 0
+        for name in names:
+            if _remove_entry(root, name):
+                count += 1
+        return count
+
+    async def run_scratch(
+        self,
+        agent_id: str,
+        limits: EffectiveLimits,
+        language: Language,
+        code: str,
+        *,
+        stdin: bytes | None = None,
+    ) -> dict[str, Any]:
+        """Run code in a new empty folder that belongs to the agent's UID.
+
+        The agent workspace is not visible. The run does not hold the
+        workspace lock and does not count as a run of the invocation. The
+        folder goes away after the run, also when the run fails. Every
+        other part of a run (UID, limits, quota watch, disk guard) is the
+        same as in ``run``.
+        """
+        self.require_available()
+        root = self.scratch_root
+        folder = root / f"{agent_id}-{uuid.uuid4().hex}"
+        workspace = AgentWorkspace(
+            agent_id,
+            folder,
+            SCRATCH_QUOTA_BYTES,
+            asyncio.Lock(),
+            max_entries=SCRATCH_MAX_ENTRIES,
+        )
+        try:
+            return await self.run(
+                workspace, limits, language, code, stdin=stdin, count=False
+            )
+        finally:
+            removed = await asyncio.to_thread(_remove_entry, root, folder.name)
+            if not removed and folder.exists():
+                _LOG.warning("cannot remove the scratch folder %s", folder)
 
     def _over_quota(self, workspace: AgentWorkspace, used: int) -> dict[str, Any]:
         raise WorkspaceError(

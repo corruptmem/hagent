@@ -11,7 +11,7 @@ Spec parts:
 - ``context``: data that the runtime collects before the action runs
   (design section 10.5). Each item has a name. Templates read it as
   ``context.<name>``.
-- ``action``: a ``template`` action or a ``decision`` action.
+- ``action``: a ``template``, ``decision`` or ``python`` action.
 - ``result``: a template that builds the final result. It can render
   ``decline``. Without it, the result is the action output.
 - ``writes``: service calls on output entities, with data templates.
@@ -189,7 +189,50 @@ class DecisionAction(_Spec):
         return self
 
 
-Action = Annotated[TemplateAction | DecisionAction, Field(discriminator="type")]
+# The most characters of a rule script (as ``sandbox.run``).
+MAX_SCRIPT = 100_000
+# The rule defaults of the time limits. A rule answers on the fast path of
+# the router, so its default is lower than the sandbox default (60 s).
+PYTHON_WALL_SECONDS = 10
+PYTHON_CPU_SECONDS = 10
+
+
+class PythonLimits(_Spec):
+    """Limits of one rule script run (design section 10.8).
+
+    Each value can only lower the sandbox limits of the agent. Without a
+    value, ``wall_seconds`` and ``cpu_seconds`` use the rule defaults (10 s),
+    and the others use the sandbox limits.
+    """
+
+    wall_seconds: Annotated[int, Field(ge=1, le=600)] | None = None
+    cpu_seconds: Annotated[int, Field(ge=1, le=600)] | None = None
+    memory_mb: Annotated[int, Field(ge=256, le=8192)] | None = None
+    output_kb: Annotated[int, Field(ge=1, le=1024)] | None = None
+
+
+class PythonAction(_Spec):
+    """A Python script in the code sandbox (design section 10.8).
+
+    The script reads one JSON document on stdin and prints one JSON
+    document on stdout. That document is the action output.
+    """
+
+    type: Literal["python"]
+    script: Annotated[str, StringConstraints(min_length=1, max_length=MAX_SCRIPT)]
+    limits: PythonLimits | None = None
+
+    @model_validator(mode="after")
+    def _not_blank(self) -> Self:
+        if not self.script.strip():
+            msg = "the script is empty"
+            raise ValueError(msg)
+        return self
+
+
+Action = Annotated[
+    TemplateAction | DecisionAction | PythonAction, Field(discriminator="type")
+]
 
 
 # --------------------------------------------------------- writes and more
