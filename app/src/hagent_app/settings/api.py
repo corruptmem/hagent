@@ -21,6 +21,7 @@ from hagent_app.providers.decisions import DEFAULT_DECISION_MODELS
 from hagent_app.settings.keys import KeyFormatError, check_key, hint
 from hagent_app.settings.model import (
     DEFAULT_TOOL_RESULT_THRESHOLD_CHARS,
+    DEFAULT_WORKSPACE_MAX_ENTRIES,
     DEFAULT_WORKSPACE_QUOTA_MB,
     SETTING_NAMES,
     USER_ID,
@@ -113,6 +114,7 @@ def settings_view(component: SettingsComponent) -> dict[str, Any]:
             "summary_instructions": DEFAULTS["summary_instructions"],
             "workspace_quota_mb": DEFAULT_WORKSPACE_QUOTA_MB,
             "tool_result_threshold_chars": DEFAULT_TOOL_RESULT_THRESHOLD_CHARS,
+            "workspace_max_entries": DEFAULT_WORKSPACE_MAX_ENTRIES,
             "default_cache_lifetime": base.default_cache_lifetime,
             "cache_lifetime_overrides": dict(base.cache_lifetime_overrides),
         },

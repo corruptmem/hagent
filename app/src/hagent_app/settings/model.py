@@ -40,6 +40,8 @@ DEFAULT_WORKSPACE_QUOTA_MB = 100
 # The default size in characters above which the runtime summarises a tool
 # result and keeps the full result in a workspace file (design section 13.6).
 DEFAULT_TOOL_RESULT_THRESHOLD_CHARS = 4_000
+# The default limit of entries (files and folders) in one agent workspace.
+DEFAULT_WORKSPACE_MAX_ENTRIES = 10_000
 
 # The names of the settings in SettingsPatch, in display order.
 SETTING_NAMES = (
@@ -55,6 +57,7 @@ SETTING_NAMES = (
     "summary_instructions",
     "workspace_quota_mb",
     "tool_result_threshold_chars",
+    "workspace_max_entries",
 )
 
 Usd = Annotated[float, Field(ge=0, le=10000, allow_inf_nan=False)]
@@ -181,6 +184,7 @@ class SettingsPatch(_Strict):
     tool_result_threshold_chars: Annotated[int, Field(ge=500, le=1_000_000)] | None = (
         None
     )
+    workspace_max_entries: Annotated[int, Field(ge=100, le=1_000_000)] | None = None
 
     @model_validator(mode="after")
     def _check(self) -> SettingsPatch:

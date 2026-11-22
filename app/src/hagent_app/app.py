@@ -118,7 +118,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # One analysis workspace for each agent (task-35). It removes the
     # folder when the agent is deleted.
     workspaces = WorkspacesComponent(
-        http.events, default_quota_mb=settings.workspace_quota_mb
+        http.events,
+        default_quota_mb=settings.workspace_quota_mb,
+        max_entries=settings.workspace_max_entries,
     )
     tools.workspaces = workspaces.handle
     http.add_routes(workspaces.routes())

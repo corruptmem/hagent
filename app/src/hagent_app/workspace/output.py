@@ -73,11 +73,22 @@ def require_workspace(ctx: ToolContext, env: ToolEnv) -> None:
 
 
 async def check_target(
-    ctx: ToolContext, env: ToolEnv, path: str, *, must_exist: bool = False
+    ctx: ToolContext,
+    env: ToolEnv,
+    path: str,
+    *,
+    must_exist: bool = False,
+    readable: bool = False,
 ) -> None:
-    """Check a workspace path in ``authorize``. Deny a symlink on the path."""
+    """Check a workspace path in ``authorize``. Deny a symlink on the path.
+
+    ``readable`` also denies a file with other hard links or on another
+    file system, for a call that reads the file.
+    """
     try:
-        await workspace_of(ctx, env).check(path, must_exist=must_exist)
+        await workspace_of(ctx, env).check(
+            path, must_exist=must_exist, readable=readable
+        )
     except WorkspaceError as err:
         raise ScopeDeniedError(err.code, err.message) from err
 
@@ -227,6 +238,23 @@ async def write_output(
         return {**summary, "written": False, "dry_run": True}
     result = await workspace_of(ctx, env).write_bytes(path, encoded.data)
     return {**summary, "written": True, "workspace_used_bytes": result["used_bytes"]}
+
+
+def redacted(env: ToolEnv, data: Any) -> Any:
+    """A copy of agent records for a file, with each secret replaced.
+
+    Full turns and invocation exports skip the clipping of the normal
+    view, so they pass the same redaction as the management API: action
+    IDs and approval tags always, and the link secret and the API keys
+    through the ``manage`` reader when the app runs it.
+    """
+    # The scheduler package imports the tools package.
+    from hagent_app.scheduler.redact import redact  # noqa: PLC0415 - import cycle
+
+    data = redact(data)
+    if env.manage is not None:
+        data = env.manage.redact(data)
+    return data
 
 
 def epoch_iso(value: Any) -> Any:

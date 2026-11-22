@@ -10,5 +10,6 @@
   "review_prompt",
   "summary_instructions",
   "tool_result_threshold_chars",
+  "workspace_max_entries",
   "workspace_quota_mb"
 ]

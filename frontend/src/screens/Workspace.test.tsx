@@ -24,6 +24,7 @@ const LISTING: WorkspaceListing = {
   truncated: false,
   used_bytes: 2048,
   quota_bytes: 100 * 1024 * 1024,
+  max_entries: 10000,
   quota_mb: 100,
   quota_source: "settings",
 };

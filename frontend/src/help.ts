@@ -345,6 +345,10 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     label: "Default summary threshold (characters)",
     help: "The summary threshold of each agent whose definition sets none. A tool result larger than this gets a summary, and the full result goes to a file in the workspace of the agent. The hard limit of the app options caps it. Empty: 4,000 characters.",
   },
+  workspace_max_entries: {
+    label: "Workspace entry limit",
+    help: "The maximum number of files and folders in one agent workspace, 100 to 1,000,000. A write that would pass the limit fails and writes nothing. The limit also keeps the size check of each write fast. Empty: 10,000.",
+  },
   agent_daily_budget_usd: {
     label: "Default agent budget (USD per day)",
     help: "The daily budget of each agent whose definition sets no budget. Empty: the value of the app options.",

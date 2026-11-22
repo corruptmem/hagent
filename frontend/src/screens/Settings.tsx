@@ -98,6 +98,7 @@ export function Settings() {
           <WorkspaceQuota
             key={JSON.stringify([
               settings.data.settings.workspace_quota_mb,
+              settings.data.settings.workspace_max_entries,
               settings.data.settings.tool_result_threshold_chars,
             ])}
             data={settings.data}
@@ -156,6 +157,7 @@ const SETTING_NAMES: readonly SettingName[] = [
   "default_cache_lifetime",
   "cache_lifetime_overrides",
   "workspace_quota_mb",
+  "workspace_max_entries",
   "tool_result_threshold_chars",
 ];
 
@@ -740,13 +742,20 @@ function WorkspaceQuota({ data }: { data: SettingsResponse }) {
   const [quota, setQuota] = useState(
     numberText(data.settings.workspace_quota_mb),
   );
+  const [entries, setEntries] = useState(
+    numberText(data.settings.workspace_max_entries),
+  );
   const [threshold, setThreshold] = useState(
     numberText(data.settings.tool_result_threshold_chars),
   );
   return (
     <FormSection
       legend={SECTION.workspace.title}
-      paths={["workspace_quota_mb", "tool_result_threshold_chars"]}
+      paths={[
+        "workspace_quota_mb",
+        "workspace_max_entries",
+        "tool_result_threshold_chars",
+      ]}
     >
       <p className="help">{SECTION.workspace.intro}</p>
       <Field
@@ -764,6 +773,24 @@ function WorkspaceQuota({ data }: { data: SettingsResponse }) {
           value={quota}
           onChange={(e) => {
             setQuota(e.target.value);
+          }}
+        />
+      </Field>
+      <Field
+        path="workspace_max_entries"
+        {...fieldProps(text("workspace_max_entries"))}
+      >
+        <input
+          id="workspace_max_entries"
+          aria-describedby={helpId("workspace_max_entries")}
+          type="number"
+          min={100}
+          max={1000000}
+          step="1"
+          placeholder={String(data.defaults.workspace_max_entries)}
+          value={entries}
+          onChange={(e) => {
+            setEntries(e.target.value);
           }}
         />
       </Field>
@@ -794,6 +821,7 @@ function WorkspaceQuota({ data }: { data: SettingsResponse }) {
         onClick={() => {
           patch.mutate({
             workspace_quota_mb: quota.trim() ? Number(quota) : null,
+            workspace_max_entries: entries.trim() ? Number(entries) : null,
             tool_result_threshold_chars: threshold.trim()
               ? Number(threshold)
               : null,
