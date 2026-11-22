@@ -83,6 +83,10 @@
     },
     "workspace": {
       "quota_mb": null
+    },
+    "tool_results": {
+      "summaries": true,
+      "threshold_chars": null
     }
   },
   "prompts": {

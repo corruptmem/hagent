@@ -313,7 +313,9 @@ async def test_recall_goes_after_history_and_before_the_invocation(
 
 
 async def test_large_tool_result_is_cut_and_kept_in_full(h: Harness) -> None:
-    agent = await make_agent(h, main=True)
+    # Task-37: the model receives a summary and the path of a workspace file
+    # with the full result. test_tool_results.py tests the details.
+    agent = await make_agent(h, main=True, models=TWO_MODELS)
     assert agent.private_store is not None
     set_store(h)
     chat = Script(
@@ -329,7 +331,7 @@ async def test_large_tool_result_is_cut_and_kept_in_full(h: Harness) -> None:
     result = await run.run_turn(agent, TurnInput("invoke", now=NOW))
     assert result.ok, result.error
 
-    # The model saw at most the limit, with a marker.
+    # The model saw at most the limit: a summary with the file path.
     returns = [
         p
         for m in chat.calls[1].messages
@@ -338,9 +340,10 @@ async def test_large_tool_result_is_cut_and_kept_in_full(h: Harness) -> None:
     ]
     [seen] = returns
     assert isinstance(seen.content, str)
-    assert seen.content.startswith('{"ok": true')
-    assert "[cut: the result has" in seen.content
-    assert len(seen.content) < 700
+    assert seen.content.startswith("[Large tool result.")
+    assert f"tool-results/{result.turn_id}/" in seen.content
+    assert "SUMMARY" in seen.content
+    assert len(seen.content) <= 500
 
     # History keeps the full result.
     record = await TurnHistory(h.db).get(result.turn_id)
@@ -354,7 +357,8 @@ async def test_large_tool_result_is_cut_and_kept_in_full(h: Harness) -> None:
 
 
 async def test_in_turn_compaction_clears_old_tool_results(h: Harness) -> None:
-    agent = await make_agent(h, main=True)
+    # Without summaries, the model sees each result up to the hard limit.
+    agent = await make_agent(h, main=True, tool_results__summaries=False)
     assert agent.private_store is not None
     set_store(h)
     args = {"store_id": agent.private_store.id, "path": "big.md"}
@@ -1289,6 +1293,7 @@ async def test_read_turn_returns_the_full_turn_with_clipped_results(
         main=True,
         tools__ha__level="control",
         tools__ha__scope={"areas": ["kitchen"]},
+        tool_results__summaries=False,
     )
     assert agent.private_store is not None
     set_store(h)

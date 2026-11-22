@@ -123,6 +123,14 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Workspace quota (MiB)",
     help: "The most data that the workspace of the agent can hold. A write that would pass the quota fails and writes nothing. Empty: the default workspace quota of the settings. 1 to 100,000.",
   },
+  "tool_results.summaries": {
+    label: "Summarise large tool results",
+    help: "On: when a tool result is larger than the threshold, the app saves the full result as a file in the workspace of the agent, under tool-results/. The agent receives a summary with the file path, the size and the structure. The summary model writes the summary, and the cost counts against the agent budget. If the budget does not allow it, the app writes a short structural summary itself. Off: the agent receives each result in full, up to the hard limit of the app options. In both cases a tool call can ask for the full result or for the file only.",
+  },
+  "tool_results.threshold_chars": {
+    label: "Summary threshold (characters)",
+    help: "A tool result larger than this many characters gets a summary and a workspace file. Empty: the default threshold of the settings. The hard limit of the app options (8,000 characters by default) caps it. 500 to 1,000,000.",
+  },
   "tools.ha.level": {
     label: "Home Assistant access",
     help: "none: no HA tools. The agent sees only its inputs, and can set its outputs. read: read the states, history and statistics of the entities in the scope, and find entities by description. control: read, and call services on the entities in the scope. admin: full access to all of HA, also changes to automations, scripts, helpers, scenes and dashboards. admin has no scope, because an automation runs with full rights. A change starts a new history epoch.",
@@ -333,6 +341,10 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     label: "Default workspace quota (MiB)",
     help: "The quota of each agent workspace whose definition sets no quota. A write that would pass the quota fails and writes nothing. Empty: 100 MiB.",
   },
+  tool_result_threshold_chars: {
+    label: "Default summary threshold (characters)",
+    help: "The summary threshold of each agent whose definition sets none. A tool result larger than this gets a summary, and the full result goes to a file in the workspace of the agent. The hard limit of the app options caps it. Empty: 4,000 characters.",
+  },
   workspace_max_entries: {
     label: "Workspace entry limit",
     help: "The maximum number of files and folders in one agent workspace, 100 to 1,000,000. A write that would pass the limit fails and writes nothing. The limit also keeps the size check of each write fast. Empty: 10,000.",
@@ -470,7 +482,7 @@ export const SETTINGS_SECTIONS = {
   workspace: {
     title: "Workspaces",
     intro:
-      "Each agent with the workspace tool group has a private folder for data files. The folder is under the app data folder. The app deletes it when you delete the agent.",
+      "Each agent has a private folder for data files. The folder is under the app data folder. The app deletes it when you delete the agent. The app also saves the full result of a large tool call there, and gives the agent a summary.",
   },
   history: {
     title: "Settings history",

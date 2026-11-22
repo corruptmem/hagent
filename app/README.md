@@ -627,8 +627,14 @@ Dry runs read the epoch but never write. Cancelled turns write no entry.
 ### Tool calls, limits and compaction
 
 - Each tool call goes to `ToolExecutor.execute`. History keeps the full
-  result. The model receives at most `tool_result_max_chars` characters,
-  with a marker.
+  result. The model receives at most `tool_result_max_chars` characters
+  (the hard limit).
+- `ToolResultLimits` (`turns/tool_results.py`) handles a large result. It
+  writes the full result to `tool-results/<turn ID>/` in the agent
+  workspace, and gives the model a summary of the summary model (purpose
+  `tool_summary`), or a structural summary if that call fails. The reserved
+  argument `result_mode` (`auto`, `full`, `file`) of each model tool changes
+  this for one call. Design section 13.6 has the rules.
 - `UsageLimits` applies `budget.max_tool_calls` and `budget.max_tokens`.
   The executor never runs more calls than the limit.
 - `Caching` adds provider cache markers. `WarnOnCacheBusts` warns when the
