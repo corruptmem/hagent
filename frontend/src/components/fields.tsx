@@ -8,6 +8,7 @@ import type {
 import { PROVIDERS } from "../api/types";
 import { ModifiedMark } from "./defaults";
 import { useDefault } from "./defaultsContext";
+import { helpId } from "./helpProps";
 
 interface FieldProps {
   path: string;
@@ -47,7 +48,7 @@ export function Field({
       ) : null}
       {children}
       {help || state ? (
-        <small className="help">
+        <small className="help" id={helpId(path)}>
           {help}
           {help && state ? " " : null}
           {state ? `Default: ${state.defaultText}.` : null}
@@ -80,6 +81,7 @@ export function TextInput({
     <textarea
       id={path}
       data-path={path}
+      aria-describedby={helpId(path)}
       rows={8}
       value={value}
       disabled={disabled}
@@ -91,6 +93,7 @@ export function TextInput({
     <input
       id={path}
       data-path={path}
+      aria-describedby={helpId(path)}
       type="text"
       value={value}
       disabled={disabled}
@@ -128,6 +131,7 @@ export function OptionalNumberInput({
     <input
       id={path}
       data-path={path}
+      aria-describedby={helpId(path)}
       type="number"
       step={step}
       min={min}
@@ -171,6 +175,7 @@ export function NumberInput({
     <input
       id={path}
       data-path={path}
+      aria-describedby={helpId(path)}
       type="number"
       step={step}
       min={min}
@@ -194,12 +199,18 @@ export function Select<T extends string>({
   value,
   onChange,
   options,
+  labels,
   disabled = false,
-}: Common<T> & { options: readonly T[] }) {
+}: Common<T> & {
+  options: readonly T[];
+  /** The text of each option. Default: the value. */
+  labels?: Partial<Record<T, string>>;
+}) {
   return (
     <select
       id={path}
       data-path={path}
+      aria-describedby={helpId(path)}
       value={value}
       disabled={disabled}
       onChange={(e) => {
@@ -208,7 +219,7 @@ export function Select<T extends string>({
     >
       {options.map((o) => (
         <option key={o} value={o}>
-          {o}
+          {labels?.[o] ?? o}
         </option>
       ))}
     </select>
@@ -230,6 +241,7 @@ export function Checkbox({
         id={path}
         data-path={path}
         type="checkbox"
+        aria-describedby={state || help ? helpId(path) : undefined}
         checked={value}
         disabled={disabled}
         onChange={(e) => {
@@ -248,7 +260,7 @@ export function Checkbox({
     >
       {box}
       {state ? <ModifiedMark state={state} name={label} /> : null}
-      <small className="help">
+      <small className="help" id={helpId(path)}>
         {help}
         {help && state ? " " : null}
         {state ? <>Default: {state.defaultText}.</> : null}
@@ -276,6 +288,7 @@ export function JsonField({
       <textarea
         id={path}
         data-path={path}
+        aria-describedby={helpId(path)}
         className="json"
         rows={6}
         value={text}
@@ -308,9 +321,15 @@ export function ModelField({
   path,
   value,
   onChange,
+  label,
   optional = false,
   emptyLabel = "Not set",
-}: Common<ModelRef | null> & { optional?: boolean; emptyLabel?: string }) {
+}: Common<ModelRef | null> & {
+  /** The field name in the control names, for example "Chat model". */
+  label: string;
+  optional?: boolean;
+  emptyLabel?: string;
+}) {
   const enabled = value !== null;
   return (
     <div className="model" data-path={path}>
@@ -318,7 +337,8 @@ export function ModelField({
         <label className="checkbox">
           <input
             type="checkbox"
-            aria-label={`${path}: set`}
+            aria-label={`${label}: set`}
+            aria-describedby={helpId(path)}
             checked={enabled}
             onChange={(e) => {
               onChange(
@@ -334,7 +354,8 @@ export function ModelField({
           <select
             id={path}
             data-path={`${path}.provider`}
-            aria-label={`${path}.provider`}
+            aria-label={`${label}: provider`}
+            aria-describedby={helpId(path)}
             value={value.provider}
             onChange={(e) => {
               onChange({
@@ -352,7 +373,8 @@ export function ModelField({
           <input
             type="text"
             data-path={`${path}.model`}
-            aria-label={`${path}.model`}
+            aria-label={`${label}: model name`}
+            aria-describedby={helpId(path)}
             placeholder="Model name"
             value={value.model}
             onChange={(e) => {
@@ -397,7 +419,7 @@ export function PromptField({
         value={own ? value : (inherited?.text ?? "")}
         readOnly={!own}
         disabled={disabled}
-        aria-describedby={`${path}-source`}
+        aria-describedby={`${path}-source ${helpId(path)}`}
         onChange={(e) => {
           onChange(e.target.value);
         }}

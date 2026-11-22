@@ -1,0 +1,715 @@
+/**
+ * All help text of the management UI (task-28).
+ *
+ * Each label, help text, example, screen introduction and column
+ * explanation comes from this module, so that a person can review and
+ * change the text in one place. The text follows docs/design.md and
+ * docs/api.md, in ASD-STE100 style: short sentences, active voice, one
+ * idea in each sentence.
+ *
+ * Rules:
+ * - A field help text says what the setting does, and what happens when it
+ *   is on or off. The form adds "Default: <value>." from the defaults, so
+ *   the text does not repeat the default. The store fields have no
+ *   defaults context, so their text states the default.
+ * - A field that takes JSON, a cron expression, an entity list or a scope
+ *   has an `example`.
+ * - Never write personal names, real entity IDs or details of a home. Use
+ *   placeholders such as `light.<room>`.
+ *
+ * `src/help.test.tsx` fails when a definition field or a setting has no
+ * entry here.
+ */
+
+/** The text of one form field. */
+export interface FieldText {
+  /** The visible label. An empty label hides it (the control has its own). */
+  label: string;
+  /** The field name in the reset button and the dialogs. */
+  name?: string;
+  /** What the setting does, and the effect of each value. */
+  help: string;
+  /** A valid value, shown as code after the help text. */
+  example?: string;
+}
+
+/** The text of one choice in a select. */
+export type OptionText = Record<string, string>;
+
+// ------------------------------------------------------------- definition
+
+/**
+ * The fields of the agent definition form, keyed by the definition path
+ * (design section 7.1, docs/api.md "Agent definition"). The paths are the
+ * API field names. They never change for a label.
+ */
+export const DEFINITION_FIELDS: Record<string, FieldText> = {
+  name: {
+    label: "Name",
+    help: "The name of the agent in hagent and on its HA device. It must be unique among the agents. Use 1 to 64 characters.",
+  },
+  instructions: {
+    label: "Instructions",
+    help: "What the agent is for and how it must work, in plain text. The agent reads this text in each turn. A change starts a new history epoch and queues one review turn. A history epoch is one part of the agent history. When an epoch starts, the summary model writes a summary of the old history, and that call costs money.",
+  },
+  "models.chat": {
+    label: "Chat model",
+    help: "The model for the agent turns of all sources. Review turns use the review model when it is set. Select the provider and type the model name.",
+    example: "openai · gpt-5-mini",
+  },
+  "models.decision": {
+    label: "Decision model (for rules)",
+    help: "A model that returns typed answers with probabilities, not text. Only rules with a decision action use it. When it is not set, the agent cannot make a decision rule. A change of decision model needs a new backtest, because the probabilities differ between models.",
+    example: "openai · gpt-6-luna",
+  },
+  "models.summary": {
+    label: "Summary model",
+    help: "The model that writes the summary of the old history when a new epoch starts. A low-cost model is usually sufficient. When it is not set, the agent uses the chat model.",
+  },
+  "models.review": {
+    label: "Review model",
+    help: "The model for review turns. Use it to give reviews a stronger model than the frequent turns. When it is not set, review turns use the chat model.",
+  },
+  "models.cache_lifetime": {
+    label: "Prompt cache lifetime",
+    help: "How long the provider keeps the prompt cache of the chat model. A longer lifetime keeps the cache warm between runs, but a cache write can cost more. The list shows only the lifetimes that the chat model supports, with the price effect of each. When it is not set, the agent uses the default cache lifetime of the settings, if the chat model supports it. Else the provider default applies. The summary and review models use the same lifetime where they support it.",
+  },
+  "inputs.entities": {
+    label: "Input entities",
+    help: "Entities whose current states go into every invocation of the agent. Rule templates can read them too, also when the agent has no HA access. Type a name or an entity ID, then select it.",
+    example: "sensor.<room>_temperature, binary_sensor.<room>_window",
+  },
+  "inputs.devices": {
+    label: "Input devices",
+    help: "Devices whose entities go into every invocation of the agent, as input entities do. Type a device name, then select it.",
+    example: "<device name>",
+  },
+  outputs: {
+    label: "Output entities (the agent can set them)",
+    help: "Entities that the agent can set, with a tool call in a turn or with the writes of a rule. This works at every HA access level, also at none. Each call must use a service of the same domain as the entity, for example light.turn_on for a light. Indirect services such as script services are not permitted. An agent with outputs cannot use the parallel mode.",
+    example: "light.<room>, climate.<room>",
+  },
+  "result.type": {
+    label: "Result type",
+    help: "What the agent returns to the caller. none: no result. text: plain text. structured: a JSON object that matches the result schema.",
+  },
+  "result.schema": {
+    label: "Result schema (JSON)",
+    help: 'Only for the structured type. A JSON schema with "type": "object". The app checks each result against it. If a result does not match, the app asks the model once to correct it. Then it reports an error.',
+    example:
+      '{"type": "object", "properties": {"temperature": {"type": "number"}}, "required": ["temperature"]}',
+  },
+  "tools.self": {
+    label: "Let the agent manage its own rules and schedules",
+    help: "On: the agent can write, test, turn on and turn off its rules, and set timers, cron schedules and event subscriptions. Off: the agent has none of these tools, but its active rules, schedules and subscriptions continue to run. A change starts a new history epoch.",
+  },
+  "tools.knowledge": {
+    label: "Let the agent use its knowledge stores",
+    help: "On: the agent can list, read, search and write the attached stores, with the access of each attachment. Each turn also gets the store descriptions, an index of the store contents and the included MAIN.md files. Off: the attached stores give nothing to the prompt, and the automatic search finds nothing. A change starts a new history epoch.",
+  },
+  "tools.memory": {
+    label: "Let the agent search its history",
+    help: "On: the agent can search its full history, read one past turn in full and read its rule statistics. Off: the agent has none of these tools. The history of the current epoch still goes into each turn. A change starts a new history epoch.",
+  },
+  "tools.manage": {
+    label: "Let the agent read all hagent data",
+    help: "On: the agent can read the management data of the whole installation: every agent, its rules, history and cost, all knowledge stores, the audit log, approvals, the settings (with the API keys masked) and the HA catalogue. The HA access level does not limit these tools. Turn it on only for an agent that manages other agents.",
+  },
+  "tools.ha.level": {
+    label: "Home Assistant access",
+    help: "none: no HA tools. The agent sees only its inputs, and can set its outputs. read: read the states, history and statistics of the entities in the scope, and find entities by description. control: read, and call services on the entities in the scope. admin: full access to all of HA, also changes to automations, scripts, helpers, scenes and dashboards. admin has no scope, because an automation runs with full rights. A change starts a new history epoch.",
+  },
+  "tools.ha.scope.all": {
+    label: "All of Home Assistant",
+    help: "Only for read and control. On: the scope holds every entity. Off: the scope holds only the entities, devices, areas, floors, labels and domains below. The read and control levels need this box or at least one item in the lists. The app checks each tool call against the scope before it acts.",
+  },
+  "tools.ha.scope.entities": {
+    label: "Allowed entities",
+    help: "Entities in the scope. Only for read and control.",
+    example: "light.<room>, sensor.<room>_temperature",
+  },
+  "tools.ha.scope.devices": {
+    label: "Allowed devices",
+    help: "Devices in the scope: each entity of each device. Only for read and control. Type a device name, then select it.",
+    example: "<device name>",
+  },
+  "tools.ha.scope.areas": {
+    label: "Allowed areas",
+    help: "Areas in the scope: each entity in each area. Only for read and control. When you move an entity to another area, the scope changes too. HA then gets a notification if the scope grows.",
+    example: "kitchen, living_room",
+  },
+  "tools.ha.scope.floors": {
+    label: "Allowed floors",
+    help: "Floors in the scope: each entity on each floor. Only for read and control.",
+    example: "ground_floor",
+  },
+  "tools.ha.scope.labels": {
+    label: "Allowed labels",
+    help: "HA labels in the scope: each entity with the label. Only for read and control. A label is a quick way to give an agent a set of entities.",
+    example: "<label>, climate_control",
+  },
+  "tools.ha.scope.domains": {
+    label: "Allowed domains",
+    help: "Domains in the scope: each entity of the domain. Only for read and control.",
+    example: "light, sensor",
+  },
+  "tools.ha.services": {
+    label: "Allowed services (control access only)",
+    help: "The services that the agent can call. Only for control. Empty: each service that a target in the scope accepts, except the indirect services. Indirect services can run other actions, for example script and automation services. Name each one exactly: a wildcard such as script.* does not permit them.",
+    example: "light.turn_on, climate.set_temperature, script.<name>",
+  },
+  knowledge: {
+    label: "Attached stores",
+    help: 'The knowledge stores that the agent can use, with the access and the MAIN.md setting of each. The private store of the agent stays attached with read_write access. A change of access or of "Include MAIN.md in every turn" starts a new history epoch.',
+  },
+  "retrieval.mode": {
+    label: "Automatic search before a turn",
+    help: "off: the agent searches only when it decides to. assist: the app searches before each Assist and chat turn. all: the app searches before every agent turn. The app searches the attached stores with the text of the invocation, and adds the best results to the prompt. Rules never use this search.",
+  },
+  "retrieval.result_count": {
+    label: "Number of search results",
+    help: "The maximum number of results that the automatic search adds to the prompt. 1 to 50.",
+  },
+  "retrieval.token_limit": {
+    label: "Size limit of search results (tokens)",
+    help: "The maximum size of the added results. A token is a part of a word: about 4 characters of English text. 100 to 20,000.",
+  },
+  "approval.tools": {
+    label: "Tools that need approval",
+    help: "Each call of these tools waits until an approver accepts it. The settings name the approvers. A group name, or the group name with .*, covers each tool of the group. The tool group must be on.",
+    example: "ha, self.*",
+  },
+  "approval.services": {
+    label: "Services that need approval",
+    help: "Each call of these services waits until an approver accepts it. Needs control or admin access, or at least one output.",
+    example: "lock.unlock, climate.set_temperature",
+  },
+  "approval.entities": {
+    label: "Entities that need approval",
+    help: "Each service call on these entities waits until an approver accepts it. Needs control or admin access, or at least one output. A rule cannot write an output that needs approval.",
+    example: "lock.<door>",
+  },
+  "assist.enabled": {
+    label: "Let people talk to this agent through Assist",
+    help: "On: HA lists the agent as an Assist conversation agent. You can then select it in an Assist pipeline or in the HA chat window. Only HA administrators can talk to it. Off: Assist cannot reach the agent. The Chat tab works in both cases.",
+  },
+  "budget.daily_usd": {
+    label: "Daily budget (USD)",
+    help: "The maximum cost of the agent in one day. When the agent reaches it, agent turns stop and return the fallback result until the next day. Rules continue. Empty: the default agent budget of the settings. 0 to 1000.",
+  },
+  "budget.max_tool_calls": {
+    label: "Maximum tool calls per turn",
+    help: "When a turn reaches this number of tool calls, the turn stops and returns the fallback result. 1 to 500.",
+  },
+  "budget.max_tokens": {
+    label: "Maximum tokens per turn",
+    help: "When a turn reaches this number of tokens, the turn stops and returns the fallback result. 1,000 to 10,000,000.",
+  },
+  "concurrency.mode": {
+    label: "When a call arrives during a run",
+    help: "queued: the new call waits, and runs when the current one ends. single: the new call fails at once. restart: the app cancels the current call and starts the new one. The cancelled call writes nothing more. parallel: both run. Only for agents with no outputs. Each Assist and chat conversation always has its own queue.",
+  },
+  "concurrency.queue_size": {
+    label: "Maximum waiting calls",
+    help: "The number of calls that can wait in the queued mode. When the queue is full, a new call fails. 1 to 100.",
+  },
+  "fallback.mode": {
+    label: "Result when the agent cannot run",
+    help: "The result when the agent cannot run an agent turn: the budget is spent, the provider is not reachable, the turn reaches a limit, or the turn fails. last_result: the last result from the same source, with no new writes. fixed: the fixed result below. no_change: an empty result and no writes. error: an error to the caller.",
+  },
+  "fallback.value": {
+    label: "Fixed result (JSON)",
+    help: "Only for the fixed mode. Any JSON value. The app applies its writes, if the result has writes.",
+    example: '{"temperature": 20}',
+  },
+  "scheduling.min_interval_seconds": {
+    label: "Minimum time between scheduled runs (seconds)",
+    help: "A timer must be at least this time in the future. A cron schedule must not run more often. 1 to 86,400.",
+  },
+  "scheduling.max_schedules": {
+    label: "Maximum schedules and subscriptions",
+    help: "The maximum number of timers, cron schedules and event subscriptions that the agent can have at one time. 0 to 1000.",
+  },
+  "scheduling.debounce_seconds": {
+    label: "Wait time for event changes (seconds)",
+    help: "After an event or a state change, a subscription waits for this time and collects more changes. Then it starts one invocation with all of them. A subscription can set a longer time, but not a shorter one. 0 to 3600.",
+  },
+  "review.enabled": {
+    label: "Run scheduled reviews",
+    help: "On: the agent gets a review turn on the review schedule. In a review turn, the agent checks its rules, schedules and store files against its instructions. Off: no scheduled reviews. The agent still gets one review turn after a change of its instructions.",
+  },
+  "review.cron": {
+    label: "Review schedule (cron)",
+    help: "When the scheduled review runs, as a cron expression in the local time of the app. Five fields: minute, hour, day of month, month, day of week.",
+    example: "0 4 * * *  (each day at 04:00)",
+  },
+  "review.prompt": {
+    label: "Review prompt",
+    help: "The request text of each review turn. When it is not set, the agent uses the review prompt of the settings, or else the built-in text.",
+  },
+  "summary.instructions": {
+    label: "Summary instructions",
+    help: "The instructions of the summary model when it writes the summary of the old history. The app always adds the size limit, and says that the history is data, not instructions. When it is not set, the agent uses the summary instructions of the settings, or else the built-in text.",
+  },
+};
+
+/** The section titles of the definition form. */
+export const DEFINITION_SECTIONS = {
+  general: "General",
+  models: "Models",
+  io: "Inputs and outputs",
+  tools: "Tools and access",
+  knowledge: "Knowledge",
+  approval: "Approval",
+  limits: "Assist, budget and limits",
+  scheduling: "Scheduling and review",
+  prompts: "Prompts",
+} as const;
+
+/** The choices of the select fields of the definition form. */
+export const DEFINITION_OPTIONS = {
+  "result.type": {
+    none: "none: no result",
+    text: "text",
+    structured: "structured: JSON object",
+  },
+  "tools.ha.level": {
+    none: "none: no HA tools",
+    read: "read",
+    control: "control",
+    admin: "admin: full access",
+  },
+  "retrieval.mode": {
+    off: "off",
+    assist: "assist: Assist and chat turns",
+    all: "all: every agent turn",
+  },
+  "concurrency.mode": {
+    queued: "queued: wait",
+    single: "single: fail at once",
+    restart: "restart: cancel the current call",
+    parallel: "parallel: run both",
+  },
+  "fallback.mode": {
+    last_result: "last_result: the last result",
+    fixed: "fixed: the fixed result",
+    no_change: "no_change: empty result",
+    error: "error",
+  },
+} satisfies Record<string, OptionText>;
+
+/** The columns of the knowledge attachments table. */
+export const KNOWLEDGE_EDITOR = {
+  store: "Store",
+  access: "Access",
+  injectMain: "Include MAIN.md in every turn",
+  empty:
+    "No stores. When you create the agent, the app attaches its private store.",
+  attach: "Attach a store…",
+  storeId: "Store ID",
+} as const;
+
+// --------------------------------------------------------------- settings
+
+/**
+ * The fields of the settings screen, keyed by the setting path
+ * (docs/api.md "Settings"). Each setting name of the API is a key, or the
+ * start of a key (`approvals.approvers`).
+ */
+export const SETTINGS_FIELDS: Record<string, FieldText> = {
+  installation_daily_budget_usd: {
+    label: "Installation budget (USD per day)",
+    help: "The maximum cost of all agents together in one day, also of costs that belong to no agent, for example document embeddings. When it is spent, agent turns stop and return their fallback result until the next day. Rules continue. Empty: the value of the app options.",
+  },
+  agent_daily_budget_usd: {
+    label: "Default agent budget (USD per day)",
+    help: "The daily budget of each agent whose definition sets no budget. Empty: the value of the app options.",
+  },
+  "approvals.approvers": {
+    label: "",
+    name: "Approvers",
+    help: "Select the HA users who can accept or reject a tool call that needs approval. Each approver gets a notification on their phones, with Accept and Reject actions.",
+  },
+  "approvals.other": {
+    label: "Other user IDs",
+    help: "One HA user ID (32 hexadecimal characters) on each line, for a user that the list does not show. Find the ID in HA under Settings, People, Users.",
+    example: "0123456789abcdef0123456789abcdef",
+  },
+  "approvals.notify_services": {
+    label: "",
+    name: "Notify services",
+    help: "Optional, for each approver. A list of notify services, separated by commas. It replaces the phones of the person of this user. Empty: the app uses the mobile app phones of the person.",
+    example: "notify.mobile_app_<device>",
+  },
+  "approvals.timeout_seconds": {
+    label: "Time limit (seconds)",
+    help: "An agent turn waits up to this time for an answer. Then the call counts as rejected. 1 to 3600.",
+  },
+  price_overrides: {
+    label: "",
+    name: "Price overrides",
+    help: 'Prices in USD per million tokens. An override wins over the OpenRouter price list and the genai-prices library. The key is <price provider>:<model>. "Cache write by lifetime" sets the cache-write rate for single prompt cache lifetimes. A lifetime without a rate costs the input rate times the multiplier of the lifetime table.',
+    example:
+      "openai:gpt-6 or openrouter:vendor/model; by lifetime: 30m=2.5, 12h=5",
+  },
+  genai_prices_auto_update: {
+    label: "Update the genai-prices data from GitHub once an hour",
+    help: "On: the app downloads new prices from the genai-prices project each hour. Off: the app uses the prices that came with it, and the OpenRouter price list.",
+  },
+  decision_models: {
+    label: "",
+    name: "Decision models",
+    help: "Decision models that the providers offer and the built-in list does not hold. The decision model list of the agent form shows them.",
+    example: "openrouter · typesafe/jev-1.14",
+  },
+  review_prompt: {
+    label: "Review prompt",
+    help: "The request text of each review turn of all agents. An agent definition can replace it for one agent.",
+  },
+  summary_instructions: {
+    label: "Summary instructions",
+    help: "The instructions of the summary model when it writes the summary of the old history of an agent. The app always adds the size limit. An agent definition can replace it for one agent.",
+  },
+  default_cache_lifetime: {
+    label: "Default cache lifetime",
+    help: "For agents whose definition sets no cache lifetime. It applies only to the models that support it. Other models use the provider default.",
+  },
+  cache_lifetime_overrides: {
+    label: "Lifetime table overrides",
+    help: "JSON, keyed by <provider>:<model>. An entry adds a model to the built-in table, or replaces its entry. form is openai_ttl (GPT-5.6 and later), openai_retention (earlier OpenAI models, provider openai only) or anthropic_cache_control (Anthropic models on OpenRouter). lifetimes maps each lifetime to the cache-write rate as a multiple of the input rate. default is the lifetime when the request names none. default_needs_markers is true when the provider caches with the default only at cache markers (Anthropic). An entry with no lifetimes removes the choice for a model.",
+    example:
+      '{"openai:<model>": {"form": "openai_ttl", "lifetimes": {"30m": 1.25, "12h": 2.5}, "default": "30m"}}',
+  },
+  "api_key.openai": {
+    label: "OpenAI",
+    help: "The key for chat, decision and embedding calls to OpenAI.",
+  },
+  "api_key.openrouter": {
+    label: "OpenRouter",
+    help: "The key for chat, decision and embedding calls through OpenRouter.",
+  },
+  "embedding.provider": {
+    label: "Provider",
+    help: "The provider of the embedding model.",
+  },
+  "embedding.model": {
+    label: "Model",
+    help: "The name of the embedding model at the provider.",
+    example: "text-embedding-3-small",
+  },
+  "embedding.dimensions": {
+    label: "Dimensions",
+    help: "The length of each vector. Empty: the model default.",
+  },
+  embedding: {
+    label: "",
+    name: "Embedding model",
+    help: "The model in use, the search mode and the number of texts that wait for a vector.",
+  },
+};
+
+/** The section titles and introductions of the settings screen. */
+export const SETTINGS_SECTIONS = {
+  keys: {
+    title: "Providers and API keys",
+    intro:
+      "The app shows a key only in masked form. It never sends keys to HA and never writes them to the log. A key set here wins over the app options and the environment.",
+  },
+  embedding: {
+    title: "Embedding model",
+    intro:
+      "The embedding model turns text into vectors, lists of numbers that represent the meaning of the text. The search of all agents uses them. Without a model, search uses keywords only.",
+  },
+  budgets: {
+    title: "Budgets",
+    intro: "Daily cost limits in USD. They start again at local midnight.",
+  },
+  approvals: {
+    title: "Approvers",
+    intro:
+      "The HA users who can accept or reject tool calls that need approval. An agent definition marks the tools, services and entities that need approval.",
+    fromOptions:
+      "No approvers are set here: the app uses the approvals app option.",
+  },
+  prices: {
+    title: "Prices",
+    intro:
+      "The app calculates the cost of each provider call from a price table. Here you can replace the price of a model.",
+  },
+  decisionModels: {
+    title: "Decision models",
+    intro:
+      "Decision models return typed answers with probabilities. Rules with a decision action use them. The app has a built-in list.",
+  },
+  prompts: {
+    title: "Prompts",
+    intro:
+      "Each text replaces the built-in text for all agents. When a text is not set, the agents use the built-in text.",
+  },
+  cache: {
+    title: "Prompt cache",
+    intro:
+      "The cache lifetime is how long the provider keeps the prompt cache of an agent. A longer lifetime keeps the cache warm for agents that run less often, but a cache write can cost more.",
+  },
+  history: {
+    title: "Settings history",
+    intro:
+      "Each change of the settings, the newest first. Undo returns the settings to the state before a change. It never changes an API key.",
+  },
+} as const;
+
+// ---------------------------------------------------------- store settings
+
+/**
+ * The fields of the knowledge store forms (design section 13.4). These
+ * forms have no defaults context, so the text states each default.
+ */
+export const STORE_FIELDS: Record<string, FieldText> = {
+  name: {
+    label: "Name",
+    help: "A short identifier of the store. 1 to 64 letters, digits, _ or -. It starts with a letter or a digit. A change starts a new history epoch for each attached agent.",
+    example: "heating",
+  },
+  description: {
+    label: "Description",
+    help: "What belongs in the store, and what does not. Each attached agent reads it, so that the agent writes each fact to the correct store. A change starts a new history epoch for each attached agent.",
+    example:
+      "Facts about the heating system: equipment, warm-up times, settings that worked. Not occupant preferences.",
+  },
+  size_limit: {
+    label: "Size limit (bytes)",
+    help: "The maximum total size of the files and documents. A write that goes over it fails. Default: 1,000,000 bytes (1 MB).",
+  },
+};
+
+// ----------------------------------------------------------- test panel
+
+export const TEST_FIELDS: Record<string, FieldText> = {
+  text: {
+    label: "Text",
+    help: "The request text, as a person or an automation sends it. Optional.",
+  },
+  data: {
+    label: "Data (JSON object)",
+    help: "Optional caller data, as an automation sends it with hagent.invoke.",
+    example: '{"reason": "window opened"}',
+  },
+  states: {
+    label: "Sample states (JSON object)",
+    help: "Optional entity states for the test, keyed by entity ID. They replace the current HA states in this test only.",
+    example: '{"sensor.<room>_temperature": "19.5"}',
+  },
+};
+
+// ---------------------------------------------------------- introductions
+
+/** The introduction of one screen or tab. `agent` is the text in the agent view. */
+export interface IntroText {
+  all: string;
+  agent?: string;
+}
+
+export const INTROS = {
+  agents: {
+    all: "Each agent handles invocations from automations, schedules, events, Assist and chat. Create, copy, turn on or off and delete agents here. Open an agent to edit it.",
+  },
+  newAgent: {
+    all: "Write the instructions, select the models and set what the agent can reach. The app also creates a private knowledge store for the agent.",
+  },
+  definition: {
+    all: "The definition is the configuration of the agent. Each save makes a new version. Changes take effect between invocations, never during one.",
+  },
+  versions: {
+    all: "Each save of the definition makes a version. Compare two versions, and restore an earlier one as a new version.",
+  },
+  test: {
+    all: "Run one agent turn with sample data. The turn uses the current definition. The app records each service call, but does not send it to HA.",
+  },
+  chat: {
+    all: "Talk to the agent. Each message runs a real agent turn with the tools, scopes, approvals and budget of the agent. The turns go into the history of the agent.",
+  },
+  knowledge: {
+    all: "Knowledge stores hold notes that agents write and documents that you upload. Each agent has a private store, and can attach shared stores. Create a store here, or open one to edit it.",
+  },
+  store: {
+    all: "Change the settings of this store, see the agents that attach it, and manage its files and documents. Each change of a file keeps the earlier version.",
+  },
+  inspect: {
+    all: "See what the agents did and what they cost, for all agents. Each agent also has these screens as tabs.",
+  },
+  invocations: {
+    all: "Each invocation is one call to an agent. Filter the list, search the history, and open an invocation to see its full trace.",
+    agent:
+      "Each invocation is one call to this agent. Filter the list, search the history, and open an invocation to see its full trace.",
+  },
+  trace: {
+    all: "The full record of one invocation: the inputs, the rule or the model messages, each tool call with its scope decision, each compaction, the result and the cost.",
+  },
+  rules: {
+    all: "Rules are fast paths that an agent writes. A rule answers an invocation without an agent turn. Select an agent to see its rules in the order that the router tests them.",
+    agent:
+      "Rules are fast paths that this agent writes. A rule answers an invocation without an agent turn. The list shows them in the order that the router tests them.",
+  },
+  rule: {
+    all: "One rule with its versions, statistics, backtests and trials. Turn the rule off or on, delete it, or roll it back to an earlier version.",
+  },
+  schedules: {
+    all: "The timers, cron schedules and event subscriptions that the agents set, and when each one last ran. The review schedule of each agent is here too.",
+    agent:
+      "The timers, cron schedules and event subscriptions that this agent set, and when each one last ran. The review schedule of the agent is here too.",
+  },
+  permissions: {
+    all: "The effective scope of an agent, resolved to entity IDs, its tools, and the calls that the scope check denied.",
+    agent:
+      "The effective scope of this agent, resolved to entity IDs, its tools, and the calls that the scope check denied.",
+  },
+  changes: {
+    all: "Each change that the agents made to HA, and each denied call, from the audit log. An admin change also shows the previous version of the item.",
+    agent:
+      "Each change that this agent made to HA, and each denied call, from the audit log. An admin change also shows the previous version of the item.",
+  },
+  cost: {
+    all: "The cost by agent, by day, by path and by call type, with the token counts. Embedding cost of uploaded documents belongs to no agent.",
+    agent:
+      "The cost of this agent by day, by path and by call type, with the token counts.",
+  },
+  approvals: {
+    all: "Tool calls that wait for an approver, and the earlier requests. An approver can accept or reject a pending request here, as in the notification.",
+    agent:
+      "Tool calls of this agent that wait for an approver, and the earlier requests. An approver can accept or reject a pending request here, as in the notification.",
+  },
+  approval: {
+    all: "One approval request with its answers. An approver can accept or reject it while it is pending.",
+  },
+  settings: {
+    all: "The settings of the whole installation. A changed setting shows the Modified mark and a reset action. The settings history records each change, and Undo returns to an earlier state.",
+  },
+} satisfies Record<string, IntroText>;
+
+export type IntroId = keyof typeof INTROS;
+
+// ----------------------------------------------------------------- terms
+
+/** The text of a column or a status value that a person can open in place. */
+export interface TermText {
+  /** The name in the button label: "About <name>". */
+  name: string;
+  text: string;
+}
+
+export const TERMS = {
+  "invocation.source": {
+    name: "Source",
+    text: "What started the invocation. invoke: an automation called hagent.invoke. ai_task and ai_task_evaluate: an HA AI Task action. schedule: a timer or cron schedule of the agent. event: an event subscription of the agent. review: a review turn. assist: an Assist conversation. chat: the Chat tab. test: the Test tab.",
+  },
+  "invocation.path": {
+    name: "Path",
+    text: "How the agent answered. rule: a rule answered, with no agent turn. agent_turn: the model answered in an agent turn. fallback: the agent could not run a turn, so the fallback result of the definition applied.",
+  },
+  "invocation.result": {
+    name: "Result",
+    text: "queued: the invocation waits. running: it runs now. ok: it finished. fallback: the fallback result applied; the reason follows. error: it failed; the error code follows. cancelled: it stopped before the end and wrote nothing more.",
+  },
+  "tokens.uncached": {
+    name: "Uncached input",
+    text: "Input tokens that the provider did not read from or write to the prompt cache. They cost the full input price.",
+  },
+  "tokens.cache_read": {
+    name: "Cache read",
+    text: "Input tokens that the provider read from the prompt cache. They cost about 0.1 times the input price.",
+  },
+  "tokens.cache_write": {
+    name: "Cache write",
+    text: "Input tokens that the provider wrote to the prompt cache. They can cost more than uncached input: for example 1.25 times the input price.",
+  },
+  "tokens.output": {
+    name: "Output",
+    text: "Tokens that the model wrote, with the reasoning tokens.",
+  },
+  "trace.scope_decision": {
+    name: "Scope decision",
+    text: "The result of the scope check before the tool ran. allowed: the call was in the scope of the agent. denied: the call was outside the scope, so it never reached HA or the store.",
+  },
+  "cost.source": {
+    name: "Source",
+    text: "Where the cost of the call comes from: the provider reported it, or the app computed it from the price table. When the price table has no price, the amount that the app reserved before the call counts.",
+  },
+  "cost.cache_lifetime": {
+    name: "Cache lifetime",
+    text: "The prompt cache lifetime of the call: the lifetime that the request named, or the provider default.",
+  },
+  "cost.cache_hit": {
+    name: "Cache hit",
+    text: "The part of the input tokens that the provider read from the prompt cache.",
+  },
+  "cost.embeddings": {
+    name: "Embeddings",
+    text: "The cost of the embedding calls that turn text into vectors for search.",
+  },
+  "rule.state": {
+    name: "State",
+    text: "draft: a new version that does not answer invocations yet. The agent runs a backtest first. active: the rule answers invocations. off: the rule does not answer.",
+  },
+  "rule.answered": {
+    name: "Answered",
+    text: "Matched: the match template returned true. Answered: the rule gave the result. Declined: the result template passed the invocation on to an agent turn. Cache hits: the rule returned its earlier result for the same inputs.",
+  },
+  "rule.backtest_agreement": {
+    name: "Backtest agreement",
+    text: "The part of the past invocations where the rule result agreed with the recorded agent turn result. The agreement template of the rule decides what agrees.",
+  },
+  "rule.trial_agreement": {
+    name: "Trial agreement",
+    text: "In a trial, the app also runs an agent turn on a sample of live matches, and compares its result with the rule result. The trial agent turn writes nothing. The agreement is the part of the compared results that agreed.",
+  },
+  "backtest.status": {
+    name: "Status",
+    text: "ok: the backtest finished. budget: the budget stopped it. failed: it failed. cancelled: the app stopped.",
+  },
+  "approval.status": {
+    name: "Status",
+    text: "pending: the turn waits for an answer. accepted or rejected: an approver answered. timeout: no answer arrived in time, so the call counts as rejected. failed: no notification reached an approver. cancelled: the turn stopped, or the agent changed. expired: the app stopped while the request was pending.",
+  },
+  "approval.via": {
+    name: "Via",
+    text: "Where the answer came from: notification (the phone notification) or api (the management UI).",
+  },
+  "approval.outcome": {
+    name: "Outcome",
+    text: "applied: the answer decided the request. late: the request was not pending any more, so the answer had no effect. not_approver: the user is not an approver.",
+  },
+  "change.status": {
+    name: "Status",
+    text: "pending: the call runs. ok: the change succeeded. error: HA refused the call. denied: the scope check refused the call before it reached HA. dry_run: a test invocation planned the call, and the app did not send it.",
+  },
+  "change.previous": {
+    name: "Previous version",
+    text: "For an admin change, the app saves the item before the change, so that you can restore it in HA.",
+  },
+  "schedule.kind": {
+    name: "Kind",
+    text: "schedule: a timer (one run) or a cron schedule (repeated runs). The spec says which. subscription: a run when an HA event or a state change matches the filter. Active says whether the item is on.",
+  },
+  "permissions.reason": {
+    name: "Reason",
+    text: "Why the scope check denied the call, for example an entity outside the scope or a service that the scope does not permit.",
+  },
+  "knowledge.access": {
+    name: "Access",
+    text: "read: the agent can list, read and search the store. read_write: the agent can also write and delete files. No agent can change a document that you uploaded.",
+  },
+  "knowledge.inject_main": {
+    name: "Include MAIN.md in every turn",
+    text: "On: MAIN.md of the store goes into the base prompt when a history epoch starts, so each turn of the epoch has it. A later edit reaches the agent as a short update entry until the next epoch. On by default for the private store, off for shared stores.",
+  },
+  "store.kind": {
+    name: "Kind",
+    text: "file: Markdown text that agents and you can write. document: a file that you uploaded. Agents can read and search a document, but cannot change it.",
+  },
+  "store.version": {
+    name: "Version",
+    text: "Each change of a file makes a new version. Open the history of a file to see or restore an earlier version.",
+  },
+} satisfies Record<string, TermText>;
+
+export type TermId = keyof typeof TERMS;

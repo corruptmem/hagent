@@ -24,6 +24,12 @@ import {
   TextInput,
 } from "./fields";
 import { FormSection } from "./defaults";
+import { fieldProps } from "./helpProps";
+import {
+  DEFINITION_FIELDS,
+  DEFINITION_OPTIONS,
+  DEFINITION_SECTIONS as SECTION,
+} from "../help";
 import { KnowledgeEditor } from "./KnowledgeEditor";
 import { Picker, type PickerOption } from "./Picker";
 import type { PickerOptions } from "./pickerOptions";
@@ -136,6 +142,13 @@ interface DefinitionFormProps {
   inheritedPrompts?: Prompts | undefined;
 }
 
+/** The help module entry of a definition field. */
+function text(path: string) {
+  const entry = DEFINITION_FIELDS[path];
+  if (!entry) throw new Error(`no help text for ${path} in src/help.ts`);
+  return entry;
+}
+
 /** The form for every field of an agent definition (design section 7.1). */
 export function DefinitionForm({
   definition: d,
@@ -152,17 +165,23 @@ export function DefinitionForm({
     onChange(setPath(d, path, value));
   };
   const is = (path: string) => issuesFor(issues, path);
+  const t = (path: string) => fieldProps(text(path));
+  const c = (path: string) => {
+    const { label, help } = fieldProps(text(path));
+    return { label, help };
+  };
   const list = (path: string) => getPath(d, path) as string[];
-  const picker = (
-    path: string,
-    label: string,
-    opts: PickerOption[],
-    disabled = false,
-  ) => (
-    <Field path={path} label="" name={label} issues={is(path)}>
+  const picker = (path: string, opts: PickerOption[], disabled = false) => (
+    <Field
+      path={path}
+      label=""
+      name={text(path).label}
+      help={t(path).help}
+      issues={is(path)}
+    >
       <Picker
         path={path}
-        label={label}
+        label={text(path).label}
         options={opts}
         value={list(path)}
         onChange={set(path)}
@@ -175,13 +194,13 @@ export function DefinitionForm({
 
   return (
     <div className="definition-form">
-      <FormSection legend="General" paths={["name", "instructions"]}>
-        <Field path="name" label="Name" issues={is("name")}>
+      <FormSection legend={SECTION.general} paths={["name", "instructions"]}>
+        <Field path="name" {...t("name")} issues={is("name")}>
           <TextInput path="name" value={d.name} onChange={set("name")} />
         </Field>
         <Field
           path="instructions"
-          label="Instructions"
+          {...t("instructions")}
           issues={is("instructions")}
         >
           <TextInput
@@ -193,21 +212,27 @@ export function DefinitionForm({
         </Field>
       </FormSection>
 
-      <FormSection legend="Models" paths={["models"]}>
-        <Field path="models.chat" label="Chat model" issues={is("models.chat")}>
+      <FormSection legend={SECTION.models} paths={["models"]}>
+        <Field
+          path="models.chat"
+          {...t("models.chat")}
+          issues={is("models.chat")}
+        >
           <ModelField
             path="models.chat"
+            label={text("models.chat").label}
             value={d.models.chat}
             onChange={set("models.chat")}
           />
         </Field>
         <Field
           path="models.decision"
-          label="Decision model"
+          {...t("models.decision")}
           issues={is("models.decision")}
         >
           <ModelField
             path="models.decision"
+            label={text("models.decision").label}
             value={d.models.decision}
             onChange={set("models.decision")}
             optional
@@ -215,12 +240,12 @@ export function DefinitionForm({
         </Field>
         <Field
           path="models.summary"
-          label="Summary model"
+          {...t("models.summary")}
           issues={is("models.summary")}
-          help="When not set, the agent uses the chat model for summaries."
         >
           <ModelField
             path="models.summary"
+            label={text("models.summary").label}
             value={d.models.summary}
             onChange={set("models.summary")}
             optional
@@ -229,12 +254,12 @@ export function DefinitionForm({
         </Field>
         <Field
           path="models.review"
-          label="Review model"
+          {...t("models.review")}
           issues={is("models.review")}
-          help="The model for review turns. When not set, reviews use the chat model."
         >
           <ModelField
             path="models.review"
+            label={text("models.review").label}
             value={d.models.review ?? null}
             onChange={set("models.review")}
             optional
@@ -243,9 +268,8 @@ export function DefinitionForm({
         </Field>
         <Field
           path="models.cache_lifetime"
-          label="Cache lifetime"
+          {...t("models.cache_lifetime")}
           issues={is("models.cache_lifetime")}
-          help="How long the provider keeps the prompt cache of the chat model. The list shows only the lifetimes that the chat model supports. A longer lifetime keeps the cache warm between runs, but a cache write can cost more. The summary and review models use the same lifetime where they support it."
         >
           <CacheLifetimeSelect
             definition={d}
@@ -255,24 +279,18 @@ export function DefinitionForm({
         </Field>
       </FormSection>
 
-      <FormSection
-        legend="Inputs and outputs"
-        paths={["inputs", "outputs", "result"]}
-      >
-        {picker("inputs.entities", "Input entities", options.entities)}
-        {picker("inputs.devices", "Input devices", options.devices)}
-        {picker(
-          "outputs",
-          "Outputs (entities the agent may set)",
-          options.entities,
-        )}
+      <FormSection legend={SECTION.io} paths={["inputs", "outputs", "result"]}>
+        {picker("inputs.entities", options.entities)}
+        {picker("inputs.devices", options.devices)}
+        {picker("outputs", options.entities)}
         <Field
           path="result.type"
-          label="Result type"
+          {...t("result.type")}
           issues={is("result.type")}
         >
           <Select
             path="result.type"
+            labels={DEFINITION_OPTIONS["result.type"]}
             value={d.result.type}
             options={RESULT_TYPES}
             onChange={(type) => {
@@ -288,9 +306,8 @@ export function DefinitionForm({
         </Field>
         <Field
           path="result.schema"
-          label="Result schema (JSON)"
+          {...t("result.schema")}
           issues={is("result.schema")}
-          help='Only for the structured type. The schema needs "type": "object".'
         >
           <JsonField
             key={`schema-${d.result.type}`}
@@ -303,41 +320,41 @@ export function DefinitionForm({
         </Field>
       </FormSection>
 
-      <FormSection legend="Tools and scopes" paths={["tools"]}>
+      <FormSection legend={SECTION.tools} paths={["tools"]}>
         <div className="row">
           <Checkbox
             path="tools.self"
-            label="Self tools"
+            {...c("tools.self")}
             value={d.tools.self}
             onChange={set("tools.self")}
           />
           <Checkbox
             path="tools.knowledge"
-            label="Knowledge tools"
+            {...c("tools.knowledge")}
             value={d.tools.knowledge}
             onChange={set("tools.knowledge")}
           />
           <Checkbox
             path="tools.memory"
-            label="Memory tools"
+            {...c("tools.memory")}
             value={d.tools.memory}
             onChange={set("tools.memory")}
           />
         </div>
         <Checkbox
           path="tools.manage"
-          label="Manage tools"
+          {...c("tools.manage")}
           value={d.tools.manage}
           onChange={set("tools.manage")}
-          help="Read the management data of the whole installation: every agent, its rules, history and cost, all knowledge stores, the audit log, approvals, the settings (API keys masked) and the HA catalogue. The HA access level does not limit these tools. Turn on only for an agent that manages other agents."
         />
         <Field
           path="tools.ha.level"
-          label="HA access level"
+          {...t("tools.ha.level")}
           issues={is("tools.ha.level")}
         >
           <Select
             path="tools.ha.level"
+            labels={DEFINITION_OPTIONS["tools.ha.level"]}
             value={d.tools.ha.level}
             options={HA_LEVELS}
             onChange={set("tools.ha.level")}
@@ -345,7 +362,7 @@ export function DefinitionForm({
         </Field>
         <Checkbox
           path="tools.ha.scope.all"
-          label="Scope: all of HA"
+          {...c("tools.ha.scope.all")}
           value={scopeAll}
           disabled={scopeOff}
           onChange={set("tools.ha.scope.all")}
@@ -359,54 +376,34 @@ export function DefinitionForm({
           ))}
         {picker(
           "tools.ha.scope.entities",
-          "Scope: entities",
           options.entities,
           scopeOff || scopeAll,
         )}
         {picker(
           "tools.ha.scope.devices",
-          "Scope: devices",
           options.devices,
           scopeOff || scopeAll,
         )}
-        {picker(
-          "tools.ha.scope.areas",
-          "Scope: areas",
-          options.areas,
-          scopeOff || scopeAll,
-        )}
-        {picker(
-          "tools.ha.scope.floors",
-          "Scope: floors",
-          options.floors,
-          scopeOff || scopeAll,
-        )}
-        {picker(
-          "tools.ha.scope.labels",
-          "Scope: labels",
-          options.labels,
-          scopeOff || scopeAll,
-        )}
+        {picker("tools.ha.scope.areas", options.areas, scopeOff || scopeAll)}
+        {picker("tools.ha.scope.floors", options.floors, scopeOff || scopeAll)}
+        {picker("tools.ha.scope.labels", options.labels, scopeOff || scopeAll)}
         {picker(
           "tools.ha.scope.domains",
-          "Scope: domains",
           options.domains,
           scopeOff || scopeAll,
         )}
         {picker(
           "tools.ha.services",
-          "Allowed services (control level only)",
           options.services,
           d.tools.ha.level !== "control",
         )}
       </FormSection>
 
-      <FormSection legend="Knowledge" paths={["knowledge", "retrieval"]}>
-        <Field
-          path="knowledge"
-          label="Attached stores"
-          issues={is("knowledge")}
-        >
+      <FormSection
+        legend={SECTION.knowledge}
+        paths={["knowledge", "retrieval"]}
+      >
+        <Field path="knowledge" {...t("knowledge")} issues={is("knowledge")}>
           <KnowledgeEditor
             path="knowledge"
             value={d.knowledge}
@@ -417,11 +414,12 @@ export function DefinitionForm({
         </Field>
         <Field
           path="retrieval.mode"
-          label="Automatic recall"
+          {...t("retrieval.mode")}
           issues={is("retrieval.mode")}
         >
           <Select
             path="retrieval.mode"
+            labels={DEFINITION_OPTIONS["retrieval.mode"]}
             value={d.retrieval.mode}
             options={RETRIEVAL}
             onChange={set("retrieval.mode")}
@@ -430,7 +428,7 @@ export function DefinitionForm({
         <div className="row">
           <Field
             path="retrieval.result_count"
-            label="Result count"
+            {...t("retrieval.result_count")}
             issues={is("retrieval.result_count")}
           >
             <NumberInput
@@ -443,7 +441,7 @@ export function DefinitionForm({
           </Field>
           <Field
             path="retrieval.token_limit"
-            label="Token limit"
+            {...t("retrieval.token_limit")}
             issues={is("retrieval.token_limit")}
           >
             <NumberInput
@@ -457,34 +455,26 @@ export function DefinitionForm({
         </div>
       </FormSection>
 
-      <FormSection legend="Approval" paths={["approval"]}>
-        {picker("approval.tools", "Tools that need approval", TOOL_REFS)}
-        {picker(
-          "approval.services",
-          "Services that need approval",
-          options.services,
-        )}
-        {picker(
-          "approval.entities",
-          "Entities that need approval",
-          options.entities,
-        )}
+      <FormSection legend={SECTION.approval} paths={["approval"]}>
+        {picker("approval.tools", TOOL_REFS)}
+        {picker("approval.services", options.services)}
+        {picker("approval.entities", options.entities)}
       </FormSection>
 
       <FormSection
-        legend="Assist, budget and limits"
+        legend={SECTION.limits}
         paths={["assist", "budget", "concurrency", "fallback"]}
       >
         <Checkbox
           path="assist.enabled"
-          label="Expose to Assist"
+          {...c("assist.enabled")}
           value={d.assist.enabled}
           onChange={set("assist.enabled")}
         />
         <div className="row">
           <Field
             path="budget.daily_usd"
-            label="Daily budget (USD)"
+            {...t("budget.daily_usd")}
             issues={is("budget.daily_usd")}
           >
             <OptionalNumberInput
@@ -499,7 +489,7 @@ export function DefinitionForm({
           </Field>
           <Field
             path="budget.max_tool_calls"
-            label="Tool calls per turn"
+            {...t("budget.max_tool_calls")}
             issues={is("budget.max_tool_calls")}
           >
             <NumberInput
@@ -512,7 +502,7 @@ export function DefinitionForm({
           </Field>
           <Field
             path="budget.max_tokens"
-            label="Tokens per turn"
+            {...t("budget.max_tokens")}
             issues={is("budget.max_tokens")}
           >
             <NumberInput
@@ -526,11 +516,12 @@ export function DefinitionForm({
         <div className="row">
           <Field
             path="concurrency.mode"
-            label="Concurrency"
+            {...t("concurrency.mode")}
             issues={is("concurrency.mode")}
           >
             <Select
               path="concurrency.mode"
+              labels={DEFINITION_OPTIONS["concurrency.mode"]}
               value={d.concurrency.mode}
               options={CONCURRENCY}
               onChange={set("concurrency.mode")}
@@ -538,7 +529,7 @@ export function DefinitionForm({
           </Field>
           <Field
             path="concurrency.queue_size"
-            label="Queue size"
+            {...t("concurrency.queue_size")}
             issues={is("concurrency.queue_size")}
           >
             <NumberInput
@@ -552,11 +543,12 @@ export function DefinitionForm({
         </div>
         <Field
           path="fallback.mode"
-          label="Fallback"
+          {...t("fallback.mode")}
           issues={is("fallback.mode")}
         >
           <Select
             path="fallback.mode"
+            labels={DEFINITION_OPTIONS["fallback.mode"]}
             value={d.fallback.mode}
             options={FALLBACK}
             onChange={(mode) => {
@@ -572,9 +564,8 @@ export function DefinitionForm({
         </Field>
         <Field
           path="fallback.value"
-          label="Fixed fallback value (JSON)"
+          {...t("fallback.value")}
           issues={is("fallback.value")}
-          help="Only for the fixed mode."
         >
           <JsonField
             key={`fallback-${d.fallback.mode}`}
@@ -588,13 +579,13 @@ export function DefinitionForm({
       </FormSection>
 
       <FormSection
-        legend="Scheduling and review"
+        legend={SECTION.scheduling}
         paths={["scheduling", "review.enabled", "review.cron"]}
       >
         <div className="row">
           <Field
             path="scheduling.min_interval_seconds"
-            label="Minimum interval (s)"
+            {...t("scheduling.min_interval_seconds")}
             issues={is("scheduling.min_interval_seconds")}
           >
             <NumberInput
@@ -607,7 +598,7 @@ export function DefinitionForm({
           </Field>
           <Field
             path="scheduling.max_schedules"
-            label="Maximum schedules"
+            {...t("scheduling.max_schedules")}
             issues={is("scheduling.max_schedules")}
           >
             <NumberInput
@@ -620,7 +611,7 @@ export function DefinitionForm({
           </Field>
           <Field
             path="scheduling.debounce_seconds"
-            label="Debounce (s)"
+            {...t("scheduling.debounce_seconds")}
             issues={is("scheduling.debounce_seconds")}
           >
             <NumberInput
@@ -635,15 +626,14 @@ export function DefinitionForm({
         </div>
         <Checkbox
           path="review.enabled"
-          label="Review invocations"
+          {...c("review.enabled")}
           value={d.review.enabled}
           onChange={set("review.enabled")}
         />
         <Field
           path="review.cron"
-          label="Review schedule (cron)"
+          {...t("review.cron")}
           issues={is("review.cron")}
-          help="Five fields: minute, hour, day of month, month, day of week."
         >
           <TextInput
             path="review.cron"
@@ -654,14 +644,13 @@ export function DefinitionForm({
       </FormSection>
 
       <FormSection
-        legend="Prompts"
+        legend={SECTION.prompts}
         paths={["review.prompt", "summary.instructions"]}
       >
         <Field
           path="review.prompt"
-          label="Review prompt"
+          {...t("review.prompt")}
           issues={is("review.prompt")}
-          help="The request text of each review turn. When not set, the agent uses the review prompt of the settings, or else the built-in default."
         >
           <PromptField
             path="review.prompt"
@@ -672,9 +661,8 @@ export function DefinitionForm({
         </Field>
         <Field
           path="summary.instructions"
-          label="Summary instructions"
+          {...t("summary.instructions")}
           issues={is("summary.instructions")}
-          help="The instructions of the summary model when it compacts the history into a summary. The app always adds the size limit. When not set, the agent uses the summary instructions of the settings, or else the built-in default."
         >
           <PromptField
             path="summary.instructions"
