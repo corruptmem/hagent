@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-22 03:28'
-updated_date: '2026-11-22 05:58'
+updated_date: '2026-11-22 09:50'
 labels:
   - feature
 dependencies:
@@ -95,6 +95,8 @@ Review-36b fixes (commits 1907568, e7beff2):
 - Validation: mise run check passed (1684 app tests, 5 skips: root-only and tmpfs); root-mode sandbox tests under sudo on ext4: 64/64; mise run smoke-app passed (44 PASS lines, including modes, memfd, dev_read_only and the science run).
 
 Lead review: merged into impl2 (a898c18, fixes 6a43bfb and e9d145d). Security review: 1 high, 3 medium, 5 low, 7 notes, all fixed; verification review: M2 and M3 hold, H1 and M1 partial, then fixed (folder blocks, disk guard at 0.1 s with a documented bound, read-only /dev, memfd blocked). mise run check passes on impl2: 1684 app (5 root-only skipped), 53 integration, 202 frontend tests. The task stays In Progress until the spike live checks 2 and 4-7 pass on the live HA OS install (AppArmor profile loads, label, /proc masks, a real sandbox run).
+
+Live HA OS check (2026-11-22): 0.3.0 failed to load the profile. HA OS 18.1 ships AppArmor parser 3.1.7 (no abi/4.0, no userns rule). The Supervisor then started the app under docker-default, and the sandbox reported 'Failed to make / slave'. 0.3.1 (197459d) uses abi 3.0 and drops the userns rule. On 0.3.1 the Supervisor loads the profile (apparmor: profile, rating 8), and the start-up probe reports 'the code sandbox works (isolated_uid)'. The smoke test passes with the new profile on an Ubuntu host that restricts unprivileged user namespaces. Still open: a sandbox.run call from a real agent turn, and a direct check of the process label and /proc masking (the SSH app has no docker access).
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
