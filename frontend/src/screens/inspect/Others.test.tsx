@@ -289,8 +289,14 @@ describe("approvals", () => {
                     path: "instructions",
                     old: "Line one.\nLine two.\n",
                     new: "Line one.\nLine three.\n",
-                    unified:
-                      "--- old\n+++ new\n@@ -1,2 +1,2 @@\n Line one.\n-Line two.\n+Line three.\n",
+                    unified: [
+                      "--- old",
+                      "+++ new",
+                      "@@ -1,2 +1,2 @@",
+                      " Line one.",
+                      "-Line two.",
+                      "+Line three.",
+                    ],
                   },
                 ],
               },

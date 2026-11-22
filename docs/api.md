@@ -1448,8 +1448,15 @@ the same frozen result that runs after an accept:
 - `target.kind` is `agent`, `rule`, `schedule`, `subscription`, `store`,
   `file` or `settings`. The other target fields name the target.
 - Each change names a field path and its current and new value. `null`
-  means no value. A list is one value. A long text change also has
-  `unified`: a unified diff of its lines.
+  means no value. A list is one value. A mapping with a key that holds a
+  dot, or an empty key, is one value too, so each path splits in one way
+  only. The definition diff (`GET api/agents/{id}/diff`) uses the same
+  paths.
+- A long text change also has `unified`: a unified diff of its lines, as a
+  list with one item for each diff line (no line break in an item). The
+  first two items are the headers `--- old` and `+++ new`. A change of the
+  final line break alone adds the item
+  `\ No newline at end of the old text` (or `new`).
 - The notification never holds the diff. Its summary names only the target
   kind and ID.
 

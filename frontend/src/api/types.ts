@@ -849,8 +849,11 @@ export interface ApprovalDiffChange {
   path: string;
   old: unknown;
   new: unknown;
-  /** A unified diff of the lines, for a long text. */
-  unified?: string;
+  /**
+   * A unified diff of a long text: one item for each diff line, with no
+   * line break in it.
+   */
+  unified?: string[];
 }
 
 /**

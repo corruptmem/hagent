@@ -11,6 +11,7 @@ import json
 import re
 import sqlite3
 import uuid
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
@@ -593,10 +594,21 @@ def delete_agent(
 # ------------------------------------------------------------------ diff
 
 
-def _flatten(value: Any, prefix: str, out: dict[str, Any]) -> None:
-    if isinstance(value, dict) and value:
+def flatten_paths(value: Any, prefix: str, out: dict[str, Any]) -> None:
+    """Flatten JSON data into dotted field paths and their values.
+
+    A list counts as one value. A mapping with a key that holds a dot, or
+    an empty key, also counts as one value: so each path splits in one way
+    only, and two different values never give the same paths (task-31.2
+    review L2).
+    """
+    if (
+        isinstance(value, Mapping)
+        and value
+        and all(isinstance(k, str) and k and "." not in k for k in value)
+    ):
         for key, item in value.items():
-            _flatten(item, f"{prefix}.{key}" if prefix else key, out)
+            flatten_paths(item, f"{prefix}.{key}" if prefix else key, out)
     else:
         out[prefix] = value
 
@@ -605,8 +617,8 @@ def diff_definitions(old: AgentDefinition, new: AgentDefinition) -> list[FieldCh
     """The changed fields, sorted by path. A list counts as one value."""
     a: dict[str, Any] = {}
     b: dict[str, Any] = {}
-    _flatten(old.to_data(), "", a)
-    _flatten(new.to_data(), "", b)
+    flatten_paths(old.to_data(), "", a)
+    flatten_paths(new.to_data(), "", b)
     return [
         FieldChange(path, a.get(path), b.get(path))
         for path in sorted(a.keys() | b.keys())

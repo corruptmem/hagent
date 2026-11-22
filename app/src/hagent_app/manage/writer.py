@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from pydantic import ValidationError
 
 from hagent_app.agents.models import Agent, AgentError
-from hagent_app.agents.store import diff_definitions, parse_definition
+from hagent_app.agents.store import diff_definitions, flatten_paths, parse_definition
 from hagent_app.scheduler import store as scheduler_store
 from hagent_app.settings.api import apply_settings_change
 from hagent_app.settings.model import Actor, parse_patch
@@ -94,12 +94,30 @@ def merge_patch(target: Any, patch: Any) -> Any:
     return result
 
 
-def _flatten(value: Any, prefix: str, out: dict[str, Any]) -> None:
-    if isinstance(value, Mapping) and value:
-        for key, item in value.items():
-            _flatten(item, f"{prefix}.{key}" if prefix else str(key), out)
-    else:
-        out[prefix] = value
+def unified_lines(before: str, after: str) -> list[str]:
+    """A unified diff of two texts, one list item for each diff line.
+
+    The items hold no line break, so a last line without a line break
+    cannot join the next diff line (task-31.2 review L1). A change of the
+    final line break alone gets a marker line, as in ``diff``.
+    """
+    lines = list(
+        difflib.unified_diff(
+            before.splitlines(),
+            after.splitlines(),
+            fromfile="old",
+            tofile="new",
+            lineterm="",
+        )
+    )
+    old_end = before.endswith("\n")
+    new_end = after.endswith("\n")
+    if before and after and old_end != new_end:
+        if not lines:
+            lines = ["--- old", "+++ new"]
+        side = "old" if not old_end else "new"
+        lines.append(f"\\ No newline at end of the {side} text")
+    return lines
 
 
 def _change(path: str, old: Any, new: Any) -> dict[str, Any]:
@@ -108,28 +126,21 @@ def _change(path: str, old: Any, new: Any) -> dict[str, Any]:
     if texts and any("\n" in t or len(t) > UNIFIED_FROM for t in texts):
         before = old if isinstance(old, str) else ""
         after = new if isinstance(new, str) else ""
-        data["unified"] = "".join(
-            difflib.unified_diff(
-                before.splitlines(keepends=True),
-                after.splitlines(keepends=True),
-                fromfile="old",
-                tofile="new",
-            )
-        )
+        data["unified"] = unified_lines(before, after)
     return data
 
 
 def field_changes(old: Any, new: Any) -> list[dict[str, Any]]:
     """The changed fields between two JSON values, sorted by path.
 
-    A list counts as one value, as in the definition diff.
+    The paths are those of the definition diff (``flatten_paths``).
     """
     a: dict[str, Any] = {}
     b: dict[str, Any] = {}
     if old is not None:
-        _flatten(old, "", a)
+        flatten_paths(old, "", a)
     if new is not None:
-        _flatten(new, "", b)
+        flatten_paths(new, "", b)
     return [
         _change(path, a.get(path), b.get(path))
         for path in sorted(a.keys() | b.keys())

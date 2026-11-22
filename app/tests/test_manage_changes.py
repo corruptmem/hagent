@@ -37,6 +37,7 @@ from hagent_app.approvals.service import ApprovalRecord, summarize
 from hagent_app.config import Config
 from hagent_app.knowledge import KnowledgeComponent
 from hagent_app.manage import ManageComponent, ManageWriterComponent
+from hagent_app.manage.writer import _change, field_changes, unified_lines
 from hagent_app.router import store as router_store
 from hagent_app.router.models import InvocationRequest
 from hagent_app.scheduler import SchedulerComponent
@@ -1169,3 +1170,57 @@ async def test_two_held_changes_of_one_item(running: Running) -> None:
     assert rule["latest_version"] == 2
     expected = "{{ 1 }}" if winner is first else "{{ 2 }}"
     assert rule["spec"]["match"] == expected
+
+
+# ----------------------------------------- review L1 and L2: the diff
+
+
+def test_unified_lines_keep_an_added_line_apart() -> None:
+    """A last line without a line break never joins the added line (L1)."""
+    lines = unified_lines("a\nb", "a\nb plus unlock")
+    assert lines[-2:] == ["-b", "+b plus unlock"]
+    assert not any("\n" in line for line in lines)
+    long_old = "x" * 300
+    long_new = "x" * 300 + " plus unlock"
+    change = _change("instructions", long_old, long_new)
+    assert change["unified"][-2:] == [f"-{long_old}", f"+{long_new}"]
+    # A change of the final line break alone is visible.
+    assert unified_lines("a\nb", "a\nb\n")[-1] == "\\ No newline at end of the old text"
+
+
+def test_diff_paths_are_unambiguous() -> None:
+    """A key with a dot makes its mapping one value (L2)."""
+    old = {"spec": {"x": {"y": 5}}}
+    new = {"spec": {"x.y": 99, "x": {"y": 5}}}
+    changes = field_changes(old, new)
+    assert changes != []
+    assert {"path": "spec", "old": None, "new": new["spec"]} in changes
+
+
+async def test_create_agent_diff_shows_each_schema_key(running: Running) -> None:
+    admin = await running.admin(approval={"tools": ["manage.create_agent"]})
+    schema = {
+        "type": "object",
+        "properties.ok": {"type": "string", "description": "HIDDEN"},
+        "properties": {"ok": {"type": "boolean"}},
+    }
+    invocation_id = await running.chat_invocation(admin)
+    task = asyncio.create_task(
+        running.call(
+            admin,
+            "manage.create_agent",
+            {
+                "definition": {
+                    "name": "Schema",
+                    "result": {"type": "structured", "schema": schema},
+                }
+            },
+            invocation_id=invocation_id,
+            source="chat",
+        )
+    )
+    record = await running.pending()
+    [row] = [c for c in record.diff["changes"] if c["path"].startswith("result.schema")]
+    assert row == {"path": "result.schema", "old": None, "new": schema}
+    await running.answer(record, "reject")
+    await task

@@ -7,6 +7,18 @@ function show(value: unknown): string {
   return JSON.stringify(value, null, 2);
 }
 
+/**
+ * The class of one unified diff line. The first two lines are the file
+ * headers (`--- old`, `+++ new`), so a removed line that starts with `--`
+ * still counts as removed.
+ */
+function lineClass(line: string, index: number): string | undefined {
+  if (index < 2) return undefined;
+  if (line.startsWith("+")) return "new";
+  if (line.startsWith("-")) return "old";
+  return undefined;
+}
+
 function targetText(diff: ApprovalDiff): string {
   const t = diff.target;
   const parts: string[] = [t.kind];
@@ -55,17 +67,8 @@ export function ChangeDiff({
                       className="content"
                       aria-label={`Diff of ${change.path}`}
                     >
-                      {change.unified.split("\n").map((line, i) => (
-                        <span
-                          key={i}
-                          className={
-                            line.startsWith("+") && !line.startsWith("+++")
-                              ? "new"
-                              : line.startsWith("-") && !line.startsWith("---")
-                                ? "old"
-                                : undefined
-                          }
-                        >
+                      {change.unified.map((line, i) => (
+                        <span key={i} className={lineClass(line, i)}>
                           {line}
                           {"\n"}
                         </span>
