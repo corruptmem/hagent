@@ -49,6 +49,30 @@ An output is a short form of ``control`` for one entity. A call whose
 entities are all outputs passes without a ``control`` level, unless the
 service is indirect or its domain differs from the domain of an output.
 
+A **response-only service** always returns data. HA declares it with
+``"response": {"optional": false}``, for example ``weather.get_forecasts``.
+HA does not promise that it changes nothing: ``matter.set_lock_credential``
+is response-only. The indirect and domain rules below stop such services.
+At the ``read`` and ``control`` levels, the read scope permits such a call
+(the read path) when no control or outputs path applies and:
+
+- HA declares metadata for the service, and the response is required;
+- the call sets ``return_response``;
+- the call names at least one target entity, and no ``all`` or ``none``;
+- the service is not indirect;
+- every entity that the call names (target, service data and group
+  members) is in the read scope;
+- each target entity has the domain of the service;
+- the service is in ``READ_ALLOWLIST``, or the services list names it
+  exactly. Response-only does not mean free of side effects, and
+  ``media_player.browse_media`` can list entities outside the scope, so
+  the read path does not trust the HA metadata alone;
+- for ``control``, the services list (if any) permits the service;
+- the declared target and field checks pass.
+
+A service with an optional response or no response, and a call without
+``return_response``, never passes the read path.
+
 ``admin`` is a blanket scope with no narrower form. The check passes every
 ``admin`` call unchanged.
 """
@@ -71,9 +95,19 @@ _TEMPLATE_MARKS = ("{{", "{%", "{#")
 _SPECIAL = frozenset({"all", "none"})
 MAX_DEPTH = 12
 MAX_GROUP_DEPTH = 5
+# The response-only services that only read data. The read path permits
+# these. A definition adds others by name in ``tools.ha.services``.
+READ_ALLOWLIST = frozenset(
+    {
+        "weather.get_forecasts",
+        "calendar.get_events",
+        "todo.get_items",
+        "schedule.get_schedule",
+    }
+)
 
 type Level = Literal["none", "read", "control", "admin"]
-type Path = Literal["control", "outputs", "admin"]
+type Path = Literal["control", "outputs", "read", "admin"]
 
 
 class ScopeDeniedError(Exception):
@@ -155,8 +189,12 @@ class AgentScope:
 
     @property
     def can_call_services(self) -> bool:
-        """True if the agent can call services at all."""
-        return self.level in {"control", "admin"} or bool(self.outputs)
+        """True if the agent can call services at all.
+
+        At the ``read`` level, only response-only services pass (the read
+        path of ``check_service_call``).
+        """
+        return self.level in {"read", "control", "admin"} or bool(self.outputs)
 
     @property
     def can_read(self) -> bool:
@@ -406,6 +444,52 @@ def _check_declared(  # noqa: PLR0913
         )
 
 
+def _check_read_path(  # noqa: PLR0913
+    reg: RegistrySnapshot,
+    domain: str,
+    service: str,
+    entities: Collection[str],
+    *,
+    return_response: bool,
+    services: Collection[str],
+) -> None:
+    """Deny unless the call can take the read path.
+
+    The call names entities in the read scope only. The caller checks that.
+    """
+    info = reg.info(domain, service)
+    if info is None:
+        raise ScopeDeniedError(
+            "service_metadata",
+            f"HA declares no metadata for {domain}.{service}; the call is denied",
+        )
+    if not info.response_only:
+        raise ScopeDeniedError(
+            "not_response_only",
+            f"{domain}.{service} can change HA. The read scope permits only "
+            "services that only return data",
+        )
+    if not return_response:
+        raise ScopeDeniedError(
+            "return_response_required",
+            f"{domain}.{service} only returns data: set return_response to true",
+        )
+    name = f"{domain}.{service}"
+    if name not in READ_ALLOWLIST and name not in services:
+        raise ScopeDeniedError(
+            "not_allowlisted",
+            f"{name} is not on the list of data-only services. The read scope "
+            "permits it only if tools.ha.services names it",
+        )
+    for entity_id in sorted(entities):
+        if entity_id.split(".", 1)[0] != domain:
+            raise ScopeDeniedError(
+                "cross_domain",
+                f"{domain}.{service} cannot act on {entity_id}: the domains "
+                "differ. The read scope does not permit this",
+            )
+
+
 def check_service_call(  # noqa: PLR0912, PLR0913, PLR0915
     scope: AgentScope,
     reg: RegistrySnapshot | None,
@@ -523,6 +607,23 @@ def check_service_call(  # noqa: PLR0912, PLR0913, PLR0915
     permitted = service_permitted(scope.services, domain, service)
 
     named = f"{domain}.{service}" in scope.services
+    # The read path: a response-only service on entities in the read scope.
+    # A control services list limits it too. At read, the list only adds
+    # services to the allowlist.
+    read_candidate = (
+        scope.level in {"read", "control"}
+        and bool(entities)
+        and not special
+        and not data_refs.special
+        and not indirect_service
+        and (permitted or scope.level == "read")
+        and scope.read.covers(refs_all)
+    )
+    if read_candidate and scope.level == "control":
+        # At control, only a response-only service takes the read path.
+        # Any other call keeps the control denial (out_of_scope).
+        info = reg.info(domain, service)
+        read_candidate = info is not None and info.response_only
     if in_control and permitted:
         if not entities and not special and not named:
             raise ScopeDeniedError(
@@ -539,6 +640,16 @@ def check_service_call(  # noqa: PLR0912, PLR0913, PLR0915
         and not indirect_service
     ):
         path = "outputs"
+    elif read_candidate:
+        _check_read_path(
+            reg,
+            domain,
+            service,
+            entities,
+            return_response=return_response,
+            services=scope.services,
+        )
+        path = "read"
     elif in_control and indirect_service:
         raise ScopeDeniedError(
             "indirect_service",
@@ -548,13 +659,26 @@ def check_service_call(  # noqa: PLR0912, PLR0913, PLR0915
         raise ScopeDeniedError(
             "service_not_permitted", f"the scope does not permit {domain}.{service}"
         )
+    elif scope.level == "read" and indirect_service:
+        raise ScopeDeniedError(
+            "indirect_service",
+            f"{domain}.{service} runs other actions; the read scope does not permit it",
+        )
+    elif scope.level == "read" and not entities:
+        raise ScopeDeniedError(
+            "no_target",
+            f"{domain}.{service} names no target entity; the read scope permits "
+            "only response-only services on target entities",
+        )
     else:
+        # At read, name the entities outside the read scope.
+        limit = scope.read if scope.level == "read" else scope.control
         named_outside = sorted(
             e
             for e in explicit | data_refs.entities
-            if not (scope.control.contains(e) or e in scope.outputs)
+            if not (limit.contains(e) or e in scope.outputs)
         )
-        hidden = len([e for e in refs_all if not scope.control.contains(e)]) - len(
+        hidden = len([e for e in refs_all if not limit.contains(e)]) - len(
             named_outside
         )
         parts = []
@@ -575,7 +699,7 @@ def check_service_call(  # noqa: PLR0912, PLR0913, PLR0915
         domain,
         service,
         data,
-        entities if path == "control" else refs_all,
+        refs_all if path == "outputs" else entities,
         cross_domain_ok=named and path == "control",
     )
 

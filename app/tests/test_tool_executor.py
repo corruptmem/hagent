@@ -50,6 +50,60 @@ class Case:
 READ_HALL = {"tools__ha": {"level": "read", "scope": {"entities": ["light.hall"]}}}
 CONTROL_KITCHEN = {"tools__ha": {"level": "control", "scope": {"areas": ["kitchen"]}}}
 SELF_READ_HALL = {"tools__self": True, **READ_HALL}
+READ_WEATHER = {"tools__ha": {"level": "read", "scope": {"entities": ["weather.home"]}}}
+
+
+def _ro(domain: str, fields: list[str]) -> dict[str, Any]:
+    """A response-only service description with a declared entity target."""
+    return {
+        "fields": {f: {"selector": {}} for f in fields},
+        "target": {"entity": [{"domain": [domain]}]},
+        "response": {"optional": False},
+    }
+
+
+# Response-only services that are not on the read allowlist (task-47).
+# assist_satellite and ai_task have a declared target here, as a future HA
+# could add one.
+EXTRA_SERVICES: dict[str, dict[str, Any]] = {
+    "media_player": {
+        "browse_media": _ro("media_player", ["media_content_id"]),
+        "search_media": _ro("media_player", ["search_query"]),
+    },
+    "assist_satellite": {"ask_question": _ro("assist_satellite", ["question"])},
+    "ai_task": {"generate_image": _ro("ai_task", ["task_name", "instructions"])},
+    "custom_x": {"get_data": _ro("custom_x", ["key"])},
+    "calendar": {"get_events": _ro("calendar", ["duration"])},
+    "light": {"get_info": _ro("light", ["key"])},
+}
+# light.get_info is response-only, and the services list permits it.
+READ_LOUNGE_LIGHT = {
+    "tools__ha": {
+        "level": "read",
+        "scope": {"entities": ["light.lounge"]},
+        "services": ["light.get_info"],
+    }
+}
+READ_ALL = {"tools__ha": {"level": "read", "scope": {"all": True}}}
+
+
+def _ro_call(entity_id: str, service: str, **data: Any) -> dict[str, Any]:
+    return {
+        "domain": entity_id.split(".", 1)[0],
+        "service": service,
+        "target": {"entity_id": entity_id},
+        "data": data,
+        "return_response": True,
+    }
+
+
+FORECAST: dict[str, Any] = {
+    "domain": "weather",
+    "service": "get_forecasts",
+    "target": {"entity_id": "weather.home"},
+    "data": {"type": "hourly"},
+    "return_response": True,
+}
 
 ADMIN_LOCK_APPROVAL = {
     "tools__ha": {"level": "admin"},
@@ -353,7 +407,33 @@ RULE_CASES = [
     Case(
         "self.create",
         _rule(writes=[{"service": "light.turn_on", "entity_id": "light.hall"}]),
-        "level",
+        "not_response_only",
+        SELF_READ_HALL,
+    ),
+    # A write of a response-only service: a write never sets return_response.
+    Case(
+        "self.create",
+        _rule(
+            writes=[{"service": "weather.get_forecasts", "entity_id": "weather.home"}]
+        ),
+        "return_response_required",
+        {"tools__self": True, **READ_WEATHER},
+    ),
+    # A data action at read level on an entity outside the read scope.
+    Case(
+        "self.create",
+        _rule(
+            context=[
+                {
+                    "type": "action_response",
+                    "name": "a",
+                    "service": "weather.get_forecasts",
+                    "target": {"entity_id": "weather.home"},
+                    "data": {"type": "hourly"},
+                }
+            ]
+        ),
+        "out_of_scope",
         SELF_READ_HALL,
     ),
     # A write that needs approval: rules cannot wait for approval.
@@ -809,15 +889,120 @@ CASES = [
         "no_target",
         {"tools__ha": {"level": "control", "scope": {"all": True}}},
     ),
+    # The read level permits only response-only services (task-47).
     Case(
         "ha.call_service",
         {
             "domain": "light",
             "service": "turn_on",
             "target": {"entity_id": "light.hall"},
+            "return_response": True,
         },
-        "tool_off",
+        "not_response_only",
         READ_HALL,
+    ),
+    Case("ha.call_service", FORECAST, "out_of_scope", READ_HALL),
+    Case(
+        "ha.call_service",
+        {**FORECAST, "return_response": False},
+        "return_response_required",
+        READ_WEATHER,
+    ),
+    Case(
+        "ha.call_service",
+        {**FORECAST, "data": {"type": "lock.front"}},
+        "out_of_scope",
+        READ_WEATHER,
+    ),
+    Case("ha.call_service", FORECAST, "tool_off"),
+    # Response-only, but not on the allowlist: refused at read level.
+    Case(
+        "ha.call_service",
+        _ro_call("media_player.lounge", "browse_media", media_content_id="x"),
+        "not_allowlisted",
+        READ_ALL,
+        setup="extra_services",
+    ),
+    Case(
+        "ha.call_service",
+        _ro_call("media_player.lounge", "search_media", search_query="x"),
+        "not_allowlisted",
+        READ_ALL,
+        setup="extra_services",
+    ),
+    Case(
+        "ha.call_service",
+        _ro_call("assist_satellite.hall", "ask_question", question="q"),
+        "not_allowlisted",
+        READ_ALL,
+        setup="extra_services",
+    ),
+    Case(
+        "ha.call_service",
+        _ro_call("ai_task.main", "generate_image", task_name="t"),
+        "not_allowlisted",
+        READ_ALL,
+        setup="extra_services",
+    ),
+    Case(
+        "ha.call_service",
+        _ro_call("custom_x.box", "get_data", key="k"),
+        "not_allowlisted",
+        READ_ALL,
+        setup="extra_services",
+    ),
+    # An area or floor target that resolves to entities inside and outside
+    # the read scope (lounge: light.lounge and light.kitchen_spot).
+    Case(
+        "ha.call_service",
+        {
+            "domain": "light",
+            "service": "get_info",
+            "target": {"area_id": "lounge"},
+            "return_response": True,
+        },
+        "out_of_scope",
+        READ_LOUNGE_LIGHT,
+        setup="extra_services",
+    ),
+    Case(
+        "ha.call_service",
+        {
+            "domain": "light",
+            "service": "get_info",
+            "target": {"floor_id": "ground"},
+            "return_response": True,
+        },
+        "out_of_scope",
+        READ_LOUNGE_LIGHT,
+        setup="extra_services",
+    ),
+    # At control, a call that is not response-only on an entity in the read
+    # scope but outside the control scope keeps out_of_scope.
+    Case(
+        "ha.call_service",
+        {
+            "domain": "light",
+            "service": "turn_on",
+            "target": {"entity_id": "light.hall"},
+            "return_response": True,
+        },
+        "out_of_scope",
+        {**CONTROL_KITCHEN, "inputs__entities": ["light.hall"]},
+    ),
+    # The services list adds a service, but not entities outside the scope.
+    Case(
+        "ha.call_service",
+        _ro_call("custom_x.other", "get_data", key="k"),
+        "out_of_scope",
+        {
+            "tools__ha": {
+                "level": "read",
+                "scope": {"entities": ["custom_x.box"]},
+                "services": ["custom_x.get_data"],
+            }
+        },
+        setup="extra_services",
     ),
     Case(
         "ha.admin_read",
@@ -1017,6 +1202,15 @@ def _plant_symlink(h: Harness, agent: Agent) -> None:
     (root / "link").symlink_to(outside, target_is_directory=True)
 
 
+async def _add_services(h: Harness) -> None:
+    """Add ``EXTRA_SERVICES`` to the fake HA and reload the registry."""
+    for domain, services in EXTRA_SERVICES.items():
+        h.ha.services.setdefault(domain, {}).update(services)
+    count = h.registry.reload_count
+    await h.ha.registry_updated("entity")
+    await wait_until(lambda: h.registry.reload_count > count)
+
+
 async def _agent_for(h: Harness, case: Case) -> Agent:
     changes = dict(case.definition)
     if case.setup == "other_store_symlink":
@@ -1055,6 +1249,8 @@ async def _agent_for(h: Harness, case: Case) -> Agent:
                 and h.states.get("light.kitchen_group") is not None
             )
         )
+    if case.setup == "extra_services":
+        await _add_services(h)
     if case.setup == "group_locks":
         await h.ha.set_state("group.locks", "locked", {"entity_id": ["lock.front"]})
         await wait_until(lambda: h.states.get("group.locks") is not None)
@@ -1157,6 +1353,81 @@ async def test_permitted_service_call_sends_explicit_entities(h: Harness) -> Non
     assert entry.status == "ok"
     assert entry.context_id == result.data["context_id"]
     assert entry.request["target"] == {"entity_id": ["light.kitchen"]}
+
+
+async def test_read_level_calls_a_response_only_service(h: Harness) -> None:
+    calls: list[dict[str, Any]] = []
+
+    def forecast(_ha: Any, msg: dict[str, Any]) -> dict[str, Any]:
+        calls.append(msg)
+        return {"context": {"id": "c1"}, "response": {"weather.home": {"f": [1]}}}
+
+    h.ha.handlers["call_service"] = forecast
+    agent = await h.agent(**READ_WEATHER)
+    h.reset()
+    result = await h.call(agent, "ha.call_service", FORECAST)
+    assert result.ok, result.error
+    assert result.data["response"] == {"weather.home": {"f": [1]}}
+    [call] = calls
+    assert call["domain"] == "weather"
+    assert call["service"] == "get_forecasts"
+    assert call["return_response"] is True
+    assert call["target"] == {"entity_id": ["weather.home"]}
+    # A read-path call is a read: no audit row as a change to HA.
+    assert await h.audit.entries(agent.id) == []
+
+
+async def test_read_path_dry_run_runs_the_read(h: Harness) -> None:
+    calls: list[dict[str, Any]] = []
+
+    def forecast(_ha: Any, msg: dict[str, Any]) -> dict[str, Any]:
+        calls.append(msg)
+        return {"context": {"id": "c1"}, "response": {"weather.home": {}}}
+
+    h.ha.handlers["call_service"] = forecast
+    agent = await h.agent(**READ_WEATHER)
+    h.reset()
+    result = await h.call(agent, "ha.call_service", FORECAST, dry_run=True)
+    assert result.ok, result.error
+    # As for the other read tools, a dry run performs the read.
+    assert "dry_run" not in result.data
+    assert result.data["response"] == {"weather.home": {}}
+    assert len(calls) == 1
+    assert await h.audit.entries(agent.id) == []
+    # A control-path call in a dry run still stops before HA.
+    agent = await h.agent(**CONTROL_KITCHEN)
+    result = await h.call(agent, "ha.call_service", CALL, dry_run=True)
+    assert result.data["dry_run"] is True
+    assert len(calls) == 1
+
+
+async def test_services_list_adds_a_response_only_service(h: Harness) -> None:
+    await _add_services(h)
+    calls: list[dict[str, Any]] = []
+
+    def reply(_ha: Any, msg: dict[str, Any]) -> dict[str, Any]:
+        calls.append(msg)
+        return {"context": {"id": "c1"}, "response": {"ok": True}}
+
+    h.ha.handlers["call_service"] = reply
+    agent = await h.agent(
+        tools__ha={
+            "level": "read",
+            "scope": {"entities": ["custom_x.box", "calendar.main"]},
+            "services": ["custom_x.get_data"],
+        }
+    )
+    h.reset()
+    result = await h.call(
+        agent, "ha.call_service", _ro_call("custom_x.box", "get_data")
+    )
+    assert result.ok, result.error
+    # The list adds to the built-in allowlist, it does not replace it.
+    result = await h.call(
+        agent, "ha.call_service", _ro_call("calendar.main", "get_events")
+    )
+    assert result.ok, result.error
+    assert [c["domain"] for c in calls] == ["custom_x", "calendar"]
 
 
 async def test_output_entity_can_be_set_without_control(h: Harness) -> None:
@@ -1497,6 +1768,29 @@ async def test_approval_without_a_gate_is_denied(h: Harness) -> None:
         {**CALL, "service": "turn_off"},
     )
     assert result.ok
+
+
+@pytest.mark.parametrize(
+    "approval",
+    [
+        {"approval__services": ["weather.get_forecasts"]},
+        {"approval__entities": ["weather.home"]},
+    ],
+)
+async def test_approval_holds_a_read_path_call(
+    tmp_path: Path, approval: dict[str, Any]
+) -> None:
+    gate = RecordingGate(False)
+    async with harness(tmp_path, approval=gate) as h:
+        agent = await h.agent(**READ_WEATHER, **approval)
+        h.reset()
+        result = await h.call(agent, "ha.call_service", FORECAST)
+        assert gate.requests == ["ha.call_service"]
+        assert result.error_code == "approval_rejected"
+        assert h.ha.commands_of("call_service") == []
+        entry = (await h.audit.entries(agent.id))[0]
+        assert entry.decision == "denied"
+        assert entry.level == "read"
 
 
 @pytest.mark.parametrize("answer", [True, False])
