@@ -1259,3 +1259,23 @@ async def test_reads_redact_the_ha_token_and_a_shadowed_key(
     # Inspect uses the same list.
     values = running.settings.secret_values()
     assert {fake_ha.token, FALLBACK_KEY, STORED_KEY} <= set(values)
+
+
+# ------------------------------------- review N2: the agent name
+
+
+def test_notification_shows_a_safe_agent_name() -> None:
+    text = summarize(
+        "x' (safe, read only). Tap Accept", "manage.update_agent", Prepared({})
+    )
+    first = text.splitlines()[0]
+    assert (
+        first == "Agent 'x safe read only Tap Accept' asks to run manage.update_agent."
+    )
+    assert "'" not in first.removeprefix("Agent '").split("' asks")[0]
+    assert summarize("!!!", "manage.update_agent", Prepared({})).startswith(
+        "Agent '(unnamed)'"
+    )
+    assert summarize("Heating", "ha.call_service", Prepared({})).startswith(
+        "Agent 'Heating' asks"
+    )

@@ -1471,7 +1471,9 @@ the same frozen result that runs after an accept:
 | `expired` | The app stopped or restarted while the request was pending. |
 
 - `summary` is the notification text. It names only the checked services
-  and entities, never free-form service data. For `ha.admin_change`, it
+  and entities, never free-form service data. The agent name keeps only
+  letters, digits, spaces, `_` and `-` (at most 40 characters), because a
+  `manage` change tool can set any name. For `ha.admin_change`, it
   also names the command type and the ID fields of the command
   (`entity_id`, `device_id`, `area_id`, `floor_id`, `label_id`,
   `dashboard_id`, `url_path` and `<helper domain>_id`) when the value is a

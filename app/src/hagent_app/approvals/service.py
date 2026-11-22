@@ -74,6 +74,8 @@ ADMIN_ID_KEYS = (
     *(f"{domain}_id" for domain in HELPER_DOMAINS),
 )
 TOPIC = "approvals"
+NAME_CHARS = re.compile(r"[^A-Za-z0-9 _-]")
+MAX_NAME_CHARS = 40
 DIFF_TARGET_KINDS = frozenset(
     {"agent", "rule", "schedule", "subscription", "store", "file", "settings"}
 )
@@ -186,13 +188,24 @@ class _Waiter:
     )
 
 
+def safe_name(agent_name: str) -> str:
+    """The agent name with only letters, digits, spaces, ``_`` and ``-``.
+
+    A ``manage`` change tool can set any agent name (task-31.2 review N2).
+    The filter keeps quotes, brackets and other punctuation out of the
+    notification, so that a name cannot read as part of the app text.
+    """
+    cleaned = " ".join(NAME_CHARS.sub("", agent_name).split())[:MAX_NAME_CHARS]
+    return cleaned or "(unnamed)"
+
+
 def summarize(agent_name: str, tool: str, prepared: Prepared) -> str:
     """The notification text. It uses only checked services and entities.
 
     The text never contains free-form service data, so a model cannot write
     a misleading prompt to the approver.
     """
-    lines = [f"Agent {agent_name!r} asks to run {tool}."]
+    lines = [f"Agent '{safe_name(agent_name)}' asks to run {tool}."]
     if tool == ADMIN_CHANGE:
         lines.extend(_admin_lines(prepared.request))
     if prepared.diff is not None:
