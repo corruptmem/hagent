@@ -10,17 +10,24 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 from hagent_app.agents import Agent
+from hagent_app.agents.definition import ModelRef
 from hagent_app.providers.errors import BudgetExceededError, ProviderError
 from hagent_app.providers.meter import current_purpose
 from hagent_app.tools import ToolExecutor
-from hagent_app.turns import TurnHistory, TurnInput, TurnRunner, TurnsConfig
+from hagent_app.turns import (
+    TurnHistory,
+    TurnInput,
+    TurnResult,
+    TurnRunner,
+    TurnsConfig,
+)
 from hagent_app.turns.models import TurnRecord
 from hagent_app.turns.tool_results import (
     RESULT_DIR,
@@ -31,8 +38,10 @@ from hagent_app.turns.tool_results import (
     structural_summary,
     structure,
 )
+from helpers.providers_env import ProvidersEnv
 from helpers.tools import Harness, harness
 from pydantic_ai.messages import ModelResponse, TextPart, ToolReturnPart
+from pydantic_ai.models import Model
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from test_turns import NOW, TWO_MODELS, Call, Models, Reply, Script, text, tool
 
@@ -642,3 +651,59 @@ async def test_reading_a_result_file_back_is_not_summarised_again(h: Harness) ->
     assert second.result_chars > 8_000 and second.cut
     actions = [c.detail["action"] for c in cuts(record)]
     assert actions == ["summary", "cut"]
+
+
+# ------------------------------------- AC5: the meter (budget, cost record)
+
+
+async def test_summary_call_goes_through_the_meter_with_its_purpose(
+    h: Harness, providers_env: Callable[..., Awaitable[ProvidersEnv]]
+) -> None:
+    """The summary call has a cost record and the agent budget applies."""
+    from helpers.fake_providers import Reply as ApiReply  # noqa: PLC0415
+    from helpers.fake_providers import route  # noqa: PLC0415
+
+    models = {
+        "chat": {"provider": "openai", "model": "gpt-5-mini"},
+        "summary": {"provider": "openai", "model": "gpt-4o-mini"},
+    }
+    agent = await make_agent(h, models=models)
+    serve(h, {"rows": ROWS})
+
+    async def run_turn(env: ProvidersEnv) -> tuple[TurnResult, Script]:
+        env.fake.reply(route("openai", "/responses"), ApiReply("chat-openai"))
+        chat = Script(replies=[read_call(agent), text("done")])
+
+        def model_for(
+            ref: ModelRef, agent_id: str, /, *, cache_lifetime: str | None = None
+        ) -> Model:
+            if ref.model == "gpt-4o-mini":
+                return env.component.chat_model(
+                    ref.provider, ref.model, agent_id=agent_id
+                )
+            return chat.model("chat")
+
+        run = TurnRunner(lambda: h.executor, TurnHistory(h.db), model_for)
+        return await run.run_turn(agent, TurnInput("invoke", now=NOW)), chat
+
+    env = await providers_env()
+    result, _ = await run_turn(env)
+    assert result.ok, result.error
+    [row] = await env.calls()
+    assert row["purpose"] == SUMMARY_PURPOSE
+    assert (row["provider"], row["model"]) == ("openai", "gpt-4o-mini")
+    assert row["agent_id"] == agent.id
+    assert row["cost_pusd"] > 0
+    entry = cuts(await record_of(h, result.turn_id))[0]
+    assert entry.detail["summary_source"] == "model"
+
+    # USD 0.001 cannot cover the reservation: no provider request, and a
+    # structural summary instead. The turn goes on.
+    poor = await providers_env(agent_daily_budget_usd=0.001)
+    result, chat = await run_turn(poor)
+    assert result.ok, result.error
+    assert poor.fake.seen == []
+    assert "the runtime wrote it without a model" in returns(chat.calls[1])[0]
+    entry = cuts(await record_of(h, result.turn_id))[-1]
+    assert entry.detail["summary_source"] == "structural"
+    assert "BudgetExceededError" in entry.detail["summary_error"]
