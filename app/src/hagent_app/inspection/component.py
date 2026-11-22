@@ -17,11 +17,12 @@ that the UI lists update live.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Iterable
+from datetime import tzinfo
 from typing import TYPE_CHECKING, Any
 
 from hagent_app.agents import AgentReader
 from hagent_app.http.errors import ApiError
-from hagent_app.inspection.api import InspectApi
+from hagent_app.inspection.api import InspectApi, local_zone
 from hagent_app.tools.registry import RegistryUnavailableError
 from hagent_app.tools.scope import ResolvedScope, agent_scope
 
@@ -58,16 +59,18 @@ class InspectComponent:
 
     name = "inspect"
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - keyword-only options
         self,
         events: ChangeEvents | None = None,
         *,
         tools: ToolsComponent | None = None,
         router: RouterComponent | None = None,
         secrets: Callable[[], Iterable[str]] | None = None,
+        time_zone: Callable[[], tzinfo] | None = None,
         reviews: ReviewSchedules | None = None,
     ) -> None:
         self._events = events
+        self._time_zone = time_zone or local_zone
         self._tools = tools
         self._secrets = secrets
         # The review schedule of each agent, from the scheduler (task-43).
@@ -77,6 +80,10 @@ class InspectComponent:
         if router is not None:
             router.add_result_listener(self._on_result)
             router.add_activity_listener(self._on_activity)
+
+    def time_zone(self) -> tzinfo:
+        """The local time zone that aligns the summary buckets."""
+        return self._time_zone()
 
     def routes(self) -> list[web.RouteDef]:
         """The routes for ``HttpServer.add_routes``."""

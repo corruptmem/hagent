@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
@@ -19,6 +20,11 @@ from hagent_app.config import Config
 from hagent_app.http import HttpServer
 from hagent_app.http.events import ChangeEvent, ChangeEvents
 from hagent_app.inspection import InspectComponent
+from hagent_app.inspection.queries import (
+    SummaryRange,
+    invocation_summary,
+    summary_statements,
+)
 from hagent_app.link.secret import load_or_create_secret
 from hagent_app.providers import CallSpec, ConfigKeySource, Meter, PriceTable
 from hagent_app.providers import ProvidersConfig as PConfig
@@ -134,7 +140,10 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         tools = ToolsComponent()
         link_secret = load_or_create_secret(tmp_path)
         inspect = InspectComponent(
-            events, tools=tools, secrets=lambda: [API_KEY, link_secret, "short"]
+            events,
+            tools=tools,
+            secrets=lambda: [API_KEY, link_secret, "short"],
+            time_zone=lambda: UTC,
         )
         await tools.start(ctx)
         await inspect.start(ctx)
@@ -233,6 +242,281 @@ async def test_the_history_search_matches_requests_results_and_turns(
     assert await ids("21%25_x") == [_hex("2")]
     assert await ids("21%25_y") == []
     assert await ids("window") == [_hex("3")]
+
+
+async def test_the_invocation_list_has_a_date_range_and_a_result_preview(
+    env: Env, api: TestClient[Any, Any]
+) -> None:
+    agent = await env.h.agent()
+    base = datetime(2026, 11, 20, 10, 0, tzinfo=UTC)
+    at = [(base + timedelta(hours=h)).isoformat() for h in range(4)]
+    await env.invocation(agent, _hex("1"), created_at=at[0], result="\n  first\nsecond")
+    await env.invocation(agent, _hex("2"), created_at=at[1], result={"t": 21.5})
+    await env.invocation(agent, _hex("3"), created_at=at[2], result="x" * 500)
+    await env.invocation(
+        agent, _hex("4"), created_at=at[3], result=None, status="error"
+    )
+    await env.sql("UPDATE invocations SET error = 'boom\nmore' WHERE id = ?", _hex("4"))
+
+    _, body = await _get(api, "/api/inspect/invocations")
+    previews = {i["id"]: i["result_preview"] for i in body["invocations"]}
+    assert previews[_hex("1")] == "first"
+    assert previews[_hex("2")] == '{"t": 21.5}'
+    assert previews[_hex("3")] == "x" * 159 + "…"
+    assert previews[_hex("4")] == "boom"
+    assert "result_head" not in body["invocations"][0]
+
+    async def ids(query: str) -> list[str]:
+        status, body = await _get(api, f"/api/inspect/invocations?{query}")
+        assert status == 200, body
+        return [i["id"] for i in body["invocations"]]
+
+    # A time with another offset names the same instant.
+    since = (base + timedelta(hours=1)).astimezone(ZoneInfo("Asia/Kolkata"))
+    query = f"since={since.isoformat().replace('+', '%2B')}"
+    assert await ids(query) == [_hex("4"), _hex("3"), _hex("2")]
+    assert await ids(f"{query}&before={at[3].replace('+', '%2B')}") == [
+        _hex("3"),
+        _hex("2"),
+    ]
+    # A bucket edge from the summary has a local offset.
+    edge = (base + timedelta(hours=3)).astimezone(ZoneInfo("Europe/Paris"))
+    assert await ids(f"before={edge.isoformat().replace('+', '%2B')}") == [
+        _hex("3"),
+        _hex("2"),
+        _hex("1"),
+    ]
+    for bad in ("since=2026-11-20T10:00:00", "since=yesterday"):
+        status, body = await _get(api, f"/api/inspect/invocations?{bad}")
+        assert (status, body["error"]["code"]) == (400, "invalid_query"), bad
+
+
+async def test_the_invocation_summary_counts_by_bucket_path_source_and_status(
+    env: Env, api: TestClient[Any, Any]
+) -> None:
+    one = await env.h.agent(name="One")
+    two = await env.h.agent(name="Two")
+    base = datetime(2026, 11, 20, 10, 0, tzinfo=UTC)
+
+    def at(minutes: int) -> str:
+        return (base + timedelta(minutes=minutes)).isoformat()
+
+    await env.invocation(one, _hex("1"), created_at=at(5), path="rule")
+    await env.invocation(
+        one, _hex("2"), created_at=at(20), source="schedule", path="agent_turn"
+    )
+    await env.invocation(
+        one, _hex("3"), created_at=at(70), path="fallback", status="fallback"
+    )
+    await env.invocation(two, _hex("4"), created_at=at(80), path=None, status="running")
+    await env.invocation(one, _hex("5"), created_at=at(30), dry_run=True)
+    await env.invocation(one, _hex("6"), created_at=at(-30))
+    await env.sql(
+        "UPDATE invocations SET cost_pusd = ? WHERE id = ?", PUSD // 4, _hex("2")
+    )
+    await env.provider_call(one.id, _hex("2"), cache_read=40)
+    await env.provider_call(one.id, _hex("3"))
+
+    since = base.isoformat().replace("+", "%2B")
+    until = (base + timedelta(hours=3)).isoformat().replace("+", "%2B")
+    status, body = await _get(
+        api, f"/api/inspect/invocations/summary?since={since}&until={until}"
+    )
+    assert status == 200, body
+    assert body["bucket"] == "hour"
+    assert (body["since"], body["until"]) == (
+        "2026-11-20T10:00:00+00:00",
+        "2026-11-20T13:00:00+00:00",
+    )
+    total = body["total"]
+    assert total["count"] == 4
+    assert total["by_path"] == {"rule": 1, "agent_turn": 1, "fallback": 1, "none": 1}
+    assert total["by_source"] == {"invoke": 3, "schedule": 1}
+    assert total["by_status"] == {"ok": 2, "fallback": 1, "running": 1}
+    assert total["cost_usd"] == pytest.approx(0.25)
+    assert total["input_tokens"] == 200
+    assert total["cache_read_tokens"] == 40
+    assert total["uncached_input_tokens"] == 160
+    assert total["output_tokens"] == 20
+    assert [(b["start"], b["end"], b["count"]) for b in body["buckets"]] == [
+        ("2026-11-20T10:00:00+00:00", "2026-11-20T11:00:00+00:00", 2),
+        ("2026-11-20T11:00:00+00:00", "2026-11-20T12:00:00+00:00", 2),
+        ("2026-11-20T12:00:00+00:00", "2026-11-20T13:00:00+00:00", 0),
+    ]
+    first = body["buckets"][0]
+    assert first["by_path"] == {"rule": 1, "agent_turn": 1, "fallback": 0, "none": 0}
+    assert first["input_tokens"] == 100
+    assert body["buckets"][1]["by_status"] == {"fallback": 1, "running": 1}
+
+    _, body = await _get(
+        api,
+        f"/api/inspect/invocations/summary?since={since}&until={until}"
+        f"&agent_id={two.id}",
+    )
+    assert body["total"]["count"] == 1
+    _, body = await _get(
+        api,
+        f"/api/inspect/invocations/summary?since={since}&until={until}&dry_run=true",
+    )
+    assert body["total"]["count"] == 5
+
+    # A range that does not start on a full hour: the first bucket is cut.
+    late = (base + timedelta(minutes=10)).isoformat().replace("+", "%2B")
+    _, body = await _get(
+        api, f"/api/inspect/invocations/summary?since={late}&until={until}"
+    )
+    assert body["buckets"][0]["start"] == "2026-11-20T10:10:00+00:00"
+    assert body["buckets"][0]["count"] == 1
+
+    _, body = await _get(api, "/api/inspect/invocations/summary?bucket=day")
+    assert body["bucket"] == "day"
+    assert len(body["buckets"]) == 31
+
+    for bad in (
+        "bucket=week",
+        "since=2026-11-20T10:00:00",
+        f"since={until}&until={since}",
+        "bucket=hour&since=2026-01-01T00:00:00%2B00:00&until=2026-03-01T00:00:00%2B00:00",
+        "agent_id=zz",
+    ):
+        status, body = await _get(api, f"/api/inspect/invocations/summary?{bad}")
+        assert (status, body["error"]["code"]) == (400, "invalid_query"), bad
+
+
+async def test_a_preview_never_shows_a_part_of_a_secret(
+    env: Env, api: TestClient[Any, Any]
+) -> None:
+    """The head of a value can end inside a secret (review L6)."""
+    agent = await env.h.agent()
+    base = datetime(2026, 11, 20, 10, 0, tzinfo=UTC)
+    values = {
+        "1": "\n" * 1990 + API_KEY,
+        "2": " " * 1980 + "\n" + ACTION_ID,
+        "3": "word " * 396 + API_KEY,
+        "4": "first line\n" + "y" * 1985 + API_KEY,
+    }
+    for n, (char, value) in enumerate(values.items()):
+        at = (base + timedelta(minutes=n)).isoformat()
+        await env.invocation(agent, _hex(char), created_at=at, result=value)
+    await env.invocation(
+        agent,
+        _hex("5"),
+        created_at=(base + timedelta(minutes=9)).isoformat(),
+        result=None,
+        status="error",
+    )
+    await env.sql(
+        "UPDATE invocations SET error = ? WHERE id = ?",
+        " " * 1990 + ACTION_ID,
+        _hex("5"),
+    )
+
+    resp = await api.get("/api/inspect/invocations")
+    text = await resp.text()
+    for part in (API_KEY[:8], "HAGENT_ACCEPT"):
+        assert part not in text
+    previews = {i["id"]: i["result_preview"] for i in json.loads(text)["invocations"]}
+    # SQL drops the leading white space, so the secret is whole and replaced.
+    assert previews[_hex("1")] == "[redacted]"
+    assert previews[_hex("2")] == "[redacted]"
+    assert previews[_hex("3")] == ("word " * 32)[:159] + "…"
+    assert previews[_hex("4")] == "first line"
+    assert previews[_hex("5")] == "[redacted]"
+
+
+async def test_the_list_gives_the_time_of_the_app(
+    env: Env, api: TestClient[Any, Any]
+) -> None:
+    """The UI asks for newer invocations from ``now`` (review M2)."""
+    before = datetime.now(UTC)
+    _, body = await _get(api, "/api/inspect/invocations")
+    now = datetime.fromisoformat(body["now"])
+    assert before <= now <= datetime.now(UTC)
+
+
+async def test_times_outside_the_supported_years_are_refused(
+    env: Env, api: TestClient[Any, Any]
+) -> None:
+    """Extreme dates give 400, not an overflow (review L8)."""
+    for value in (
+        "0001-01-01T00:00:00%2B05:00",
+        "9999-12-31T23:59:59-05:00",
+        "1969-12-31T00:00:00%2B00:00",
+        "9001-01-01T00:00:00%2B00:00",
+    ):
+        for path in (
+            f"/api/inspect/invocations/summary?since={value}",
+            f"/api/inspect/invocations/summary?until={value}",
+            f"/api/inspect/invocations?since={value}",
+        ):
+            status, body = await _get(api, path)
+            assert (status, body["error"]["code"]) == (400, "invalid_query"), path
+    status, _ = await _get(
+        api, "/api/inspect/invocations?before=0001-01-01T00:00:00%2B05:00"
+    )
+    assert status == 200
+
+
+async def test_the_summary_reads_a_time_range_through_an_index(env: Env) -> None:
+    """Migration 1170: no full scan of the invocations (review L7)."""
+    span = SummaryRange(
+        since=datetime(2026, 11, 20, tzinfo=UTC),
+        until=datetime(2026, 11, 21, tzinfo=UTC),
+        bucket="hour",
+        tz=UTC,
+    )
+    counts_sql, tokens_sql, args = summary_statements(span)
+
+    def plans(conn: sqlite3.Connection) -> list[str]:
+        return [
+            " ".join(str(r[3]) for r in conn.execute(f"EXPLAIN QUERY PLAN {sql}", args))
+            for sql in (counts_sql, tokens_sql)
+        ]
+
+    for plan in await env.h.db.run(plans):
+        assert "invocations_created" in plan, plan
+        assert "SCAN i" not in plan, plan
+
+
+async def test_summary_buckets_follow_the_local_clock(env: Env) -> None:
+    agent = await env.h.agent()
+    london = ZoneInfo("Europe/London")
+    # 25 October 2026: the clocks in London go back, so the day has 25 hours.
+    await env.invocation(
+        agent, _hex("1"), created_at="2026-10-25T23:30:00+00:00"
+    )  # 23:30 GMT, still 25 October
+    await env.invocation(
+        agent, _hex("2"), created_at="2026-10-24T23:30:00+00:00"
+    )  # 00:30 BST, already 25 October
+    await env.invocation(agent, _hex("3"), created_at="2026-10-24T22:30:00+00:00")
+
+    span = SummaryRange(
+        since=datetime(2026, 10, 24, 12, tzinfo=london),
+        until=datetime(2026, 10, 27, tzinfo=london),
+        bucket="day",
+        tz=london,
+    )
+    body = await env.h.db.run(lambda c: invocation_summary(c, span))
+    assert [(b["start"], b["end"], b["count"]) for b in body["buckets"]] == [
+        ("2026-10-24T12:00:00+01:00", "2026-10-25T00:00:00+01:00", 1),
+        ("2026-10-25T00:00:00+01:00", "2026-10-26T00:00:00+00:00", 2),
+        ("2026-10-26T00:00:00+00:00", "2026-10-27T00:00:00+00:00", 0),
+    ]
+
+    # A zone with a half-hour offset: hour buckets start on its full hours.
+    kolkata = ZoneInfo("Asia/Kolkata")
+    span = SummaryRange(
+        since=datetime(2026, 10, 25, 4, 30, tzinfo=kolkata),
+        until=datetime(2026, 10, 25, 6, 0, tzinfo=kolkata),
+        bucket="hour",
+        tz=kolkata,
+    )
+    body = await env.h.db.run(lambda c: invocation_summary(c, span))
+    # 2026-10-24T23:30 UTC is 05:00 in Kolkata.
+    assert [(b["start"], b["count"]) for b in body["buckets"]] == [
+        ("2026-10-25T04:30:00+05:30", 0),
+        ("2026-10-25T05:00:00+05:30", 1),
+    ]
 
 
 async def test_a_trace_shows_tool_calls_with_their_scope_decision(
@@ -898,6 +1182,14 @@ async def test_no_route_returns_a_secret(env: Env, api: TestClient[Any, Any]) ->
     leak = f"key {API_KEY} secret {env.link_secret}"
     await env.invocation(agent, _hex("1"), request={"data": {"note": leak}})
     await env.sql("UPDATE invocations SET error = ? WHERE id = ?", leak, _hex("1"))
+    # A result whose secret crosses the preview cut.
+    await env.invocation(agent, _hex("2"), result="x" * 150 + API_KEY)
+    await env.invocation(agent, _hex("3"), result=None, status="error")
+    await env.sql(
+        "UPDATE invocations SET error = ? WHERE id = ?",
+        f"approve {ACTION_ID} now",
+        _hex("3"),
+    )
     await env.provider_call(agent.id, _hex("1"))
     await env.sql("UPDATE provider_calls SET error = ?", leak)
     await env.tools.executor().execute(
@@ -908,6 +1200,7 @@ async def test_no_route_returns_a_secret(env: Env, api: TestClient[Any, Any]) ->
     paths = [
         "/api/inspect/invocations",
         f"/api/inspect/invocations?q={API_KEY}",
+        "/api/inspect/invocations/summary",
         f"/api/inspect/invocations/{_hex('1')}",
         "/api/inspect/audit",
         "/api/inspect/schedules",
@@ -920,6 +1213,11 @@ async def test_no_route_returns_a_secret(env: Env, api: TestClient[Any, Any]) ->
         assert resp.status == 200, path
         assert API_KEY not in text, path
         assert env.link_secret not in text, path
+        assert API_KEY[:20] not in text, path
+    _, body = await _get(api, "/api/inspect/invocations")
+    previews = {i["id"]: i["result_preview"] for i in body["invocations"]}
+    assert previews[_hex("2")] == "x" * 150 + "[redacted]"
+    assert previews[_hex("3")] == "approve [redacted] now"
     _, body = await _get(api, f"/api/inspect/invocations/{_hex('1')}")
     assert body["invocation"]["error"] == "key [redacted] secret [redacted]"
     assert body["provider_calls"][0]["error"] == "key [redacted] secret [redacted]"

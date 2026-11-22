@@ -19,7 +19,9 @@ import type {
   Backtest,
   CostReport,
   InvocationFilters,
-  InvocationListItem,
+  InvocationPage,
+  InvocationSummaryParams,
+  InvocationSummaryReport,
   Permissions,
   RuleCoverage,
   RuleDetail,
@@ -382,10 +384,21 @@ export const api = {
 
   // Inspect
   invocations: (filters: InvocationFilters) =>
-    request<{ invocations: InvocationListItem[] }>(
+    api.invocationPage(filters).then((r) => r.invocations),
+  /** One page of the list, with the time of the app (`now`). */
+  invocationPage: (filters: InvocationFilters) =>
+    request<InvocationPage>(
       "GET",
-      `api/inspect/invocations${query({ ...filters })}`,
-    ).then((r) => r.invocations),
+      `api/inspect/invocations${query({
+        ...filters,
+        limit: filters.limit === undefined ? undefined : String(filters.limit),
+      })}`,
+    ),
+  invocationSummary: (params: InvocationSummaryParams) =>
+    request<InvocationSummaryReport>(
+      "GET",
+      `api/inspect/invocations/summary${query({ ...params })}`,
+    ),
   trace: (id: string) =>
     request<Trace>("GET", `api/inspect/invocations/${encodeURIComponent(id)}`),
   audit: (filters: { agent_id?: string; decision?: string; view?: string }) =>

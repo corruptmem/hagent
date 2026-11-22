@@ -120,6 +120,19 @@ describe.each([
       4.5,
     ],
     ["control border on card", mix(text, card, 0.5), card, 3],
+    // The bars of the invocation summary chart (non-text: 3:1).
+    [
+      "rule bar (success text) on card",
+      status("--success-color", "--hg-mix-success"),
+      card,
+      3,
+    ],
+    [
+      "fallback bar (warning text) on card",
+      status("--warning-color", "--hg-mix-warning"),
+      card,
+      3,
+    ],
     [
       "focus ring on page",
       status("--primary-color", "--hg-mix-primary"),

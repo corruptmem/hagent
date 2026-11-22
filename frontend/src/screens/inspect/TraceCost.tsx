@@ -7,7 +7,7 @@ import type {
   TokenType,
   Trace,
 } from "../../api/types";
-import { Card, TableWrap } from "../../components/ui";
+import { Card, LazyDetails, TableWrap } from "../../components/ui";
 import { formatPerMillion, formatRate, formatUsd } from "./format";
 
 /** The token types in display order, with their token field. */
@@ -132,13 +132,135 @@ function callLabel(call: ProviderCall): string {
  * The cost of an invocation: totals by token type, then each provider call
  * with its tokens, rates, cost by type, cache hit ratio and cost source.
  */
-export function TraceCost({ trace }: { trace: Trace }) {
+/** One line about the provider calls: count, models and errors. */
+function callsLine(calls: ProviderCall[]): string {
+  const models = [...new Set(calls.map((c) => `${c.provider}/${c.model}`))];
+  const errors = calls.filter((c) => c.status === "error").length;
+  const count = `${String(calls.length)} provider call${calls.length === 1 ? "" : "s"}`;
+  return `${count}: ${models.join(", ")}${
+    errors ? `; ${String(errors)} failed` : ""
+  }`;
+}
+
+/**
+ * `compact` (the side panel) shows one line about the provider calls and
+ * opens the tables on request.
+ */
+export function TraceCost({
+  trace,
+  compact = false,
+}: {
+  trace: Trace;
+  compact?: boolean;
+}) {
   const { cost, provider_calls: calls } = trace;
   const priceTableTotal = TYPES.reduce((sum, t) => sum + cost.costs[t.type], 0);
   const reported = calls.filter((c) => c.cost_source === "provider").length;
   // Compare in pico-USD, the unit of the meter.
   const differs =
     Math.round(priceTableTotal * 1e12) !== Math.round(cost.total_usd * 1e12);
+  const tables = (
+    <>
+      <TableWrap>
+        <table className="data" aria-label="Cost by token type">
+          <thead>
+            <tr>
+              <th>Token type</th>
+              <th>Tokens</th>
+              <th>Price table cost</th>
+            </tr>
+          </thead>
+          <tbody>
+            {TYPES.map(({ type, label, field }) => (
+              <tr key={type}>
+                <td>{label}</td>
+                <td>{cost[field]}</td>
+                <td>{formatUsd(cost.costs[type])}</td>
+              </tr>
+            ))}
+            <tr>
+              <th scope="row">Price table total</th>
+              <td />
+              <td>{formatUsd(priceTableTotal)}</td>
+            </tr>
+            <tr>
+              <th scope="row">Cost that counts</th>
+              <td />
+              <td>{formatUsd(cost.total_usd)}</td>
+            </tr>
+          </tbody>
+        </table>
+      </TableWrap>
+      {differs ? (
+        <p className="muted" aria-label="Cost difference">
+          The cost that counts is not the price table total: {reported} calls
+          have a cost reported by the provider, and {cost.unpriced_calls} calls
+          had no price (the reserved amount counts). The Source column of each
+          call gives the detail.
+        </p>
+      ) : null}
+      <TableWrap>
+        <table className="data" aria-label="Provider calls">
+          <thead>
+            <tr>
+              <th>Type</th>
+              <th>Model</th>
+              {TYPES.map(({ type, label }) => (
+                <th key={type}>{label}</th>
+              ))}
+              <ExplainedHeader label="Cache hit" term="cost.cache_hit" />
+              <ExplainedHeader
+                label="Cache lifetime"
+                term="cost.cache_lifetime"
+              />
+              <ExplainedHeader
+                label="Requested effort"
+                term="cost.reasoning_effort"
+              />
+              <th>Cost</th>
+              <ExplainedHeader label="Source" term="cost.source" />
+            </tr>
+          </thead>
+          <tbody>
+            {calls.map((c) => (
+              <tr key={c.id}>
+                <td>
+                  {callLabel(c)}
+                  {c.status === "error" ? (
+                    <div className="error">{c.error ?? "error"}</div>
+                  ) : null}
+                </td>
+                <td>
+                  {c.provider}/{c.model}
+                </td>
+                {TYPES.map(({ type, field }) => (
+                  <TypeCell
+                    key={type}
+                    type={type}
+                    tokens={c[field]}
+                    rates={c.rates}
+                    costs={c.costs}
+                    reasoning={
+                      type === "output" ? c.reasoning_tokens : undefined
+                    }
+                  />
+                ))}
+                <td>{formatRate(c.cache_hit_ratio)}</td>
+                <td>
+                  <CacheLifetime call={c} />
+                </td>
+                <td>
+                  <ReasoningEffort call={c} />
+                </td>
+                <td>{formatUsd(c.cost_usd)}</td>
+                <td>{costSourceText(c)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </TableWrap>
+    </>
+  );
   return (
     <Card title={`Cost: ${formatUsd(cost.total_usd)}`}>
       <p className="muted">
@@ -148,106 +270,11 @@ export function TraceCost({ trace }: { trace: Trace }) {
         reasoning) · cache hit ratio {formatRate(cost.cache_hit_ratio)}
       </p>
       {calls.length > 0 ? (
-        <>
-          <TableWrap>
-            <table className="data" aria-label="Cost by token type">
-              <thead>
-                <tr>
-                  <th>Token type</th>
-                  <th>Tokens</th>
-                  <th>Price table cost</th>
-                </tr>
-              </thead>
-              <tbody>
-                {TYPES.map(({ type, label, field }) => (
-                  <tr key={type}>
-                    <td>{label}</td>
-                    <td>{cost[field]}</td>
-                    <td>{formatUsd(cost.costs[type])}</td>
-                  </tr>
-                ))}
-                <tr>
-                  <th scope="row">Price table total</th>
-                  <td />
-                  <td>{formatUsd(priceTableTotal)}</td>
-                </tr>
-                <tr>
-                  <th scope="row">Cost that counts</th>
-                  <td />
-                  <td>{formatUsd(cost.total_usd)}</td>
-                </tr>
-              </tbody>
-            </table>
-          </TableWrap>
-          {differs ? (
-            <p className="muted" aria-label="Cost difference">
-              The cost that counts is not the price table total: {reported}{" "}
-              calls have a cost reported by the provider, and{" "}
-              {cost.unpriced_calls} calls had no price (the reserved amount
-              counts). The Source column of each call gives the detail.
-            </p>
-          ) : null}
-          <TableWrap>
-            <table className="data" aria-label="Provider calls">
-              <thead>
-                <tr>
-                  <th>Type</th>
-                  <th>Model</th>
-                  {TYPES.map(({ type, label }) => (
-                    <th key={type}>{label}</th>
-                  ))}
-                  <ExplainedHeader label="Cache hit" term="cost.cache_hit" />
-                  <ExplainedHeader
-                    label="Cache lifetime"
-                    term="cost.cache_lifetime"
-                  />
-                  <ExplainedHeader
-                    label="Requested effort"
-                    term="cost.reasoning_effort"
-                  />
-                  <th>Cost</th>
-                  <ExplainedHeader label="Source" term="cost.source" />
-                </tr>
-              </thead>
-              <tbody>
-                {calls.map((c) => (
-                  <tr key={c.id}>
-                    <td>
-                      {callLabel(c)}
-                      {c.status === "error" ? (
-                        <div className="error">{c.error ?? "error"}</div>
-                      ) : null}
-                    </td>
-                    <td>
-                      {c.provider}/{c.model}
-                    </td>
-                    {TYPES.map(({ type, field }) => (
-                      <TypeCell
-                        key={type}
-                        type={type}
-                        tokens={c[field]}
-                        rates={c.rates}
-                        costs={c.costs}
-                        reasoning={
-                          type === "output" ? c.reasoning_tokens : undefined
-                        }
-                      />
-                    ))}
-                    <td>{formatRate(c.cache_hit_ratio)}</td>
-                    <td>
-                      <CacheLifetime call={c} />
-                    </td>
-                    <td>
-                      <ReasoningEffort call={c} />
-                    </td>
-                    <td>{formatUsd(c.cost_usd)}</td>
-                    <td>{costSourceText(c)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </TableWrap>
-        </>
+        compact ? (
+          <LazyDetails summary={callsLine(calls)}>{() => tables}</LazyDetails>
+        ) : (
+          tables
+        )
       ) : null}
     </Card>
   );

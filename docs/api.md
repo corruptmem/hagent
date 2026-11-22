@@ -2562,18 +2562,21 @@ Rules for all inspect routes:
 
 ### List invocations
 
-`GET api/inspect/invocations?agent_id=&source=&path=&status=&q=&before=&dry_run=&limit=`
+`GET api/inspect/invocations?agent_id=&source=&path=&status=&q=&since=&before=&dry_run=&limit=`
 
-Returns the newest invocations first:
+Returns the newest invocations first, and `now`: the time of the app
+before the query, in UTC. A client that asks for newer invocations later
+uses `now` as `since`, so that the client clock never counts:
 
 ```json
-{"invocations": [{"id": "<32 hex>", "agent_id": "<32 hex>",
+{"now": "2026-11-21T10:00:00.123456+00:00",
+ "invocations": [{"id": "<32 hex>", "agent_id": "<32 hex>",
   "source": "invoke", "source_key": "invoke", "conversation_id": null,
   "dry_run": false, "created_at": "...", "started_at": "...",
   "finished_at": "...", "status": "ok", "path": "agent_turn",
   "fallback_reason": null, "error_code": null, "agent_version": 3,
   "rule_id": null, "rule_version": null, "rule_detail": null,
-  "turn_id": "<turn ID>",
+  "turn_id": "<turn ID>", "result_preview": "21.5",
   "cost_usd": 0.0021, "input_tokens": 900, "uncached_input_tokens": 300,
   "cache_read_tokens": 600, "cache_write_tokens": 0, "output_tokens": 40,
   "reasoning_tokens": 12}]}
@@ -2585,8 +2588,17 @@ Returns the newest invocations first:
 | `path` | `rule`, `agent_turn` or `fallback`. |
 | `status` | `queued`, `running`, `ok`, `fallback`, `error` or `cancelled`. |
 | `q` | The history search. A text match that ignores case, on the request, the result and the error of the invocation, and on the input and the result of its agent turns. At most 200 characters. |
-| `before` | An ISO time. Only invocations created before it. Use the `created_at` of the last item to load the next page. |
+| `since` | An ISO time with a time zone, in the years 1970 to 9000. Only invocations created at or after it. With `before`, it gives a date range. |
+| `before` | An ISO time. Only invocations created before it. Use the `created_at` of the last item to load the next page. The app converts a time with another offset to UTC first. |
 | `dry_run` | `true` adds test invocations. The default is `false`. |
+
+`result_preview` is the first line of the result, or of the error when
+the invocation has no result. A text result shows as plain text, other
+results as JSON text. The preview has at most 160 characters. The app
+reads the first 2000 characters after the leading white space, replaces
+each whole secret, and then drops the end of a cut text that can hold a
+part of a secret. It is `null` when the
+invocation has no result and no error, for example while it runs.
 
 `cost_usd` is the cost that the router recorded when the invocation ended.
 The trace sums the provider calls, which can include later background
@@ -2601,6 +2613,56 @@ The token fields are the sums of the provider calls of the invocation:
   the output tokens that the model used to reason. The provider bills them
   as output.
 - An invocation without provider calls has 0 in each token field.
+
+### Invocation summary
+
+`GET api/inspect/invocations/summary?agent_id=&since=&until=&bucket=&dry_run=`
+
+Returns the invocation counts, the cost and the tokens in a time range, by
+bucket. A **bucket** is one hour or one local day of the range.
+
+```json
+{"since": "2026-11-20T10:00:00+00:00", "until": "2026-11-21T10:00:00+00:00",
+ "bucket": "hour",
+ "total": {"count": 40, "cost_usd": 0.42,
+           "by_path": {"rule": 30, "agent_turn": 8, "fallback": 1, "none": 1},
+           "by_source": {"invoke": 12, "schedule": 28},
+           "by_status": {"ok": 38, "fallback": 1, "running": 1},
+           "input_tokens": 50000, "uncached_input_tokens": 20000,
+           "cache_read_tokens": 30000, "cache_write_tokens": 0,
+           "output_tokens": 2000, "reasoning_tokens": 500},
+ "buckets": [{"start": "2026-11-20T10:00:00+00:00",
+              "end": "2026-11-20T11:00:00+00:00",
+              "...": "the total fields"}]}
+```
+
+| Parameter | Content |
+|---|---|
+| `since` | An ISO time with a time zone. The start of the range. The default is `until` minus 24 hours (`hour`) or minus 30 days (`day`). |
+| `until` | An ISO time with a time zone. The end of the range (not included). The default is now. |
+| `bucket` | `hour` (the default) or `day`. |
+| `dry_run` | `true` adds test invocations. The default is `false`. |
+
+- The local time zone of the app aligns the buckets: an hour bucket starts
+  at a full local hour, a day bucket at local midnight. A day has 23 or 25
+  hours when the clock changes. The app reads the zone from `TZ`, else it
+  uses the current offset of the system clock.
+- `buckets` lists every bucket of the range in time order, also the
+  buckets without invocations. The app cuts the first and the last bucket
+  to the range. `start` and `end` have the local offset. Use them as
+  `since` and `before` of "List invocations" to list the invocations of
+  one bucket.
+- `by_path` counts each path. `none` counts the invocations without a
+  path, for example the invocations that run or that the router refused.
+  `by_source` and `by_status` hold only the values that occur.
+- `cost_usd` and the token fields have the same meaning as in "List
+  invocations".
+- The range is at most 31 days for `hour` and at most 366 days for `day`.
+- `since` and `until` are in the years 1970 to 9000.
+
+Error: 400 `invalid_query` for a time without a time zone or outside
+the years 1970 to 9000, a `since` that is not before `until`, or a range
+that is too long.
 
 ### Read an invocation trace
 

@@ -1,6 +1,12 @@
 import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 import { api } from "./client";
-import type { InvocationFilters, SortOrder, WorkspaceSort } from "./types";
+import type {
+  InvocationFilters,
+  InvocationPage,
+  InvocationSummaryParams,
+  SortOrder,
+  WorkspaceSort,
+} from "./types";
 
 export const keys = {
   agents: ["agents"] as const,
@@ -39,6 +45,14 @@ export const keys = {
   invocations: (filters: InvocationFilters) =>
     ["inspect", "invocations", filters] as const,
   trace: (id: string) => ["inspect", "trace", id] as const,
+  // Not below "inspect": the screen loads the summary again at most every
+  // few seconds, not on each event.
+  invocationSummary: (params: object) =>
+    ["invocation-summary", params] as const,
+  // Not below "inspect": an event would load every page again. The list
+  // keeps a fixed end time, and the screen loads it again on purpose.
+  invocationLog: (filters: InvocationFilters) =>
+    ["invocation-log", filters] as const,
   audit: (filters: object) => ["inspect", "audit", filters] as const,
   schedules: (agentId: string) => ["inspect", "schedules", agentId] as const,
   cost: (days: number, agentId: string) =>
@@ -223,6 +237,49 @@ export const invocationsQuery = (filters: InvocationFilters) =>
   queryOptions({
     queryKey: keys.invocations(filters),
     queryFn: () => api.invocations(filters),
+  });
+
+/**
+ * The invocation summary. `range` names a preset range ("24h"), and
+ * `since` is computed at each load, so that the change events move the
+ * range forward. Give `params.since` for a fixed range.
+ */
+export const invocationSummaryQuery = (
+  params: InvocationSummaryParams,
+  rangeMs?: number,
+) =>
+  queryOptions({
+    queryKey: keys.invocationSummary({ ...params, rangeMs }),
+    queryFn: () =>
+      api.invocationSummary(
+        rangeMs === undefined
+          ? params
+          : {
+              ...params,
+              since: new Date(Date.now() - rangeMs).toISOString(),
+            },
+      ),
+  });
+
+/** The page size of the invocation log. */
+export const LOG_PAGE = 100;
+
+/**
+ * The invocation log, page by page, newest first. `filters.before` is the
+ * end of the list; without it the first page ends at the time of the app,
+ * and `now` of that page is the end. Each next page starts before the
+ * last item.
+ */
+export const invocationLogQuery = (filters: InvocationFilters) =>
+  infiniteQueryOptions({
+    queryKey: keys.invocationLog(filters),
+    queryFn: ({ pageParam }) =>
+      api.invocationPage({ ...filters, before: pageParam, limit: LOG_PAGE }),
+    initialPageParam: filters.before,
+    getNextPageParam: (last: InvocationPage) =>
+      last.invocations.length < LOG_PAGE
+        ? undefined
+        : last.invocations.at(-1)?.created_at,
   });
 
 export const traceQuery = (id: string) =>

@@ -9,3 +9,5 @@ export { Tabs } from "./Tabs";
 export { ErrorMessage } from "../ErrorMessage";
 export { ruleTone, statusTone } from "./tones";
 export { CodeBlock } from "./CodeBlock";
+export { LazyDetails } from "./LazyDetails";
+export { PHONE_QUERY, useMediaQuery } from "./useMediaQuery";

@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from bisect import bisect_right
 from dataclasses import dataclass
+from datetime import UTC, datetime, time, timedelta, tzinfo
 from typing import Any
 
 from hagent_app.providers.prices import MILLION, from_pusd, uncached_input
@@ -77,8 +79,27 @@ class InvocationFilter:
     status: str | None = None
     query: str | None = None
     before: str | None = None
+    since: str | None = None
     dry_run: bool = False
     limit: int = 100
+    # Add the raw heads of the result and the error (``result_head``,
+    # ``error_head``). The caller builds the preview from them.
+    heads: bool = False
+
+
+# The first characters of the result (a JSON text decoded to plain text)
+# and of the error, without leading white space. The preview needs only the
+# first line. A JSON null is no result. ``json_extract`` works on every
+# SQLite with JSON support; ``->>`` needs 3.38.
+HEAD_CHARS = 2000
+_BLANK = "char(32, 9, 10, 13)"
+_HEADS = (
+    ", CASE WHEN i.result IS NULL OR i.result = 'null' THEN NULL"
+    " WHEN json_valid(i.result) AND json_type(i.result) = 'text'"
+    f" THEN substr(ltrim(json_extract(i.result, '$'), {_BLANK}), 1, {HEAD_CHARS})"
+    f" ELSE substr(ltrim(i.result, {_BLANK}), 1, {HEAD_CHARS}) END AS result_head,"
+    f" substr(ltrim(i.error, {_BLANK}), 1, {HEAD_CHARS}) AS error_head"
+)
 
 
 def _invocation_brief(row: sqlite3.Row) -> dict[str, Any]:
@@ -116,6 +137,9 @@ def list_invocations(
     if filters.before is not None:
         where.append("i.created_at < ?")
         args.append(filters.before)
+    if filters.since is not None:
+        where.append("i.created_at >= ?")
+        args.append(filters.since)
     if filters.query:
         pattern = "%" + _escape_like(filters.query) + "%"
         where.append(
@@ -126,6 +150,8 @@ def list_invocations(
         )
         args += [pattern] * 5
     columns = ", ".join(f"i.{c.strip()}" for c in _LIST_COLUMNS.split(","))
+    if filters.heads:
+        columns += _HEADS
     sql = (
         f"SELECT {columns} FROM invocations i WHERE {' AND '.join(where)}"  # noqa: S608
         " ORDER BY i.created_at DESC, i.rowid DESC LIMIT ?"
@@ -383,6 +409,157 @@ def _trace_cost(calls: list[dict[str, Any]]) -> dict[str, Any]:
         "cache_hit_ratio": _ratio(tokens["cache_read_tokens"], tokens["input_tokens"]),
         "costs": {t: sum(c["costs"][t] for c in priced) for t in _TYPES},
         "unpriced_calls": len(calls) - len(priced),
+    }
+
+
+# ------------------------------------------------------------ invocation summary
+
+SUMMARY_PATHS = ("rule", "agent_turn", "fallback", "none")
+
+
+@dataclass(frozen=True, slots=True)
+class SummaryRange:
+    """The range of an invocation summary.
+
+    ``since`` and ``until`` are aware times; the range is ``[since, until)``.
+    ``bucket`` is ``hour`` or ``day``. ``tz`` is the local time zone that
+    aligns the buckets.
+    """
+
+    since: datetime
+    until: datetime
+    bucket: str
+    tz: tzinfo
+    agent_id: str | None = None
+    dry_run: bool = False
+
+
+def _next_start(start: datetime, bucket: str, tz: tzinfo) -> datetime:
+    if bucket == "hour":
+        return (start.astimezone(UTC) + timedelta(hours=1)).astimezone(tz)
+    return datetime.combine(start.date() + timedelta(days=1), time(), tzinfo=tz)
+
+
+def bucket_starts(span: SummaryRange) -> list[datetime]:
+    """The local starts of the buckets that overlap the range.
+
+    An hour bucket starts at a full local hour, a day bucket at local
+    midnight. A day can have 23 or 25 hours when the clock changes.
+    """
+    local = span.since.astimezone(span.tz)
+    if span.bucket == "hour":
+        start = local.replace(minute=0, second=0, microsecond=0)
+    else:
+        start = datetime.combine(local.date(), time(), tzinfo=span.tz)
+    starts: list[datetime] = []
+    while start < span.until:
+        starts.append(start)
+        start = _next_start(start, span.bucket, span.tz)
+    return starts
+
+
+def _empty_group() -> dict[str, Any]:
+    return {
+        "count": 0,
+        "cost_pusd": 0,
+        "by_path": dict.fromkeys(SUMMARY_PATHS, 0),
+        "by_source": {},
+        "by_status": {},
+        **dict.fromkeys(_ALL_TOKENS, 0),
+    }
+
+
+def _public_group(group: dict[str, Any]) -> dict[str, Any]:
+    data = {k: v for k, v in group.items() if k != "cost_pusd"}
+    data["cost_usd"] = _usd(group["cost_pusd"])
+    return data
+
+
+def summary_statements(span: SummaryRange) -> tuple[str, str, list[Any]]:
+    """The two statements of a summary and their arguments: the counts by
+    minute, path, source and status, and the token sums by minute."""
+    where = ["i.created_at >= ?", "i.created_at < ?"]
+    args: list[Any] = [
+        span.since.astimezone(UTC).isoformat(),
+        span.until.astimezone(UTC).isoformat(),
+    ]
+    if span.agent_id is not None:
+        where.append("i.agent_id = ?")
+        args.append(span.agent_id)
+    if not span.dry_run:
+        where.append("i.dry_run = 0")
+    clause = " AND ".join(where)
+    minute = "substr(i.created_at, 1, 16)"
+
+    counts_sql = (
+        f"SELECT {minute} AS m, COALESCE(i.path, 'none') AS path, i.source,"  # noqa: S608 - fixed clauses
+        " i.status, COUNT(*) AS n, SUM(i.cost_pusd) AS cost"
+        f" FROM invocations i WHERE {clause} GROUP BY m, path, i.source, i.status"
+    )
+    tokens_sql = (
+        f"SELECT {minute} AS m, {_TOKEN_SUMS} FROM invocations i"  # noqa: S608 - fixed clauses
+        f" JOIN provider_calls p ON p.invocation_id = i.id WHERE {clause} GROUP BY m"
+    )
+    return counts_sql, tokens_sql, args
+
+
+def invocation_summary(conn: sqlite3.Connection, span: SummaryRange) -> dict[str, Any]:
+    """Invocation counts, cost and tokens in the range, by bucket.
+
+    Each bucket and the total count the invocations by path (``none`` for
+    an invocation without a path, for example one that runs), by source and
+    by status. The cost is the cost that the router recorded, as in the
+    invocation list. The tokens are the sums of the provider calls.
+
+    SQL groups the rows by UTC minute. Python puts each minute in its local
+    bucket: every time zone offset is a multiple of 15 minutes.
+    """
+    counts_sql, tokens_sql, args = summary_statements(span)
+    starts = bucket_starts(span)
+    starts_utc = [s.astimezone(UTC) for s in starts]
+    groups = [_empty_group() for _ in starts]
+    total = _empty_group()
+
+    def bucket_of(text: str) -> dict[str, Any]:
+        at = datetime.fromisoformat(text + ":00+00:00")
+        return groups[max(bisect_right(starts_utc, at) - 1, 0)]
+
+    for row in conn.execute(counts_sql, args):
+        n = int(row["n"])
+        for group in (bucket_of(row["m"]), total):
+            group["count"] += n
+            group["cost_pusd"] += int(row["cost"] or 0)
+            group["by_path"][row["path"]] += n
+            by_source = group["by_source"]
+            by_source[row["source"]] = by_source.get(row["source"], 0) + n
+            by_status = group["by_status"]
+            by_status[row["status"]] = by_status.get(row["status"], 0) + n
+
+    for row in conn.execute(tokens_sql, args):
+        for group in (bucket_of(row["m"]), total):
+            for key in _ALL_TOKENS:
+                group[key] += int(row[key] or 0)
+
+    def edge(at: datetime) -> str:
+        return at.astimezone(span.tz).isoformat()
+
+    buckets = []
+    for index, start in enumerate(starts):
+        end = starts[index + 1] if index + 1 < len(starts) else None
+        end = span.until if end is None or end > span.until else end
+        buckets.append(
+            {
+                "start": edge(max(start, span.since)),
+                "end": edge(end),
+                **_public_group(groups[index]),
+            }
+        )
+    return {
+        "since": edge(span.since),
+        "until": edge(span.until),
+        "bucket": span.bucket,
+        "total": _public_group(total),
+        "buckets": buckets,
     }
 
 
