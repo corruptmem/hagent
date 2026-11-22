@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ADMIN } from "../../help";
 import { ExplainedHeader } from "../../components/Explain";
 import { HelpText, Intro } from "../../components/helpText";
 import { helpId } from "../../components/helpProps";
@@ -42,6 +43,11 @@ export function StoreView({ storeId }: { storeId: string }) {
         }
       />
       <Intro id="store" />
+      {data.builtin ? (
+        <p className="warning-box" role="note">
+          {ADMIN.builtinStore}
+        </p>
+      ) : null}
       <StoreSettings key={data.updated_at} store={data} />
       <h2>Attached to</h2>
       <AttachedAgents store={data} />

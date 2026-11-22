@@ -6,6 +6,7 @@ import { useState, type SyntheticEvent } from "react";
 import { ApiError, api } from "../api/client";
 import {
   agentQuery,
+  agentsQuery,
   approvalsQuery,
   chatConversationQuery,
   chatConversationsQuery,
@@ -20,6 +21,7 @@ import type {
   ChatToolCall,
   CompactResult,
 } from "../api/types";
+import { aboutText } from "../components/about";
 import { ChangeDiff } from "../components/ChangeDiff";
 import { ErrorMessage } from "../components/ErrorMessage";
 import {
@@ -52,9 +54,12 @@ const STATUS: Record<ChatStatus, [string, Tone]> = {
 export function Chat({
   agentId,
   conversationId,
+  about,
 }: {
   agentId: string;
   conversationId?: string | undefined;
+  /** An item for the first message of a new conversation (task-31.3). */
+  about?: string | undefined;
 }) {
   const agent = useQuery(agentQuery(agentId));
   const off = agent.data ? !agent.data.enabled : false;
@@ -71,9 +76,10 @@ export function Chat({
       <div className="chat-layout">
         <ConversationList agentId={agentId} selected={conversationId} />
         <Conversation
-          key={conversationId ?? "new"}
+          key={conversationId ?? `new:${about ?? ""}`}
           agentId={agentId}
           conversationId={conversationId}
+          about={conversationId ? undefined : about}
           disabled={off}
         />
       </div>
@@ -142,15 +148,27 @@ function ConversationList({
 function Conversation({
   agentId,
   conversationId,
+  about,
   disabled,
 }: {
   agentId: string;
   conversationId?: string | undefined;
+  about?: string | undefined;
   disabled: boolean;
 }) {
   const client = useQueryClient();
   const navigate = useNavigate();
-  const [text, setText] = useState("");
+  const agents = useQuery({ ...agentsQuery(), enabled: Boolean(about) });
+  const aboutName = about?.startsWith("agent:")
+    ? agents.data?.find((a) => a.id === about.split(":")[1])?.name
+    : undefined;
+  const [text, setText] = useState(about ? aboutText(about) : "");
+  const [named, setNamed] = useState(false);
+  // Add the agent name to the untouched start text when the list arrives.
+  if (about && aboutName && !named) {
+    setNamed(true);
+    if (text === aboutText(about)) setText(aboutText(about, aboutName));
+  }
   const detail = useQuery({
     ...chatConversationQuery(agentId, conversationId ?? ""),
     enabled: Boolean(conversationId),

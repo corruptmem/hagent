@@ -140,13 +140,15 @@ export interface AgentSummary {
   created_at: string;
   updated_at: string;
   private_store: StoreRef | null;
+  /** true: the agent has a built-in default definition. */
+  builtin?: boolean;
+  /** The key of an agent that the app creates itself, such as "admin". */
+  builtin_key?: string | null;
 }
 
 export interface Agent extends AgentSummary {
   definition: AgentDefinition;
   prompts: Prompts;
-  /** true: the agent has a built-in default definition. */
-  builtin?: boolean;
 }
 
 /** The default definition of one agent (`GET api/agents/{id}/defaults`). */
@@ -269,6 +271,8 @@ export interface Store {
   name: string;
   description: string;
   private: boolean;
+  /** true: the app writes the store on each start. Nobody can change it. */
+  builtin?: boolean;
   owner_agent_id: string | null;
   size_limit: number;
   size: number;

@@ -303,6 +303,58 @@ agent.
 - The review prompt and the summary instructions for all agents (sections
   13.1 and 14). A field that is not set shows the built-in default.
 
+### 7.3 Built-in admin agent
+
+The **admin agent** helps the user build and maintain the other agents. It
+writes and checks definitions, analyses rules, history, knowledge and cost,
+and changes agents and settings when the user asks. It is a normal agent.
+Only its default definition is special. No code serves the admin agent
+alone.
+
+**Creation.** The app creates the admin agent on the first start of an
+installation. An existing installation gets it on its first start after the
+update. The agent row keeps the **built-in key** `admin`, also after a
+delete. So the app creates the agent only once. If the user deletes it, the
+next start does not create it again. The agents list then offers "Create
+the admin agent", which creates it from the default definition.
+
+**Built-in definition.** The default definition of the current app version
+is the **built-in definition** of the agent. "Reset to default" returns the
+agent to it (task-32). Each start stores the built-in definition of the
+installed version, so an app update changes the reset target. An update
+does not change the live definition. The default definition:
+
+| Field | Value |
+|---|---|
+| Tools | `manage` on, `knowledge` and `memory` on, `self` off. |
+| HA tools | Level `none`. The agent reads the HA catalogue through `manage.ha_catalog`. It needs no HA service access. |
+| Approval | Every `manage` change tool. No read tool. |
+| Review | Off. |
+| Assist | Off. |
+| Budget | Not set: the agent uses the default agent budget of the settings. |
+| Knowledge | The private store, and the reference store with `read` access. |
+
+With `self`, review and Assist off, a chat (section 9.1) is the only
+invocation source of the agent. The user can edit the admin agent as any
+other agent. The agents list marks it as built-in.
+
+**Reference store.** A **built-in store** is a knowledge store that the app
+writes itself. The reference store `hagent-reference` is the only one. It
+holds reference text as documents: parts of this design (scopes and
+approval, rules, scheduling, knowledge, history and epochs, caching, cost),
+the definition section of the management API, the rule template language
+and the JSON schema of a definition. The app builds the text on each start
+from the documents in the app image, so an app update replaces it. The
+start writes only the documents that changed, and deletes the documents
+that the new version does not have. People and agents can read and search
+the store. Nobody can change it. A definition can attach it with `read`
+access only.
+
+**Ask the admin agent.** An agent, a rule and an invocation each have an
+"Ask the admin agent" action. It opens a new chat with the admin agent. The
+first message starts with the kind and the ID of the item. The admin agent
+reads the item with its `manage` read tools.
+
 ## 8. Tools and scopes
 
 The definition turns on tool groups. hagent supplies five groups.

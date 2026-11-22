@@ -29,6 +29,10 @@ cp "${root}/pyproject.toml" "${root}/uv.lock" "${root}/.python-version" \
 cp "${root}/app/pyproject.toml" "${dest}/source/app/"
 cp -R "${root}/app/src" "${dest}/source/app/src"
 
+# The documents for the reference store of the admin agent (task-31.3).
+mkdir -p "${dest}/source/docs"
+cp "${root}/docs/"*.md "${dest}/source/docs/"
+
 # The UI sources, without the local install and build output.
 tar -C "${root}/frontend" \
   --exclude=./node_modules --exclude=./dist --exclude='*.tsbuildinfo' \

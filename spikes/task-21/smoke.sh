@@ -107,6 +107,25 @@ assert n > 0
 ' || fail "migrations"
 docker exec "${app}" ls /data
 
+step "reference store and admin agent"
+# The image must hold docs/, so that the app builds the reference store of
+# the admin agent (task-31.3). A missing document logs an error.
+docker exec "${app}" python -c '
+import sqlite3
+db = sqlite3.connect("/data/hagent.db")
+docs = db.execute(
+    "SELECT count(*) FROM knowledge_items i JOIN knowledge_stores s "
+    "ON s.id = i.store_id WHERE s.builtin = 1 AND i.kind = \"document\"").fetchone()[0]
+admin = db.execute(
+    "SELECT count(*) FROM agents WHERE builtin_key = \"admin\" "
+    "AND deleted_at IS NULL").fetchone()[0]
+print(f"PASS reference documents={docs} admin agents={admin}")
+assert docs > 5 and admin == 1
+' || fail "reference store"
+if docker logs "${app}" 2>&1 | grep -q "reference documents are missing"; then
+  fail "the image has no reference documents"
+fi
+
 step "sqlite-vec"
 docker exec "${app}" python -c '
 import sqlite3, sqlite_vec
