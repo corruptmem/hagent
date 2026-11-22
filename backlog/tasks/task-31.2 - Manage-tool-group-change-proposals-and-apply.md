@@ -1,11 +1,11 @@
 ---
 id: TASK-31.2
 title: 'Manage tool group: change tools'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-21 21:24'
-updated_date: '2026-11-22 00:50'
+updated_date: '2026-11-22 00:51'
 labels:
   - app
   - frontend
