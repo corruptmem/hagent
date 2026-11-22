@@ -563,6 +563,11 @@ async def test_the_api_sets_shadow_and_lists_shadow_runs_and_coverage(
     status, body = await _json(await api.get(f"{base}/coverage?days=3"))
     assert status == 200
     assert (body["days"], body["invocations"], body["answered_by_rules"]) == (3, 1, 0)
+    # The backtest route reports the coverage too.
+    status, body = await _json(await api.post(f"{base}/{rule_id}/backtests", json={}))
+    assert status == 200
+    assert (body["candidates"], body["matched"], body["answered"]) == (1, 1, 1)
+    assert body["coverage"] == 1.0
     status, _body = await _json(await api.get(f"{base}/coverage?days=99"))
     assert status == 400
     # Another agent sees none of the shadow runs.

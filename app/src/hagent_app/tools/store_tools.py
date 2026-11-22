@@ -839,7 +839,12 @@ class SelfCreate(Tool):
         "type template, decision or python. A python action runs its script "
         "in the code sandbox (needs tools.sandbox): the script reads one JSON "
         "document on stdin (source, inputs, data, context, now) and prints "
-        "one JSON document on stdout, the action output."
+        "one JSON document on stdout, the action output. A new rule, and "
+        "each self.update of it, starts as draft and never runs. Test it "
+        "with self.backtest_rule (coverage and unmatched cases) and "
+        "self.test_template, then set it to shadow with "
+        "self.set_rule_state to compare it with your live turns without "
+        "any effect, then set it to active."
     )
     args_model = SelfCreateArgs
     writes = True
@@ -1090,7 +1095,8 @@ class SelfSetRuleState(Tool):
         "memory.rule_stats). Decision and python shadow runs count towards "
         "your budget; template runs cost nothing. 'active': the rule "
         "answers invocations (promote a shadow rule when it agrees). "
-        "'off': the rule stops."
+        "'off': the rule stops. self.update returns the rule to draft: "
+        "set the new version to shadow again to keep the comparison."
     )
     args_model = SetRuleStateArgs
     writes = True

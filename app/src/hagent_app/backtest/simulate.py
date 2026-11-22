@@ -57,6 +57,7 @@ from hagent_app.rules.templates import (
 )
 from hagent_app.storage import Database
 from hagent_app.tools.executor import ToolExecutor
+from hagent_app.tools.registry import RegistrySnapshot
 
 # The most characters of rendered text in the answer.
 MAX_TEXT = 4000
@@ -164,7 +165,7 @@ class TemplateTester:
         else:
             view = ScopedStates.build(env.states, visible)
             clock = self._clock()
-            values = self._current_variables(agent, view)
+            values = self._current_variables(agent, view, env.registry.last())
         allowed = KIND_VARIABLES[kind]
         for name, value in (variables or {}).items():
             if name in allowed:
@@ -192,9 +193,23 @@ class TemplateTester:
         return answer
 
     @staticmethod
-    def _current_variables(agent: Agent, view: ScopedStates) -> dict[str, Any]:
+    def _current_variables(
+        agent: Agent, view: ScopedStates, reg: RegistrySnapshot | None
+    ) -> dict[str, Any]:
+        """The variables of a live invocation now, as the router builds them.
+
+        The inputs are the input entities and the entities of the input
+        devices (from the last registry snapshot), with their current state.
+        """
+        ids = list(agent.definition.inputs.entities)
+        devices = agent.definition.inputs.devices
+        if devices and reg is not None:
+            found: set[str] = set()
+            for device_id in devices:
+                found |= reg.all_entities_of_device(device_id)
+            ids += sorted(found - set(ids))
         inputs: dict[str, Any] = {}
-        for entity_id in agent.definition.inputs.entities:
+        for entity_id in ids:
             state = view.get(entity_id)
             inputs[entity_id] = None if state is None else state.state
         return {"source": "test", "inputs": inputs, "data": {}, "context": {}}

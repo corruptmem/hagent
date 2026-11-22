@@ -1053,6 +1053,10 @@ loop fills the gap. The agent uses it in review turns:
 5. **Active**: `self.set_rule_state` with `active` promotes the rule. It
    then answers invocations.
 
+A change with `self.update` adds a version in the state `draft`, also for a
+shadow rule. The shadow runs then stop until the agent sets the new version
+to `shadow` again. Statistics belong to one version (section 10.6).
+
 **Shadow state.** A shadow rule never answers and never writes. The rules:
 
 - The rule stage tests active rules only, in order. The first match
