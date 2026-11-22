@@ -1424,8 +1424,10 @@ nothing.
 The quota counts bytes only. Folders and empty files use no bytes, so the
 `workspace_max_entries` setting (default 10,000) limits the entries too.
 A write that would pass the limit fails with `workspace_entries`. The walk
-of each write stops at the limit, so the limit also bounds its cost. A
-write creates its folders only after both checks pass.
+of each write stops at the limit, so the limit also bounds its cost for
+content that the app writes. The walk reads each folder as a whole, so a
+folder that other code fills with more entries still costs more. A write
+creates its folders only after both checks pass.
 
 A killed write can leave a temporary file. Temporary files do not count.
 The next write removes them under the lock, and the app removes all of

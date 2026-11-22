@@ -1114,6 +1114,44 @@ async def test_full_turn_and_export_files_are_redacted(h: Harness) -> None:
         assert "[redacted]" in files[name].decode()
 
 
+async def test_full_turn_and_export_files_hide_the_api_keys(h: Harness) -> None:
+    # N2: the manage reader replaces the link secret and the API keys.
+    agent = await h.agent(**WS)
+    h.history.owners["c" * 32] = agent.id
+    key = "sk-test-secret"
+
+    def redact(data: Any) -> Any:
+        return json.loads(json.dumps(data).replace(key, "[key]"))
+
+    async def read_turn(
+        agent_id: str, turn_id: str, *, full: bool = False
+    ) -> dict[str, Any]:
+        return {"turn_id": turn_id, "error": f"401 for key {key}"}
+
+    h.manage.redact = redact  # type: ignore[method-assign]
+    h.history.read_turn = read_turn  # type: ignore[method-assign]
+    h.history.invocation_rows = [
+        {
+            "invocation_id": "i1",
+            "created_at": "2026-11-02T10:00:00+00:00",
+            "error": f"401 for key {key}",
+        },
+    ]
+    turn = await h.call(
+        agent, "memory.read_turn", {"turn_id": "c" * 32, "output_file": "t.json"}
+    )
+    export = await h.call(
+        agent,
+        "memory.export_invocations",
+        {"since": "2026-11-01T00:00:00Z", "output_file": "i.csv"},
+    )
+    assert turn.ok and export.ok, (turn.error, export.error)
+    files = _files(h, agent.id)
+    for name in ("t.json", "i.csv"):
+        assert key not in files[name].decode()
+        assert "[key]" in files[name].decode()
+
+
 async def test_workspace_read_offset_has_an_upper_bound(h: Harness) -> None:
     # N3: a huge offset made os.pread raise OverflowError.
     agent = await h.agent(**WS)
