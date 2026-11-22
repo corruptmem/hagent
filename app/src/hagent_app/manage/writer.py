@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import logging
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
@@ -56,6 +57,8 @@ if TYPE_CHECKING:
     from hagent_app.knowledge.service import KnowledgeService
     from hagent_app.settings import SettingsComponent
     from hagent_app.storage import Database
+
+_LOG = logging.getLogger(__name__)
 
 # A string change with a line break, or longer than this, also gets a
 # unified diff, so that the approver sees the changed lines.
@@ -403,9 +406,19 @@ class ManageWriterComponent:
         raise StoreError("not_found", f"the agent has no {kind} {item_id}")
 
     @staticmethod
-    def _item_base(kind: ItemKind, item: Mapping[str, Any]) -> dict[str, Any]:
-        keys = _RULE_BASE if kind == "rule" else _ITEM_BASE
-        return {k: item.get(k) for k in keys}
+    def _item_base(
+        agent: Agent, kind: ItemKind, item: Mapping[str, Any] | None
+    ) -> dict[str, Any]:
+        """The definition version of the agent and the item fields.
+
+        The spec passed the scope of that definition version. A change of
+        the definition during the approval makes the plan stale.
+        """
+        base: dict[str, Any] = {"agent_version": agent.version}
+        if item is not None:
+            keys = _RULE_BASE if kind == "rule" else _ITEM_BASE
+            base["item"] = {k: item.get(k) for k in keys}
+        return base
 
     @staticmethod
     def _item_target(agent: Agent, item_id: str | None) -> dict[str, Any]:
@@ -423,7 +436,7 @@ class ManageWriterComponent:
             kind,
             None,
             payload={"spec": dict(spec)},
-            base={"agent_version": agent.version},
+            base=self._item_base(agent, kind, None),
             changes=field_changes(None, {"spec": dict(spec)}),
             target=self._item_target(agent, None),
             owner_id=agent.id,
@@ -439,7 +452,7 @@ class ManageWriterComponent:
             kind,
             item_id,
             payload={"spec": dict(spec)},
-            base=self._item_base(kind, item),
+            base=self._item_base(agent, kind, item),
             changes=field_changes({"spec": item.get("spec")}, {"spec": dict(spec)}),
             target=self._item_target(agent, item_id),
             owner_id=agent.id,
@@ -466,7 +479,7 @@ class ManageWriterComponent:
             kind,
             item_id,
             payload={"enabled": enabled},
-            base=self._item_base(kind, item),
+            base=self._item_base(agent, kind, item),
             changes=changes,
             target=self._item_target(agent, item_id),
             owner_id=agent.id,
@@ -482,7 +495,7 @@ class ManageWriterComponent:
             kind,
             item_id,
             payload={},
-            base=self._item_base(kind, item),
+            base=self._item_base(agent, kind, item),
             changes=field_changes({"spec": item.get("spec")}, None),
             target=self._item_target(agent, item_id),
             owner_id=agent.id,
@@ -493,13 +506,15 @@ class ManageWriterComponent:
         if agent is None:
             return "the agent was deleted"
         kind: ItemKind = plan.target_kind  # type: ignore[assignment]
+        if agent.version != plan.base.get("agent_version"):
+            return "the agent definition changed"
         if plan.target_id is None:
             return None
         try:
             item = await self._item(agent, kind, plan.target_id)
         except StoreError:
             return f"the {kind} was deleted"
-        if self._item_base(kind, item) != plan.base:
+        if self._item_base(agent, kind, item) != plan.base:
             return f"the {kind} changed"
         return None
 
@@ -510,12 +525,12 @@ class ManageWriterComponent:
         owner = plan.owner_id or ""
         store = self._store()
         payload = plan.payload
-        if plan.target_id is None:
-            created = await store.create(owner, kind, payload["spec"])
-            return created, _item_id(created), _item_version(created)
         stale = await self._item_stale(plan)
         if stale is not None:
             raise _stale(stale)
+        if plan.target_id is None:
+            created = await store.create(owner, kind, payload["spec"])
+            return created, _item_id(created), _item_version(created)
         item_id = plan.target_id
         if plan.action.endswith(".update"):
             updated = await store.update(owner, kind, item_id, payload["spec"])
@@ -794,7 +809,13 @@ class ManageWriterComponent:
             )
             return int(cur.lastrowid) if cur.lastrowid is not None else None
 
-        return await db.run(run)
+        try:
+            return await db.run(run)
+        except Exception:
+            # The change is done. A failed record must not make the agent
+            # think that it failed, or the agent can repeat it.
+            _LOG.exception("cannot record the manage change %s", plan.action)
+            return None
 
 
 def _agent_result(agent: Agent) -> dict[str, Any]:

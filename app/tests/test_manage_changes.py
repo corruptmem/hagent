@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import re
 import sqlite3
 import uuid
 from collections.abc import AsyncIterator
@@ -239,10 +240,53 @@ async def test_change_tools_are_listed_only_with_the_group(running: Running) -> 
     assert {s.name for s in executor.tools_for(on.definition)} >= names
 
 
-@pytest.mark.parametrize("ref", ["manage.update_agent", "manage.*", "manage"])
+@pytest.mark.parametrize(
+    "ref", [t.name for t in MANAGE_CHANGE_TOOLS] + ["manage.*", "manage"]
+)
 def test_approval_names_each_change_tool(ref: str) -> None:
     data = definition(tools__manage=True, approval={"tools": [ref]})
     assert AgentDefinition.from_json(json.dumps(data)).approval.tools == (ref,)
+
+
+def test_form_lists_each_change_tool() -> None:
+    """The approval picker of the definition form offers each change tool."""
+    form = (
+        Path(__file__).resolve().parents[2]
+        / "frontend"
+        / "src"
+        / "components"
+        / "DefinitionForm.tsx"
+    ).read_text(encoding="utf-8")
+    match = re.search(r"const MANAGE_CHANGE_TOOLS = \[(.*?)\] as const;", form, re.S)
+    assert match is not None
+    listed = {f"manage.{name}" for name in re.findall(r'"([a-z_]+)"', match[1])}
+    assert listed == {t.name for t in MANAGE_CHANGE_TOOLS}
+
+
+async def test_needs_approval_for_each_change_tool(running: Running) -> None:
+    """Each change tool waits for approval when the definition names it.
+
+    Without a gate, a call that needs approval is refused with
+    approval_unavailable. A plan that the writer refuses (an unknown item)
+    never reaches the approval check.
+    """
+    other = await running.agent(name="Other")
+    assert other.private_store is not None
+    args = _valid_args(other, other.private_store.id)
+    executor = running.tools.executor().without_approval()
+    for tool in MANAGE_CHANGE_TOOLS:
+        admin = await running.admin(
+            name=f"Admin {tool.name}", approval={"tools": [tool.name]}
+        )
+        result = await executor.execute(ToolContext(admin), tool.name, args[tool.name])
+        expected = (
+            "not_found"
+            if tool.name.endswith(("_agent_item", "item_enabled"))
+            and "create" not in tool.name
+            else "approval_unavailable"
+        )
+        assert result.error_code == expected, (tool.name, result.error)
+    assert await running.changes() == []
 
 
 async def test_writer_is_the_only_new_handle(running: Running) -> None:
@@ -508,10 +552,21 @@ async def test_item_spec_must_pass_the_scope_of_the_target(running: Running) -> 
         {"agent_id": blind.id, "kind": "subscription", "spec": spec},
     )
     assert denied.ok is False
-    assert denied.error_code not in {"tool_off", "check_failed"}
+    # The admin can read the entity, the target cannot.
+    assert denied.error_code == "level"
     assert (
         await running.scheduler.state_store.list_items(blind.id, "subscription") == []
     )
+    # A control: the same spec passes for a target with read access.
+    seeing = await running.agent(
+        name="Seeing", tools__ha={"level": "read", "scope": {"all": True}}
+    )
+    allowed = await running.call(
+        admin,
+        "manage.create_agent_item",
+        {"agent_id": seeing.id, "kind": "subscription", "spec": spec},
+    )
+    assert allowed.ok, allowed.error
     # A timer below the minimum interval of the target.
     slow = await running.agent(name="Slow", scheduling__min_interval_seconds=3600)
     timer = {"type": "timer", "delay_seconds": 60}
@@ -750,6 +805,106 @@ async def test_target_change_during_the_approval_is_stale(running: Running) -> N
     assert done is not None
     assert done.reason is not None
     assert "accepted, but not run" in done.reason
+
+
+async def test_item_target_change_during_the_approval_is_stale(
+    running: Running,
+) -> None:
+    """The spec passed the scope of the target version. A definition change
+    of the target during the wait makes the plan stale."""
+    admin = await running.admin(approval={"tools": ["manage.*"]})
+    other = await running.agent(name="Other")
+    invocation_id = await running.chat_invocation(admin)
+    task = asyncio.create_task(
+        running.call(
+            admin,
+            "manage.create_agent_item",
+            {"agent_id": other.id, "kind": "rule", "spec": RULE},
+            invocation_id=invocation_id,
+            source="chat",
+        )
+    )
+    record = await running.pending()
+    assert record.diff["action"] == "rule.create"
+    data = other.definition.to_data()
+    data["instructions"] = "A person changed it."
+    await running.agents.update(other.id, AgentDefinition.from_json(json.dumps(data)))
+    await running.answer(record)
+    assert (await task).error_code == "approval_stale"
+    assert await running.scheduler.state_store.list_items(other.id, "rule") == []
+    assert await running.changes() == []
+
+
+async def test_file_change_during_the_approval_is_stale(running: Running) -> None:
+    admin = await running.admin(approval={"tools": ["manage.write_file"]})
+    knowledge = running.knowledge.service()
+    store = await knowledge.create_store("notes", "", None)
+    await knowledge.put_file(store["id"], "a.md", "one\n", None)
+    invocation_id = await running.chat_invocation(admin)
+    task = asyncio.create_task(
+        running.call(
+            admin,
+            "manage.write_file",
+            {
+                "store_id": store["id"],
+                "path": "a.md",
+                "content": "two\n",
+                "base_version": 1,
+            },
+            invocation_id=invocation_id,
+            source="chat",
+        )
+    )
+    record = await running.pending()
+    assert record.diff["changes"][0]["old"] == "one\n"
+    assert record.diff["changes"][0]["new"] == "two\n"
+    # A person changes the file during the wait.
+    await knowledge.put_file(store["id"], "a.md", "three\n", 1)
+    await running.answer(record)
+    assert (await task).error_code == "approval_stale"
+    state = await knowledge.file_state(store["id"], "a.md")
+    assert state is not None
+    assert state["content"] == "three\n"
+
+
+async def test_a_failed_record_does_not_hide_the_change(
+    running: Running, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    admin = await running.admin()
+    other = await running.agent(name="Other")
+    real_run = running.db.run
+
+    async def fail_on_record(fn: Any) -> Any:
+        code = getattr(fn, "__code__", None)
+        if code is not None and any("manage_changes" in str(c) for c in code.co_consts):
+            msg = "disk full"
+            raise sqlite3.OperationalError(msg)
+        return await real_run(fn)
+
+    monkeypatch.setattr(running.db, "run", fail_on_record)
+    result = await running.call(
+        admin, "manage.set_agent_enabled", {"agent_id": other.id, "enabled": False}
+    )
+    monkeypatch.undo()
+    assert result.ok, result.error
+    assert result.data["change_id"] is None
+    assert (await running.agents.get(other.id)).enabled is False
+    assert await running.changes() == []
+
+
+async def test_redacted_text_is_refused(running: Running) -> None:
+    admin = await running.admin()
+    other = await running.agent(name="Other")
+    result = await running.call(
+        admin,
+        "manage.update_agent",
+        {
+            "agent_id": other.id,
+            "base_version": 1,
+            "changes": {"instructions": "Use the key [redacted]."},
+        },
+    )
+    assert result.error_code == "clipped_text"
 
 
 async def test_settings_change_during_the_approval_is_stale(running: Running) -> None:

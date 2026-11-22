@@ -66,9 +66,9 @@ type TargetKind = Literal[
 ]
 type ItemKind = Literal["rule", "schedule", "subscription"]
 
-# The marker that ``fit`` adds to clipped text. A change must not write
-# clipped text back.
-CUT_MARKER = re.compile(r" \[cut: \d+ more characters\]")
+# The marker that ``fit`` adds to clipped text, and the placeholder that
+# replaces a secret in a read result. A change must not write either back.
+CUT_MARKER = re.compile(r" \[cut: \d+ more characters\]|\[redacted\]")
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,6 +121,10 @@ class ChangeRecord:
 
 class ManageWriter(Protocol):
     """The write path of the ``manage`` change tools.
+
+    Only the tools of this module use it. The executor refuses each of
+    them for a definition without the ``manage`` group, before
+    ``authorize`` runs.
 
     A ``plan_*`` method only reads. It raises ``StoreError`` with the code
     and message of the management API for a validation error or a target
@@ -228,8 +232,9 @@ def _no_cut_text(value: Any, where: str) -> None:
         if CUT_MARKER.search(value):
             raise StoreError(
                 "clipped_text",
-                f"{where} holds clipped text from a read tool; read the full "
-                "text with manage.read_text and send the whole value",
+                f"{where} holds clipped or redacted text from a read tool; "
+                "read the full text with manage.read_text and send the whole "
+                "value without a [cut: ...] or [redacted] marker",
             )
     elif isinstance(value, Mapping):
         for key, item in value.items():

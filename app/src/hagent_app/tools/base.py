@@ -107,14 +107,17 @@ class ServiceCallObserver(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class ToolEnv:
-    """The services that tools can use. It holds no definition writer.
+    """The services that tools can use.
 
     ``manage`` is the read-only view of the management data for the
     ``manage`` read tools (task-31.1). ``manage_writer`` is the write path
     of the ``manage`` change tools (task-31.2). It is the only handle in
-    the tool services that can change agent definitions, rules of any
-    agent, stores and settings. The executor gives it to a tool only after
-    the scope check: the definition must turn on the ``manage`` group.
+    the tool services that is meant to change agent definitions, the rules
+    of any agent, stores and settings. Each tool gets the same env. The
+    gate is this: only the change tools in ``tools/manage_change.py`` use
+    ``manage_writer`` (a test checks the source), and the executor refuses
+    each of them with ``tool_off`` when the definition does not turn on the
+    ``manage`` group.
     """
 
     ha: HAClient

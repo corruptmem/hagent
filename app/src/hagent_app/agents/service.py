@@ -2,10 +2,11 @@
 
 ``AgentReader`` only reads. Give it to every part of the runtime that needs
 agent definitions, for example the tool executor (task-8) and the router.
-It has no write method, and its results are frozen. No agent tool can
-therefore change a definition (design section 7).
+It has no write method, and its results are frozen.
 
-``AgentService`` reads and writes. Only the management API uses it. Each
+``AgentService`` reads and writes. The management API uses it, and the
+``manage`` change tools use it through ``ManageWriterComponent``
+(task-31.2, design section 8). No other agent tool reaches it. Each
 write publishes a change event on the ``agents`` topic.
 """
 

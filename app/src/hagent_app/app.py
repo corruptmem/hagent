@@ -190,8 +190,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         rules=rules.store,
     )
     tools.manage = manage
-    # The write path of the manage change tools (task-31.2). The executor
-    # gives it only to a tool of an agent with the manage group.
+    # The write path of the manage change tools (task-31.2). Only those
+    # tools use it, and the executor refuses them for an agent without the
+    # manage group.
     manage_writer = ManageWriterComponent(
         agents=agents,
         settings=settings,

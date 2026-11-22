@@ -1,14 +1,21 @@
-"""No tool can reach a definition writer (design section 7, task-7 AC #4).
+"""Only the manage change tools reach a definition writer (design section 7).
+
+Task-7 AC #4 kept every tool away from a definition writer. Task-31.2 adds
+one deliberate path: ``ToolEnv.manage_writer``, used only by the change
+tools in ``tools/manage_change.py``. The executor refuses those tools for a
+definition without the ``manage`` group. The checks below cover the rest.
 
 ``AgentReader`` holds the database, and ``Database.run`` can run any SQL, so
 an object walk alone proves little. These tests prove two things:
 
 - the tools package does not import ``AgentService``, the SQL module of the
   agents area, or the management API;
-- no ``AgentService`` instance is reachable from the executor or from a
-  running tools component. The walk stops at the shared core services
-  (``HAClient``, ``Database``, ``ChangeEvents``), because every component
-  registers callbacks there.
+- no file in the tools package except ``manage_change.py`` names
+  ``manage_writer``;
+- no ``AgentService`` instance is reachable from the executor of the test
+  harness (which has no manage writer) or from an unwired tools component.
+  The walk stops at the shared core services (``HAClient``, ``Database``,
+  ``ChangeEvents``), because every component registers callbacks there.
 """
 
 from __future__ import annotations
@@ -64,6 +71,21 @@ def test_tools_package_imports_no_definition_writer() -> None:
                         if a.name in FORBIDDEN_NAMES
                     ]
     assert found == []
+
+
+def test_only_the_change_tools_use_the_manage_writer() -> None:
+    users = []
+    for path in sorted(TOOLS_DIR.glob("*.py")):
+        if path.name in {"manage_change.py", "base.py", "component.py"}:
+            # base.py declares the field; component.py passes it to the env.
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and node.attr == "manage_writer":
+                users.append(path.name)
+            if isinstance(node, ast.Name) and node.id == "manage_writer":
+                users.append(path.name)
+    assert users == []
 
 
 # Objects that link to the whole running program, not to the tool's own
