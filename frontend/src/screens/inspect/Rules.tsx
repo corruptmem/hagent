@@ -1,4 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ExplainedHeader } from "../../components/Explain";
+import { Intro } from "../../components/helpText";
 import { useState } from "react";
 import { api } from "../../api/client";
 import {
@@ -39,6 +41,8 @@ export function Rules() {
   const rules = useQuery({ ...rulesQuery(agentId), enabled: !!agentId });
   return (
     <section>
+      <Intro id="rules" />
+
       <div className="toolbar">
         <AgentSelect value={agentId} onChange={setAgentId} />
       </div>
@@ -56,7 +60,7 @@ export function Rules() {
               <tr>
                 <th>#</th>
                 <th>Rule</th>
-                <th>State</th>
+                <ExplainedHeader label="State" term="rule.state" />
                 <th>Version</th>
                 <th>Changed</th>
               </tr>
@@ -135,13 +139,19 @@ function Versions({
             <tr>
               <th>Version</th>
               <th>Matched</th>
-              <th>Answered</th>
+              <ExplainedHeader label="Answered" term="rule.answered" />
               <th>Declined</th>
               <th>Cache hits</th>
               <th>Errors</th>
               <th>Cost</th>
-              <th>Backtest agreement</th>
-              <th>Trial agreement</th>
+              <ExplainedHeader
+                label="Backtest agreement"
+                term="rule.backtest_agreement"
+              />
+              <ExplainedHeader
+                label="Trial agreement"
+                term="rule.trial_agreement"
+              />
               <th />
             </tr>
           </thead>
@@ -250,6 +260,7 @@ export function RuleView({
           {data.deleted ? "deleted" : data.state}
         </StatusChip>
       </div>
+      <Intro id="rule" />
       <ErrorMessage error={setState.error ?? rollback.error ?? remove.error} />
       {data.deleted ? null : (
         <div className="actions">
@@ -346,10 +357,13 @@ export function RuleView({
               <tr>
                 <th>Started</th>
                 <th>Version</th>
-                <th>Status</th>
+                <ExplainedHeader label="Status" term="backtest.status" />
                 <th>Matched</th>
                 <th>Agreed / compared</th>
-                <th>Agreement</th>
+                <ExplainedHeader
+                  label="Agreement"
+                  term="rule.backtest_agreement"
+                />
                 <th>Cost</th>
               </tr>
             </thead>

@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Intro } from "../components/helpText";
 import { useNavigate } from "@tanstack/react-router";
 import { useState, type SyntheticEvent } from "react";
 import { ApiError, api } from "../api/client";
@@ -57,6 +58,7 @@ export function Chat({
   const off = agent.data ? !agent.data.enabled : false;
   return (
     <div className="chat">
+      <Intro id="chat" />
       {off ? (
         <p className="warning-box" role="status">
           The agent is turned off. Turn it on to chat, run a review or compact

@@ -464,7 +464,7 @@ export const SETTINGS_SECTIONS = {
  * The fields of the knowledge store forms (design section 13.4). These
  * forms have no defaults context, so the text states each default.
  */
-export const STORE_FIELDS: Record<string, FieldText> = {
+export const STORE_FIELDS = {
   name: {
     label: "Name",
     help: "A short identifier of the store. 1 to 64 letters, digits, _ or -. It starts with a letter or a digit. A change starts a new history epoch for each attached agent.",
@@ -480,11 +480,11 @@ export const STORE_FIELDS: Record<string, FieldText> = {
     label: "Size limit (bytes)",
     help: "The maximum total size of the files and documents. A write that goes over it fails. Default: 1,000,000 bytes (1 MB).",
   },
-};
+} satisfies Record<string, FieldText>;
 
 // ----------------------------------------------------------- test panel
 
-export const TEST_FIELDS: Record<string, FieldText> = {
+export const TEST_FIELDS = {
   text: {
     label: "Text",
     help: "The request text, as a person or an automation sends it. Optional.",
@@ -496,10 +496,11 @@ export const TEST_FIELDS: Record<string, FieldText> = {
   },
   states: {
     label: "Sample states (JSON object)",
-    help: "Optional entity states for the test, keyed by entity ID. They replace the current HA states in this test only.",
-    example: '{"sensor.<room>_temperature": "19.5"}',
+    help: "Optional sample states, keyed by entity ID. Each value has state (text) and attributes (an object). The agent reads them in place of the current HA states, in its inputs and its HA read tools. Each sample entity also goes into the inputs.",
+    example:
+      '{"sensor.<room>_temperature": {"state": "19.5", "attributes": {}}}',
   },
-};
+} satisfies Record<string, FieldText>;
 
 // ---------------------------------------------------------- introductions
 

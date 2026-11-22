@@ -1,4 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
+import { ExplainedHeader } from "../../components/Explain";
+import { Intro } from "../../components/helpText";
 import { api } from "../../api/client";
 import { traceQuery } from "../../api/queries";
 import type { TraceTurn } from "../../api/types";
@@ -79,7 +81,10 @@ function TurnView({ turn }: { turn: TraceTurn }) {
               <tr>
                 <th>#</th>
                 <th>Tool</th>
-                <th>Scope decision</th>
+                <ExplainedHeader
+                  label="Scope decision"
+                  term="trace.scope_decision"
+                />
                 <th>Result</th>
               </tr>
             </thead>
@@ -154,6 +159,7 @@ export function Trace({ invocationId }: { invocationId: string }) {
         {agentName(inv.agent_id)} · {inv.source} · {inv.path ?? "not run"} ·{" "}
         {inv.status}
       </h2>
+      <Intro id="trace" />
       <p className="muted">
         Created {when(inv.created_at)}, finished {when(inv.finished_at)}.
         Definition version {inv.agent_version ?? "–"}.

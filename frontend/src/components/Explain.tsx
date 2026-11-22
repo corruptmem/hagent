@@ -98,3 +98,23 @@ export function Explain({ term }: { term: TermId }) {
     </span>
   );
 }
+
+/**
+ * A table header cell with an explanation. The header keeps its plain name
+ * (`aria-label`), so that a screen reader reads "Path" in each cell, not
+ * the button name too.
+ */
+export function ExplainedHeader({
+  label,
+  term,
+}: {
+  label: string;
+  term: TermId;
+}) {
+  return (
+    <th aria-label={label}>
+      {label}
+      <Explain term={term} />
+    </th>
+  );
+}

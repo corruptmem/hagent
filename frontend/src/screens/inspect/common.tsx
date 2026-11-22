@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { Intro } from "../../components/helpText";
 import { Link, Outlet } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { agentsQuery } from "../../api/queries";
@@ -136,6 +137,7 @@ export function InspectShell() {
   return (
     <section>
       <PageHeader title="Inspect" />
+      <Intro id="inspect" />
       <Tabs label="Inspect">
         <Link to="/inspect/invocations" {...tab}>
           Invocations

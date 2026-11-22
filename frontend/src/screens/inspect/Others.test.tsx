@@ -46,9 +46,12 @@ describe("changes to HA", () => {
     );
     renderApp("/inspect/changes");
     const table = await screen.findByRole("table", { name: "Audit log" });
-    expect(within(table).getByLabelText("Previous version")).toHaveTextContent(
-      "old helper name",
-    );
+    // The column header has the same name; the code block is the other one.
+    const blocks = within(table)
+      .getAllByLabelText("Previous version")
+      .filter((el) => el.tagName !== "TH");
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]).toHaveTextContent("old helper name");
     expect(within(table).getByText("not an admin change")).toBeInTheDocument();
     expect(
       api.calls.some(

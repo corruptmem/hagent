@@ -38,6 +38,9 @@ import {
   sameValue,
 } from "../components/defaultsContext";
 import { Checkbox, Field, PromptField } from "../components/fields";
+import { fieldProps, helpContent, helpId } from "../components/helpProps";
+import { HelpText, Intro } from "../components/helpText";
+import { SETTINGS_FIELDS, SETTINGS_SECTIONS as SECTION } from "../help";
 import {
   Card,
   Dialog,
@@ -46,6 +49,13 @@ import {
   PageHeader,
   TableWrap,
 } from "../components/ui";
+
+/** The help module entry of a settings field. */
+function text(path: string) {
+  const entry = SETTINGS_FIELDS[path];
+  if (!entry) throw new Error(`no help text for ${path} in src/help.ts`);
+  return entry;
+}
 
 const PROVIDER_NAMES: Record<Provider, string> = {
   openai: "OpenAI",
@@ -70,6 +80,7 @@ export function Settings() {
           </button>
         ) : null}
       </PageHeader>
+      <Intro id="settings" />
       <ErrorMessage error={settings.error} />
       {settings.data && resetAll ? (
         <ResetAllDialog
@@ -307,12 +318,8 @@ const SOURCE_TEXT = {
 function ApiKeys({ data }: { data: SettingsResponse }) {
   return (
     <fieldset>
-      <legend>Providers and API keys</legend>
-      <p className="help">
-        The app shows a key only in masked form. It never sends keys to HA and
-        never writes them to the log. A key set here wins over the app options
-        and the environment.
-      </p>
+      <legend>{SECTION.keys.title}</legend>
+      <p className="help">{SECTION.keys.intro}</p>
       {PROVIDERS.map((provider) => (
         <ApiKey key={provider} provider={provider} data={data} />
       ))}
@@ -344,6 +351,7 @@ function ApiKey({
   });
   const [confirmRemove, setConfirmRemove] = useState(false);
   const label = PROVIDER_NAMES[provider];
+  const keyPath = `api_key.${provider}`;
   const modified = info.source === "settings";
   const defaultText =
     info.default_source === "environment"
@@ -361,7 +369,7 @@ function ApiKey({
       }}
     >
       <div className="field-label">
-        <label htmlFor={`key-${provider}`}>{label}</label>
+        <label htmlFor={`key-${provider}`}>{text(keyPath).label}</label>
         {modified ? (
           <span className="badge info modified-mark">Modified</span>
         ) : null}
@@ -383,6 +391,7 @@ function ApiKey({
           id={`key-${provider}`}
           type="password"
           autoComplete="off"
+          aria-describedby={helpId(keyPath)}
           placeholder={info.set ? "Enter a new key" : "Enter the key"}
           value={value}
           onChange={(e) => {
@@ -408,7 +417,9 @@ function ApiKey({
           </button>
         ) : null}
       </div>
-      <small className="help">Default: {defaultText}.</small>
+      <small className="help" id={helpId(keyPath)}>
+        {helpContent(text(keyPath))} Default: {defaultText}.
+      </small>
       <ErrorMessage error={save.error ?? remove.error} />
       {confirmRemove ? (
         <Dialog
@@ -521,13 +532,10 @@ function EmbeddingForm({
         busy: save.isPending,
       }}
     >
-      <FormSection legend="Embedding model" paths={["embedding"]}>
-        <p className="help">
-          The embedding model turns text into vectors for the search of all
-          agents. Without a model, search uses keywords only.
-        </p>
-        <Field path="embedding" label="" name="Embedding model">
-          <p>
+      <FormSection legend={SECTION.embedding.title} paths={["embedding"]}>
+        <p className="help">{SECTION.embedding.intro}</p>
+        <Field path="embedding" {...fieldProps(text("embedding"))}>
+          <p data-path="embedding">
             Current:{" "}
             {current ? (
               <code>
@@ -550,9 +558,12 @@ function EmbeddingForm({
         </Field>
         <div className="row">
           <div className="field">
-            <label htmlFor="embedding-provider">Provider</label>
+            <label htmlFor="embedding-provider">
+              {text("embedding.provider").label}
+            </label>
             <select
               id="embedding-provider"
+              aria-describedby={helpId("embedding.provider")}
               value={provider}
               onChange={(e) => {
                 setProvider(e.target.value as Provider);
@@ -564,22 +575,33 @@ function EmbeddingForm({
                 </option>
               ))}
             </select>
+            <HelpText
+              path="embedding.provider"
+              text={text("embedding.provider")}
+            />
           </div>
           <div className="field">
-            <label htmlFor="embedding-model">Model</label>
+            <label htmlFor="embedding-model">
+              {text("embedding.model").label}
+            </label>
             <input
               id="embedding-model"
+              aria-describedby={helpId("embedding.model")}
               placeholder="text-embedding-3-small"
               value={model}
               onChange={(e) => {
                 setModel(e.target.value);
               }}
             />
+            <HelpText path="embedding.model" text={text("embedding.model")} />
           </div>
           <div className="field">
-            <label htmlFor="embedding-dimensions">Dimensions</label>
+            <label htmlFor="embedding-dimensions">
+              {text("embedding.dimensions").label}
+            </label>
             <input
               id="embedding-dimensions"
+              aria-describedby={helpId("embedding.dimensions")}
               type="number"
               min={1}
               placeholder="Model default"
@@ -587,6 +609,10 @@ function EmbeddingForm({
               onChange={(e) => {
                 setDimensions(e.target.value);
               }}
+            />
+            <HelpText
+              path="embedding.dimensions"
+              text={text("embedding.dimensions")}
             />
           </div>
         </div>
@@ -647,20 +673,18 @@ function Budgets({ data }: { data: SettingsResponse }) {
   const toValue = (text: string) => (text.trim() ? Number(text) : null);
   return (
     <FormSection
-      legend="Budgets"
+      legend={SECTION.budgets.title}
       paths={["installation_daily_budget_usd", "agent_daily_budget_usd"]}
     >
-      <p className="help">
-        Daily cost limits in USD. They reset at local midnight. An empty field
-        uses the app option value.
-      </p>
+      <p className="help">{SECTION.budgets.intro}</p>
       <div className="row">
         <Field
           path="installation_daily_budget_usd"
-          label="Installation budget (USD per day)"
+          {...fieldProps(text("installation_daily_budget_usd"))}
         >
           <input
             id="installation_daily_budget_usd"
+            aria-describedby={helpId("installation_daily_budget_usd")}
             type="number"
             min={0}
             step="0.01"
@@ -673,10 +697,11 @@ function Budgets({ data }: { data: SettingsResponse }) {
         </Field>
         <Field
           path="agent_daily_budget_usd"
-          label="Default agent budget (USD per day)"
+          {...fieldProps(text("agent_daily_budget_usd"))}
         >
           <input
             id="agent_daily_budget_usd"
+            aria-describedby={helpId("agent_daily_budget_usd")}
             type="number"
             min={0}
             step="0.01"
@@ -767,21 +792,27 @@ function Approvals({ data }: { data: SettingsResponse }) {
   // HA refused to list) stay visible as IDs.
   const unknown = checked.filter((id) => !knownIds.has(id));
   return (
-    <FormSection legend="Approvers" paths={["approvals"]}>
+    <FormSection legend={SECTION.approvals.title} paths={["approvals"]}>
       <p className="help">
-        The HA users who can accept or reject tool calls that need approval.{" "}
-        {stored === null
-          ? "No approvers are set here: the app uses the approvals app option."
-          : ""}
+        {SECTION.approvals.intro}{" "}
+        {stored === null ? SECTION.approvals.fromOptions : ""}
       </p>
-      <Field path="approvals.approvers" label="" name="Approvers">
+      <Field
+        path="approvals.approvers"
+        {...fieldProps(text("approvals.approvers"))}
+      >
         {known.length > 0 ? (
-          <ul className="attached" aria-label="HA users">
+          <ul
+            className="attached"
+            aria-label="HA users"
+            data-path="approvals.approvers"
+          >
             {known.map((user) => (
               <li key={user.id}>
                 <label className="checkbox">
                   <input
                     type="checkbox"
+                    aria-describedby={helpId("approvals.approvers")}
                     checked={ids.includes(user.id)}
                     onChange={(e) => {
                       toggle(user.id, e.target.checked);
@@ -820,21 +851,23 @@ function Approvals({ data }: { data: SettingsResponse }) {
         ) : null}
       </Field>
       <div className="field">
-        <label htmlFor="approvers">Other user IDs</label>
+        <label htmlFor="approvers">{text("approvals.other").label}</label>
         <textarea
           id="approvers"
+          data-path="approvals.other"
+          aria-describedby={helpId("approvals.other")}
           rows={2}
           value={others}
           onChange={(e) => {
             setOthers(e.target.value);
           }}
         />
-        <span className="help">
-          One HA user ID (32 hexadecimal characters) on each line. Find the ID
-          in HA under Settings, People, Users.
-        </span>
+        <HelpText path="approvals.other" text={text("approvals.other")} />
       </div>
-      <Field path="approvals.notify_services" label="" name="Notify services">
+      <Field
+        path="approvals.notify_services"
+        {...fieldProps(text("approvals.notify_services"))}
+      >
         {ids.map((id) => (
           <div className="field" key={id}>
             <label htmlFor={`notify-${id}`}>
@@ -842,26 +875,24 @@ function Approvals({ data }: { data: SettingsResponse }) {
             </label>
             <input
               id={`notify-${id}`}
+              data-path="approvals.notify_services"
+              aria-describedby={helpId("approvals.notify_services")}
               placeholder="Empty: the phones of the person of this user"
               value={services[id] ?? ""}
               onChange={(e) => {
                 setServices({ ...services, [id]: e.target.value });
               }}
             />
-            <span className="help">
-              Optional. A list of notify.mobile_app_&lt;device&gt; services. It
-              replaces the phones of the person of this user.
-            </span>
           </div>
         ))}
       </Field>
       <Field
         path="approvals.timeout_seconds"
-        label="Time limit (seconds)"
-        help="An agent turn waits up to this time. Then the call counts as rejected."
+        {...fieldProps(text("approvals.timeout_seconds"))}
       >
         <input
           id="approvals.timeout_seconds"
+          aria-describedby={helpId("approvals.timeout_seconds")}
           type="number"
           min={1}
           max={3600}
@@ -959,22 +990,13 @@ function Prices({ data }: { data: SettingsResponse }) {
   };
   return (
     <FormSection
-      legend="Prices"
+      legend={SECTION.prices.title}
       paths={["price_overrides", "genai_prices_auto_update"]}
     >
-      <p className="help">
-        Prices in USD per million tokens. An override wins over the OpenRouter
-        price list and the genai-prices library. The key is{" "}
-        <code>&lt;price provider&gt;:&lt;model&gt;</code>, for example{" "}
-        <code>openai:gpt-6</code> or <code>openrouter:vendor/model</code>.
-        &quot;Cache write by lifetime&quot; sets the cache-write rate for single
-        prompt cache lifetimes, for example <code>30m=2.5, 12h=5</code>. A
-        lifetime without a rate costs the input rate times the multiplier of the
-        lifetime table.
-      </p>
-      <Field path="price_overrides" label="" name="Price overrides">
+      <p className="help">{SECTION.prices.intro}</p>
+      <Field path="price_overrides" {...fieldProps(text("price_overrides"))}>
         <TableWrap>
-          <table className="data">
+          <table className="data" data-path="price_overrides">
             <thead>
               <tr>
                 <th>Key</th>
@@ -999,6 +1021,7 @@ function Prices({ data }: { data: SettingsResponse }) {
                   <td>
                     <input
                       aria-label={`Price key ${index + 1}`}
+                      aria-describedby={helpId("price_overrides")}
                       value={row.key}
                       onChange={(e) => {
                         update(index, { key: e.target.value });
@@ -1012,6 +1035,7 @@ function Prices({ data }: { data: SettingsResponse }) {
                         min={0}
                         step="any"
                         aria-label={`${field} ${index + 1}`}
+                        aria-describedby={helpId("price_overrides")}
                         value={row[field]}
                         onChange={(e) => {
                           update(index, { [field]: e.target.value });
@@ -1022,6 +1046,7 @@ function Prices({ data }: { data: SettingsResponse }) {
                   <td>
                     <input
                       aria-label={`cache_write_lifetimes ${index + 1}`}
+                      aria-describedby={helpId("price_overrides")}
                       placeholder="12h=5"
                       value={row.cache_write_lifetimes}
                       onChange={(e) => {
@@ -1082,7 +1107,8 @@ function Prices({ data }: { data: SettingsResponse }) {
       </button>
       <Checkbox
         path="genai_prices_auto_update"
-        label="Update the genai-prices data from GitHub once an hour"
+        label={text("genai_prices_auto_update").label}
+        help={helpContent(text("genai_prices_auto_update"))}
         value={autoUpdate}
         disabled={patch.isPending}
         onChange={(checked) => {
@@ -1102,11 +1128,11 @@ function DecisionModels({ data }: { data: SettingsResponse }) {
     data.settings.decision_models ?? data.defaults.decision_models ?? [],
   );
   return (
-    <FormSection legend="Decision models" paths={["decision_models"]}>
-      <p className="help">
-        Agents and rules can use these decision models. The app has a built-in
-        list. Add models that the providers offer and the list does not hold.
-      </p>
+    <FormSection
+      legend={SECTION.decisionModels.title}
+      paths={["decision_models"]}
+    >
+      <p className="help">{SECTION.decisionModels.intro}</p>
       <ul>
         {data.built_in_decision_models.map((m) => (
           <li key={`${m.provider}:${m.model}`}>
@@ -1117,11 +1143,12 @@ function DecisionModels({ data }: { data: SettingsResponse }) {
           </li>
         ))}
       </ul>
-      <Field path="decision_models" label="" name="Decision models">
+      <Field path="decision_models" {...fieldProps(text("decision_models"))}>
         {rows.map((row, index) => (
-          <div className="row" key={index}>
+          <div className="row" key={index} data-path="decision_models">
             <select
               aria-label={`Decision provider ${index + 1}`}
+              aria-describedby={helpId("decision_models")}
               value={row.provider}
               onChange={(e) => {
                 setRows(
@@ -1141,6 +1168,7 @@ function DecisionModels({ data }: { data: SettingsResponse }) {
             </select>
             <input
               aria-label={`Decision model ${index + 1}`}
+              aria-describedby={helpId("decision_models")}
               value={row.model}
               onChange={(e) => {
                 setRows(
@@ -1344,11 +1372,8 @@ function SettingsHistory({ data }: { data: SettingsResponse }) {
   const [undo, setUndo] = useState<SettingsHistoryEntry | null>(null);
   const entries = history.data ?? [];
   return (
-    <Card title="Settings history">
-      <p className="help">
-        Each change of the settings, the newest first. Undo returns the settings
-        to the state before a change. It never changes an API key.
-      </p>
+    <Card title={SECTION.history.title}>
+      <p className="help">{SECTION.history.intro}</p>
       <ErrorMessage error={history.error} />
       {history.isPending ? (
         <Loading />
@@ -1482,21 +1507,9 @@ function UndoDialog({
 
 // ---------------------------------------------------------------- prompts
 
-const PROMPT_FIELDS: {
-  name: PromptName;
-  label: string;
-  help: string;
-}[] = [
-  {
-    name: "review_prompt",
-    label: "Review prompt",
-    help: "The request text of each review turn. An agent definition can replace it for one agent.",
-  },
-  {
-    name: "summary_instructions",
-    label: "Summary instructions",
-    help: "The instructions of the summary model when it compacts the history of an agent. The app always adds the size limit. An agent definition can replace it for one agent.",
-  },
+const PROMPT_FIELDS: readonly PromptName[] = [
+  "review_prompt",
+  "summary_instructions",
 ];
 
 /** The review prompt and the summary instructions of all agents (task-26). */
@@ -1508,15 +1521,12 @@ function PromptSettings({ data }: { data: SettingsResponse }) {
   });
   return (
     <FormSection
-      legend="Prompts"
+      legend={SECTION.prompts.title}
       paths={["review_prompt", "summary_instructions"]}
     >
-      <p className="help">
-        Each text replaces the built-in default for all agents. When a text is
-        not set, the agents use the built-in default.
-      </p>
-      {PROMPT_FIELDS.map(({ name, label, help }) => (
-        <Field key={name} path={name} label={label} help={help}>
+      <p className="help">{SECTION.prompts.intro}</p>
+      {PROMPT_FIELDS.map((name) => (
+        <Field key={name} path={name} {...fieldProps(text(name))}>
           <PromptField
             path={name}
             value={values[name]}
@@ -1557,7 +1567,7 @@ function PromptCache({ data }: { data: SettingsResponse }) {
   const patch = usePatch();
   const table = useQuery(cacheLifetimesQuery());
   const stored = data.settings.cache_lifetime_overrides;
-  const [text, setText] = useState(
+  const [overridesText, setOverridesText] = useState(
     stored ? JSON.stringify(stored, null, 2) : "",
   );
   const [parseError, setParseError] = useState<string | null>(null);
@@ -1566,21 +1576,17 @@ function PromptCache({ data }: { data: SettingsResponse }) {
   const value = data.settings.default_cache_lifetime ?? "";
   return (
     <FormSection
-      legend="Prompt cache"
+      legend={SECTION.cache.title}
       paths={["default_cache_lifetime", "cache_lifetime_overrides"]}
     >
-      <p className="help">
-        The cache lifetime is how long the provider keeps the prompt cache of an
-        agent. A longer lifetime keeps the cache warm for agents that run less
-        often, but a cache write can cost more.
-      </p>
+      <p className="help">{SECTION.cache.intro}</p>
       <Field
         path="default_cache_lifetime"
-        label="Default cache lifetime"
-        help="For agents whose definition sets no cache lifetime. It applies only to models that support it. Other models use the provider default."
+        {...fieldProps(text("default_cache_lifetime"))}
       >
         <select
           id="default_cache_lifetime"
+          aria-describedby={helpId("default_cache_lifetime")}
           value={value}
           disabled={patch.isPending}
           aria-busy={patch.isPending}
@@ -1602,30 +1608,16 @@ function PromptCache({ data }: { data: SettingsResponse }) {
       </Field>
       <Field
         path="cache_lifetime_overrides"
-        label="Lifetime table overrides"
-        help={
-          <>
-            JSON, keyed by <code>&lt;provider&gt;:&lt;model&gt;</code>. An entry
-            adds a model to the built-in table or replaces its entry.{" "}
-            <code>form</code> is <code>openai_ttl</code> (GPT-5.6 and later),{" "}
-            <code>openai_retention</code> (earlier OpenAI models, provider{" "}
-            <code>openai</code> only) or <code>anthropic_cache_control</code>{" "}
-            (Anthropic models on OpenRouter). <code>lifetimes</code> maps each
-            lifetime to the cache-write rate as a multiple of the input rate.{" "}
-            <code>default</code> is the lifetime when the request names none.{" "}
-            <code>default_needs_markers</code> is true when the provider caches
-            with the default only at cache markers (Anthropic). An entry with no
-            lifetimes removes the choice for a model.
-          </>
-        }
+        {...fieldProps(text("cache_lifetime_overrides"))}
       >
         <textarea
           id="cache_lifetime_overrides"
+          aria-describedby={helpId("cache_lifetime_overrides")}
           rows={6}
           placeholder={OVERRIDE_EXAMPLE}
-          value={text}
+          value={overridesText}
           onChange={(e) => {
-            setText(e.target.value);
+            setOverridesText(e.target.value);
           }}
         />
       </Field>
@@ -1636,9 +1628,9 @@ function PromptCache({ data }: { data: SettingsResponse }) {
         aria-busy={patch.isPending}
         onClick={() => {
           let overrides: Record<string, CacheLifetimeEntry> | null = null;
-          if (text.trim()) {
+          if (overridesText.trim()) {
             try {
-              overrides = JSON.parse(text) as Record<
+              overrides = JSON.parse(overridesText) as Record<
                 string,
                 CacheLifetimeEntry
               >;

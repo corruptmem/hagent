@@ -1,4 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { HelpText, Intro } from "../../components/helpText";
+import { helpId } from "../../components/helpProps";
+import { STORE_FIELDS } from "../../help";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { api } from "../../api/client";
@@ -53,6 +56,7 @@ export function KnowledgeList() {
           New store
         </button>
       </PageHeader>
+      <Intro id="knowledge" />
       {creating ? (
         <CreateStore
           onClose={() => {
@@ -143,33 +147,37 @@ function CreateStore({ onClose }: { onClose: () => void }) {
       }}
     >
       <div className="field">
-        <label htmlFor="store-name">Name</label>
+        <label htmlFor="store-name">{STORE_FIELDS.name.label}</label>
         <input
           id="store-name"
+          aria-describedby={helpId("store.name")}
           value={name}
           onChange={(e) => {
             setName(e.target.value);
           }}
         />
-        <span className="help">
-          1 to 64 letters, digits, _ or -. It starts with a letter or a digit.
-        </span>
+        <HelpText path="store.name" text={STORE_FIELDS.name} />
       </div>
       <div className="field">
-        <label htmlFor="store-description">Description</label>
+        <label htmlFor="store-description">
+          {STORE_FIELDS.description.label}
+        </label>
         <textarea
           id="store-description"
+          aria-describedby={helpId("store.description")}
           rows={2}
           value={description}
           onChange={(e) => {
             setDescription(e.target.value);
           }}
         />
+        <HelpText path="store.description" text={STORE_FIELDS.description} />
       </div>
       <div className="field">
-        <label htmlFor="store-limit">Size limit (bytes)</label>
+        <label htmlFor="store-limit">{STORE_FIELDS.size_limit.label}</label>
         <input
           id="store-limit"
+          aria-describedby={helpId("store.size_limit")}
           type="number"
           min={1000}
           placeholder="Default"
@@ -178,6 +186,7 @@ function CreateStore({ onClose }: { onClose: () => void }) {
             setLimit(e.target.value);
           }}
         />
+        <HelpText path="store.size_limit" text={STORE_FIELDS.size_limit} />
       </div>
       <ErrorMessage error={create.error} />
       <button

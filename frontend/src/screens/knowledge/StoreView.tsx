@@ -1,4 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ExplainedHeader } from "../../components/Explain";
+import { HelpText, Intro } from "../../components/helpText";
+import { helpId } from "../../components/helpProps";
+import { STORE_FIELDS } from "../../help";
 import { useNavigate } from "@tanstack/react-router";
 import { useRef, useState } from "react";
 import { ApiError, api } from "../../api/client";
@@ -37,6 +41,7 @@ export function StoreView({ storeId }: { storeId: string }) {
           </>
         }
       />
+      <Intro id="store" />
       <StoreSettings key={data.updated_at} store={data} />
       <h2>Attached to</h2>
       <AttachedAgents store={data} />
@@ -125,19 +130,26 @@ function StoreSettings({ store }: { store: Store }) {
     >
       <div className="row">
         <div className="field">
-          <label htmlFor="edit-store-name">Name</label>
+          <label htmlFor="edit-store-name">{STORE_FIELDS.name.label}</label>
           <input
             id="edit-store-name"
+            data-path="store.name"
+            aria-describedby={helpId("edit-store.name")}
             value={name}
             onChange={(e) => {
               setName(e.target.value);
             }}
           />
+          <HelpText path="edit-store.name" text={STORE_FIELDS.name} />
         </div>
         <div className="field">
-          <label htmlFor="edit-store-limit">Size limit (bytes)</label>
+          <label htmlFor="edit-store-limit">
+            {STORE_FIELDS.size_limit.label}
+          </label>
           <input
             id="edit-store-limit"
+            data-path="store.size_limit"
+            aria-describedby={`${helpId("edit-store.size_limit")} edit-store-usage`}
             type="number"
             min={1000}
             value={limit}
@@ -145,21 +157,33 @@ function StoreSettings({ store }: { store: Store }) {
               setLimit(e.target.value);
             }}
           />
-          <span className="help">
+          <HelpText
+            path="edit-store.size_limit"
+            text={STORE_FIELDS.size_limit}
+          />
+          <span className="help" id="edit-store-usage">
             In use: {formatBytes(store.size)}. {store.files} files,{" "}
             {store.documents} documents.
           </span>
         </div>
       </div>
       <div className="field">
-        <label htmlFor="edit-store-description">Description</label>
+        <label htmlFor="edit-store-description">
+          {STORE_FIELDS.description.label}
+        </label>
         <textarea
           id="edit-store-description"
+          data-path="store.description"
+          aria-describedby={helpId("edit-store.description")}
           rows={2}
           value={description}
           onChange={(e) => {
             setDescription(e.target.value);
           }}
+        />
+        <HelpText
+          path="edit-store.description"
+          text={STORE_FIELDS.description}
         />
       </div>
       <ErrorMessage error={save.error} />
@@ -246,8 +270,8 @@ function Items({
         <thead>
           <tr>
             <th>Path</th>
-            <th>Kind</th>
-            <th>Version</th>
+            <ExplainedHeader label="Kind" term="store.kind" />
+            <ExplainedHeader label="Version" term="store.version" />
             <th>Size</th>
             <th>Changed</th>
             <th>By</th>

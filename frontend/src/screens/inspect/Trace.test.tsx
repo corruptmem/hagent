@@ -92,7 +92,7 @@ describe("invocation trace", () => {
     const table = screen.getByRole("table", { name: "Provider calls" });
     const headers = within(table)
       .getAllByRole("columnheader")
-      .map((h) => h.textContent);
+      .map((h) => h.getAttribute("aria-label") ?? h.textContent);
     expect(headers).toContain("Cache lifetime");
     const [chat, decision, summary] = within(table)
       .getAllByRole("row")
@@ -142,7 +142,7 @@ describe("invocation trace", () => {
     const table = await screen.findByRole("table", { name: "Provider calls" });
     const headers = within(table)
       .getAllByRole("columnheader")
-      .map((h) => h.textContent);
+      .map((h) => h.getAttribute("aria-label") ?? h.textContent);
     const column = headers.indexOf("Cache lifetime");
     const cells = within(table)
       .getAllByRole("row")

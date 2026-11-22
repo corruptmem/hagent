@@ -1,4 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ExplainedHeader } from "../../components/Explain";
+import { Intro } from "../../components/helpText";
 import { useState } from "react";
 import { api } from "../../api/client";
 import { approvalQuery, approvalsQuery, keys } from "../../api/queries";
@@ -37,6 +39,8 @@ export function Approvals() {
   const list = useQuery(approvalsQuery(status, useScopedAgent() ?? ""));
   return (
     <section>
+      <Intro id="approvals" />
+
       <div className="toolbar">
         <label className="field inline">
           <span>Status</span>
@@ -72,7 +76,7 @@ export function Approvals() {
                 <th>Created</th>
                 <th>Agent</th>
                 <th>Tool</th>
-                <th>Status</th>
+                <ExplainedHeader label="Status" term="approval.status" />
                 <th>Expires</th>
               </tr>
             </thead>
@@ -129,6 +133,7 @@ export function ApprovalView({ approvalId }: { approvalId: string }) {
       <h2>
         {agentName(a.agent_id)} asks to run {a.tool}
       </h2>
+      <Intro id="approval" />
       <p>
         Status: <StatusChip tone={statusTone(a.status)}>{a.status}</StatusChip>
         {a.reason ? ` (${a.reason})` : ""}. Created {when(a.created_at)},
@@ -193,8 +198,8 @@ export function ApprovalView({ approvalId }: { approvalId: string }) {
               <tr>
                 <th>Received</th>
                 <th>Decision</th>
-                <th>Via</th>
-                <th>Outcome</th>
+                <ExplainedHeader label="Via" term="approval.via" />
+                <ExplainedHeader label="Outcome" term="approval.outcome" />
               </tr>
             </thead>
             <tbody>

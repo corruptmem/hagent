@@ -48,7 +48,7 @@ describe("invocations", () => {
     const table = await screen.findByRole("table", { name: "Invocations" });
     const headers = within(table)
       .getAllByRole("columnheader")
-      .map((h) => h.textContent);
+      .map((h) => h.getAttribute("aria-label") ?? h.textContent);
     expect(headers).toEqual([
       "Time",
       "Agent",
