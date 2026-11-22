@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-22 20:36'
-updated_date: '2026-11-22 20:49'
+updated_date: '2026-11-22 20:54'
 labels:
   - feature
   - security
@@ -60,6 +60,15 @@ Evidence:
 - mise run check passed after git merge impl2 (1886 app tests, 53 integration tests, 318 frontend tests).
 Proposed follow-ups (not created):
 - ha.call_service has changes_ha and writes set at class level. Read-path calls therefore show in the Changes to HA audit view, and a dry run skips them. A per-call flag could fix both. Control-level forecast calls already behave this way.
+
+Review of HA Core 2026.11 (local integration venv, no live system):
+- HA does not promise that a response-only service changes nothing. matter.set_lock_credential, zwave_js.set_user and zwave_js.set_credential are response-only and change lock credentials. The read path refuses them: matter and zwave_js are indirect domains, and their target entities are lock entities (cross_domain).
+- assist_satellite.ask_question (speaks on a device) and ai_task.generate_data and generate_image (call an LLM provider) are response-only. A local probe with their real services.yaml shows that the read path refuses them with target_not_declared: they take entity_id as a data field, not as a declared target.
+- No HA Core service found that is response-only, has a declared target of its own domain, and changes state. Custom integrations can still declare such a service.
+- At level read, an indirect service now fails with indirect_service and a call without a target entity with no_target (clearer than out_of_scope).
+- docs/api.md has no HA tools section. The rule is in the HA scope section, which also names ha.call_service.
+- mise run check passed again after the last changes and git merge impl2.
+Proposed follow-up (not created): an optional denylist, or a scope setting that names permitted response-only services, for custom integrations that declare response-only services with side effects.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
