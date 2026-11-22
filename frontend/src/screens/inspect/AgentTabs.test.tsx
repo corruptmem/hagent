@@ -14,6 +14,7 @@ import {
   makeTrace,
 } from "../../test/inspectFixtures";
 import { renderApp } from "../../test/render";
+import { summarise } from "../../test/invocationLog";
 import { INTROS } from "../../help";
 
 const TOTALS = {
@@ -56,6 +57,10 @@ function inspectReply(
   switch (path) {
     case "/api/inspect/invocations":
       return ok({ invocations: [makeInvocation()] });
+    case "/api/inspect/invocations/summary":
+      return ok(
+        summarise([makeInvocation()], new Date(0), new Date(3_600_000)),
+      );
     case `/api/inspect/invocations/${INV_ID}`:
       return ok(makeTrace());
     case RULES:
@@ -200,14 +205,21 @@ describe("inspect tabs on the agent view", () => {
   it("keeps the agent context from a trace and back to the tab", async () => {
     fakeApi(inspectReply);
     const { router } = renderApp(`/agents/${AGENT_ID}/invocations`);
-    const table = await screen.findByRole("table", { name: "Invocations" });
-    const traceLink = within(table).getAllByRole("link")[0];
+    const list = await screen.findByRole("list", { name: "Invocations" });
+    const traceLink = within(list).getAllByRole("link")[0];
     if (!traceLink) throw new Error("no trace link");
-    expect(traceLink).toHaveAttribute(
+    // A row opens the side panel in the agent view.
+    await userEvent.click(traceLink);
+    expect(router.state.location.pathname).toBe(
+      `/agents/${AGENT_ID}/invocations`,
+    );
+    expect(router.state.location.search).toEqual({ trace: INV_ID });
+    const full = await screen.findByRole("link", { name: "Open full page" });
+    expect(full).toHaveAttribute(
       "href",
       `/agents/${AGENT_ID}/invocations/${INV_ID}`,
     );
-    await userEvent.click(traceLink);
+    await userEvent.click(full);
     const back = await screen.findByRole("link", { name: "All invocations" });
     expect(router.state.location.pathname).toBe(
       `/agents/${AGENT_ID}/invocations/${INV_ID}`,
@@ -291,7 +303,11 @@ describe("the inspect area for all agents", () => {
   ])("the %s rows link the agent to its agent tab", async (tab, tableName) => {
     const api = fakeApi(inspectReply);
     renderApp(`/inspect/${tab}`);
-    const table = await screen.findByRole("table", { name: tableName });
+    // The invocation log is a list, the other screens have a table.
+    const table = await screen.findByRole(
+      tab === "invocations" ? "list" : "table",
+      { name: tableName },
+    );
     expect(
       await within(table).findByRole("link", { name: "Test agent" }),
     ).toHaveAttribute("href", `/agents/${AGENT_ID}/${tab}`);
@@ -308,11 +324,14 @@ describe("the inspect area for all agents", () => {
 
   it("keeps the trace links in the inspect area", async () => {
     fakeApi(inspectReply);
-    renderApp("/inspect/invocations");
-    const table = await screen.findByRole("table", { name: "Invocations" });
-    expect(within(table).getAllByRole("link")[0]).toHaveAttribute(
-      "href",
-      `/inspect/invocations/${INV_ID}`,
-    );
+    const { router } = renderApp("/inspect/invocations");
+    const list = await screen.findByRole("list", { name: "Invocations" });
+    const traceLink = within(list).getAllByRole("link")[0];
+    if (!traceLink) throw new Error("no trace link");
+    await userEvent.click(traceLink);
+    expect(router.state.location.pathname).toBe("/inspect/invocations");
+    expect(
+      await screen.findByRole("link", { name: "Open full page" }),
+    ).toHaveAttribute("href", `/inspect/invocations/${INV_ID}`);
   });
 });

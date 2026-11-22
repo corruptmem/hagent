@@ -1,131 +1,421 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
-import { AGENT_ID, fakeApi } from "../../test/fakeApi";
-import { INV_ID, makeInvocation } from "../../test/inspectFixtures";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AGENT_ID, fakeApi, type Call } from "../../test/fakeApi";
+import { makeInvocation } from "../../test/inspectFixtures";
+import { logApi, logId, makeLog } from "../../test/invocationLog";
 import { renderApp } from "../../test/render";
 import { FakeWebSocket } from "../../test/setup";
 
-const SECOND = "2".repeat(32);
+const ROW = 60;
 
-describe("invocations", () => {
-  it("lists invocations and opens a trace link", async () => {
-    fakeApi((call) =>
-      call.path.startsWith("/api/inspect/invocations?") ||
-      call.path === "/api/inspect/invocations"
-        ? { status: 200, body: { invocations: [makeInvocation()] } }
-        : undefined,
-    );
-    renderApp("/inspect");
-    const table = await screen.findByRole("table", { name: "Invocations" });
-    expect(within(table).getByText("Test agent")).toBeInTheDocument();
-    expect(within(table).getByText("agent_turn")).toBeInTheDocument();
-    expect(within(table).getByText("$0.0021")).toBeInTheDocument();
-    const link = within(table).getAllByRole("link")[0];
-    expect(link).toHaveAttribute("href", `/inspect/invocations/${INV_ID}`);
+/** The calls of the list pages (not the query for new invocations). */
+function pageCalls(calls: Call[]): Call[] {
+  return calls.filter(
+    (c) =>
+      c.path.startsWith("/api/inspect/invocations?") &&
+      c.path.includes("before="),
+  );
+}
+
+function params(call: Call | undefined): URLSearchParams {
+  return new URL(call?.path ?? "/", "http://test").searchParams;
+}
+
+/** Scroll the virtual list box, as a browser would. */
+function scrollTo(list: HTMLElement, top: number) {
+  const box = list.parentElement;
+  if (!box) throw new Error("no scroll box");
+  Object.defineProperty(box, "scrollTop", { configurable: true, value: top });
+  fireEvent.scroll(box);
+}
+
+function rows(list: HTMLElement): HTMLElement[] {
+  return within(list).getAllByRole("listitem");
+}
+
+function emitFinished(id: string) {
+  const socket = FakeWebSocket.instances[0];
+  if (!socket) throw new Error("no socket");
+  act(() => {
+    socket.emit({ topic: "events", action: "ready", id: "" });
+    socket.emit({
+      topic: "invocations",
+      action: "finished",
+      id,
+      data: { agent_id: AGENT_ID, status: "ok", path: "rule" },
+    });
   });
+}
 
-  it("shows token columns by type and lets a person hide them", async () => {
+/** A time after the list loaded, and before a refresh of the list. */
+async function justNow(): Promise<string> {
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  return new Date(Date.now() - 1).toISOString();
+}
+
+function renderWith(state: { rows: ReturnType<typeof makeLog> }, path: string) {
+  fakeApi(logApi(state));
+  return renderApp(path);
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("invocation activity log", () => {
+  it("shows dense rows with the key facts and a link to the trace panel", async () => {
     window.localStorage.clear();
-    fakeApi((call) =>
-      call.path.startsWith("/api/inspect/invocations")
-        ? {
-            status: 200,
-            body: {
-              invocations: [
-                makeInvocation({
-                  uncached_input_tokens: 321,
-                  cache_read_tokens: 654,
-                  cache_write_tokens: 87,
-                  output_tokens: 49,
-                }),
-              ],
-            },
-          }
-        : undefined,
-    );
-    renderApp("/inspect/invocations");
-    const table = await screen.findByRole("table", { name: "Invocations" });
-    const headers = within(table)
-      .getAllByRole("columnheader")
-      .map((h) => h.getAttribute("aria-label") ?? h.textContent);
-    expect(headers).toEqual([
-      "Time",
-      "Agent",
-      "Source",
-      "Path",
-      "Result",
-      "Uncached input",
-      "Cache read",
-      "Cache write",
-      "Output",
-      "Cost",
-    ]);
-    for (const value of ["321", "654", "87", "49", "$0.0021"]) {
-      expect(within(table).getByText(value)).toBeInTheDocument();
-    }
-    await userEvent.click(screen.getByLabelText("Show token columns"));
-    expect(within(table).queryByText("321")).not.toBeInTheDocument();
+    renderWith({ rows: makeLog(4) }, "/inspect/invocations");
+    const list = await screen.findByRole("list", { name: "Invocations" });
+    const first = rows(list)[0];
+    if (!first) throw new Error("no row");
+    // Row 1 is a rule answer: the rule name comes from the rule routes.
+    expect(await within(first).findByText("rule: warm room")).toBeVisible();
+    expect(within(first).getByText("schedule")).toBeInTheDocument();
+    expect(within(first).getByText("ok")).toBeInTheDocument();
+    expect(within(first).getByText("1.5 s")).toBeInTheDocument();
+    expect(within(first).getByText("$0")).toBeInTheDocument();
+    expect(within(first).getByText("answer 1")).toBeInTheDocument();
     expect(
-      within(table).queryByRole("columnheader", { name: "Cache read" }),
-    ).not.toBeInTheDocument();
-    expect(within(table).getByText("$0.0021")).toBeInTheDocument();
+      within(first).getByText(/300 in · 600 cached · 40 out/),
+    ).toBeInTheDocument();
+    expect(
+      within(first).getByRole("link", { name: "Test agent" }),
+    ).toHaveAttribute("href", `/agents/${AGENT_ID}/invocations`);
+    const second = rows(list)[1];
+    if (!second) throw new Error("no row");
+    expect(within(second).getByText("agent_turn")).toBeInTheDocument();
+    expect(within(second).getByText("$0.0020")).toBeInTheDocument();
+    const link = within(first).getAllByRole("link")[0];
+    expect(link).toHaveAttribute(
+      "href",
+      `/inspect/invocations?trace=${logId(1)}`,
+    );
+
+    // The token counts can be hidden; the browser keeps the choice.
+    await userEvent.click(screen.getByLabelText("Show token counts"));
+    expect(within(first).queryByText(/cached · 40 out/)).toBeNull();
     expect(window.localStorage.getItem("hagent.inspect.tokenColumns")).toBe(
       "hidden",
     );
   });
 
-  it("sends the filters and the history search", async () => {
-    const api = fakeApi((call) =>
-      call.path.startsWith("/api/inspect/invocations")
-        ? { status: 200, body: { invocations: [] } }
-        : undefined,
-    );
+  it("shows the summary of the range and filters the list to a bucket", async () => {
+    const api = fakeApi(logApi({ rows: makeLog(400, Date.now(), 120_000) }));
     renderApp("/inspect/invocations");
-    await screen.findByText("No invocations.");
+    const summary = await screen.findByRole("region", {
+      name: "Activity summary",
+    });
+    // 400 invocations, one every 2 minutes: all are in the last 24 hours.
+    expect(within(summary).getByText("400")).toBeInTheDocument();
+    expect(within(summary).getByText("$0.20")).toBeInTheDocument();
+    // 200 rule answers of 400 finished invocations.
+    expect(within(summary).getByText("50%")).toBeInTheDocument();
+    expect(
+      within(summary).getByText("Fallbacks").nextElementSibling,
+    ).toHaveTextContent("100");
+    const chart = within(summary).getByRole("group", {
+      name: "Invocations per hour",
+    });
+    const bars = within(chart).getAllByRole("button");
+    expect(bars.length).toBeGreaterThanOrEqual(24);
+    const busy = bars.filter((b) => !(b as HTMLButtonElement).disabled);
+    const bar = busy.at(-2);
+    if (!bar) throw new Error("no bar");
+    expect(bar).toHaveAccessibleName(/: 30 invocations \(15 rule, /);
+
+    await userEvent.click(bar);
+    expect(bar).toHaveAttribute("aria-pressed", "true");
+    const chip = await screen.findByRole("list", { name: "Time filter" });
+    await waitFor(() => {
+      const last = params(pageCalls(api.calls).at(-1));
+      expect(
+        new Date(last.get("before") ?? "").getTime() -
+          new Date(last.get("since") ?? "").getTime(),
+      ).toBe(3_600_000);
+    });
+    await screen.findByText(/^30 invocations loaded, the end of the list/);
+    expect(
+      rows(screen.getByRole("list", { name: "Invocations" })),
+    ).toHaveLength(18);
+
+    // The chip removes the filter.
+    await userEvent.click(
+      within(chip).getByRole("button", { name: "Remove the time filter" }),
+    );
+    expect(screen.queryByRole("list", { name: "Time filter" })).toBeNull();
+    await screen.findByText(/^100 invocations loaded/);
+  });
+
+  it("sends the filter chips, the date range and the history search", async () => {
+    const api = fakeApi(logApi({ rows: makeLog(30) }));
+    renderApp("/inspect/invocations");
+    await screen.findByRole("list", { name: "Invocations" });
     await screen.findByRole("option", { name: "Test agent" });
     await userEvent.selectOptions(screen.getByLabelText("Agent"), AGENT_ID);
-    await userEvent.selectOptions(screen.getByLabelText("Path"), "rule");
-    await userEvent.selectOptions(screen.getByLabelText("Result"), "error");
-    await userEvent.type(screen.getByLabelText("Search history"), "window");
+    const source = screen.getByRole("group", { name: "Source" });
+    await userEvent.click(
+      await within(source).findByRole("button", { name: /^event/ }),
+    );
+    const pathGroup = screen.getByRole("group", { name: "Path" });
+    await userEvent.click(
+      within(pathGroup).getByRole("button", { name: /^rule/ }),
+    );
+    await userEvent.click(
+      within(screen.getByRole("group", { name: "Result" })).getByRole(
+        "button",
+        { name: /^ok/ },
+      ),
+    );
+    await userEvent.type(screen.getByLabelText("Search history"), "answer");
     await userEvent.click(screen.getByRole("button", { name: "Search" }));
     await waitFor(() => {
-      const last = api.calls
-        .filter((c) => c.path.startsWith("/api/inspect/invocations"))
-        .at(-1);
-      expect(last?.path).toBe(
-        `/api/inspect/invocations?agent_id=${AGENT_ID}&path=rule&status=error&q=window`,
-      );
+      const last = params(pageCalls(api.calls).at(-1));
+      expect(Object.fromEntries(last)).toMatchObject({
+        agent_id: AGENT_ID,
+        source: "event",
+        path: "rule",
+        status: "ok",
+        q: "answer",
+        limit: "100",
+      });
+    });
+    expect(
+      within(pathGroup).getByRole("button", { name: /^rule/ }),
+    ).toHaveAttribute("aria-pressed", "true");
+
+    // A custom date range runs from local midnight to the next midnight.
+    await userEvent.selectOptions(screen.getByLabelText("Range"), "custom");
+    fireEvent.change(screen.getByLabelText("From"), {
+      target: { value: "2026-11-01" },
+    });
+    fireEvent.change(screen.getByLabelText("To"), {
+      target: { value: "2026-11-03" },
+    });
+    await waitFor(() => {
+      const last = params(pageCalls(api.calls).at(-1));
+      expect(last.get("since")).toBe(new Date(2026, 10, 1).toISOString());
+      expect(last.get("before")).toBe(new Date(2026, 10, 4).toISOString());
+    });
+    const summary = api.calls
+      .filter((c) => c.path.startsWith("/api/inspect/invocations/summary"))
+      .at(-1);
+    expect(Object.fromEntries(params(summary))).toEqual({
+      agent_id: AGENT_ID,
+      bucket: "day",
+      since: new Date(2026, 10, 1).toISOString(),
+      until: new Date(2026, 10, 4).toISOString(),
     });
   });
 
-  it("updates the list live when a new invocation arrives", async () => {
-    let rows = [makeInvocation()];
-    fakeApi((call) =>
-      call.path.startsWith("/api/inspect/invocations")
-        ? { status: 200, body: { invocations: rows } }
-        : undefined,
-    );
+  it("stays small with 5000 invocations: virtual rows and pages on scroll", async () => {
+    const state = { rows: makeLog(5000, Date.now(), 15_000) };
+    const api = fakeApi(logApi(state));
     renderApp("/inspect/invocations");
-    const table = await screen.findByRole("table", { name: "Invocations" });
-    expect(within(table).getAllByRole("row")).toHaveLength(2);
-    const socket = FakeWebSocket.instances[0];
-    if (!socket) throw new Error("no socket");
-    act(() => {
-      socket.emit({ topic: "events", action: "ready", id: "" });
-    });
-    rows = [makeInvocation({ id: SECOND, path: "rule" }), ...rows];
-    act(() => {
-      socket.emit({
-        topic: "invocations",
-        action: "finished",
-        id: SECOND,
-        data: { agent_id: AGENT_ID, status: "ok", path: "rule" },
-      });
-    });
+    const list = await screen.findByRole("list", { name: "Invocations" });
+    expect(screen.getByText(/^100 invocations loaded/)).toBeInTheDocument();
+    // Only the rows in view (600 px fallback height) and a margin render.
+    expect(rows(list).length).toBeLessThanOrEqual(20);
+    expect(rows(list)[0]).toHaveAttribute("aria-setsize", "100");
+
+    // 5000 rows at 15 s fit in 24 hours. Scroll to the end of each page.
+    for (let loaded = 100; loaded <= 5000; loaded += 100) {
+      scrollTo(list, loaded * ROW - 600);
+      await screen.findByText(
+        new RegExp(
+          `^${String(Math.min(loaded + 100, 5000))} invocations loaded`,
+        ),
+      );
+    }
+    // The last full page needs one more (empty) page to know the end.
+    expect(
+      await screen.findByText(/5000 invocations loaded, the end of the list/),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+    expect(rows(list).length).toBeLessThanOrEqual(30);
+    expect(rows(list).at(-1)).toHaveAttribute("aria-posinset", "5000");
+    expect(within(list).getByText("answer 5000")).toBeInTheDocument();
+    expect(pageCalls(api.calls)).toHaveLength(51);
+    // Each page starts before the last item of the page before.
+    expect(params(pageCalls(api.calls)[1]).get("before")).toBe(
+      state.rows[99]?.created_at,
+    );
+
+    // A change event loads the summary and the new invocations again,
+    // but not the 51 pages.
+    const summaries = () =>
+      api.calls.filter((c) =>
+        c.path.startsWith("/api/inspect/invocations/summary"),
+      ).length;
+    const before = summaries();
+    emitFinished(logId(1));
     await waitFor(() => {
-      expect(within(table).getAllByRole("row")).toHaveLength(3);
+      expect(summaries()).toBeGreaterThan(before);
     });
-    expect(within(table).getByText("rule")).toBeInTheDocument();
+    expect(pageCalls(api.calls)).toHaveLength(51);
+  }, 30_000);
+
+  it("loads the next page with the Load more button", async () => {
+    const api = fakeApi(logApi({ rows: makeLog(150) }));
+    renderApp("/inspect/invocations");
+    await screen.findByText(/^100 invocations loaded/);
+    await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await screen.findByText(/^150 invocations loaded, the end of the list/);
+    expect(pageCalls(api.calls)).toHaveLength(2);
+  });
+
+  it("offers a button for new invocations when the list is scrolled", async () => {
+    const state = { rows: makeLog(250) };
+    const api = fakeApi(logApi(state));
+    renderApp("/inspect/invocations");
+    const list = await screen.findByRole("list", { name: "Invocations" });
+    scrollTo(list, 100 * ROW - 600);
+    await screen.findByText(/^200 invocations loaded/);
+    const newer = makeInvocation({
+      id: "f".repeat(32),
+      created_at: await justNow(),
+      result_preview: "the newest answer",
+    });
+    state.rows = [newer, ...state.rows];
+    emitFinished(newer.id);
+    const show = await screen.findByRole("button", {
+      name: "Show 1 new invocation",
+    });
+    expect(within(list).queryByText("the newest answer")).toBeNull();
+    const pages = pageCalls(api.calls).length;
+    await userEvent.click(show);
+    expect(
+      await within(
+        await screen.findByRole("list", { name: "Invocations" }),
+      ).findByText("the newest answer"),
+    ).toBeInTheDocument();
+    expect(pageCalls(api.calls)).toHaveLength(pages + 1);
+  });
+
+  it("updates the list live while it shows the newest page", async () => {
+    const state = { rows: makeLog(3) };
+    fakeApi(logApi(state));
+    renderApp("/inspect/invocations");
+    const list = await screen.findByRole("list", { name: "Invocations" });
+    expect(rows(list)).toHaveLength(3);
+    const newer = makeInvocation({
+      id: "f".repeat(32),
+      created_at: await justNow(),
+      path: "fallback",
+      result_preview: "live answer",
+    });
+    state.rows = [newer, ...state.rows];
+    emitFinished(newer.id);
+    expect(await screen.findByText("live answer")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(
+        rows(screen.getByRole("list", { name: "Invocations" })),
+      ).toHaveLength(4);
+    });
+  });
+});
+
+describe("the trace side panel", () => {
+  it("opens from a row, keeps tool calls and provider calls closed, and closes", async () => {
+    const { router } = renderWith({ rows: makeLog(5) }, "/inspect/invocations");
+    const list = await screen.findByRole("list", { name: "Invocations" });
+    const row = rows(list)[1];
+    if (!row) throw new Error("no row");
+    // A press on the row (not only on its link) opens the trace.
+    await userEvent.click(within(row).getByText("answer 2"));
+    const panel = await screen.findByRole("complementary", {
+      name: "Invocation trace",
+    });
+    expect(router.state.location.search).toEqual({ trace: logId(2) });
+    expect(row.firstElementChild).toHaveAttribute("aria-current", "true");
+    expect(within(panel).getByRole("heading", { name: "Trace" })).toHaveFocus();
+    await within(panel).findByText("Tool calls: 2, 1 denied");
+    // Closed: the tables are not in the page.
+    expect(
+      within(panel).queryByRole("table", { name: "Tool calls" }),
+    ).toBeNull();
+    expect(
+      within(panel).queryByRole("table", { name: "Provider calls" }),
+    ).toBeNull();
+    expect(within(panel).queryByLabelText("Model messages")).toBeNull();
+
+    await userEvent.click(within(panel).getByText("Tool calls: 2, 1 denied"));
+    const calls = within(panel).getByRole("table", { name: "Tool calls" });
+    // A large result opens on request only.
+    expect(within(calls).queryByLabelText("Tool result")).toBeNull();
+    await userEvent.click(within(calls).getByText("ok · 11 characters"));
+    expect(within(calls).getByLabelText("Tool result")).toBeInTheDocument();
+    await userEvent.click(
+      within(panel).getByText("1 provider call: openai/test-model"),
+    );
+    expect(
+      within(panel).getByRole("table", { name: "Provider calls" }),
+    ).toBeInTheDocument();
+
+    expect(
+      within(panel).getByRole("link", { name: "Open full page" }),
+    ).toHaveAttribute("href", `/inspect/invocations/${logId(2)}`);
+    await userEvent.click(within(panel).getByRole("link", { name: "Close" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("complementary")).toBeNull();
+    });
+    expect(router.state.location.search).toEqual({});
+  });
+
+  it("opens from a deep link and closes on Escape", async () => {
+    const { router } = renderWith(
+      { rows: makeLog(5) },
+      `/agents/${AGENT_ID}/invocations?trace=${logId(3)}`,
+    );
+    const panel = await screen.findByRole("complementary", {
+      name: "Invocation trace",
+    });
+    expect(
+      await within(panel).findByRole("link", { name: "Open full page" }),
+    ).toHaveAttribute("href", `/agents/${AGENT_ID}/invocations/${logId(3)}`);
+    // The list stays next to the panel at desktop width.
+    expect(
+      await screen.findByRole("list", { name: "Invocations" }),
+    ).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.queryByRole("complementary")).toBeNull();
+    });
+    expect(router.state.location.pathname).toBe(
+      `/agents/${AGENT_ID}/invocations`,
+    );
+  });
+
+  it("ignores a trace parameter that is not an invocation ID", async () => {
+    renderWith({ rows: makeLog(2) }, "/inspect/invocations?trace=x");
+    await screen.findByRole("list", { name: "Invocations" });
+    expect(screen.queryByRole("complementary")).toBeNull();
+  });
+
+  it("fills the screen at phone width and hides the list", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "(max-width: 720px)",
+      media: query,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    }));
+    renderWith({ rows: makeLog(5) }, `/inspect/invocations?trace=${logId(4)}`);
+    const panel = await screen.findByRole("complementary", {
+      name: "Invocation trace",
+    });
+    expect(panel).toHaveClass("trace-panel", "full");
+    expect(within(panel).getByRole("heading", { name: "Trace" })).toHaveFocus();
+    expect(document.querySelector(".activity-main")).not.toBeVisible();
+    await userEvent.click(within(panel).getByRole("link", { name: "Close" }));
+    expect(
+      await screen.findByRole("list", { name: "Invocations" }),
+    ).toBeVisible();
   });
 });

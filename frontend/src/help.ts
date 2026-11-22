@@ -684,9 +684,9 @@ export const INTROS = {
     all: "See what the agents did and what they cost, for all agents. Each agent also has these screens as tabs.",
   },
   invocations: {
-    all: "Each invocation is one call to an agent. Filter the list, search the history, and open an invocation to see its full trace.",
+    all: "Each invocation is one call to an agent. The chart shows the invocations of the range by path. Select a bar to list only its hour or day. Filter the list, search the history, and select an invocation to see its trace next to the list.",
     agent:
-      "Each invocation is one call to this agent. Filter the list, search the history, and open an invocation to see its full trace.",
+      "Each invocation is one call to this agent. The chart shows the invocations of the range by path. Select a bar to list only its hour or day. Filter the list, search the history, and select an invocation to see its trace next to the list.",
   },
   trace: {
     all: "The full record of one invocation: the inputs, the rule or the model messages, each tool call with its scope decision, each compaction, the result and the cost.",
@@ -754,6 +754,10 @@ export const TERMS = {
   "workspace.quota": {
     name: "Quota",
     text: "The most data that the workspace can hold. It comes from the definition of the agent, or else from the default workspace quota of the settings. A tool write that would pass it fails and writes nothing.",
+  },
+  "activity.rule_share": {
+    name: "Answered by rules",
+    text: "The part of the finished invocations in the range that a rule answered, with no agent turn. An invocation that waits or runs does not count.",
   },
   "invocation.source": {
     name: "Source",

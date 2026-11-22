@@ -1402,3 +1402,325 @@ summary {
 .chat-source-body {
   margin-top: var(--hg-space-2);
 }
+
+/* ------------------------------------------------- Invocation activity log */
+
+.activity.has-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--hg-space-4);
+  align-items: start;
+}
+
+.activity[data-layout="phone"].has-panel {
+  display: block;
+}
+
+.activity-main {
+  min-width: 0;
+}
+
+.activity-summary {
+  margin-bottom: var(--hg-space-3);
+  padding: var(--hg-space-3) var(--hg-space-4);
+  border: var(--hg-card-border);
+  border-radius: var(--hg-radius-card);
+  background: var(--hg-color-surface);
+  box-shadow: var(--hg-elevation-card);
+}
+
+.activity-totals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hg-space-2) var(--hg-space-5);
+  margin: 0 0 var(--hg-space-3);
+}
+
+.activity-totals dt {
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+}
+
+.activity-totals dd {
+  margin: 0;
+  font-size: var(--hg-font-size-l);
+  font-weight: var(--hg-font-weight-medium);
+}
+
+.activity-chart {
+  display: flex;
+  align-items: stretch;
+  gap: 1px;
+  height: 96px;
+  border-bottom: 1px solid var(--hg-color-border-control);
+}
+
+.activity-chart .activity-bar {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  justify-content: flex-end;
+  min-width: 2px;
+  min-height: 0;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+}
+
+.activity-chart .activity-bar:hover:not(:disabled),
+.activity-chart .activity-bar[aria-pressed="true"] {
+  background: var(--hg-color-primary-tint);
+}
+
+.activity-chart .activity-bar:disabled {
+  cursor: default;
+}
+
+.activity-stack {
+  display: flex;
+  flex-direction: column-reverse;
+  width: 100%;
+  min-height: 2px;
+}
+
+.activity-segment {
+  flex-basis: 0;
+  min-height: 1px;
+}
+
+.activity-segment.path-rule,
+.activity-swatch.path-rule {
+  background: var(--hg-color-success-text);
+}
+
+.activity-segment.path-agent_turn,
+.activity-swatch.path-agent_turn {
+  background: var(--hg-color-primary-text);
+}
+
+.activity-segment.path-fallback,
+.activity-swatch.path-fallback {
+  background: var(--hg-color-warning-text);
+}
+
+.activity-segment.path-none,
+.activity-swatch.path-none {
+  background: var(--hg-color-text-muted);
+}
+
+.activity-axis {
+  display: flex;
+  justify-content: space-between;
+  margin-top: var(--hg-space-1);
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+}
+
+.activity-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hg-space-1) var(--hg-space-4);
+  margin: var(--hg-space-2) 0 0;
+  padding: 0;
+  font-size: var(--hg-font-size-s);
+  list-style: none;
+}
+
+.activity-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hg-space-1);
+}
+
+.activity-swatch {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: var(--hg-radius-s);
+}
+
+.activity-filters {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hg-space-2);
+  margin-bottom: var(--hg-space-3);
+}
+
+.filter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hg-space-1) var(--hg-space-2);
+}
+
+.filter-chips-label {
+  display: inline-flex;
+  align-items: center;
+  min-width: 5.5em;
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+}
+
+.filter-chips .filter-chip {
+  min-height: 32px;
+  padding: 0 var(--hg-space-3);
+  border-radius: var(--hg-radius-m);
+  color: var(--hg-color-text);
+  font-weight: var(--hg-font-weight-normal);
+}
+
+.filter-chips .filter-chip[aria-pressed="true"] {
+  border-color: var(--hg-color-primary-text);
+  background: var(--hg-color-primary-tint);
+  color: var(--hg-color-primary-text);
+  font-weight: var(--hg-font-weight-medium);
+}
+
+.filter-chip-count {
+  color: var(--hg-color-text-muted);
+}
+
+.activity-new {
+  margin: 0 0 var(--hg-space-2);
+}
+
+.virtual-list {
+  position: relative;
+  height: min(70vh, 720px);
+  overflow-y: auto;
+  border: var(--hg-card-border);
+  border-radius: var(--hg-radius-card);
+  background: var(--hg-color-surface);
+}
+
+.virtual-list > ul {
+  position: relative;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.virtual-list > ul > li {
+  position: absolute;
+  right: 0;
+  left: 0;
+  border-bottom: 1px solid var(--hg-color-divider);
+}
+
+.activity-row {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  height: 100%;
+  padding: 0 var(--hg-space-3);
+  cursor: pointer;
+}
+
+.activity-row:hover {
+  background: var(--hg-color-primary-tint);
+}
+
+.activity-row a:focus-visible {
+  outline-offset: 1px;
+}
+
+.activity-row.selected {
+  box-shadow: inset 4px 0 0 var(--hg-color-primary-text);
+  background: var(--hg-color-primary-tint);
+}
+
+.activity-line {
+  display: flex;
+  align-items: center;
+  gap: var(--hg-space-2);
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.activity-time {
+  font-variant-numeric: tabular-nums;
+}
+
+.activity-agent {
+  overflow: hidden;
+  max-width: 10em;
+  font-weight: var(--hg-font-weight-medium);
+  text-overflow: ellipsis;
+}
+
+.activity-source,
+.activity-code {
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+}
+
+.path-badge {
+  overflow: hidden;
+  max-width: 14em;
+  text-overflow: ellipsis;
+}
+
+.activity-num {
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+  font-variant-numeric: tabular-nums;
+}
+
+.activity-preview {
+  overflow: hidden;
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.activity-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hg-space-2);
+  margin: var(--hg-space-2) 0 0;
+}
+
+.trace-panel {
+  position: sticky;
+  top: 0;
+  min-width: 0;
+  max-height: 100vh;
+  overflow-y: auto;
+  padding: var(--hg-space-3);
+  border: var(--hg-card-border);
+  border-radius: var(--hg-radius-card);
+  background: var(--hg-color-bg);
+  box-shadow: var(--hg-elevation-card);
+}
+
+.trace-panel.full {
+  position: fixed;
+  z-index: 20;
+  inset: 0;
+  max-height: none;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.trace-panel-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hg-space-3);
+  margin-bottom: var(--hg-space-2);
+}
+
+.trace-panel-header h2 {
+  flex: 1 1 auto;
+  margin: 0;
+}
+
+.trace.compact details > summary {
+  cursor: pointer;
+}

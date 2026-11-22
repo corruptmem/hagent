@@ -543,7 +543,11 @@ export interface BilledTokens extends Tokens {
 }
 
 /** An invocation in the list, with the token sums of its provider calls. */
-export type InvocationListItem = InvocationSummary & BilledTokens;
+export type InvocationListItem = InvocationSummary &
+  BilledTokens & {
+    /** The first line of the result or the error, at most 160 characters. */
+    result_preview?: string | null;
+  };
 
 export interface InvocationFilters {
   agent_id?: string;
@@ -551,6 +555,41 @@ export interface InvocationFilters {
   path?: string;
   status?: string;
   q?: string;
+  /** ISO time: only invocations created at or after it. */
+  since?: string | undefined;
+  /** ISO time: only invocations created before it (the page cursor). */
+  before?: string | undefined;
+  limit?: number | undefined;
+}
+
+/** The counts of one bucket or of the whole range of a summary. */
+export interface InvocationCounts extends BilledTokens {
+  count: number;
+  cost_usd: number;
+  by_path: Record<InvocationPath | "none", number>;
+  by_source: Record<string, number>;
+  by_status: Partial<Record<InvocationStatus, number>>;
+}
+
+export interface InvocationBucket extends InvocationCounts {
+  start: string;
+  end: string;
+}
+
+/** docs/api.md, "Invocation summary". */
+export interface InvocationSummaryReport {
+  since: string;
+  until: string;
+  bucket: "hour" | "day";
+  total: InvocationCounts;
+  buckets: InvocationBucket[];
+}
+
+export interface InvocationSummaryParams {
+  agent_id?: string;
+  since?: string;
+  until?: string;
+  bucket: "hour" | "day";
 }
 
 export interface AuditEntry {

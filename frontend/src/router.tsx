@@ -125,13 +125,31 @@ const agentWorkspaceRoute = createRoute({
   },
 });
 
+/** `?trace=<invocation ID>` opens the trace in the side panel. */
+function traceSearch(search: Record<string, unknown>): {
+  trace?: string | undefined;
+} {
+  const trace = search.trace;
+  // An explicit undefined drops a value that is not an invocation ID.
+  return {
+    trace:
+      typeof trace === "string" && /^[0-9a-f]{32}$/.test(trace)
+        ? trace
+        : undefined,
+  };
+}
+
 // The inspect screens as tabs of the agent view. `AgentShell` gives them
 // the agent, so they show only its data and link inside the agent view.
 
 const agentInvocationsRoute = createRoute({
   getParentRoute: () => agentRoute,
   path: "/invocations",
-  component: Invocations,
+  validateSearch: traceSearch,
+  component: function AgentInvocationsPage() {
+    const { trace } = agentInvocationsRoute.useSearch();
+    return <Invocations traceId={trace} />;
+  },
 });
 
 const agentTraceRoute = createRoute({
@@ -236,7 +254,11 @@ const inspectIndexRoute = createRoute({
 const invocationsRoute = createRoute({
   getParentRoute: () => inspectRoute,
   path: "/invocations",
-  component: Invocations,
+  validateSearch: traceSearch,
+  component: function InvocationsPage() {
+    const { trace } = invocationsRoute.useSearch();
+    return <Invocations traceId={trace} />;
+  },
 });
 
 const traceRoute = createRoute({

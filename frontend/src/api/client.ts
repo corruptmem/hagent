@@ -16,6 +16,8 @@ import type {
   CostReport,
   InvocationFilters,
   InvocationListItem,
+  InvocationSummaryParams,
+  InvocationSummaryReport,
   Permissions,
   RuleDetail,
   RuleState,
@@ -343,8 +345,16 @@ export const api = {
   invocations: (filters: InvocationFilters) =>
     request<{ invocations: InvocationListItem[] }>(
       "GET",
-      `api/inspect/invocations${query({ ...filters })}`,
+      `api/inspect/invocations${query({
+        ...filters,
+        limit: filters.limit === undefined ? undefined : String(filters.limit),
+      })}`,
     ).then((r) => r.invocations),
+  invocationSummary: (params: InvocationSummaryParams) =>
+    request<InvocationSummaryReport>(
+      "GET",
+      `api/inspect/invocations/summary${query({ ...params })}`,
+    ),
   trace: (id: string) =>
     request<Trace>("GET", `api/inspect/invocations/${encodeURIComponent(id)}`),
   audit: (filters: { agent_id?: string; decision?: string; view?: string }) =>

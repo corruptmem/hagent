@@ -4,7 +4,7 @@ import { ExplainedHeader } from "../../components/Explain";
 import { Intro } from "../../components/helpText";
 import { api } from "../../api/client";
 import { traceQuery } from "../../api/queries";
-import type { TraceTurn } from "../../api/types";
+import type { TraceToolCall, TraceTurn } from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import {
   ApprovalLink,
@@ -19,9 +19,104 @@ import {
   Card,
   CodeBlock,
   EmptyState,
+  LazyDetails,
   Loading,
   TableWrap,
 } from "../../components/ui";
+import type { ReactNode } from "react";
+
+/**
+ * A disclosure of the trace. The compact trace (the side panel) renders
+ * the content only when a person opens it. The full page keeps it in the
+ * page, closed.
+ */
+function Fold({
+  compact,
+  summary,
+  children,
+}: {
+  compact: boolean;
+  summary: ReactNode;
+  children: () => ReactNode;
+}) {
+  return compact ? (
+    <LazyDetails summary={summary}>{children}</LazyDetails>
+  ) : (
+    <details>
+      <summary>{summary}</summary>
+      {children()}
+    </details>
+  );
+}
+
+function resultSummary(call: TraceToolCall): string {
+  const state = call.ok ? "ok" : (call.error_code ?? "error");
+  const size = call.result_chars.toLocaleString();
+  return `${state} · ${size} characters${call.cut ? " (cut for the model)" : ""}`;
+}
+
+/** The tool calls of a turn as a table. */
+function ToolCalls({
+  calls,
+  compact,
+}: {
+  calls: TraceToolCall[];
+  compact: boolean;
+}) {
+  return (
+    <TableWrap>
+      <table className="data" aria-label="Tool calls">
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>Tool</th>
+            <ExplainedHeader
+              label="Scope decision"
+              term="trace.scope_decision"
+            />
+            <th>Result</th>
+          </tr>
+        </thead>
+        <tbody>
+          {calls.map((call) => (
+            <tr key={call.seq}>
+              <td>{call.seq}</td>
+              <td>
+                <Fold compact={compact} summary={call.tool}>
+                  {() => <Json label="Arguments" value={call.arguments} />}
+                </Fold>
+              </td>
+              <td>
+                <span
+                  className={
+                    call.scope_decision === "denied" ? "badge error" : "badge"
+                  }
+                >
+                  {call.scope_decision}
+                </span>
+                {call.audit?.reason ? ` ${call.audit.reason}` : ""}
+              </td>
+              <td>
+                <Fold
+                  compact={compact}
+                  summary={
+                    compact
+                      ? resultSummary(call)
+                      : `${call.ok ? "ok" : (call.error_code ?? "error")}${
+                          call.cut ? " (cut for the model)" : ""
+                        }`
+                  }
+                >
+                  {() => <Json label="Tool result" value={call.result} />}
+                </Fold>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </TableWrap>
+  );
+}
 
 /** The spec of the rule version that answered, from the rule routes. */
 function RuleSpec({
@@ -58,7 +153,16 @@ function RuleSpec({
   );
 }
 
-function TurnView({ turn }: { turn: TraceTurn }) {
+function TurnView({
+  turn,
+  compact = false,
+}: {
+  turn: TraceTurn;
+  compact?: boolean;
+}) {
+  const denied = turn.tool_calls.filter(
+    (c) => c.scope_decision === "denied",
+  ).length;
   return (
     <div className="panel">
       <h2>
@@ -71,71 +175,29 @@ function TurnView({ turn }: { turn: TraceTurn }) {
         {turn.usage.input_tokens} input tokens ({turn.usage.cache_read_tokens}{" "}
         cached) · {turn.usage.output_tokens} output tokens
       </p>
-      <details>
-        <summary>Input</summary>
-        <Json label="Turn input" value={turn.input} />
-      </details>
-      <details>
-        <summary>Prompt</summary>
-        <CodeBlock>{turn.prompt}</CodeBlock>
-      </details>
-      <details>
-        <summary>Model messages</summary>
-        <Json label="Model messages" value={turn.messages} />
-      </details>
-      <h3>Tool calls</h3>
+      <Fold compact={compact} summary="Input">
+        {() => <Json label="Turn input" value={turn.input} />}
+      </Fold>
+      <Fold compact={compact} summary="Prompt">
+        {() => <CodeBlock>{turn.prompt}</CodeBlock>}
+      </Fold>
+      <Fold compact={compact} summary="Model messages">
+        {() => <Json label="Model messages" value={turn.messages} />}
+      </Fold>
+      {compact ? null : <h3>Tool calls</h3>}
       {turn.tool_calls.length === 0 ? (
         <EmptyState>No tool calls.</EmptyState>
+      ) : compact ? (
+        <LazyDetails
+          className="trace-tool-calls"
+          summary={`Tool calls: ${String(turn.tool_calls.length)}${
+            denied ? `, ${String(denied)} denied` : ""
+          }`}
+        >
+          {() => <ToolCalls calls={turn.tool_calls} compact />}
+        </LazyDetails>
       ) : (
-        <TableWrap>
-          <table className="data" aria-label="Tool calls">
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>Tool</th>
-                <ExplainedHeader
-                  label="Scope decision"
-                  term="trace.scope_decision"
-                />
-                <th>Result</th>
-              </tr>
-            </thead>
-            <tbody>
-              {turn.tool_calls.map((call) => (
-                <tr key={call.seq}>
-                  <td>{call.seq}</td>
-                  <td>
-                    <details>
-                      <summary>{call.tool}</summary>
-                      <Json label="Arguments" value={call.arguments} />
-                    </details>
-                  </td>
-                  <td>
-                    <span
-                      className={
-                        call.scope_decision === "denied"
-                          ? "badge error"
-                          : "badge"
-                      }
-                    >
-                      {call.scope_decision}
-                    </span>
-                    {call.audit?.reason ? ` ${call.audit.reason}` : ""}
-                  </td>
-                  <td>
-                    <details>
-                      <summary>
-                        {call.ok ? "ok" : (call.error_code ?? "error")}
-                        {call.cut ? " (cut for the model)" : ""}
-                      </summary>
-                      <Json label="Tool result" value={call.result} />
-                    </details>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </TableWrap>
+        <ToolCalls calls={turn.tool_calls} compact={false} />
       )}
       <h3>Compactions</h3>
       {turn.compactions.length === 0 ? (
@@ -156,17 +218,26 @@ function TurnView({ turn }: { turn: TraceTurn }) {
 }
 
 /** The full trace of one invocation (design section 7.2). */
-export function Trace({ invocationId }: { invocationId: string }) {
+export function Trace({
+  invocationId,
+  compact = false,
+}: {
+  invocationId: string;
+  /** The side panel: tool calls and large content stay closed. */
+  compact?: boolean;
+}) {
   const trace = useQuery(traceQuery(invocationId));
   const agentName = useAgentNames();
   if (trace.error) return <ErrorMessage error={trace.error} />;
   if (!trace.data) return <Loading />;
   const { invocation: inv } = trace.data;
   return (
-    <section>
-      <p>
-        <InspectListLink tab="invocations">All invocations</InspectListLink>
-      </p>
+    <section className={compact ? "trace compact" : "trace"}>
+      {compact ? null : (
+        <p>
+          <InspectListLink tab="invocations">All invocations</InspectListLink>
+        </p>
+      )}
       <h2>
         {agentName(inv.agent_id)} · {inv.source} · {inv.path ?? "not run"} ·{" "}
         {inv.status}
@@ -174,7 +245,7 @@ export function Trace({ invocationId }: { invocationId: string }) {
       <div className="actions">
         <AskAdmin about={{ kind: "invocation", invocationId: inv.id }} />
       </div>
-      <Intro id="trace" />
+      {compact ? null : <Intro id="trace" />}
       <p className="muted">
         Created {when(inv.created_at)}, finished {when(inv.finished_at)}.
         Definition version {inv.agent_version ?? "–"}.
@@ -196,7 +267,7 @@ export function Trace({ invocationId }: { invocationId: string }) {
         />
       ) : null}
       {trace.data.turns.map((turn) => (
-        <TurnView key={turn.id} turn={turn} />
+        <TurnView key={turn.id} turn={turn} compact={compact} />
       ))}
       {trace.data.audit.length > 0 ? (
         <Card title="Audit rows">
@@ -236,7 +307,7 @@ export function Trace({ invocationId }: { invocationId: string }) {
       <Card title="Result">
         <Json label="Result" value={inv.result} />
       </Card>
-      <TraceCost trace={trace.data} />
+      <TraceCost trace={trace.data} compact={compact} />
     </section>
   );
 }
