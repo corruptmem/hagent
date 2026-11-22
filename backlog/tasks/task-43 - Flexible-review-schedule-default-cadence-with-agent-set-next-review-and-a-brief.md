@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-22 14:16'
-updated_date: '2026-11-22 14:55'
+updated_date: '2026-11-22 15:11'
 labels:
   - feature
 dependencies: []
@@ -61,6 +61,15 @@ AC5 update: the definition editor now also shows the saved schedule, the next re
 Evidence: app/tests/test_review_schedule.py (12 tests: bounds, clamp and refuse, reset after a fire and after an instruction change, extra review timer, restart persistence, missed-run policy, definition changes, deletion, end-to-end brief in the prompt through the real router and turn runner); test_agents_api (old definition saves without a version, interval check 422); test_tool_executor (out-of-scope cases for both tools, invocation-agent binding, dry run); test_inspect (review_schedules with redacted brief); frontend Others, AgentTabs, AgentEditor and help completeness tests.
 Validation: mise run check exit 0 after git merge impl2 (1797 passed, 5 skipped; frontend 220 passed; integration 43 + 10 passed). One earlier full run failed test_sandbox.py::test_a_file_cannot_pass_the_free_quota under machine load; it passed 3 times alone and the next full runs passed. It does not touch this change.
 Proposed follow-ups (not created): (1) an instruction-change review queued right after a scheduled flexible review consumes the brief that the agent just wrote and resets the time; consider a rule for that case. (2) The built-in review prompt does not mention the flexible mode or self.set_next_review; agents learn it from the tool description only.
+
+Review round 1 fixed (commit 68081fa, after merging impl2 with TASK-42; conflicts in tools/stores.py, tools/store_tools.py and test_tool_executor.py resolved by keeping both sides):
+- M1: review_next.last_review_at; self.set_next_review bounds the latest time by min(now + max, last review + max). Guarantee in design 14 and help.ts. Test: test_the_agent_cannot_put_its_reviews_off_for_ever.
+- M2: a fire moves the due time and keeps the brief; the hook gives the brief to the turn (also for fired reviews) without moving the due time. Test: test_a_fired_review_keeps_the_brief_until_its_turn_starts (refused review keeps the brief).
+- L1: in mode flexible an extra review timer less than review.min_interval_seconds after last_review_at is skipped_min_interval. Test: test_an_extra_review_respects_the_minimum_review_interval.
+- L2: review_next.consumed_by = invocation ID; a replay does nothing. The router writes the hook output into invocations.request. Tests: replay assertion in the M2 test, invocation row check in the end-to-end test.
+- N1 (no floor for a past due time), N3 (rows of agents that are not live go on start, test), N4 (invalid_time, test), N5 (no delete for a cron agent with no row), N6 (brief.written_by, asserted in the prompt). N2 documented in design 14.
+- Migration 1160 got two columns (last_review_at, consumed_by). It is not applied anywhere yet; no other number was available.
+Validation: mise run check exit 0 (1837 passed, 5 skipped; frontend 223 passed; integration 43 + 10 passed).
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
