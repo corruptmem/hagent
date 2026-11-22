@@ -12,6 +12,7 @@ import { AgentsList } from "./screens/AgentsList";
 import { EditAgent, NewAgent } from "./screens/AgentEditor";
 import { TestPanel } from "./screens/TestPanel";
 import { Chat } from "./screens/Chat";
+import { Workspace } from "./screens/Workspace";
 import { parseAbout } from "./components/about";
 import { Versions } from "./screens/Versions";
 import { Settings } from "./screens/Settings";
@@ -111,6 +112,16 @@ const agentChatRoute = createRoute({
     const { about } = agentChatRoute.useSearch();
     // The root route passes unknown search values through, so check again.
     return <Chat agentId={agentId} about={parseAbout(about)} />;
+  },
+});
+
+// The analysis workspace of the agent (task-35).
+const agentWorkspaceRoute = createRoute({
+  getParentRoute: () => agentRoute,
+  path: "/workspace",
+  component: function AgentWorkspacePage() {
+    const { agentId } = agentWorkspaceRoute.useParams();
+    return <Workspace agentId={agentId} />;
   },
 });
 
@@ -300,6 +311,7 @@ export const routeTree = rootRoute.addChildren([
     agentVersionsRoute,
     agentTestRoute,
     agentChatRoute,
+    agentWorkspaceRoute,
     agentInvocationsRoute,
     agentTraceRoute,
     agentRulesRoute,

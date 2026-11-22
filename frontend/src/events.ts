@@ -49,6 +49,10 @@ export function useChangeEvents(): EventsStatus {
           void client.invalidateQueries({ queryKey: keys.agents });
           // The store list shows which agents attach each store.
           void client.invalidateQueries({ queryKey: keys.stores });
+          // The workspace quota comes from the definition.
+          void client.invalidateQueries({ queryKey: keys.workspaces });
+        } else if (event.topic === "workspaces") {
+          void client.invalidateQueries({ queryKey: keys.workspaces });
         } else if (event.topic === "knowledge") {
           void client.invalidateQueries({ queryKey: keys.knowledge });
         } else if (event.topic === "settings") {
@@ -57,6 +61,8 @@ export function useChangeEvents(): EventsStatus {
           // the settings.
           void client.invalidateQueries({ queryKey: keys.defaults });
           void client.invalidateQueries({ queryKey: keys.agents });
+          // The default workspace quota is a setting.
+          void client.invalidateQueries({ queryKey: keys.workspaces });
         } else if (event.topic === "invocations") {
           // New and finished invocations change the lists, the traces and
           // the cost.

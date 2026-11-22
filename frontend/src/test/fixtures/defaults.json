@@ -38,7 +38,8 @@
         },
         "services": []
       },
-      "manage": false
+      "manage": false,
+      "workspace": false
     },
     "knowledge": [],
     "retrieval": {
@@ -79,6 +80,9 @@
     },
     "summary": {
       "instructions": null
+    },
+    "workspace": {
+      "quota_mb": null
     }
   },
   "prompts": {

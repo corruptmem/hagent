@@ -1,0 +1,745 @@
+"""The analysis workspace (task-35): files, quota, output files and tools.
+
+The out-of-scope cases of the output file and the workspace tools are in
+``test_tool_executor.py`` (``WORKSPACE_CASES``). This file tests the path
+rules on disk, the quota, the content of the output files and the
+management routes.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import csv
+import io
+import json
+import os
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from aiohttp.test_utils import TestClient, TestServer
+from hagent_app.agents.definition import AgentDefinition
+from hagent_app.http import ChangeEvents, HttpServer
+from hagent_app.workspace import (
+    AgentWorkspace,
+    WorkspaceError,
+    Workspaces,
+    WorkspacesComponent,
+    check_path,
+)
+from hagent_app.workspace.output import encode_rows, history_rows, statistics_rows
+from helpers.tools import Harness, RecordingGate, harness
+
+AGENT = "a" * 32
+OTHER = "b" * 32
+WS = {"tools__workspace": True}
+READ_ALL = {"tools__ha": {"level": "read", "scope": {"all": True}}}
+READ_HALL = {"tools__ha": {"level": "read", "scope": {"entities": ["light.hall"]}}}
+
+
+def _workspace(tmp_path: Path, quota_mb: int = 1) -> AgentWorkspace:
+    return Workspaces(tmp_path / "workspaces", lambda: quota_mb).get(AGENT)
+
+
+@pytest.fixture
+async def h(tmp_path: Path) -> AsyncIterator[Harness]:
+    async with harness(tmp_path) as value:
+        yield value
+
+
+# ------------------------------------------------------------- path rules
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/etc/passwd",
+        "../x.csv",
+        "a/../../x.csv",
+        "a//b.csv",
+        "./a.csv",
+        "a/./b.csv",
+        "",
+        "a\\b.csv",
+        "a/b/c/d/e/f/g/h/i.csv",
+        "~/x.csv",
+        ".hagent-tmp-1",
+    ],
+)
+def test_check_path_refuses_paths_that_can_leave(path: str) -> None:
+    with pytest.raises(ValueError, match=r"path|name"):
+        check_path(path)
+
+
+def test_check_path_accepts_a_relative_path() -> None:
+    assert check_path("history/kitchen 1.csv") == "history/kitchen 1.csv"
+
+
+async def test_write_read_list_and_delete(tmp_path: Path) -> None:
+    ws = _workspace(tmp_path)
+    result = await ws.write_bytes("data/a.csv", b"x,y\n1,2\n")
+    assert result == {"path": "data/a.csv", "bytes": 8, "used_bytes": 8}
+    assert (ws.root / "data" / "a.csv").read_bytes() == b"x,y\n1,2\n"
+    listing = await ws.listing()
+    assert [(f["path"], f["kind"], f["size"]) for f in listing["files"]] == [
+        ("data", "dir", 0),
+        ("data/a.csv", "file", 8),
+    ]
+    assert listing["used_bytes"] == 8
+    assert listing["quota_bytes"] == 1024 * 1024
+    read = await ws.read("data/a.csv")
+    assert read["content"] == "x,y\n1,2\n"
+    assert read["truncated"] is False
+    assert await ws.delete("data") == {"deleted": "data", "kind": "dir"}
+    assert not (ws.root / "data").exists()
+
+
+async def test_clipped_read_ends_at_a_line_break(tmp_path: Path) -> None:
+    ws = _workspace(tmp_path)
+    await ws.write_bytes("a.csv", b"line1\nline2\nline3\n")
+    first = await ws.read("a.csv", 0, 10)
+    assert first["content"] == "line1\n"
+    assert first["truncated"] is True
+    assert first["next_offset"] == 6
+    second = await ws.read("a.csv", first["next_offset"], 100)
+    assert second["content"] == "line2\nline3\n"
+    assert second["next_offset"] is None
+
+
+async def test_a_symlinked_file_is_refused(tmp_path: Path) -> None:
+    ws = _workspace(tmp_path)
+    secret = tmp_path / "secret.txt"
+    secret.write_text("secret")
+    ws.root.mkdir(parents=True)
+    (ws.root / "link.txt").symlink_to(secret)
+    with pytest.raises(WorkspaceError) as err:
+        await ws.read("link.txt")
+    assert err.value.code == "workspace_path"
+    with pytest.raises(WorkspaceError):
+        await ws.check("link.txt")
+    with pytest.raises(WorkspaceError):
+        await ws.copy("link.txt", "copy.txt")
+    # A write replaces the link itself, never the target.
+    await ws.write_bytes("link.txt", b"new")
+    assert secret.read_text() == "secret"
+    assert not (ws.root / "link.txt").is_symlink()
+
+
+async def test_a_symlinked_folder_is_refused(tmp_path: Path) -> None:
+    ws = _workspace(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("secret")
+    ws.root.mkdir(parents=True)
+    (ws.root / "link").symlink_to(outside, target_is_directory=True)
+    for call in (
+        ws.read("link/secret.txt"),
+        ws.write_bytes("link/new.txt", b"x"),
+        ws.delete("link/secret.txt"),
+        ws.check("link/new.txt"),
+    ):
+        with pytest.raises(WorkspaceError) as err:
+            await call
+        assert err.value.code == "workspace_path"
+    assert sorted(p.name for p in outside.iterdir()) == ["secret.txt"]
+    # Delete removes the link, not the folder that it points to.
+    await ws.delete("link")
+    assert (outside / "secret.txt").exists()
+
+
+async def test_a_workspace_folder_that_is_a_symlink_is_refused(tmp_path: Path) -> None:
+    ws = _workspace(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    ws.root.parent.mkdir(parents=True)
+    ws.root.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(WorkspaceError):
+        await ws.write_bytes("a.csv", b"x")
+    assert list(outside.iterdir()) == []
+
+
+async def test_a_fifo_is_not_read(tmp_path: Path) -> None:
+    ws = _workspace(tmp_path)
+    ws.root.mkdir(parents=True)
+    os.mkfifo(ws.root / "pipe")
+    with pytest.raises(WorkspaceError) as err:
+        await asyncio.wait_for(ws.read("pipe"), 5)
+    assert err.value.code == "not_a_file"
+    listing = await ws.listing()
+    assert listing["files"][0]["kind"] == "other"
+
+
+async def test_a_write_over_the_quota_writes_nothing(tmp_path: Path) -> None:
+    ws = _workspace(tmp_path, quota_mb=1)
+    await ws.write_bytes("a.bin", b"x" * 600_000)
+    with pytest.raises(WorkspaceError) as err:
+        await ws.write_bytes("b.bin", b"y" * 600_000)
+    assert err.value.code == "workspace_quota"
+    assert "Nothing was written" in err.value.message
+    assert sorted(p.name for p in ws.root.iterdir()) == ["a.bin"]
+    # A replace counts the new size, not the old and the new together.
+    await ws.write_bytes("a.bin", b"z" * 1_000_000)
+    with pytest.raises(WorkspaceError):
+        await ws.copy("a.bin", "c.bin")
+    assert sorted(p.name for p in ws.root.iterdir()) == ["a.bin"]
+
+
+async def test_parallel_writes_cannot_pass_the_quota(tmp_path: Path) -> None:
+    ws = _workspace(tmp_path, quota_mb=1)
+    results = await asyncio.gather(
+        *(ws.write_bytes(f"f{i}.bin", b"x" * 300_000) for i in range(5)),
+        return_exceptions=True,
+    )
+    assert sum(isinstance(r, WorkspaceError) for r in results) == 2
+    assert await ws.usage() == 900_000
+
+
+async def test_clear_remove_and_orphans(tmp_path: Path) -> None:
+    changes: list[str] = []
+    workspaces = Workspaces(tmp_path / "w", lambda: 1, on_change=changes.append)
+    ws = workspaces.get(AGENT)
+    await ws.write_bytes("a/b.csv", b"1")
+    await ws.write_bytes("c.csv", b"1")
+    assert await ws.clear() == 2
+    assert list(ws.root.iterdir()) == []
+    await workspaces.get(OTHER).write_bytes("x.csv", b"1")
+    assert await workspaces.remove_orphans({AGENT}) == [OTHER]
+    assert not (workspaces.base / OTHER).exists()
+    assert await workspaces.remove(AGENT) is True
+    assert not ws.root.exists()
+    assert await workspaces.remove("../etc") is False
+    assert AGENT in changes and OTHER in changes
+
+
+def test_an_agent_id_must_be_hexadecimal(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="agent ID"):
+        Workspaces(tmp_path, lambda: 1).get("../x")
+
+
+async def test_workspace_gives_a_pydantic_ai_workspace(tmp_path: Path) -> None:
+    ws = _workspace(tmp_path)
+    await ws.write_bytes("a.txt", b"hello")
+    shared = ws.workspace
+    assert await shared.working_dir() == str(ws.root.resolve())
+    assert await shared.read_text(str(ws.root / "a.txt")) == "hello"
+
+
+# ------------------------------------------------------------ the formats
+
+
+def test_history_rows_use_iso_times() -> None:
+    rows = history_rows(
+        {"light.hall": [{"s": "on", "lu": 1_700_000_000.0}, {"s": "off", "lu": 1.0}]}
+    )
+    assert rows[0] == {
+        "entity_id": "light.hall",
+        "state": "on",
+        "last_changed": "2023-11-14T22:13:20+00:00",
+        "last_updated": "2023-11-14T22:13:20+00:00",
+    }
+
+
+def test_statistics_rows_use_iso_times() -> None:
+    rows = statistics_rows({"sensor.t": [{"start": 1_700_000_000_000, "mean": 2}]})
+    assert rows == [
+        {"statistic_id": "sensor.t", "start": "2023-11-14T22:13:20+00:00", "mean": 2}
+    ]
+
+
+def test_csv_puts_nested_values_in_json_cells() -> None:
+    encoded = encode_rows(
+        [{"a": 1, "b": {"x": [1]}}, {"a": 2, "c": None}], "csv", time_keys=()
+    )
+    assert encoded.data.decode() == 'a,b,c\n1,"{""x"": [1]}",\n2,,\n'
+    assert encoded.summary["columns"] == ["a", "b", "c"]
+    assert encoded.summary["rows"] == 2
+
+
+# ----------------------------------------------------- tools: output files
+
+
+def _files(h: Harness, agent_id: str) -> dict[str, bytes]:
+    assert h.workspaces is not None
+    root = h.workspaces.base / agent_id
+    if not root.exists():
+        return {}
+    return {
+        str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()
+    }
+
+
+async def test_history_output_file_holds_only_permitted_entities(h: Harness) -> None:
+    h.ha.handlers["history/history_during_period"] = lambda _ha, _m: {
+        "light.hall": [{"s": "on", "lu": 1_700_000_000.0}],
+        "lock.front": [{"s": "unlocked", "lu": 1_700_000_100.0}],
+    }
+    agent = await h.agent(**WS, **READ_HALL)
+    result = await h.call(
+        agent,
+        "ha.get_history",
+        {
+            "entity_ids": ["light.hall"],
+            "start": "2026-11-01T00:00:00Z",
+            "output_file": "data/hall.csv",
+        },
+    )
+    assert result.ok, result.error
+    assert result.data["output_file"] == "data/hall.csv"
+    assert result.data["rows"] == 1
+    assert result.data["columns"] == [
+        "entity_id",
+        "state",
+        "last_changed",
+        "last_updated",
+    ]
+    assert result.data["time_range"]["start"] == "2023-11-14T22:13:20+00:00"
+    assert result.data["entities"] == ["light.hall"]
+    assert "unlocked" not in json.dumps(result.data)
+    assert "lock.front" not in json.dumps(result.data)
+    content = _files(h, agent.id)["data/hall.csv"].decode()
+    assert "lock.front" not in content
+    assert list(csv.reader(io.StringIO(content)))[1][:2] == ["light.hall", "on"]
+    # The audit request names the output file; the HA command does not.
+    [command] = h.ha.commands_of("history/history_during_period")
+    assert "output_file" not in command
+
+
+async def test_statistics_output_file_as_json(h: Harness) -> None:
+    agent = await h.agent(**WS, **READ_ALL)
+    result = await h.call(
+        agent,
+        "ha.get_statistics",
+        {
+            "statistic_ids": ["light.hall"],
+            "start": "2026-11-01T00:00:00Z",
+            "output_file": "s.json",
+        },
+    )
+    assert result.ok, result.error
+    assert result.data["format"] == "json"
+    data = json.loads(_files(h, agent.id)["s.json"])
+    assert data == [{"statistic_id": "light.hall", "mean": 1.0}]
+
+
+async def test_without_output_file_the_tool_returns_the_data(h: Harness) -> None:
+    agent = await h.agent(**READ_HALL)
+    result = await h.call(
+        agent,
+        "ha.get_history",
+        {"entity_ids": ["light.hall"], "start": "2026-11-01T00:00:00Z"},
+    )
+    assert result.ok
+    assert set(result.data) == {"light.hall"}
+
+
+async def test_a_dry_run_writes_no_file(h: Harness) -> None:
+    agent = await h.agent(**WS, **READ_HALL)
+    result = await h.call(
+        agent,
+        "ha.get_history",
+        {
+            "entity_ids": ["light.hall"],
+            "start": "2026-11-01T00:00:00Z",
+            "output_file": "h.csv",
+        },
+        dry_run=True,
+    )
+    assert result.ok
+    assert result.data["written"] is False
+    assert result.data["dry_run"] is True
+    assert h.workspace_files() == []
+
+
+async def test_an_output_over_the_quota_fails_and_writes_nothing(h: Harness) -> None:
+    big = [{"s": "x" * 1000, "lu": float(i)} for i in range(2000)]
+    h.ha.handlers["history/history_during_period"] = lambda _ha, _m: {"light.hall": big}
+    agent = await h.agent(**WS, **READ_HALL)
+    result = await h.call(
+        agent,
+        "ha.get_history",
+        {
+            "entity_ids": ["light.hall"],
+            "start": "2026-11-01T00:00:00Z",
+            "output_file": "h.csv",
+        },
+    )
+    assert not result.ok
+    assert result.error_code == "workspace_quota"
+    assert h.workspace_files() == []
+
+
+async def test_definition_quota_overrides_the_default(h: Harness) -> None:
+    big = [{"s": "x" * 1000, "lu": float(i)} for i in range(2000)]
+    h.ha.handlers["history/history_during_period"] = lambda _ha, _m: {"light.hall": big}
+    agent = await h.agent(**WS, **READ_HALL, workspace__quota_mb=5)
+    result = await h.call(
+        agent,
+        "ha.get_history",
+        {
+            "entity_ids": ["light.hall"],
+            "start": "2026-11-01T00:00:00Z",
+            "output_file": "h.csv",
+        },
+    )
+    assert result.ok, result.error
+    assert result.data["rows"] == 2000
+
+
+async def test_memory_tools_write_output_files(h: Harness) -> None:
+    agent = await h.agent(**WS)
+    h.history.owners["c" * 32] = agent.id
+    h.history.owners["r1"] = agent.id
+    turn = await h.call(
+        agent, "memory.read_turn", {"turn_id": "c" * 32, "output_file": "t.json"}
+    )
+    assert turn.ok, turn.error
+    assert ("read_turn", agent.id, "c" * 32, True) in h.history.calls
+    assert json.loads(_files(h, agent.id)["t.json"]) == {"turn_id": "c" * 32}
+    csv_turn = await h.call(
+        agent, "memory.read_turn", {"turn_id": "c" * 32, "output_file": "t.csv"}
+    )
+    assert csv_turn.error_code == "output_format"
+    stats = await h.call(
+        agent, "memory.rule_stats", {"rule_id": "r1", "output_file": "r.json"}
+    )
+    assert stats.ok
+    assert stats.data["keys"] == ["fires"]
+    search = await h.call(
+        agent, "memory.search", {"query": "q", "output_file": "hits.csv"}
+    )
+    assert search.ok
+    assert search.data["rows"] == 0
+
+
+async def test_export_invocations_uses_the_invocation_agent(h: Harness) -> None:
+    agent = await h.agent(**WS)
+    h.history.invocation_rows = [
+        {
+            "invocation_id": "i1",
+            "source": "chat",
+            "created_at": "2026-11-02T10:00:00+00:00",
+            "status": "ok",
+            "cost_usd": 0.01,
+            "tool_calls": [{"tool": "ha.get_state", "ok": True}],
+        }
+    ]
+    result = await h.call(
+        agent,
+        "memory.export_invocations",
+        {
+            "since": "2026-11-01T00:00:00Z",
+            "until": "2026-11-03T00:00:00Z",
+            "output_file": "inv.csv",
+        },
+    )
+    assert result.ok, result.error
+    assert result.data["rows"] == 1
+    assert result.data["time_range"] == {
+        "start": "2026-11-02T10:00:00+00:00",
+        "end": "2026-11-02T10:00:00+00:00",
+    }
+    [call] = [c for c in h.history.calls if c[0] == "invocations"]
+    assert call[1] == agent.id
+    assert call[2] == "2026-11-01T00:00:00+00:00"
+    rows = list(csv.DictReader(io.StringIO(_files(h, agent.id)["inv.csv"].decode())))
+    assert json.loads(rows[0]["tool_calls"]) == [{"ok": True, "tool": "ha.get_state"}]
+
+
+async def test_export_invocations_checks_the_range(h: Harness) -> None:
+    agent = await h.agent(**WS)
+    for args in (
+        {"since": "2026-11-01T00:00:00", "output_file": "a.csv"},
+        {
+            "since": "2026-11-02T00:00:00Z",
+            "until": "2026-11-01T00:00:00Z",
+            "output_file": "a.csv",
+        },
+        {
+            "since": "2024-01-01T00:00:00Z",
+            "until": "2026-01-01T00:00:00Z",
+            "output_file": "a.csv",
+        },
+    ):
+        result = await h.call(agent, "memory.export_invocations", args)
+        assert result.error_code == "invalid_arguments"
+    assert h.store_calls() == []
+
+
+async def test_knowledge_read_copies_the_full_file(h: Harness) -> None:
+    agent = await h.agent(**WS)
+    assert agent.private_store is not None
+    store = agent.private_store.id
+    text = "day,kwh\n" + "".join(f"{i},{i * 2}\n" for i in range(5000))
+    h.knowledge.contents[(store, "data/energy.csv")] = {"content": text, "version": 3}
+    result = await h.call(
+        agent,
+        "knowledge.read",
+        {"store_id": store, "path": "data/energy.csv", "output_file": "energy.csv"},
+    )
+    assert result.ok, result.error
+    assert result.data["columns"] == ["day", "kwh"]
+    assert result.data["rows"] == 5000
+    assert result.data["source"]["version"] == 3
+    assert _files(h, agent.id)["energy.csv"].decode() == text
+    section = await h.call(
+        agent,
+        "knowledge.read",
+        {
+            "store_id": store,
+            "path": "data/energy.csv",
+            "section": "part 2",
+            "output_file": "e.csv",
+        },
+    )
+    assert section.error_code == "invalid_arguments"
+
+
+async def test_knowledge_list_writes_the_items(h: Harness) -> None:
+    agent = await h.agent(**WS)
+    result = await h.call(agent, "knowledge.list", {"output_file": "stores.json"})
+    assert result.ok, result.error
+    assert result.data["rows"] == 1
+
+
+# ------------------------------------------------------- workspace tools
+
+
+async def test_workspace_tools(h: Harness) -> None:
+    agent = await h.agent(**WS)
+    assert h.workspaces is not None
+    ws = h.workspaces.for_agent(agent)
+    await ws.write_bytes("a.csv", b"x\n1\n")
+    listing = await h.call(agent, "workspace.list", {})
+    assert [f["path"] for f in listing.data["files"]] == ["a.csv"]
+    read = await h.call(agent, "workspace.read", {"path": "a.csv"})
+    assert read.data["content"] == "x\n1\n"
+    copy = await h.call(
+        agent, "workspace.copy", {"source": "a.csv", "destination": "b/a.csv"}
+    )
+    assert copy.ok, copy.error
+    deleted = await h.call(agent, "workspace.delete", {"path": "a.csv"})
+    assert deleted.ok
+    assert sorted(_files(h, agent.id)) == ["b/a.csv"]
+    missing = await h.call(agent, "workspace.read", {"path": "a.csv"})
+    assert missing.error_code == "not_found"
+
+
+async def test_workspace_write_tools_do_nothing_in_a_dry_run(h: Harness) -> None:
+    agent = await h.agent(**WS)
+    assert h.workspaces is not None
+    await h.workspaces.for_agent(agent).write_bytes("a.csv", b"1")
+    result = await h.call(agent, "workspace.delete", {"path": "a.csv"}, dry_run=True)
+    assert result.ok and result.data["dry_run"] is True
+    assert sorted(_files(h, agent.id)) == ["a.csv"]
+
+
+async def test_save_to_store_writes_the_text(h: Harness) -> None:
+    agent = await h.agent(**WS)
+    assert agent.private_store is not None and h.workspaces is not None
+    await h.workspaces.for_agent(agent).write_bytes("r.md", "Résumé\n".encode())
+    result = await h.call(
+        agent,
+        "workspace.save_to_store",
+        {"path": "r.md", "store_id": agent.private_store.id, "store_path": "r.md"},
+    )
+    assert result.ok, result.error
+    assert h.knowledge.calls == [("write", agent.private_store.id, "r.md", agent.id)]
+
+
+async def test_save_to_store_refuses_binary_data(h: Harness) -> None:
+    agent = await h.agent(**WS)
+    assert agent.private_store is not None and h.workspaces is not None
+    await h.workspaces.for_agent(agent).write_bytes("b.bin", b"\xff\xfe\x00")
+    result = await h.call(
+        agent,
+        "workspace.save_to_store",
+        {"path": "b.bin", "store_id": agent.private_store.id, "store_path": "b.md"},
+    )
+    assert result.error_code == "not_text"
+    assert h.knowledge.calls == []
+
+
+@pytest.mark.parametrize("ref", ["knowledge", "knowledge.write", "workspace"])
+async def test_knowledge_approval_rules_apply_to_save_to_store(
+    tmp_path: Path, ref: str
+) -> None:
+    async with harness(tmp_path, approval=RecordingGate(False)) as h:
+        agent = await h.agent(**WS, approval__tools=[ref])
+        assert agent.private_store is not None and h.workspaces is not None
+        await h.workspaces.for_agent(agent).write_bytes("r.md", b"x")
+        result = await h.call(
+            agent,
+            "workspace.save_to_store",
+            {"path": "r.md", "store_id": agent.private_store.id, "store_path": "r.md"},
+        )
+        assert result.error_code == "approval_rejected"
+        assert h.knowledge.calls == []
+
+
+async def test_workspace_group_is_off_by_default(h: Harness) -> None:
+    agent = await h.agent()
+    names = {spec.name for spec in h.executor.tools_for(agent.definition)}
+    assert not any(n.startswith("workspace.") for n in names)
+    agent = await h.agent(name="On", **WS)
+    names = {spec.name for spec in h.executor.tools_for(agent.definition)}
+    assert {"workspace.list", "workspace.save_to_store"} <= names
+
+
+# --------------------------------------------------- component and routes
+
+
+class _Reader:
+    def __init__(self, agents: dict[str, Any]) -> None:
+        self.agents = agents
+
+    async def get(self, agent_id: str) -> Any:
+        return self.agents.get(agent_id)
+
+    async def list_agents(self) -> list[Any]:
+        return list(self.agents.values())
+
+
+class _Agent:
+    def __init__(self, agent_id: str, quota_mb: int | None = None) -> None:
+        self.id = agent_id
+        data: dict[str, Any] = {
+            "name": "A",
+            "instructions": "x",
+            "models": {"chat": {"provider": "openai", "model": "m"}},
+        }
+        if quota_mb is not None:
+            data["workspace"] = {"quota_mb": quota_mb}
+        self.definition = AgentDefinition.from_json(json.dumps(data))
+
+
+@pytest.fixture
+async def api(tmp_path: Path) -> AsyncIterator[tuple[TestClient[Any, Any], Any]]:
+    events = ChangeEvents()
+    component = WorkspacesComponent(events, default_quota_mb=lambda: 2)
+    reader = _Reader({AGENT: _Agent(AGENT), OTHER: _Agent(OTHER, 7)})
+    workspaces = Workspaces(
+        tmp_path / "w", component.default_quota_mb, on_change=component._publish
+    )
+    component.handle.workspaces = workspaces
+    component._reader = reader  # type: ignore[assignment]
+    seen: list[Any] = []
+    events.subscribe(seen.append)
+    component._unsubscribe = events.subscribe(component._on_change)
+    server = HttpServer()
+    server.add_routes(component.routes())
+    async with TestClient(TestServer(server.make_app())) as client:
+        yield client, (component, workspaces, events, seen)
+
+
+async def test_api_lists_deletes_and_clears(
+    api: tuple[TestClient[Any, Any], Any],
+) -> None:
+    client, (_component, workspaces, _events, _seen) = api
+    ws = workspaces.get(AGENT)
+    await ws.write_bytes("a/b.csv", b"123")
+    await ws.write_bytes("c.csv", b"1")
+    response = await client.get(f"/api/agents/{AGENT}/workspace")
+    data = await response.json()
+    assert response.status == 200
+    assert data["used_bytes"] == 4
+    assert data["quota_mb"] == 2
+    assert data["quota_source"] == "settings"
+    assert [f["path"] for f in data["files"]] == ["a", "a/b.csv", "c.csv"]
+    other = await (await client.get(f"/api/agents/{OTHER}/workspace")).json()
+    assert other["quota_mb"] == 7
+    assert other["quota_source"] == "definition"
+    response = await client.delete(f"/api/agents/{AGENT}/workspace/files/a/b.csv")
+    assert response.status == 200
+    assert not (ws.root / "a" / "b.csv").exists()
+    response = await client.delete(f"/api/agents/{AGENT}/workspace/files/a/..%2F..")
+    assert response.status == 400
+    response = await client.delete(f"/api/agents/{AGENT}/workspace/files/nope.csv")
+    assert response.status == 404
+    response = await client.delete(f"/api/agents/{AGENT}/workspace")
+    assert (await response.json()) == {"cleared": True, "entries": 2}
+    assert list(ws.root.iterdir()) == []
+    missing = await client.get(f"/api/agents/{'c' * 32}/workspace")
+    assert missing.status == 404
+
+
+async def test_deleting_an_agent_removes_its_workspace(
+    api: tuple[TestClient[Any, Any], Any],
+) -> None:
+    _client, (component, workspaces, events, seen) = api
+    await workspaces.get(AGENT).write_bytes("a.csv", b"1")
+    events.publish("agents", "deleted", AGENT)
+    for _ in range(100):
+        if not (workspaces.base / AGENT).exists():
+            break
+        await asyncio.sleep(0.01)
+    assert not (workspaces.base / AGENT).exists()
+    await component.stop()
+    assert any(e.topic == "workspaces" and e.id == AGENT for e in seen)
+
+
+# ------------------------------------------------- the invocation export
+
+
+async def test_history_invocations_reads_own_records_only(h: Harness) -> None:
+    from hagent_app.turns.history import TurnHistory  # noqa: PLC0415
+
+    agent = await h.agent()
+    other = await h.agent(name="Other")
+
+    def fill(conn: Any) -> None:
+        rows = [
+            ("i1", agent, "2026-11-02T10:00:00+00:00", 0, "t1"),
+            ("i2", agent, "2026-11-02T11:00:00+00:00", 1, None),
+            ("i3", other, "2026-11-02T12:00:00+00:00", 0, "t3"),
+            ("i4", agent, "2026-10-01T00:00:00+00:00", 0, None),
+        ]
+        for inv_id, owner, at, dry_run, turn_id in rows:
+            conn.execute(
+                "INSERT INTO invocations (id, agent_id, queue_key, source,"
+                " source_key, dry_run, request, created_at, started_at,"
+                " finished_at, status, path, result, agent_version, turn_id,"
+                " cost_pusd) VALUES (?, ?, ?, 'chat', 'chat', ?, ?, ?, ?, ?,"
+                " 'ok', 'agent_turn', ?, ?, ?, ?)",
+                (
+                    inv_id,
+                    owner.id,
+                    owner.id,
+                    dry_run,
+                    json.dumps({"data": {"q": inv_id}}),
+                    at,
+                    at,
+                    at,
+                    json.dumps("done"),
+                    owner.version,
+                    turn_id,
+                    2 * 10**10,
+                ),
+            )
+        for turn_id, owner, inv_id in (("t1", agent, "i1"), ("t3", other, "i3")):
+            conn.execute(
+                "INSERT INTO turns (id, agent_id, agent_version, invocation_id,"
+                " source, source_key, dry_run, started_at, status, input,"
+                " instructions_sha256, prompt) VALUES (?, ?, ?, ?, 'chat',"
+                " 'chat', 0, '2026-11-02T10:00:00+00:00', 'ok', '{}', 'x', 'p')",
+                (turn_id, owner.id, owner.version, inv_id),
+            )
+            conn.execute(
+                "INSERT INTO turn_tool_calls (turn_id, seq, created_at, tool,"
+                " arguments, ok, result, result_chars, cut) VALUES (?, 1,"
+                " '2026-11-02T10:00:01+00:00', 'ha.get_state', ?, 1, '{}', 2, 0)",
+                (turn_id, json.dumps({"entity_id": "light.hall"})),
+            )
+
+    await h.db.run(fill)
+    history = TurnHistory(h.db)
+    rows = await history.invocations(
+        agent.id, "2026-11-01T00:00:00+00:00", "2026-11-03T00:00:00+00:00", 100
+    )
+    assert [r["invocation_id"] for r in rows] == ["i1"]
+    [row] = rows
+    assert row["cost_usd"] == 0.02
+    assert row["input"] == {"data": {"q": "i1"}}
+    assert row["tool_call_count"] == 1
+    assert row["tool_calls"][0]["tool"] == "ha.get_state"
+    assert row["tool_calls"][0]["arguments"] == {"entity_id": "light.hall"}

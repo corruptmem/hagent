@@ -23,6 +23,7 @@ const EMPTY: SettingValues = {
   summary_instructions: null,
   default_cache_lifetime: null,
   cache_lifetime_overrides: null,
+  workspace_quota_mb: null,
 };
 
 const DEFAULTS: SettingValues = {
@@ -36,6 +37,7 @@ const DEFAULTS: SettingValues = {
   summary_instructions: "Built-in summary instructions.",
   default_cache_lifetime: null,
   cache_lifetime_overrides: {},
+  workspace_quota_mb: 100,
 };
 
 function makeSettings(

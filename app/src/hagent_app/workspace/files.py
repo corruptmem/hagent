@@ -401,6 +401,7 @@ class AgentWorkspace:
                 kind = _kind(info.st_mode)
                 size = info.st_size if kind == "file" else 0
                 entries.append(FileInfo(path, kind, size, _iso(info.st_mtime)))
+        entries.sort(key=lambda e: e.path)
         return {
             "files": [e.to_data() for e in entries],
             "count": total,

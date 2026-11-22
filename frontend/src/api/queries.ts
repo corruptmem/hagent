@@ -5,6 +5,8 @@ import type { InvocationFilters } from "./types";
 export const keys = {
   agents: ["agents"] as const,
   agent: (id: string) => ["agents", id] as const,
+  workspaces: ["workspaces"] as const,
+  workspace: (id: string) => ["workspaces", id] as const,
   versions: (id: string) => ["agents", id, "versions"] as const,
   version: (id: string, version: number) =>
     ["agents", id, "versions", version] as const,
@@ -59,6 +61,12 @@ export const agentsQuery = () =>
 
 export const agentQuery = (id: string) =>
   queryOptions({ queryKey: keys.agent(id), queryFn: () => api.getAgent(id) });
+
+export const workspaceQuery = (id: string) =>
+  queryOptions({
+    queryKey: keys.workspace(id),
+    queryFn: () => api.getWorkspace(id),
+  });
 
 export const versionsQuery = (id: string) =>
   queryOptions({
