@@ -212,7 +212,7 @@ API keys. An agent with the `manage` group can change the other settings.
 | Field | Content |
 |---|---|
 | Name and instructions | What the agent is for, in plain text. |
-| Models | A chat model; an optional decision model; an optional low-cost model for compaction summaries; and an optional review model for review turns (section 14). The summary model and the review model default to the chat model. Each model has a provider. |
+| Models | A chat model; an optional decision model; an optional low-cost model for compaction summaries; and an optional review model for review turns (section 14). The summary model and the review model default to the chat model. Each model has a provider. The chat, summary and review models each have an optional reasoning effort (section 16). |
 | Inputs | Entities or devices whose current values go into every invocation. |
 | Outputs | Entities that the agent may set. |
 | Result type | `none`, `text`, or `structured` with a JSON schema. |
@@ -1825,6 +1825,40 @@ lifetime that the request named), and the cache-write rate of the price
 table. Where OpenRouter returns the cost, that cost counts. The drift check
 compares it with the computed cost, which includes the cache writes at the
 rate for the lifetime.
+
+Reasoning effort (task-40). A **reasoning effort** tells a reasoning model
+how much to think before it answers. The provider bills the reasoning
+tokens as output tokens, and on a busy agent they can be more than half of
+the output cost. Control turns often need less reasoning than review turns.
+So each chat, summary and review model reference of the definition has an
+optional `reasoning_effort`: `minimal`, `low`, `medium` or `high`. These
+values are provider-neutral. Not set (`null`) sends nothing, so the
+provider default applies. A summary or review model that is not set is the
+chat model with the chat effort. The decision model takes no effort,
+because the decision endpoints have no such parameter. A save refuses an
+effort on the decision model.
+
+The effort applies to each call of its model: the chat model for agent
+turns of all sources except review, the review model for review turns,
+and the summary model for epoch summaries and tool-result summaries.
+
+The chat adapter sends the effort as the unified Pydantic AI `thinking`
+setting. Pydantic AI writes it in the form of each provider:
+
+| Provider | Request form | Notes |
+|---|---|---|
+| OpenAI (Responses API) | `reasoning.effort` | A model without reasoning (for example `gpt-4.1`) gets no `reasoning` field. A level that the model does not accept goes out as the nearest level that it accepts (for example `minimal` as `low` on GPT-5.6). |
+| OpenRouter | `reasoning: {"effort": ..., "enabled": true}` | Sent for every model. `minimal` goes out as `low`. OpenRouter and the routed model decide what to do with the field. |
+
+The adapter does not use the provider-specific settings
+`openai_reasoning_effort` and `openrouter_reasoning`. A probe showed that
+Pydantic AI sends `openai_reasoning_effort` also to a model without
+reasoning, and OpenAI refuses such a request.
+
+The meter records the effort of each call (`provider_calls.reasoning_effort`)
+and whether the request carried it (`reasoning_effort_sent`). The trace of
+an invocation shows both. The Cost view shows the reasoning tokens next to
+the output tokens.
 
 The user enters API keys in the management UI settings. The app never sends
 keys to HA and never writes them to logs.

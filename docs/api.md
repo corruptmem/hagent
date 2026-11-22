@@ -103,9 +103,9 @@ every default value.
 | `name` | text | (needed) | 1 to 64 characters. Unique among live agents. |
 | `instructions` | text | (needed) | 1 to 100,000 characters. |
 | `models.chat` | model | (needed) | |
-| `models.decision` | model or `null` | `null` | |
-| `models.summary` | model or `null` | `null` | `null` means: use `models.chat`. |
-| `models.review` | model or `null` | `null` | The model for review turns. `null` means: use `models.chat`. |
+| `models.decision` | decision model or `null` | `null` | No `reasoning_effort`. |
+| `models.summary` | model or `null` | `null` | `null` means: use `models.chat`, with its `reasoning_effort`. |
+| `models.review` | model or `null` | `null` | The model for review turns. `null` means: use `models.chat`, with its `reasoning_effort`. |
 | `models.cache_lifetime` | cache lifetime or `null` | `null` | The prompt cache lifetime of the chat model. `null` uses `default_cache_lifetime` of the settings where the model supports it, else the provider default. A save refuses a lifetime that the lifetime table does not list for `models.chat` (see "Cache lifetimes"). |
 | `inputs.entities` | list of entity IDs | `[]` | |
 | `inputs.devices` | list of device IDs | `[]` | |
@@ -157,7 +157,17 @@ every default value.
 
 Formats:
 
-- A **model** is `{"provider": "openai" | "openrouter", "model": "<name>"}`.
+- A **model** is `{"provider": "openai" | "openrouter", "model": "<name>",
+  "reasoning_effort": "minimal" | "low" | "medium" | "high" | null}`.
+  `reasoning_effort` is optional, and `null` is the default. A **reasoning
+  effort** tells a reasoning model how much to think before it answers.
+  `null` sends nothing, so the provider default applies. The app sends the
+  effort in the form of each provider (design section 16): `reasoning.effort`
+  to OpenAI, and `reasoning: {"effort": ..., "enabled": true}` to
+  OpenRouter. It sends no effort to an OpenAI model without reasoning. The
+  decision model (`models.decision`) is `{"provider": ..., "model": ...}`
+  only: the app rejects `reasoning_effort` there. A definition from before
+  this field loads with `null`, and a save of it adds no version.
 - A **cache lifetime** is `in_memory`, `5m`, `30m`, `1h`, `12h` or `24h`.
 - An **entity ID** is `<domain>.<object ID>`, in lower-case letters, digits
   and underscores. For example, `climate.<room>`.
@@ -2296,7 +2306,8 @@ The token fields are the sums of the provider calls of the invocation:
    "uncached_input_tokens": 300, "cache_read_tokens": 600,
    "cache_write_tokens": 0, "output_tokens": 40, "reasoning_tokens": 12,
    "cache_hit_ratio": 0.667, "cache_lifetime": "12h",
-   "cache_lifetime_sent": true,
+   "cache_lifetime_sent": true, "reasoning_effort": "low",
+   "reasoning_effort_sent": true,
    "rates": {"input": 2.0, "cache_read": 0.5, "cache_write": 2.0,
              "output": 8.0},
    "costs": {"input": 0.0006, "cache_read": 0.0003, "cache_write": 0.0,
@@ -2358,6 +2369,12 @@ The token fields are the sums of the provider calls of the invocation:
   with cache markers. `cache_lifetime` is `null` when the lifetime is not
   known, when the call did not cache, and for calls from before this
   field.
+- `reasoning_effort` is the reasoning effort of the model reference of the
+  call (see "Agent definition"). It is `null` when the definition set
+  none, for decision and embedding calls, and for calls from before this
+  field. `reasoning_effort_sent` is `true` when the request carried the
+  effort. It is `false` when the model has no reasoning, so the request
+  left the effort out.
 - The `cache_write` rate is the rate for the cache lifetime of the call:
   the rate for that lifetime in a price override, else (for a lifetime
   that the request named) the input rate times the write multiplier of the
@@ -2503,7 +2520,9 @@ by local day of HA, with today included:
 - `purpose` has the values of `purpose` in the trace. `null` groups the
   calls from before that field.
 - `by_day_agent` gives the totals of each agent on each day.
-- The token fields have the same meaning as in the invocation list.
+- The token fields have the same meaning as in the invocation list. The
+  Cost view shows `reasoning_tokens` next to `output_tokens` in each
+  table.
 
 ## Change events
 
