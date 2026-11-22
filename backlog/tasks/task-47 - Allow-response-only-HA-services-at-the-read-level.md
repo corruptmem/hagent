@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-22 20:36'
-updated_date: '2026-11-22 20:38'
+updated_date: '2026-11-22 20:49'
 labels:
   - feature
   - security
@@ -22,11 +22,11 @@ An agent with ha level read cannot call any HA service except on its outputs. Se
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 At ha level read (and control), ha.call_service permits a service only if HA's service metadata declares its response as required (response-only), the call sets return_response, every target entity resolves inside the agent's read scope, and the existing field, target and template checks pass; any other service at read level is still refused
-- [ ] #2 Services with optional responses, services with no response, indirect services and services with no target entity are refused at read level; HA metadata missing or stale refuses (no guessing)
-- [ ] #3 The rule context item action_response uses the same check, so a rule can fetch a forecast at read level
-- [ ] #4 Tests with a fake HA prove that an out-of-scope target or a non-response-only service at read level never reaches HA, and that weather.get_forecasts on an in-scope weather entity does
-- [ ] #5 docs/design.md (scopes) and docs/api.md (HA scope, tools) describe the rule; the ha.call_service tool description mentions it
+- [x] #1 At ha level read (and control), ha.call_service permits a service only if HA's service metadata declares its response as required (response-only), the call sets return_response, every target entity resolves inside the agent's read scope, and the existing field, target and template checks pass; any other service at read level is still refused
+- [x] #2 Services with optional responses, services with no response, indirect services and services with no target entity are refused at read level; HA metadata missing or stale refuses (no guessing)
+- [x] #3 The rule context item action_response uses the same check, so a rule can fetch a forecast at read level
+- [x] #4 Tests with a fake HA prove that an out-of-scope target or a non-response-only service at read level never reaches HA, and that weather.get_forecasts on an in-scope weather entity does
+- [x] #5 docs/design.md (scopes) and docs/api.md (HA scope, tools) describe the rule; the ha.call_service tool description mentions it
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -40,3 +40,30 @@ An agent with ha level read cannot call any HA service except on its outputs. Se
 6. docs/design.md (ha levels, rules) and docs/api.md (HA scope) describe the rule.
 7. git merge impl2; mise run check.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Decisions:
+- The read path runs only when no control or outputs path applies. Existing control and outputs results keep their codes.
+- A control services list limits the read path too (conservative). Example: services [light.*] and an input weather entity: weather.get_forecasts is out_of_scope.
+- Registry targets (area, device, floor, label) resolve to explicit entity IDs before the check, as on the control path. The read path permits them when every resolved entity is in the read scope.
+- The read path permits no cross-domain target entity, also when the scope names the service.
+- New denial codes on the read path: not_response_only, return_response_required, service_metadata (HA declares no metadata), cross_domain.
+- CallService.level() returns read for an agent at read without outputs (audit level field).
+- No migration.
+Evidence:
+- AC1, AC2: app/tests/test_tool_scope.py (test_read_level_permits_a_response_only_service, test_control_level_uses_the_read_scope_for_response_only_services, test_read_level_refuses_other_calls with 15 cases, test_read_path_needs_a_current_registry, test_inputs_without_a_read_level_permit_no_service).
+- AC3: app/tests/test_rules.py::test_action_response_context_works_at_the_read_level; rule create cases in test_tool_executor.py.
+- AC4: app/tests/test_tool_executor.py::test_out_of_scope_call_never_reaches_ha_or_a_store (new read cases assert ha_commands() == []) and test_read_level_calls_a_response_only_service.
+- AC5: docs/design.md (ha level table, rule Response-only services, action_response row), docs/api.md (HA scope), the ha.call_service tool description and the ha level help text in frontend/src/help.ts.
+- mise run check passed after git merge impl2 (1886 app tests, 53 integration tests, 318 frontend tests).
+Proposed follow-ups (not created):
+- ha.call_service has changes_ha and writes set at class level. Read-path calls therefore show in the Changes to HA audit view, and a dry run skips them. A per-call flag could fix both. Control-level forecast calls already behave this way.
+<!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+ha.call_service has a read path. At level read or control, the read scope permits a service that HA declares as response-only, when the call sets return_response, names at least one target entity of the service domain, and every entity it names is in the read scope. Optional-response, no-response, indirect and no-target services fail, and missing metadata or stale registry data fails. The rule context item action_response uses the same check. Tests with the fake HA prove that refused calls never reach HA and that weather.get_forecasts on an in-scope entity does. mise run check passes.
+<!-- SECTION:FINAL_SUMMARY:END -->
