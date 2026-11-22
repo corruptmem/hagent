@@ -59,7 +59,7 @@ from pydantic_ai.messages import (
     ModelResponse,
     ToolReturnPart,
 )
-from pydantic_ai.usage import UsageLimits
+from pydantic_ai.usage import RunUsage, UsageLimits
 from pydantic_ai_harness.compaction import ClearToolResults, TieredCompaction
 from pydantic_ai_harness.warn_on_cache_busts import WarnOnCacheBusts
 
@@ -67,7 +67,10 @@ from hagent_app.agents.definition import ModelRef
 from hagent_app.agents.models import Agent
 from hagent_app.providers.errors import BudgetExceededError, ProviderError
 from hagent_app.providers.meter import current_purpose
-from hagent_app.settings.model import DEFAULT_TOOL_RESULT_THRESHOLD_CHARS
+from hagent_app.settings.model import (
+    DEFAULT_TOOL_RESULT_RETENTION_DAYS,
+    DEFAULT_TOOL_RESULT_THRESHOLD_CHARS,
+)
 from hagent_app.tools import StateView, ToolContext, ToolExecutor
 from hagent_app.tools.base import ToolSpec, ToolUnavailableError
 from hagent_app.turns.config import TurnsConfig
@@ -159,6 +162,8 @@ class TurnRunner:
         self.epochs = EpochManager(history, model_for, self.config)
         # The ``tool_result_threshold_chars`` setting (task-37), or None.
         self.tool_result_threshold: Callable[[], int | None] | None = None
+        # The ``tool_result_retention_days`` setting (task-37), or None.
+        self.tool_result_retention: Callable[[], int | None] | None = None
         self._background: set[asyncio.Task[None]] = set()
 
     async def run_turn(
@@ -476,12 +481,23 @@ class TurnRunner:
             if settings is not None
             else DEFAULT_TOOL_RESULT_THRESHOLD_CHARS
         )
+        days = self.tool_result_retention() if self.tool_result_retention else None
+        retention = (
+            own.retention_days
+            if own.retention_days is not None
+            else days
+            if days is not None
+            else DEFAULT_TOOL_RESULT_RETENTION_DAYS
+        )
         return ResultPolicy.build(
             config.tool_result_max_chars,
             threshold,
             summaries=own.summaries,
             summary_input_chars=config.tool_summary_input_chars,
             summary_max_chars=config.tool_summary_max_chars,
+            retention_days=retention,
+            quota_share=config.tool_result_quota_share,
+            token_limit=agent.definition.budget.max_tokens,
         )
 
     def _reducer(
@@ -501,7 +517,9 @@ class TurnRunner:
         history = self._history
         model_for = self._model_for
 
-        async def summarize(tool: str, text: str) -> SummaryOutcome:
+        async def summarize(
+            tool: str, text: str, usage: RunUsage | None
+        ) -> SummaryOutcome:
             return await model_summary(
                 model_for,
                 agent,
@@ -509,6 +527,8 @@ class TurnRunner:
                 text,
                 input_chars=policy.summary_input_chars,
                 max_chars=policy.summary_max_chars,
+                max_tokens=policy.summary_output_tokens,
+                usage=usage,
             )
 
         async def record(detail: dict[str, Any], summary: str | None) -> None:
@@ -563,8 +583,6 @@ class TurnRunner:
             result = await executor.execute(ctx, spec.name, arguments)
             state.tool_calls += 1
             text = json.dumps(result.to_data(), ensure_ascii=False, default=str)
-            if mode != "auto":
-                arguments = {**arguments, RESULT_MODE_ARG: mode}
             await history.add_tool_call(
                 state.turn_id,
                 tool_call_id=run_ctx.tool_call_id,

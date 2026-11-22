@@ -141,6 +141,7 @@ function settings(): SettingsResponse {
     cache_lifetime_overrides: null,
     workspace_quota_mb: null,
     tool_result_threshold_chars: null,
+    tool_result_retention_days: null,
     workspace_max_entries: null,
   };
   return {
@@ -182,6 +183,7 @@ function settings(): SettingsResponse {
       cache_lifetime_overrides: {},
       workspace_quota_mb: 100,
       tool_result_threshold_chars: 4000,
+      tool_result_retention_days: 7,
       workspace_max_entries: 10000,
     },
     built_in_decision_models: [{ provider: "openai", model: "gpt-6-luna" }],
