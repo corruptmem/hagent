@@ -907,6 +907,38 @@ permitted, and `404` with `not_found` for a missing entry.
 `DELETE api/agents/{id}/workspace` deletes every entry of the workspace.
 It returns `{"cleared": true, "entries": <count of top-level entries>}`.
 
+### HA state times
+
+The state cache keeps three times for each entity. `ha.get_state` returns
+all three. `ha.find_entities` returns `last_reported`. Rule templates read
+them as `states.<domain>.<object_id>.last_changed`, `.last_updated` and
+`.last_reported`. The invocation part of the prompt has the line
+`Input times`. It gives `last_changed` and `last_reported` of each input
+entity. The `inputs` object keeps the plain values, so rules and backtests
+do not change.
+
+| Time | HA moves it when | Use it to |
+|---|---|---|
+| `last_changed` | The value changes. | Find how long a value has stayed the same. |
+| `last_updated` | The value or an attribute changes. | Find the last change of any data. |
+| `last_reported` | The entity reports, also with the same value and attributes. | Tell a live sensor with a steady value from a dead sensor. |
+
+HA before 2024.3 sends no `last_reported`. The cache then uses
+`last_updated`.
+
+HA fires a `state_reported` event for a report that changes nothing. HA
+Core refuses a WebSocket subscription to this event ("Event filter is
+required"). So the app does not subscribe. The state cache reads
+`get_states` again on an interval and moves only `last_reported`. Thus
+`last_reported` can be up to one interval late. The refresh writes nothing
+to the database and never starts a subscription delivery.
+
+The `states` option section sets the interval:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `report_refresh_seconds` | 60 | The interval of the `last_reported` refresh, in seconds. 0 turns the refresh off. |
+
 ### Output files of the data tools
 
 These tools take an optional `output_file` argument, a workspace path:

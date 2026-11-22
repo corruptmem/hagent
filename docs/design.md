@@ -1247,7 +1247,16 @@ hagent uses four caches:
 - **HA state cache.** The app subscribes to HA state changes, so it keeps a
   current copy of entity states. State reads by tools and rule templates use
   this copy, not a request to HA, so both see the same state in one
-  invocation.
+  invocation. Each state has three times. `last_changed` moves when the
+  value changes. `last_updated` moves when the value or an attribute
+  changes. `last_reported` moves on each report of the entity, also a
+  report with the same value. An agent uses `last_changed` to find how long
+  a value has stayed the same, and `last_reported` to tell a live sensor
+  with a steady value from a dead sensor. HA Core refuses a WebSocket
+  subscription to `state_reported` events, so the cache reads
+  `last_reported` again from `get_states` on an interval (`docs/api.md`,
+  "HA state times"). A report is not a change: it never starts a
+  subscription delivery.
 - **Query cache.** Within one agent turn, the runtime keeps the results of
   history and statistics queries, so that a repeated query does not go to HA
   again.
