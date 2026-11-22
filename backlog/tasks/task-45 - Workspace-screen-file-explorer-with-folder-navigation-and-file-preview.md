@@ -1,11 +1,11 @@
 ---
 id: TASK-45
 title: 'Workspace screen: file explorer with folder navigation and file preview'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-22 14:21'
-updated_date: '2026-11-22 15:09'
+updated_date: '2026-11-22 15:12'
 labels:
   - feature
   - frontend
@@ -66,6 +66,8 @@ Review fixes (round 2):
 - Notes: CSV keeps at most 200 columns; the download CSP is default-src 'none'; sandbox; the download open runs in a task whose descriptor a callback closes after a cancel.
 Left as notes: the tree shows only sub-folders on the first page (200 entries) of a folder; offset paging can skip or repeat entries when the folder changes between pages.
 Validation: mise run check exit 0 after git merge impl2 (app 1827 passed, 5 skipped; integration 43 and 10; frontend 238).
+
+Lead: independent review (review-45) found 0 high, 1 medium, 4 low, 4 notes; M1, L1-L4 and three notes fixed (1e91988, ba3926e). The Markdown renderer will be consolidated with the chat renderer in task-44. Lead re-ran mise run check after the fixes: passed.
 <!-- SECTION:NOTES:END -->
 
 ## Comments
