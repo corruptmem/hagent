@@ -22,13 +22,14 @@ if TYPE_CHECKING:
     from hagent_app.chat.component import ChatComponent
 
 _ID = "{agent_id:[a-f0-9]{32}}"
-_CONVERSATION = "{conversation_id:[a-f0-9]{32}}"
 _EPOCH = "{epoch:[0-9]{1,9}}"
 _BASE = f"/api/agents/{_ID}/chat"
 MAX_TEXT = 8000
 MAX_LIMIT = 100
+DEFAULT_LIMIT = 30
 REDACTED = "[redacted]"
 _LIMIT = re.compile(r"[0-9]{1,3}")
+_CURSOR = re.compile(r"[0-9]{1,18}")
 
 
 class ChatApi:
@@ -40,10 +41,8 @@ class ChatApi:
     def routes(self) -> list[web.RouteDef]:
         """The route table."""
         return [
-            web.get(f"{_BASE}/conversations", self.conversations),
-            web.post(f"{_BASE}/conversations", self.create),
-            web.get(f"{_BASE}/conversations/{_CONVERSATION}", self.conversation),
-            web.post(f"{_BASE}/conversations/{_CONVERSATION}/messages", self.send),
+            web.get(f"{_BASE}/timeline", self.timeline),
+            web.post(f"{_BASE}/messages", self.send),
             web.post(f"{_BASE}/review", self.review),
             web.post(f"{_BASE}/compact", self.compact),
             web.get(f"{_BASE}/epochs/{_EPOCH}", self.epoch),
@@ -56,44 +55,28 @@ class ChatApi:
             text = text.replace(json.dumps(secret)[1:-1], REDACTED)
         return web.json_response(text=text, status=status)
 
-    async def conversations(self, request: web.Request) -> web.Response:
-        """GET: the recent conversations of the agent, newest first."""
+    async def timeline(self, request: web.Request) -> web.Response:
+        """GET: one page of the timeline of the agent, newest first."""
         agent_id = request.match_info["agent_id"]
-        await self._component.agent(agent_id)
-        raw = request.query.get("limit", "20")
+        agent = await self._component.agent(agent_id)
+        raw = request.query.get("limit", str(DEFAULT_LIMIT))
         if not _LIMIT.fullmatch(raw) or not 1 <= int(raw) <= MAX_LIMIT:
             raise ApiError(400, "invalid_query", f"limit must be 1 to {MAX_LIMIT}")
         limit = int(raw)
+        cursor = request.query.get("before")
+        if cursor is not None and not _CURSOR.fullmatch(cursor):
+            raise ApiError(400, "invalid_query", "before must be a cursor")
+        before = None if cursor is None else int(cursor)
 
-        def run(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-            return queries.list_conversations(conn, agent_id, limit)
+        def run(conn: sqlite3.Connection) -> dict[str, Any]:
+            return queries.timeline(conn, agent_id, before, limit)
 
-        found = await self._component.db().run(run)
-        return self._json({"conversations": found})
-
-    async def create(self, request: web.Request) -> web.Response:
-        """POST: a new conversation ID. The agent must be on."""
-        agent_id = request.match_info["agent_id"]
-        conversation_id = await self._component.new_conversation(agent_id)
-        return self._json({"id": conversation_id, "messages": []}, status=201)
-
-    async def conversation(self, request: web.Request) -> web.Response:
-        """GET: the messages of one conversation, oldest first."""
-        agent_id = request.match_info["agent_id"]
-        conversation_id = request.match_info["conversation_id"]
-        agent = await self._component.agent(agent_id)
-
-        def run(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-            return queries.conversation_messages(conn, agent_id, conversation_id)
-
-        messages = await self._component.db().run(run)
+        try:
+            page = await self._component.db().run(run)
+        except queries.CursorError as err:
+            raise ApiError(400, "invalid_query", str(err)) from err
         return self._json(
-            {
-                "id": conversation_id,
-                "agent_id": agent_id,
-                "agent_enabled": agent.enabled,
-                "messages": messages,
-            }
+            {"agent_id": agent_id, "agent_enabled": agent.enabled, **page}
         )
 
     async def send(self, request: web.Request) -> web.Response:
@@ -106,18 +89,8 @@ class ChatApi:
             raise ApiError(
                 400, "invalid_body", f"text has more than {MAX_TEXT} characters"
             )
-        invocation_id = await self._component.send(
-            request.match_info["agent_id"],
-            request.match_info["conversation_id"],
-            text,
-        )
-        return self._json(
-            {
-                "invocation_id": invocation_id,
-                "conversation_id": request.match_info["conversation_id"],
-            },
-            status=202,
-        )
+        invocation_id = await self._component.send(request.match_info["agent_id"], text)
+        return self._json({"invocation_id": invocation_id}, status=202)
 
     async def review(self, request: web.Request) -> web.Response:
         """POST: a review invocation now (202)."""

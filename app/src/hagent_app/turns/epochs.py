@@ -43,7 +43,12 @@ from hagent_app.turns.entries import (
     update_entry,
     update_lines,
 )
-from hagent_app.turns.history import NewEntry, TurnHistory, now_iso
+from hagent_app.turns.history import (
+    NewEntry,
+    TurnHistory,
+    conversation_key,
+    now_iso,
+)
 from hagent_app.turns.models import (
     EpochReason,
     EpochRecord,
@@ -307,11 +312,17 @@ class EpochManager:
         return change, written
 
     def _carry(self, old: Sequence[HistoryEntry]) -> list[NewEntry]:
-        """The latest messages of each recent conversation, in full."""
+        """The latest messages of each recent conversation, in full.
+
+        The key of a conversation is its source and ID, so the one chat of
+        the agent (ID ``chat``) never joins an Assist conversation with the
+        same ID.
+        """
         by_conversation: dict[str, list[HistoryEntry]] = {}
         for entry in old:
             if entry.kind in {"turn", "message"} and entry.conversation_id:
-                by_conversation.setdefault(entry.conversation_id, []).append(entry)
+                key = conversation_key(entry.source or "", entry.conversation_id)
+                by_conversation.setdefault(key, []).append(entry)
         recent = sorted(
             by_conversation.values(), key=lambda items: items[-1].seq, reverse=True
         )[: self._config.carry_conversations]

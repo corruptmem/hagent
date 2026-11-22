@@ -45,7 +45,7 @@ from hagent_app.providers.meter import current_invocation
 from hagent_app.providers.prices import from_pusd
 from hagent_app.router import store
 from hagent_app.router.api import RouterApi
-from hagent_app.router.config import RouterConfig
+from hagent_app.router.config import REMOVED_OPTIONS, RouterConfig
 from hagent_app.router.errors import RouterNotRunningError
 from hagent_app.router.models import (
     AGENT_NOT_FOUND,
@@ -70,11 +70,22 @@ from hagent_app.turns.models import FollowUp, TurnInput, TurnRecord, TurnResult
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
+    from hagent_app.config import Config
     from hagent_app.ha import State
     from hagent_app.storage import Database
     from hagent_app.tools import StateView, ToolsComponent
 
 _LOG = logging.getLogger(__name__)
+
+
+def _router_config(config: Config) -> RouterConfig:
+    """The ``router`` options. Ignore an option that an earlier version had."""
+    raw = config.options.get("router")
+    if isinstance(raw, Mapping) and (old := REMOVED_OPTIONS & set(raw)):
+        _LOG.warning("ignoring removed router options: %s", sorted(old))
+        kept = {k: v for k, v in raw.items() if k not in REMOVED_OPTIONS}
+        config = replace(config, options={**config.options, "router": kept})
+    return config.section("router", RouterConfig)
 
 
 def _mode_refusal(mode: Mode, size: int, lane: _Lane) -> tuple[str, str] | None:
@@ -260,7 +271,7 @@ class RouterComponent:
 
     async def start(self, ctx: AppContext) -> None:
         """Recover the queue of the last run, then accept invocations."""
-        self._config = ctx.config.section("router", RouterConfig)
+        self._config = _router_config(ctx.config)
         if self._models is not None:
             self._models.policy = RetryPolicy(
                 attempts=self._config.retry_attempts,
@@ -418,9 +429,6 @@ class RouterComponent:
             if (refusal := _agent_refusal(agent, request)) is not None:
                 await self._refuse(job, *refusal)
                 return handle
-            if (refusal := self._chat_lane_refusal(request)) is not None:
-                await self._refuse(job, *refusal)
-                return handle
             lane = self._lanes.setdefault(request.queue_key, _Lane(request.queue_key))
             mode, size = self._mode(agent, request)
             lane.mode = mode
@@ -526,32 +534,11 @@ class RouterComponent:
 
     # ------------------------------------------------------------ lanes
 
-    def _chat_lane_refusal(self, request: InvocationRequest) -> tuple[str, str] | None:
-        """Refuse a chat message that would open one chat lane too many.
-
-        Each chat conversation has its own lane, outside the concurrency
-        mode of the agent. ``chat_max_lanes`` caps the busy chat lanes of
-        one agent. A message to a lane that is already busy only queues.
-        """
-        if request.source != "chat":
-            return None
-        prefix = f"{request.agent_id}/chat:"
-        busy = {
-            key
-            for key, lane in self._lanes.items()
-            if key.startswith(prefix) and (lane.running or lane.waiting)
-        }
-        if request.queue_key in busy or len(busy) < self._config.chat_max_lanes:
-            return None
-        return (
-            QUEUE_FULL,
-            f"{len(busy)} chat conversations of the agent are busy "
-            f"(limit {self._config.chat_max_lanes})",
-        )
-
     def _mode(self, agent: Agent, request: InvocationRequest) -> tuple[Mode, int]:
         if request.conversation_id:
-            # Assist runs the messages of one conversation in order.
+            # Assist runs the messages of one conversation in order. The
+            # chat of an agent is one conversation, so its messages run one
+            # at a time, outside the concurrency mode of the agent.
             return "queued", self._config.assist_queue_size
         concurrency = agent.definition.concurrency
         return concurrency.mode, concurrency.queue_size
