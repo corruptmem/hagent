@@ -1,11 +1,11 @@
 ---
 id: TASK-28
 title: Help text and clearer labels in the management UI
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-21 21:08'
-updated_date: '2026-11-22 00:59'
+updated_date: '2026-11-22 01:00'
 labels:
   - frontend
 dependencies:
