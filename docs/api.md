@@ -151,6 +151,8 @@ every default value.
 | `tool_results.summaries` | true or false | `true` | Automatic summaries of large tool results (see "Large tool results"). `false`: the model receives each result in full, up to the hard limit. |
 | `tool_results.threshold_chars` | integer or `null` | `null` | 500 to 1,000,000. A tool result larger than this many characters gets a summary and a result file. `null` uses `tool_result_threshold_chars` of the settings. The hard limit caps it. |
 | `tool_results.retention_days` | integer or `null` | `null` | 1 to 365. The app deletes result files of turns older than this. `null` uses `tool_result_retention_days` of the settings. |
+| `tool_results.collapse` | true or false | `true` | Early collapse of tool results inside a turn (see "Large tool results"). Each result goes in full to the next model request. Later requests carry a fixed compact form. `false`: each request carries every earlier result in full. |
+| `tool_results.keep_full` | integer | `1` | 1 to 50. The newest tool results that stay in full when `collapse` is on. The results of the newest step always stay in full for one request. |
 | `sandbox.cpu_seconds` | integer or `null` | `null` | 1 to 600. The CPU time of each sandbox process. |
 | `sandbox.wall_seconds` | integer or `null` | `null` | 1 to 600. The clock time of one sandbox run. |
 | `sandbox.memory_mb` | integer or `null` | `null` | 256 to 8192. The address space of each sandbox process in MiB. |
@@ -1241,6 +1243,27 @@ result never gets a summary: the app cuts it at the hard limit. An agent
 without the `workspace` tool group gets the file too, and the header says
 that it cannot read it. `output_file` (see above) is different: the agent
 chooses the path and the format, and the data never goes into the prompt.
+
+**Early collapse.** With `tool_results.collapse` on (the default), each
+tool result goes in full to the first model request after it arrives.
+When it is no longer one of the `tool_results.keep_full` newest results,
+later requests of the same turn carry its compact form. The compact form
+starts with `[Earlier tool result, collapsed by the runtime.` and holds:
+
+- the tool name and the arguments as sorted JSON, at most 300 characters;
+- `ok` or the error code, and the size of the full result;
+- for a result with a result file: the file path and the `workspace.read`
+  hint;
+- the summary block of a large result with the same marker lines, else
+  the first 500 characters of the result. A result without a result file
+  says that only the start is kept.
+
+A result collapses once and never changes again. With `keep_full` 1, the
+messages of each request are a byte-identical prefix of the next request,
+apart from the newest step. A result whose compact form is not shorter
+stays as it is. The results of the newest step stay in full, also when the
+step made more parallel calls than `keep_full`. The trace keeps the full
+results.
 
 ## Code sandbox
 
@@ -2727,6 +2750,14 @@ that is too long.
 - `tool_calls[].audit` is the audit row of the call, or `null`.
 - `tool_calls[].result` is the full result. `cut` is `true` when the model
   received less: a summary, a result file or a cut result.
+- A compaction of kind `in_turn` records a compaction inside the turn.
+  `detail.strategy` is `clear` or `collapse`. `clear`: the compaction
+  strategy replaced old tool results with a placeholder;
+  `cleared_tool_results` and `tools` name them. `collapse`: the early
+  collapse replaced earlier tool results with their compact form;
+  `collapsed_tool_results`, `tools`, `chars` (the full results) and
+  `kept_chars` (the compact forms) describe it. `tool_calls[].result` and
+  the recorded messages keep the full results in both cases.
 - A compaction of kind `tool_result_cut` records one large tool result.
   `detail` holds `tool`, `tool_call_id`, `mode` (the result mode),
   `action` (`summary`, `preview`, `file` or `cut`), `chars`, `kept_chars`,

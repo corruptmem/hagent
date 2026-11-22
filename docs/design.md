@@ -229,7 +229,7 @@ API keys. An agent with the `manage` group can change the other settings.
 | Review prompt | Optional. The request text of each review turn of this agent (section 14). |
 | Summary instructions | Optional. The instructions of the summary model for this agent (section 13.1). |
 | Workspace quota | Optional. The most data that the analysis workspace of the agent can hold. Not set: the default quota of the settings (section 13.5). |
-| Large tool results | Automatic summaries on (default) or off, and an optional threshold in characters. Not set: the default threshold of the settings (section 13.6). |
+| Large tool results | Automatic summaries on (default) or off, and an optional threshold in characters. Not set: the default threshold of the settings (section 13.6). Early collapse of tool results inside a turn on (default) or off, and the number of newest results that stay in full (default 1). |
 | Sandbox limits | Optional. CPU time, wall time, memory, processes, output and runs per turn of the code sandbox. Each value not set: the default sandbox limits of the settings (section 19.1). |
 
 **Prompt levels.** The review prompt and the summary instructions each have
@@ -1227,9 +1227,11 @@ compaction in three places:
 
 - **Inside an agent turn.** A tool loop can collect large tool results. The
   runtime keeps a large tool result in a workspace file and gives the model
-  a summary (section 13.6). History keeps the full result. When the turn
-  reaches a token limit, a compaction strategy compacts the older part of
-  the turn.
+  a summary (section 13.6). History keeps the full result. Each tool
+  result goes in full to the next model request only. After that, the
+  runtime replaces it once with a fixed compact form (early collapse,
+  section 13.6). When the turn reaches a token limit, a compaction
+  strategy compacts the older part of the turn.
 - **Across turns.** Each agent has one append-only history in epochs (see
   below). When an epoch ends, the summary model in the definition compacts
   it into a summary.
@@ -1795,6 +1797,37 @@ Harness. It has one size band for each way to reduce a result. Each band
 has a `Summarize` action with a custom function, which writes the file and
 builds the text. A `Truncate` at the hard limit is the fallback of each
 band.
+
+**Early collapse.** A long turn (a review can make 60 to 90 model requests)
+sends every earlier tool result again on each request. The input tokens
+then grow with the square of the number of steps. So the runtime collapses
+each tool result once and early. The first model request after a result
+arrives carries it in full. When the result is no longer one of the newest
+`tool_results.keep_full` results (default 1), later requests carry a
+compact form: the tool name, the arguments in short, `ok` or the error
+code, the size, the result file with the read hint (when there is one),
+and the summary block of a large result or else a bounded head of the
+result. The compact form is a pure function of the result and the values
+that the reducer recorded. It uses no new random value. A collapsed result
+never changes again, so the earlier part of the conversation stays
+byte-identical, and the provider prompt cache keeps the prefix. A sliding
+window that rewrites older results on each request would stop the cache
+from working (section 13.2).
+
+The runtime writes the compact forms back to the message history of the
+run, like `ClearToolResults`. So `TieredCompaction` measures the compacted
+context. The tool call records and the recorded messages keep the full
+results. A compaction of kind `in_turn` with the strategy `collapse`
+records the collapsed results and their sizes. Compaction across turns
+(epochs) does not change.
+
+A test with a fake provider and a simulated prefix cache measured a turn
+of 80 steps with results of about 3,500 characters each. Collapse cut the
+sent characters from 11.9 million to 3.2 million and the cache reads by
+75 percent. The cache writes went up by about 20 percent, because each
+result is written once in full and once more in its compact form. Cache
+reads cost 0.1 times the input price and cache writes 1.25 times, so the
+input cost of such a turn falls by about half.
 
 **Trace.** The tool call record keeps the full result. A compaction of kind
 `tool_result_cut` records the action (`summary`, `preview`, `file` or
