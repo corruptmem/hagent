@@ -230,6 +230,7 @@ API keys. An agent with the `manage` group can change the other settings.
 | Summary instructions | Optional. The instructions of the summary model for this agent (section 13.1). |
 | Workspace quota | Optional. The most data that the analysis workspace of the agent can hold. Not set: the default quota of the settings (section 13.5). |
 | Large tool results | Automatic summaries on (default) or off, and an optional threshold in characters. Not set: the default threshold of the settings (section 13.6). |
+| Sandbox limits | Optional. CPU time, wall time, memory, processes, output and runs per turn of the code sandbox. Each value not set: the default sandbox limits of the settings (section 19.1). |
 
 **Prompt levels.** The review prompt and the summary instructions each have
 three levels. The agent definition is the first level. The installation
@@ -306,6 +307,8 @@ agent.
   13.1 and 14). A field that is not set shows the built-in default.
 - The default quota of the agent workspaces (section 13.5).
 - The default summary threshold for large tool results (section 13.6).
+- The default limits of the code sandbox, and the result of its start-up
+  probe (section 19.1).
 
 ### 7.3 Built-in admin agent
 
@@ -477,6 +480,12 @@ states this.
 read (clipped), copy and delete workspace files, and save a text file to a
 knowledge store. It is off by default. It also turns on the `output_file`
 argument of the data tools.
+
+**`sandbox`** — `sandbox.run`: a bash or Python script in the code sandbox,
+on the files of the workspace (section 19.1). It is off by default and needs
+the `workspace` group. A run is a tool call: it counts towards the tool
+call limit of the turn, the trace and the audit log record it with its
+code, and approval rules apply. A test invocation runs no code.
 
 **`ha`** — Home Assistant, at one of four levels:
 
@@ -1820,8 +1829,57 @@ tested the design below in a container with the Supervisor settings.
   workspace backend can wrap the launcher, so that the harness `Shell` and
   `FileSystem` capabilities work on top of it.
 
+**Implementation (task-36).** The code is in `app/src/hagent_app/sandbox/`.
+
+- Outer UID: the user ID of the sandbox processes outside the sandbox. The
+  table `sandbox_uids` gives each agent workspace its own outer UID, from
+  200,001 upwards. The app never gives a UID to a second workspace, also
+  after the agent is deleted. The probe uses UID 200,000.
+- Ownership: the app writes workspace files as root with mode 0600. Before
+  each run, the app gives every entry of the workspace to the outer UID. It
+  follows no symlink. bwrap runs as the outer UID and binds the workspace by
+  its path. So the app adds the search bit for others (not the read bit) to
+  the data folder and to `workspaces/`. bwrap cannot use `--bind-fd`: after
+  `setpriv` the chain cannot open `/proc/self/fd`.
+- No code runs because of a file name: the app copies the code into the
+  private `/tmp` of the sandbox (bwrap `--file`) and starts
+  `python3 -I` or `bash --noprofile --norc` on that copy. `HOME` is `/tmp`.
+  `PYTHONSAFEPATH` and `PYTHONNOUSERSITE` keep workspace files out of
+  `sys.path` for each Python that the code starts.
+- Lock: the run holds the workspace lock from start to end. A tool write
+  and a run of the same workspace never overlap.
+- Quota and entry limit: the file size rlimit is the free quota at the
+  start. While the code runs, the app counts the workspace about every
+  0.5 s and stops the run at the quota or the entry limit. Code can pass a
+  limit between two counts. Then the files stay, the result says so, and
+  new runs and tool writes fail until the agent deletes files. Every walk
+  of the workspace stops at a bound, because code can make many empty
+  files. Hard links: the sandbox sees only its workspace and the read-only
+  root file system, so a link can only point to a file that it can read
+  anyway. The workspace read rules refuse a file with more than one link.
+- Limits: the definition (`sandbox`), else the `sandbox_limits` setting,
+  else the built-in defaults (CPU 30 s, wall 60 s, memory 1024 MiB, 64
+  processes, 32 KiB output per stream, 10 runs per turn). `/tmp` is a 64 MiB
+  tmpfs. The CPU hard limit is one second above the soft limit, so SIGXCPU
+  names the CPU limit. Memory, process and file-size limits make a system
+  call fail; the app finds them in the error text. More output than the
+  limit stops the run.
+- Probe: at start, the app runs `echo` in the sandbox. `GET api/sandbox`,
+  the settings screen and the error of `sandbox.run` show the reason when
+  the sandbox does not work. `python -m hagent_app.sandbox` runs the probe,
+  the isolation checks of the tests and one pandas run in the app
+  container. `mise run smoke-app` runs it in the built image.
+- Seccomp: `app/pyproject.toml` pins pydantic-ai-harness, because the
+  filter is in a private module. A test checks that the filter loads.
+  Without it, no run starts.
+- Not root: in a development run without root, the chain does not change
+  the UID and sets no process limit, because RLIMIT_NPROC would count every
+  process of the user. The status shows `mode` `same_uid`.
+
 The design needs checks on a live HA OS install: user namespaces in the
 kernel, and support for the `userns` AppArmor rule. The spike lists them.
+Checks 1 and 3 passed on HA OS (kernel 6.18). Checks 2 and 4 to 7 wait for
+a live install of the app.
 
 ## 20. Example: a heating agent
 

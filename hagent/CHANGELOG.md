@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Code sandbox: the new `sandbox` tool group runs bash and Python code
+  (pandas, numpy, scipy) on the agent workspace, with no network and a
+  separate user for each workspace. The app ships an AppArmor profile for
+  it. The Settings page shows whether the sandbox works and sets its
+  default limits.
+
 ## 0.2.0
 
 - One append-only history for each agent, in epochs. A change of the base
