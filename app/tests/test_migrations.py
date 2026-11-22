@@ -133,9 +133,33 @@ def test_1131_keeps_backtests_and_cases_and_allows_time_limit(
     )
     with pytest.raises(sqlite3.IntegrityError):
         conn.execute("UPDATE rule_backtests SET status = 'time_limit'")
-    assert migrate(conn) == [1131]
+    # Later migrations run too.
+    assert migrate(conn)[0] == 1131
     assert conn.execute("SELECT COUNT(*) FROM rule_backtest_cases").fetchone()[0] == 1
     conn.execute("UPDATE rule_backtests SET status = 'time_limit'")
     # The cascade still works after the rebuild.
     conn.execute("DELETE FROM rule_backtests WHERE id = 'b1'")
     assert conn.execute("SELECT COUNT(*) FROM rule_backtest_cases").fetchone()[0] == 0
+
+
+def test_1140_adds_the_reasoning_effort_to_old_calls(tmp_path: Path) -> None:
+    """Task-40: older provider calls have no effort and were not sent one."""
+    early = tmp_path / "early"
+    early.mkdir()
+    for item in default_source().iterdir():
+        if item.name.endswith(".sql") and int(item.name[:4]) < 1140:
+            _write(early, item.name, item.read_text())
+    conn = connect(tmp_path / "db.sqlite")
+    migrate(conn, early)
+    conn.execute(
+        "INSERT INTO provider_calls (started_at, finished_at, budget_day,"
+        " provider, call_type, model, status, input_tokens, cache_read_tokens,"
+        " cache_write_tokens, output_tokens, cost_pusd, cost_source, reserved_pusd)"
+        " VALUES ('t', 't', 'd', 'openai', 'chat', 'm', 'ok', 1, 0, 0, 1, 1,"
+        " 'price_table', 1)"
+    )
+    assert 1140 in migrate(conn)
+    row = conn.execute(
+        "SELECT reasoning_effort, reasoning_effort_sent FROM provider_calls"
+    ).fetchone()
+    assert tuple(row) == (None, 0)

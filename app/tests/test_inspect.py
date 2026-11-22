@@ -689,6 +689,40 @@ async def test_a_trace_shows_the_cache_lifetime_of_each_call(
     )
 
 
+async def test_a_trace_shows_the_reasoning_effort_of_each_call(
+    env: Env, api: TestClient[Any, Any]
+) -> None:
+    """Task-40 AC3: the effort of each call and whether the request had it."""
+    agent = await env.h.agent()
+    await env.invocation(agent, _hex("1"), path="agent_turn")
+    meter = _detail_meter(env)
+    inv = current_invocation.set(_hex("1"))
+    try:
+        for effort, sent in (("high", True), ("low", False), (None, False)):
+            spec = CallSpec(
+                agent.id,
+                "openai",
+                "chat",
+                "chat",
+                "openai",
+                reasoning_effort=effort,
+                reasoning_effort_sent=sent,
+            )
+            async with meter.call(spec, CHAT_USAGE) as call:
+                call.complete(CHAT_USAGE)
+    finally:
+        current_invocation.reset(inv)
+
+    _, body = await _get(api, f"/api/inspect/invocations/{_hex('1')}")
+    calls = body["provider_calls"]
+    assert [(c["reasoning_effort"], c["reasoning_effort_sent"]) for c in calls] == [
+        ("high", True),
+        ("low", False),
+        (None, False),
+    ]
+    assert [c["reasoning_tokens"] for c in calls] == [20, 20, 20]
+
+
 async def test_a_trace_shows_tokens_rates_and_cost_by_type(
     env: Env, api: TestClient[Any, Any]
 ) -> None:

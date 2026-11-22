@@ -186,6 +186,9 @@ def _provider_call(row: sqlite3.Row) -> dict[str, Any]:
     says where it comes from. ``cache_lifetime`` is the prompt cache
     lifetime of the call (task-29), or ``None``; ``cache_lifetime_sent``
     says whether the request named it or the provider default applied.
+    ``reasoning_effort`` is the reasoning effort of the model reference
+    (task-40), or ``None``; ``reasoning_effort_sent`` says whether the
+    request carried it.
     """
     tokens = {k: int(row[k]) for k in _TOKENS}
     tokens["uncached_input_tokens"] = uncached_input(
@@ -217,6 +220,8 @@ def _provider_call(row: sqlite3.Row) -> dict[str, Any]:
         "cache_hit_ratio": _ratio(tokens["cache_read_tokens"], tokens["input_tokens"]),
         "cache_lifetime": row["cache_lifetime"],
         "cache_lifetime_sent": bool(row["cache_lifetime_sent"]),
+        "reasoning_effort": row["reasoning_effort"],
+        "reasoning_effort_sent": bool(row["reasoning_effort_sent"]),
         "rates": rates,
         "costs": costs,
         "cost_usd": _usd(row["cost_pusd"]),

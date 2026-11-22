@@ -209,6 +209,86 @@ async def test_unchanged_edit_adds_no_version(api: Api) -> None:
     assert len(api.events) == count
 
 
+def _drop_effort(data: dict[str, Any]) -> dict[str, Any]:
+    """The definition as a client from before task-40 sends it."""
+    data = json.loads(json.dumps(data))
+    for ref in data["models"].values():
+        if isinstance(ref, dict):
+            ref.pop("reasoning_effort", None)
+    return data
+
+
+async def test_a_definition_from_before_reasoning_effort_loads_and_saves_unchanged(
+    api: Api,
+) -> None:
+    """Task-40 AC6: a stored definition without the field loads, and a save
+    of the same definition adds no version."""
+    agent = await api.create(
+        models={
+            "chat": {"provider": "openai", "model": "gpt-5-mini"},
+            "review": {"provider": "openrouter", "model": "x/r"},
+        }
+    )
+    old = _drop_effort(agent["definition"])
+    assert "reasoning_effort" not in json.dumps(old)
+
+    def store_old(conn: Any) -> None:
+        conn.execute(
+            "UPDATE agent_versions SET definition = ? WHERE agent_id = ?",
+            (json.dumps(old), agent["id"]),
+        )
+
+    await api.ctx.db.run(store_old)
+    status, loaded = await api.call("GET", f"/api/agents/{agent['id']}")
+    assert status == 200
+    assert loaded["definition"]["models"]["chat"]["reasoning_effort"] is None
+    assert loaded["definition"]["models"]["review"]["reasoning_effort"] is None
+    # An old client sends no field; a new client sends null. Neither is a change.
+    for body in (old, loaded["definition"]):
+        status, same = await api.call(
+            "PUT",
+            f"/api/agents/{agent['id']}",
+            {"definition": body, "base_version": 1},
+        )
+        assert status == 200, same
+        assert same["version"] == 1
+    status, changed = await api.put(loaded, models__review__reasoning_effort="high")
+    assert status == 200
+    assert changed["version"] == 2
+    assert changed["definition"]["models"]["review"]["reasoning_effort"] == "high"
+
+
+async def test_reasoning_effort_is_validated(api: Api) -> None:
+    """Task-40 AC1: provider-neutral values only, and none on the decision
+    model. The schema describes the field."""
+    agent = await api.create()
+    status, data = await api.put(agent, models__chat__reasoning_effort="extreme")
+    assert status == 422
+    assert ["models", "chat", "reasoning_effort"] in [
+        e["loc"] for e in data["error"]["details"]
+    ]
+    status, data = await api.put(
+        agent,
+        models__decision={
+            "provider": "openai",
+            "model": "gpt-6-luna",
+            "reasoning_effort": "low",
+        },
+    )
+    assert status == 422
+    assert ["models", "decision", "reasoning_effort"] in [
+        e["loc"] for e in data["error"]["details"]
+    ]
+    for value in ("minimal", "low", "medium", "high", None):
+        status, agent = await api.put(agent, models__chat__reasoning_effort=value)
+        assert status == 200, agent
+        assert agent["definition"]["models"]["chat"]["reasoning_effort"] == value
+    status, schema = await api.call("GET", "/api/agents/schema")
+    ref = schema["$defs"]["ModelRef"]["properties"]["reasoning_effort"]
+    assert ref["anyOf"][0]["enum"] == ["minimal", "low", "medium", "high"]
+    assert "reasoning_effort" not in schema["$defs"]["DecisionModelRef"]["properties"]
+
+
 async def test_edit_checks_base_version(api: Api) -> None:
     agent = await api.create()
     _, v2 = await api.put(agent, budget__daily_usd=2)

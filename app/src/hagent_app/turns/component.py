@@ -23,9 +23,30 @@ from hagent_app.turns.summaries import ModelFactory
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
     from hagent_app.providers import ProvidersComponent
+    from hagent_app.providers.chat import MeteredModel
 
 
 _LOG = logging.getLogger(__name__)
+
+
+def provider_chat_model(
+    providers: ProvidersComponent,
+    ref: ModelRef,
+    agent_id: str,
+    cache_lifetime: str | None,
+) -> MeteredModel:
+    """The metered chat model of ``ref``, with its reasoning effort.
+
+    Each model factory of the app uses it, so that chat, review and
+    summary calls send the effort of their model reference.
+    """
+    return providers.chat_model(
+        ref.provider,
+        ref.model,
+        agent_id=agent_id,
+        cache_lifetime=cache_lifetime,
+        reasoning_effort=ref.reasoning_effort,
+    )
 
 
 class TurnsUnavailableError(RuntimeError):
@@ -75,9 +96,7 @@ class TurnsComponent:
     def _chat_model(
         self, ref: ModelRef, agent_id: str, /, *, cache_lifetime: str | None = None
     ) -> Model:
-        return self._providers.chat_model(
-            ref.provider, ref.model, agent_id=agent_id, cache_lifetime=cache_lifetime
-        )
+        return provider_chat_model(self._providers, ref, agent_id, cache_lifetime)
 
     @property
     def runner(self) -> TurnRunner:

@@ -1655,6 +1655,56 @@ async def test_review_turn_cost_and_budget_use_the_review_model(
     assert poor.fake.seen == []
 
 
+async def test_each_turn_kind_sends_the_effort_of_its_model(
+    h: Harness, providers_env: Callable[..., Awaitable[ProvidersEnv]]
+) -> None:
+    """Task-40 AC3: chat turns, review turns and summaries each send the
+    reasoning effort of their model, and the call record names it."""
+    from hagent_app.turns.component import provider_chat_model  # noqa: PLC0415
+    from helpers.fake_providers import Reply, route  # noqa: PLC0415
+
+    env = await providers_env(unknown_price_reserve_usd=0.01)
+    env.fake.reply(route("openai", "/responses"), Reply("chat-openai"))
+
+    def model_for(
+        ref: ModelRef, agent_id: str, /, *, cache_lifetime: str | None = None
+    ) -> Model:
+        return provider_chat_model(env.component, ref, agent_id, cache_lifetime)
+
+    run = TurnRunner(lambda: h.executor, TurnHistory(h.db), model_for, TurnsConfig())
+    models = {
+        "chat": {"provider": "openai", "model": "gpt-5.4", "reasoning_effort": "low"},
+        "review": {
+            "provider": "openai",
+            "model": "gpt-5.4",
+            "reasoning_effort": "high",
+        },
+        "summary": {
+            "provider": "openai",
+            "model": "gpt-5.4",
+            "reasoning_effort": "minimal",
+        },
+    }
+    agent = await make_agent(h, models=models)
+    assert (await run.run_turn(agent, TurnInput("invoke", now=NOW))).ok
+    assert (await run.run_turn(agent, TurnInput("review", now=NOW))).ok
+    await run.start_epoch(agent)
+    rows = await env.calls()
+    efforts = [(r["purpose"], r["reasoning_effort"]) for r in rows]
+    assert efforts == [("turn", "low"), ("review", "high"), ("summary", "minimal")]
+    assert all(r["reasoning_effort_sent"] == 1 for r in rows)
+    sent = [s.body["reasoning"]["effort"] for s in env.fake.seen]
+    assert sent == ["low", "high", "minimal"]
+
+    # A summary model that is not set is the chat model with its effort.
+    plain = await make_agent(
+        h, name="Plain", models={"chat": models["chat"], "review": models["review"]}
+    )
+    assert (await run.run_turn(plain, TurnInput("invoke", now=NOW))).ok
+    await run.start_epoch(plain)
+    assert env.fake.seen[-1].body["reasoning"]["effort"] == "low"
+
+
 async def test_the_epoch_summary_uses_the_effective_instructions(h: Harness) -> None:
     """Task-26 AC4, AC6, AC10: agent, settings, default; the limit stays."""
     from hagent_app.agents.prompts import DEFAULT_SUMMARY_INSTRUCTIONS  # noqa: PLC0415

@@ -3,8 +3,8 @@
 ``ProvidersComponent`` builds the price table, the meter and the adapters on
 start. Other components use it for model calls:
 
-- ``chat_model(provider, model, agent_id=..., cache_lifetime=...)`` returns
-  a metered Pydantic AI chat model.
+- ``chat_model(provider, model, agent_id=..., cache_lifetime=...,
+  reasoning_effort=...)`` returns a metered Pydantic AI chat model.
 - ``cache_table`` is the prompt cache lifetime table (``cache.py``).
 - ``decisions.decide(request, agent_id=...)`` sends a decision request.
 - ``embeddings.embed(provider, model, texts, agent_id=...)`` creates
@@ -49,6 +49,7 @@ from hagent_app.providers.openrouter_prices import (
     load_stored,
 )
 from hagent_app.providers.prices import PriceTable
+from hagent_app.providers.reasoning import effort_applies, reasoning_settings
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -223,6 +224,7 @@ class ProvidersComponent:
         *,
         agent_id: str | None,
         cache_lifetime: str | None = None,
+        reasoning_effort: str | None = None,
     ) -> MeteredModel:
         """A metered chat model. Charge its cost to ``agent_id``.
 
@@ -231,6 +233,10 @@ class ProvidersComponent:
         does not support is not sent: the call then uses the provider
         default. So the summary model and the review model use the lifetime
         of the chat model where they support it.
+
+        ``reasoning_effort`` is the reasoning effort of the model reference
+        (``reasoning.py``). ``None`` sends nothing. The meter records the
+        effort and whether the request carries it.
         """
         if self._config is None or self._keys is None or self._client is None:
             raise NotStartedError(self.name)
@@ -244,7 +250,10 @@ class ProvidersComponent:
                 model,
                 cache_lifetime,
             )
-        settings = self.cache_table.settings_for(provider, model, use)
+        settings = {
+            **self.cache_table.settings_for(provider, model, use),
+            **reasoning_settings(reasoning_effort),
+        }
         inner = build_chat_model(
             provider,
             model,
@@ -260,6 +269,9 @@ class ProvidersComponent:
             agent_id=agent_id,
             max_output_tokens=self._config.chat_max_output_tokens,
             cache=use,
+            reasoning_effort=reasoning_effort,
+            reasoning_effort_sent=reasoning_effort is not None
+            and effort_applies(inner),
         )
 
 

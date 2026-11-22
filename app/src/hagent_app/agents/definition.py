@@ -26,6 +26,7 @@ from pydantic import (
 
 from hagent_app.agents.prompts import MAX_PROMPT_CHARS
 from hagent_app.providers.cache import CacheLifetime
+from hagent_app.providers.reasoning import ReasoningEffort
 
 # Patterns. HA object IDs use lower-case letters, digits and underscores.
 _ENTITY_ID = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
@@ -141,11 +142,26 @@ class _Model(BaseModel):
 # ---------------------------------------------------------------- models
 
 
-class ModelRef(_Model):
-    """A model and its provider (design section 16)."""
+class DecisionModelRef(_Model):
+    """A decision model and its provider (design section 10.3).
+
+    It takes no reasoning effort: the decision endpoints have no such
+    parameter.
+    """
 
     provider: Literal["openai", "openrouter"]
     model: ModelName
+
+
+class ModelRef(DecisionModelRef):
+    """A chat model and its provider (design section 16).
+
+    ``reasoning_effort`` is the reasoning effort of the calls to the model
+    (``providers/reasoning.py``). ``None`` sends nothing, so the provider
+    default applies.
+    """
+
+    reasoning_effort: ReasoningEffort | None = None
 
 
 class Models(_Model):
@@ -161,10 +177,14 @@ class Models(_Model):
     provider default. The summary and review models use it where they
     support it. The agents service checks it against the lifetime table at
     save, because the table can change.
+
+    A summary or review model that is not set is the chat model with its
+    reasoning effort. The decision model takes no reasoning effort
+    (``DecisionModelRef``).
     """
 
     chat: ModelRef
-    decision: ModelRef | None = None
+    decision: DecisionModelRef | None = None
     summary: ModelRef | None = None
     review: ModelRef | None = None
     cache_lifetime: CacheLifetime | None = None

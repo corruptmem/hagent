@@ -47,7 +47,7 @@ class ModelFactory(Protocol):
 
     ``cache_lifetime`` is the prompt cache lifetime of the agent definition
     (``models.cache_lifetime``). The factory sends it only to a model that
-    supports it.
+    supports it. The factory sends the ``reasoning_effort`` of ``ref``.
     """
 
     def __call__(

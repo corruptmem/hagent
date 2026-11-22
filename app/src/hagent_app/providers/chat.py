@@ -24,6 +24,10 @@ in the model settings of the wrapped model, and gives the ``CacheUse`` to
 provider default that needs cache markers (Anthropic) counts only for a
 request with markers: the unified ``cache`` setting (the ``Caching``
 capability), a provider cache setting, or a ``CachePoint`` in the messages.
+
+``reasoning_effort`` is the reasoning effort of the model reference
+(``reasoning.py``). ``reasoning_effort_sent`` is true when the requests
+carry it. The meter records both for each request.
 """
 
 from __future__ import annotations
@@ -174,8 +178,12 @@ class MeteredModel(WrapperModel):
         agent_id: str | None,
         max_output_tokens: int,
         cache: CacheUse | None = None,
+        reasoning_effort: str | None = None,
+        reasoning_effort_sent: bool = False,
     ) -> None:
         super().__init__(wrapped)
+        self.reasoning_effort = reasoning_effort
+        self.reasoning_effort_sent = reasoning_effort_sent
         self._meter = meter
         self._vendor: Provider = provider
         self._agent_id = agent_id
@@ -192,6 +200,8 @@ class MeteredModel(WrapperModel):
             self.wrapped.model_name,
             self._vendor,
             cache=self._cache_for(messages, model_settings),
+            reasoning_effort=self.reasoning_effort,
+            reasoning_effort_sent=self.reasoning_effort_sent,
         )
 
     def _cache_for(

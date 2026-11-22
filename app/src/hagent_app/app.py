@@ -91,6 +91,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     from hagent_app.scheduler import SchedulerComponent  # noqa: PLC0415 - import cycle
     from hagent_app.settings import SettingsComponent  # noqa: PLC0415 - import cycle
     from hagent_app.turns import TurnsComponent  # noqa: PLC0415 - import cycle
+    from hagent_app.turns.component import (  # noqa: PLC0415 - import cycle
+        provider_chat_model,
+    )
     from hagent_app.workspace import (  # noqa: PLC0415 - import cycle
         WorkspacesComponent,
     )
@@ -146,8 +149,8 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     http.add_routes(builtin.routes())
     # Chat models retry a failed request with backoff (design section 18).
     models = RetryingChatModels(
-        lambda ref, agent_id, cache_lifetime: providers.chat_model(
-            ref.provider, ref.model, agent_id=agent_id, cache_lifetime=cache_lifetime
+        lambda ref, agent_id, cache_lifetime: provider_chat_model(
+            providers, ref, agent_id, cache_lifetime
         )
     )
     # TurnsComponent plugs its history into tools.history.

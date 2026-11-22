@@ -5,7 +5,8 @@
     "models": {
       "chat": {
         "provider": "openai",
-        "model": "gpt-5-mini"
+        "model": "gpt-5-mini",
+        "reasoning_effort": null
       },
       "decision": null,
       "summary": null,

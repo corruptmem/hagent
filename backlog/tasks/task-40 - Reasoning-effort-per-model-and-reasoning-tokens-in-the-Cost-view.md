@@ -1,9 +1,11 @@
 ---
 id: TASK-40
 title: Reasoning effort per model and reasoning tokens in the Cost view
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-11-22 12:48'
+updated_date: '2026-11-22 12:53'
 labels:
   - feature
 dependencies: []
@@ -26,3 +28,15 @@ Agent definitions name each model as provider and model only, so every call uses
 - [ ] #5 The Cost view shows reasoning tokens per agent and per day next to output tokens
 - [ ] #6 An existing definition without the field loads and saves unchanged (no migration of stored definitions needed, or a tested migration if one is)
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Add ReasoningEffort (minimal, low, medium, high) in providers/reasoning.py. Add optional ModelRef.reasoning_effort. Reject it on models.decision (the decision endpoints take no effort).
+2. ProvidersComponent.chat_model takes reasoning_effort. It merges the Pydantic AI unified 'thinking' setting into the model settings. Pydantic AI maps it to OpenAI Responses reasoning.effort and to OpenRouter reasoning.effort. It drops it for an OpenAI model without reasoning support.
+3. Pass ref.reasoning_effort in the model factories (app.py, TurnsComponent). Chat, review and summary calls all use them.
+4. Migration 1140: provider_calls.reasoning_effort and reasoning_effort_sent. MeteredModel records both. The trace API returns them.
+5. Tests: request shapes for both providers through MeteredModel and an Agent, unset sends no effort, non-reasoning model, trace record, factory threading, decision rejection, old stored definition round trip.
+6. Frontend: effort select per chat, summary and review model, help text, fixture. Trace shows the effort. Cost view gets a reasoning tokens column.
+7. docs/design.md, docs/api.md. Merge impl2, mise run check.
+<!-- SECTION:PLAN:END -->

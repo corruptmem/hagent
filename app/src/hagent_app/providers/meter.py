@@ -88,6 +88,9 @@ class CallSpec:
     ``prices``). ``purpose`` says why the app makes the call. ``None``
     takes ``current_purpose``. ``cache`` is the prompt cache lifetime of the
     call (``cache.py``). The price table uses it for the cache-write rate.
+    ``reasoning_effort`` is the reasoning effort of the model reference
+    (``reasoning.py``), and ``reasoning_effort_sent`` is true when the
+    request carries it.
     """
 
     agent_id: str | None
@@ -97,6 +100,8 @@ class CallSpec:
     price_provider: str
     purpose: str | None = None
     cache: CacheUse | None = None
+    reasoning_effort: str | None = None
+    reasoning_effort_sent: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -386,6 +391,8 @@ class Meter:
             *rate_columns,
             None if spec.cache is None else spec.cache.lifetime,
             int(spec.cache is not None and spec.cache.sent),
+            spec.reasoning_effort,
+            int(spec.reasoning_effort_sent),
         )
         reservation_id = call.reservation.id
 
@@ -406,9 +413,9 @@ _INSERT_CALL = (
     " computed_cost_pusd, provider_cost_pusd, drift, price_source, price_version,"
     " reserved_pusd, invocation_id, reasoning_tokens, purpose, input_rate_pusd,"
     " cache_read_rate_pusd, cache_write_rate_pusd, output_rate_pusd,"
-    " cache_lifetime, cache_lifetime_sent)"
+    " cache_lifetime, cache_lifetime_sent, reasoning_effort, reasoning_effort_sent)"
     " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
-    " ?, ?, ?, ?, ?, ?, ?, ?)"
+    " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 )
 
 
