@@ -85,7 +85,7 @@ export function FolderTable<E, S extends string>({
   onSort: (column: S) => void;
   rowKey: (entry: E, index: number) => string;
   isSelected: (entry: E) => boolean;
-  actions?: (entry: E) => ReactNode;
+  actions?: ((entry: E) => ReactNode) | undefined;
   group?:
     { key: (entry: E) => string; label: (entry: E) => ReactNode } | undefined;
 }) {

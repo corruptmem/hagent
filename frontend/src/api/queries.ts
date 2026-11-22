@@ -5,6 +5,7 @@ import type {
   InvocationPage,
   InvocationSummaryParams,
   SortOrder,
+  StoreFolderSort,
   WorkspaceSort,
 } from "./types";
 
@@ -31,6 +32,8 @@ export const keys = {
   stores: ["knowledge", "stores"] as const,
   store: (id: string) => ["knowledge", "stores", id] as const,
   items: (id: string) => ["knowledge", "stores", id, "items"] as const,
+  storeFolder: (id: string, path: string, sort: string, order: string) =>
+    ["knowledge", "stores", id, "folder", path, sort, order] as const,
   item: (id: string, path: string, section: string) =>
     ["knowledge", "stores", id, "item", path, section] as const,
   history: (id: string, path: string) =>
@@ -186,6 +189,30 @@ export const storeQuery = (id: string) =>
 
 export const itemsQuery = (id: string) =>
   queryOptions({ queryKey: keys.items(id), queryFn: () => api.listItems(id) });
+
+/** The page size of a store folder. */
+export const STORE_FOLDER_PAGE = 200;
+
+/** The pages of one store folder. The keys stay below the store, so the
+ * mutations and the change events refresh them. */
+export const storeFolderQuery = (
+  id: string,
+  path: string,
+  sort: StoreFolderSort,
+  order: SortOrder,
+) =>
+  infiniteQueryOptions({
+    queryKey: keys.storeFolder(id, path, sort, order),
+    queryFn: ({ pageParam }) =>
+      api.getStoreFolder(id, path, {
+        sort,
+        order,
+        offset: pageParam,
+        limit: STORE_FOLDER_PAGE,
+      }),
+    initialPageParam: 0,
+    getNextPageParam: (last) => last.next_offset ?? undefined,
+  });
 
 export const itemQuery = (id: string, path: string, section = "") =>
   queryOptions({

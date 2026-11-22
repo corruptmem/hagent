@@ -1259,10 +1259,6 @@ summary {
 
 /* ------------------------------------------------------------ Misc */
 
-.item-panel h2 {
-  margin: 0;
-}
-
 .knowledge .table-wrap {
   margin-bottom: var(--hg-space-2);
 }
@@ -1990,6 +1986,44 @@ summary {
     display: block;
     margin-left: 0;
   }
+}
+
+/* The knowledge item preview in the shared explorer (task-49). */
+.ws .item-actions,
+.ws .item-nav,
+.ws .item-parts,
+.ws .item-pages {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hg-space-2);
+}
+
+.ws .item-actions,
+.ws .item-nav {
+  margin: var(--hg-space-2) 0;
+}
+
+.ws .item-nav select {
+  max-width: 100%;
+}
+
+.ws .item-editor textarea {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.ws .item-history {
+  margin-top: var(--hg-space-3);
+}
+
+.ws .item-history > summary {
+  cursor: pointer;
+  font-weight: var(--hg-font-weight-medium);
+}
+
+.ws .store-items > .toolbar {
+  position: static;
 }
 
 .ws .ws-quota-partial {

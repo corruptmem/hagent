@@ -1,7 +1,15 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import type { Item, ItemContent, ItemVersion, Store } from "../../api/types";
+import type {
+  Item,
+  ItemContent,
+  ItemVersion,
+  Store,
+  StoreFolder,
+  StoreFolderEntry,
+  StoreFolderSort,
+} from "../../api/types";
 import { AGENT_ID, STORE_ID, fakeApi, type Call } from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
 import { FakeWebSocket } from "../../test/setup";
@@ -116,8 +124,97 @@ function content(item: Item, text: string, extra = {}): ItemContent {
 const ok = (body: unknown, status = 200) => ({ status, body });
 const notFound = { status: 404, body: { error: { code: "not_found" } } };
 
+/**
+ * The folder route of the fake store (docs/api.md, "List one folder of a
+ * store"). It groups, sorts and pages on the "server", as the app does.
+ */
+function listFolder(items: Item[], url: URL): StoreFolder {
+  const rest = url.pathname.slice(`${BASE}/folders`.length);
+  const path = rest
+    .split("/")
+    .slice(1)
+    .map((p) => decodeURIComponent(p))
+    .join("/");
+  const q = url.searchParams;
+  const sort = (q.get("sort") ?? "name") as StoreFolderSort;
+  const order = (q.get("order") ?? "asc") as "asc" | "desc";
+  const offset = Number(q.get("offset") ?? 0);
+  const limit = Number(q.get("limit") ?? 200);
+  const prefix = path ? `${path.toLowerCase()}/` : "";
+  const dirs = new Map<string, StoreFolderEntry>();
+  const files: StoreFolderEntry[] = [];
+  let below = 0;
+  for (const item of items) {
+    if (!item.path.toLowerCase().startsWith(prefix)) continue;
+    below += 1;
+    const tail = item.path.slice(prefix.length);
+    const cut = tail.indexOf("/");
+    if (cut < 0) {
+      files.push({ ...item, name: tail });
+      continue;
+    }
+    const name = tail.slice(0, cut);
+    const dir = dirs.get(name.toLowerCase()) ?? {
+      name,
+      path: item.path.slice(0, prefix.length + cut),
+      kind: "dir" as const,
+      size: 0,
+      version: null,
+      updated_at: item.updated_at,
+      updated_by_agent_id: null,
+      entries: 0,
+      total_bytes: 0,
+    };
+    dir.entries = (dir.entries ?? 0) + 1;
+    dir.total_bytes = (dir.total_bytes ?? 0) + item.size;
+    dirs.set(name.toLowerCase(), dir);
+  }
+  const value = (e: StoreFolderEntry): string | number =>
+    sort === "size"
+      ? (e.total_bytes ?? e.size)
+      : sort === "version"
+        ? (e.version ?? 0)
+        : sort === "kind"
+          ? e.kind
+          : sort === "updated"
+            ? e.updated_at
+            : sort === "updated_by"
+              ? (e.updated_by_agent_id ?? "")
+              : e.name.toLowerCase();
+  const compare = (a: StoreFolderEntry, b: StoreFolderEntry) => {
+    const x = value(a);
+    const y = value(b);
+    const cmp =
+      x < y
+        ? -1
+        : x > y
+          ? 1
+          : a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+    return order === "desc" ? -cmp : cmp;
+  };
+  const all = [...[...dirs.values()].sort(compare), ...files.sort(compare)];
+  const page = all.slice(offset, offset + limit);
+  const end = offset + page.length;
+  return {
+    path,
+    entries: page,
+    count: all.length,
+    folders: dirs.size,
+    items: below,
+    offset,
+    limit,
+    sort,
+    order,
+    truncated: end < all.length,
+    next_offset: end < all.length ? end : null,
+  };
+}
+
 /** A fake knowledge API. `extra` answers first. */
-function knowledgeApi(extra: (call: Call) => unknown = () => undefined) {
+function knowledgeApi(
+  extra: (call: Call) => unknown = () => undefined,
+  items: () => Item[] = () => ITEMS,
+) {
   return fakeApi((call) => {
     const special = extra(call);
     if (special) return special as { status: number; body: unknown };
@@ -126,7 +223,9 @@ function knowledgeApi(extra: (call: Call) => unknown = () => undefined) {
       return ok({ stores: [makeStore(), PRIVATE] });
     if (method === "GET" && path === BASE) return ok(makeStore());
     if (method === "GET" && path === `${BASE}/items`)
-      return ok({ items: ITEMS });
+      return ok({ items: items() });
+    if (method === "GET" && path.startsWith(`${BASE}/folders`))
+      return ok(listFolder(items(), new URL(path, "http://x")));
     if (method === "GET" && path === `${BASE}/items/MAIN.md`)
       return ok(content(must(ITEMS[0]), "# Main\nThe boiler."));
     if (method === "GET" && path === `${BASE}/items/boiler.pdf`)
@@ -321,7 +420,7 @@ describe("store view", () => {
     await userEvent.click(
       within(panel).getByRole("button", { name: "Delete" }),
     );
-    const dialog = within(panel).getByRole("dialog", { name: "Delete item" });
+    const dialog = screen.getByRole("dialog", { name: "Delete item" });
     expect(dialog).toHaveTextContent("cannot be restored");
     await userEvent.click(
       within(dialog).getByRole("button", { name: "Delete item" }),
@@ -356,9 +455,14 @@ describe("store view", () => {
     });
     await openStore();
     await userEvent.click(
-      await screen.findByRole("button", { name: "MAIN.md" }),
+      await screen.findByRole("button", { name: "Preview MAIN.md" }),
     );
     const panel = await screen.findByRole("region", { name: "Item MAIN.md" });
+    // The preview renders the Markdown; Edit opens the editor.
+    expect(
+      await within(panel).findByRole("heading", { name: "Main" }),
+    ).toBeInTheDocument();
+    await userEvent.click(within(panel).getByRole("button", { name: "Edit" }));
     const editor = await within(panel).findByLabelText("File content");
     expect(editor).toHaveValue("# Main\nThe boiler.");
     await userEvent.type(editor, " New.");
@@ -373,7 +477,12 @@ describe("store view", () => {
       });
     });
 
+    // The save closes the editor.
+    await waitFor(() => {
+      expect(within(panel).queryByLabelText("File content")).toBeNull();
+    });
     conflict = true;
+    await userEvent.click(within(panel).getByRole("button", { name: "Edit" }));
     await userEvent.type(
       await within(panel).findByLabelText("File content"),
       "!",
@@ -381,11 +490,26 @@ describe("store view", () => {
     await userEvent.click(
       within(panel).getByRole("button", { name: "Save file" }),
     );
-    expect(
-      await within(panel).findByRole("button", {
-        name: "Load the current version",
-      }),
-    ).toBeInTheDocument();
+    const reload = await within(panel).findByRole("button", {
+      name: "Load the current version",
+    });
+    expect(within(panel).getByRole("alert")).toHaveTextContent(
+      "Your change is not saved",
+    );
+    // The editor keeps the draft until the person loads the current version.
+    expect(within(panel).getByLabelText("File content")).toHaveValue(
+      "# Main\nThe boiler.!",
+    );
+    const reads = () =>
+      api.calls.filter((c) => c.path === `${BASE}/items/MAIN.md`).length;
+    const before = reads();
+    await userEvent.click(reload);
+    await waitFor(() => {
+      expect(reads()).toBeGreaterThan(before);
+    });
+    await waitFor(() => {
+      expect(within(panel).queryByLabelText("File content")).toBeNull();
+    });
   });
 
   it("encodes each part of a path", async () => {
@@ -396,17 +520,26 @@ describe("store view", () => {
     );
     await openStore();
     await userEvent.click(
-      await screen.findByRole("button", { name: "notes/living room.md" }),
+      await screen.findByRole("button", { name: "Open notes" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: "Preview notes/living room.md",
+      }),
     );
     const panel = await screen.findByRole("region", {
       name: "Item notes/living room.md",
     });
-    expect(await within(panel).findByLabelText("File content")).toHaveValue(
-      "Sofa",
-    );
-    expect(api.calls.map((c) => c.path)).toContain(
-      `${BASE}/history/notes/living%20room.md`,
-    );
+    expect(await within(panel).findByText("Sofa")).toBeInTheDocument();
+    await userEvent.click(within(panel).getByText("History"));
+    await waitFor(() => {
+      expect(api.calls.map((c) => c.path)).toContain(
+        `${BASE}/history/notes/living%20room.md`,
+      );
+    });
+    expect(
+      api.calls.some((c) => c.path.startsWith(`${BASE}/folders/notes?`)),
+    ).toBe(true);
   });
 
   it("does not edit a file that arrives in parts", async () => {
@@ -424,15 +557,16 @@ describe("store view", () => {
     );
     await openStore();
     await userEvent.click(
-      await screen.findByRole("button", { name: "MAIN.md" }),
+      await screen.findByRole("button", { name: "Preview MAIN.md" }),
     );
     const panel = await screen.findByRole("region", { name: "Item MAIN.md" });
     expect(await within(panel).findByText("part one text")).toBeInTheDocument();
     expect(within(panel).queryByLabelText("File content")).toBeNull();
+    expect(within(panel).queryByRole("button", { name: "Edit" })).toBeNull();
     expect(
       within(panel).queryByRole("button", { name: "Save file" }),
     ).toBeNull();
-    expect(panel).toHaveTextContent("This item has 3 parts");
+    expect(panel).toHaveTextContent("The preview shows part 1 of 3");
   });
 
   it("shows an earlier version and restores it", async () => {
@@ -445,9 +579,10 @@ describe("store view", () => {
     });
     await openStore();
     await userEvent.click(
-      await screen.findByRole("button", { name: "MAIN.md" }),
+      await screen.findByRole("button", { name: "Preview MAIN.md" }),
     );
     const panel = await screen.findByRole("region", { name: "Item MAIN.md" });
+    await userEvent.click(await within(panel).findByText("History"));
     // The current version cannot be restored; the earlier one can.
     await within(panel).findByRole("button", { name: "View 3" });
     expect(
@@ -483,9 +618,26 @@ describe("store view", () => {
         return ok({ store_id: SHARED_ID, path: "rooms.md", version: 3 });
       return undefined;
     });
-    await openStore();
-    await userEvent.type(screen.getByLabelText("Path to open"), "rooms.md");
+    const { router } = renderApp(`/knowledge/${SHARED_ID}`);
+    await screen.findByRole("heading", { name: "heating" });
+    await userEvent.type(screen.getByLabelText("Path to open"), "old/rooms.md");
     await userEvent.click(screen.getByRole("button", { name: "Open" }));
+    expect(router.state.location.search).toEqual({
+      path: "old",
+      file: "old/rooms.md",
+    });
+    await userEvent.click(
+      within(screen.getByRole("navigation", { name: "Breadcrumbs" })).getByRole(
+        "button",
+        { name: "heating" },
+      ),
+    );
+    // A deep link opens the same path.
+    await router.navigate({
+      to: "/knowledge/$storeId",
+      params: { storeId: SHARED_ID },
+      search: { file: "rooms.md" },
+    });
     const panel = await screen.findByRole("region", { name: "Item rooms.md" });
     expect(
       await within(panel).findByText(/This path has no item now/),
@@ -508,13 +660,18 @@ describe("store view", () => {
   it("creates a file", async () => {
     const api = knowledgeApi((call) =>
       call.method === "PUT"
-        ? ok({ store_id: SHARED_ID, path: "rooms.md", version: 1 })
+        ? ok({ store_id: SHARED_ID, path: "notes/rooms.md", version: 1 })
         : undefined,
     );
-    await openStore();
+    const { router } = renderApp(`/knowledge/${SHARED_ID}?path=notes`);
+    await screen.findByRole("heading", { name: "heating" });
     await userEvent.click(screen.getByRole("button", { name: "New file" }));
     const form = screen.getByRole("form", { name: "New file" });
-    await userEvent.type(within(form).getByLabelText("Path"), "rooms.md");
+    // The path starts with the open folder.
+    const pathField = within(form).getByLabelText("Path");
+    expect(pathField).toHaveValue("notes/");
+    expect(pathField).toHaveAccessibleDescription(/open folder notes\//);
+    await userEvent.type(pathField, "rooms.md");
     await userEvent.type(
       within(form).getByLabelText("Content (Markdown)"),
       "Rooms",
@@ -525,9 +682,471 @@ describe("store view", () => {
     await waitFor(() => {
       expect(api.calls).toContainEqual({
         method: "PUT",
-        path: `${BASE}/files/rooms.md`,
+        path: `${BASE}/files/notes/rooms.md`,
         body: { content: "Rooms" },
       });
     });
+    await waitFor(() => {
+      expect(router.state.location.search).toEqual({
+        path: "notes",
+        file: "notes/rooms.md",
+      });
+    });
+  });
+});
+
+// ------------------------------------------------- the store explorer
+
+/** Many items: 3000 log files in one folder and 400 folders of notes. */
+function manyItems(): Item[] {
+  const items: Item[] = [];
+  for (let i = 0; i < 3000; i += 1)
+    items.push({
+      path: `log/${String(i).padStart(5, "0")}.md`,
+      kind: "file",
+      version: 1 + (i % 7),
+      size: 100 + i,
+      updated_at: NOW,
+      updated_by_agent_id: i % 2 ? AGENT_ID : null,
+    });
+  for (let i = 0; i < 400; i += 1)
+    items.push({
+      path: `rooms/room ${String(i).padStart(3, "0")}/notes.md`,
+      kind: "file",
+      version: 1,
+      size: 10,
+      updated_at: NOW,
+      updated_by_agent_id: null,
+    });
+  return [...ITEMS, ...items];
+}
+
+const folderTable = () =>
+  screen.findByRole("table", { name: "Folder contents" });
+
+describe("store explorer", () => {
+  it("shows folders from item paths with the tree and the breadcrumbs", async () => {
+    const api = knowledgeApi();
+    const { router } = renderApp(`/knowledge/${SHARED_ID}`);
+    const table = await folderTable();
+    const rows = within(table).getAllByRole("row");
+    // Header, then the folder first, then the items.
+    expect(rows[1]).toHaveTextContent("notes/");
+    expect(rows[1]).toHaveTextContent("folder");
+    expect(rows[1]).toHaveTextContent("1 item");
+    expect(rows[2]).toHaveTextContent("boiler.pdf");
+    expect(rows[2]).toHaveTextContent("document (3 pages)");
+    expect(rows[2]).toHaveTextContent("a user");
+    expect(rows[3]).toHaveTextContent("MAIN.md");
+    expect(rows[3]).toHaveTextContent("Test agent");
+    // The store view does not load every item.
+    expect(api.calls.some((c) => c.path === `${BASE}/items`)).toBe(false);
+
+    const tree = screen.getByRole("navigation", { name: "Folders" });
+    await userEvent.click(
+      await within(tree).findByRole("button", { name: "notes" }),
+    );
+    expect(router.state.location.search).toEqual({ path: "notes" });
+    expect(
+      await within(await folderTable()).findByRole("button", {
+        name: "Preview notes/living room.md",
+      }),
+    ).toBeInTheDocument();
+    const crumbs = screen.getByRole("navigation", { name: "Breadcrumbs" });
+    expect(within(crumbs).getByText("notes")).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    await userEvent.click(
+      within(crumbs).getByRole("button", { name: "heating" }),
+    );
+    expect(router.state.location.search).toEqual({});
+  });
+
+  it("opens a deep link to a folder and an item", async () => {
+    knowledgeApi((call) =>
+      call.path === `${BASE}/items/notes/living%20room.md`
+        ? ok(content(must(ITEMS[2]), "Sofa"))
+        : undefined,
+    );
+    renderApp(
+      `/knowledge/${SHARED_ID}?path=notes&file=${encodeURIComponent("notes/living room.md")}`,
+    );
+    const panel = await screen.findByRole("region", {
+      name: "Item notes/living room.md",
+    });
+    expect(await within(panel).findByText("Sofa")).toBeInTheDocument();
+    const row = within(await folderTable())
+      .getByRole("button", { name: "Preview notes/living room.md" })
+      .closest("tr");
+    expect(row).toHaveClass("selected");
+  });
+
+  it("sorts on the server and marks the sorted column", async () => {
+    const api = knowledgeApi();
+    renderApp(`/knowledge/${SHARED_ID}`);
+    const table = await folderTable();
+    await userEvent.click(within(table).getByRole("button", { name: /^Size/ }));
+    await waitFor(() => {
+      expect(
+        api.calls.some(
+          (c) =>
+            c.path.startsWith(`${BASE}/folders?`) &&
+            c.path.includes("sort=size&order=desc"),
+        ),
+      ).toBe(true);
+    });
+    const header = within(await folderTable())
+      .getByRole("button", { name: /^Size/ })
+      .closest("th");
+    expect(header).toHaveAttribute("aria-sort", "descending");
+    await waitFor(() => {
+      const rows = within(
+        screen.getByRole("table", { name: "Folder contents" }),
+      ).getAllByRole("row");
+      expect(rows[2]).toHaveTextContent("boiler.pdf");
+    });
+    for (const name of [/^Kind/, /^Version/, /^Changed/, /^By/]) {
+      await userEvent.click(
+        within(await folderTable()).getByRole("button", { name }),
+      );
+    }
+    expect(
+      api.calls.some((c) => c.path.includes("sort=updated_by&order=asc")),
+    ).toBe(false);
+    expect(
+      api.calls.some((c) => c.path.includes("sort=updated_by&order=desc")),
+    ).toBe(true);
+    expect(api.calls.some((c) => c.path.includes("sort=kind&order=asc"))).toBe(
+      true,
+    );
+  });
+
+  it("pages a folder with thousands of items and a tree of 400 folders", async () => {
+    const api = knowledgeApi(undefined, manyItems);
+    renderApp(`/knowledge/${SHARED_ID}?path=log`);
+    const table = await folderTable();
+    // One page of 200 rows plus the header.
+    expect(within(table).getAllByRole("row")).toHaveLength(201);
+    expect(screen.getByText(/shows 200 of 3000 entries/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await waitFor(() => {
+      expect(
+        within(
+          screen.getByRole("table", { name: "Folder contents" }),
+        ).getAllByRole("row"),
+      ).toHaveLength(401);
+    });
+    expect(
+      api.calls.some(
+        (c) =>
+          c.path.includes("/folders/log?") && c.path.includes("offset=200"),
+      ),
+    ).toBe(true);
+    // Each request asks for one page only.
+    for (const c of api.calls.filter((x) => x.path.includes("/folders")))
+      expect(c.path).toContain("limit=200");
+
+    const tree = screen.getByRole("navigation", { name: "Folders" });
+    await userEvent.click(
+      await within(tree).findByRole("button", { name: "Expand rooms" }),
+    );
+    expect(
+      await within(tree).findByRole("button", { name: "room 000" }),
+    ).toBeInTheDocument();
+    // The tree shows the first page of folders and says that more exist.
+    expect(
+      within(tree).getAllByRole("button", { name: /^room / }),
+    ).toHaveLength(200);
+    expect(tree).toHaveTextContent("more sub-folders");
+  });
+
+  it("shows a folder and a file with the same name in one folder", async () => {
+    knowledgeApi(undefined, () => [
+      ...ITEMS,
+      {
+        path: "notes",
+        kind: "file",
+        version: 1,
+        size: 3,
+        updated_at: NOW,
+        updated_by_agent_id: null,
+      },
+    ]);
+    renderApp(`/knowledge/${SHARED_ID}`);
+    const table = await folderTable();
+    expect(
+      within(table).getByRole("button", { name: "Open notes" }),
+    ).toBeInTheDocument();
+    expect(
+      within(table).getByRole("button", { name: "Preview notes" }),
+    ).toBeInTheDocument();
+  });
+
+  it("renders agent Markdown as elements and never as HTML", async () => {
+    knowledgeApi((call) =>
+      call.path === `${BASE}/items/MAIN.md`
+        ? ok(
+            content(
+              must(ITEMS[0]),
+              '# Title\n\n<img src=x onerror="alert(1)">\n\n[bad](javascript:alert(1)) and [good](https://example.com)',
+            ),
+          )
+        : undefined,
+    );
+    renderApp(`/knowledge/${SHARED_ID}?file=MAIN.md`);
+    const panel = await screen.findByRole("region", { name: "Item MAIN.md" });
+    expect(
+      await within(panel).findByRole("heading", { name: "Title" }),
+    ).toBeInTheDocument();
+    expect(panel.querySelector("img")).toBeNull();
+    expect(panel).toHaveTextContent('<img src=x onerror="alert(1)">');
+    expect(within(panel).queryByRole("link", { name: "bad" })).toBeNull();
+    expect(within(panel).getByRole("link", { name: "good" })).toHaveAttribute(
+      "href",
+      "https://example.com",
+    );
+    // Plain text shows the text as it is.
+    await userEvent.click(within(panel).getByLabelText("Plain text"));
+    expect(within(panel).queryByRole("heading", { name: "Title" })).toBeNull();
+  });
+
+  it("reads a document by section and page through the outline", async () => {
+    const pdf = must(ITEMS[1]);
+    const outline = [
+      { heading: "Safety", page: 1 },
+      { heading: "Pressure", page: 2 },
+      { page: 3 },
+    ];
+    const api = knowledgeApi((call) => {
+      const url = new URL(call.path, "http://x");
+      if (url.pathname !== `${BASE}/items/boiler.pdf`) return undefined;
+      const section = url.searchParams.get("section");
+      if (section === "Pressure")
+        return ok(
+          content(pdf, "Keep 1.5 bar.", { section: "Pressure", outline }),
+        );
+      if (section?.startsWith("page "))
+        return ok(
+          content(pdf, `Text of ${section}`, {
+            page: Number(section.slice(5)),
+            outline,
+          }),
+        );
+      return ok(content(pdf, "All the text", { outline }));
+    });
+    renderApp(`/knowledge/${SHARED_ID}?file=boiler.pdf`);
+    const panel = await screen.findByRole("region", {
+      name: "Item boiler.pdf",
+    });
+    expect(await within(panel).findByText("All the text")).toBeInTheDocument();
+    const select = within(panel).getByRole("combobox", { name: "Section" });
+    expect(
+      within(select)
+        .getAllByRole("option")
+        .map((o) => o.textContent),
+    ).toEqual(["Whole item", "Page 1: Safety", "Page 2: Pressure", "Page 3"]);
+    await userEvent.selectOptions(select, "Pressure");
+    expect(await within(panel).findByText("Keep 1.5 bar.")).toBeInTheDocument();
+    expect(panel).toHaveTextContent("The preview shows only Pressure");
+    expect(api.calls.map((c) => c.path)).toContain(
+      `${BASE}/items/boiler.pdf?section=Pressure`,
+    );
+
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "First page" }),
+    );
+    expect(
+      await within(panel).findByText("Text of page 1"),
+    ).toBeInTheDocument();
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Next page" }),
+    );
+    expect(
+      await within(panel).findByText("Text of page 2"),
+    ).toBeInTheDocument();
+    expect(panel).toHaveTextContent("Page 2 of 3");
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Previous page" }),
+    );
+    expect(
+      await within(panel).findByText("Text of page 1"),
+    ).toBeInTheDocument();
+    await userEvent.selectOptions(
+      within(panel).getByRole("combobox", { name: "Section" }),
+      "",
+    );
+    expect(await within(panel).findByText("All the text")).toBeInTheDocument();
+  });
+
+  it("moves through the parts of a large item", async () => {
+    const api = knowledgeApi((call) => {
+      const url = new URL(call.path, "http://x");
+      if (url.pathname !== `${BASE}/items/MAIN.md`) return undefined;
+      const section = url.searchParams.get("section") ?? "part 1";
+      const part = Number(section.slice(5));
+      return ok(
+        content(must(ITEMS[0]), `text of part ${part}`, {
+          part,
+          parts: 3,
+          outline: [],
+        }),
+      );
+    });
+    renderApp(`/knowledge/${SHARED_ID}?file=MAIN.md`);
+    const panel = await screen.findByRole("region", { name: "Item MAIN.md" });
+    expect(
+      await within(panel).findByText("text of part 1"),
+    ).toBeInTheDocument();
+    expect(
+      within(panel).getByRole("button", { name: "Previous part" }),
+    ).toBeDisabled();
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Next part" }),
+    );
+    expect(
+      await within(panel).findByText("text of part 2"),
+    ).toBeInTheDocument();
+    await userEvent.selectOptions(
+      within(panel).getByRole("combobox", { name: "Part" }),
+      "part 3",
+    );
+    expect(
+      await within(panel).findByText("text of part 3"),
+    ).toBeInTheDocument();
+    expect(
+      within(panel).getByRole("button", { name: "Next part" }),
+    ).toBeDisabled();
+    expect(api.calls.map((c) => c.path)).toContain(
+      `${BASE}/items/MAIN.md?section=part%203`,
+    );
+  });
+
+  it("never edits a section of a file", async () => {
+    knowledgeApi((call) => {
+      const url = new URL(call.path, "http://x");
+      if (url.pathname !== `${BASE}/items/MAIN.md`) return undefined;
+      const outline = [{ heading: "Main" }, { heading: "Pump" }];
+      return url.searchParams.get("section") === "Pump"
+        ? ok(
+            content(must(ITEMS[0]), "In the cupboard.", {
+              section: "Pump",
+              outline,
+            }),
+          )
+        : ok(
+            content(
+              must(ITEMS[0]),
+              "# Main\nThe boiler.\n# Pump\nIn the cupboard.",
+              { outline },
+            ),
+          );
+    });
+    renderApp(`/knowledge/${SHARED_ID}?file=MAIN.md`);
+    const panel = await screen.findByRole("region", { name: "Item MAIN.md" });
+    await within(panel).findByRole("heading", { name: "Pump" });
+    expect(within(panel).getByRole("button", { name: "Edit" })).toBeEnabled();
+    await userEvent.selectOptions(
+      within(panel).getByRole("combobox", { name: "Section" }),
+      "Pump",
+    );
+    expect(
+      await within(panel).findByText("In the cupboard."),
+    ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(within(panel).queryByRole("button", { name: "Edit" })).toBeNull();
+    });
+    expect(within(panel).queryByLabelText("File content")).toBeNull();
+  });
+
+  it("uploads into the open folder and deletes from the table", async () => {
+    let items = [...ITEMS];
+    const api = knowledgeApi(
+      (call) => {
+        if (call.method === "POST" && call.path.startsWith(`${BASE}/documents`))
+          return ok(
+            {
+              store_id: SHARED_ID,
+              path: "notes/manual.pdf",
+              version: 1,
+              size: 10,
+              media_type: "application/pdf",
+              pages: 1,
+              sections: 1,
+              passages: 1,
+            },
+            201,
+          );
+        if (call.method === "DELETE") {
+          items = items.filter((i) => !call.path.includes(encodeURI(i.path)));
+          return ok({ version: 3 });
+        }
+        return undefined;
+      },
+      () => items,
+    );
+    const { router } = renderApp(`/knowledge/${SHARED_ID}?path=notes`);
+    await folderTable();
+    await userEvent.upload(
+      screen.getByLabelText("Upload document"),
+      new File(["%PDF"], "manual.pdf", { type: "application/pdf" }),
+    );
+    await waitFor(() => {
+      expect(api.calls.find((c) => c.method === "POST")?.path).toBe(
+        `${BASE}/documents?name=${encodeURIComponent("notes/manual.pdf")}`,
+      );
+    });
+    await waitFor(() => {
+      expect(router.state.location.search).toEqual({
+        path: "notes",
+        file: "notes/manual.pdf",
+      });
+    });
+
+    // Delete the last item of the folder: the explorer goes up.
+    await userEvent.click(
+      within(await folderTable()).getByRole("button", {
+        name: "Delete notes/living room.md",
+      }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Delete item" });
+    expect(dialog).toHaveTextContent("The history keeps its versions");
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Delete item" }),
+    );
+    await waitFor(() => {
+      expect(api.calls).toContainEqual({
+        method: "DELETE",
+        path: `${BASE}/items/notes/living%20room.md?base_version=2`,
+        body: undefined,
+      });
+    });
+    await waitFor(() => {
+      expect(router.state.location.search).toEqual({});
+    });
+    expect(
+      await within(await folderTable()).findByRole("button", {
+        name: "Preview MAIN.md",
+      }),
+    ).toBeInTheDocument();
+  });
+
+  it("offers no change actions in a built-in store", async () => {
+    knowledgeApi((call) =>
+      call.method === "GET" && call.path === BASE
+        ? ok(makeStore({ builtin: true }))
+        : undefined,
+    );
+    renderApp(`/knowledge/${SHARED_ID}?file=MAIN.md`);
+    const panel = await screen.findByRole("region", { name: "Item MAIN.md" });
+    await within(panel).findByRole("heading", { name: "Main" });
+    expect(within(panel).queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(within(panel).queryByRole("button", { name: "Delete" })).toBeNull();
+    expect(screen.queryByLabelText("Upload document")).toBeNull();
+    expect(screen.queryByRole("button", { name: "New file" })).toBeNull();
+    expect(screen.getByLabelText("Path to open")).toBeInTheDocument();
+    expect(
+      within(await folderTable()).queryByRole("button", { name: /^Delete / }),
+    ).toBeNull();
   });
 });

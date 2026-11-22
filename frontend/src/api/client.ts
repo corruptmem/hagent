@@ -42,6 +42,8 @@ import type {
   ItemContent,
   ItemVersion,
   KnowledgeStatus,
+  StoreFolder,
+  StoreFolderSort,
   Provider,
   ResetKeep,
   SettingName,
@@ -285,6 +287,28 @@ export const api = {
     request<{ items: Item[] }>("GET", `${storePath(id)}/items`).then(
       (r) => r.items,
     ),
+  getStoreFolder: (
+    id: string,
+    path: string,
+    options: {
+      sort: StoreFolderSort;
+      order: SortOrder;
+      offset: number;
+      limit: number;
+    },
+  ) => {
+    const query = new URLSearchParams({
+      sort: options.sort,
+      order: options.order,
+      offset: String(options.offset),
+      limit: String(options.limit),
+    });
+    const folder = path ? `/${itemPath(path)}` : "";
+    return request<StoreFolder>(
+      "GET",
+      `${storePath(id)}/folders${folder}?${query.toString()}`,
+    );
+  },
   readItem: (id: string, path: string, section?: string) =>
     request<ItemContent>(
       "GET",
@@ -325,10 +349,13 @@ export const api = {
       version,
       ...(baseVersion === undefined ? {} : { base_version: baseVersion }),
     }),
-  uploadDocument: (id: string, file: File) =>
+  /** Upload a document. `folder` puts it in a folder of the store. */
+  uploadDocument: (id: string, file: File, folder = "") =>
     upload<UploadResult>(
       "POST",
-      `${storePath(id)}/documents?name=${encodeURIComponent(file.name)}`,
+      `${storePath(id)}/documents?name=${encodeURIComponent(
+        folder ? `${folder}/${file.name}` : file.name,
+      )}`,
       file,
     ),
   replaceDocument: (id: string, path: string, file: File) =>
