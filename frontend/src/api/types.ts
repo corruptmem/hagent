@@ -462,6 +462,54 @@ export interface WorkspaceListing {
   quota_source: "definition" | "settings";
 }
 
+/** One entry of a workspace folder (docs/api.md, "List one folder"). */
+export interface WorkspaceFolderEntry {
+  name: string;
+  path: string;
+  kind: "file" | "dir" | "symlink" | "other";
+  size: number;
+  modified: string;
+  /** Folders only: the entries and the file bytes below the folder. */
+  entries?: number;
+  total_bytes?: number;
+}
+
+export type WorkspaceSort = "name" | "size" | "modified";
+export type SortOrder = "asc" | "desc";
+
+/** One page of one workspace folder. */
+export interface WorkspaceFolder {
+  path: string;
+  entries: WorkspaceFolderEntry[];
+  count: number;
+  offset: number;
+  limit: number;
+  sort: WorkspaceSort;
+  order: SortOrder;
+  truncated: boolean;
+  next_offset: number | null;
+  used_bytes: number;
+  workspace_entries: number;
+  quota_bytes: number;
+  max_entries: number;
+  quota_mb: number;
+  quota_source: "definition" | "settings";
+}
+
+/** One part of a workspace file (docs/api.md, "Read a file"). */
+export interface WorkspaceFilePart {
+  path: string;
+  size: number;
+  offset: number;
+  length: number;
+  /** null for a binary part. */
+  content: string | null;
+  binary: boolean;
+  content_type: string;
+  truncated: boolean;
+  next_offset: number | null;
+}
+
 export interface SettingsResponse {
   keys: Record<Provider, KeyInfo>;
   settings: SettingValues;

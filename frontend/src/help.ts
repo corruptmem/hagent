@@ -728,7 +728,7 @@ export const INTROS = {
     all: "One approval request with its answers. An approver can accept or reject it while it is pending.",
   },
   workspace: {
-    all: "The private folder of this agent for data files. Tools write CSV and JSON files here when the agent gives an output file, and the agent can copy, read and delete them. Delete a file, or clear the whole workspace. The app asks HA backups to leave the workspace out, so save a file that you must keep to a knowledge store.",
+    all: "The private folder of this agent for data files. Tools write CSV and JSON files here when the agent gives an output file, and the agent can copy, read and delete them. Open a folder in the tree or the table. Select a file to see a preview. Download, copy the path or delete a file, or clear the whole workspace. The app asks HA backups to leave the workspace out, so save a file that you must keep to a knowledge store.",
   },
   settings: {
     all: "The settings of the whole installation. A changed setting shows the Modified mark and a reset action. The settings history records each change, and Undo returns to an earlier state.",
@@ -754,6 +754,22 @@ export const TERMS = {
   "workspace.quota": {
     name: "Quota",
     text: "The most data that the workspace can hold. It comes from the definition of the agent, or else from the default workspace quota of the settings. A tool write that would pass it fails and writes nothing.",
+  },
+  "workspace.size": {
+    name: "Size",
+    text: "For a file: its size. For a folder: the total size of the files in it at all depths, and the number of entries in it. Select a column name to sort by that column. Select it again to reverse the order. Folders always come first.",
+  },
+  "workspace.entries": {
+    name: "Entries",
+    text: "The number of files and folders in the whole workspace. A write that would pass the entry limit of the settings fails and writes nothing.",
+  },
+  "workspace.turns": {
+    name: "Tool results",
+    text: "The app writes the full result of a large tool call to tool-results/<turn ID>/. Each folder holds the results of one agent turn. The date is the time of the last write in the folder. The app deletes old turn folders after the retention days of the definition or the settings.",
+  },
+  "workspace.preview": {
+    name: "Preview",
+    text: "The preview shows text files, and formats Markdown, JSON and CSV files. Plain text shows the file as it is. JSON shows folding nodes, CSV shows a table with at most 500 rows. A large file loads in parts: Load more adds the next part. JSON formatting needs the whole file. A binary file shows its size and type only: download it to open it. Download saves the file. The browser never opens it as a page. Copy path copies the workspace path, for example to give it to the agent in the chat.",
   },
   "invocation.source": {
     name: "Source",
@@ -895,6 +911,25 @@ export const NOTES = {
     "Delete every file and folder in the workspace of this agent? This cannot be undone.",
   workspaceDelete: (path: string) =>
     `Delete ${path} from the workspace? A folder goes with all its content. This cannot be undone.`,
+  workspaceEmptyFolder: "This folder is empty.",
+  workspaceShown: (shown: string) =>
+    `The table shows ${shown} entries. Load more shows the next entries.`,
+  workspaceNoFile: "Select a file to see a preview.",
+  workspaceBinary:
+    "The file is binary, so the preview cannot show it. Download it to open it.",
+  workspacePartial: (shown: string) =>
+    `The preview shows the first ${shown} of the file.`,
+  workspaceJsonPartial:
+    "JSON formatting needs the whole file. Load more, or use plain text.",
+  workspaceJsonInvalid:
+    "The file is not valid JSON, so the preview shows plain text.",
+  workspaceCsvCap: (rows: string) =>
+    `The table shows the first ${rows} rows. Use plain text or download the file to see all rows.`,
+  workspaceCopied: (path: string) => `Copied ${path}.`,
+  workspaceCopyFailed:
+    "The browser does not let the app copy. Select the path below and copy it.",
+  workspaceTreeMore:
+    "This folder has more sub-folders. Open the folder to see all of them.",
   chatComposer:
     "The agent answers with its own tools and scopes. A call that needs approval waits here for an approver. Ctrl+Enter sends.",
   chatActions:

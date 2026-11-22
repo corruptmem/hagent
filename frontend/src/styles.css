@@ -1402,3 +1402,343 @@ summary {
 .chat-source-body {
   margin-top: var(--hg-space-2);
 }
+
+/* ------------------------------------------------ Workspace explorer */
+/* task-45. Every rule is scoped to .ws, so other screens do not change. */
+
+.ws .ws-quota {
+  justify-content: space-between;
+}
+
+.ws .ws-quota-text {
+  flex: 1 1 18rem;
+  min-width: 0;
+}
+
+.ws .ws-quota-text p {
+  margin: var(--hg-space-1) 0 0;
+}
+
+.ws .ws-quota-entries {
+  margin-left: var(--hg-space-3);
+  color: var(--hg-color-text-muted);
+  white-space: nowrap;
+}
+
+.ws .ws-quota-bar {
+  height: 8px;
+  overflow: hidden;
+  border-radius: var(--hg-radius-pill);
+  background: var(--hg-color-neutral-tint);
+}
+
+.ws .ws-quota-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: var(--hg-radius-pill);
+  background: var(--hg-color-primary-fill);
+}
+
+.ws .ws-quota-bar > span.mid {
+  background: var(--hg-color-warning);
+}
+
+.ws .ws-quota-bar > span.high {
+  background: var(--hg-color-error);
+}
+
+.ws .ws-crumbs ol {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hg-space-1);
+  margin: 0 0 var(--hg-space-3);
+  padding: 0;
+  list-style: none;
+  font-size: var(--hg-font-size-s);
+}
+
+.ws .ws-crumbs li + li::before {
+  margin-right: var(--hg-space-1);
+  color: var(--hg-color-text-muted);
+  content: "/";
+}
+
+.ws .ws-crumbs button.link {
+  color: var(--hg-color-primary-text);
+}
+
+.ws .ws-crumbs [aria-current="page"] {
+  font-weight: var(--hg-font-weight-medium);
+}
+
+.ws .ws-explorer {
+  display: grid;
+  grid-template-areas: "tree main";
+  grid-template-columns: minmax(10rem, 15rem) minmax(0, 1fr);
+  gap: var(--hg-space-4);
+  align-items: start;
+}
+
+.ws .ws-explorer > .ws-tree {
+  grid-area: tree;
+}
+
+.ws .ws-explorer > .ws-main {
+  grid-area: main;
+  min-width: 0;
+}
+
+.ws .ws-explorer > .ws-no-file {
+  grid-column: 2;
+  min-width: 0;
+}
+
+/* The preview comes above a long table, so it stays in view. */
+.ws .ws-explorer.ws-has-preview {
+  grid-template-areas:
+    "tree preview"
+    "tree main";
+}
+
+.ws .ws-explorer > .ws-preview {
+  grid-area: preview;
+  min-width: 0;
+}
+
+@media (min-width: 1280px) {
+  .ws .ws-explorer.ws-has-preview {
+    grid-template-areas: "tree main preview";
+    grid-template-columns: minmax(10rem, 14rem) minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+
+.ws .ws-tree {
+  max-height: 70vh;
+  overflow: auto;
+  padding: var(--hg-space-2);
+  border: var(--hg-card-border);
+  border-radius: var(--hg-radius-card);
+  background: var(--hg-color-surface);
+  font-size: var(--hg-font-size-s);
+}
+
+.ws .ws-tree ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ws .ws-tree ul ul {
+  padding-left: var(--hg-space-4);
+}
+
+.ws .ws-tree-row {
+  display: flex;
+  align-items: center;
+  gap: var(--hg-space-1);
+  min-height: 28px;
+}
+
+.ws .ws-tree-row button.link {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws .ws-tree .ws-tree-toggle {
+  flex: none;
+  width: 1.25rem;
+  color: var(--hg-color-text-muted);
+  text-align: center;
+}
+
+.ws .ws-tree [aria-current="page"] {
+  color: var(--hg-color-primary-text);
+  font-weight: var(--hg-font-weight-bold);
+}
+
+.ws .ws-table .ws-name button.link {
+  color: var(--hg-color-primary-text);
+  font-weight: var(--hg-font-weight-medium);
+  overflow-wrap: anywhere;
+}
+
+.ws .ws-table .ws-name button.ws-file {
+  color: var(--hg-color-text);
+  font-weight: var(--hg-font-weight-normal);
+}
+
+.ws .ws-table .ws-turn-id {
+  display: block;
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+  overflow-wrap: anywhere;
+}
+
+.ws .ws-table .ws-size,
+.ws .ws-table .ws-time {
+  white-space: nowrap;
+}
+
+.ws .ws-table tr.ws-day th {
+  padding-top: var(--hg-space-3);
+  background: var(--hg-color-surface-sunken);
+  color: var(--hg-color-text);
+}
+
+.ws .ws-more {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hg-space-3);
+}
+
+.ws .ws-preview {
+  padding: var(--hg-space-3) var(--hg-space-4);
+  border: var(--hg-card-border);
+  border-radius: var(--hg-radius-card);
+  background: var(--hg-color-surface);
+}
+
+.ws .ws-preview-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hg-space-2);
+}
+
+.ws .ws-preview-title {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.ws .ws-preview-meta code {
+  overflow-wrap: anywhere;
+}
+
+.ws .ws-copy-field {
+  width: 100%;
+  font-family: var(--hg-font-family-code);
+}
+
+.ws .ws-view {
+  display: flex;
+  gap: var(--hg-space-4);
+  margin: var(--hg-space-2) 0;
+}
+
+.ws .ws-view label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hg-space-1);
+}
+
+.ws pre.ws-text,
+.ws .ws-md-code,
+.ws .ws-json,
+.ws .ws-csv,
+.ws .ws-md {
+  max-height: 60vh;
+  overflow: auto;
+}
+
+.ws pre.ws-text,
+.ws .ws-md-code {
+  margin: var(--hg-space-2) 0;
+  padding: var(--hg-space-2) var(--hg-space-3);
+  border-radius: var(--hg-radius-m);
+  background: var(--hg-color-surface-sunken);
+  color: var(--hg-color-text);
+  font-family: var(--hg-font-family-code);
+  font-size: var(--hg-font-size-s);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ws .ws-md blockquote {
+  margin: var(--hg-space-2) 0;
+  padding-left: var(--hg-space-3);
+  border-left: 3px solid var(--hg-color-divider);
+  color: var(--hg-color-text-muted);
+}
+
+.ws .ws-md-table,
+.ws .ws-csv {
+  overflow-x: auto;
+}
+
+.ws .ws-csv table.data td,
+.ws .ws-md-table table.data td {
+  white-space: nowrap;
+}
+
+.ws .ws-json {
+  padding: var(--hg-space-2) var(--hg-space-3);
+  border-radius: var(--hg-radius-m);
+  background: var(--hg-color-surface-sunken);
+  font-family: var(--hg-font-family-code);
+  font-size: var(--hg-font-size-s);
+}
+
+.ws .ws-json details {
+  margin: 0;
+}
+
+.ws .ws-json summary {
+  padding: 0;
+  color: var(--hg-color-text);
+  font-weight: var(--hg-font-weight-normal);
+}
+
+.ws .ws-json-children {
+  padding-left: var(--hg-space-4);
+}
+
+.ws .ws-json-leaf {
+  overflow-wrap: anywhere;
+}
+
+.ws .ws-json-key {
+  color: var(--hg-color-primary-text);
+}
+
+.ws .ws-json-string {
+  color: var(--hg-color-success-text);
+}
+
+.ws .ws-json-number,
+.ws .ws-json-bool {
+  color: var(--hg-color-info-text);
+}
+
+.ws .ws-json-null,
+.ws .ws-json-summary {
+  color: var(--hg-color-text-muted);
+}
+
+@media (max-width: 720px) {
+  .ws .ws-explorer,
+  .ws .ws-explorer.ws-has-preview {
+    grid-template-areas: none;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ws .ws-explorer > * {
+    grid-area: auto;
+    grid-column: 1;
+  }
+
+  .ws .ws-explorer > .ws-preview {
+    order: -1;
+  }
+
+  .ws .ws-tree {
+    max-height: 30vh;
+  }
+
+  .ws .ws-quota-entries {
+    display: block;
+    margin-left: 0;
+  }
+}

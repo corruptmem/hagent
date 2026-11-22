@@ -1,7 +1,11 @@
 import { appUrl } from "../base";
 import type {
   CacheLifetimeTable,
+  WorkspaceFilePart,
+  WorkspaceFolder,
   WorkspaceListing,
+  WorkspaceSort,
+  SortOrder,
   SandboxStatus,
   Agent,
   AgentDefaults,
@@ -164,6 +168,41 @@ export const api = {
       "DELETE",
       `${agentPath(id)}/workspace/files/${itemPath(path)}`,
     ),
+  getWorkspaceFolder: (
+    id: string,
+    path: string,
+    options: {
+      sort: WorkspaceSort;
+      order: SortOrder;
+      offset: number;
+      limit: number;
+    },
+  ) => {
+    const query = new URLSearchParams({
+      sort: options.sort,
+      order: options.order,
+      offset: String(options.offset),
+      limit: String(options.limit),
+    });
+    const folder = path ? `/${itemPath(path)}` : "";
+    return request<WorkspaceFolder>(
+      "GET",
+      `${agentPath(id)}/workspace/folders${folder}?${query.toString()}`,
+    );
+  },
+  readWorkspaceFile: (
+    id: string,
+    path: string,
+    offset: number,
+    length: number,
+  ) =>
+    request<WorkspaceFilePart>(
+      "GET",
+      `${agentPath(id)}/workspace/files/${itemPath(path)}?offset=${offset}&length=${length}`,
+    ),
+  /** The relative download URL of a workspace file (an attachment). */
+  workspaceDownloadUrl: (id: string, path: string) =>
+    appUrl(`${agentPath(id)}/workspace/download/${itemPath(path)}`).toString(),
   clearWorkspace: (id: string) =>
     request<{ cleared: boolean; entries: number }>(
       "DELETE",
