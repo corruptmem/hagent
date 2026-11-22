@@ -1,9 +1,9 @@
-import { useQuery } from "@tanstack/react-query";
+import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, Outlet, useParams } from "@tanstack/react-router";
 import { agentQuery } from "../api/queries";
 import { AskAdmin } from "../components/AskAdmin";
 import { PageHeader, StatusChip, Tabs } from "../components/ui";
-import { ADMIN } from "../help";
+import { ADMIN, NOTES } from "../help";
 import { useChangeEvents } from "../events";
 import { InspectAgentScope } from "./inspect/common";
 import type { InspectTab } from "./inspect/scope";
@@ -41,9 +41,12 @@ export function Shell() {
               Settings
             </Link>
           </div>
-          <span className={`status ${events}`} title="Change events">
-            {events === "open" ? "live" : events}
-          </span>
+          <div className="sidebar-foot">
+            <RefreshButton />
+            <span className={`status ${events}`} title="Change events">
+              {events === "open" ? "live" : events}
+            </span>
+          </div>
         </div>
       </nav>
       <main>
@@ -52,6 +55,28 @@ export function Shell() {
         </div>
       </main>
     </div>
+  );
+}
+
+/**
+ * Reload the data of the current view without a page reload (task-39).
+ * A browser refresh reloads the whole HA page instead.
+ */
+function RefreshButton() {
+  const queryClient = useQueryClient();
+  const fetching = useIsFetching() > 0;
+  return (
+    <button
+      type="button"
+      className="refresh"
+      title={NOTES.refresh}
+      disabled={fetching}
+      onClick={() => {
+        void queryClient.invalidateQueries();
+      }}
+    >
+      {fetching ? "Loading" : "Refresh"}
+    </button>
   );
 }
 

@@ -3,6 +3,7 @@ import { RouterProvider } from "@tanstack/react-router";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { routerBasePath } from "./base";
+import { restoreLastRoute, saveLastRoute } from "./lastRoute";
 import { makeRouter } from "./router";
 import "./theme/tokens.css";
 import "./styles.css";
@@ -15,7 +16,13 @@ startTheme(window);
 const queryClient = new QueryClient({
   defaultOptions: { queries: { refetchOnWindowFocus: false } },
 });
-const router = makeRouter(queryClient, routerBasePath());
+const basepath = routerBasePath();
+// Open the last view again after a browser refresh (task-39).
+restoreLastRoute(window, basepath);
+const router = makeRouter(queryClient, basepath);
+router.subscribe("onResolved", () => {
+  saveLastRoute(window, basepath);
+});
 
 const root = document.getElementById("root");
 if (root) {

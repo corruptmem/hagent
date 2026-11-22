@@ -844,6 +844,8 @@ export type TermId = keyof typeof TERMS;
  * confirmation dialogs stay in their components.
  */
 export const NOTES = {
+  refresh:
+    "Load the data of this page again. A browser refresh reloads the whole HA page; the app then opens the last page again.",
   workspaceOff:
     "The workspace tool group of this agent is off. The agent cannot use these files until you turn it on in the definition.",
   workspaceClear:
