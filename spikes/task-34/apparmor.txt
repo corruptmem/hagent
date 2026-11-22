@@ -1,0 +1,93 @@
+# AppArmor profile for the hagent app (spike task-34).
+#
+# The main profile copies docker-default (moby/profiles apparmor
+# template.go): the app keeps "deny mount". Only /usr/bin/bwrap changes to
+# the child profile "bwrap". That profile may create a user namespace and
+# mount inside it, and nothing else extra. The sandboxed code runs in the
+# child profile too, because bwrap starts it.
+#
+# The Supervisor reads the name from the single line that starts with
+# "profile" and replaces it with the app slug (supervisor/utils/apparmor.py).
+# The child profile is indented, so that the Supervisor does not count it.
+# The rules use @{profile_name}, so they stay correct after that change.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile hagent flags=(attach_disconnected,mediate_deleted) {
+  network,
+  unix,
+  deny network alg,
+  deny network vsock,
+  capability,
+  file,
+  umount,
+  signal (receive) peer=unconfined,
+  signal (receive) peer=runc,
+  signal (receive) peer=crun,
+  signal (send,receive) peer=@{profile_name},
+  # The app stops a sandbox on time-out.
+  signal (send) peer=@{profile_name}//bwrap,
+
+  deny @{PROC}/* w,
+  deny @{PROC}/{[^1-9/],[^1-9/][^0-9/],[^1-9s/][^0-9y/][^0-9s/],[^1-9/][^0-9/][^0-9/][^0-9/]*}/** w,
+  deny @{PROC}/sys/[^k]** w,
+  deny @{PROC}/sys/kernel/{?,??,[^s][^h][^m]**} w,
+  deny @{PROC}/sysrq-trigger rwklx,
+  deny @{PROC}/kcore rwklx,
+
+  deny mount,
+
+  deny /sys/[^f]*/** wklx,
+  deny /sys/f[^s]*/** wklx,
+  deny /sys/fs/[^c]*/** wklx,
+  deny /sys/fs/c[^g]*/** wklx,
+  deny /sys/fs/cg[^r]*/** wklx,
+  deny /sys/firmware/** rwklx,
+  deny /sys/devices/virtual/powercap/** rwklx,
+  deny /sys/kernel/security/** rwklx,
+
+  ptrace (trace,tracedby,read,readby) peer=@{profile_name},
+  # The app reads /proc/<pid>/status of a sandbox process.
+  ptrace (read) peer=@{profile_name}//bwrap,
+
+  # An exact path wins over the "file," glob for the exec mode.
+  /usr/bin/bwrap cx -> bwrap,
+
+  profile bwrap flags=(attach_disconnected,mediate_deleted) {
+    # bwrap needs these inside its own user namespace only.
+    userns,
+    capability sys_admin,
+    capability setuid,
+    capability setgid,
+    capability setpcap,
+    capability sys_chroot,
+    # Brings up the loopback interface in the new network namespace.
+    capability net_admin,
+    mount,
+    umount,
+    pivot_root,
+    file,
+    unix,
+    # bwrap sets up the loopback interface of the new network namespace
+    # through rtnetlink. Sandboxed code has no other network family.
+    network netlink raw,
+    deny network inet,
+    deny network inet6,
+    deny network packet,
+    deny network alg,
+    deny network vsock,
+    # The app (the parent profile) stops a sandbox and reads its status.
+    # A peer name would break when the Supervisor renames the profile.
+    signal (receive),
+    signal (send) peer=@{profile_name},
+    ptrace (readby),
+    # The /proc rules of docker-default, with no write to /proc/sys. bwrap
+    # writes uid_map, gid_map and setgroups under /proc/<pid>/.
+    deny @{PROC}/* w,
+    deny @{PROC}/{[^1-9/],[^1-9/][^0-9/],[^1-9s/][^0-9y/][^0-9s/],[^1-9/][^0-9/][^0-9/][^0-9/]*}/** w,
+    deny @{PROC}/sys/** w,
+    deny @{PROC}/sysrq-trigger rwklx,
+    deny @{PROC}/kcore rwklx,
+    deny /sys/** wklx,
+  }
+}
