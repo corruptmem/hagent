@@ -1,10 +1,10 @@
 ---
 id: TASK-31
 title: Built-in admin agent
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-21 21:24'
-updated_date: '2026-11-21 21:26'
+updated_date: '2026-11-22 01:14'
 labels:
   - app
   - frontend
@@ -37,6 +37,18 @@ The person can reset the admin agent to its built-in default definition (TASK-32
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 All subtasks are done
-- [ ] #2 Design sections 5, 7 and 15 (or a new section) describe the manage tool group, proposals and the admin agent
+- [x] #1 All subtasks are done
+- [x] #2 Design sections 5, 7 and 15 (or a new section) describe the manage tool group, proposals and the admin agent
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Lead: all subtasks are done. Design section 7.3 describes the admin agent, and section 8 the manage tool group and its approval. The word 'proposals' in AC 2 is out of date: the user replaced proposals with the standard approval flow.
+<!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The admin agent is built from generic parts: the manage tool group (25 read tools, 13 change tools, task-31.1 and 31.2) and a built-in definition with a read-only reference store (task-31.3). Changes go through the standard approval flow, with a diff in the approval request. Chat approvals stay in the chat (task-23).
+<!-- SECTION:FINAL_SUMMARY:END -->

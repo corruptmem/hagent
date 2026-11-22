@@ -4,7 +4,7 @@
 # - ingress_port: 8099, the port of the app HTTP server.
 # - startup: application, boot: auto.
 name: hagent
-version: "0.1.0"
+version: "0.2.0"
 slug: hagent
 description: Persistent AI agents that work with your home.
 url: https://github.com/corruptmem/hagent

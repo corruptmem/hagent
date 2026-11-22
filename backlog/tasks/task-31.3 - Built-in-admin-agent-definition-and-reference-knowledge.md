@@ -1,11 +1,11 @@
 ---
 id: TASK-31.3
 title: Built-in admin agent definition and reference knowledge
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-21 21:24'
-updated_date: '2026-11-22 01:13'
+updated_date: '2026-11-22 01:14'
 labels:
   - app
   - frontend
