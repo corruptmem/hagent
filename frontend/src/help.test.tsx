@@ -25,7 +25,13 @@ import {
   type FieldText,
 } from "./help";
 import settingNames from "./test/fixtures/settings-names.json";
-import { AGENT_ID, DEFAULTS, STORE_ID, fakeApi } from "./test/fakeApi";
+import {
+  AGENT_ID,
+  DEFAULTS,
+  STORE_ID,
+  fakeApi,
+  makeAgent,
+} from "./test/fakeApi";
 import { renderApp } from "./test/render";
 
 const HELP_FILE = "src/help.ts";
@@ -122,6 +128,45 @@ describe("help text of the agent definition form", () => {
       }
     }
     expect(problems, `see ${HELP_FILE} and DefinitionForm`).toEqual([]);
+    expect(
+      undescribed(container.querySelector(".definition-form") ?? container),
+    ).toEqual([]);
+  });
+});
+
+describe("help text of the reasoning effort fields", () => {
+  it("describes the effort of a summary and a review model that are set", async () => {
+    const agent = makeAgent();
+    fakeApi((call) =>
+      call.method === "GET" && call.path === `/api/agents/${AGENT_ID}`
+        ? {
+            status: 200,
+            body: makeAgent({
+              definition: {
+                ...agent.definition,
+                models: {
+                  ...agent.definition.models,
+                  summary: { provider: "openai", model: "small-model" },
+                  review: {
+                    provider: "openrouter",
+                    model: "x/strong",
+                    reasoning_effort: "high",
+                  },
+                },
+              },
+            }),
+          }
+        : undefined,
+    );
+    const { container } = renderApp(`/agents/${AGENT_ID}`);
+    await screen.findByDisplayValue("small-model");
+    for (const [path, text] of Object.entries(MODEL_EFFORT_FIELDS)) {
+      const control = controlOf(container, path);
+      expect(control, path).not.toBeNull();
+      expect(control).toHaveAccessibleDescription(
+        expect.stringContaining(start(text)),
+      );
+    }
     expect(
       undescribed(container.querySelector(".definition-form") ?? container),
     ).toEqual([]);

@@ -88,7 +88,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "models.chat.reasoning_effort": {
     label: "Chat reasoning effort",
-    help: "How much the chat model thinks before it answers: minimal, low, medium or high. More effort gives more reasoning tokens, and the provider bills them as output tokens. When it is not set, hagent sends no effort and the provider default applies. hagent sends no effort to an OpenAI model without reasoning. OpenRouter gets the effort for every model and decides what to do with it. A model that has no level sends the nearest level that it accepts: for example, OpenRouter gets minimal as low. When the summary or review model is not set, it uses the chat model with this effort.",
+    help: "How much the chat model thinks before it answers: minimal, low, medium or high. More effort gives more reasoning tokens, which cost the output price. When it is not set, the provider default applies. An OpenAI model without reasoning gets no effort. When a model does not accept a level, hagent sends the nearest level. For example, OpenRouter gets minimal as low. An unset summary or review model uses this effort.",
   },
   "models.cache_lifetime": {
     label: "Prompt cache lifetime",

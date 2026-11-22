@@ -1660,16 +1660,18 @@ async def test_each_turn_kind_sends_the_effort_of_its_model(
 ) -> None:
     """Task-40 AC3: chat turns, review turns and summaries each send the
     reasoning effort of their model, and the call record names it."""
+    from hagent_app.router.component import RetryingChatModels  # noqa: PLC0415
     from hagent_app.turns.component import provider_chat_model  # noqa: PLC0415
     from helpers.fake_providers import Reply, route  # noqa: PLC0415
 
     env = await providers_env(unknown_price_reserve_usd=0.01)
     env.fake.reply(route("openai", "/responses"), Reply("chat-openai"))
-
-    def model_for(
-        ref: ModelRef, agent_id: str, /, *, cache_lifetime: str | None = None
-    ) -> Model:
-        return provider_chat_model(env.component, ref, agent_id, cache_lifetime)
+    # The factory of the app (app.py): retries around the metered model.
+    model_for = RetryingChatModels(
+        lambda ref, agent_id, cache_lifetime: provider_chat_model(
+            env.component, ref, agent_id, cache_lifetime
+        )
+    )
 
     run = TurnRunner(lambda: h.executor, TurnHistory(h.db), model_for, TurnsConfig())
     models = {
