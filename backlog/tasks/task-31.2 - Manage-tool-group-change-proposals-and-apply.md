@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-21 21:24'
-updated_date: '2026-11-22 00:23'
+updated_date: '2026-11-22 00:50'
 labels:
   - app
   - frontend
@@ -74,6 +74,16 @@ Findings for the security review:
 - Change tool results do not go through redact or fit. They are small (IDs, versions, store data).
 - The [redacted] refusal also blocks content that holds that literal text.
 - An agent with approval on tool X but not on manage.update_agent can remove X from its own approval list without approval (t3: accepted, documented).
+
+Review-31 fixes (all six, each with a regression test in test_manage_changes.py unless named):
+- M1: the base-token check and the write now run in one database step. Items: a guard (tools.stores.Guard) runs in the write transaction of the rule store and the scheduler (create runs the guard in the same database call as the insert; the database runs one call at a time). Agent copy, on/off and delete take base_version (and expect_enabled) in the store transaction. Store update takes expected fields in its transaction. Settings: SettingsService.update(expected=...) checks under its lock and returns the history row ID (this also closes the history(1) race). Tests: test_parallel_changes_to_one_target_do_not_both_run (rule, schedule, settings, store, agent), test_two_held_changes_of_one_item (second accept -> approval_stale). The review probe test_probe_race.py now shows one ok and one version_conflict/approval_stale in each case.
+- L1: unified is a list of diff lines with no line break in an item; a change of the final line break gets a marker line. UI: header lines are the first two items only. Tests: test_unified_lines_keep_an_added_line_apart, ChangeDiff.test.tsx.
+- L2: flatten_paths (agents/store.py) makes a mapping with a dotted or empty key one value; the definition diff and the manage diff share it. Tests: test_diff_paths_are_unambiguous, test_create_agent_diff_shows_each_schema_key.
+- L3: SettingsComponent.secret_values() lists the HA token and every API key (stored, environment, options, also shadowed). Inspect and the manage reader use it. Test: test_reads_redact_the_ha_token_and_a_shadowed_key.
+- N1: KnowledgeComponent gets a RegistryHandle, not ToolsComponent. The router gets DefinitionChecker (only the cache table), not a method of AgentsComponent. The link component gets AgentSwitch (on/off only), not AgentService. test_tools_no_writer walks the wired graph of default_components(): no tool env field reaches AgentService except through ManageWriterComponent (control included).
+- N2: the notification shows the agent name with only letters, digits, spaces, _ and - (40 characters). Test: test_notification_shows_a_safe_agent_name.
+- Also: the manage plan step now runs the outside definition check of AgentService (cache lifetime table, from impl2), so that error comes before the approval.
+mise run check passes after the impl2 merge (1429 app tests, 175 frontend tests, integration tests).
 <!-- SECTION:NOTES:END -->
 
 ## Comments
