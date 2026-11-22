@@ -7,15 +7,18 @@ the agent ID.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from typing import TYPE_CHECKING, Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from aiohttp import web
 
 from hagent_app.http.errors import ApiError
 from hagent_app.inspection import queries
 from hagent_app.providers.meter import local_now
+from hagent_app.scheduler.redact import redact_text
 from hagent_app.tools.executor import HA_CHANGE_TOOLS
 
 if TYPE_CHECKING:
@@ -34,6 +37,11 @@ VIEWS = frozenset({"all", "changes"})
 MAX_LIMIT = 500
 MAX_DAYS = 366
 MAX_TEXT = 200
+BUCKETS = frozenset({"hour", "day"})
+# The longest range of a summary, by bucket size.
+MAX_SUMMARY_SPAN = {"hour": timedelta(days=31), "day": timedelta(days=366)}
+DEFAULT_SUMMARY_SPAN = {"hour": timedelta(hours=24), "day": timedelta(days=30)}
+PREVIEW_CHARS = 160
 
 
 REDACTED = "[redacted]"
@@ -50,6 +58,63 @@ def redact_secrets_text(text: str, secrets: list[str]) -> str:
 def cost_since(days: int) -> str:
     """The first local day of a cost report of ``days`` days."""
     return (local_now().date() - timedelta(days=days - 1)).isoformat()
+
+
+def local_zone() -> tzinfo:
+    """The local time zone of the app.
+
+    ``TZ`` names it when it is set, so that the buckets follow the clock
+    changes. Else the current offset of the system clock applies, as for
+    ``local_now``.
+    """
+    name = os.environ.get("TZ", "").lstrip(":")
+    if name:
+        try:
+            return ZoneInfo(name)
+        except ZoneInfoNotFoundError, ValueError:
+            pass
+    zone = local_now().tzinfo
+    return zone if zone is not None else UTC
+
+
+def preview_line(text: str | None, secrets: list[str]) -> str | None:
+    """The first line of a result or an error, at most ``PREVIEW_CHARS``.
+
+    The function replaces each secret and each approval action ID before it
+    cuts the text, so that a cut never leaves a part of a secret.
+    """
+    if text is None:
+        return None
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, REDACTED)
+            text = text.replace(json.dumps(secret)[1:-1], REDACTED)
+    text = redact_text(text)
+    line = next((part.strip() for part in text.splitlines() if part.strip()), "")
+    if len(line) > PREVIEW_CHARS:
+        line = line[: PREVIEW_CHARS - 1] + "…"
+    return line
+
+
+def _time(request: web.Request, name: str) -> datetime | None:
+    """An ISO time with a time zone, or ``None`` when the query has none."""
+    value = request.query.get(name)
+    if value is None or value == "":
+        return None
+    try:
+        parsed = None if len(value) > MAX_TEXT else datetime.fromisoformat(value)
+    except ValueError:
+        parsed = None
+    if parsed is None or parsed.tzinfo is None:
+        raise ApiError(
+            400, "invalid_query", f"{name} must be an ISO time with a time zone"
+        )
+    return parsed
+
+
+def _utc_text(value: datetime | None) -> str | None:
+    """The time in the form of the stored ``created_at`` (UTC)."""
+    return None if value is None else value.astimezone(UTC).isoformat()
 
 
 def _limit(request: web.Request, default: int = 100) -> int:
@@ -105,6 +170,7 @@ class InspectApi:
         """The route table."""
         return [
             web.get(f"{_BASE}/invocations", self.invocations),
+            web.get(f"{_BASE}/invocations/summary", self.summary),
             web.get(f"{_BASE}/invocations/{_INVOCATION}", self.trace),
             web.get(f"{_BASE}/audit", self.audit),
             web.get(f"{_BASE}/schedules", self.schedules),
@@ -130,14 +196,52 @@ class InspectApi:
             status=_choice(request, "status", INVOCATION_STATUSES),
             query=_text(request, "q"),
             before=_text(request, "before"),
+            since=_utc_text(_time(request, "since")),
             dry_run=_flag(request, "dry_run"),
             limit=_limit(request),
+            heads=True,
         )
 
         def run(conn: sqlite3.Connection) -> list[dict[str, Any]]:
             return queries.list_invocations(conn, filters)
 
-        return self._json({"invocations": await self._run(run)})
+        items = await self._run(run)
+        secrets = self._component.secrets()
+        for item in items:
+            result_head = item.pop("result_head")
+            error_head = item.pop("error_head")
+            item["result_preview"] = preview_line(
+                result_head if result_head is not None else error_head, secrets
+            )
+        return self._json({"invocations": items})
+
+    async def summary(self, request: web.Request) -> web.Response:
+        """Invocation counts, cost and tokens by hour or day."""
+        bucket = _choice(request, "bucket", BUCKETS) or "hour"
+        until = _time(request, "until") or datetime.now(UTC)
+        since = _time(request, "since") or until - DEFAULT_SUMMARY_SPAN[bucket]
+        if since >= until:
+            raise ApiError(400, "invalid_query", "since must be before until")
+        if until - since > MAX_SUMMARY_SPAN[bucket]:
+            days = MAX_SUMMARY_SPAN[bucket].days
+            raise ApiError(
+                400,
+                "invalid_query",
+                f"the range of {bucket} buckets is at most {days} days",
+            )
+        span = queries.SummaryRange(
+            since=since,
+            until=until,
+            bucket=bucket,
+            tz=self._component.time_zone(),
+            agent_id=_agent_id(request),
+            dry_run=_flag(request, "dry_run"),
+        )
+
+        def run(conn: sqlite3.Connection) -> dict[str, Any]:
+            return queries.invocation_summary(conn, span)
+
+        return self._json(await self._run(run))
 
     async def trace(self, request: web.Request) -> web.Response:
         """The full trace of one invocation."""
