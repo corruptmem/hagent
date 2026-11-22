@@ -830,15 +830,27 @@ Terms:
 - **Workspace path**: a relative path inside the workspace, for example
   `data/kitchen.csv`. It uses letters, digits, `_`, `-`, `.`, space and
   `/`, with at most 8 parts. The app refuses an absolute path, an empty
-  part, `.` and `..`. It also refuses a path that passes through a
-  symlink, also when the symlink points into the workspace.
+  part, `.`, `..` and a part that starts with `.hagent-tmp-` (the prefix
+  of the temporary files of a write). It also refuses a path that passes
+  through a symlink, also when the symlink points into the workspace. A
+  read refuses a file with more than one hard link and a file on another
+  file system (`workspace_path`).
 - **Quota**: the most data in MiB that the regular files of the workspace
   can hold. The definition sets it (`workspace.quota_mb`), or else the
   `workspace_quota_mb` setting. A write that would pass the quota fails
   with `workspace_quota` and writes nothing.
+- **Entry limit**: the most entries (files, folders and other entries)
+  that the workspace can hold. The `workspace_max_entries` setting sets it
+  (default 10,000). A write that would pass it fails with
+  `workspace_entries` and writes nothing. A refused write creates no
+  folder.
 
 The app deletes the workspace when the agent is deleted. At start, it also
-deletes the workspace of each agent that no longer exists. The app
+deletes the workspace of each agent that no longer exists, and the
+temporary files that a stopped write left behind. Temporary files do not
+count towards the quota, and the next write removes them. After the agent
+is deleted, a tool call that still runs cannot create the workspace again:
+it fails with `not_found`. The app
 configuration asks the HA backup to leave the workspaces out
 (`backup_exclude`). To keep a file, an agent saves it to a knowledge store
 with `workspace.save_to_store`.
@@ -859,6 +871,7 @@ with `workspace.save_to_store`.
   "truncated": false,
   "used_bytes": 2048,
   "quota_bytes": 104857600,
+  "max_entries": 10000,
   "quota_mb": 100,
   "quota_source": "settings"
 }
@@ -866,8 +879,8 @@ with `workspace.save_to_store`.
 
 `kind` is `file`, `dir`, `symlink` or `other` (a FIFO, a socket or a
 device). The app lists at most 5000 entries, sorted by path. `truncated` is
-`true` when the workspace has more. `quota_source` is `definition` or
-`settings`. The route returns `404` with `agent_not_found` for an unknown
+`true` when the workspace has more. `max_entries` is the entry limit.
+`quota_source` is `definition` or `settings`. The route returns `404` with `agent_not_found` for an unknown
 agent.
 
 ### Delete a workspace entry
@@ -924,10 +937,10 @@ the invocation agent. No tool takes an agent ID.
 | Tool | Writes | Content |
 |---|---|---|
 | `workspace.list` | no | The entries, the used bytes and the quota. |
-| `workspace.read` | no | At most `max_bytes` bytes (default 20,000, at most 100,000) from `offset`. A clipped read ends at a line break and gives `next_offset`. |
+| `workspace.read` | no | At most `max_bytes` bytes (default 20,000, at most 100,000) from `offset` (at most 104,857,600,000, the highest quota). A clipped read ends at a line break and gives `next_offset`. |
 | `workspace.delete` | yes | Delete a file, a symlink or a folder with its content. |
-| `workspace.copy` | yes | Copy a file to another workspace path. The quota applies. |
-| `workspace.save_to_store` | yes | Save a UTF-8 text file of at most 200,000 characters to a knowledge store, as `knowledge.write` with mode `create` or `append`. It needs a `read_write` attachment and the `knowledge` tool group. Approval rules for `knowledge` and `knowledge.write` also apply to it. |
+| `workspace.copy` | yes | Copy a file to another workspace path, in parts of 1 MiB. The quota and the entry limit apply. |
+| `workspace.save_to_store` | yes | Save a UTF-8 text file of at most 200,000 characters to a knowledge store, as `knowledge.write` with mode `create` or `append`. It needs a `read_write` attachment and the `knowledge` tool group. Approval rules for `knowledge` and `knowledge.write` also apply to it. The check reads the file. The request holds `content_sha256` and `content_chars` of the text, and the call writes that text. If the file changes during an approval, the call fails with `approval_stale`. |
 
 ## HA catalogue
 
@@ -1293,7 +1306,8 @@ The app never writes a key to the log.
     "summary_instructions": null,
     "default_cache_lifetime": null,
     "cache_lifetime_overrides": null,
-    "workspace_quota_mb": null
+    "workspace_quota_mb": null,
+    "workspace_max_entries": null
   },
   "defaults": {
     "installation_daily_budget_usd": 5.0,
@@ -1307,7 +1321,8 @@ The app never writes a key to the log.
     "summary_instructions": "<built-in summary instructions>",
     "default_cache_lifetime": null,
     "cache_lifetime_overrides": {},
-    "workspace_quota_mb": 100
+    "workspace_quota_mb": 100,
+    "workspace_max_entries": 10000
   },
   "built_in_decision_models": [
     {"provider": "openai", "model": "gpt-6-luna"}
@@ -1337,8 +1352,8 @@ The settings:
 | `summary_instructions` | Text, 1 to 20,000 characters, not blank. It replaces the built-in summary instructions for all agents. A definition with `summary.instructions` replaces it for one agent (see "Prompts"). |
 | `default_cache_lifetime` | The prompt cache lifetime for agents whose definition sets none. It applies only to models that support it. `null` uses the provider default. |
 | `cache_lifetime_overrides` | Entries of the lifetime table (see "Cache lifetimes"), keyed by `"<provider>:<model>"`. Each value is `{"form": ..., "lifetimes": {<lifetime>: <write multiplier>}, "default": <lifetime> or null, "default_needs_markers": true or false}`. The form must suit the provider, and each lifetime and the default must suit the form. An entry adds a model or replaces a built-in entry. An entry with no lifetimes removes the choice for a model. |
-
 | `workspace_quota_mb` | The default quota of an agent workspace in MiB, 1 to 100,000. It applies to an agent whose definition has `workspace.quota_mb` set to `null`. The default is 100. |
+| `workspace_max_entries` | The most entries (files, folders and other entries) of one agent workspace, 100 to 1,000,000. The default is 10,000. |
 
 A change takes effect for the next call. It needs no restart.
 

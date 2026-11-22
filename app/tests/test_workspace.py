@@ -28,6 +28,7 @@ from hagent_app.workspace import (
     WorkspacesComponent,
     check_path,
 )
+from hagent_app.workspace import files as files_module
 from hagent_app.workspace.output import encode_rows, history_rows, statistics_rows
 from helpers.tools import Harness, RecordingGate, harness
 
@@ -743,3 +744,390 @@ async def test_history_invocations_reads_own_records_only(h: Harness) -> None:
     assert row["tool_call_count"] == 1
     assert row["tool_calls"][0]["tool"] == "ha.get_state"
     assert row["tool_calls"][0]["arguments"] == {"entity_id": "light.hall"}
+
+
+# ------------------------------------------------ security review (task-35)
+
+
+async def test_a_hard_link_to_an_outside_file_is_never_read(tmp_path: Path) -> None:
+    # M1: a hard link passes O_NOFOLLOW, so the read checks the link count.
+    ws = _workspace(tmp_path)
+    secret = tmp_path / "options.json"
+    secret.write_text('{"api_key": "secret"}')
+    ws.root.mkdir(parents=True)
+    os.link(secret, ws.root / "x.json")
+    for call in (
+        ws.read("x.json"),
+        ws.read_all("x.json", 1000),
+        ws.copy("x.json", "y.json"),
+        ws.check("x.json", must_exist=True, readable=True),
+    ):
+        with pytest.raises(WorkspaceError) as err:
+            await call
+        assert err.value.code == "workspace_path"
+        assert "hard links" in err.value.message
+    assert not (ws.root / "y.json").exists()
+    # The agent can still delete the link, and a write replaces only the
+    # directory entry, never the outside file.
+    await ws.check("x.json", must_exist=True)
+    await ws.write_bytes("x.json", b"new")
+    assert secret.read_text() == '{"api_key": "secret"}'
+    os.link(secret, ws.root / "z.json")
+    await ws.delete("z.json")
+    assert secret.exists()
+
+
+async def test_a_file_on_another_file_system_is_never_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # M1: a bind mount puts a file of another device into the workspace.
+    ws = _workspace(tmp_path)
+    await ws.write_bytes("a.csv", b"1")
+    monkeypatch.setattr(ws, "_foreign_device", lambda _info, _dev: True)
+    for call in (
+        ws.read("a.csv"),
+        ws.copy("a.csv", "b.csv"),
+        ws.check("a.csv", must_exist=True, readable=True),
+    ):
+        with pytest.raises(WorkspaceError) as err:
+            await call
+        assert err.value.code == "workspace_path"
+        assert "another file system" in err.value.message
+
+
+async def test_workspace_tools_deny_a_hard_link(h: Harness) -> None:
+    agent = await h.agent(**WS)
+    assert agent.private_store is not None and h.workspaces is not None
+    ws = h.workspaces.for_agent(agent)
+    await ws.write_bytes("keep.txt", b"x")
+    secret = ws.root.parent.parent / "secret.txt"
+    secret.write_text("secret")
+    os.link(secret, ws.root / "link.txt")
+    calls: list[tuple[str, dict[str, Any]]] = [
+        ("workspace.read", {"path": "link.txt"}),
+        ("workspace.copy", {"source": "link.txt", "destination": "c.txt"}),
+        (
+            "workspace.save_to_store",
+            {
+                "path": "link.txt",
+                "store_id": agent.private_store.id,
+                "store_path": "s.md",
+            },
+        ),
+    ]
+    for tool, args in calls:
+        result = await h.call(agent, tool, args)
+        assert result.error_code == "workspace_path", (tool, result.error)
+    assert h.knowledge.calls == []
+    assert not (ws.root / "c.txt").exists()
+
+
+class _ChangingGate:
+    """An approval gate that accepts, after it changes the file."""
+
+    def __init__(self, path: Path | None) -> None:
+        self.path = path
+        self.requests: list[dict[str, Any]] = []
+
+    async def request(self, ctx: Any, tool: str, prepared: Any) -> bool:
+        self.requests.append(dict(prepared.request))
+        if self.path is not None:
+            self.path.write_text("other content\n")
+        return True
+
+
+async def test_save_to_store_fails_if_the_file_changes_during_approval(
+    tmp_path: Path,
+) -> None:
+    # L1: the approval covers the content, not only the path.
+    gate = _ChangingGate(None)
+    async with harness(tmp_path, approval=gate) as h:
+        agent = await h.agent(**WS, approval__tools=["workspace.save_to_store"])
+        assert agent.private_store is not None and h.workspaces is not None
+        ws = h.workspaces.for_agent(agent)
+        await ws.write_bytes("r.md", b"approved\n")
+        gate.path = ws.root / "r.md"
+        result = await h.call(
+            agent,
+            "workspace.save_to_store",
+            {"path": "r.md", "store_id": agent.private_store.id, "store_path": "r.md"},
+        )
+        assert result.error_code == "approval_stale", result.error
+        assert h.knowledge.calls == []
+        [request] = gate.requests
+        assert request["content_chars"] == len("approved\n")
+        assert len(request["content_sha256"]) == 64
+
+
+async def test_save_to_store_writes_the_approved_content(tmp_path: Path) -> None:
+    gate = _ChangingGate(None)
+    async with harness(tmp_path, approval=gate) as h:
+        agent = await h.agent(**WS, approval__tools=["workspace.save_to_store"])
+        assert agent.private_store is not None and h.workspaces is not None
+        await h.workspaces.for_agent(agent).write_bytes("r.md", b"approved\n")
+        result = await h.call(
+            agent,
+            "workspace.save_to_store",
+            {"path": "r.md", "store_id": agent.private_store.id, "store_path": "r.md"},
+        )
+        assert result.ok, result.error
+        assert h.knowledge.written == {(agent.private_store.id, "r.md"): "approved\n"}
+        assert result.data["content_sha256"] == gate.requests[0]["content_sha256"]
+
+
+def _orphan(ws: AgentWorkspace, folder: str = "", size: int = 900_000) -> Path:
+    path = ws.root / folder / ".hagent-tmp-0123456789abcdef"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"x" * size)
+    return path
+
+
+async def test_left_over_temp_files_do_not_use_the_quota(tmp_path: Path) -> None:
+    # L2: a killed write leaves a temporary file behind.
+    ws = _workspace(tmp_path, quota_mb=1)
+    await ws.write_bytes("a.csv", b"1")
+    orphan = _orphan(ws, "sub")
+    assert await ws.usage() == 1
+    listing = await ws.listing()
+    assert listing["used_bytes"] == 1
+    assert [f["path"] for f in listing["files"]] == ["a.csv", "sub"]
+    # The next write passes the quota and removes the file under the lock.
+    await ws.write_bytes("b.csv", b"y" * 600_000)
+    assert not orphan.exists()
+
+
+async def test_sweep_removes_left_over_temp_files(tmp_path: Path) -> None:
+    workspaces = Workspaces(tmp_path / "w", lambda: 1)
+    ws = workspaces.get(AGENT)
+    await ws.write_bytes("a/b.csv", b"1")
+    first = _orphan(ws)
+    second = _orphan(ws, "a")
+    assert await workspaces.sweep() == 2
+    assert not first.exists() and not second.exists()
+    assert (ws.root / "a" / "b.csv").exists()
+
+
+async def test_a_folder_with_the_temp_prefix_still_counts(tmp_path: Path) -> None:
+    ws = _workspace(tmp_path, quota_mb=1)
+    folder = ws.root / ".hagent-tmp-dir"
+    folder.mkdir(parents=True)
+    (folder / "data.bin").write_bytes(b"x" * 900_000)
+    assert await ws.usage() == 900_000
+    with pytest.raises(WorkspaceError) as err:
+        await ws.write_bytes("b.bin", b"y" * 200_000)
+    assert err.value.code == "workspace_quota"
+    assert (folder / "data.bin").exists()
+    with pytest.raises(ValueError, match="reserved"):
+        check_path(".hagent-tmp-dir/a.csv")
+
+
+async def test_the_entry_limit_refuses_a_write_and_creates_no_folder(
+    tmp_path: Path,
+) -> None:
+    # L3: folders and empty files use no quota bytes, so they count here.
+    workspaces = Workspaces(tmp_path / "w", lambda: 1, max_entries=lambda: 4)
+    ws = workspaces.get(AGENT)
+    await ws.write_bytes("a/b.csv", b"")
+    await ws.write_bytes("c.csv", b"")
+    with pytest.raises(WorkspaceError) as err:
+        await ws.write_bytes("d/e/f.csv", b"")
+    assert err.value.code == "workspace_entries"
+    assert not (ws.root / "d").exists()
+    # A replace adds no entry.
+    await ws.write_bytes("c.csv", b"1")
+    await ws.write_bytes("a/g.csv", b"")
+    with pytest.raises(WorkspaceError):
+        await ws.copy("c.csv", "h.csv")
+    assert (await ws.listing())["max_entries"] == 4
+
+
+async def test_a_refused_quota_write_creates_no_folder(tmp_path: Path) -> None:
+    ws = _workspace(tmp_path, quota_mb=1)
+    with pytest.raises(WorkspaceError) as err:
+        await ws.write_bytes("a/b/c/x.bin", b"x" * 2_000_000)
+    assert err.value.code == "workspace_quota"
+    assert list(ws.root.iterdir()) == []
+
+
+async def test_a_write_after_remove_does_not_recreate_the_folder(
+    tmp_path: Path,
+) -> None:
+    # L4: a running turn still holds the workspace object of a deleted agent.
+    workspaces = Workspaces(tmp_path / "w", lambda: 1)
+    ws = workspaces.get(AGENT)
+    await ws.write_bytes("a.csv", b"1")
+    assert await workspaces.remove(AGENT) is True
+    for call in (ws.write_bytes("b.csv", b"1"), ws.read("a.csv"), ws.listing()):
+        with pytest.raises(WorkspaceError) as err:
+            await call
+        assert err.value.code == "not_found"
+    assert not ws.root.exists()
+    with pytest.raises(WorkspaceError):
+        workspaces.get(AGENT)
+
+
+async def test_a_write_queued_behind_remove_creates_nothing(tmp_path: Path) -> None:
+    workspaces = Workspaces(tmp_path / "w", lambda: 1)
+    ws = workspaces.get(AGENT)
+    await ws.write_bytes("a.csv", b"1")
+    async with ws._lock:
+        remove = asyncio.create_task(workspaces.remove(AGENT))
+        write = asyncio.create_task(ws.write_bytes("b.csv", b"1"))
+        await asyncio.sleep(0)
+    assert await remove is True
+    with pytest.raises(WorkspaceError):
+        await write
+    assert not ws.root.exists()
+
+
+async def test_a_read_does_not_create_the_folder(tmp_path: Path) -> None:
+    ws = _workspace(tmp_path)
+    assert (await ws.listing())["files"] == []
+    with pytest.raises(WorkspaceError) as err:
+        await ws.read("a.csv")
+    assert err.value.code == "not_found"
+    assert await ws.clear() == 0
+    assert not ws.root.exists()
+
+
+async def test_copy_moves_the_data_in_parts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # L5: no whole-file read into memory.
+    monkeypatch.setattr(files_module, "COPY_CHUNK_BYTES", 7)
+    reads: list[int] = []
+    real_pread = os.pread
+
+    def pread(fd: int, size: int, offset: int) -> bytes:
+        reads.append(size)
+        return real_pread(fd, size, offset)
+
+    ws = _workspace(tmp_path)
+    data = bytes(range(256)) * 3
+    await ws.write_bytes("a.bin", data)
+    monkeypatch.setattr(os, "pread", pread)
+    result = await ws.copy("a.bin", "b.bin")
+    assert (ws.root / "b.bin").read_bytes() == data
+    assert result["bytes"] == len(data)
+    assert max(reads) == 7
+
+
+def test_copy_stops_at_the_checked_size(tmp_path: Path) -> None:
+    source = tmp_path / "s"
+    source.write_bytes(b"x" * 100)
+    target = tmp_path / "t"
+    src = os.open(source, os.O_RDONLY)
+    dst = os.open(target, os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        assert files_module._copy_range(src, dst, 40) == 40
+    finally:
+        os.close(src)
+        os.close(dst)
+    assert target.stat().st_size == 40
+
+
+async def test_history_invocations_batches_the_tool_call_query(
+    h: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # L5: the tool-call query reads only the selected invocations.
+    from hagent_app.turns import history as history_module  # noqa: PLC0415
+    from hagent_app.turns.history import TurnHistory  # noqa: PLC0415
+
+    monkeypatch.setattr(history_module, "_ID_BATCH", 2)
+    agent = await h.agent()
+    statements: list[str] = []
+
+    def fill(conn: Any) -> None:
+        for n in range(5):
+            at = f"2026-11-02T1{n}:00:00+00:00"
+            conn.execute(
+                "INSERT INTO invocations (id, agent_id, queue_key, source,"
+                " source_key, dry_run, request, created_at, status, path,"
+                " agent_version, turn_id) VALUES (?, ?, ?, 'chat', 'chat', 0,"
+                " '{}', ?, 'ok', 'agent_turn', ?, ?)",
+                (f"i{n}", agent.id, agent.id, at, agent.version, f"t{n}"),
+            )
+            conn.execute(
+                "INSERT INTO turns (id, agent_id, agent_version, invocation_id,"
+                " source, source_key, dry_run, started_at, status, input,"
+                " instructions_sha256, prompt) VALUES (?, ?, ?, ?, 'chat',"
+                " 'chat', 0, ?, 'ok', '{}', 'x', 'p')",
+                (f"t{n}", agent.id, agent.version, f"i{n}", at),
+            )
+            for seq in (2, 1):
+                conn.execute(
+                    "INSERT INTO turn_tool_calls (turn_id, seq, created_at,"
+                    " tool, arguments, ok, result, result_chars, cut) VALUES"
+                    " (?, ?, ?, ?, '{}', 1, '{}', 2, 0)",
+                    (f"t{n}", seq, at, f"tool.{seq}"),
+                )
+        conn.set_trace_callback(statements.append)
+
+    await h.db.run(fill)
+    rows = await TurnHistory(h.db).invocations(
+        agent.id, "2026-11-01T00:00:00+00:00", None, 3
+    )
+    await h.db.run(lambda conn: conn.set_trace_callback(None))
+    assert [r["invocation_id"] for r in rows] == ["i0", "i1", "i2"]
+    for row in rows:
+        assert [c["tool"] for c in row["tool_calls"]] == ["tool.1", "tool.2"]
+        assert "seq" not in row["tool_calls"][0]
+    call_queries = [s for s in statements if "turn_tool_calls" in s]
+    assert len(call_queries) == 2
+    assert all("IN (" in s and "'i3'" not in s for s in call_queries)
+
+
+ACTION = "HAGENT_ACCEPT_" + "d" * 32
+
+
+async def test_full_turn_and_export_files_are_redacted(h: Harness) -> None:
+    # N2: the full records skip the clipping, so they pass the redaction.
+    agent = await h.agent(**WS)
+    h.history.owners["c" * 32] = agent.id
+
+    async def read_turn(
+        agent_id: str, turn_id: str, *, full: bool = False
+    ) -> dict[str, Any]:
+        return {"turn_id": turn_id, "tool_calls": [{"result": f"press {ACTION}"}]}
+
+    h.history.read_turn = read_turn  # type: ignore[method-assign]
+    h.history.invocation_rows = [
+        {
+            "invocation_id": "i1",
+            "created_at": "2026-11-02T10:00:00+00:00",
+            "result": {"text": ACTION},
+        },
+    ]
+    turn = await h.call(
+        agent, "memory.read_turn", {"turn_id": "c" * 32, "output_file": "t.json"}
+    )
+    assert turn.ok, turn.error
+    export = await h.call(
+        agent,
+        "memory.export_invocations",
+        {"since": "2026-11-01T00:00:00Z", "output_file": "i.json"},
+    )
+    assert export.ok, export.error
+    files = _files(h, agent.id)
+    for name in ("t.json", "i.json"):
+        assert ACTION not in files[name].decode()
+        assert "[redacted]" in files[name].decode()
+
+
+async def test_workspace_read_offset_has_an_upper_bound(h: Harness) -> None:
+    # N3: a huge offset made os.pread raise OverflowError.
+    agent = await h.agent(**WS)
+    assert h.workspaces is not None
+    await h.workspaces.for_agent(agent).write_bytes("a.csv", b"1")
+    result = await h.call(agent, "workspace.read", {"path": "a.csv", "offset": 2**63})
+    assert result.error_code == "invalid_arguments"
+    ok = await h.call(agent, "workspace.read", {"path": "a.csv", "offset": 10})
+    assert ok.ok and ok.data["content"] == ""
+
+
+def test_the_entry_limit_default_matches_the_setting() -> None:
+    from hagent_app.settings.model import (  # noqa: PLC0415
+        DEFAULT_WORKSPACE_MAX_ENTRIES,
+    )
+
+    assert files_module.DEFAULT_MAX_ENTRIES == DEFAULT_WORKSPACE_MAX_ENTRIES

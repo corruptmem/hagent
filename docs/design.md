@@ -1361,6 +1361,10 @@ Terms:
 - **Output file**: a workspace path that a data tool writes its full result
   to. The model then gets only a summary.
 - **Quota**: the most data that the regular files of the workspace can hold.
+- **Hard link**: a second directory entry for the same file. It is a
+  regular file, not a symlink, so `O_NOFOLLOW` does not stop it.
+- **Entry limit**: the most files, folders and other entries that the
+  workspace can hold.
 
 Agents need data as files for analysis, for example a month of history for
 a statistic. Such data is too large for the prompt. So each agent has one
@@ -1394,8 +1398,18 @@ The rules:
   into the workspace.
 - A read opens the file with `O_NOFOLLOW` and refuses a file that is not a
   regular file.
+- A read refuses a file with more than one hard link. Code with access to
+  the same file system can link `/data/options.json` or the database into
+  the workspace. The link count is the only sign of such a link.
+- A read refuses a file on another file system than the workspace folder,
+  for example a file under a bind mount.
+- These read rules apply to `workspace.read`, `workspace.copy` and
+  `workspace.save_to_store`. A write and a delete of such a file are
+  permitted: a write replaces only the directory entry, and a delete
+  removes only the link.
 - A write goes to a temporary file in the target folder. Then a rename puts
-  it in place. The rename replaces a symlink, and never follows it.
+  it in place. The rename replaces a symlink, and never follows it. No
+  path part can start with the prefix of the temporary files.
 - `authorize` checks the path on disk too, so that a symlink is a denied
   call in the audit log. `run` checks it again, because the folder can
   change between the two steps.
@@ -1406,6 +1420,27 @@ counts the regular files on disk, so it also counts files that another
 process wrote. A per-agent lock holds the check and the write together. A
 write that would pass the quota fails with `workspace_quota` and writes
 nothing.
+
+The quota counts bytes only. Folders and empty files use no bytes, so the
+`workspace_max_entries` setting (default 10,000) limits the entries too.
+A write that would pass the limit fails with `workspace_entries`. The walk
+of each write stops at the limit, so the limit also bounds its cost. A
+write creates its folders only after both checks pass.
+
+A killed write can leave a temporary file. Temporary files do not count.
+The next write removes them under the lock, and the app removes all of
+them at start. A copy moves the data in parts of 1 MiB, and copies at
+most the size that the quota check saw.
+
+**Approval of a store save.** `workspace.save_to_store` reads the file in
+the check. The approval request holds the SHA-256 and the length of the
+text, and the call writes that text. If the file changes during the
+approval, the call fails with `approval_stale`.
+
+**Redaction.** A full turn (`memory.read_turn`) and an invocation export
+skip the clipping of the normal view. The app redacts them as the
+management API does before it writes the file: action IDs, approval tags,
+the link secret and the API keys.
 
 **One workspace object.** The runtime gives each agent one workspace
 object. Its tools use safe file operations. The object also gives the same
@@ -1420,6 +1455,8 @@ check and the denied-call log.
 start, it deletes the workspace of each agent that no longer exists. A
 reset of the agent keeps the workspace. The management UI shows the files
 of each agent with size, and can delete one entry or clear the workspace.
+After the agent is deleted, a tool call that still runs fails with
+`not_found` and does not create the workspace again.
 
 **Backups.** The app uses a cold backup. The workspaces hold derived data,
 and they can be large. So the app configuration asks the HA backup to leave
@@ -1642,7 +1679,8 @@ keys to HA and never writes them to logs.
   HA administrators. It can change any agent definition, so it is as
   sensitive as HA admin access.
 - API keys stay in the app. The UI shows them only masked.
-- The workspace path rules refuse absolute paths, `..` and every symlink
+- The workspace path rules refuse absolute paths, `..` and every symlink.
+  A read refuses a file with other hard links or on another file system
   (section 13.5). An output file never weakens the scope check of its tool.
 
 ### 19.1 Code sandbox
