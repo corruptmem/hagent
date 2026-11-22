@@ -1,7 +1,19 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
+- One chat for each agent. The chat screen shows the whole history of the
+  agent: chat messages in full, and turns from other sources as collapsed
+  entries. Chat messages run one at a time. The setting
+  `router.chat_max_lanes` is removed.
+- Analysis workspace: each agent has a private folder with a quota. The
+  data tools (`ha.get_history`, `ha.get_statistics`, `memory.*`,
+  `knowledge.read`, `knowledge.list`) can write their full result to a
+  file in it. New `memory.export_invocations` tool and `workspace` tool
+  group. The agent view has a Workspace tab.
+- Large tool results: the runtime writes the full result to the workspace
+  and gives the model a summary from the summary model. Each agent can turn
+  this off. A tool call can ask for the full result or for a file only.
 - Code sandbox: the new `sandbox` tool group runs bash and Python code
   (pandas, numpy, scipy) on the agent workspace, with no network and a
   separate user for each workspace. The app ships an AppArmor profile for

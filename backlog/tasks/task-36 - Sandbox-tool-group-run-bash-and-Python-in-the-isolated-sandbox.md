@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-22 03:28'
-updated_date: '2026-11-22 05:55'
+updated_date: '2026-11-22 05:58'
 labels:
   - feature
 dependencies:
@@ -93,6 +93,8 @@ Review-36b fixes (commits 1907568, e7beff2):
 - M3-a: the launcher removes the exact first line 'Joined session keyring: N' from stderr and from stderr_bytes; unit test; the image science run requires empty stderr.
 - Note: design 19.1 says that the sandbox needs a reaping PID 1 (s6).
 - Validation: mise run check passed (1684 app tests, 5 skips: root-only and tmpfs); root-mode sandbox tests under sudo on ext4: 64/64; mise run smoke-app passed (44 PASS lines, including modes, memfd, dev_read_only and the science run).
+
+Lead review: merged into impl2 (a898c18, fixes 6a43bfb and e9d145d). Security review: 1 high, 3 medium, 5 low, 7 notes, all fixed; verification review: M2 and M3 hold, H1 and M1 partial, then fixed (folder blocks, disk guard at 0.1 s with a documented bound, read-only /dev, memfd blocked). mise run check passes on impl2: 1684 app (5 root-only skipped), 53 integration, 202 frontend tests. The task stays In Progress until the spike live checks 2 and 4-7 pass on the live HA OS install (AppArmor profile loads, label, /proc masks, a real sandbox run).
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
