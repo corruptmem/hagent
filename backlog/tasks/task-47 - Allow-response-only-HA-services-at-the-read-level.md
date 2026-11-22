@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-22 20:36'
-updated_date: '2026-11-22 20:54'
+updated_date: '2026-11-22 21:06'
 labels:
   - feature
   - security
@@ -69,10 +69,18 @@ Review of HA Core 2026.11 (local integration venv, no live system):
 - docs/api.md has no HA tools section. The rule is in the HA scope section, which also names ha.call_service.
 - mise run check passed again after the last changes and git merge impl2.
 Proposed follow-up (not created): an optional denylist, or a scope setting that names permitted response-only services, for custom integrations that declare response-only services with side effects.
+
+Review fixes (round 1):
+- Read allowlist: the read path permits only weather.get_forecasts, calendar.get_events, todo.get_items and schedule.get_schedule (READ_ALLOWLIST in scope.py), plus response-only services that tools.ha.services names exactly. Others fail with not_allowlisted. Reason: response-only does not mean free of side effects, and media_player.browse_media can list out-of-scope entities.
+- tools.ha.services is now valid at level read. At read it only adds services to the allowlist, and a wildcard fails validation. At control, the list keeps its old meaning and also limits the read path.
+- Per-call classification: Prepared.read_only (set for path read). The executor uses call_writes and call_changes_ha: a read-path call gets no audit row as a change, no service or entity approval, and a dry run performs it, as for the other read tools.
+- UI: the services picker is on for read and control. Help text, tool description, design.md and api.md updated.
+- Tests: allowlist passes; browse_media, search_media, assist_satellite.ask_question and ai_task.generate_image with a declared target, and a custom response-only service fail with not_allowlisted and never reach the fake HA; a services-list extension passes and still refuses an out-of-scope target; dry run performs a read-path call; no audit row for it.
+- mise run check passed after git merge impl2 (1903 app, 53 integration, 318 frontend tests).
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-ha.call_service has a read path. At level read or control, the read scope permits a service that HA declares as response-only, when the call sets return_response, names at least one target entity of the service domain, and every entity it names is in the read scope. Optional-response, no-response, indirect and no-target services fail, and missing metadata or stale registry data fails. The rule context item action_response uses the same check. Tests with the fake HA prove that refused calls never reach HA and that weather.get_forecasts on an in-scope entity does. mise run check passes.
+ha.call_service has a read path. At level read or control, the read scope permits a response-only service on the built-in allowlist (weather.get_forecasts, calendar.get_events, todo.get_items, schedule.get_schedule) or named exactly in tools.ha.services, when the call sets return_response, names target entities of the service domain, and every entity it names is in the read scope. Other services fail. A read-path call is a read for the executor: no change audit row and a dry run performs it. The rule context item action_response uses the same check. Tests with the fake HA prove refused calls never reach HA. mise run check passes.
 <!-- SECTION:FINAL_SUMMARY:END -->
