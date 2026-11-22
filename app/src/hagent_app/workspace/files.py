@@ -35,6 +35,11 @@ hostile:
    other entries). This bounds the walk that each write makes. A write
    makes its folders only after the quota and entry checks pass.
 6. After the agent is deleted, no call creates the folder again.
+7. With eviction on (task-50, ``usage.py``), a write that would pass the
+   quota or the entry limit first removes the least recently used files.
+   The eviction walk and each removal use the same descriptor chain and
+   follow no symlink. A removal checks the inode again, so it never
+   removes an entry that it did not plan to remove.
 """
 
 from __future__ import annotations
@@ -51,7 +56,7 @@ import secrets
 import shutil
 import stat
 import time
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -60,6 +65,19 @@ from typing import Any, cast
 from pydantic_ai.workspaces import LocalWorkspaceBackend, Workspace
 
 from hagent_app.tools.stores import StoreError
+from hagent_app.workspace.usage import (
+    INDEX_DIR,
+    KEEP_DIR,
+    Candidate,
+    Guard,
+    Survey,
+    UseIndex,
+    is_under,
+    last_use,
+    plan,
+    remove,
+    report,
+)
 
 _LOG = logging.getLogger(__name__)
 
@@ -79,7 +97,7 @@ COPY_CHUNK_BYTES = MIB
 # The folder listing of the management API (task-45).
 DEFAULT_FOLDER_PAGE = 200
 MAX_FOLDER_PAGE = 1000
-FOLDER_SORTS = ("name", "size", "modified")
+FOLDER_SORTS = ("name", "size", "modified", "last_used")
 # The file preview of the management API (task-45).
 DEFAULT_PREVIEW_BYTES = 65_536
 MAX_PREVIEW_BYTES = 262_144
@@ -328,6 +346,8 @@ class AgentWorkspace:
         max_entries: int = DEFAULT_MAX_ENTRIES,
         is_removed: Callable[[], bool] | None = None,
         cache: ListingCache | None = None,
+        eviction: str = "lru",
+        index: UseIndex | None = None,
     ) -> None:
         if not _AGENT_ID.fullmatch(agent_id):
             msg = f"not an agent ID: {agent_id!r}"
@@ -340,6 +360,8 @@ class AgentWorkspace:
         self._on_change = on_change
         self._is_removed = is_removed
         self._cache = cache if cache is not None else ListingCache()
+        self.eviction = eviction
+        self.index = index if index is not None else UseIndex(None, max_entries)
 
     # ------------------------------------------------------------ helpers
 
@@ -598,37 +620,176 @@ class AgentWorkspace:
 
     # ---------------------------------------------------------- sync core
 
+    def _survey_sync(self, guard: Guard, limit: int) -> Survey:
+        """Walk the workspace for eviction: totals and candidates.
+
+        The totals count every entry, like ``_scan``. A candidate is an
+        entry that is not a folder, is on the device of the workspace
+        folder, and that ``guard`` does not protect. The walk follows no
+        symlink and stops after ``limit`` entries.
+        """
+        survey = Survey(self._root_size(), 0, [], set(), complete=True)
+        try:
+            root_fd = self._open_root()
+        except FileNotFoundError:
+            return survey
+        now = time.time()
+        try:
+            root_dev = os.fstat(root_fd).st_dev
+            walk = cast(
+                "Generator[tuple[str, list[str], list[str], int]]",
+                os.fwalk(".", dir_fd=root_fd, follow_symlinks=False),
+            )
+            try:
+                for folder, dirs, files, dir_fd in walk:
+                    prefix = "" if folder == "." else folder.removeprefix("./") + "/"
+                    for name in dirs + files:
+                        try:
+                            info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+                        except FileNotFoundError:
+                            continue
+                        if _is_temp(name, info.st_mode):
+                            continue
+                        survey.entries += 1
+                        survey.used += disk_size(info)
+                        if survey.entries > limit:
+                            survey.complete = False
+                            return survey
+                        text = safe_text(prefix + name)
+                        survey.present.add(text)
+                        if (
+                            stat.S_ISDIR(info.st_mode)
+                            or info.st_dev != root_dev
+                            or guard.protects(text)
+                        ):
+                            continue
+                        survey.candidates.append(
+                            Candidate(
+                                prefix + name,
+                                text,
+                                disk_size(info),
+                                last_use(info, guard.record(text), now),
+                                info.st_ino,
+                                late=text in guard.late,
+                            )
+                        )
+            finally:
+                walk.close()
+        finally:
+            os.close(root_fd)
+        return survey
+
+    def _evict_sync(
+        self, guard: Guard, *, need_bytes: int, need_entries: int
+    ) -> tuple[list[str], set[str] | None] | None:
+        """Remove the least recently used files until a change fits.
+
+        Run it only under the lock. Return the removed paths (safe text)
+        and the paths that the walk found (``None`` if it did not finish),
+        or ``None`` if the change cannot fit: then nothing is removed.
+        """
+        survey = self._survey_sync(guard, 2 * self.max_entries + 1)
+        if not survey.complete:
+            return None
+        chosen = plan(
+            survey,
+            need_bytes=need_bytes,
+            need_entries=need_entries,
+            quota=self.quota_bytes,
+            max_entries=self.max_entries,
+        )
+        if chosen is None:
+            return None
+        evicted: list[str] = []
+        if chosen:
+            root_fd = self._open_root()
+            try:
+                root_dev = os.fstat(root_fd).st_dev
+                evicted.extend(
+                    c.text
+                    for c in chosen
+                    if remove(root_fd, root_dev, c, guard.keeps_folder)
+                )
+            finally:
+                os.close(root_fd)
+        return evicted, survey.present - set(evicted)
+
+    def _fit_error(
+        self, code: str, size: int, used: int, evicted: list[str]
+    ) -> WorkspaceError:
+        hint = (
+            "Eviction could not free enough space: the rest is pinned, under "
+            "keep/, or part of this write. "
+            if self.eviction == "lru"
+            else ""
+        )
+        if evicted:
+            hint += f"Eviction removed {len(evicted)} files: {evicted[:20]}. "
+        if code == "workspace_entries":
+            return WorkspaceError(
+                "workspace_entries",
+                f"the workspace holds at most {self.max_entries} files and "
+                f"folders. {hint}Delete files with workspace.delete, or ask a "
+                "person to raise the limit. Nothing was written.",
+            )
+        return WorkspaceError(
+            "workspace_quota",
+            f"the write needs {size} bytes; the workspace uses "
+            f"{used} of {self.quota_bytes} bytes. {hint}Delete files with "
+            "workspace.delete, or ask a person to raise the quota. "
+            "Nothing was written.",
+        )
+
+    def _fit_sync(
+        self, guard: Guard, size: int, old: int, new_entries: int
+    ) -> tuple[int, list[str], set[str] | None]:
+        """Check that a write fits. Evict files first if it does not.
+
+        ``old`` is the size of the file that the write replaces. Return the
+        used bytes after the write, the evicted paths and the paths that
+        the eviction walk found. Raise if the write does not fit.
+        """
+        evicted: list[str] = []
+        present: set[str] | None = None
+        used, entries = self._scan(clean=True, stop_after=self.max_entries)
+        fits_entries = entries + new_entries <= self.max_entries
+        after = used - old + size
+        if (not fits_entries or after > self.quota_bytes) and self.eviction == "lru":
+            outcome = self._evict_sync(
+                guard, need_bytes=size - old, need_entries=new_entries
+            )
+            if outcome is not None:
+                evicted, present = outcome
+                used, entries = self._scan(stop_after=self.max_entries)
+                fits_entries = entries + new_entries <= self.max_entries
+                after = used - old + size
+        if not fits_entries:
+            raise self._fit_error("workspace_entries", size, used, evicted)
+        if after > self.quota_bytes:
+            raise self._fit_error("workspace_quota", size, used, evicted)
+        return after, evicted, present
+
     def _store_sync(
-        self, path: str, size: int, fill: Callable[[int], int]
+        self,
+        path: str,
+        size: int,
+        fill: Callable[[int], int],
+        guard: Guard | None = None,
     ) -> dict[str, Any]:
         """Write ``size`` bytes to ``path``. ``fill`` writes them to a descriptor.
 
         The order: open the existing folders, walk the workspace (and remove
         left-over temporary files), check the entry limit and the quota,
-        then create the missing folders and write. A refused write changes
-        nothing.
+        evict the least recently used files if the write does not fit and
+        eviction is on, then create the missing folders and write. A refused
+        write changes nothing.
         """
+        guard = guard if guard is not None else Guard(paths=frozenset({path}))
         dir_fd, name, missing = self._open_existing(path)
         try:
             old = None if missing else self._existing_size(dir_fd, name)
-            used, entries = self._scan(clean=True, stop_after=self.max_entries)
             new_entries = len(missing) + (1 if old is None else 0)
-            if entries + new_entries > self.max_entries:
-                raise WorkspaceError(
-                    "workspace_entries",
-                    f"the workspace holds at most {self.max_entries} files and "
-                    "folders. Delete files with workspace.delete, or ask a "
-                    "person to raise the limit. Nothing was written.",
-                )
-            after = used - (old or 0) + size
-            if after > self.quota_bytes:
-                raise WorkspaceError(
-                    "workspace_quota",
-                    f"the write needs {size} bytes; the workspace uses "
-                    f"{used} of {self.quota_bytes} bytes. Delete files with "
-                    "workspace.delete, or ask a person to raise the quota. "
-                    "Nothing was written.",
-                )
+            after, evicted, present = self._fit_sync(guard, size, old or 0, new_entries)
             for folder in missing:
                 try:
                     with contextlib.suppress(FileExistsError):
@@ -657,17 +818,31 @@ class AgentWorkspace:
                 raise
         finally:
             os.close(dir_fd)
-        return {"path": path, "bytes": written, "used_bytes": after - size + written}
+        result: dict[str, Any] = {
+            "path": path,
+            "bytes": written,
+            "used_bytes": after - size + written,
+        }
+        if evicted:
+            result.update(report(evicted))
+            result["_evicted_all"] = evicted
+        if present is not None:
+            result["_present"] = present
+        return result
 
-    def _write_sync(self, path: str, data: bytes) -> dict[str, Any]:
-        return self._store_sync(path, len(data), lambda fd: _write_all(fd, data))
+    def _write_sync(
+        self, path: str, data: bytes, guard: Guard | None = None
+    ) -> dict[str, Any]:
+        return self._store_sync(path, len(data), lambda fd: _write_all(fd, data), guard)
 
-    def _copy_sync(self, source: str, destination: str) -> dict[str, Any]:
+    def _copy_sync(
+        self, source: str, destination: str, guard: Guard | None = None
+    ) -> dict[str, Any]:
         src_fd, info = self._open_file(source)
         try:
             size = info.st_size
             return self._store_sync(
-                destination, size, lambda fd: _copy_range(src_fd, fd, size)
+                destination, size, lambda fd: _copy_range(src_fd, fd, size), guard
             )
         finally:
             os.close(src_fd)
@@ -714,27 +889,42 @@ class AgentWorkspace:
             os.close(root_fd)
         return count
 
+    def _use_facts(self, text: str, info: os.stat_result, now: float) -> dict[str, Any]:
+        """The last use and the pinned state of one entry for a listing."""
+        facts: dict[str, Any] = {"pinned": self.index.pinned_by(text) is not None}
+        facts["last_used"] = (
+            _iso(last_use(info, self.index.last_use(text), now))
+            if stat.S_ISREG(info.st_mode)
+            else None
+        )
+        return facts
+
     def _list_sync(self) -> dict[str, Any]:
-        entries: list[FileInfo] = []
+        entries: list[dict[str, Any]] = []
         used = self._root_size()
         total = 0
+        now = time.time()
         for path, info in self._walk():
             used += disk_size(info)
             total += 1
             if len(entries) < MAX_LIST_ENTRIES:
                 kind = _kind(info.st_mode)
                 size = info.st_size if kind == "file" else 0
+                text = safe_text(path)
                 entries.append(
-                    FileInfo(safe_text(path), kind, size, _iso(info.st_mtime))
+                    FileInfo(text, kind, size, _iso(info.st_mtime)).to_data()
+                    | self._use_facts(text, info, now)
                 )
-        entries.sort(key=lambda e: e.path)
+        entries.sort(key=lambda e: e["path"])
         return {
-            "files": [e.to_data() for e in entries],
+            "files": entries,
             "count": total,
             "truncated": total > len(entries),
             "used_bytes": used,
             "quota_bytes": self.quota_bytes,
             "max_entries": self.max_entries,
+            "eviction": self.eviction,
+            "pins": self.index.pins,
         }
 
     def _open_folder(self, path: str) -> int | None:
@@ -776,6 +966,7 @@ class AgentWorkspace:
         """
         entries: list[dict[str, Any]] = []
         truncated = False
+        now = time.time()
         with os.scandir(fd) as scan:
             for item in scan:
                 try:
@@ -798,6 +989,7 @@ class AgentWorkspace:
                     "addressable": text == item.name and _addressable(prefix + text),
                     "_raw": item.name,
                     "_mtime": info.st_mtime,
+                    **self._use_facts(prefix + text, info, now),
                 }
                 if kind == "dir":
                     entry["entries"] = 0
@@ -891,6 +1083,8 @@ class AgentWorkspace:
                 value: Any = entry.get("total_bytes", entry["size"])
             elif sort == "modified":
                 value = entry["_mtime"]
+            elif sort == "last_used":
+                value = entry["last_used"] or ""
             else:
                 value = entry["name"].casefold()
             return (value, entry["name"])
@@ -921,6 +1115,8 @@ class AgentWorkspace:
             "workspace_entries": total,
             "quota_bytes": self.quota_bytes,
             "max_entries": self.max_entries,
+            "eviction": self.eviction,
+            "pins": self.index.pins,
         }
 
     def _sweep_sync(self) -> int:
@@ -969,11 +1165,73 @@ class AgentWorkspace:
             self._check_sync, path, must_exist=must_exist, readable=readable
         )
 
-    async def write_bytes(self, path: str, data: bytes) -> dict[str, Any]:
+    def _guard(
+        self,
+        paths: Iterable[str],
+        prefixes: Iterable[str] = (),
+        late: Iterable[str] = (),
+    ) -> Guard:
+        """What an eviction must not remove. Build it under the lock."""
+        return Guard(
+            frozenset(paths),
+            tuple(prefixes),
+            tuple(self.index.pins),
+            self.index.snapshot() if self.eviction == "lru" else None,
+            frozenset(late),
+        )
+
+    def _settle(self, evicted: list[str], present: set[str] | None) -> None:
+        """Update the use index after an eviction."""
+        self.index.forget(evicted)
+        if present is not None:
+            self.index.keep_only(present)
+
+    def _stored(self, result: dict[str, Any], used: Iterable[str]) -> dict[str, Any]:
+        """Update the use index after a write. Return the public result."""
+        evicted: list[str] = result.pop("_evicted_all", [])
+        self._settle(evicted, result.pop("_present", None))
+        for path in used:
+            self.index.touch(path)
+        return result
+
+    async def _save(self, *, force: bool) -> None:
+        """Save the use index: at once with ``force``, else at most every
+        ``SAVE_SECONDS``. A failed save only logs a warning."""
+        async with self.index.save_lock:
+            data = self.index.take_save(force=force)
+            if data is None:
+                return
+            try:
+                await asyncio.to_thread(self.index.save_sync, data)
+            except OSError as err:
+                _LOG.warning(
+                    "cannot save the use index of agent %s: %s", self.agent_id, err
+                )
+
+    async def _used(self, path: str) -> None:
+        """Record an app read of ``path``."""
+        self.index.touch(path)
+        await self._save(force=False)
+
+    async def note_use(self, path: str) -> None:
+        """Record an app read that did not go through this class (a download)."""
+        await self._used(path)
+
+    async def write_bytes(
+        self, path: str, data: bytes, *, protect: Iterable[str] = ()
+    ) -> dict[str, Any]:
         """Write a file. Fail with ``workspace_quota`` or ``workspace_entries``
-        and write nothing if the write would pass a limit."""
+        and write nothing if the write would pass a limit.
+
+        With eviction on, the write first removes the least recently used
+        files until it fits. ``protect`` names folders whose content stays.
+        The result then lists the removed paths (``evicted``).
+        """
         async with self._lock:
-            result = await asyncio.to_thread(self._write_sync, path, data)
+            guard = self._guard({path}, protect)
+            result = await asyncio.to_thread(self._write_sync, path, data, guard)
+            result = self._stored(result, [path])
+        await self._save(force=True)
         self._changed()
         return result
 
@@ -988,6 +1246,7 @@ class AgentWorkspace:
         limit = max(1, min(limit, MAX_READ_BYTES))
         offset = max(0, min(offset, MAX_QUOTA_BYTES))
         chunk, size = await asyncio.to_thread(self._read_sync, path, offset, limit)
+        await self._used(path)
         end = offset + len(chunk)
         if end < size:
             cut = chunk.rfind(b"\n")
@@ -1006,6 +1265,7 @@ class AgentWorkspace:
     async def read_all(self, path: str, max_bytes: int) -> bytes:
         """Read a whole file. Fail if it is larger than ``max_bytes``."""
         data, size = await asyncio.to_thread(self._read_sync, path, 0, max_bytes + 1)
+        await self._used(path)
         if size > max_bytes or len(data) > max_bytes:
             raise WorkspaceError(
                 "too_large", f"{path!r} has {size} bytes; the limit is {max_bytes}"
@@ -1015,7 +1275,12 @@ class AgentWorkspace:
     async def copy(self, source: str, destination: str) -> dict[str, Any]:
         """Copy a file inside the workspace, in parts. The quota applies."""
         async with self._lock:
-            result = await asyncio.to_thread(self._copy_sync, source, destination)
+            guard = self._guard({source, destination})
+            result = await asyncio.to_thread(
+                self._copy_sync, source, destination, guard
+            )
+            result = self._stored(result, [source, destination])
+        await self._save(force=True)
         self._changed()
         return result
 
@@ -1023,6 +1288,8 @@ class AgentWorkspace:
         """Delete a file, a symlink or a folder with its content."""
         async with self._lock:
             kind = await asyncio.to_thread(self._delete_sync, path)
+            self.index.forget([path])
+        await self._save(force=True)
         self._changed()
         return {"deleted": path, "kind": kind}
 
@@ -1030,6 +1297,8 @@ class AgentWorkspace:
         """Delete every entry of the workspace. Return the count of top entries."""
         async with self._lock:
             count = await asyncio.to_thread(self._clear_sync)
+            self.index.clear()
+        await self._save(force=True)
         self._changed()
         return count
 
@@ -1080,6 +1349,7 @@ class AgentWorkspace:
         length = max(MIN_PREVIEW_BYTES, min(length, MAX_PREVIEW_BYTES))
         offset = max(0, min(offset, MAX_QUOTA_BYTES))
         data, size = await asyncio.to_thread(self._read_sync, path, offset, length)
+        await self._used(path)
         end = offset + len(data)
         content: str | None = None
         if b"\0" not in data:
@@ -1115,6 +1385,63 @@ class AgentWorkspace:
         fd, info = self._open_file(path)
         return fd, info.st_size
 
+    async def pin(self, path: str) -> dict[str, Any]:
+        """Pin a file or a folder: eviction never removes it.
+
+        The path must exist. A path under ``keep/`` is pinned already.
+        """
+        _parts(path)
+        if is_under(path, KEEP_DIR):
+            return {"pinned": path, "changed": False, "by": KEEP_DIR}
+        async with self._lock:
+            await asyncio.to_thread(self._check_sync, path, must_exist=True)
+            try:
+                changed = self.index.pin(path)
+            except ValueError as err:
+                raise WorkspaceError("too_many_pins", str(err)) from err
+        await self._save(force=True)
+        self._changed()
+        return {"pinned": path, "changed": changed, "pins": self.index.pins}
+
+    async def unpin(self, path: str) -> dict[str, Any]:
+        """Remove a path from the pin list. ``keep/`` stays pinned."""
+        _parts(path)
+        if is_under(path, KEEP_DIR):
+            raise WorkspaceError(
+                "workspace_path",
+                "files under keep/ are always pinned; move the file out of keep/",
+            )
+        async with self._lock:
+            changed = self.index.unpin(path)
+        await self._save(force=True)
+        self._changed()
+        return {"unpinned": path, "changed": changed, "pins": self.index.pins}
+
+    async def evict_after_run(self, late: Iterable[str]) -> list[str]:
+        """Bring the workspace back under its limits after a sandbox run.
+
+        The caller holds the lock (the sandbox holds it for the whole run).
+        The files in ``late`` (the run's new and changed files, safe text)
+        go only after every other candidate. Return the removed paths. With
+        eviction off, or if the candidates are not enough, it removes
+        nothing.
+        """
+        if self.eviction != "lru":
+            return []
+        if not self._lock.locked():
+            msg = "evict_after_run needs the workspace lock"
+            raise RuntimeError(msg)
+        guard = self._guard((), late=late)
+        outcome = await asyncio.to_thread(
+            self._evict_sync, guard, need_bytes=0, need_entries=0
+        )
+        if outcome is None:
+            return []
+        evicted, present = outcome
+        self._settle(evicted, present)
+        await self._save(force=True)
+        return evicted
+
     async def usage(self) -> int:
         """The total size of the regular files in bytes."""
         return await asyncio.to_thread(self._usage)
@@ -1136,6 +1463,10 @@ class Workspaces:
     After ``remove``, ``get`` refuses the agent ID with ``not_found``, and
     a workspace object that a running turn still holds can no longer create
     the folder.
+
+    The use index of each agent (``usage.py``) is a file in ``index_dir``,
+    by default ``<data folder>/workspace-index``: outside every workspace,
+    so sandbox code cannot change it.
     """
 
     def __init__(
@@ -1145,13 +1476,16 @@ class Workspaces:
         on_change: Callable[[str], None] | None = None,
         *,
         max_entries: Callable[[], int] | None = None,
+        index_dir: Path | None = None,
     ) -> None:
         self.base = base
+        self.index_dir = index_dir if index_dir is not None else base.parent / INDEX_DIR
         self._default_quota_mb = default_quota_mb
         self._max_entries = max_entries
         self._on_change = on_change
         self._locks: dict[str, asyncio.Lock] = {}
         self._caches: dict[str, ListingCache] = {}
+        self._indexes: dict[str, UseIndex] = {}
         self._removed: set[str] = set()
 
     def quota_mb(self, quota_mb: int | None) -> int:
@@ -1162,8 +1496,21 @@ class Workspaces:
         """The effective entry limit."""
         return self._max_entries() if self._max_entries else DEFAULT_MAX_ENTRIES
 
-    def get(self, agent_id: str, quota_mb: int | None = None) -> AgentWorkspace:
-        """The workspace of one agent. ``quota_mb`` is the definition value."""
+    def index(self, agent_id: str) -> UseIndex:
+        """The use index of one agent. The first call reads its file."""
+        index = self._indexes.get(agent_id)
+        if index is None:
+            index = UseIndex(self.index_dir / f"{agent_id}.json", self.max_entries())
+            self._indexes[agent_id] = index
+        return index
+
+    def get(
+        self, agent_id: str, quota_mb: int | None = None, eviction: str = "lru"
+    ) -> AgentWorkspace:
+        """The workspace of one agent.
+
+        ``quota_mb`` and ``eviction`` are the definition values.
+        """
         if not _AGENT_ID.fullmatch(agent_id):
             msg = f"not an agent ID: {agent_id!r}"
             raise ValueError(msg)
@@ -1181,11 +1528,14 @@ class Workspaces:
             max_entries=self.max_entries(),
             is_removed=lambda: agent_id in self._removed,
             cache=self._caches.setdefault(agent_id, ListingCache()),
+            eviction=eviction,
+            index=self.index(agent_id),
         )
 
     def for_agent(self, agent: Any) -> AgentWorkspace:
-        """The workspace of an agent snapshot, with its definition quota."""
-        return self.get(agent.id, agent.definition.workspace.quota_mb)
+        """The workspace of an agent snapshot, with its definition values."""
+        config = agent.definition.workspace
+        return self.get(agent.id, config.quota_mb, config.eviction)
 
     def _remove_sync(self, agent_id: str) -> bool:
         path = self.base / agent_id
@@ -1211,6 +1561,10 @@ class Workspaces:
         async with lock:
             self._removed.add(agent_id)
             removed = await asyncio.to_thread(self._remove_sync, agent_id)
+            index = self._indexes.pop(agent_id, None) or UseIndex(
+                self.index_dir / f"{agent_id}.json"
+            )
+            await asyncio.to_thread(index.remove_file)
         self._locks.pop(agent_id, None)
         if removed and self._on_change is not None:
             self._on_change(agent_id)
@@ -1232,7 +1586,35 @@ class Workspaces:
             if name not in live_ids:
                 await self.remove(name)
                 removed.append(name)
+
+        def stale_indexes() -> list[Path]:
+            try:
+                files = list(self.index_dir.iterdir())
+            except FileNotFoundError:
+                return []
+            return [
+                f
+                for f in files
+                if _AGENT_ID.fullmatch(f.stem) and f.stem not in live_ids
+            ]
+
+        for file in await asyncio.to_thread(stale_indexes):
+            await asyncio.to_thread(file.unlink, missing_ok=True)
         return removed
+
+    async def flush(self) -> None:
+        """Save every use index that has unsaved changes (at stop)."""
+        for agent_id, index in list(self._indexes.items()):
+            async with index.save_lock:
+                data = index.take_save(force=True)
+                if data is None:
+                    continue
+                try:
+                    await asyncio.to_thread(index.save_sync, data)
+                except OSError as err:
+                    _LOG.warning(
+                        "cannot save the use index of agent %s: %s", agent_id, err
+                    )
 
     async def sweep(self) -> int:
         """Remove the temporary files that killed writes left behind.

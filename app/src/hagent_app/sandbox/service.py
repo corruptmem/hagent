@@ -19,6 +19,11 @@ around the launcher:
 - **Disk guard**: a file that the code unlinks while it holds it open uses
   disk blocks that no walk sees. So the watch also checks the free space of
   the data folder, and stops the run below ``sandbox_min_free_disk_mb``.
+- **Eviction** (task-50): with ``workspace.eviction`` ``lru``, a run that
+  passes the quota still stops. Then, still under the lock, the app
+  removes the least recently used files until the workspace is back under
+  its limits. The run's new and changed files go last. The result lists
+  the removed paths.
 - **Lock**: the workspace lock is held for the whole run. So a tool write
   and a run never overlap, and two runs of one workspace never overlap.
 - **Probe**: at start, the service runs one tiny command. The result tells
@@ -71,6 +76,7 @@ from hagent_app.workspace.files import (
     disk_size,
     safe_text,
 )
+from hagent_app.workspace.usage import report
 
 _LOG = logging.getLogger(__name__)
 
@@ -763,11 +769,62 @@ class Sandbox:
             after, complete = await asyncio.to_thread(
                 snapshot, root, 2 * max_entries + 1
             )
-            if self.runtime.as_root and complete:
+            final, final_complete, evicted = await self._evict_after(
+                workspace, before, after, complete=complete
+            )
+            if self.runtime.as_root and final_complete:
                 # Clear the mode bits that the code set (bounded walk).
                 await asyncio.to_thread(give_to, root, uid)
         workspace.changed()
-        return self._result(workspace, result, before, after, complete=complete)
+        data = self._result(workspace, result, before, final, complete=final_complete)
+        # The changes of the run itself, before the eviction.
+        data["changed"] = changes(before, after, complete=complete)
+        if evicted:
+            data.update(report(evicted))
+            data["notes"].append(
+                f"the run passed a workspace limit, so the app evicted "
+                f"{len(evicted)} least recently used files (listed in "
+                "'evicted'). Files that this run made or changed go last."
+            )
+        return data
+
+    async def _evict_after(
+        self,
+        workspace: AgentWorkspace,
+        before: Mapping[str, _Entry],
+        after: dict[str, _Entry],
+        *,
+        complete: bool,
+    ) -> tuple[dict[str, _Entry], bool, list[str]]:
+        """Bring the workspace back under its limits after a run (task-50).
+
+        The caller holds the workspace lock. The run's new and changed
+        files go last. Return the entries after the eviction, whether that
+        walk finished, and the evicted paths.
+        """
+        root = workspace.root
+        used = sum(e.quota for e in after.values()) + root_size(root)
+        over = used > workspace.quota_bytes
+        too_many = not complete or len(after) > workspace.max_entries
+        if workspace.eviction != "lru" or not (over or too_many):
+            return after, complete, []
+        late = {
+            path
+            for path, entry in after.items()
+            if entry.kind == "file"
+            and (
+                (old := before.get(path)) is None
+                or (old.mtime_ns, old.size, old.inode)
+                != (entry.mtime_ns, entry.size, entry.inode)
+            )
+        }
+        evicted = await workspace.evict_after_run(late)
+        if not evicted:
+            return after, complete, []
+        final, final_complete = await asyncio.to_thread(
+            snapshot, root, 2 * workspace.max_entries + 1
+        )
+        return final, final_complete, evicted
 
     # ------------------------------------------------------------ scratch
 
@@ -853,6 +910,8 @@ class Sandbox:
             SCRATCH_QUOTA_BYTES,
             asyncio.Lock(),
             max_entries=SCRATCH_MAX_ENTRIES,
+            # A scratch folder is new and goes away after the run.
+            eviction="off",
         )
         async with self._scratch_lock(agent_id):
             try:

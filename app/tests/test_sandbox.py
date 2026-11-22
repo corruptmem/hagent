@@ -17,6 +17,7 @@ import os
 import socket
 import stat
 import sys
+import time
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
@@ -572,7 +573,7 @@ async def test_the_quota_covers_files_that_sandbox_code_writes(
     runtime: Runtime, tmp_path: Path, workspaces: Workspaces, db: Database
 ) -> None:
     sandbox = await sandbox_for(runtime, tmp_path / "data", db)
-    workspace = workspaces.get(AGENT_A)
+    workspace = workspaces.get(AGENT_A, eviction="off")
     # Each file is below the free quota, the sum is not.
     code = (
         "import time\n"
@@ -595,6 +596,40 @@ async def test_the_quota_covers_files_that_sandbox_code_writes(
     await workspace.delete("part1.bin")
     ok = await sandbox.run(workspace, limits(), "bash", "true")
     assert ok["exit_code"] == 0
+
+
+async def test_lru_brings_the_workspace_back_under_quota_after_a_run(
+    runtime: Runtime, tmp_path: Path, workspaces: Workspaces, db: Database
+) -> None:
+    # task-50: the run still stops at the quota. Then the app evicts the
+    # least recently used files, and the run's own new files go last.
+    sandbox = await sandbox_for(runtime, tmp_path / "data", db)
+    workspace = workspaces.get(AGENT_A)
+    assert workspace.eviction == "lru"
+    await workspace.write_bytes("old.bin", b"o" * (200 * 1024))
+    await workspace.write_bytes("keep/k.bin", b"k" * (100 * 1024))
+    stamp = time.time() - 3600
+    os.utime(workspace.root / "old.bin", (stamp, stamp))
+    workspace.index.touch("old.bin", stamp)
+    code = (
+        "import time\n"
+        "for i in range(3):\n"
+        "    open(f'part{i}.bin', 'wb').write(b'x' * (400 * 1024))\n"
+        "time.sleep(20)\n"
+    )
+    data = await sandbox.run(workspace, limits(), "python", code)
+    assert data["limit"] == "workspace_quota"
+    assert data["seconds"] < 5
+    assert data["evicted"][0] == "old.bin"
+    assert data["used_bytes"] <= workspace.quota_bytes
+    assert await workspace.usage() <= workspace.quota_bytes
+    assert (workspace.root / "keep" / "k.bin").exists()
+    created = {e["path"] for e in data["changed"]["created"]}
+    assert "part0.bin" in created
+    assert any(p.name.startswith("part") for p in workspace.root.iterdir())
+    assert any("evicted" in note for note in data["notes"])
+    # The next tool write works without a manual delete.
+    await workspace.write_bytes("more.txt", b"x")
 
 
 async def test_the_entry_limit_covers_entries_that_sandbox_code_makes(
@@ -663,7 +698,7 @@ async def test_kept_disk_blocks_count_for_the_quota(
         new_keyring=runtime.new_keyring,
     )
     sandbox = await sandbox_for(plain, tmp_path / "data", db)
-    workspace = workspaces.get(AGENT_A)
+    workspace = workspaces.get(AGENT_A, eviction="off")
     code = (
         "import ctypes, os, time\n"
         "libc = ctypes.CDLL(None, use_errno=True)\n"

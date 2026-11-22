@@ -59,8 +59,14 @@ def disk_usage(root: Path) -> int:
     )
 
 
-def _workspace(tmp_path: Path, quota_mb: int = 1) -> AgentWorkspace:
-    return Workspaces(tmp_path / "workspaces", lambda: quota_mb).get(AGENT)
+def _workspace(
+    tmp_path: Path, quota_mb: int = 1, eviction: str = "off"
+) -> AgentWorkspace:
+    """A workspace. Eviction is off by default here: these tests check the
+    refuse-on-full rule. ``test_workspace_eviction.py`` tests eviction."""
+    return Workspaces(tmp_path / "workspaces", lambda: quota_mb).get(
+        AGENT, eviction=eviction
+    )
 
 
 @pytest.fixture
@@ -1291,7 +1297,7 @@ async def test_the_entry_limit_refuses_a_write_and_creates_no_folder(
 ) -> None:
     # L3: folders and empty files use no quota bytes, so they count here.
     workspaces = Workspaces(tmp_path / "w", lambda: 1, max_entries=lambda: 4)
-    ws = workspaces.get(AGENT)
+    ws = workspaces.get(AGENT, eviction="off")
     await ws.write_bytes("a/b.csv", b"")
     await ws.write_bytes("c.csv", b"")
     with pytest.raises(WorkspaceError) as err:

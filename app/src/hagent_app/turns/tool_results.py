@@ -12,8 +12,13 @@ Terms:
   in the agent's analysis workspace under ``tool-results/<turn ID>/``. The
   workspace quota and path rules apply (``workspace/files.py``).
 - **Retention**: before each write, the runtime deletes the result folders
-  of turns older than the retention days, and the oldest folders until the
-  result files fit in their share of the workspace quota.
+  of other turns older than the retention days. Result files are part of
+  the least-recently-used eviction of the workspace (task-50,
+  ``workspace/usage.py``): a write that does not fit removes the least
+  recently used files, result files or not. The folder of the current
+  turn stays. With ``workspace.eviction`` ``off``, the old rule applies
+  instead: the runtime deletes the oldest result folders until the result
+  files fit in their share of the quota (``tool_result_quota_share``).
 - **Result mode**: the reserved optional argument ``result_mode`` of every
   model tool. ``auto`` (the default) follows the definition. ``full`` asks
   for the result as it is, up to the hard limit. ``file`` asks for the
@@ -169,7 +174,8 @@ class ResultPolicy:
     ``threshold`` is the effective threshold, at most ``hard_limit``.
     ``summaries`` is ``tool_results.summaries`` of the definition. With it
     off, each call works as with ``result_mode`` ``full``.
-    ``retention_days`` and ``quota_share`` limit the result files.
+    ``retention_days`` limits the result files. ``quota_share`` limits them
+    only when the eviction of the workspace is ``off``.
     ``token_limit`` is ``budget.max_tokens`` of the definition: a summary
     run counts toward it.
     """
@@ -502,6 +508,36 @@ class _Call:
 _CURRENT: ContextVar[_Call | None] = ContextVar("hagent_tool_result_call", default=None)
 
 
+@dataclass(frozen=True, slots=True)
+class _Written:
+    """The outcome of a result file write.
+
+    ``pruned`` counts the result folders that the retention rule deleted.
+    ``evicted`` lists the files that the eviction removed to make room
+    (at most ``MAX_REPORTED``), and ``evicted_count`` counts all of them.
+    """
+
+    path: str | None
+    size: int
+    error: str | None
+    pruned: int = 0
+    evicted: list[str] = field(default_factory=list)
+    evicted_count: int = 0
+
+    def eviction_note(self) -> str:
+        """The text that tells the model which files the eviction removed."""
+        if not self.evicted_count:
+            return ""
+        names = ", ".join(json.dumps(p) for p in self.evicted[:10])
+        more = self.evicted_count - min(10, len(self.evicted))
+        rest = f" and {more} more" if more > 0 else ""
+        return (
+            f" To make room, the runtime evicted the least recently used "
+            f"workspace files: {names}{rest}. Pin a file, or put it under "
+            "keep/, to keep it."
+        )
+
+
 class ResultReducer:
     """Writes result files and builds the text that the model receives.
 
@@ -577,9 +613,12 @@ class ResultReducer:
         """Apply the retention rule before a write. Return the deleted folders.
 
         It deletes the result folders of other turns that are older than
-        ``retention_days``, then the oldest folders until the result files
-        and the new file fit in ``quota_share`` of the quota.
+        ``retention_days``. With eviction ``off`` only, it then deletes the
+        oldest folders until the result files and the new file fit in
+        ``quota_share`` of the quota. With eviction ``lru``, the write
+        itself makes room (``AgentWorkspace.write_bytes``).
         """
+        share = workspace.eviction == "off"
         listing = await workspace.listing()
         folders: dict[str, tuple[int, datetime]] = {}
         oldest = datetime.min.replace(tzinfo=UTC)
@@ -601,7 +640,7 @@ class ResultReducer:
         for name, (size, newest) in sorted(folders.items(), key=lambda i: i[1][1]):
             if name == self.turn_id:
                 continue
-            if newest >= cutoff and total + new_bytes <= budget:
+            if newest >= cutoff and (not share or total + new_bytes <= budget):
                 continue
             try:
                 await workspace.delete(f"{RESULT_DIR}/{name}")
@@ -611,37 +650,40 @@ class ResultReducer:
             removed += 1
         return removed
 
-    async def _write(
-        self, call: _Call, prepared: _Prepared
-    ) -> tuple[str | None, int, str | None, int]:
-        """Write the result file.
-
-        Return the path, the bytes, an error and the number of result
-        folders that the retention rule deleted.
-        """
+    async def _write(self, call: _Call, prepared: _Prepared) -> _Written:
+        """Write the result file. It never raises a workspace error."""
         data = prepared.body
         if self.dry_run:
-            return None, 0, "a test invocation keeps no file", 0
+            return _Written(None, 0, "a test invocation keeps no file")
         if self.workspace is None:
-            return None, 0, "the workspace is not available", 0
+            return _Written(None, 0, "the workspace is not available")
         workspace = self.workspace
         pruned = 0
         try:
             pruned = await self._prune(workspace, len(data))
             budget = int(workspace.quota_bytes * self.policy.quota_share)
-            if len(data) > budget:
+            if workspace.eviction == "off" and len(data) > budget:
                 error = (
                     f"result_share: the file needs {len(data)} bytes; result "
                     f"files may use {budget} bytes of the workspace quota"
                 )
-                return None, len(data), error, pruned
+                return _Written(None, len(data), error, pruned)
             path = self.path_for(call)
-            await workspace.write_bytes(path, data)
+            result = await workspace.write_bytes(
+                path, data, protect=[f"{RESULT_DIR}/{self.turn_id}"]
+            )
         except WorkspaceError as err:
-            return None, len(data), f"{err.code}: {err.message}", pruned
+            return _Written(None, len(data), f"{err.code}: {err.message}", pruned)
         except OSError as err:
-            return None, len(data), f"workspace_error: {err.strerror}", pruned
-        return path, len(data), None, pruned
+            return _Written(None, len(data), f"workspace_error: {err.strerror}", pruned)
+        return _Written(
+            path,
+            len(data),
+            None,
+            pruned,
+            list(result.get("evicted", [])),
+            int(result.get("evicted_count", 0)),
+        )
 
     def _no_room(self, call: _Call, text: str) -> str | None:
         """Why the turn has no tokens left for a summary run, or ``None``."""
@@ -715,7 +757,8 @@ class ResultReducer:
         if parsed.failed and action == "summary":
             # A failed call keeps its error code; it gets no summary call.
             action = "preview"
-        path, size, error, pruned = await self._write(call, prepared)
+        written = await self._write(call, prepared)
+        path, size, error = written.path, written.size, written.error
         detail: dict[str, Any] = {
             "tool": call.tool,
             "tool_call_id": call.tool_call_id,
@@ -724,7 +767,9 @@ class ResultReducer:
             "file": path,
             "file_bytes": size if path else None,
             "error": error,
-            "pruned_folders": pruned,
+            "pruned_folders": written.pruned,
+            "evicted": written.evicted,
+            "evicted_count": written.evicted_count,
         }
         failure = (
             f" The tool call failed with the error code {_key(parsed.error_code)}."
@@ -749,7 +794,7 @@ class ResultReducer:
             )
             header = (
                 f"[Large tool result. The full result has {len(text)} characters: "
-                f"{prepared.structure}.{failure} {where}]"
+                f"{prepared.structure}.{failure} {where}{written.eviction_note()}]"
             )
             if action == "summary":
                 summary, extra = await self._summary(call, text, parsed)
