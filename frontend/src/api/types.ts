@@ -111,6 +111,8 @@ export interface AgentDefinition {
   summary: { instructions: string | null };
   /** quota_mb null: the workspace_quota_mb setting. */
   workspace: { quota_mb: number | null };
+  /** threshold_chars null: the tool_result_threshold_chars setting. */
+  tool_results: { summaries: boolean; threshold_chars: number | null };
 }
 
 // The review prompt and the summary instructions (docs/api.md, "Prompts").
@@ -385,6 +387,7 @@ export interface SettingValues {
   default_cache_lifetime: CacheLifetime | null;
   cache_lifetime_overrides: Record<string, CacheLifetimeEntry> | null;
   workspace_quota_mb: number | null;
+  tool_result_threshold_chars: number | null;
 }
 
 /** One entry of an agent workspace (docs/api.md, "Workspaces"). */

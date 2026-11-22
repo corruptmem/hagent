@@ -96,7 +96,10 @@ export function Settings() {
           <Embedding />
           <Budgets key={budgetKey(settings.data)} data={settings.data} />
           <WorkspaceQuota
-            key={String(settings.data.settings.workspace_quota_mb)}
+            key={JSON.stringify([
+              settings.data.settings.workspace_quota_mb,
+              settings.data.settings.tool_result_threshold_chars,
+            ])}
             data={settings.data}
           />
           <Approvals
@@ -153,6 +156,7 @@ const SETTING_NAMES: readonly SettingName[] = [
   "default_cache_lifetime",
   "cache_lifetime_overrides",
   "workspace_quota_mb",
+  "tool_result_threshold_chars",
 ];
 
 /**
@@ -736,10 +740,13 @@ function WorkspaceQuota({ data }: { data: SettingsResponse }) {
   const [quota, setQuota] = useState(
     numberText(data.settings.workspace_quota_mb),
   );
+  const [threshold, setThreshold] = useState(
+    numberText(data.settings.tool_result_threshold_chars),
+  );
   return (
     <FormSection
       legend={SECTION.workspace.title}
-      paths={["workspace_quota_mb"]}
+      paths={["workspace_quota_mb", "tool_result_threshold_chars"]}
     >
       <p className="help">{SECTION.workspace.intro}</p>
       <Field
@@ -760,6 +767,24 @@ function WorkspaceQuota({ data }: { data: SettingsResponse }) {
           }}
         />
       </Field>
+      <Field
+        path="tool_result_threshold_chars"
+        {...fieldProps(text("tool_result_threshold_chars"))}
+      >
+        <input
+          id="tool_result_threshold_chars"
+          aria-describedby={helpId("tool_result_threshold_chars")}
+          type="number"
+          min={500}
+          max={1000000}
+          step="100"
+          placeholder={String(data.defaults.tool_result_threshold_chars)}
+          value={threshold}
+          onChange={(e) => {
+            setThreshold(e.target.value);
+          }}
+        />
+      </Field>
       <SettingsError error={patch.error} />
       <button
         type="button"
@@ -769,10 +794,13 @@ function WorkspaceQuota({ data }: { data: SettingsResponse }) {
         onClick={() => {
           patch.mutate({
             workspace_quota_mb: quota.trim() ? Number(quota) : null,
+            tool_result_threshold_chars: threshold.trim()
+              ? Number(threshold)
+              : null,
           });
         }}
       >
-        Save workspace quota
+        Save workspace settings
       </button>
     </FormSection>
   );

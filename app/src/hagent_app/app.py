@@ -142,6 +142,8 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     turns = TurnsComponent(providers, tools, model_for=models)
     # The review prompt and summary instructions of the settings (task-26).
     turns.prompt_settings = settings.prompt_text
+    # The default threshold for large tool results (task-37).
+    turns.tool_result_threshold = settings.tool_result_threshold_chars
     turns.history.index = knowledge.history_index
     turns.knowledge_context = knowledge.turn_context
     # The rule store serves the rule kind of the scheduler's state store.

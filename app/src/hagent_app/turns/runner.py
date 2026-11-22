@@ -10,7 +10,9 @@ router (task-12). It runs these steps:
 2. Record the turn in the history with status ``running``.
 3. Give the model the tools of ``ToolExecutor.tools_for``. Each tool call
    goes to ``ToolExecutor.execute``, which checks the scope. History keeps
-   the full result. The model receives at most ``tool_result_max_chars``.
+   the full result. ``ToolResultLimits`` (``tool_results.py``) keeps a
+   large result in a workspace file and gives the model a summary. The
+   model receives at most ``tool_result_max_chars``.
 4. Run the Pydantic AI agent with the per-turn limits of the definition:
    maximum tool calls and maximum tokens. ``Caching`` adds provider cache
    markers. ``TieredCompaction`` clears old tool results inside the turn
@@ -65,8 +67,9 @@ from hagent_app.agents.definition import ModelRef
 from hagent_app.agents.models import Agent
 from hagent_app.providers.errors import BudgetExceededError, ProviderError
 from hagent_app.providers.meter import current_purpose
+from hagent_app.settings.model import DEFAULT_TOOL_RESULT_THRESHOLD_CHARS
 from hagent_app.tools import StateView, ToolContext, ToolExecutor
-from hagent_app.tools.base import ToolSpec
+from hagent_app.tools.base import ToolSpec, ToolUnavailableError
 from hagent_app.turns.config import TurnsConfig
 from hagent_app.turns.entries import turn_entry
 from hagent_app.turns.epochs import (
@@ -91,6 +94,17 @@ from hagent_app.turns.prompt import (
     sha256,
 )
 from hagent_app.turns.summaries import ModelFactory
+from hagent_app.turns.tool_results import (
+    RESULT_MODE_ARG,
+    RESULT_MODES,
+    ResultPolicy,
+    ResultReducer,
+    SummaryOutcome,
+    ToolResultLimits,
+    model_summary,
+    with_result_mode,
+)
+from hagent_app.workspace.files import AgentWorkspace
 
 _LOG = logging.getLogger(__name__)
 
@@ -143,6 +157,8 @@ class TurnRunner:
         self.config = config or TurnsConfig()
         history.tool_result_max_chars = self.config.tool_result_max_chars
         self.epochs = EpochManager(history, model_for, self.config)
+        # The ``tool_result_threshold_chars`` setting (task-37), or None.
+        self.tool_result_threshold: Callable[[], int | None] | None = None
         self._background: set[asyncio.Task[None]] = set()
 
     async def run_turn(
@@ -399,10 +415,12 @@ class TurnRunner:
             validator = Draft202012Validator(dict(schema))
             output_type = StructuredDict(dict(schema), name="result")
 
-        tools = [
-            self._model_tool(spec, ctx, executor, state)
-            for spec in executor.tools_for(definition)
-        ]
+        policy = self.result_policy(agent)
+        specs = executor.tools_for(definition)
+        tools = [self._model_tool(spec, ctx, executor, state, policy) for spec in specs]
+        reducer = self._reducer(agent, executor, state, policy)
+        reducer.names = {model_tool_name(spec.name): spec.name for spec in specs}
+        limits = ToolResultLimits(reducer=reducer)
         model_agent: ModelAgent[None, Any] = ModelAgent(
             self._model_for(
                 turn_model_ref(agent, turn),
@@ -414,7 +432,7 @@ class TurnRunner:
             output_type=output_type,
             # One correction attempt for a result that fails validation.
             retries={"tools": 1, "output": 1},
-            capabilities=self._capabilities(),
+            capabilities=[*self._capabilities(), limits],
         )
         if validator is not None:
             check = validator
@@ -445,6 +463,67 @@ class TurnRunner:
             return None
         return run.output
 
+    def result_policy(self, agent: Agent) -> ResultPolicy:
+        """The large tool result limits of the agent (``tool_results.py``)."""
+        config = self.config
+        settings = self.tool_result_threshold() if self.tool_result_threshold else None
+        own = agent.definition.tool_results
+        threshold = (
+            own.threshold_chars
+            if own.threshold_chars is not None
+            else settings
+            if settings is not None
+            else DEFAULT_TOOL_RESULT_THRESHOLD_CHARS
+        )
+        return ResultPolicy.build(
+            config.tool_result_max_chars,
+            threshold,
+            summaries=own.summaries,
+            summary_input_chars=config.tool_summary_input_chars,
+            summary_max_chars=config.tool_summary_max_chars,
+        )
+
+    def _reducer(
+        self,
+        agent: Agent,
+        executor: ToolExecutor,
+        state: _TurnState,
+        policy: ResultPolicy,
+    ) -> ResultReducer:
+        workspace: AgentWorkspace | None = None
+        source = executor.env.workspaces
+        if source is not None:
+            try:
+                workspace = source.for_agent(agent)
+            except ToolUnavailableError:
+                workspace = None
+        history = self._history
+        model_for = self._model_for
+
+        async def summarize(tool: str, text: str) -> SummaryOutcome:
+            return await model_summary(
+                model_for,
+                agent,
+                tool,
+                text,
+                input_chars=policy.summary_input_chars,
+                max_chars=policy.summary_max_chars,
+            )
+
+        async def record(detail: dict[str, Any], summary: str | None) -> None:
+            await history.add_compaction(
+                state.turn_id, "tool_result_cut", detail, summary=summary
+            )
+
+        return ResultReducer(
+            agent=agent,
+            turn_id=state.turn_id,
+            policy=policy,
+            workspace=workspace,
+            summarize=summarize,
+            record=record,
+        )
+
     def _capabilities(self) -> list[AbstractCapability[None]]:
         config = self.config
         return [
@@ -469,15 +548,22 @@ class TurnRunner:
         ctx: ToolContext,
         executor: ToolExecutor,
         state: _TurnState,
+        policy: ResultPolicy,
     ) -> ModelTool[None]:
         history = self._history
-        limit = self.config.tool_result_max_chars
+        name = model_tool_name(spec.name)
 
         async def call(run_ctx: RunContext[None], **arguments: Any) -> str:
+            # The reserved argument is for ToolResultLimits, not the tool.
+            mode = arguments.pop(RESULT_MODE_ARG, None) or "auto"
+            if mode not in RESULT_MODES:
+                msg = f"{RESULT_MODE_ARG} is one of {', '.join(RESULT_MODES)}"
+                raise ModelRetry(msg)
             result = await executor.execute(ctx, spec.name, arguments)
             state.tool_calls += 1
             text = json.dumps(result.to_data(), ensure_ascii=False, default=str)
-            cut = len(text) > limit
+            if mode != "auto":
+                arguments = {**arguments, RESULT_MODE_ARG: mode}
             await history.add_tool_call(
                 state.turn_id,
                 tool_call_id=run_ctx.tool_call_id,
@@ -486,31 +572,17 @@ class TurnRunner:
                 ok=result.ok,
                 error_code=result.error_code,
                 result_text=text,
-                cut=cut,
+                cut=policy.reduces(name, len(text), mode),
                 audit_id=result.audit_id,
             )
-            if not cut:
-                return text
-            await history.add_compaction(
-                state.turn_id,
-                "tool_result_cut",
-                {
-                    "tool": spec.name,
-                    "tool_call_id": run_ctx.tool_call_id,
-                    "chars": len(text),
-                    "kept_chars": limit,
-                },
-            )
-            return (
-                text[:limit] + f" [cut: the result has {len(text)} characters; "
-                f"you see the first {limit}. Ask for less data to see the rest.]"
-            )
+            # ToolResultLimits reduces a large result after this returns.
+            return text
 
         return ModelTool.from_schema(
             call,
-            name=model_tool_name(spec.name),
+            name=name,
             description=spec.description,
-            json_schema=spec.parameters,
+            json_schema=with_result_mode(spec.parameters),
             takes_ctx=True,
         )
 

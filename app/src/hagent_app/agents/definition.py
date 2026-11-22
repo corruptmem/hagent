@@ -348,6 +348,21 @@ class WorkspaceConfig(_Model):
     quota_mb: int | None = Field(default=None, ge=1, le=100_000)
 
 
+class ToolResults(_Model):
+    """Large tool results (design section 13.6).
+
+    ``summaries`` turns automatic summaries on. A tool result larger than
+    the threshold then goes in full to a file in the agent's workspace, and
+    the model receives a summary with the file path. Off: the model
+    receives each result in full, up to the hard limit of the app options.
+    ``threshold_chars`` is the threshold in characters. ``None`` uses the
+    ``tool_result_threshold_chars`` setting. The hard limit caps it.
+    """
+
+    summaries: bool = True
+    threshold_chars: int | None = Field(default=None, ge=500, le=1_000_000)
+
+
 class Assist(_Model):
     """Assist exposure (design section 15). Off by default."""
 
@@ -455,6 +470,7 @@ class AgentDefinition(_Model):
     review: Review = Review()
     summary: Summary = Summary()
     workspace: WorkspaceConfig = WorkspaceConfig()
+    tool_results: ToolResults = ToolResults()
 
     @model_validator(mode="after")
     def _check(self) -> Self:

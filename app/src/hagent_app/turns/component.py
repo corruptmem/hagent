@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from pydantic_ai.models import Model
@@ -66,6 +67,8 @@ class TurnsComponent:
         # The stored prompt texts of the settings (task-26). The epoch
         # summary reads the summary instructions through it.
         self.prompt_settings: PromptSettings | None = None
+        # The ``tool_result_threshold_chars`` setting (task-37).
+        self.tool_result_threshold: Callable[[], int | None] | None = None
         self._runner: TurnRunner | None = None
 
     def _chat_model(
@@ -122,6 +125,7 @@ class TurnsComponent:
             self.knowledge_context,
         )
         self._runner.epochs.prompt_settings = self.prompt_settings
+        self._runner.tool_result_threshold = self.tool_result_threshold
 
     async def stop(self) -> None:
         """Stop the background work and release the database."""
