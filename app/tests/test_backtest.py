@@ -7,6 +7,7 @@ import json
 import sqlite3
 import time
 from collections.abc import AsyncIterator, Callable, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -22,6 +23,7 @@ from hagent_app.backtest import records as backtest_records
 from hagent_app.backtest.runner import BacktestError
 from hagent_app.config import Config
 from hagent_app.http import HttpServer
+from hagent_app.inspection import queries as inspect_queries
 from hagent_app.providers.decisions import (
     DecisionRequest,
     DecisionResult,
@@ -37,6 +39,7 @@ from hagent_app.rules.render_pool import shared_pool
 from hagent_app.tools import StateView, ToolContext, ToolsComponent
 from hagent_app.turns.history import TurnHistory
 from hagent_app.turns.models import TurnInput, TurnRecord, TurnResult
+from helpers.sandbox import SandboxSource, probe_or_skip
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
 
@@ -258,13 +261,15 @@ class Env:
         return await self.rules.store.rule_stats(agent.id, rule_id)
 
 
-@pytest.fixture
-async def env(tmp_path: Path) -> AsyncIterator[Env]:
+@asynccontextmanager
+async def _start(tmp_path: Path, sandbox: Any = None) -> AsyncIterator[Env]:
     async with harness(tmp_path) as h:
         h.ha.time_zone = "Europe/London"
         config = Config(ha_url=h.ha.url, ha_token=h.ha.token, data_dir=tmp_path)
         ctx = AppContext(config, h.db, h.client, h.states, "test-installation")
         tools = ToolsComponent()
+        if sandbox is not None:
+            tools.sandbox = sandbox
         providers = FakeProviders(h.db)
         backtest = BacktestComponent(tools, providers)
         rules = RulesComponent(tools, backtest.decision_source())
@@ -287,6 +292,20 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
             await backtest.stop()
             await rules.stop()
             await tools.stop()
+
+
+@pytest.fixture
+async def env(tmp_path: Path) -> AsyncIterator[Env]:
+    async with _start(tmp_path) as value:
+        yield value
+
+
+@pytest.fixture
+async def py_env(tmp_path: Path) -> AsyncIterator[Env]:
+    """The same env with a real bwrap sandbox for python rules (task-38)."""
+    sandbox = await probe_or_skip(tmp_path / "sandbox")
+    async with _start(tmp_path, SandboxSource(sandbox)) as value:
+        yield value
 
 
 def _const(value: Any) -> Callable[[TurnInput], Any]:
@@ -1388,3 +1407,116 @@ async def test_a_rendered_write_gets_the_service_call_check(env: Env) -> None:
     assert case["detail"].startswith("template:")
     assert case["writes"] == []
     assert env.h.ha.commands_of("call_service") == []
+
+
+# ----------------------------------------------- python rules (task-38)
+
+TRIM = """
+import json, sys
+doc = json.load(sys.stdin)
+temp = float(doc["inputs"]["sensor.lounge_temp"])
+if temp > 20:
+    raise SystemExit("too warm for this rule")
+print(json.dumps({"flow": 76 - 2 * temp, "now": doc["now"]}))
+"""
+PY_SANDBOX = {"tools__workspace": True, "tools__sandbox": True}
+
+
+async def test_a_backtest_runs_a_python_rule_on_recorded_history(
+    py_env: Env,
+) -> None:
+    env = py_env
+    agent = await env.agent(**PY_SANDBOX)
+    ids = await _history(env, agent, [("18", 40), ("21", 30), ("15", 60)])
+    await env.age(ids[0], 2)
+    rule_id = await env.rule(
+        agent,
+        action={"type": "python", "script": TRIM},
+        result="{{ output.flow }}",
+        writes=[
+            {
+                "service": "input_number.set_value",
+                "entity_id": FLOW,
+                "data": {"value": "{{ result }}"},
+            }
+        ],
+        agreement=AGREE_WITHIN_ONE,
+    )
+    # The live temperature now differs: the backtest uses the recorded one.
+    await env.temp("5")
+    env.h.ha.commands.clear()
+    result = await env.backtest.backtester.run(agent, rule_id)
+    assert result["status"] == "ok"
+    cases = {c["invocation_id"]: c for c in result["cases"]}
+    assert (cases[ids[0]]["rule_result"], cases[ids[0]]["outcome"]) == (
+        40.0,
+        "agreed",
+    )
+    assert cases[ids[2]]["rule_result"] == 46.0
+    assert cases[ids[2]]["outcome"] == "disagreed"
+    # 21 °C: the script exits non-zero, so the case declines with the reason.
+    assert cases[ids[1]]["outcome"] == "declined"
+    assert "too warm for this rule" in cases[ids[1]]["detail"]
+    assert cases[ids[0]]["writes"] == [
+        {
+            "service": "input_number.set_value",
+            "entity_id": FLOW,
+            "data": {"value": 40.0},
+        }
+    ]
+    # Nothing reached HA, and the live statistics stay at 0.
+    assert env.h.ha.commands_of("call_service") == []
+    stats = await env.rule_stats(agent, rule_id)
+    assert stats["versions"][0]["matched"] == 0
+    assert stats["versions"][0]["backtest"]["runs"] == 1
+
+
+async def test_a_python_backtest_gets_the_time_of_the_past_invocation(
+    py_env: Env,
+) -> None:
+    env = py_env
+    agent = await env.agent(**PY_SANDBOX)
+    [past] = await _history(env, agent, [("18", "x")])
+    await env.age(past, 2)
+    script = "import json, sys\nprint(json.dumps(json.load(sys.stdin)['now']))\n"
+    rule_id = await env.rule(agent, action={"type": "python", "script": script})
+    result = await env.backtest.backtester.run(agent, rule_id)
+    [case] = result["cases"]
+    at = datetime.fromisoformat(case["rule_result"])
+    assert abs(at - datetime.fromisoformat(case["invocation_at"])) < timedelta(
+        seconds=1
+    )
+
+
+async def test_a_declined_python_rule_shows_the_reason_in_the_trace(
+    py_env: Env,
+) -> None:
+    env = py_env
+    agent = await env.agent(**PY_SANDBOX)
+    rule_id = await env.rule(
+        agent,
+        activate=True,
+        action={"type": "python", "script": "print('not json')"},
+    )
+    env.turns.answer = _const("from the turn")
+    await env.temp("18")
+    result = await env.invoke(agent)
+    assert (result.status, result.path, result.result) == (
+        "ok",
+        "agent_turn",
+        "from the turn",
+    )
+    assert result.rule_id == rule_id
+    trace = await env.h.db.run(
+        lambda c: inspect_queries.invocation_trace(c, result.invocation_id)
+    )
+    assert trace is not None
+    detail = trace["invocation"]["rule_detail"]
+    assert (trace["invocation"]["rule_id"], trace["invocation"]["path"]) == (
+        rule_id,
+        "agent_turn",
+    )
+    assert detail.startswith("python: the script output is not one JSON document")
+    stats = await env.rule_stats(agent, rule_id)
+    assert stats["versions"][0]["declined"] == 1
+    assert stats["versions"][0]["last_decline"] == detail

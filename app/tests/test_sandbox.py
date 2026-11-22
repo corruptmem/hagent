@@ -14,7 +14,6 @@ import asyncio
 import hashlib
 import json
 import os
-import shutil
 import socket
 import stat
 import sys
@@ -24,7 +23,7 @@ from typing import Any
 
 import pytest
 from hagent_app.agents.definition import AgentDefinition
-from hagent_app.sandbox import launcher, seccomp
+from hagent_app.sandbox import seccomp
 from hagent_app.sandbox.checks import NETWORK_CHECKS, check_code, isolation_report
 from hagent_app.sandbox.launcher import (
     CODE_DIR,
@@ -59,6 +58,8 @@ from hagent_app.storage import Database
 from hagent_app.workspace import Workspaces
 from hagent_app.workspace.files import WorkspaceError
 from helpers.agents import definition
+from helpers.sandbox import host_runtime
+from helpers.sandbox import open_to_others as _open_to_others
 from pydantic import ValidationError
 
 AGENT_A = "a" * 32
@@ -66,49 +67,6 @@ AGENT_B = "b" * 32
 ROOT_ONLY = pytest.mark.skipif(
     os.geteuid() != 0, reason="needs root: setpriv changes the UID only as root"
 )
-
-
-def _host_rootfs(base: Path) -> Path:
-    """A root file system folder for bwrap, with mount points for the host /usr.
-
-    It has the links of a merged-/usr system (``/bin`` to ``usr/bin``).
-    """
-    root = base / "rootfs"
-    for name in ("usr", "tmp", "dev", "workspace", "etc"):
-        (root / name).mkdir(parents=True, exist_ok=True)
-    for name in ("bin", "sbin", "lib", "lib64"):
-        link = root / name
-        if Path(f"/usr/{name}").is_dir() and not link.is_symlink():
-            link.symlink_to(f"usr/{name}")
-    _open_to_others(root)
-    return root
-
-
-def _open_to_others(path: Path) -> None:
-    """As root, let the workspace UID reach ``path``.
-
-    pytest makes its temporary folders with mode 0700. In the app, the
-    sandbox service opens the data folder itself (``allow_search``).
-    """
-    if os.geteuid() != 0:
-        return
-    for folder in [path, *path.parents]:
-        info = folder.stat()
-        if folder == Path("/") or info.st_uid != 0:
-            break
-        folder.chmod(stat.S_IMODE(info.st_mode) | 0o055)
-
-
-def host_runtime(base: Path, *, seccomp_on: bool = True) -> Runtime:
-    """A runtime that uses the host /usr as the sandbox programs."""
-    return Runtime(
-        rootfs=_host_rootfs(base),
-        host_binds=(("/usr", "/usr"),),
-        chain_path=os.environ.get("PATH", launcher.CHAIN_PATH),
-        seccomp=seccomp_on,
-        # The app image has keyutils; a test host may not.
-        new_keyring=shutil.which("keyctl") is not None,
-    )
 
 
 @pytest.fixture(scope="module")

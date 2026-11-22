@@ -223,6 +223,13 @@ class FakeSandbox:
         self.calls: list[tuple[Any, ...]] = []
         self.available = True
         self.counts: dict[str | None, int] = {}
+        # The result of each scratch run (rule scripts, task-38).
+        self.scratch_result: dict[str, Any] = {
+            "exit_code": 0,
+            "stdout": "null",
+            "stderr": "",
+            "limit": None,
+        }
 
     def service(self) -> Sandbox:
         return cast("Sandbox", self)
@@ -250,6 +257,19 @@ class FakeSandbox:
         self.calls.append(("sandbox.run", workspace.agent_id, language, code))
         self.counts[invocation_id] = self.counts.get(invocation_id, 0) + 1
         return {"exit_code": 0, "stdout": "", "stderr": ""}
+
+    async def run_scratch(
+        self,
+        agent_id: str,
+        limits: EffectiveLimits,
+        language: str,
+        code: str,
+        *,
+        stdin: bytes | None = None,
+    ) -> dict[str, Any]:
+        self.require_available()
+        self.calls.append(("sandbox.run_scratch", agent_id, language, code, stdin))
+        return dict(self.scratch_result)
 
 
 class RecordingGate:
