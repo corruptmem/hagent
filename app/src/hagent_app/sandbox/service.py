@@ -38,6 +38,7 @@ import os
 import platform
 import shutil
 import stat
+import time
 import uuid
 from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping
@@ -90,6 +91,15 @@ SCRATCH_DIR = "sandbox-rules"
 # temporary use only. /tmp (64 MiB) is also there.
 SCRATCH_QUOTA_BYTES = 16 * 1024 * 1024
 SCRATCH_MAX_ENTRIES = 100
+# A failed removal of a scratch folder is tried again after this time.
+SCRATCH_REMOVE_ATTEMPTS = 2
+SCRATCH_RETRY_SECONDS = 0.5
+# The timer of the component removes scratch folders older than this. It
+# is longer than the longest wall time (600 s), so no running run loses
+# its folder.
+SCRATCH_MAX_AGE_SECONDS = 3600
+# The deepest folder that the unlock walk reaches (development mode only).
+_UNLOCK_DEPTH = 100
 PROBE_TEXT = "hagent-sandbox-ok"
 # The most entries in each list of changed files.
 MAX_CHANGED = 200
@@ -383,6 +393,42 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def _unlock(parent: Path, name: str) -> None:
+    """Give the owner rwx on ``name`` and on each folder below it.
+
+    Only for the development mode without root, where the app and the
+    sandbox code share one UID: a folder with mode 0 then blocks the
+    removal. It opens each folder with ``O_NOFOLLOW`` and stops at a depth
+    bound, because sandbox code can make deep trees.
+    """
+    try:
+        fd = os.open(parent, _DIR_FLAGS)
+    except OSError:
+        return
+    try:
+        _unlock_entry(fd, name, 0)
+    finally:
+        os.close(fd)
+
+
+def _unlock_entry(dir_fd: int, name: str, depth: int) -> None:
+    if depth > _UNLOCK_DEPTH:
+        return
+    try:
+        info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+        if not stat.S_ISDIR(info.st_mode):
+            return
+        os.chmod(name, stat.S_IMODE(info.st_mode) | 0o700, dir_fd=dir_fd)
+        sub = os.open(name, _DIR_FLAGS, dir_fd=dir_fd)
+    except OSError:
+        return
+    try:
+        for entry in os.listdir(sub):  # noqa: PTH208 - a descriptor
+            _unlock_entry(sub, entry, depth + 1)
+    finally:
+        os.close(sub)
+
+
 def _remove_entry(parent: Path, name: str) -> bool:
     """Remove ``name`` in ``parent``. Follow no symlink. Return True if done.
 
@@ -485,6 +531,7 @@ class Sandbox:
             str(self.runtime.rootfs),
         )
         self._runs: OrderedDict[str, int] = OrderedDict()
+        self._scratch_locks: dict[str, asyncio.Lock] = {}
 
     def _mode(self) -> str:
         return "isolated_uid" if self.runtime.as_root else "same_uid"
@@ -592,7 +639,7 @@ class Sandbox:
         while len(self._runs) > _MAX_COUNTED:
             self._runs.popitem(last=False)
 
-    async def run(  # noqa: PLR0913 - keyword-only options
+    async def run(
         self,
         workspace: AgentWorkspace,
         limits: EffectiveLimits,
@@ -600,17 +647,27 @@ class Sandbox:
         code: str,
         *,
         invocation_id: str | None = None,
-        stdin: bytes | None = None,
-        count: bool = True,
     ) -> dict[str, Any]:
         """Run code in the workspace of an agent. Return the tool result.
 
-        ``stdin`` goes to the standard input of the code. ``count`` False
-        leaves the run out of the runs of the invocation (scratch runs).
+        The run counts as a run of the invocation (``runs_per_turn``).
         """
         self.require_available()
-        if count:
-            self._count(invocation_id)
+        self._count(invocation_id)
+        return await self._run(workspace, limits, language, code)
+
+    async def _run(
+        self,
+        workspace: AgentWorkspace,
+        limits: EffectiveLimits,
+        language: Language,
+        code: str,
+        stdin: bytes | None = None,
+    ) -> dict[str, Any]:
+        """One run in ``workspace``. The callers check and count it.
+
+        ``stdin`` goes to the standard input of the code.
+        """
         root = workspace.root
         async with workspace.lock:
             workspace.workspace  # noqa: B018 - creates the folder
@@ -706,21 +763,56 @@ class Sandbox:
         """The parent folder of the scratch folders."""
         return self._data_dir / SCRATCH_DIR
 
-    def clear_scratch(self) -> int:
-        """Remove the scratch folders that a stopped app left. Return the count.
+    def clear_scratch(self, older_than: float | None = None) -> int:
+        """Remove left-over scratch folders. Return the count.
 
-        Call it at start only, before any scratch run.
+        Without ``older_than``, remove every folder: call it at start, before
+        any scratch run. With it, remove only folders whose last change is
+        more than ``older_than`` seconds ago. The component does that on a
+        timer, for folders that a run could not remove.
         """
         root = self.scratch_root
         try:
             names = os.listdir(root)  # noqa: PTH208 - names only
         except FileNotFoundError:
             return 0
+        now = time.time()
         count = 0
         for name in names:
-            if _remove_entry(root, name):
+            if older_than is not None:
+                try:
+                    info = os.lstat(root / name)
+                except FileNotFoundError:
+                    continue
+                if now - info.st_mtime < older_than:
+                    continue
+            if self._remove(root, name):
                 count += 1
         return count
+
+    def _remove(self, parent: Path, name: str) -> bool:
+        """Remove a scratch folder. Follow no symlink.
+
+        Without root (development), sandbox code can remove the owner bits
+        of a folder, so the removal fails. Then the app gives the owner
+        bits back and tries again. As root the removal never needs that.
+        """
+        if _remove_entry(parent, name):
+            return True
+        if self.runtime.as_root or not (parent / name).exists():
+            return False
+        _unlock(parent, name)
+        return _remove_entry(parent, name)
+
+    def _scratch_lock(self, agent_id: str) -> asyncio.Lock:
+        """One scratch run at a time for each agent.
+
+        The runs of one agent share the process limit of its outer UID.
+        """
+        lock = self._scratch_locks.get(agent_id)
+        if lock is None:
+            lock = self._scratch_locks[agent_id] = asyncio.Lock()
+        return lock
 
     async def run_scratch(
         self,
@@ -749,14 +841,28 @@ class Sandbox:
             asyncio.Lock(),
             max_entries=SCRATCH_MAX_ENTRIES,
         )
-        try:
-            return await self.run(
-                workspace, limits, language, code, stdin=stdin, count=False
-            )
-        finally:
-            removed = await asyncio.to_thread(_remove_entry, root, folder.name)
-            if not removed and folder.exists():
-                _LOG.warning("cannot remove the scratch folder %s", folder)
+        async with self._scratch_lock(agent_id):
+            try:
+                return await self._run(workspace, limits, language, code, stdin)
+            finally:
+                # Shielded: a cancelled run still removes its folder.
+                await asyncio.shield(self._remove_scratch(folder))
+
+    async def _remove_scratch(self, folder: Path) -> None:
+        """Remove the folder of a scratch run. Try twice.
+
+        After a cancel, a sandbox process can still write for a short time,
+        so the first removal can fail. The timer of the component removes
+        a folder that stays (``clear_scratch``).
+        """
+        for attempt in range(SCRATCH_REMOVE_ATTEMPTS):
+            if await asyncio.to_thread(self._remove, folder.parent, folder.name):
+                return
+            if not await asyncio.to_thread(folder.exists):
+                return
+            if attempt + 1 < SCRATCH_REMOVE_ATTEMPTS:
+                await asyncio.sleep(SCRATCH_RETRY_SECONDS)
+        _LOG.warning("cannot remove the scratch folder %s", folder)
 
     def _over_quota(self, workspace: AgentWorkspace, used: int) -> dict[str, Any]:
         raise WorkspaceError(

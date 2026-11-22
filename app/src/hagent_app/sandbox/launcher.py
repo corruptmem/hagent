@@ -87,6 +87,8 @@ BWRAP_PROCESSES = 2
 _KEYRING_LINE = re.compile(rb"\AJoined session keyring: \d+\n")
 # How long the launcher waits for the output pipes to close after a kill.
 _DRAIN_SECONDS = 5.0
+# How long a cancelled run waits for the killed chain to end.
+_CANCEL_WAIT_SECONDS = 2.0
 _CHUNK = 65536
 
 # The environment of the sandboxed code. HOME is the private /tmp, not the
@@ -559,6 +561,12 @@ async def run(  # noqa: PLR0912, PLR0913, PLR0915 - one linear launch sequence
             task.cancel()
         if writer is not None:
             writer.cancel()
+        # A cancel (for example a backtest time budget) must not leave the
+        # chain running while the caller removes the folder. Wait a short
+        # time for the killed chain; bwrap --die-with-parent then stops the
+        # processes in the sandbox.
+        with contextlib.suppress(TimeoutError, asyncio.CancelledError):
+            await asyncio.wait_for(asyncio.shield(proc.wait()), _CANCEL_WAIT_SECONDS)
         raise
     finally:
         if writer is not None and not writer.done():

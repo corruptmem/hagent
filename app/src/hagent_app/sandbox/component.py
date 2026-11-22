@@ -11,6 +11,8 @@ Routes (``docs/api.md``, "Sandbox"):
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import logging
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
@@ -20,6 +22,7 @@ from hagent_app.agents.definition import AgentDefinition
 from hagent_app.http.errors import ApiError
 from hagent_app.sandbox.launcher import MIB, Runtime
 from hagent_app.sandbox.service import (
+    SCRATCH_MAX_AGE_SECONDS,
     EffectiveLimits,
     Sandbox,
     SandboxUids,
@@ -30,6 +33,10 @@ from hagent_app.tools.base import ToolUnavailableError
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
+
+_LOG = logging.getLogger(__name__)
+# The time between two removals of old scratch folders (design 10.8).
+SWEEP_SECONDS = 900.0
 
 
 class SandboxHandle:
@@ -70,6 +77,9 @@ class SandboxComponent:
         self._settings_limits = settings_limits
         self._min_free_disk_mb = min_free_disk_mb
         self.handle = SandboxHandle(settings_limits)
+        self._sweeper: asyncio.Task[None] | None = None
+        # The time between two removals of old scratch folders.
+        self.sweep_seconds = SWEEP_SECONDS
 
     async def start(self, ctx: AppContext) -> None:
         """Build the service and run the probe once."""
@@ -82,10 +92,30 @@ class SandboxComponent:
         self.handle.sandbox = sandbox
         # Scratch folders of rule scripts that a stopped app left.
         await asyncio.to_thread(sandbox.clear_scratch)
+        self._sweeper = asyncio.create_task(self._sweep(sandbox))
         await sandbox.probe()
 
+    async def _sweep(self, sandbox: Sandbox) -> None:
+        """Remove old scratch folders that a run could not remove."""
+        while True:
+            await asyncio.sleep(self.sweep_seconds)
+            try:
+                count = await asyncio.to_thread(
+                    sandbox.clear_scratch, SCRATCH_MAX_AGE_SECONDS
+                )
+            except OSError:
+                _LOG.exception("cannot clear old scratch folders")
+                continue
+            if count:
+                _LOG.warning("removed %d old scratch folders", count)
+
     async def stop(self) -> None:
-        """Drop the service."""
+        """Stop the timer and drop the service."""
+        if self._sweeper is not None:
+            self._sweeper.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._sweeper
+            self._sweeper = None
         self.handle.sandbox = None
 
     def routes(self) -> list[web.RouteDef]:
