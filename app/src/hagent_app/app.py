@@ -89,6 +89,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     from hagent_app.scheduler import SchedulerComponent  # noqa: PLC0415 - import cycle
     from hagent_app.settings import SettingsComponent  # noqa: PLC0415 - import cycle
     from hagent_app.turns import TurnsComponent  # noqa: PLC0415 - import cycle
+    from hagent_app.workspace import (  # noqa: PLC0415 - import cycle
+        WorkspacesComponent,
+    )
 
     http = HttpServer()
     # The integration link connects from HA Core, not through Ingress. The
@@ -112,6 +115,13 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     http.add_routes(approvals.routes())
     tools = ToolsComponent(http.events)
     tools.approval = approvals.gate
+    # One analysis workspace for each agent (task-35). It removes the
+    # folder when the agent is deleted.
+    workspaces = WorkspacesComponent(
+        http.events, default_quota_mb=settings.workspace_quota_mb
+    )
+    tools.workspaces = workspaces.handle
+    http.add_routes(workspaces.routes())
     knowledge = KnowledgeComponent(
         http.events, providers=providers, registry=tools.registry_handle
     )
@@ -210,6 +220,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         guard,
         agents,
         approvals,
+        workspaces,
         tools,
         knowledge,
         builtin,

@@ -265,9 +265,9 @@ class _ToolsStore:
         return await _running(self._component).list_items(store_id)
 
     async def read(
-        self, store_id: str, path: str, section: str | None
+        self, store_id: str, path: str, section: str | None, *, full: bool = False
     ) -> dict[str, Any]:
-        return await _running(self._component).read(store_id, path, section)
+        return await _running(self._component).read(store_id, path, section, full=full)
 
     async def search(
         self, store_ids: Sequence[str], query: str, limit: int, *, agent_id: str

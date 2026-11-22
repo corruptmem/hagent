@@ -25,7 +25,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable, Mapping
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import (
@@ -48,13 +48,25 @@ from hagent_app.tools.base import (
     ToolEnv,
     ToolUnavailableError,
 )
-from hagent_app.tools.ha_tools import EntityIds, scope_of
+from hagent_app.tools.ha_tools import EntityIds, OutputFile, scope_of
 from hagent_app.tools.scope import ScopeDeniedError, check_read
 from hagent_app.tools.stores import (
     AgentStateStore,
     HistoryStore,
     KnowledgeStore,
     StateKind,
+)
+from hagent_app.workspace.files import check_path
+from hagent_app.workspace.output import (
+    Encoded,
+    Format,
+    check_output,
+    describe_text,
+    encode_document,
+    encode_rows,
+    output_format,
+    records,
+    write_output,
 )
 
 StoreIdArg = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{32}$")]
@@ -77,6 +89,27 @@ PathArg = Annotated[str, AfterValidator(_safe_path)]
 ItemId = Annotated[str, StringConstraints(min_length=1, max_length=128)]
 Text = Annotated[str, StringConstraints(max_length=200_000)]
 Query = Annotated[str, StringConstraints(min_length=1, max_length=1000)]
+
+
+async def _output(
+    ctx: ToolContext, env: ToolEnv, output_file: str | None, formats: tuple[Format, ...]
+) -> None:
+    """Check the output file in ``authorize``, after the scope check."""
+    await check_output(ctx, env, output_file, formats)
+
+
+async def _rows_output(  # noqa: PLR0913
+    ctx: ToolContext,
+    env: ToolEnv,
+    output_file: str,
+    rows: list[dict[str, Any]],
+    *,
+    first: tuple[str, ...] = (),
+    time_keys: tuple[str, ...] = (),
+) -> dict[str, Any]:
+    fmt = output_format(output_file, ("csv", "json"))
+    encoded = encode_rows(rows, fmt, first=first, time_keys=time_keys)
+    return await write_output(ctx, env, output_file, encoded)
 
 
 def _knowledge(env: ToolEnv) -> KnowledgeStore:
@@ -120,6 +153,7 @@ class KnowledgeListArgs(Args):
     """Arguments of ``knowledge.list``."""
 
     store_id: StoreIdArg | None = None
+    output_file: OutputFile = None
 
 
 class KnowledgeList(Tool):
@@ -129,7 +163,8 @@ class KnowledgeList(Tool):
     group = "knowledge"
     description = (
         "Without store_id: list your attached knowledge stores. With "
-        "store_id: list the files and documents in that store."
+        "store_id: list the files and documents in that store. Give "
+        "output_file to write the list to a workspace file."
     )
     args_model = KnowledgeListArgs
 
@@ -138,22 +173,32 @@ class KnowledgeList(Tool):
     ) -> Prepared:
         if args.store_id is not None:
             _attachment(ctx, args.store_id)
-            return Prepared(args.model_dump(), ("items", args.store_id))
+            await _output(ctx, env, args.output_file, ("csv", "json"))
+            return Prepared(
+                args.model_dump(), ("items", args.store_id, args.output_file)
+            )
+        await _output(ctx, env, args.output_file, ("csv", "json"))
         ids = tuple(a.store_id for a in ctx.definition.knowledge)
-        return Prepared(args.model_dump(), ("stores", ids))
+        return Prepared(args.model_dump(), ("stores", ids, args.output_file))
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
-        kind, value = prepared.payload
+        kind, value, output_file = prepared.payload
         store = _knowledge(env)
         if kind == "items":
-            return await store.list_items(value)
-        access = {a.store_id: a.access for a in ctx.definition.knowledge}
-        stores = await store.describe(value)
-        return [
-            {**s, "access": access.get(str(s.get("id")))}
-            for s in stores
-            if s.get("id") in access
-        ]
+            result = await store.list_items(value)
+        else:
+            access = {a.store_id: a.access for a in ctx.definition.knowledge}
+            stores = await store.describe(value)
+            result = [
+                {**s, "access": access.get(str(s.get("id")))}
+                for s in stores
+                if s.get("id") in access
+            ]
+        if output_file is None:
+            return result
+        return await _rows_output(
+            ctx, env, output_file, records(result), first=("path", "id", "name")
+        )
 
 
 class KnowledgeReadArgs(Args):
@@ -162,25 +207,52 @@ class KnowledgeReadArgs(Args):
     store_id: StoreIdArg
     path: PathArg
     section: Annotated[str, StringConstraints(max_length=255)] | None = None
+    output_file: OutputFile = None
 
 
 class KnowledgeRead(Tool):
-    """Read a file or a document in an attached store."""
+    """Read a file or a document in an attached store.
+
+    With ``output_file``, the tool copies the full content (all parts) to
+    the workspace as it is. An uploaded CSV file stays a CSV file.
+    """
 
     name = "knowledge.read"
     group = "knowledge"
-    description = "Read a file or document, or one section of it."
+    description = (
+        "Read a file or document, or one section of it. Give output_file to "
+        "copy the full content to a workspace file as it is (for example an "
+        "uploaded CSV file) and get only a summary."
+    )
     args_model = KnowledgeReadArgs
 
     async def authorize(
         self, ctx: ToolContext, env: ToolEnv, args: KnowledgeReadArgs
     ) -> Prepared:
         _attachment(ctx, args.store_id)
+        await _output(ctx, env, args.output_file, ())
+        if args.output_file is not None and args.section is not None:
+            raise ScopeDeniedError(
+                "invalid_arguments", "output_file copies the whole item; omit section"
+            )
         return Prepared(args.model_dump(), args)
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
         args: KnowledgeReadArgs = prepared.payload
-        return await _knowledge(env).read(args.store_id, args.path, args.section)
+        if args.output_file is None:
+            return await _knowledge(env).read(args.store_id, args.path, args.section)
+        item = await _knowledge(env).read(args.store_id, args.path, None, full=True)
+        text = str(item.get("content") or "")
+        summary = describe_text(args.output_file, text)
+        result = await write_output(
+            ctx, env, args.output_file, Encoded(text.encode(), summary)
+        )
+        result["source"] = {
+            "store_id": args.store_id,
+            "path": args.path,
+            "version": item.get("version"),
+        }
+        return result
 
 
 class KnowledgeSearchArgs(Args):
@@ -310,6 +382,7 @@ class MemorySearchArgs(Args):
     since: Annotated[str, StringConstraints(max_length=40)] | None = None
     until: Annotated[str, StringConstraints(max_length=40)] | None = None
     limit: Annotated[int, Field(ge=1, le=50)] = 10
+    output_file: OutputFile = None
 
 
 class MemorySearch(Tool):
@@ -321,25 +394,40 @@ class MemorySearch(Tool):
         "Search your own history and conversations, in all epochs: turns, "
         "tool calls, epoch summaries and update entries. Each hit gives its "
         "kind and its turn_id (open it with memory.read_turn) or its epoch. "
-        "Set 'kind' to search one kind only."
+        "Set 'kind' to search one kind only. Give output_file to write the "
+        "hits to a workspace file."
     )
     args_model = MemorySearchArgs
 
     async def authorize(
         self, ctx: ToolContext, env: ToolEnv, args: MemorySearchArgs
     ) -> Prepared:
+        await _output(ctx, env, args.output_file, ("csv", "json"))
         return Prepared(args.model_dump(), args)
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
         args: MemorySearchArgs = prepared.payload
-        filters = args.model_dump(exclude={"query", "limit"}, exclude_none=True)
-        return await _history(env).search(ctx.agent.id, args.query, filters, args.limit)
+        filters = args.model_dump(
+            exclude={"query", "limit", "output_file"}, exclude_none=True
+        )
+        hits = await _history(env).search(ctx.agent.id, args.query, filters, args.limit)
+        if args.output_file is None:
+            return hits
+        return await _rows_output(
+            ctx,
+            env,
+            args.output_file,
+            records(hits),
+            first=("kind", "turn_id", "epoch", "source", "at"),
+            time_keys=("at",),
+        )
 
 
 class ReadTurnArgs(Args):
     """Arguments of ``memory.read_turn``."""
 
     turn_id: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{32}$")]
+    output_file: OutputFile = None
 
 
 class MemoryReadTurn(Tool):
@@ -356,7 +444,8 @@ class MemoryReadTurn(Tool):
         "Read one of your turns in full: input, result, status, each tool "
         "call with its arguments and result (long results are clipped), and "
         "the services that it called. Get turn IDs from the history entries "
-        "or from memory.search."
+        "or from memory.search. Give output_file (.json) to write the full "
+        "turn, with no clipped results, to a workspace file."
     )
     args_model = ReadTurnArgs
 
@@ -366,19 +455,27 @@ class MemoryReadTurn(Tool):
         owner = await _history(env).turn_owner(args.turn_id)
         if owner != ctx.agent.id:
             raise ScopeDeniedError("not_owner", "the turn does not belong to the agent")
-        return Prepared(args.model_dump(), args.turn_id)
+        await _output(ctx, env, args.output_file, ("json",))
+        return Prepared(args.model_dump(), (args.turn_id, args.output_file))
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
-        record = await _history(env).read_turn(ctx.agent.id, prepared.payload)
+        turn_id, output_file = prepared.payload
+        full = output_file is not None
+        record = await _history(env).read_turn(ctx.agent.id, turn_id, full=full)
         if record is None:
             raise ScopeDeniedError("not_owner", "the turn does not belong to the agent")
-        return record
+        if output_file is None:
+            return record
+        summary = await write_output(ctx, env, output_file, encode_document(record))
+        summary["tool_calls"] = len(record.get("tool_calls") or [])
+        return summary
 
 
 class RuleStatsArgs(Args):
     """Arguments of ``memory.rule_stats``."""
 
     rule_id: ItemId
+    output_file: OutputFile = None
 
 
 class RuleStats(Tool):
@@ -386,7 +483,10 @@ class RuleStats(Tool):
 
     name = "memory.rule_stats"
     group = "memory"
-    description = "Read the statistics of one of your rules."
+    description = (
+        "Read the statistics of one of your rules. Give output_file (.json) "
+        "to write them to a workspace file."
+    )
     args_model = RuleStatsArgs
 
     async def authorize(
@@ -395,10 +495,85 @@ class RuleStats(Tool):
         owner = await _history(env).rule_owner(args.rule_id)
         if owner != ctx.agent.id:
             raise ScopeDeniedError("not_owner", "the rule does not belong to the agent")
-        return Prepared(args.model_dump(), args.rule_id)
+        await _output(ctx, env, args.output_file, ("json",))
+        return Prepared(args.model_dump(), (args.rule_id, args.output_file))
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
-        return await _history(env).rule_stats(ctx.agent.id, prepared.payload)
+        rule_id, output_file = prepared.payload
+        stats = await _history(env).rule_stats(ctx.agent.id, rule_id)
+        if output_file is None:
+            return stats
+        return await write_output(ctx, env, output_file, encode_document(stats))
+
+
+MAX_EXPORT_DAYS = 366
+
+
+class ExportInvocationsArgs(Args):
+    """Arguments of ``memory.export_invocations``."""
+
+    since: datetime
+    until: datetime | None = None
+    limit: Annotated[int, Field(ge=1, le=10_000)] = 1000
+    output_file: Annotated[str, AfterValidator(check_path)]
+
+    @model_validator(mode="after")
+    def _check_range(self) -> ExportInvocationsArgs:
+        for value in (self.since, self.until):
+            if value is not None and value.tzinfo is None:
+                msg = "since and until must include a UTC offset, for example +00:00"
+                raise ValueError(msg)
+        end = self.until or datetime.now(UTC)
+        if end <= self.since:
+            msg = "until must be later than since"
+            raise ValueError(msg)
+        if (end - self.since).days > MAX_EXPORT_DAYS:
+            msg = f"the time range is at most {MAX_EXPORT_DAYS} days"
+            raise ValueError(msg)
+        return self
+
+
+class ExportInvocations(Tool):
+    """Export the agent's own invocation records to a workspace file.
+
+    The scope is the agent's own history: the agent ID comes from the
+    invocation, never from the arguments. Test invocations are left out.
+    """
+
+    name = "memory.export_invocations"
+    group = "memory"
+    description = (
+        "Export your own invocations in a time range (since, until) to a "
+        "workspace file (.csv or .json): source, times, input, result, "
+        "status, path, cost in USD and the tool calls. Returns only a "
+        "summary. Needs the workspace tool group."
+    )
+    args_model = ExportInvocationsArgs
+
+    async def authorize(
+        self, ctx: ToolContext, env: ToolEnv, args: ExportInvocationsArgs
+    ) -> Prepared:
+        await _output(ctx, env, args.output_file, ("csv", "json"))
+        return Prepared(args.model_dump(mode="json"), args)
+
+    async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
+        args: ExportInvocationsArgs = prepared.payload
+        rows = await _history(env).invocations(
+            ctx.agent.id,
+            args.since.astimezone(UTC).isoformat(),
+            args.until.astimezone(UTC).isoformat() if args.until else None,
+            args.limit,
+        )
+        summary = await _rows_output(
+            ctx,
+            env,
+            args.output_file,
+            records(rows),
+            first=("invocation_id", "source", "created_at", "status"),
+            time_keys=("created_at",),
+        )
+        summary["limit_reached"] = len(rows) >= args.limit
+        return summary
 
 
 # -------------------------------------------------------------------- self
@@ -884,6 +1059,7 @@ STORE_TOOLS: tuple[Tool, ...] = (
     MemorySearch(),
     MemoryReadTurn(),
     RuleStats(),
+    ExportInvocations(),
     SelfList(),
     SelfCreate(),
     SelfUpdate(),

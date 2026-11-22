@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -786,16 +787,73 @@ class TurnHistory:
         )
         return None if row is None else str(row[0])
 
-    async def read_turn(self, agent_id: str, turn_id: str) -> dict[str, Any] | None:
+    async def read_turn(
+        self, agent_id: str, turn_id: str, *, full: bool = False
+    ) -> dict[str, Any] | None:
         """One turn of the agent in full, for ``memory.read_turn``.
 
         The query filters by agent ID, so a turn of another agent is never
-        read. Each tool result is clipped to ``tool_result_max_chars``.
+        read. Each tool result is clipped to ``tool_result_max_chars``,
+        unless ``full`` is true (the output file, design section 13.5).
         """
         record = await self.get(turn_id, agent_id=agent_id)
         if record is None or record.dry_run:
             return None
-        return turn_detail(record, self.tool_result_max_chars)
+        limit = sys.maxsize if full else self.tool_result_max_chars
+        return turn_detail(record, limit)
+
+    async def invocations(
+        self, agent_id: str, since: str, until: str | None, limit: int
+    ) -> list[dict[str, Any]]:
+        """The agent's own invocations in a time range, oldest first.
+
+        For ``memory.export_invocations``. The query filters by agent ID
+        and leaves out test invocations. Each record holds the tool calls
+        of the agent turns of the invocation.
+        """
+
+        def run(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+            sql = (
+                "SELECT * FROM invocations WHERE agent_id = ? AND dry_run = 0"
+                " AND created_at >= ?"
+            )
+            args: list[Any] = [agent_id, since]
+            if until is not None:
+                sql += " AND created_at < ?"
+                args.append(until)
+            sql += " ORDER BY created_at, rowid LIMIT ?"
+            args.append(limit)
+            rows = conn.execute(sql, args).fetchall()
+            calls: dict[str, list[dict[str, Any]]] = {}
+            ids = {r["id"] for r in rows}
+            call_sql = (
+                "SELECT t.invocation_id, c.tool, c.ok, c.error_code,"
+                " c.arguments, c.created_at FROM turn_tool_calls c"
+                " JOIN turns t ON t.id = c.turn_id"
+                " JOIN invocations i ON i.id = t.invocation_id"
+                " WHERE i.agent_id = ? AND t.agent_id = ? AND i.dry_run = 0"
+                " AND i.created_at >= ?"
+            )
+            call_args: list[Any] = [agent_id, agent_id, since]
+            if until is not None:
+                call_sql += " AND i.created_at < ?"
+                call_args.append(until)
+            call_sql += " ORDER BY c.created_at, c.seq"
+            for c in conn.execute(call_sql, call_args):
+                if c["invocation_id"] not in ids:
+                    continue
+                calls.setdefault(c["invocation_id"], []).append(
+                    {
+                        "tool": c["tool"],
+                        "ok": bool(c["ok"]),
+                        "error_code": c["error_code"],
+                        "arguments": _load(c["arguments"]),
+                        "at": c["created_at"],
+                    }
+                )
+            return [_invocation_record(r, calls.get(r["id"], [])) for r in rows]
+
+        return await self.db.run(run)
 
     async def rule_owner(self, rule_id: str) -> str | None:
         """The agent that owns the rule, from the rule store (task-13)."""
@@ -808,6 +866,31 @@ class TurnHistory:
         if self.rules is None:
             return {}
         return await self.rules.rule_stats(agent_id, rule_id)
+
+
+def _invocation_record(row: sqlite3.Row, calls: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "invocation_id": row["id"],
+        "source": row["source"],
+        "conversation_id": row["conversation_id"],
+        "created_at": row["created_at"],
+        "started_at": row["started_at"],
+        "finished_at": row["finished_at"],
+        "status": row["status"],
+        "path": row["path"],
+        "fallback_reason": row["fallback_reason"],
+        "error_code": row["error_code"],
+        "error": row["error"],
+        "agent_version": row["agent_version"],
+        "rule_id": row["rule_id"],
+        "rule_version": row["rule_version"],
+        "turn_id": row["turn_id"],
+        "cost_usd": int(row["cost_pusd"] or 0) / 1e12,
+        "input": _load(row["request"]),
+        "result": _load(row["result"]),
+        "tool_call_count": len(calls),
+        "tool_calls": calls,
+    }
 
 
 def brief(record: TurnRecord) -> dict[str, Any]:
