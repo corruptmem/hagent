@@ -162,6 +162,18 @@ ol {
   font-size: var(--hg-font-size-s);
 }
 
+.sidebar-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hg-space-2);
+  margin-top: auto;
+}
+
+.sidebar-foot .status {
+  margin-top: 0;
+}
+
 .status::before {
   width: 8px;
   height: 8px;
@@ -212,6 +224,11 @@ main {
   }
 
   .status {
+    order: 2;
+    margin-top: 0;
+  }
+
+  .sidebar-foot {
     order: 2;
     margin-top: 0;
   }
