@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 from hagent_app.agents import Agent
+from hagent_app.providers.breakpoints import moving_breakpoint
 from hagent_app.turns import TurnHistory, TurnInput, TurnResult
 from hagent_app.turns.collapse import (
     HEAD_CHARS,
@@ -91,41 +92,47 @@ async def run(
     return result
 
 
-def provider_body(call: Call) -> str:
-    """The text of one request as a provider receives it.
+def provider_messages(call: Call) -> list[tuple[str, str]]:
+    """The messages of one request as a provider receives them: role, text.
 
-    The instructions go once at the start, then the text of each part in
-    order. The serialised Pydantic AI messages are not used: each
+    The instructions go once at the start as a system message, then each
+    message in order. The serialised Pydantic AI messages are not used: each
     ``ModelRequest`` there repeats the instructions and holds timestamps.
     """
     last = call.messages[-1]
-    chunks = [last.instructions or ""] if isinstance(last, ModelRequest) else []
+    out = (
+        [("system", last.instructions or "")] if isinstance(last, ModelRequest) else []
+    )
     for message in call.messages:
+        chunks: list[str] = []
+        role = "assistant" if isinstance(message, ModelResponse) else "user"
         for part in message.parts:
             if isinstance(part, ToolCallPart):
                 chunks.append(f"call {part.tool_name} {part.args_as_json_str()}")
             elif isinstance(part, ToolReturnPart):
+                role = "tool"
                 chunks.append(f"result {part.tool_name} {part.model_response_str()}")
             else:
                 content = getattr(part, "content", "")
-                if isinstance(content, str):
-                    chunks.append(f"{part.part_kind} {content}")
-                else:
-                    chunks.append(f"{part.part_kind} {[str(c) for c in content]}")
-    return "\n".join(chunks)
+                if not isinstance(content, str):
+                    content = str([str(c) for c in content])
+                chunks.append(f"{part.part_kind} {content}")
+        out.append((role, "\n".join(chunks) + "\n"))
+    return out
 
 
 def simulated_cache(chat: Script) -> dict[str, int]:
-    """Characters sent, read from and written to a prefix cache.
+    """Characters sent, read from and written to an any-prefix cache.
 
-    The fake cache keeps every earlier request of the turn. The longest
-    common prefix of the request with the previous request counts as read;
-    the rest counts as written.
+    The fake cache keeps the previous request. The longest common prefix of
+    the request with the previous request counts as read; the rest counts
+    as written. OpenAI documented this model before its explicit
+    breakpoints.
     """
     sent = read_chars = written = 0
     previous = ""
     for call in chat.calls:
-        body = provider_body(call)
+        body = "".join(text for _, text in provider_messages(call))
         prefix = next(
             (i for i, (a, b) in enumerate(zip(previous, body, strict=False)) if a != b),
             min(len(previous), len(body)),
@@ -135,6 +142,49 @@ def simulated_cache(chat: Script) -> dict[str, int]:
         written += len(body) - prefix
         previous = body
     return {"sent": sent, "read": read_chars, "written": written}
+
+
+def anthropic_cache(chat: Script, keep: int | None) -> dict[str, int]:
+    """Characters read, written and uncached with breakpoint-only matching.
+
+    The fake Anthropic cache writes an entry at each breakpoint of a
+    request: after the instructions, after the history message, and the
+    moving breakpoint. ``keep`` ``None`` puts the moving breakpoint on the
+    last message (the Pydantic AI placement); a number uses the placement
+    of ``providers/breakpoints.py``. A request reads the longest stored
+    entry that is a prefix of it up to its last breakpoint, writes the rest
+    up to that breakpoint, and sends the part after it uncached. ``cost``
+    weighs reads 0.1, writes 1.25 and uncached input 1.
+    """
+    entries: dict[int, set[int]] = {}
+    out = {"read": 0, "written": 0, "uncached": 0}
+    for call in chat.calls:
+        messages = provider_messages(call)
+        ends = list(itertools.accumulate(len(text) for _, text in messages))
+        body = "".join(text for _, text in messages)
+        points = {ends[0], ends[1]}
+        target = (
+            None
+            if keep is None
+            else moving_breakpoint([{"role": r} for r, _ in messages], keep)
+        )
+        points.add(ends[target] if target is not None else ends[-1])
+        last = max(points)
+        read = max(
+            (
+                size
+                for size in sorted(entries, reverse=True)
+                if size <= last and hash(body[:size]) in entries[size]
+            ),
+            default=0,
+        )
+        for point in points:
+            entries.setdefault(point, set()).add(hash(body[:point]))
+        out["read"] += read
+        out["written"] += last - read
+        out["uncached"] += len(body) - last
+    out["cost"] = int(out["read"] * 0.1 + out["written"] * 1.25 + out["uncached"])
+    return out
 
 
 # ------------------------------------------------- AC1: the prefix property
@@ -467,7 +517,8 @@ async def test_trace_and_read_turn_keep_the_full_results(h: Harness) -> None:
 async def test_collapse_cuts_the_sent_tokens_of_a_long_turn(
     h: Harness, steps: int
 ) -> None:
-    measured: dict[bool, dict[str, int]] = {}
+    chats: dict[bool, Script] = {}
+    tokens: dict[bool, int] = {}
     for collapse in (False, True):
         agent = await make_agent(
             h,
@@ -479,20 +530,36 @@ async def test_collapse_cuts_the_sent_tokens_of_a_long_turn(
         serve_rows(h, rows=70)
         chat = Script(replies=[*reads(agent, steps), text("done")])
         result = await run(h, agent, chat)
-        measured[collapse] = simulated_cache(chat) | {
-            "input_tokens": result.usage.input_tokens
-        }
-    off, on = measured[False], measured[True]
-    print(f"collapse off: {off}\ncollapse on:  {on}")
+        chats[collapse] = chat
+        tokens[collapse] = result.usage.input_tokens
+    off, on = simulated_cache(chats[False]), simulated_cache(chats[True])
+    print(f"any prefix, off: {off} input tokens {tokens[False]}")
+    print(f"any prefix, on:  {on} input tokens {tokens[True]}")
     # The sent characters, the cache reads and the input tokens fall by
     # more than half.
     assert on["sent"] * 2 < off["sent"]
-    assert on["input_tokens"] * 2 < off["input_tokens"]
+    assert tokens[True] * 2 < tokens[False]
     assert on["read"] * 2 < off["read"]
-    # The cache writes rise: each result is written in full once, and its
-    # compact form once more. The rise is at most the size of the compact
-    # forms, here about a fifth of the full results.
+    # With any-prefix matching, the cache writes rise: each result is
+    # written in full once, and its compact form once more.
     assert off["written"] < on["written"] < off["written"] * 1.3
+
+    # Breakpoint-only matching (Anthropic through OpenRouter).
+    base = anthropic_cache(chats[False], None)
+    end = anthropic_cache(chats[True], None)
+    moving = anthropic_cache(chats[True], 1)
+    print(f"anthropic, off:                 {base}")
+    print(f"anthropic, on, end breakpoint:  {end}")
+    print(f"anthropic, on, moving breakpoint: {moving}")
+    # With the breakpoint on the last message, no entry matches after a
+    # collapse, and each request writes the whole turn again.
+    assert end["written"] > base["written"] * 2
+    # The moving breakpoint writes each compact form once and sends each
+    # full result uncached once: the writes and the cost fall.
+    assert moving["written"] * 2 < base["written"]
+    # The saving grows with the turn: about a fifth at 12 steps, more than
+    # half at 80.
+    assert moving["cost"] < base["cost"] * (0.8 if steps < 40 else 0.5)
 
 
 async def test_history_entry_is_the_same_with_and_without_collapse(

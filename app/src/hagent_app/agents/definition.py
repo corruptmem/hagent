@@ -405,7 +405,7 @@ class ToolResults(_Model):
     threshold_chars: int | None = Field(default=None, ge=500, le=1_000_000)
     retention_days: int | None = Field(default=None, ge=1, le=365)
     collapse: bool = True
-    keep_full: int = Field(default=1, ge=1, le=50)
+    keep_full: int = Field(default=1, ge=1, le=5)
 
 
 class SandboxLimits(_Model):

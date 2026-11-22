@@ -152,7 +152,7 @@ every default value.
 | `tool_results.threshold_chars` | integer or `null` | `null` | 500 to 1,000,000. A tool result larger than this many characters gets a summary and a result file. `null` uses `tool_result_threshold_chars` of the settings. The hard limit caps it. |
 | `tool_results.retention_days` | integer or `null` | `null` | 1 to 365. The app deletes result files of turns older than this. `null` uses `tool_result_retention_days` of the settings. |
 | `tool_results.collapse` | true or false | `true` | Early collapse of tool results inside a turn (see "Large tool results"). Each result goes in full to the next model request. Later requests carry a fixed compact form. `false`: each request carries every earlier result in full. |
-| `tool_results.keep_full` | integer | `1` | 1 to 50. The newest tool results that stay in full when `collapse` is on. The results of the newest step always stay in full for one request. |
+| `tool_results.keep_full` | integer | `1` | 1 to 5. The newest tool results that stay in full when `collapse` is on. The results of the newest step always stay in full for one request. A larger value sends more tokens and writes more to the provider cache. |
 | `sandbox.cpu_seconds` | integer or `null` | `null` | 1 to 600. The CPU time of each sandbox process. |
 | `sandbox.wall_seconds` | integer or `null` | `null` | 1 to 600. The clock time of one sandbox run. |
 | `sandbox.memory_mb` | integer or `null` | `null` | 256 to 8192. The address space of each sandbox process in MiB. |

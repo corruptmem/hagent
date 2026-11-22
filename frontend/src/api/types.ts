@@ -147,7 +147,7 @@ export interface AgentDefinition {
     retention_days: number | null;
     /** Early collapse of tool results inside a turn. */
     collapse: boolean;
-    /** The newest tool results that stay in full, 1 to 50. */
+    /** The newest tool results that stay in full, 1 to 5. */
     keep_full: number;
   };
   /** Each null: the sandbox_limits setting, else the built-in default. */

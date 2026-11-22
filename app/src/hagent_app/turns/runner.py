@@ -67,6 +67,7 @@ from pydantic_ai_harness.warn_on_cache_busts import WarnOnCacheBusts
 
 from hagent_app.agents.definition import ModelRef
 from hagent_app.agents.models import Agent
+from hagent_app.providers.breakpoints import collapse_keep
 from hagent_app.providers.errors import BudgetExceededError, ProviderError
 from hagent_app.providers.meter import current_purpose
 from hagent_app.settings.model import (
@@ -473,14 +474,22 @@ class TurnRunner:
                 state.invalid_result = False
                 return output
 
-        run = await model_agent.run(
-            user_prompt(prompt.user_prompt, turn, prompt.history),
-            usage_limits=UsageLimits(
-                request_limit=None,
-                tool_calls_limit=definition.budget.max_tool_calls,
-                total_tokens_limit=definition.budget.max_tokens,
-            ),
+        # The provider model moves its cache breakpoint for collapsed
+        # results (``providers/breakpoints.py``).
+        keep = collapse_keep.set(
+            definition.tool_results.keep_full if state.collapse is not None else None
         )
+        try:
+            run = await model_agent.run(
+                user_prompt(prompt.user_prompt, turn, prompt.history),
+                usage_limits=UsageLimits(
+                    request_limit=None,
+                    tool_calls_limit=definition.budget.max_tool_calls,
+                    total_tokens_limit=definition.budget.max_tokens,
+                ),
+            )
+        finally:
+            collapse_keep.reset(keep)
         if definition.result.type == "none" and turn.result_schema is None:
             return None
         return run.output

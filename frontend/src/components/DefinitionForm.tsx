@@ -542,7 +542,7 @@ export function DefinitionForm({
               path="tool_results.keep_full"
               value={d.tool_results.keep_full}
               min={1}
-              max={50}
+              max={5}
               onChange={set("tool_results.keep_full")}
             />
           </Field>

@@ -201,10 +201,14 @@ class CollapseLedger:
 
 @dataclass
 class ToolResultCollapse(AbstractCapability[None]):
-    """The capability that collapses tool results early (module docstring)."""
+    """The capability that collapses tool results early (module docstring).
+
+    ``reducer`` gives the tool names and the reduced large results. Without
+    it, the tool names stay as the model sees them.
+    """
 
     _: KW_ONLY
-    reducer: ResultReducer
+    reducer: ResultReducer | None
     ledger: CollapseLedger
     keep_full: int = 1
 
@@ -268,12 +272,15 @@ class ToolResultCollapse(AbstractCapability[None]):
         self, part: ToolReturnPart, call: ToolCallPart | None
     ) -> CollapsedResult:
         reducer = self.reducer
-        tool = reducer.names.get(part.tool_name, part.tool_name)
+        names = reducer.names if reducer is not None else {}
+        tool = names.get(part.tool_name, part.tool_name)
         content = part.content
         if not isinstance(content, str):
             text = json.dumps(content, ensure_ascii=False, default=str)
             return CollapsedResult(tool, text, text)
-        reduced = reducer.reduced.get(part.tool_call_id)
+        reduced = (
+            reducer.reduced.get(part.tool_call_id) if reducer is not None else None
+        )
         if reduced is not None and reduced.text != content:
             reduced = None
         try:
@@ -287,7 +294,7 @@ class ToolResultCollapse(AbstractCapability[None]):
             reduced=reduced,
             read_hint=(
                 reducer.read_hint(reduced.path)
-                if reduced is not None and reduced.path is not None
+                if reducer is not None and reduced is not None and reduced.path
                 else None
             ),
         )

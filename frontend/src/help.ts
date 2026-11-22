@@ -193,7 +193,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "tool_results.keep_full": {
     label: "Tool results kept in full",
-    help: "How many of the newest tool results stay in full when collapse is on, 1 to 50. The results of the newest step always stay in full for one request. 1 keeps the cache best: each later request starts with the same text as the request before it. A larger value keeps more detail but sends more tokens.",
+    help: "How many of the newest tool results stay in full when collapse is on, 1 to 5. The results of the newest step always stay in full for one request. 1 keeps the cache best: each later request starts with the same text as the request before it. A larger value keeps more detail, but each request sends more tokens and the provider cache writes more, because the cache breakpoint must stay before the oldest result in full.",
   },
   "tools.ha.level": {
     label: "Home Assistant access",

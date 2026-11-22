@@ -1828,13 +1828,45 @@ results. A compaction of kind `in_turn` with the strategy `collapse`
 records the collapsed results and their sizes. Compaction across turns
 (epochs) does not change.
 
-A test with a fake provider and a simulated prefix cache measured a turn
-of 80 steps with results of about 3,500 characters each. Collapse cut the
-sent characters from 11.9 million to 3.2 million and the cache reads by
-75 percent. The cache writes went up by about 20 percent, because each
-result is written once in full and once more in its compact form. Cache
-reads cost 0.1 times the input price and cache writes 1.25 times, so the
-input cost of such a turn falls by about half.
+**Cache breakpoints.** A breakpoint is a cache mark on a content block of
+an Anthropic request. The provider writes a cache entry for the prefix up
+to each breakpoint, and a later request reads an entry only when its own
+prefix up to a breakpoint (or up to about 20 blocks before it) is
+byte-identical. Pydantic AI puts the conversation breakpoint on the last
+message (`openrouter_cache_messages`), which is the newest full result.
+After the collapse, no entry matches it, and each request writes the whole
+turn again. So in a collapsed turn, `OpenRouterChatModel`
+(`providers/breakpoints.py`) puts this moving breakpoint on the last user
+or tool message before the assistant message that called the oldest result
+still in full. That message is in its final form, so the next request
+reads the entry back. The newest step goes uncached, once. The breakpoints
+after the tools, after the instructions and after the history stay. A step
+with more than 20 blocks also keeps the breakpoint of the previous request,
+because Bedrock looks back only about 20 blocks. A larger `keep_full`
+moves the breakpoint back and so writes and sends more.
+
+OpenAI (Responses API, GPT-5.6 and later) places an implicit breakpoint
+itself, and Pydantic AI adds explicit breakpoints after the instructions
+and after the history. A `function_call_output` item goes as a string and
+carries no breakpoint. The OpenAI SDK types allow a breakpoint on an
+`input_text` item in the list form of the output, but no source says
+whether OpenAI matches a prefix only at breakpoints, or whether the mark
+or the list form changes the cache key. So the app sends no breakpoint
+there. The meter records the cache-read and cache-write tokens of each
+request, and Pydantic AI records the OpenAI prompt cache diagnostics in
+the response details, so a live turn shows whether the prefix is reused.
+
+**Measured effect.** A test with a fake provider measured a turn of 80
+steps with results of about 3,500 characters each:
+
+- Collapse cut the sent characters from 11.9 million to 3.1 million.
+- With any-prefix matching (the older OpenAI model), the cache reads fell
+  by 76 percent, and the cache writes rose by 20 percent: each result is
+  written once in full and once more in its compact form.
+- With breakpoint-only matching (Anthropic), the cache writes fell from
+  293,000 to 69,000 characters and the weighted input cost (reads 0.1,
+  writes 1.25, uncached 1) by 57 percent. With the breakpoint on the last
+  message instead, the cost rose by 147 percent.
 
 **Trace.** The tool call record keeps the full result. A compaction of kind
 `tool_result_cut` records the action (`summary`, `preview`, `file` or
