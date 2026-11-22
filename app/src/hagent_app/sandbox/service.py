@@ -184,9 +184,9 @@ def snapshot(root: Path, limit: int) -> tuple[dict[str, _Entry], bool]:
     code can make many empty files, so no walk is unbounded.
     """
     entries: dict[str, _Entry] = {}
-    for path, _, name, info in _walk(root):
-        if name.startswith(_TEMP_PREFIX):
-            continue
+    # Every entry counts, also a name with the prefix of the app temporary
+    # files: sandbox code can choose that name too.
+    for path, _, _, info in _walk(root):
         if len(entries) >= limit:
             return entries, False
         entries[path] = _Entry(
@@ -426,16 +426,17 @@ class Sandbox:
     # ------------------------------------------------------------ runs
 
     def runs_in(self, invocation_id: str | None) -> int:
-        """The count of runs of an invocation so far."""
-        if invocation_id is None:
-            return 0
-        return self._runs.get(invocation_id, 0)
+        """The count of runs of an invocation so far.
+
+        Calls without an invocation ID share one count, so the limit always
+        applies. Every turn path sets an ID.
+        """
+        return self._runs.get(invocation_id or "", 0)
 
     def _count(self, invocation_id: str | None) -> None:
-        if invocation_id is None:
-            return
-        self._runs[invocation_id] = self._runs.get(invocation_id, 0) + 1
-        self._runs.move_to_end(invocation_id)
+        key = invocation_id or ""
+        self._runs[key] = self._runs.get(key, 0) + 1
+        self._runs.move_to_end(key)
         while len(self._runs) > _MAX_COUNTED:
             self._runs.popitem(last=False)
 

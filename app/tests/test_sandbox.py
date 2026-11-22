@@ -636,6 +636,33 @@ async def test_the_entry_limit_covers_entries_that_sandbox_code_makes(
     assert (await sandbox.run(workspace, limits(), "bash", "true"))["exit_code"] == 0
 
 
+async def test_entries_with_the_temporary_prefix_count_too(
+    runtime: Runtime, tmp_path: Path, db: Database
+) -> None:
+    # Sandbox code can use the prefix of the app temporary files. Such
+    # entries count for the entry limit and the quota of the sandbox.
+    _open_to_others(tmp_path)
+    small = Workspaces(
+        tmp_path / "data" / "workspaces", lambda: 1, max_entries=lambda: 100
+    )
+    sandbox = await sandbox_for(runtime, tmp_path / "data", db)
+    workspace = small.get(AGENT_A)
+    workspace.workspace  # noqa: B018 - creates the folder
+    for i in range(200):
+        (workspace.root / f".hagent-tmp-{i:04d}").write_bytes(b"")
+    with pytest.raises(WorkspaceError) as err:
+        await sandbox.run(workspace, limits(), "bash", "true")
+    assert err.value.code == "workspace_entries"
+
+
+def test_runs_without_an_invocation_id_share_one_count(tmp_path: Path) -> None:
+    sandbox = Sandbox(None, tmp_path)
+    sandbox._count(None)
+    sandbox._count(None)
+    assert sandbox.runs_in(None) == 2
+    assert sandbox.runs_in("inv") == 0
+
+
 async def test_a_run_holds_the_workspace_lock(
     runtime: Runtime, tmp_path: Path, workspaces: Workspaces, db: Database
 ) -> None:
@@ -681,6 +708,28 @@ async def test_each_workspace_runs_as_its_own_uid(
     assert stat.S_IMODE(a.root.stat().st_mode) == 0o700
     assert (a.root / "copy.csv").stat().st_uid == uid_a
     assert (a.root / "copy.csv").read_text() == "x"
+
+
+@ROOT_ONLY
+async def test_the_app_reads_sandbox_files_and_the_sandbox_reads_app_files(
+    runtime: Runtime, tmp_path: Path, workspaces: Workspaces, db: Database
+) -> None:
+    # The workspace belongs to the workspace UID; the app (root) still uses
+    # its safe file operations on it, and files that the app writes later
+    # are readable in the next run.
+    sandbox = await sandbox_for(runtime, tmp_path / "data", db)
+    workspace = workspaces.get(AGENT_A)
+    await sandbox.run(workspace, limits(), "bash", "echo 'a,b' > out.csv")
+    read = await workspace.read("out.csv")
+    assert read["content"] == "a,b\n"
+    await workspace.copy("out.csv", "copy.csv")
+    listing = await workspace.listing()
+    assert {f["path"] for f in listing["files"]} >= {"out.csv", "copy.csv"}
+    await workspace.write_bytes("tool-results/r.json", b'{"x": 1}')
+    data = await sandbox.run(
+        workspace, limits(), "bash", "cat tool-results/r.json copy.csv"
+    )
+    assert data["stdout"] == '{"x": 1}a,b\n', data
 
 
 @ROOT_ONLY
