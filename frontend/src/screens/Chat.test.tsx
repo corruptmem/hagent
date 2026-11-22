@@ -204,10 +204,11 @@ describe("Chat", () => {
     const autoEntry = at(items, 1);
     const details = autoEntry.querySelector("details");
     expect(details).not.toHaveAttribute("open");
+    expect(within(autoEntry).getByText(/brightness/)).not.toBeVisible();
     expect(within(autoEntry).getByText("Done")).toBeInTheDocument();
     expect(within(autoEntry).getByText("$0.0020")).toBeInTheDocument();
     expect(
-      within(autoEntry).getByRole("link", { name: "Trace", hidden: true }),
+      within(autoEntry).getByRole("link", { name: "Trace" }),
     ).toHaveAttribute("href", `/agents/${AGENT_ID}/invocations/${auto}`);
     // The epoch marker links its trace and holds its summary.
     expect(
@@ -267,6 +268,21 @@ describe("Chat", () => {
       expect(box).toHaveValue("");
     });
     expect(router.state.location.search).toEqual({});
+  });
+
+  it("clears the about item from the address after a send", async () => {
+    const { calls } = chatApi();
+    const about = `invocation:${"9".repeat(32)}`;
+    const { router } = renderApp(
+      `/agents/${AGENT_ID}/chat?about=${encodeURIComponent(about)}`,
+    );
+    const box = await screen.findByLabelText("Message");
+    expect((box as HTMLTextAreaElement).value).toContain("9".repeat(32));
+    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => {
+      expect(router.state.location.search).toEqual({});
+    });
+    expect(calls.filter((c) => c.path === `${CHAT}/messages`)).toHaveLength(1);
   });
 
   it.each([

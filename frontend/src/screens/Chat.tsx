@@ -4,6 +4,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import { NOTES } from "../help";
 import { Intro } from "../components/helpText";
 import { useState, type SyntheticEvent } from "react";
@@ -89,7 +90,7 @@ export function Chat({
       ) : null}
       <ChatActions agentId={agentId} disabled={off} />
       <Timeline
-        key={about ?? ""}
+        key={`${agentId}:${about ?? ""}`}
         agentId={agentId}
         about={about}
         disabled={off}
@@ -108,6 +109,7 @@ function Timeline({
   disabled: boolean;
 }) {
   const client = useQueryClient();
+  const navigate = useNavigate();
   const agents = useQuery({ ...agentsQuery(), enabled: Boolean(about) });
   const aboutName = about?.startsWith("agent:")
     ? agents.data?.find((a) => a.id === about.split(":")[1])?.name
@@ -125,6 +127,15 @@ function Timeline({
     onSuccess: () => {
       setText("");
       void client.invalidateQueries({ queryKey: keys.chat });
+      // The item is sent, so a reload must not fill the box again.
+      if (about) {
+        void navigate({
+          to: "/agents/$agentId/chat",
+          params: { agentId },
+          search: {},
+          replace: true,
+        });
+      }
     },
   });
   const submit = (e: SyntheticEvent) => {
@@ -248,38 +259,47 @@ function EpochItem({ marker }: { marker: ChatEpochMarker }) {
   );
 }
 
-/** An invocation from another source: a collapsed entry. */
+/**
+ * An invocation from another source: a collapsed entry. The row shows the
+ * source, the time, the status, the cost and the trace link. The request,
+ * the reply and the tool calls open on request.
+ */
 function SourceItem({ message }: { message: ChatMessage }) {
   const [label, tone] = STATUS[message.status];
+  const detail =
+    message.text != null ||
+    message.reply != null ||
+    message.status === "failed" ||
+    message.status === "budget" ||
+    message.tool_calls.length > 0;
   return (
     <li className="chat-source">
-      <details>
-        <summary>
-          <span className="chat-meta">
-            <StatusChip tone="neutral">{message.source}</StatusChip>
-            <span>{when(message.created_at)}</span>
-            <StatusChip tone={tone}>{label}</StatusChip>
-            <span>{formatUsd(message.cost_usd)}</span>
-          </span>
-        </summary>
-        <div className="chat-source-body">
-          <p className="chat-meta">
-            <InvocationLink invocationId={message.invocation_id}>
-              Trace
-            </InvocationLink>
-          </p>
-          {message.text ? (
-            <p className="chat-reply">
-              <span className="muted">Request: </span>
-              {message.text}
-            </p>
-          ) : null}
-          <Reply message={message} />
-          {message.tool_calls.length > 0 ? (
-            <ToolCalls calls={message.tool_calls} />
-          ) : null}
-        </div>
-      </details>
+      <div className="chat-meta">
+        <StatusChip tone="neutral">{message.source}</StatusChip>
+        <span>{when(message.created_at)}</span>
+        <StatusChip tone={tone}>{label}</StatusChip>
+        <span>{formatUsd(message.cost_usd)}</span>
+        <InvocationLink invocationId={message.invocation_id}>
+          Trace
+        </InvocationLink>
+      </div>
+      {detail ? (
+        <details>
+          <summary>Request and reply</summary>
+          <div className="chat-source-body">
+            {message.text ? (
+              <p className="chat-reply">
+                <span className="muted">Request: </span>
+                {message.text}
+              </p>
+            ) : null}
+            <Reply message={message} />
+            {message.tool_calls.length > 0 ? (
+              <ToolCalls calls={message.tool_calls} />
+            ) : null}
+          </div>
+        </details>
+      ) : null}
     </li>
   );
 }

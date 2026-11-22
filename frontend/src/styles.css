@@ -1378,8 +1378,8 @@ summary {
   cursor: pointer;
 }
 
-.chat-source summary .chat-meta {
-  display: inline-flex;
+.chat-source details {
+  margin-top: var(--hg-space-1);
 }
 
 .chat-source-body {
