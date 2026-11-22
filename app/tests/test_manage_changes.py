@@ -1,0 +1,843 @@
+"""The change tools of the ``manage`` group (task-31.2) in the running app.
+
+The tests start the app with ``default_components`` and FakeHA, and call
+each change tool through the wired executor. They prove:
+
+- each change tool changes data through the service code of the
+  management API, and records the acting agent (``manage_changes``);
+- each tool returns the validation error of the management API;
+- an agent without the group never reaches the writer and never changes
+  data (out-of-scope test);
+- a held call stores a diff, runs exactly the payload of that diff after an
+  accept, and records the approver;
+- a target that changes during the approval fails with ``approval_stale``;
+- a change that removes the approval of the calling agent needs approval
+  itself, and it does not take effect for the call that makes it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import json
+import sqlite3
+import uuid
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import pytest
+from hagent_app.agents import Agent, AgentsComponent, AgentService
+from hagent_app.agents.definition import AgentDefinition
+from hagent_app.app import App, default_components
+from hagent_app.approvals import ApprovalsComponent
+from hagent_app.approvals.service import ApprovalRecord, summarize
+from hagent_app.config import Config
+from hagent_app.knowledge import KnowledgeComponent
+from hagent_app.manage import ManageComponent, ManageWriterComponent
+from hagent_app.router import store as router_store
+from hagent_app.router.models import InvocationRequest
+from hagent_app.scheduler import SchedulerComponent
+from hagent_app.settings import SettingsComponent
+from hagent_app.storage import Database
+from hagent_app.tools import ToolContext, ToolResult, ToolsComponent
+from hagent_app.tools.base import Prepared
+from hagent_app.tools.manage_change import MANAGE_CHANGE_TOOLS, ChangePlan
+from helpers.agents import definition
+from helpers.fake_ha import FakeHA
+from helpers.home import populate
+from helpers.wait import wait_until
+
+APPROVER = "a" * 32
+UNKNOWN = "0" * 32
+RULE = {
+    "name": "probe",
+    "match": "{{ true }}",
+    "action": {"type": "template", "template": "on"},
+}
+
+
+@dataclass
+class Running:
+    app: App
+    db: Database
+    tools: ToolsComponent
+    agents: AgentService
+    settings: SettingsComponent
+    knowledge: KnowledgeComponent
+    approvals: ApprovalsComponent
+    scheduler: SchedulerComponent
+    writer: ManageWriterComponent
+    manage: ManageComponent
+
+    async def agent(self, **changes: Any) -> Agent:
+        changes.setdefault("name", f"Agent {len(await self.agents.list_agents())}")
+        data = definition(**changes)
+        return await self.agents.create(AgentDefinition.from_json(json.dumps(data)))
+
+    async def admin(self, **changes: Any) -> Agent:
+        changes.setdefault("name", "Admin")
+        return await self.agent(tools__manage=True, **changes)
+
+    async def call(
+        self,
+        agent: Agent,
+        tool: str,
+        args: dict[str, Any] | None = None,
+        **options: Any,
+    ) -> ToolResult:
+        ctx = ToolContext(agent, **options)
+        return await self.tools.executor().execute(ctx, tool, args or {})
+
+    async def rows(self, sql: str, *args: Any) -> list[sqlite3.Row]:
+        def run(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+            return list(conn.execute(sql, args).fetchall())
+
+        return await self.db.run(run)
+
+    async def changes(self) -> list[sqlite3.Row]:
+        return await self.rows("SELECT * FROM manage_changes ORDER BY id")
+
+    async def chat_invocation(self, agent: Agent) -> str:
+        """The invocation row of a chat message, so that a held call waits
+        in the chat and no phone is needed."""
+        invocation_id = uuid.uuid4().hex
+        request = InvocationRequest(
+            agent.id, "chat", text="hello", conversation_id=uuid.uuid4().hex
+        )
+        await self.db.run(
+            lambda c: router_store.insert(c, invocation_id, request, status="running")
+        )
+        return invocation_id
+
+    async def pending(self) -> ApprovalRecord:
+        service = self.approvals.service()
+        await wait_until(lambda: bool(service._waiters))
+        [record] = await service.list_requests(status="pending")
+        return record
+
+    async def answer(self, record: ApprovalRecord, decision: str = "accept") -> None:
+        outcome = await self.approvals.service().answer(
+            record.id,
+            decision,  # type: ignore[arg-type]
+            APPROVER,
+            "api",
+        )
+        assert outcome == "applied"
+
+
+def _component[T](components: list[Any], cls: type[T]) -> T:
+    return next(c for c in components if isinstance(c, cls))
+
+
+@pytest.fixture
+async def running(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Running]:
+    populate(fake_ha)
+    config = Config(
+        ha_url=fake_ha.url,
+        ha_token=fake_ha.token,
+        data_dir=tmp_path,
+        port=0,
+        options={"approvals": {"approvers": [APPROVER], "timeout_seconds": 5}},
+    )
+    components = default_components()
+    app = App(config, components)
+    ctx = await app.start()
+    approvals = _component(components, ApprovalsComponent)
+    try:
+        await wait_until(lambda: approvals._app_user is not None)
+        yield Running(
+            app,
+            ctx.db,
+            _component(components, ToolsComponent),
+            _component(components, AgentsComponent).service(),
+            _component(components, SettingsComponent),
+            _component(components, KnowledgeComponent),
+            approvals,
+            _component(components, SchedulerComponent),
+            _component(components, ManageWriterComponent),
+            _component(components, ManageComponent),
+        )
+    finally:
+        await app.stop()
+
+
+# ------------------------------------------------------------- scope
+
+
+def _valid_args(other: Agent, store_id: str) -> dict[str, dict[str, Any]]:
+    """Valid arguments for each change tool."""
+    item = {"agent_id": other.id, "kind": "rule", "item_id": "x"}
+    return {
+        "manage.create_agent": {"definition": {"name": "New"}},
+        "manage.update_agent": {
+            "agent_id": other.id,
+            "base_version": other.version,
+            "changes": {"instructions": "Changed."},
+        },
+        "manage.copy_agent": {"agent_id": other.id},
+        "manage.set_agent_enabled": {"agent_id": other.id, "enabled": False},
+        "manage.delete_agent": {"agent_id": other.id, "private_store": "keep"},
+        "manage.create_agent_item": {
+            "agent_id": other.id,
+            "kind": "rule",
+            "spec": RULE,
+        },
+        "manage.update_agent_item": {**item, "spec": RULE},
+        "manage.set_agent_item_enabled": {**item, "enabled": True},
+        "manage.delete_agent_item": item,
+        "manage.create_store": {"name": "notes"},
+        "manage.update_store": {"store_id": store_id, "description": "x"},
+        "manage.write_file": {"store_id": store_id, "path": "a.md", "content": "x"},
+        "manage.change_settings": {"changes": {"agent_daily_budget_usd": 3}},
+    }
+
+
+async def test_agent_without_the_group_never_changes_data(
+    running: Running, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+    for name in dir(ManageWriterComponent):
+        if name.startswith("_") or name in {"start", "stop", "name"}:
+            continue
+
+        def spy(*_args: Any, _name: str = name, **_kw: Any) -> Any:
+            calls.append(_name)
+            raise AssertionError(_name)
+
+        monkeypatch.setattr(running.writer, name, spy)
+    other = await running.agent(name="Other")
+    assert other.private_store is not None
+    agent = await running.agent(name="Probe", tools__self=True)
+    before_agents = await running.agents.list_agents()
+    before_settings = running.settings.service().stored_values()
+    args = _valid_args(other, other.private_store.id)
+    assert set(args) == {t.name for t in MANAGE_CHANGE_TOOLS}
+    for tool, values in args.items():
+        result = await running.call(agent, tool, values)
+        assert result.error_code == "tool_off", tool
+    assert calls == []
+    assert await running.agents.list_agents() == before_agents
+    assert running.settings.service().stored_values() == before_settings
+    assert await running.changes() == []
+    stores = await running.knowledge.service().stores()
+    assert {s["name"] for s in stores} == {
+        s.name for s in (other.private_store, agent.private_store) if s
+    }
+    entries = await running.tools.audit.entries(agent.id, limit=200)  # type: ignore[union-attr]
+    assert {e.tool for e in entries} == set(args)
+    assert {e.decision for e in entries} == {"denied"}
+
+
+async def test_change_tools_are_listed_only_with_the_group(running: Running) -> None:
+    executor = running.tools.executor()
+    off = await running.agent()
+    on = await running.admin()
+    names = {t.name for t in MANAGE_CHANGE_TOOLS}
+    assert not {s.name for s in executor.tools_for(off.definition)} & names
+    assert {s.name for s in executor.tools_for(on.definition)} >= names
+
+
+@pytest.mark.parametrize("ref", ["manage.update_agent", "manage.*", "manage"])
+def test_approval_names_each_change_tool(ref: str) -> None:
+    data = definition(tools__manage=True, approval={"tools": [ref]})
+    assert AgentDefinition.from_json(json.dumps(data)).approval.tools == (ref,)
+
+
+async def test_writer_is_the_only_new_handle(running: Running) -> None:
+    """The read view still holds no writer. The env holds the writer."""
+    env = running.tools.executor().env
+    assert env.manage is running.manage
+    assert env.manage_writer is running.writer
+    held = vars(running.manage).values()
+    assert not [v for v in held if isinstance(v, (AgentService, AgentsComponent))]
+    assert not [v for v in held if isinstance(v, ManageWriterComponent)]
+
+
+async def test_dry_run_changes_nothing(running: Running) -> None:
+    admin = await running.admin()
+    other = await running.agent(name="Other")
+    result = await running.call(
+        admin,
+        "manage.update_agent",
+        {
+            "agent_id": other.id,
+            "base_version": 1,
+            "changes": {"instructions": "Changed."},
+        },
+        dry_run=True,
+    )
+    assert result.ok, result.error
+    assert result.data["dry_run"] is True
+    assert (await running.agents.get(other.id)).version == 1
+    assert await running.changes() == []
+
+
+# ------------------------------------------------------------- agents
+
+
+async def test_create_agent_merges_over_the_defaults(running: Running) -> None:
+    admin = await running.admin()
+    patch = {
+        "name": "Hall",
+        "instructions": "Keep the hall lit.",
+        "models": {"chat": {"provider": "openai", "model": "gpt-5-mini"}},
+    }
+    result = await running.call(
+        admin, "manage.create_agent", {"definition": patch}, invocation_id="i1"
+    )
+    assert result.ok, result.error
+    agent_id = result.data["target"]["id"]
+    created = await running.agents.get(agent_id)
+    assert created.name == "Hall"
+    assert created.version == 1
+    assert created.private_store is not None
+    [row] = await running.changes()
+    assert row["actor_agent_id"] == admin.id
+    assert row["invocation_id"] == "i1"
+    assert row["tool"] == "manage.create_agent"
+    assert row["target_kind"] == "agent"
+    assert row["target_id"] == agent_id
+    assert row["target_version"] == 1
+    assert row["approved_by"] is None
+
+
+async def test_create_agent_returns_the_definition_errors(running: Running) -> None:
+    admin = await running.admin()
+    result = await running.call(
+        admin,
+        "manage.create_agent",
+        {"definition": {"name": "Bad", "concurrency": {"mode": "sometimes"}}},
+    )
+    assert result.error_code == "definition_invalid"
+    assert "concurrency.mode" in (result.error or "")
+    assert len(await running.agents.list_agents()) == 1
+
+
+async def test_create_agent_name_conflict(running: Running) -> None:
+    admin = await running.admin()
+    await running.agent(name="Hall")
+    result = await running.call(
+        admin, "manage.create_agent", {"definition": {"name": "Hall"}}
+    )
+    assert result.error_code == "name_conflict"
+
+
+async def test_update_agent_applies_a_merge_patch(running: Running) -> None:
+    admin = await running.admin()
+    other = await running.agent(name="Other", instructions="Keep the hall lit.")
+    result = await running.call(
+        admin,
+        "manage.update_agent",
+        {
+            "agent_id": other.id,
+            "base_version": 1,
+            "changes": {"instructions": "Keep the hall lit at night."},
+        },
+    )
+    assert result.ok, result.error
+    current = await running.agents.get(other.id)
+    assert current.version == 2
+    assert current.definition.instructions == "Keep the hall lit at night."
+    # The other fields stay.
+    assert current.definition.name == "Other"
+    [row] = await running.changes()
+    assert row["target_version"] == 2
+    diff = await running.agents.diff(other.id, 1, 2)
+    assert [c.path for c in diff] == ["instructions"]
+
+
+async def test_update_agent_errors(running: Running) -> None:
+    admin = await running.admin()
+    other = await running.agent(name="Other")
+    base = {"agent_id": other.id, "base_version": 1}
+    cases = [
+        ({**base, "base_version": 7, "changes": {"name": "X"}}, "version_conflict"),
+        ({**base, "agent_id": UNKNOWN, "changes": {"name": "X"}}, "agent_not_found"),
+        ({**base, "changes": {"concurrency": {"mode": "x"}}}, "definition_invalid"),
+        ({**base, "changes": {"name": "Other"}}, "no_change"),
+        (
+            {**base, "changes": {"instructions": "abc [cut: 10 more characters]"}},
+            "clipped_text",
+        ),
+        (
+            {**base, "changes": {"knowledge": [{"store_id": UNKNOWN}]}},
+            "definition_invalid",
+        ),
+    ]
+    for args, code in cases:
+        result = await running.call(admin, "manage.update_agent", args)
+        assert result.error_code == code, (args, result.error)
+        assert result.error
+    assert (await running.agents.get(other.id)).version == 1
+    assert await running.changes() == []
+
+
+async def test_copy_enable_and_delete_agent(running: Running) -> None:
+    admin = await running.admin()
+    other = await running.agent(name="Other")
+    copied = await running.call(
+        admin, "manage.copy_agent", {"agent_id": other.id, "name": "Other 2"}
+    )
+    assert copied.ok, copied.error
+    copy_id = copied.data["target"]["id"]
+    assert copy_id != other.id
+    assert (await running.agents.get(copy_id)).name == "Other 2"
+
+    off = await running.call(
+        admin, "manage.set_agent_enabled", {"agent_id": other.id, "enabled": False}
+    )
+    assert off.ok, off.error
+    assert (await running.agents.get(other.id)).enabled is False
+    again = await running.call(
+        admin, "manage.set_agent_enabled", {"agent_id": other.id, "enabled": False}
+    )
+    assert again.error_code == "no_change"
+
+    deleted = await running.call(
+        admin, "manage.delete_agent", {"agent_id": copy_id, "private_store": "delete"}
+    )
+    assert deleted.ok, deleted.error
+    assert copy_id not in {a.id for a in await running.agents.list_agents()}
+    actions = [r["action"] for r in await running.changes()]
+    assert actions == ["agent.copy", "agent.disable", "agent.delete"]
+
+
+async def test_agent_can_change_itself(running: Running) -> None:
+    """No hard limits: the agent can change its own definition."""
+    admin = await running.admin()
+    result = await running.call(
+        admin,
+        "manage.update_agent",
+        {"agent_id": admin.id, "base_version": 1, "changes": {"name": "Admin 2"}},
+    )
+    assert result.ok, result.error
+    assert (await running.agents.get(admin.id)).name == "Admin 2"
+
+
+async def test_read_text_reads_a_long_field_in_full(running: Running) -> None:
+    admin = await running.admin()
+    text = "".join(f"Line {i} of the rules.\n" for i in range(800))
+    other = await running.agent(name="Other", instructions=text)
+    # The plain read clips the field.
+    got = await running.call(admin, "manage.get_agent", {"agent_id": other.id})
+    assert got.data["definition"]["instructions"] != text
+    parts = []
+    offset: int | None = 0
+    while offset is not None:
+        page = await running.call(
+            admin,
+            "manage.read_text",
+            {"agent_id": other.id, "field": "instructions", "offset": offset},
+        )
+        assert page.ok, page.error
+        assert len(json.dumps(page.data)) <= 7000
+        assert page.data["version"] == 1
+        parts.append(page.data["text"])
+        offset = page.data["next_offset"]
+    assert "".join(parts) == text
+    bad = await running.call(
+        admin, "manage.read_text", {"agent_id": other.id, "field": "models"}
+    )
+    assert bad.error_code == "not_text"
+    neither = await running.call(admin, "manage.read_text", {"agent_id": other.id})
+    assert neither.error_code == "invalid_arguments"
+
+
+# ------------------------------------------- rules, schedules, subscriptions
+
+
+async def test_rule_life_cycle_for_another_agent(running: Running) -> None:
+    admin = await running.admin()
+    other = await running.agent(name="Other", tools__self=True)
+    created = await running.call(
+        admin,
+        "manage.create_agent_item",
+        {"agent_id": other.id, "kind": "rule", "spec": RULE},
+    )
+    assert created.ok, created.error
+    rule_id = created.data["target"]["id"]
+    [rule] = await running.scheduler.state_store.list_items(other.id, "rule")
+    assert rule["id"] == rule_id
+    # The admin owns no rule.
+    assert await running.scheduler.state_store.list_items(admin.id, "rule") == []
+
+    spec = {**RULE, "match": "{{ false }}"}
+    updated = await running.call(
+        admin,
+        "manage.update_agent_item",
+        {"agent_id": other.id, "kind": "rule", "item_id": rule_id, "spec": spec},
+    )
+    assert updated.ok, updated.error
+    on = await running.call(
+        admin,
+        "manage.set_agent_item_enabled",
+        {"agent_id": other.id, "kind": "rule", "item_id": rule_id, "enabled": True},
+    )
+    assert on.ok, on.error
+    [rule] = await running.scheduler.state_store.list_items(other.id, "rule")
+    assert rule["state"] == "active"
+    assert rule["spec"]["match"] == "{{ false }}"
+    deleted = await running.call(
+        admin,
+        "manage.delete_agent_item",
+        {"agent_id": other.id, "kind": "rule", "item_id": rule_id},
+    )
+    assert deleted.ok, deleted.error
+    assert await running.scheduler.state_store.list_items(other.id, "rule") == []
+    rows = await running.changes()
+    assert [r["action"] for r in rows] == [
+        "rule.create",
+        "rule.update",
+        "rule.enable",
+        "rule.delete",
+    ]
+    assert [r["target_version"] for r in rows[:2]] == [1, 2]
+    assert {r["target_id"] for r in rows} == {rule_id}
+
+
+async def test_item_spec_must_pass_the_scope_of_the_target(running: Running) -> None:
+    """The check uses the definition of the target agent, not of the caller."""
+    admin = await running.admin(tools__ha={"level": "read", "scope": {"all": True}})
+    blind = await running.agent(name="Blind", tools__ha__level="none")
+    spec = {"entity_ids": ["light.kitchen"]}
+    denied = await running.call(
+        admin,
+        "manage.create_agent_item",
+        {"agent_id": blind.id, "kind": "subscription", "spec": spec},
+    )
+    assert denied.ok is False
+    assert denied.error_code not in {"tool_off", "check_failed"}
+    assert (
+        await running.scheduler.state_store.list_items(blind.id, "subscription") == []
+    )
+    # A timer below the minimum interval of the target.
+    slow = await running.agent(name="Slow", scheduling__min_interval_seconds=3600)
+    timer = {"type": "timer", "delay_seconds": 60}
+    result = await running.call(
+        admin,
+        "manage.create_agent_item",
+        {"agent_id": slow.id, "kind": "schedule", "spec": timer},
+    )
+    assert result.error_code == "min_interval"
+    invalid = await running.call(
+        admin,
+        "manage.create_agent_item",
+        {"agent_id": slow.id, "kind": "schedule", "spec": {"type": "sometimes"}},
+    )
+    assert invalid.error_code == "invalid_spec"
+    missing = await running.call(
+        admin,
+        "manage.update_agent_item",
+        {"agent_id": slow.id, "kind": "rule", "item_id": "nope", "spec": RULE},
+    )
+    assert missing.error_code == "not_found"
+
+
+async def test_schedule_life_cycle(running: Running) -> None:
+    admin = await running.admin()
+    other = await running.agent(name="Other")
+    spec = {"type": "cron", "cron": "0 6 * * *", "note": "morning"}
+    created = await running.call(
+        admin,
+        "manage.create_agent_item",
+        {"agent_id": other.id, "kind": "schedule", "spec": spec},
+    )
+    assert created.ok, created.error
+    item_id = created.data["target"]["id"]
+    off = await running.call(
+        admin,
+        "manage.set_agent_item_enabled",
+        {
+            "agent_id": other.id,
+            "kind": "schedule",
+            "item_id": item_id,
+            "enabled": False,
+        },
+    )
+    assert off.ok, off.error
+    [item] = await running.scheduler.state_store.list_items(other.id, "schedule")
+    assert item["enabled"] is False
+    deleted = await running.call(
+        admin,
+        "manage.delete_agent_item",
+        {"agent_id": other.id, "kind": "schedule", "item_id": item_id},
+    )
+    assert deleted.ok, deleted.error
+    assert await running.scheduler.state_store.list_items(other.id, "schedule") == []
+
+
+# ------------------------------------------------------------ knowledge
+
+
+async def test_store_and_file_changes(running: Running) -> None:
+    admin = await running.admin()
+    created = await running.call(
+        admin, "manage.create_store", {"name": "house-notes", "description": "Notes"}
+    )
+    assert created.ok, created.error
+    store_id = created.data["target"]["id"]
+    bad = await running.call(admin, "manage.create_store", {"name": "bad name!"})
+    assert bad.error_code == "invalid_name"
+    taken = await running.call(admin, "manage.create_store", {"name": "house-notes"})
+    assert taken.ok is False
+
+    renamed = await running.call(
+        admin, "manage.update_store", {"store_id": store_id, "name": "notes"}
+    )
+    assert renamed.ok, renamed.error
+    store = await running.knowledge.service().store(store_id)
+    assert store["name"] == "notes"
+
+    path = {"store_id": store_id, "path": "rooms/hall.md"}
+    first = await running.call(
+        admin, "manage.write_file", {**path, "content": "# Hall\nOne lamp.\n"}
+    )
+    assert first.ok, first.error
+    exists = await running.call(admin, "manage.write_file", {**path, "content": "x"})
+    assert exists.error_code == "file_exists"
+    second = await running.call(
+        admin,
+        "manage.write_file",
+        {**path, "content": "# Hall\nTwo lamps.\n", "base_version": 1},
+    )
+    assert second.ok, second.error
+    conflict = await running.call(
+        admin,
+        "manage.write_file",
+        {**path, "content": "# Hall\n", "base_version": 1},
+    )
+    assert conflict.error_code == "version_conflict"
+    state = await running.knowledge.service().file_state(store_id, "rooms/hall.md")
+    assert state is not None
+    assert state["content"] == "# Hall\nTwo lamps.\n"
+    history = await running.knowledge.service().history(store_id, "rooms/hall.md")
+    assert {h.get("author_agent_id") for h in history} == {admin.id}
+    rows = await running.changes()
+    assert [r["action"] for r in rows] == [
+        "store.create",
+        "store.update",
+        "file.create",
+        "file.write",
+    ]
+    assert rows[-1]["target_path"] == "rooms/hall.md"
+    assert rows[-1]["target_version"] == state["version"]
+
+
+# ------------------------------------------------------------- settings
+
+
+async def test_change_settings(running: Running) -> None:
+    admin = await running.admin()
+    result = await running.call(
+        admin, "manage.change_settings", {"changes": {"agent_daily_budget_usd": 3}}
+    )
+    assert result.ok, result.error
+    service = running.settings.service()
+    assert service.stored("agent_daily_budget_usd") == 3
+    [entry] = await service.history(1)
+    assert entry.actor.kind == "agent"
+    assert entry.actor.id == admin.id
+    [row] = await running.changes()
+    assert row["target_kind"] == "settings"
+    assert row["settings_entry_id"] == entry.id
+
+    invalid = await running.call(
+        admin, "manage.change_settings", {"changes": {"agent_daily_budget_usd": -1}}
+    )
+    assert invalid.error_code == "settings_invalid"
+    # API keys are not settings.
+    key = await running.call(
+        admin, "manage.change_settings", {"changes": {"keys": {"openai": "sk-x"}}}
+    )
+    assert key.error_code == "settings_invalid"
+    same = await running.call(
+        admin, "manage.change_settings", {"changes": {"agent_daily_budget_usd": 3}}
+    )
+    assert same.error_code == "no_change"
+
+
+# ------------------------------------------------------------ approvals
+
+
+async def _held_update(
+    running: Running, admin: Agent, args: dict[str, Any]
+) -> tuple[asyncio.Task[ToolResult], ApprovalRecord, str]:
+    invocation_id = await running.chat_invocation(admin)
+    task = asyncio.create_task(
+        running.call(
+            admin,
+            "manage.update_agent",
+            args,
+            invocation_id=invocation_id,
+            source="chat",
+        )
+    )
+    return task, await running.pending(), invocation_id
+
+
+async def test_held_change_runs_exactly_the_approved_diff(running: Running) -> None:
+    admin = await running.admin(approval={"tools": ["manage.*"]})
+    other = await running.agent(name="Other", instructions="Old text.")
+    args: dict[str, Any] = {
+        "agent_id": other.id,
+        "base_version": 1,
+        "changes": {"instructions": "New text."},
+    }
+    task, record, _ = await _held_update(running, admin, args)
+    # The change waits: nothing changed yet.
+    assert (await running.agents.get(other.id)).version == 1
+    assert record.channel == "chat"
+    assert record.diff["action"] == "agent.update"
+    assert record.diff["target"]["id"] == other.id
+    assert record.diff["changes"] == [
+        {"path": "instructions", "old": "Old text.", "new": "New text."}
+    ]
+    # A change of the caller's arguments during the wait has no effect.
+    args["changes"]["instructions"] = "Something else."
+    await running.answer(record)
+    result = await task
+    assert result.ok, result.error
+    current = await running.agents.get(other.id)
+    assert current.definition.instructions == "New text."
+    stored = await running.agents.diff(other.id, 1, 2)
+    assert [(c.path, c.old, c.new) for c in stored] == [
+        (c["path"], c["old"], c["new"]) for c in record.diff["changes"]
+    ]
+    [row] = await running.changes()
+    assert row["approval_request_id"] == record.id
+    assert row["approved_by"] == APPROVER
+    assert row["actor_agent_id"] == admin.id
+    # The approval API and the chat show the diff.
+    got = await running.approvals.service().get(record.id)
+    assert got is not None
+    assert got.to_json()["diff"] == record.diff
+
+
+async def test_rejected_change_changes_nothing(running: Running) -> None:
+    admin = await running.admin(approval={"tools": ["manage.update_agent"]})
+    other = await running.agent(name="Other")
+    args = {"agent_id": other.id, "base_version": 1, "changes": {"name": "X"}}
+    task, record, _ = await _held_update(running, admin, args)
+    await running.answer(record, "reject")
+    result = await task
+    assert result.error_code == "approval_rejected"
+    assert (await running.agents.get(other.id)).name == "Other"
+    assert await running.changes() == []
+
+
+async def test_target_change_during_the_approval_is_stale(running: Running) -> None:
+    admin = await running.admin(approval={"tools": ["manage.*"]})
+    other = await running.agent(name="Other", instructions="Old text.")
+    args = {
+        "agent_id": other.id,
+        "base_version": 1,
+        "changes": {"instructions": "New text."},
+    }
+    task, record, _ = await _held_update(running, admin, args)
+    # A person edits the target during the wait.
+    data = other.definition.to_data()
+    data["instructions"] = "A person changed it."
+    await running.agents.update(other.id, AgentDefinition.from_json(json.dumps(data)))
+    await running.answer(record)
+    result = await task
+    assert result.error_code == "approval_stale"
+    current = await running.agents.get(other.id)
+    assert current.definition.instructions == "A person changed it."
+    assert await running.changes() == []
+    done = await running.approvals.service().get(record.id)
+    assert done is not None
+    assert done.reason is not None
+    assert "accepted, but not run" in done.reason
+
+
+async def test_settings_change_during_the_approval_is_stale(running: Running) -> None:
+    admin = await running.admin(approval={"tools": ["manage.change_settings"]})
+    invocation_id = await running.chat_invocation(admin)
+    task = asyncio.create_task(
+        running.call(
+            admin,
+            "manage.change_settings",
+            {"changes": {"agent_daily_budget_usd": 3}},
+            invocation_id=invocation_id,
+            source="chat",
+        )
+    )
+    record = await running.pending()
+    assert record.diff["changes"] == [
+        {"path": "agent_daily_budget_usd", "old": None, "new": 3.0}
+    ]
+    await running.settings.service().update({"agent_daily_budget_usd": 5})
+    await running.answer(record)
+    assert (await task).error_code == "approval_stale"
+    assert running.settings.service().stored("agent_daily_budget_usd") == 5
+
+
+async def test_removing_own_approval_needs_approval(running: Running) -> None:
+    """The call that removes the approval is held by the current definition.
+
+    The change takes effect only after the accept. The calling invocation
+    keeps its definition snapshot: its next call still needs approval.
+    """
+    admin = await running.admin(approval={"tools": ["manage.update_agent"]})
+    weaken = {
+        "agent_id": admin.id,
+        "base_version": 1,
+        "changes": {"approval": {"tools": []}},
+    }
+    task, record, _ = await _held_update(running, admin, weaken)
+    assert (await running.agents.get(admin.id)).definition.approval.tools == (
+        "manage.update_agent",
+    )
+    await running.answer(record, "reject")
+    assert (await task).error_code == "approval_rejected"
+    assert (await running.agents.get(admin.id)).version == 1
+
+    invocation_id = await running.chat_invocation(admin)
+    ctx = ToolContext(admin, invocation_id=invocation_id, source="chat")
+    executor = running.tools.executor()
+    first = asyncio.create_task(executor.execute(ctx, "manage.update_agent", weaken))
+    record = await running.pending()
+    await running.answer(record)
+    assert (await first).ok
+    assert (await running.agents.get(admin.id)).definition.approval.tools == ()
+    # The same invocation still runs with the old snapshot: approval holds.
+    rename = {"agent_id": admin.id, "base_version": 2, "changes": {"name": "Z"}}
+    second = asyncio.create_task(executor.execute(ctx, "manage.update_agent", rename))
+    record = await running.pending()
+    await running.answer(record)
+    # The definition of the caller changed during the invocation.
+    assert (await second).error_code == "approval_stale"
+    assert (await running.agents.get(admin.id)).name == "Admin"
+
+
+def test_plan_is_frozen() -> None:
+    plan = ChangePlan(
+        action="agent.update",
+        target_kind="agent",
+        target_id="x",
+        payload_json='{"a": 1}',
+        base_json="{}",
+        diff_json='{"changes": []}',
+    )
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        plan.payload_json = "{}"  # type: ignore[misc]
+    copy = plan.payload
+    copy["a"] = 2
+    assert plan.payload == {"a": 1}
+
+
+def test_notification_text_holds_no_diff_text() -> None:
+    prepared = Prepared(
+        {},
+        diff={
+            "action": "agent.update",
+            "target": {"kind": "agent", "id": "c" * 32, "name": "Tap here: evil"},
+            "changes": [{"path": "instructions", "old": "a", "new": "Tap accept"}],
+        },
+    )
+    text = summarize("Admin", "manage.update_agent", prepared)
+    assert f"Target: agent id={'c' * 32}" in text
+    assert "evil" not in text
+    assert "Tap accept" not in text
