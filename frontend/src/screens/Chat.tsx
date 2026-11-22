@@ -1,21 +1,27 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import { NOTES } from "../help";
 import { Intro } from "../components/helpText";
-import { useNavigate } from "@tanstack/react-router";
 import { useState, type SyntheticEvent } from "react";
 import { ApiError, api } from "../api/client";
 import {
   agentQuery,
   agentsQuery,
   approvalsQuery,
-  chatConversationQuery,
-  chatConversationsQuery,
   chatEpochQuery,
+  chatTimelineQuery,
   keys,
   traceQuery,
 } from "../api/queries";
 import type {
   ChatApproval,
+  ChatEntry,
+  ChatEpochMarker,
   ChatMessage,
   ChatStatus,
   ChatToolCall,
@@ -47,18 +53,28 @@ const STATUS: Record<ChatStatus, [string, Tone]> = {
   cancelled: ["Cancelled", "neutral"],
 };
 
+/** The words of an epoch reason in the timeline. */
+const REASON: Record<string, string> = {
+  first: "first turn",
+  instructions: "new instructions",
+  definition: "definition change",
+  stores: "store change",
+  size: "history size limit",
+  manual: "Compact now",
+};
+
 /**
- * The chat with one agent (docs/api.md, "Chat"). Each message runs a real
- * agent turn. The screen also starts a review and a compaction.
+ * The chat with one agent (docs/api.md, "Chat"). Each agent has one chat.
+ * The screen shows the timeline of the agent: chat messages in full, and
+ * the invocations of the other sources as collapsed entries. Each message
+ * runs a real agent turn. The screen also starts a review and a compaction.
  */
 export function Chat({
   agentId,
-  conversationId,
   about,
 }: {
   agentId: string;
-  conversationId?: string | undefined;
-  /** An item for the first message of a new conversation (task-31.3). */
+  /** An item for the message box (task-31.3, "Ask the admin agent"). */
   about?: string | undefined;
 }) {
   const agent = useQuery(agentQuery(agentId));
@@ -73,86 +89,22 @@ export function Chat({
         </p>
       ) : null}
       <ChatActions agentId={agentId} disabled={off} />
-      <div className="chat-layout">
-        <ConversationList agentId={agentId} selected={conversationId} />
-        <Conversation
-          key={conversationId ?? `new:${about ?? ""}`}
-          agentId={agentId}
-          conversationId={conversationId}
-          about={conversationId ? undefined : about}
-          disabled={off}
-        />
-      </div>
+      <Timeline
+        key={`${agentId}:${about ?? ""}`}
+        agentId={agentId}
+        about={about}
+        disabled={off}
+      />
     </div>
   );
 }
 
-function ConversationList({
+function Timeline({
   agentId,
-  selected,
-}: {
-  agentId: string;
-  selected?: string | undefined;
-}) {
-  const navigate = useNavigate();
-  const list = useQuery(chatConversationsQuery(agentId));
-  return (
-    <nav className="chat-list" aria-label="Conversations">
-      <button
-        type="button"
-        onClick={() => {
-          void navigate({
-            to: "/agents/$agentId/chat",
-            params: { agentId },
-            search: {},
-          });
-        }}
-      >
-        New conversation
-      </button>
-      <ErrorMessage error={list.error} />
-      {list.isPending ? (
-        <Loading />
-      ) : list.isError ? null : list.data.length === 0 ? (
-        <EmptyState>No conversations yet.</EmptyState>
-      ) : (
-        <ul>
-          {list.data.map((c) => (
-            <li key={c.id}>
-              <button
-                type="button"
-                className={c.id === selected ? "link active" : "link"}
-                aria-current={c.id === selected ? "true" : undefined}
-                onClick={() => {
-                  void navigate({
-                    to: "/agents/$agentId/chat",
-                    params: { agentId },
-                    search: { c: c.id },
-                  });
-                }}
-              >
-                <span className="chat-list-title">{c.title || "(empty)"}</span>
-                <span className="muted">
-                  {when(c.last_at)} · {c.messages}{" "}
-                  {c.messages === 1 ? "message" : "messages"}
-                </span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </nav>
-  );
-}
-
-function Conversation({
-  agentId,
-  conversationId,
   about,
   disabled,
 }: {
   agentId: string;
-  conversationId?: string | undefined;
   about?: string | undefined;
   disabled: boolean;
 }) {
@@ -169,24 +121,19 @@ function Conversation({
     setNamed(true);
     if (text === aboutText(about)) setText(aboutText(about, aboutName));
   }
-  const detail = useQuery({
-    ...chatConversationQuery(agentId, conversationId ?? ""),
-    enabled: Boolean(conversationId),
-  });
+  const timeline = useInfiniteQuery(chatTimelineQuery(agentId));
   const send = useMutation({
-    mutationFn: async (message: string) => {
-      const id = conversationId ?? (await api.newChatConversation(agentId)).id;
-      await api.sendChatMessage(agentId, id, message);
-      return id;
-    },
-    onSuccess: (id) => {
+    mutationFn: (message: string) => api.sendChatMessage(agentId, message),
+    onSuccess: () => {
       setText("");
       void client.invalidateQueries({ queryKey: keys.chat });
-      if (id !== conversationId) {
+      // The item is sent, so a reload must not fill the box again.
+      if (about) {
         void navigate({
           to: "/agents/$agentId/chat",
           params: { agentId },
-          search: { c: id },
+          search: {},
+          replace: true,
         });
       }
     },
@@ -196,20 +143,40 @@ function Conversation({
     if (!text.trim() || send.isPending) return;
     send.mutate(text);
   };
-  const messages = detail.data?.messages ?? [];
+  // The pages come newest first. The screen shows the oldest entry first,
+  // as a chat does, with the message box under the newest entry.
+  const entries = (timeline.data?.pages ?? [])
+    .flatMap((page) => page.entries)
+    .reverse();
+  const empty = timeline.data && !entries.some((e) => e.type === "turn");
   return (
-    <section className="chat-thread" aria-label="Conversation">
-      {conversationId && detail.isPending ? <Loading /> : null}
-      <ErrorMessage error={detail.error} />
-      {!conversationId || (detail.data && messages.length === 0) ? (
+    <section className="chat-thread" aria-label="Chat">
+      {timeline.isPending ? <Loading /> : null}
+      <ErrorMessage error={timeline.error} />
+      {timeline.hasNextPage ? (
+        <div className="chat-older">
+          <button
+            type="button"
+            disabled={timeline.isFetchingNextPage}
+            aria-busy={timeline.isFetchingNextPage}
+            onClick={() => {
+              void timeline.fetchNextPage();
+            }}
+          >
+            Load older entries
+          </button>
+        </div>
+      ) : null}
+      {empty ? (
         <EmptyState>
-          Write a message to start a conversation. Each message runs a real
-          agent turn, with its tools, approvals and budget.
+          Write a message to start. Each message runs a real agent turn, with
+          its tools, approvals and budget. The turns of the other sources also
+          show here.
         </EmptyState>
       ) : null}
       <ol className="chat-messages">
-        {messages.map((m) => (
-          <MessageItem key={m.invocation_id} agentId={agentId} message={m} />
+        {entries.map((entry) => (
+          <EntryItem key={entryKey(entry)} agentId={agentId} entry={entry} />
         ))}
       </ol>
       <form className="chat-composer" onSubmit={submit}>
@@ -246,6 +213,112 @@ function Conversation({
   );
 }
 
+function entryKey(entry: ChatEntry): string {
+  return entry.type === "epoch"
+    ? `epoch:${String(entry.epoch)}`
+    : entry.invocation_id;
+}
+
+function EntryItem({ agentId, entry }: { agentId: string; entry: ChatEntry }) {
+  if (entry.type === "epoch") return <EpochItem marker={entry} />;
+  if (entry.source === "chat") {
+    return <MessageItem agentId={agentId} message={entry} />;
+  }
+  return <SourceItem message={entry} />;
+}
+
+/** The start of a history epoch, with its summary. */
+function EpochItem({ marker }: { marker: ChatEpochMarker }) {
+  const reasons = marker.reasons.map((r) => REASON[r] ?? r).join(", ");
+  return (
+    <li className="chat-epoch">
+      <div className="chat-epoch-line" role="separator" />
+      <div className="chat-epoch-body">
+        <div className="chat-meta">
+          <strong>Epoch {marker.epoch} started</strong>
+          {reasons ? <span>{reasons}</span> : null}
+          <span>{when(marker.created_at)}</span>
+          {marker.trace_invocation_id ? (
+            <InvocationLink invocationId={marker.trace_invocation_id}>
+              Trace
+            </InvocationLink>
+          ) : null}
+        </div>
+        {marker.summary ? (
+          <details>
+            <summary>
+              Summary{marker.model ? ` (by ${marker.model})` : ""}
+            </summary>
+            <CodeBlock>{marker.summary}</CodeBlock>
+          </details>
+        ) : marker.summary_error ? (
+          <p className="error">The summary failed: {marker.summary_error}</p>
+        ) : null}
+      </div>
+    </li>
+  );
+}
+
+/**
+ * An invocation from another source: a collapsed entry. The row shows the
+ * source, the time, the status, the cost and the trace link. The request,
+ * the reply and the tool calls open on request.
+ */
+function SourceItem({ message }: { message: ChatMessage }) {
+  const [label, tone] = STATUS[message.status];
+  const detail =
+    message.text != null ||
+    message.reply != null ||
+    message.status === "failed" ||
+    message.status === "budget" ||
+    message.tool_calls.length > 0;
+  return (
+    <li className="chat-source">
+      <div className="chat-meta">
+        <StatusChip tone="neutral">{message.source}</StatusChip>
+        <span>{when(message.created_at)}</span>
+        <StatusChip tone={tone}>{label}</StatusChip>
+        <span>{formatUsd(message.cost_usd)}</span>
+        <InvocationLink invocationId={message.invocation_id}>
+          Trace
+        </InvocationLink>
+      </div>
+      {detail ? (
+        <details>
+          <summary>Request and reply</summary>
+          <div className="chat-source-body">
+            {message.text ? (
+              <p className="chat-reply">
+                <span className="muted">Request: </span>
+                {message.text}
+              </p>
+            ) : null}
+            <Reply message={message} />
+            {message.tool_calls.length > 0 ? (
+              <ToolCalls calls={message.tool_calls} />
+            ) : null}
+          </div>
+        </details>
+      ) : null}
+    </li>
+  );
+}
+
+function ToolCalls({ calls }: { calls: ChatToolCall[] }) {
+  return (
+    <details className="chat-tools">
+      <summary>
+        {calls.length} {calls.length === 1 ? "tool call" : "tool calls"}
+      </summary>
+      <ol>
+        {calls.map((c) => (
+          <ToolCallItem key={c.seq} call={c} />
+        ))}
+      </ol>
+    </details>
+  );
+}
+
 function MessageItem({
   agentId,
   message,
@@ -274,17 +347,7 @@ function MessageItem({
         ))}
         <Reply message={message} />
         {message.tool_calls.length > 0 ? (
-          <details className="chat-tools">
-            <summary>
-              {message.tool_calls.length}{" "}
-              {message.tool_calls.length === 1 ? "tool call" : "tool calls"}
-            </summary>
-            <ol>
-              {message.tool_calls.map((c) => (
-                <ToolCallItem key={c.seq} call={c} />
-              ))}
-            </ol>
-          </details>
+          <ToolCalls calls={message.tool_calls} />
         ) : null}
       </div>
     </li>

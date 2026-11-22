@@ -1,4 +1,4 @@
-import { queryOptions } from "@tanstack/react-query";
+import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 import { api } from "./client";
 import type { InvocationFilters } from "./types";
 
@@ -48,10 +48,8 @@ export const keys = {
   approval: (id: string) => ["approvals", id] as const,
   // Under "inspect", so that the invocations events update the chat.
   chat: ["inspect", "chat"] as const,
-  chatConversations: (agentId: string) =>
-    ["inspect", "chat", agentId, "list"] as const,
-  chatConversation: (agentId: string, conversationId: string) =>
-    ["inspect", "chat", agentId, "conversation", conversationId] as const,
+  chatTimeline: (agentId: string) =>
+    ["inspect", "chat", agentId, "timeline"] as const,
   chatEpoch: (agentId: string, epoch: number) =>
     ["inspect", "chat", agentId, "epoch", epoch] as const,
 };
@@ -231,26 +229,26 @@ export const approvalQuery = (id: string) =>
     queryFn: () => api.approval(id),
   });
 
-export const chatConversationsQuery = (agentId: string) =>
-  queryOptions({
-    queryKey: keys.chatConversations(agentId),
-    queryFn: () => api.chatConversations(agentId),
-  });
-
-/** Statuses of a chat message that can still change. */
+/** Statuses of a chat timeline entry that can still change. */
 const OPEN_CHAT = new Set(["queued", "running", "waiting_approval"]);
 
-export const chatConversationQuery = (
-  agentId: string,
-  conversationId: string,
-) =>
-  queryOptions({
-    queryKey: keys.chatConversation(agentId, conversationId),
-    queryFn: () => api.chatConversation(agentId, conversationId),
+/**
+ * The chat timeline of an agent, page by page, newest first. Each page
+ * asks for the invocations before the cursor of the page before it.
+ */
+export const chatTimelineQuery = (agentId: string) =>
+  infiniteQueryOptions({
+    queryKey: keys.chatTimeline(agentId),
+    queryFn: ({ pageParam }) => api.chatTimeline(agentId, pageParam),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (last) => last.next_cursor ?? undefined,
     // The change events update the chat. A poll every 2 s while a turn
-    // runs also shows tool calls as they arrive.
+    // runs also shows tool calls as they arrive. Only the newest page
+    // can hold an open entry that a person waits for.
     refetchInterval: (query) =>
-      query.state.data?.messages.some((m) => OPEN_CHAT.has(m.status))
+      query.state.data?.pages[0]?.entries.some(
+        (e) => e.type === "turn" && OPEN_CHAT.has(e.status),
+      )
         ? 2000
         : false,
   });

@@ -6,8 +6,7 @@ import type {
   AgentResetDefaults,
   AgentResetPreview,
   ApprovalRequest,
-  ChatConversation,
-  ChatConversationDetail,
+  ChatTimelinePage,
   CompactResult,
   EpochTrace,
   AuditEntry,
@@ -411,22 +410,17 @@ export const api = {
     ),
 
   // Chat
-  chatConversations: (agentId: string) =>
-    request<{ conversations: ChatConversation[] }>(
+  chatTimeline: (agentId: string, before?: string) =>
+    request<ChatTimelinePage>(
       "GET",
-      `${agentPath(agentId)}/chat/conversations`,
-    ).then((r) => r.conversations),
-  newChatConversation: (agentId: string) =>
-    request<{ id: string }>("POST", `${agentPath(agentId)}/chat/conversations`),
-  chatConversation: (agentId: string, conversationId: string) =>
-    request<ChatConversationDetail>(
-      "GET",
-      `${agentPath(agentId)}/chat/conversations/${encodeURIComponent(conversationId)}`,
+      `${agentPath(agentId)}/chat/timeline${
+        before ? `?before=${encodeURIComponent(before)}` : ""
+      }`,
     ),
-  sendChatMessage: (agentId: string, conversationId: string, text: string) =>
-    request<{ invocation_id: string; conversation_id: string }>(
+  sendChatMessage: (agentId: string, text: string) =>
+    request<{ invocation_id: string }>(
       "POST",
-      `${agentPath(agentId)}/chat/conversations/${encodeURIComponent(conversationId)}/messages`,
+      `${agentPath(agentId)}/chat/messages`,
       { text },
     ),
   chatReview: (agentId: string) =>

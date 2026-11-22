@@ -207,7 +207,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "concurrency.mode": {
     label: "When a call arrives during a run",
-    help: "queued: the new call waits, and runs when the current one ends. single: the new call fails at once. restart: the app cancels the current call and starts the new one. The cancelled call writes nothing more. parallel: both run. Only for agents with no outputs. Each Assist and chat conversation always has its own queue.",
+    help: "queued: the new call waits, and runs when the current one ends. single: the new call fails at once. restart: the app cancels the current call and starts the new one. The cancelled call writes nothing more. parallel: both run. Only for agents with no outputs. Each Assist conversation always has its own queue. The chat of the agent has one queue: its messages run one at a time, and do not wait for this mode.",
   },
   "concurrency.queue_size": {
     label: "Maximum waiting calls",
@@ -527,7 +527,7 @@ export const INTROS = {
     all: "Run one agent turn with sample data. The turn uses the current definition. The app records each service call, but does not send it to HA.",
   },
   chat: {
-    all: "Talk to the agent. Each message runs a real agent turn with the tools, scopes, approvals and budget of the agent. The turns go into the history of the agent.",
+    all: "Talk to the agent. Each agent has one chat. Each message runs a real agent turn with the tools, scopes, approvals and budget of the agent, one message at a time. The chat shows the whole history of the agent: your messages in full, and the turns of automations, schedules, events, reviews, AI Tasks and Assist as collapsed entries. A line marks the start of each history epoch.",
   },
   knowledge: {
     all: "Knowledge stores hold notes that agents write and documents that you upload. Each agent has a private store, and can attach shared stores. Create a store here, or open one to edit it.",

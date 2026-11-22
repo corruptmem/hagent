@@ -603,6 +603,32 @@ async def test_new_epoch_starts_with_summary_and_latest_messages(h: Harness) -> 
     assert change.detail["model"] == "openai/summary-model"
 
 
+async def test_new_epoch_carries_the_chat_as_one_conversation(h: Harness) -> None:
+    """task-33: the chat is one conversation; an Assist ID never joins it."""
+    agent = await make_agent(h, models=TWO_MODELS)
+    chat = Script(default=text("ok"))
+    summary = Script(default=text("S"))
+    run = runner(h, Models(chat, summary), carry_conversations=2, carry_messages=2)
+    for t in [
+        # A chat message from before task-33, with its own ID.
+        TurnInput("chat", data={"text": "old-chat"}, conversation_id="a" * 32),
+        TurnInput("chat", data={"text": "chat-1"}, conversation_id="chat"),
+        TurnInput("assist", data={"text": "assist-1"}, conversation_id="chat"),
+        TurnInput("chat", data={"text": "chat-2"}, conversation_id="chat"),
+        TurnInput("chat", data={"text": "chat-3"}, conversation_id="chat"),
+    ]:
+        await run.run_turn(agent, t)
+    agent = await _edit(h, agent, outputs=["input_number.a"])
+    await run.run_turn(agent, TurnInput("invoke", data={"n": "next"}))
+    carried = "\n".join(chat.calls[-1].history[1:])
+    # The chat keeps its two latest messages. The Assist conversation with
+    # the same ID is a conversation of its own, so it stays too. The old
+    # chat ID counts as a third conversation, and the limit drops it.
+    assert "chat-3" in carried and "chat-2" in carried
+    assert "assist-1" in carried
+    assert "chat-1" not in carried and "old-chat" not in carried
+
+
 def _purpose_reply(seen: list[str | None], value: str) -> Reply:
     """Reply ``value`` and record the purpose that the meter would record."""
 

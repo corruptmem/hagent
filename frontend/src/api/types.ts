@@ -820,15 +820,6 @@ export interface ApprovalRequest {
 
 // Chat (docs/api.md, "Chat")
 
-export interface ChatConversation {
-  id: string;
-  title: string;
-  started_at: string;
-  last_at: string;
-  messages: number;
-  cost_usd: number;
-}
-
 export type ChatStatus =
   | "queued"
   | "running"
@@ -894,8 +885,11 @@ export interface ChatApproval {
   channel: "chat";
 }
 
+/** One invocation in the chat timeline, of any source. */
 export interface ChatMessage {
+  type: "turn";
   invocation_id: string;
+  source: string;
   text: string | null;
   created_at: string;
   finished_at: string | null;
@@ -912,11 +906,28 @@ export interface ChatMessage {
   cost_usd: number;
 }
 
-export interface ChatConversationDetail {
-  id: string;
+/** The start of a history epoch in the chat timeline. */
+export interface ChatEpochMarker {
+  type: "epoch";
+  epoch: number;
+  created_at: string;
+  /** The place of the marker in the timeline (docs/api.md, "Chat"). */
+  anchor: string;
+  reasons: string[];
+  summary: string | null;
+  model: string | null;
+  summary_error: string | null;
+  trace_invocation_id: string | null;
+}
+
+export type ChatEntry = ChatMessage | ChatEpochMarker;
+
+/** One page of the chat timeline, newest first. */
+export interface ChatTimelinePage {
   agent_id: string;
   agent_enabled: boolean;
-  messages: ChatMessage[];
+  next_cursor: string | null;
+  entries: ChatEntry[];
 }
 
 export interface CompactResult {

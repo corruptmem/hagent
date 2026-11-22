@@ -1,8 +1,18 @@
-"""The SQL reads of the chat screen (task-23).
+"""The SQL reads of the chat screen (task-23, task-33).
 
-A chat conversation has no table of its own. It is the set of invocations
-with the source ``chat`` and one conversation ID. Each statement filters by
-the agent ID, so a conversation of one agent never shows in another agent.
+Each agent has one chat. The chat screen shows a timeline: the
+invocations of the agent from all sources, newest first, and a marker at
+the start of each history epoch. Each statement filters by the agent ID,
+so the data of one agent never shows in another agent.
+
+Terms:
+
+- **Timeline entry**: one item of the timeline. ``type`` is ``turn`` (one
+  invocation, of any source) or ``epoch`` (the start of a history epoch).
+- **Anchor**: the place of an epoch marker in the timeline (see
+  ``epochs_between``).
+- **Cursor**: the ``rowid`` of the oldest invocation of a page. The next
+  page holds the invocations before it.
 """
 
 from __future__ import annotations
@@ -14,17 +24,30 @@ from typing import Any
 from hagent_app.providers.prices import from_pusd
 
 CHAT_SOURCE = "chat"
+# The one conversation ID of the chat of each agent. The router gives the
+# chat its own queue (``<agent>/chat:chat``), and the epoch carry treats
+# all chat messages as one conversation. Rows from before task-33 keep
+# their old IDs, and still show as chat turns.
+CHAT_CONVERSATION = "chat"
 # The chat shows at most this many characters of a tool result. The trace
 # shows the full result.
 TOOL_RESULT_CHARS = 2000
-# The title of a conversation is the start of its first message.
-TITLE_CHARS = 80
-MAX_MESSAGES = 200
 
 APPROVAL_COLUMNS = (
     "id, invocation_id, status, tool, summary, created_at, expires_at,"
     " finished_at, answered_by, reason, diff"
 )
+# An invocation that the router refused at once (agent off, busy, queue
+# full) never reached the history. The timeline leaves it out, except for
+# a chat message.
+_SHOWN = (
+    "agent_id = ? AND dry_run = 0"
+    " AND (source = 'chat' OR path IS NOT NULL OR status != 'error')"
+)
+
+
+class CursorError(ValueError):
+    """The cursor names no invocation of the agent."""
 
 
 def _load(text: str | None) -> Any:
@@ -35,41 +58,6 @@ def _clip(text: str, limit: int) -> tuple[str, bool]:
     if len(text) <= limit:
         return text, False
     return text[:limit], True
-
-
-def list_conversations(
-    conn: sqlite3.Connection, agent_id: str, limit: int
-) -> list[dict[str, Any]]:
-    """The recent chat conversations of the agent, newest first."""
-    rows = conn.execute(
-        "SELECT conversation_id, MIN(created_at) AS started_at,"
-        " MAX(created_at) AS last_at, COUNT(*) AS messages,"
-        " SUM(cost_pusd) AS cost_pusd"
-        " FROM invocations WHERE agent_id = ? AND source = ?"
-        " AND conversation_id IS NOT NULL AND dry_run = 0"
-        " GROUP BY conversation_id ORDER BY last_at DESC LIMIT ?",
-        (agent_id, CHAT_SOURCE, limit),
-    ).fetchall()
-    found = []
-    for row in rows:
-        first = conn.execute(
-            "SELECT request FROM invocations WHERE agent_id = ? AND source = ?"
-            " AND conversation_id = ? ORDER BY created_at, rowid LIMIT 1",
-            (agent_id, CHAT_SOURCE, row["conversation_id"]),
-        ).fetchone()
-        text = (_load(first["request"]) or {}).get("text") or ""
-        title, cut = _clip(" ".join(str(text).split()), TITLE_CHARS)
-        found.append(
-            {
-                "id": row["conversation_id"],
-                "title": title + ("…" if cut else ""),
-                "started_at": row["started_at"],
-                "last_at": row["last_at"],
-                "messages": row["messages"],
-                "cost_usd": float(from_pusd(row["cost_pusd"] or 0)),
-            }
-        )
-    return found
 
 
 def message_status(row: sqlite3.Row, waiting: bool) -> str:
@@ -92,24 +80,114 @@ def message_status(row: sqlite3.Row, waiting: bool) -> str:
     return "failed"
 
 
-def conversation_messages(
-    conn: sqlite3.Connection, agent_id: str, conversation_id: str
-) -> list[dict[str, Any]]:
-    """The messages of one conversation, oldest first.
+def timeline(
+    conn: sqlite3.Connection, agent_id: str, before: int | None, limit: int
+) -> dict[str, Any]:
+    """One page of the timeline of the agent, newest first.
 
-    Each message is one invocation: the text of the person, the reply of
-    the agent, its status, the tool calls of its turns, its cost and its
-    approval requests.
+    ``before`` is a cursor from an earlier page, or ``None`` for the
+    newest page. Raise ``CursorError`` if the cursor names no invocation
+    of the agent.
     """
-    # The newest MAX_MESSAGES messages, so that a new message and its
-    # approval card always show, then in time order.
+    params: list[Any] = [agent_id]
+    where = _SHOWN
+    newest: str | None = None
+    if before is not None:
+        row = conn.execute(
+            "SELECT created_at FROM invocations WHERE rowid = ? AND agent_id = ?",
+            (before, agent_id),
+        ).fetchone()
+        if row is None:
+            msg = "the cursor names no invocation of this agent"
+            raise CursorError(msg)
+        newest = row["created_at"]
+        where += " AND (created_at < ? OR (created_at = ? AND rowid < ?))"
+        params += [newest, newest, before]
     rows = conn.execute(
-        "SELECT * FROM (SELECT *, rowid AS row_order FROM invocations"
-        " WHERE agent_id = ? AND source = ? AND conversation_id = ?"
-        " AND dry_run = 0 ORDER BY created_at DESC, rowid DESC LIMIT ?)"
-        " ORDER BY created_at, row_order",
-        (agent_id, CHAT_SOURCE, conversation_id, MAX_MESSAGES),
+        f"SELECT *, rowid AS row_order FROM invocations WHERE {where}"  # noqa: S608
+        " ORDER BY created_at DESC, rowid DESC LIMIT ?",
+        (*params, limit + 1),
     ).fetchall()
+    more = len(rows) > limit
+    rows = rows[:limit]
+    entries = [{"type": "turn", **item} for item in describe(conn, agent_id, rows)]
+    # The epochs that started in the time span of this page. The oldest
+    # page also takes every older epoch.
+    oldest = rows[-1]["created_at"] if more and rows else None
+    entries += epochs_between(conn, agent_id, oldest, newest)
+    # Newest first. An epoch marker sorts just before (older than) the
+    # turn at its anchor.
+    entries.sort(
+        key=lambda e: (
+            (e["anchor"], 0) if e["type"] == "epoch" else (e["created_at"], 1)
+        ),
+        reverse=True,
+    )
+    return {
+        "entries": entries,
+        "next_cursor": str(rows[-1]["row_order"]) if more else None,
+    }
+
+
+def epochs_between(
+    conn: sqlite3.Connection, agent_id: str, oldest: str | None, newest: str | None
+) -> list[dict[str, Any]]:
+    """The epoch markers with ``oldest <= anchor < newest``.
+
+    ``None`` leaves that end open. The anchor of an epoch is the time of
+    the oldest invocation whose turn wrote into the epoch, or the start
+    of the epoch if that is earlier. A turn can start an epoch (for
+    example the first turn of the agent), so the start of the epoch comes
+    after the invocation. The anchor keeps the marker before that turn.
+    """
+    where = ""
+    params: list[Any] = [agent_id]
+    if oldest is not None:
+        where += " AND anchor >= ?"
+        params.append(oldest)
+    if newest is not None:
+        where += " AND anchor < ?"
+        params.append(newest)
+    rows = conn.execute(
+        "SELECT * FROM (SELECT e.epoch, e.created_at, e.reasons, e.summary,"  # noqa: S608
+        " e.summary_model, e.summary_error, t.invocation_id,"
+        " COALESCE(MIN(e.created_at, ("
+        "SELECT MIN(i.created_at) FROM history_entries h"
+        " JOIN turns tu ON tu.id = h.turn_id AND tu.agent_id = h.agent_id"
+        " JOIN invocations i ON i.id = tu.invocation_id"
+        " AND i.agent_id = h.agent_id"
+        " WHERE h.agent_id = e.agent_id AND h.epoch = e.epoch"
+        " AND h.kind = 'turn')), e.created_at) AS anchor"
+        " FROM history_epochs e"
+        " LEFT JOIN turns t ON t.id = e.trace_turn_id AND t.agent_id = e.agent_id"
+        f" WHERE e.agent_id = ?) WHERE 1 = 1{where} ORDER BY epoch",
+        params,
+    ).fetchall()
+    return [
+        {
+            "type": "epoch",
+            "epoch": row["epoch"],
+            "created_at": row["created_at"],
+            "anchor": row["anchor"],
+            "reasons": _load(row["reasons"]),
+            "summary": row["summary"],
+            "model": row["summary_model"],
+            "summary_error": row["summary_error"],
+            "trace_invocation_id": row["invocation_id"],
+        }
+        for row in rows
+    ]
+
+
+def describe(
+    conn: sqlite3.Connection, agent_id: str, rows: list[sqlite3.Row]
+) -> list[dict[str, Any]]:
+    """One timeline item for each invocation row, in the same order.
+
+    Each item holds the source, the text of the request, the reply, the
+    status, the tool calls of its turns and the cost. A chat item also
+    holds its approval requests, because the chat answers them.
+    """
     ids = [r["id"] for r in rows]
     if not ids:
         return []
@@ -143,29 +221,32 @@ def conversation_messages(
                 "result_cut": cut,
             }
         )
+    chat_ids = [r["id"] for r in rows if r["source"] == CHAT_SOURCE]
     approvals: dict[str, list[dict[str, Any]]] = {}
-    for approval in conn.execute(
-        f"SELECT {APPROVAL_COLUMNS} FROM approval_requests"  # noqa: S608
-        f" WHERE agent_id = ? AND invocation_id IN ({marks})"
-        " ORDER BY created_at",
-        (agent_id, *ids),
-    ):
-        approvals.setdefault(approval["invocation_id"], []).append(
-            {
-                "id": approval["id"],
-                "status": approval["status"],
-                "tool": approval["tool"],
-                "summary": approval["summary"],
-                "created_at": approval["created_at"],
-                "expires_at": approval["expires_at"],
-                "finished_at": approval["finished_at"],
-                "answered_by": approval["answered_by"],
-                "reason": approval["reason"],
-                "diff": _load(approval["diff"]),
-                "channel": "chat",
-            }
-        )
-    messages = []
+    if chat_ids:
+        chat_marks = ", ".join("?" for _ in chat_ids)
+        for approval in conn.execute(
+            f"SELECT {APPROVAL_COLUMNS} FROM approval_requests"  # noqa: S608
+            f" WHERE agent_id = ? AND invocation_id IN ({chat_marks})"
+            " ORDER BY created_at",
+            (agent_id, *chat_ids),
+        ):
+            approvals.setdefault(approval["invocation_id"], []).append(
+                {
+                    "id": approval["id"],
+                    "status": approval["status"],
+                    "tool": approval["tool"],
+                    "summary": approval["summary"],
+                    "created_at": approval["created_at"],
+                    "expires_at": approval["expires_at"],
+                    "finished_at": approval["finished_at"],
+                    "answered_by": approval["answered_by"],
+                    "reason": approval["reason"],
+                    "diff": _load(approval["diff"]),
+                    "channel": "chat",
+                }
+            )
+    items = []
     for row in rows:
         request = _load(row["request"]) or {}
         own = approvals.get(row["id"], [])
@@ -182,9 +263,10 @@ def conversation_messages(
         error = None
         if row["error_code"] is not None or row["error"] is not None:
             error = {"code": row["error_code"], "message": row["error"]}
-        messages.append(
+        items.append(
             {
                 "invocation_id": row["id"],
+                "source": row["source"],
                 "text": request.get("text"),
                 "created_at": row["created_at"],
                 "finished_at": row["finished_at"],
@@ -201,41 +283,4 @@ def conversation_messages(
                 "cost_usd": float(from_pusd(pusd or 0)),
             }
         )
-    return messages
-
-
-def create_conversation(
-    conn: sqlite3.Connection, agent_id: str, conversation_id: str, created_at: str
-) -> None:
-    """Record a conversation ID that the app made for the agent."""
-    conn.execute(
-        "INSERT INTO chat_conversations (id, agent_id, created_at) VALUES (?, ?, ?)",
-        (conversation_id, agent_id, created_at),
-    )
-
-
-def conversation_known(
-    conn: sqlite3.Connection, agent_id: str, conversation_id: str
-) -> bool:
-    """True if the app made this conversation ID for this agent."""
-    row = conn.execute(
-        "SELECT 1 FROM chat_conversations WHERE id = ? AND agent_id = ?",
-        (conversation_id, agent_id),
-    ).fetchone()
-    return row is not None
-
-
-def foreign_conversation(
-    conn: sqlite3.Connection, agent_id: str, conversation_id: str
-) -> bool:
-    """True if another source or agent already uses this conversation ID.
-
-    The chat never adds a message to an Assist conversation or to the chat
-    of another agent.
-    """
-    row = conn.execute(
-        "SELECT 1 FROM invocations WHERE conversation_id = ?"
-        " AND (source != ? OR agent_id != ?) LIMIT 1",
-        (conversation_id, CHAT_SOURCE, agent_id),
-    ).fetchone()
-    return row is not None
+    return items

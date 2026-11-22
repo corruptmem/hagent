@@ -1,4 +1,4 @@
-"""The chat screen API (task-23).
+"""The chat screen API (task-23, task-33: one chat for each agent).
 
 Each test runs real chat turns: the router, the turn runner, the tool
 executor, the approval service and FakeHA, with a scripted model. No test
@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -35,7 +36,10 @@ from hagent_app.router import (
     RuleOutcome,
     RuleRequest,
 )
+from hagent_app.router.component import _router_config as router_config
 from hagent_app.router.models import InvocationRequest
+from hagent_app.storage import connect, migrate
+from hagent_app.storage.migrate import default_source, discover
 from hagent_app.tools import StateView
 from hagent_app.turns import TurnHistory, TurnInput, TurnResult, TurnRunner
 from hagent_app.turns.epochs import EpochChange
@@ -47,6 +51,8 @@ from test_approvals import Env as ApprovalEnv
 from test_turns import TWO_MODELS, Call, Models, Script, text, tool
 
 SECRET = "sk-test-secret-value-0123456789"
+# The migration that drops chat_conversations (task-33).
+CHAT_SINGLE = 404
 
 
 class RealTurns:
@@ -134,33 +140,31 @@ class Env:
         resp = await self.client.post(path, json=body, headers=headers)
         return resp.status, await resp.json()
 
-    async def new(self, agent: Agent) -> str:
-        status, body = await self.post(self.url(agent.id, "/conversations"))
-        assert status == 201, body
-        return str(body["id"])
-
-    async def send(self, agent: Agent, conversation: str, message: str) -> str:
+    async def send(self, agent: Agent, message: str) -> str:
         status, body = await self.post(
-            self.url(agent.id, f"/conversations/{conversation}/messages"),
-            {"text": message},
+            self.url(agent.id, "/messages"), {"text": message}
         )
         assert status == 202, body
         return str(body["invocation_id"])
 
-    async def messages(self, agent: Agent, conversation: str) -> list[Any]:
-        status, body = await self.get(
-            self.url(agent.id, f"/conversations/{conversation}")
-        )
+    async def page(self, agent: Agent, query: str = "") -> dict[str, Any]:
+        status, body = await self.get(self.url(agent.id, f"/timeline{query}"))
         assert status == 200, body
-        return list(body["messages"])
+        return dict(body)
+
+    async def messages(self, agent: Agent) -> list[Any]:
+        """The chat items of the newest timeline page, oldest first."""
+        entries = (await self.page(agent, "?limit=100"))["entries"]
+        found = [e for e in entries if e["type"] == "turn" and e["source"] == "chat"]
+        return found[::-1]
 
     async def wait_status(
-        self, agent: Agent, conversation: str, check: Callable[[str], bool]
+        self, agent: Agent, check: Callable[[str], bool]
     ) -> dict[str, Any]:
         found: dict[str, Any] = {}
 
         async def ready() -> bool:
-            messages = await self.messages(agent, conversation)
+            messages = await self.messages(agent)
             if messages and check(messages[-1]["status"]):
                 found.update(messages[-1])
                 return True
@@ -170,7 +174,7 @@ class Env:
             if await ready():
                 return found
             await asyncio.sleep(0.02)
-        messages = await self.messages(agent, conversation)
+        messages = await self.messages(agent)
         msg = f"no message reached the status: {messages}"
         raise AssertionError(msg)
 
@@ -195,7 +199,7 @@ async def chat_env(tmp_path: Path, **options: Any) -> AsyncIterator[Env]:
         http.add_routes(a.approvals.routes())
         async with TestClient(TestServer(http.make_app())) as client:
             # Before start, the routes answer 503 not_ready.
-            resp = await client.get(f"/api/agents/{'a' * 32}/chat/conversations")
+            resp = await client.get(f"/api/agents/{'a' * 32}/chat/timeline")
             assert resp.status == 503
             await router.start(a.ctx)
             await chat.start(a.ctx)
@@ -223,7 +227,7 @@ def raises(error: Exception) -> Callable[[Call], ModelResponse]:
 # ------------------------------------------------------------ messages
 
 
-async def test_chat_message_runs_a_real_turn_in_the_conversation_lane(
+async def test_chat_message_runs_a_real_turn_in_the_chat_queue(
     env: Env,
 ) -> None:
     agent = await env.agent()
@@ -231,9 +235,8 @@ async def test_chat_message_runs_a_real_turn_in_the_conversation_lane(
         tool("ha.get_state", {"entity_id": "light.kitchen"}, "c1"),
         text("The kitchen light is off."),
     ]
-    conversation = await env.new(agent)
-    invocation_id = await env.send(agent, conversation, "Is the kitchen light on?")
-    message = await env.wait_status(agent, conversation, lambda s: s == "ok")
+    invocation_id = await env.send(agent, "Is the kitchen light on?")
+    message = await env.wait_status(agent, lambda s: s == "ok")
     assert message["invocation_id"] == invocation_id
     assert message["text"] == "Is the kitchen light on?"
     assert message["reply"] == "The kitchen light is off."
@@ -249,11 +252,11 @@ async def test_chat_message_runs_a_real_turn_in_the_conversation_lane(
     row = await env.router.get(invocation_id)
     assert row is not None
     assert row["source"] == "chat"
-    assert row["conversation_id"] == conversation
-    assert row["queue_key"] == f"{agent.id}/chat:{conversation}"
+    assert row["conversation_id"] == "chat"
+    assert row["queue_key"] == f"{agent.id}/chat:chat"
     request = row["request"]
     assert request["caller"] == {"chat": True}
-    # The turn goes into the one agent history with its conversation.
+    # The turn goes into the one agent history, in the one chat.
     turn = await env.a.h.db.run(
         lambda c: c.execute(
             "SELECT kind, source, conversation_id FROM history_entries"
@@ -261,71 +264,95 @@ async def test_chat_message_runs_a_real_turn_in_the_conversation_lane(
             (message["turn_id"],),
         ).fetchone()
     )
-    assert tuple(turn) == ("turn", "chat", conversation)
+    assert tuple(turn) == ("turn", "chat", "chat")
 
 
-async def test_conversations_list_and_reopen(env: Env) -> None:
+async def test_timeline_shows_every_message_in_order(env: Env) -> None:
     agent = await env.agent()
-    first = await env.new(agent)
-    await env.send(agent, first, "first   question\nwith lines")
-    await env.wait_status(agent, first, lambda s: s == "ok")
-    second = await env.new(agent)
-    await env.send(agent, second, "x" * 120)
-    await env.wait_status(agent, second, lambda s: s == "ok")
-    await env.send(agent, first, "follow-up")
-    await env.wait_status(agent, first, lambda s: s == "ok")
-    status, body = await env.get(env.url(agent.id, "/conversations"))
-    assert status == 200
-    ids = [c["id"] for c in body["conversations"]]
-    assert ids == [first, second]
-    assert body["conversations"][0]["title"] == "first question with lines"
-    assert body["conversations"][0]["messages"] == 2
-    assert body["conversations"][1]["title"] == "x" * 80 + "…"
-    # A reopened conversation gives every message in order.
-    messages = await env.messages(agent, first)
+    await env.send(agent, "first   question\nwith lines")
+    await env.wait_status(agent, lambda s: s == "ok")
+    await env.send(agent, "follow-up")
+    await env.wait_status(agent, lambda s: s == "ok")
+    page = await env.page(agent)
+    assert page["agent_id"] == agent.id
+    assert page["agent_enabled"] is True
+    assert page["next_cursor"] is None
+    messages = await env.messages(agent)
     assert [m["text"] for m in messages] == [
         "first   question\nwith lines",
         "follow-up",
     ]
-    # The second turn of the conversation sees the first in the history.
+    # The second turn sees the first in the history.
     prompt = "\n".join(str(m) for m in env.model.calls[-1].messages)
     assert "first   question" in prompt
 
 
-async def test_conversations_of_other_agents_stay_apart(env: Env) -> None:
+async def test_timelines_of_other_agents_stay_apart(env: Env) -> None:
     agent = await env.agent(name="One")
     other = await env.agent(name="Two")
-    conversation = await env.new(agent)
-    await env.send(agent, conversation, "hello")
-    await env.wait_status(agent, conversation, lambda s: s == "ok")
-    assert await env.messages(other, conversation) == []
-    status, body = await env.get(env.url(other.id, "/conversations"))
-    assert body["conversations"] == []
-    # The other agent cannot add a message to this conversation.
-    status, body = await env.post(
-        env.url(other.id, f"/conversations/{conversation}/messages"),
-        {"text": "hijack"},
-    )
-    assert status == 404
-    assert body["error"]["code"] == "conversation_not_found"
+    await env.send(agent, "hello")
+    await env.wait_status(agent, lambda s: s == "ok")
+    page = await env.page(other)
+    # The other agent has only the start of its first epoch, if any.
+    assert [e for e in page["entries"] if e["type"] == "turn"] == []
 
 
-async def test_chat_never_writes_into_an_assist_conversation(env: Env) -> None:
+async def test_timeline_shows_other_sources_and_old_chat_rows(env: Env) -> None:
     agent = await env.agent(assist={"enabled": True})
-    conversation = uuid.uuid4().hex
+    # An Assist conversation with the ID "chat" is not the chat.
     handle = await env.router.submit(
-        InvocationRequest(agent.id, "assist", text="hi", conversation_id=conversation)
+        InvocationRequest(agent.id, "assist", text="hi", conversation_id="chat")
     )
     await handle.result()
-    # Even an ID in the chat table never joins an Assist conversation.
-    await env.a.h.db.run(
-        lambda c: chat_queries.create_conversation(c, agent.id, conversation, "t")
+    invoke = await (
+        await env.router.submit(InvocationRequest(agent.id, "invoke"))
+    ).result()
+    # A chat message from before task-33, with a conversation ID of its own.
+    old = await env.router.submit(
+        InvocationRequest(
+            agent.id, "chat", text="old message", conversation_id="b" * 32
+        )
     )
-    status, body = await env.post(
-        env.url(agent.id, f"/conversations/{conversation}/messages"), {"text": "x"}
+    await old.result()
+    await env.send(agent, "new message")
+    await env.wait_status(agent, lambda s: s == "ok")
+    turns = [e for e in (await env.page(agent))["entries"] if e["type"] == "turn"]
+    assert [(e["source"], e["text"]) for e in turns] == [
+        ("chat", "new message"),
+        ("chat", "old message"),
+        ("invoke", None),
+        ("assist", "hi"),
+    ]
+    assert turns[2]["invocation_id"] == invoke.invocation_id
+    assert turns[2]["status"] == "ok"
+    rows = await env.a.h.db.run(
+        lambda c: c.execute(
+            "SELECT source, queue_key FROM invocations WHERE agent_id = ?"
+            " AND source IN ('assist', 'chat') ORDER BY rowid",
+            (agent.id,),
+        ).fetchall()
     )
-    assert status == 409
-    assert body["error"]["code"] == "conversation_not_chat"
+    assert [tuple(r) for r in rows] == [
+        ("assist", f"{agent.id}/assist:chat"),
+        ("chat", f"{agent.id}/chat:{'b' * 32}"),
+        ("chat", f"{agent.id}/chat:chat"),
+    ]
+
+
+async def test_timeline_leaves_out_refused_invocations(env: Env) -> None:
+    agent = await env.agent(concurrency={"mode": "single"})
+    env.router.rules = NoRules()
+    env.model.replies = [tool("ha.call_service", CALL, "c1"), text("done")]
+    busy = await env.router.submit(InvocationRequest(agent.id, "invoke"))
+    await wait_until(lambda: bool(env.a.approvals.service()._waiters))
+    refused = await (
+        await env.router.submit(InvocationRequest(agent.id, "invoke"))
+    ).result()
+    assert refused.error_code == "busy"
+    ids = [e.get("invocation_id") for e in (await env.page(agent))["entries"]]
+    assert busy.invocation_id in ids
+    assert refused.invocation_id not in ids
+    await env.router.cancel(busy.invocation_id)
 
 
 # ------------------------------------------------------------ statuses
@@ -334,18 +361,15 @@ async def test_chat_never_writes_into_an_assist_conversation(env: Env) -> None:
 async def test_turn_that_waits_for_approval_shows_a_chat_card(env: Env) -> None:
     agent = await env.agent()
     env.model.replies = [tool("ha.call_service", CALL, "c1"), text("Done.")]
-    conversation = await env.new(agent)
-    await env.send(agent, conversation, "Turn on the kitchen light")
-    message = await env.wait_status(
-        agent, conversation, lambda s: s == "waiting_approval"
-    )
+    await env.send(agent, "Turn on the kitchen light")
+    message = await env.wait_status(agent, lambda s: s == "waiting_approval")
     [card] = message["approvals"]
     assert card["status"] == "pending"
     assert card["channel"] == "chat"
     assert "light.turn_on" in card["summary"]
     assert light_calls(env.a.ha) == []
     # A reopened chat (a new read) shows the open request again.
-    again = await env.messages(agent, conversation)
+    again = await env.messages(agent)
     assert again[-1]["approvals"][0]["id"] == card["id"]
     # The approver accepts in the chat. The header names the approver.
     status, body = await env.post(
@@ -354,7 +378,7 @@ async def test_turn_that_waits_for_approval_shows_a_chat_card(env: Env) -> None:
         **{"X-Remote-User-Id": APPROVER},
     )
     assert status == 200, body
-    message = await env.wait_status(agent, conversation, lambda s: s == "ok")
+    message = await env.wait_status(agent, lambda s: s == "ok")
     assert message["reply"] == "Done."
     assert len(light_calls(env.a.ha)) == 1
     assert message["approvals"][0]["status"] == "accepted"
@@ -369,11 +393,8 @@ async def test_turn_that_waits_for_approval_shows_a_chat_card(env: Env) -> None:
 async def test_rejected_approval_in_the_chat(env: Env) -> None:
     agent = await env.agent()
     env.model.replies = [tool("ha.call_service", CALL, "c1"), text("Not done.")]
-    conversation = await env.new(agent)
-    await env.send(agent, conversation, "Turn on the kitchen light")
-    message = await env.wait_status(
-        agent, conversation, lambda s: s == "waiting_approval"
-    )
+    await env.send(agent, "Turn on the kitchen light")
+    message = await env.wait_status(agent, lambda s: s == "waiting_approval")
     status, _ = await env.post(
         f"/api/approvals/{message['approvals'][0]['id']}/answer",
         {"decision": "reject", "user_id": APPROVER},
@@ -386,7 +407,7 @@ async def test_rejected_approval_in_the_chat(env: Env) -> None:
         **{"X-Remote-User-Id": APPROVER},
     )
     assert status == 200
-    message = await env.wait_status(agent, conversation, lambda s: s == "ok")
+    message = await env.wait_status(agent, lambda s: s == "ok")
     [call] = message["tool_calls"]
     assert call["ok"] is False
     assert call["error_code"] == "approval_rejected"
@@ -396,9 +417,8 @@ async def test_rejected_approval_in_the_chat(env: Env) -> None:
 async def test_failed_turn_has_status_failed(env: Env) -> None:
     agent = await env.agent(fallback={"mode": "error"})
     env.model.replies = [raises(RuntimeError("model broke"))]
-    conversation = await env.new(agent)
-    await env.send(agent, conversation, "hello")
-    message = await env.wait_status(agent, conversation, lambda s: s != "running")
+    await env.send(agent, "hello")
+    message = await env.wait_status(agent, lambda s: s != "running")
     assert message["status"] == "failed"
     assert message["fallback_reason"] == "turn_failed"
     assert message["error"]["code"] == "fallback_error"
@@ -407,9 +427,8 @@ async def test_failed_turn_has_status_failed(env: Env) -> None:
 async def test_budget_blocked_turn_has_status_budget(env: Env) -> None:
     agent = await env.agent(fallback={"mode": "error"})
     env.model.replies = [raises(BudgetExceededError("the budget is spent", "agent"))]
-    conversation = await env.new(agent)
-    await env.send(agent, conversation, "hello")
-    message = await env.wait_status(agent, conversation, lambda s: s != "running")
+    await env.send(agent, "hello")
+    message = await env.wait_status(agent, lambda s: s != "running")
     assert message["status"] == "budget"
     assert message["fallback_reason"] == "budget"
     assert message["stop_reason"] == "budget"
@@ -418,9 +437,8 @@ async def test_budget_blocked_turn_has_status_budget(env: Env) -> None:
 async def test_responses_never_show_a_secret(env: Env) -> None:
     agent = await env.agent()
     env.model.replies = [text(f"the key is {SECRET}")]
-    conversation = await env.new(agent)
-    await env.send(agent, conversation, "hello")
-    message = await env.wait_status(agent, conversation, lambda s: s == "ok")
+    await env.send(agent, "hello")
+    message = await env.wait_status(agent, lambda s: s == "ok")
     assert message["reply"] == "the key is [redacted]"
 
 
@@ -429,11 +447,9 @@ async def test_responses_never_show_a_secret(env: Env) -> None:
 
 async def test_off_agent_refuses_chat_review_and_compaction(env: Env) -> None:
     agent = await env.agent()
-    conversation = await env.new(agent)
     await env.a.h.agents.set_enabled(agent.id, False)
     for path, body in (
-        ("/conversations", None),
-        (f"/conversations/{conversation}/messages", {"text": "hello"}),
+        ("/messages", {"text": "hello"}),
         ("/review", None),
         ("/compact", None),
     ):
@@ -448,24 +464,20 @@ async def test_off_agent_refuses_chat_review_and_compaction(env: Env) -> None:
         lambda c: c.execute("SELECT COUNT(*) FROM invocations").fetchone()[0]
     )
     assert rows == 0
-    # The messages of an off agent stay readable.
-    status, body = await env.get(env.url(agent.id, f"/conversations/{conversation}"))
-    assert status == 200
-    assert body["agent_enabled"] is False
+    # The timeline of an off agent stays readable.
+    assert (await env.page(agent))["agent_enabled"] is False
 
 
 async def test_unknown_agent_and_bad_requests(env: Env) -> None:
     missing = "0" * 32
-    for status_path in ("/conversations", f"/conversations/{'1' * 32}"):
-        status, body = await env.get(env.url(missing, status_path))
-        assert status == 404
-        assert body["error"]["code"] == "agent_not_found"
-    for path in ("/conversations", "/review", "/compact"):
-        status, _ = await env.post(env.url(missing, path))
+    status, body = await env.get(env.url(missing, "/timeline"))
+    assert status == 404
+    assert body["error"]["code"] == "agent_not_found"
+    for path in ("/messages", "/review", "/compact"):
+        status, _ = await env.post(env.url(missing, path), {"text": "hello"})
         assert status == 404
     agent = await env.agent()
-    conversation = await env.new(agent)
-    url = env.url(agent.id, f"/conversations/{conversation}/messages")
+    url = env.url(agent.id, "/messages")
     for body in (
         {},
         {"text": ""},
@@ -477,12 +489,32 @@ async def test_unknown_agent_and_bad_requests(env: Env) -> None:
         status, data = await env.post(url, body)
         assert status == 400, body
         assert data["error"]["code"] == "invalid_body"
-    for limit in ("0", "101", "x", "-1"):
-        status, _ = await env.get(env.url(agent.id, f"/conversations?limit={limit}"))
-        assert status == 400
-    # A conversation ID that is not 32 hex characters matches no route.
-    resp = await env.client.get(env.url(agent.id, "/conversations/NOT-AN-ID"))
-    assert resp.status == 404
+    for query in (
+        "limit=0",
+        "limit=101",
+        "limit=x",
+        "limit=-1",
+        "before=x",
+        "before=-1",
+        "before=" + "9" * 19,
+        # A cursor that names no invocation of this agent.
+        "before=999999",
+    ):
+        status, data = await env.get(env.url(agent.id, f"/timeline?{query}"))
+        assert status == 400, query
+        assert data["error"]["code"] == "invalid_query"
+    # The conversation routes of task-23 are gone.
+    for method, path in (
+        ("GET", "/conversations"),
+        ("POST", "/conversations"),
+        ("GET", f"/conversations/{'1' * 32}"),
+        ("POST", f"/conversations/{'1' * 32}/messages"),
+    ):
+        resp = await env.client.request(
+            method, env.url(agent.id, path), json={"text": "x"}
+        )
+        assert resp.status in {404, 405}, path
+    assert env.model.calls == []
 
 
 def test_link_refuses_the_chat_source() -> None:
@@ -551,9 +583,8 @@ async def test_review_now_waits_for_a_busy_single_agent(env: Env) -> None:
 
 async def test_compact_now_starts_an_epoch_and_traces_the_summary(env: Env) -> None:
     agent = await env.agent()
-    conversation = await env.new(agent)
-    await env.send(agent, conversation, "remember the blue lamp")
-    await env.wait_status(agent, conversation, lambda s: s == "ok")
+    await env.send(agent, "remember the blue lamp")
+    await env.wait_status(agent, lambda s: s == "ok")
     env.models.summary_reply[0] = text("The person asked about the blue lamp.")
     status, change = await env.post(env.url(agent.id, "/compact"))
     assert status == 200, change
@@ -571,8 +602,8 @@ async def test_compact_now_starts_an_epoch_and_traces_the_summary(env: Env) -> N
     assert epoch["trace_invocation_id"] is None
     assert epoch["summary"] == change["summary"]
     # The first turn of the epoch records it in its trace.
-    invocation_id = await env.send(agent, conversation, "and now?")
-    message = await env.wait_status(agent, conversation, lambda s: s == "ok")
+    invocation_id = await env.send(agent, "and now?")
+    message = await env.wait_status(agent, lambda s: s == "ok")
     status, epoch = await env.get(env.url(agent.id, "/epochs/2"))
     assert epoch["trace_invocation_id"] == invocation_id
     assert epoch["trace_turn_id"] == message["turn_id"]
@@ -587,8 +618,8 @@ async def test_compact_now_starts_an_epoch_and_traces_the_summary(env: Env) -> N
     assert summary == "The person asked about the blue lamp."
     assert json.loads(detail)["reasons"] == ["manual"]
     # A later turn does not record it again.
-    await env.send(agent, conversation, "third")
-    third = await env.wait_status(agent, conversation, lambda s: s == "ok")
+    await env.send(agent, "third")
+    third = await env.wait_status(agent, lambda s: s == "ok")
     assert third["turn_id"] != message["turn_id"]
     count = await env.a.h.db.run(
         lambda c: c.execute(
@@ -608,13 +639,35 @@ async def test_compact_now_starts_an_epoch_and_traces_the_summary(env: Env) -> N
     assert kinds[0] == "summary"
     assert "message" in kinds
     assert any("remember the blue lamp" in r[1] for r in entries if r[0] == "message")
+    # The timeline shows the start of epoch 2 between the messages, once,
+    # with its summary and the trace of its first turn. The carried copies
+    # of the messages do not show again.
+    entries = (await env.page(agent))["entries"]
+    order = [
+        (e["type"], e.get("text") if e["type"] == "turn" else e["epoch"])
+        for e in entries
+    ]
+    assert order == [
+        ("turn", "third"),
+        ("turn", "and now?"),
+        ("epoch", 2),
+        ("turn", "remember the blue lamp"),
+        ("epoch", 1),
+    ]
+    # Epoch 1 starts in the first turn, so its anchor is the invocation.
+    assert entries[4]["anchor"] == entries[3]["created_at"]
+    assert entries[4]["created_at"] > entries[3]["created_at"]
+    marker = entries[2]
+    assert marker["reasons"] == ["manual"]
+    assert marker["summary"] == "The person asked about the blue lamp."
+    assert marker["model"] == "openai/summary-model"
+    assert marker["trace_invocation_id"] == invocation_id
 
 
 async def test_compact_now_refused_by_the_budget(env: Env) -> None:
     agent = await env.agent()
-    conversation = await env.new(agent)
-    await env.send(agent, conversation, "hello")
-    await env.wait_status(agent, conversation, lambda s: s == "ok")
+    await env.send(agent, "hello")
+    await env.wait_status(agent, lambda s: s == "ok")
     env.models.summary_reply[0] = raises(
         BudgetExceededError("the budget is spent", "agent")
     )
@@ -629,9 +682,8 @@ async def test_compact_now_refused_by_the_budget(env: Env) -> None:
 
 async def test_compact_now_reports_a_failed_summary(env: Env) -> None:
     agent = await env.agent()
-    conversation = await env.new(agent)
-    await env.send(agent, conversation, "hello")
-    await env.wait_status(agent, conversation, lambda s: s == "ok")
+    await env.send(agent, "hello")
+    await env.wait_status(agent, lambda s: s == "ok")
     env.models.summary_reply[0] = raises(RuntimeError("summary model down"))
     status, body = await env.post(env.url(agent.id, "/compact"))
     assert status == 502
@@ -652,12 +704,9 @@ async def test_default_app_guards_every_chat_route(
         http = components[-1]
         assert isinstance(http, HttpServer)
         base = f"http://127.0.0.1:{http.port}/api/agents/{'a' * 32}/chat"
-        conversation = "c" * 32
         routes = [
-            ("GET", "/conversations"),
-            ("POST", "/conversations"),
-            ("GET", f"/conversations/{conversation}"),
-            ("POST", f"/conversations/{conversation}/messages"),
+            ("GET", "/timeline"),
+            ("POST", "/messages"),
             ("POST", "/review"),
             ("POST", "/compact"),
             ("GET", "/epochs/1"),
@@ -673,17 +722,43 @@ async def test_default_app_guards_every_chat_route(
         await app.stop()
 
 
-async def test_long_conversation_shows_the_newest_messages(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(chat_queries, "MAX_MESSAGES", 2)
+async def test_timeline_pages_backwards_with_a_cursor(env: Env) -> None:
     agent = await env.agent()
-    conversation = await env.new(agent)
-    for text_ in ("one", "two", "three"):
-        await env.send(agent, conversation, text_)
-        await env.wait_status(agent, conversation, lambda s: s == "ok")
-    messages = await env.messages(agent, conversation)
-    assert [m["text"] for m in messages] == ["two", "three"]
+    texts = ["one", "two", "three", "four", "five"]
+    for text_ in texts:
+        await env.send(agent, text_)
+        await env.wait_status(agent, lambda s: s == "ok")
+    env.models.summary_reply[0] = text("S")
+    status, _ = await env.post(env.url(agent.id, "/compact"))
+    assert status == 200
+    await env.send(agent, "six")
+    await env.wait_status(agent, lambda s: s == "ok")
+    seen: list[Any] = []
+    query = "?limit=2"
+    pages = 0
+    while True:
+        page = await env.page(agent, query)
+        pages += 1
+        assert len([e for e in page["entries"] if e["type"] == "turn"]) <= 2
+        seen += page["entries"]
+        if page["next_cursor"] is None:
+            break
+        query = f"?limit=2&before={page['next_cursor']}"
+    assert pages == 3
+    # Each message and each epoch shows once, newest first.
+    assert [e.get("text") for e in seen if e["type"] == "turn"] == [
+        "six",
+        *texts[::-1],
+    ]
+    assert [e["epoch"] for e in seen if e["type"] == "epoch"] == [2, 1]
+    stamps = [e["created_at"] if e["type"] == "turn" else e["anchor"] for e in seen]
+    assert stamps == sorted(stamps, reverse=True)
+    # A cursor of one agent is not valid for another agent.
+    other = await env.agent(name="Other")
+    cursor = (await env.page(agent, "?limit=2"))["next_cursor"]
+    status, body = await env.get(env.url(other.id, f"/timeline?before={cursor}"))
+    assert status == 400
+    assert body["error"]["code"] == "invalid_query"
 
 
 async def test_repeated_review_requests_queue_one_review(env: Env) -> None:
@@ -711,76 +786,141 @@ async def test_repeated_review_requests_queue_one_review(env: Env) -> None:
 # ------------------------------------------------- security review 2, L1
 
 
-async def test_send_refuses_a_conversation_id_that_create_did_not_make(
+async def test_send_ignores_a_conversation_id_in_the_body(env: Env) -> None:
+    """The client cannot pick a queue or join an Assist conversation."""
+    agent = await env.agent(assist={"enabled": True})
+    for made_up in (uuid.uuid4().hex, "chat", None):
+        status, body = await env.post(
+            env.url(agent.id, "/messages"),
+            {"text": "hello", "conversation_id": made_up},
+        )
+        assert status == 202, body
+        await env.wait_status(agent, lambda s: s == "ok")
+    rows = await env.a.h.db.run(
+        lambda c: c.execute(
+            "SELECT DISTINCT source, conversation_id, queue_key FROM invocations"
+        ).fetchall()
+    )
+    assert [tuple(r) for r in rows] == [("chat", "chat", f"{agent.id}/chat:chat")]
+
+
+# ------------------------------------------------------------ the chat queue
+
+
+async def test_chat_messages_run_one_at_a_time_outside_the_agent_mode(
     env: Env,
 ) -> None:
-    agent = await env.agent()
-    for made_up in (uuid.uuid4().hex, "f" * 32):
-        status, body = await env.post(
-            env.url(agent.id, f"/conversations/{made_up}/messages"),
-            {"text": "hello"},
-        )
-        assert status == 404
-        assert body["error"]["code"] == "conversation_not_found"
-    # Nothing ran and no queue opened.
-    assert env.model.calls == []
-    rows = await env.a.h.db.run(
-        lambda c: c.execute("SELECT COUNT(*) FROM invocations").fetchone()[0]
-    )
-    assert rows == 0
-    # An ID from create works.
-    conversation = await env.new(agent)
-    await env.send(agent, conversation, "hello")
-    await env.wait_status(agent, conversation, lambda s: s == "ok")
-
-
-async def test_busy_chat_conversations_of_an_agent_are_capped(env: Env) -> None:
     agent = await env.agent(concurrency={"mode": "single"})
-    # Each turn calls a tool that needs approval, so each lane stays busy.
+    env.router.rules = NoRules()
+    # Each turn calls a tool that needs approval, so each turn waits.
     env.model.default = tool("ha.call_service", CALL, "c1")
     service = env.a.approvals.service()
-    conversations = [await env.new(agent) for _ in range(4)]
-    for conversation in conversations[:3]:
-        await env.send(agent, conversation, "turn on")
-    await wait_until(lambda: len(service._waiters) == 3)
-    # A fourth busy conversation is refused (default limit 3).
-    status, body = await env.post(
-        env.url(agent.id, f"/conversations/{conversations[3]}/messages"),
-        {"text": "turn on"},
-    )
-    assert status == 429
-    assert body["error"]["code"] == "queue_full"
-    # A busy conversation still takes a message: it only queues.
-    status, _ = await env.post(
-        env.url(agent.id, f"/conversations/{conversations[0]}/messages"),
-        {"text": "and again"},
-    )
-    assert status == 202
-    # Another agent has its own limit.
-    other = await env.agent(name="Other")
-    free = await env.new(other)
-    env.model.default = text("ok")
-    await env.send(other, free, "hello")
-    await env.wait_status(other, free, lambda s: s == "ok")
-    # When a lane frees, a new conversation is accepted again.
-    for waiter_id in list(service._waiters):
-        await service.answer(waiter_id, "reject", APPROVER, "api")
+    # An automation keeps the queue of the agent busy (mode single).
+    busy = await env.router.submit(InvocationRequest(agent.id, "invoke"))
+    await wait_until(lambda: len(service._waiters) == 1)
+    # The chat message does not wait for it: it runs in the chat queue.
+    first = await env.send(agent, "first")
+    await wait_until(lambda: len(service._waiters) == 2)
+    # A second chat message waits for the first: one at a time.
+    second = await env.send(agent, "second")
+    messages = await env.messages(agent)
+    assert [(m["text"], m["status"]) for m in messages] == [
+        ("first", "waiting_approval"),
+        ("second", "queued"),
+    ]
+    # The chat queue has no lane limit: many messages only queue.
+    for n in range(3):
+        await env.send(agent, f"more {n}")
+    assert len(service._waiters) == 2
+    # When the first message ends, the second starts.
     env.model.default = text("done")
-    await wait_until(lambda: not service._waiters)
-    for _ in range(200):
-        status, body = await env.post(
-            env.url(agent.id, f"/conversations/{conversations[3]}/messages"),
-            {"text": "turn on"},
-        )
-        if status == 202:
-            break
-        await asyncio.sleep(0.02)
-    assert status == 202
+    card = messages[0]["approvals"][0]["id"]
+    await service.answer(card, "reject", APPROVER, "api")
+    await env.wait_status(agent, lambda s: s == "ok")
+    rows = await env.a.h.db.run(
+        lambda c: c.execute(
+            "SELECT id, started_at, finished_at FROM invocations WHERE id IN (?, ?)",
+            (first, second),
+        ).fetchall()
+    )
+    times = {r["id"]: r for r in rows}
+    assert times[second]["started_at"] >= times[first]["finished_at"]
+    # The automation still waits: the chat never touched its queue.
+    row = await env.router.get(busy.invocation_id)
+    assert row is not None
+    assert row["status"] == "running"
+    await env.router.cancel(busy.invocation_id)
 
 
-def test_chat_lane_limit_option_is_checked() -> None:
-    assert RouterConfig().chat_max_lanes == 3
-    assert RouterConfig(chat_max_lanes=1).chat_max_lanes == 1
-    for bad in (0, -1, True, "3"):
-        with pytest.raises(ConfigError):
-            RouterConfig(chat_max_lanes=bad)  # type: ignore[arg-type]
+def test_removed_router_option_is_ignored(tmp_path: Path) -> None:
+    """An old options.json with router.chat_max_lanes still starts."""
+    assert not hasattr(RouterConfig(), "chat_max_lanes")
+    config = Config(
+        ha_url="ws://unused",
+        ha_token="t",  # noqa: S106
+        data_dir=tmp_path,
+        options={"router": {"chat_max_lanes": 3, "assist_queue_size": 4}},
+    )
+    assert router_config(config) == RouterConfig(assist_queue_size=4)
+    # Other unknown keys still fail.
+    bad = Config(
+        ha_url="ws://unused",
+        ha_token="t",  # noqa: S106
+        data_dir=tmp_path,
+        options={"router": {"no_such_key": 1}},
+    )
+    with pytest.raises(ConfigError):
+        router_config(bad)
+
+
+def test_upgrade_drops_chat_conversations_and_keeps_chat_rows(
+    tmp_path: Path,
+) -> None:
+    """Apply every migration but 0404, add chat rows, then upgrade."""
+    old = tmp_path / "old"
+    old.mkdir()
+    for migration in discover(default_source()):
+        if migration.version != CHAT_SINGLE:
+            name = f"{migration.version:04d}_{migration.name}.sql"
+            (old / name).write_text(migration.sql, encoding="utf-8")
+    conn = connect(tmp_path / "db.sqlite")
+    applied = migrate(conn, old)
+    assert CHAT_SINGLE not in applied
+    assert max(applied) > CHAT_SINGLE
+    agent_id = "a" * 32
+    conversation = "c" * 32
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.execute(
+        "INSERT INTO chat_conversations (id, agent_id, created_at)"
+        " VALUES (?, ?, '2026-01-01T00:00:00+00:00')",
+        (conversation, agent_id),
+    )
+    conn.execute(
+        "INSERT INTO invocations (id, agent_id, queue_key, source, source_key,"
+        " conversation_id, dry_run, request, created_at, status, path, result)"
+        " VALUES ('i1', ?, ?, 'chat', ?, ?, 0, ?,"
+        " '2026-01-01T00:00:01+00:00', 'ok', 'agent_turn', '\"hi there\"')",
+        (
+            agent_id,
+            f"{agent_id}/chat:{conversation}",
+            f"chat:{conversation}",
+            conversation,
+            json.dumps({"text": "hello"}),
+        ),
+    )
+    conn.execute("PRAGMA foreign_keys = ON")
+    # The real runner applies the missing lower version.
+    assert migrate(conn) == [CHAT_SINGLE]
+    tables = {
+        r[0]
+        for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+    }
+    assert "chat_conversations" not in tables
+    # The old chat row still shows in the timeline as a chat turn.
+    conn.row_factory = sqlite3.Row
+    page = chat_queries.timeline(conn, agent_id, None, 10)
+    [entry] = page["entries"]
+    assert entry["source"] == "chat"
+    assert entry["text"] == "hello"
+    assert entry["reply"] == "hi there"
+    conn.close()

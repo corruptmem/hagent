@@ -742,13 +742,11 @@ error codes are stable: `agent_not_found`, `agent_off`, `busy`,
      then starts the new one. They get `cancelled`.
    - `parallel`: the invocation starts at once. At most `queue_size` run
      at the same time. One more gets `queue_full`.
-   An Assist or chat invocation uses the lane of its conversation in
-   `queued` mode, with `assist_queue_size`. It never waits for background
-   work. A chat lane runs outside the concurrency mode of the agent, so
-   `chat_max_lanes` (default 3) caps the chat conversations of one agent
-   that have queued or running messages. A message that would open one
-   more busy chat lane gets `queue_full`. A message to a busy chat lane
-   only queues.
+   An Assist invocation uses the lane of its conversation in `queued`
+   mode, with `assist_queue_size`. Each agent has one chat lane
+   (`<agent>/chat:chat`) with the same mode and size. These lanes run
+   outside the concurrency mode of the agent, so they never wait for
+   background work. The chat messages of an agent run one at a time.
 3. When the invocation starts, the router reads the agent again. The
    invocation keeps this snapshot to the end. A change to the definition
    therefore takes effect only between invocations. A turned-off agent

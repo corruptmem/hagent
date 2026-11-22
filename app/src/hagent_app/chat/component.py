@@ -2,10 +2,11 @@
 
 Terms:
 
-- **Chat conversation**: a series of chat messages to one agent. Each
-  message is one invocation with the source ``chat`` and the conversation
-  ID. The router runs it in the lane of the conversation, as for Assist
-  (design section 9.6). The server makes the conversation ID.
+- **Chat**: the chat messages to one agent. Each agent has one chat. Each
+  message is one invocation with the source ``chat`` and the fixed
+  conversation ID ``chat``. The router runs the messages of an agent one at
+  a time in one chat queue, outside the concurrency mode of the agent
+  (design section 9.6).
 - **Chat approval**: an approval request of a chat turn. It has the
   channel ``chat``: it waits in the chat and never goes to a phone. The
   chat answers it through ``POST api/approvals/{id}/answer``, which takes
@@ -20,9 +21,7 @@ it. The component also starts a review on request, and a new history epoch
 from __future__ import annotations
 
 import logging
-import uuid
 from collections.abc import Callable, Iterable
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
@@ -119,44 +118,14 @@ class ChatComponent:
 
     # ------------------------------------------------------------ actions
 
-    async def new_conversation(self, agent_id: str) -> str:
-        """Make and record the ID of a new conversation. The agent must be on."""
-        await self.enabled_agent(agent_id)
-        conversation_id = uuid.uuid4().hex
-        created = datetime.now(UTC).isoformat()
-        await self.db().run(
-            lambda c: queries.create_conversation(c, agent_id, conversation_id, created)
-        )
-        return conversation_id
-
-    async def send(self, agent_id: str, conversation_id: str, text: str) -> str:
+    async def send(self, agent_id: str, text: str) -> str:
         """Submit one chat message. Return the invocation ID at once."""
         await self.enabled_agent(agent_id)
-        known = await self.db().run(
-            lambda c: queries.conversation_known(c, agent_id, conversation_id)
-        )
-        if not known:
-            # Only IDs that ``new_conversation`` made open a conversation
-            # queue (security review 2, L1).
-            raise ApiError(
-                404,
-                "conversation_not_found",
-                "start a conversation first; the app did not make this ID",
-            )
-        foreign = await self.db().run(
-            lambda c: queries.foreign_conversation(c, agent_id, conversation_id)
-        )
-        if foreign:
-            raise ApiError(
-                409,
-                "conversation_not_chat",
-                "this conversation ID belongs to another agent or source",
-            )
         request = InvocationRequest(
             agent_id,
             queries.CHAT_SOURCE,
             text=text,
-            conversation_id=conversation_id,
+            conversation_id=queries.CHAT_CONVERSATION,
             caller={"chat": True},
         )
         handle = await self._submit(lambda: self._router.submit(request))
