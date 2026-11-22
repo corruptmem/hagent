@@ -481,12 +481,30 @@ def _copy_name(conn: sqlite3.Connection, name: str) -> str:
     return candidate
 
 
-def copy_agent(conn: sqlite3.Connection, agent_id: str, name: str | None) -> Agent:
+def _check_base(agent: Agent, base_version: int | None) -> None:
+    if base_version is not None and base_version != agent.version:
+        msg = (
+            f"the current version is {agent.version}, "
+            f"not the base version {base_version}"
+        )
+        raise VersionConflictError(msg, {"current_version": agent.version})
+
+
+def copy_agent(
+    conn: sqlite3.Connection,
+    agent_id: str,
+    name: str | None,
+    *,
+    base_version: int | None = None,
+) -> Agent:
     """Create a new agent from the current definition of another agent.
 
-    The copy gets its own private store. Shared attachments stay.
+    The copy gets its own private store. Shared attachments stay. With
+    ``base_version``, the source must be at that version: the copy then
+    holds exactly that definition.
     """
     source = get_agent(conn, agent_id)
+    _check_base(source, base_version)
     data = source.definition.to_data()
     data["name"] = name if name is not None else _copy_name(conn, source.name)
     try:
@@ -503,10 +521,25 @@ def copy_agent(conn: sqlite3.Connection, agent_id: str, name: str | None) -> Age
     )
 
 
-def set_enabled(conn: sqlite3.Connection, agent_id: str, enabled: bool) -> Agent:
-    """Turn the agent on or off. This adds no definition version."""
+def set_enabled(
+    conn: sqlite3.Connection,
+    agent_id: str,
+    enabled: bool,
+    *,
+    base_version: int | None = None,
+    expect_enabled: bool | None = None,
+) -> Agent:
+    """Turn the agent on or off. This adds no definition version.
+
+    ``base_version`` and ``expect_enabled`` are checked in the same
+    transaction as the write (``VersionConflictError``).
+    """
     with transaction(conn):
-        get_agent(conn, agent_id)
+        current = get_agent(conn, agent_id)
+        _check_base(current, base_version)
+        if expect_enabled is not None and current.enabled != expect_enabled:
+            msg = "the agent was turned on or off"
+            raise VersionConflictError(msg, {"enabled": current.enabled})
         conn.execute(
             "UPDATE agents SET enabled = ?, updated_at = ? WHERE id = ?",
             (int(enabled), _now(), agent_id),
@@ -515,7 +548,11 @@ def set_enabled(conn: sqlite3.Connection, agent_id: str, enabled: bool) -> Agent
 
 
 def delete_agent(
-    conn: sqlite3.Connection, agent_id: str, private_store: StoreChoice | None
+    conn: sqlite3.Connection,
+    agent_id: str,
+    private_store: StoreChoice | None,
+    *,
+    base_version: int | None = None,
 ) -> None:
     """Delete an agent. Keep or delete its private store, as the user chose.
 
@@ -526,6 +563,7 @@ def delete_agent(
         raise StoreChoiceRequiredError(msg, {"choices": ["keep", "delete"]})
     with transaction(conn):
         agent = get_agent(conn, agent_id)
+        _check_base(agent, base_version)
         store = agent.private_store
         if store is not None and private_store == "delete":
             users = [

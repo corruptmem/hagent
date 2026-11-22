@@ -30,6 +30,7 @@ from __future__ import annotations
 import difflib
 import json
 import logging
+import sqlite3
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
@@ -38,8 +39,10 @@ from pydantic import ValidationError
 
 from hagent_app.agents.models import Agent, AgentError
 from hagent_app.agents.store import diff_definitions, parse_definition
+from hagent_app.scheduler import store as scheduler_store
 from hagent_app.settings.api import apply_settings_change
 from hagent_app.settings.model import Actor, parse_patch
+from hagent_app.settings.service import SettingsConflictError
 from hagent_app.tools.base import ToolUnavailableError
 from hagent_app.tools.manage_change import (
     ChangePlan,
@@ -47,7 +50,7 @@ from hagent_app.tools.manage_change import (
     ItemKind,
     TargetKind,
 )
-from hagent_app.tools.stores import AgentStateStore, StoreError
+from hagent_app.tools.stores import AgentStateStore, Guard, StoreError
 
 if TYPE_CHECKING:
     from hagent_app.agents import AgentsComponent
@@ -379,18 +382,25 @@ class ManageWriterComponent:
                     target, self._parse(payload), base_version=base["version"]
                 )
                 return _agent_result(agent), target, agent.version
-            stale = await self._agent_stale(plan)
-            if stale is not None:
-                raise _stale(stale)
+            # The service checks the base version in its write transaction.
             if plan.action == "agent.copy":
-                agent = await service.copy(target, payload["name"])
+                agent = await service.copy(
+                    target, payload["name"], base_version=base["version"]
+                )
                 return _agent_result(agent), agent.id, agent.version
             if plan.action in {"agent.enable", "agent.disable"}:
-                agent = await service.set_enabled(target, payload["enabled"])
+                agent = await service.set_enabled(
+                    target,
+                    payload["enabled"],
+                    base_version=base["version"],
+                    expect_enabled=base["enabled"],
+                )
                 return _agent_result(agent), target, agent.version
-            await service.delete(target, payload["private_store"])
+            await service.delete(
+                target, payload["private_store"], base_version=base["version"]
+            )
         except AgentError as err:
-            if err.code == "version_conflict":
+            if err.code in {"version_conflict", "agent_not_found"}:
                 msg = "the agent definition changed"
                 raise _stale(msg) from err
             raise _store_error(err) from err
@@ -501,21 +511,78 @@ class ManageWriterComponent:
             owner_id=agent.id,
         )
 
-    async def _item_stale(self, plan: ChangePlan) -> str | None:
-        agent = await self._find(plan.owner_id or "")
-        if agent is None:
-            return "the agent was deleted"
+    @staticmethod
+    def _item_guard(plan: ChangePlan) -> Guard:
+        """The base-token check of an item change, for the write transaction.
+
+        It reads the owner agent and the item with SQL in the database call
+        of the write, so that no other write can come between the check and
+        the write (review M1). It raises ``StoreError`` ``stale``.
+        """
         kind: ItemKind = plan.target_kind  # type: ignore[assignment]
-        if agent.version != plan.base.get("agent_version"):
-            return "the agent definition changed"
-        if plan.target_id is None:
+        owner = plan.owner_id or ""
+        item_id = plan.target_id
+        base = plan.base
+
+        def guard(conn: sqlite3.Connection) -> None:
+            row = conn.execute(
+                "SELECT current_version, deleted_at FROM agents WHERE id = ?",
+                (owner,),
+            ).fetchone()
+            if row is None or row["deleted_at"] is not None:
+                msg = "the agent was deleted"
+                raise _stale(msg)
+            if row["current_version"] != base.get("agent_version"):
+                msg = "the agent definition changed"
+                raise _stale(msg)
+            if item_id is None:
+                return
+            current: dict[str, Any] | None
+            if kind == "rule":
+                rule = conn.execute(
+                    "SELECT r.state, r.current_version, r.latest_version, v.spec"
+                    " FROM rules r JOIN rule_versions v ON v.rule_id = r.id"
+                    " AND v.version = r.current_version"
+                    " WHERE r.id = ? AND r.agent_id = ? AND r.deleted_at IS NULL",
+                    (item_id, owner),
+                ).fetchone()
+                current = (
+                    None
+                    if rule is None
+                    else {
+                        "state": rule["state"],
+                        "current_version": rule["current_version"],
+                        "latest_version": rule["latest_version"],
+                        "spec": json.loads(rule["spec"]),
+                    }
+                )
+            else:
+                item = scheduler_store.get_item(conn, item_id)
+                current = (
+                    None
+                    if item is None or item.agent_id != owner or item.kind != kind
+                    else {
+                        "enabled": item.enabled,
+                        "spec": item.spec,
+                        "updated_at": item.updated_at,
+                    }
+                )
+            if current is None:
+                msg = f"the {kind} was deleted"
+                raise _stale(msg)
+            if json.loads(_text(current)) != base.get("item"):
+                msg = f"the {kind} changed"
+                raise _stale(msg)
+
+        return guard
+
+    async def _item_stale(self, plan: ChangePlan) -> str | None:
+        if self._db is None:
             return None
         try:
-            item = await self._item(agent, kind, plan.target_id)
-        except StoreError:
-            return f"the {kind} was deleted"
-        if self._item_base(agent, kind, item) != plan.base:
-            return f"the {kind} changed"
+            await self._db.run(self._item_guard(plan))
+        except StoreError as err:
+            return err.message
         return None
 
     async def _apply_item(
@@ -525,20 +592,21 @@ class ManageWriterComponent:
         owner = plan.owner_id or ""
         store = self._store()
         payload = plan.payload
-        stale = await self._item_stale(plan)
-        if stale is not None:
-            raise _stale(stale)
+        # The guard checks the base token in the database call of the write.
+        guard = self._item_guard(plan)
         if plan.target_id is None:
-            created = await store.create(owner, kind, payload["spec"])
+            created = await store.create(owner, kind, payload["spec"], guard=guard)
             return created, _item_id(created), _item_version(created)
         item_id = plan.target_id
         if plan.action.endswith(".update"):
-            updated = await store.update(owner, kind, item_id, payload["spec"])
+            updated = await store.update(
+                owner, kind, item_id, payload["spec"], guard=guard
+            )
             return updated, item_id, _item_version(updated)
         if plan.action.endswith(".delete"):
-            await store.delete(owner, kind, item_id)
+            await store.delete(owner, kind, item_id, guard=guard)
             return {"deleted": item_id}, item_id, None
-        await store.set_enabled(owner, kind, item_id, payload["enabled"])
+        await store.set_enabled(owner, kind, item_id, payload["enabled"], guard=guard)
         return {"item_id": item_id, "enabled": payload["enabled"]}, item_id, None
 
     # -------------------------------------------------------- knowledge
@@ -657,15 +725,20 @@ class ManageWriterComponent:
             return store, store["id"], None
         store_id = plan.target_id or ""
         if plan.action == "store.update":
-            stale = await self._store_stale(plan)
-            if stale is not None:
-                raise _stale(stale)
-            store = await service.update_store(
-                store_id,
-                name=payload["name"],
-                description=payload["description"],
-                size_limit=payload["size_limit"],
-            )
+            try:
+                # The service checks the base fields in its write transaction.
+                store = await service.update_store(
+                    store_id,
+                    name=payload["name"],
+                    description=payload["description"],
+                    size_limit=payload["size_limit"],
+                    expected=plan.base,
+                )
+            except StoreError as err:
+                if err.code in {"stale", "not_found"}:
+                    msg = "the store changed"
+                    raise _stale(msg) from err
+                raise
             return store, store_id, None
         try:
             # The service checks the base version in the write transaction.
@@ -729,15 +802,18 @@ class ManageWriterComponent:
     async def _apply_settings(
         self, plan: ChangePlan, record: ChangeRecord
     ) -> tuple[dict[str, Any], int | None]:
-        stale = self._settings_stale(plan)
-        if stale is not None:
-            raise _stale(stale)
         values: dict[str, Any] = plan.payload
-        await apply_settings_change(
-            self._settings, values, Actor("agent", record.actor_agent_id)
-        )
-        entries = await self._settings.service().history(1)
-        entry_id = entries[0].id if entries else None
+        try:
+            # The service compares the base values under its lock, and
+            # returns the ID of its own history row.
+            entry_id = await apply_settings_change(
+                self._settings,
+                values,
+                Actor("agent", record.actor_agent_id),
+                expected=plan.base,
+            )
+        except SettingsConflictError as err:
+            raise _stale(str(err)) from err
         return {"changed": sorted(values)}, entry_id
 
     # ------------------------------------------------------------ apply

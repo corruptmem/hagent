@@ -115,24 +115,43 @@ class FakeAgentState:
         return []
 
     async def create(
-        self, agent_id: str, kind: StateKind, spec: Mapping[str, Any]
+        self,
+        agent_id: str,
+        kind: StateKind,
+        spec: Mapping[str, Any],
+        *,
+        guard: Any = None,
     ) -> dict[str, Any]:
         self.calls.append(("create", agent_id, kind))
         self.specs.append(spec)
         return {"id": "new"}
 
     async def update(
-        self, agent_id: str, kind: StateKind, item_id: str, spec: Mapping[str, Any]
+        self,
+        agent_id: str,
+        kind: StateKind,
+        item_id: str,
+        spec: Mapping[str, Any],
+        *,
+        guard: Any = None,
     ) -> dict[str, Any]:
         self.calls.append(("update", agent_id, kind, item_id))
         return {"id": item_id}
 
     async def set_enabled(
-        self, agent_id: str, kind: StateKind, item_id: str, enabled: bool
+        self,
+        agent_id: str,
+        kind: StateKind,
+        item_id: str,
+        enabled: bool,
+        *,
+        guard: Any = None,
     ) -> None:
         self.calls.append(("set_enabled", agent_id, kind, item_id))
 
-    async def delete(self, agent_id: str, kind: StateKind, item_id: str) -> None:
+    async def delete(
+        self, agent_id: str, kind: StateKind, item_id: str, *, guard: Any = None
+    ) -> None:
         self.calls.append(("delete", agent_id, kind, item_id))
 
     async def reorder_rules(self, agent_id: str, rule_ids: Sequence[str]) -> list[str]:

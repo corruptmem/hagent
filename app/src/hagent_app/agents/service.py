@@ -147,21 +147,49 @@ class AgentService:
             self._publish("updated", agent)
         return agent
 
-    async def copy(self, agent_id: str, name: str | None = None) -> Agent:
+    async def copy(
+        self, agent_id: str, name: str | None = None, base_version: int | None = None
+    ) -> Agent:
         """Copy an agent. The copy gets its own private store."""
-        agent = await self._db.run(lambda c: store.copy_agent(c, agent_id, name))
+        agent = await self._db.run(
+            lambda c: store.copy_agent(c, agent_id, name, base_version=base_version)
+        )
         self._publish("created", agent)
         return agent
 
-    async def set_enabled(self, agent_id: str, enabled: bool) -> Agent:
-        """Turn an agent on or off."""
-        agent = await self._db.run(lambda c: store.set_enabled(c, agent_id, enabled))
+    async def set_enabled(
+        self,
+        agent_id: str,
+        enabled: bool,
+        *,
+        base_version: int | None = None,
+        expect_enabled: bool | None = None,
+    ) -> Agent:
+        """Turn an agent on or off. The base checks run in the write."""
+        agent = await self._db.run(
+            lambda c: store.set_enabled(
+                c,
+                agent_id,
+                enabled,
+                base_version=base_version,
+                expect_enabled=expect_enabled,
+            )
+        )
         self._publish("updated", agent)
         return agent
 
-    async def delete(self, agent_id: str, private_store: StoreChoice | None) -> None:
+    async def delete(
+        self,
+        agent_id: str,
+        private_store: StoreChoice | None,
+        base_version: int | None = None,
+    ) -> None:
         """Delete an agent. ``private_store`` must be ``keep`` or ``delete``."""
-        await self._db.run(lambda c: store.delete_agent(c, agent_id, private_store))
+        await self._db.run(
+            lambda c: store.delete_agent(
+                c, agent_id, private_store, base_version=base_version
+            )
+        )
         self._events.publish(
             TOPIC, "deleted", agent_id, {"private_store": private_store}
         )

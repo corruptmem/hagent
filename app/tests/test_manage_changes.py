@@ -996,3 +996,176 @@ def test_notification_text_holds_no_diff_text() -> None:
     assert f"Target: agent id={'c' * 32}" in text
     assert "evil" not in text
     assert "Tap accept" not in text
+
+
+# ------------------------------------- review M1: concurrent changes
+
+
+def _one_wins(first: ToolResult, second: ToolResult, code: str) -> ToolResult:
+    """Exactly one call ran. The other got ``code``. Return the winner."""
+    results = [first, second]
+    winners = [r for r in results if r.ok]
+    losers = [r for r in results if not r.ok]
+    assert len(winners) == 1, [(r.ok, r.error_code, r.error) for r in results]
+    assert losers[0].error_code == code, losers[0].error
+    return winners[0]
+
+
+async def test_parallel_changes_to_one_target_do_not_both_run(
+    running: Running,
+) -> None:
+    """Parallel tool calls of one turn: the base check and the write are one
+    step, so the second change sees the first and fails (review M1)."""
+    admin = await running.admin()
+    other = await running.agent(name="Other", tools__self=True)
+    created = await running.call(
+        admin,
+        "manage.create_agent_item",
+        {"agent_id": other.id, "kind": "rule", "spec": RULE},
+    )
+    rule_id = created.data["target"]["id"]
+
+    def update_rule(match: str) -> Any:
+        return running.call(
+            admin,
+            "manage.update_agent_item",
+            {
+                "agent_id": other.id,
+                "kind": "rule",
+                "item_id": rule_id,
+                "spec": {**RULE, "match": match},
+            },
+        )
+
+    _one_wins(
+        *(await asyncio.gather(update_rule("{{ 1 }}"), update_rule("{{ 2 }}"))),
+        "version_conflict",
+    )
+    [rule] = await running.scheduler.state_store.list_items(other.id, "rule")
+    assert rule["latest_version"] == 2
+
+    schedule = await running.call(
+        admin,
+        "manage.create_agent_item",
+        {
+            "agent_id": other.id,
+            "kind": "schedule",
+            "spec": {"type": "cron", "cron": "0 6 * * *"},
+        },
+    )
+    item_id = schedule.data["target"]["id"]
+
+    def update_schedule(cron: str) -> Any:
+        return running.call(
+            admin,
+            "manage.update_agent_item",
+            {
+                "agent_id": other.id,
+                "kind": "schedule",
+                "item_id": item_id,
+                "spec": {"type": "cron", "cron": cron},
+            },
+        )
+
+    _one_wins(
+        *(
+            await asyncio.gather(
+                update_schedule("0 7 * * *"), update_schedule("0 8 * * *")
+            )
+        ),
+        "version_conflict",
+    )
+
+    def budget(value: int) -> Any:
+        return running.call(
+            admin,
+            "manage.change_settings",
+            {"changes": {"agent_daily_budget_usd": value}},
+        )
+
+    winner = _one_wins(
+        *(await asyncio.gather(budget(3), budget(7))), "version_conflict"
+    )
+    stored = running.settings.service().stored("agent_daily_budget_usd")
+    assert winner.data["result"] == {"changed": ["agent_daily_budget_usd"]}
+    assert stored in {3, 7}
+    [row] = [r for r in await running.changes() if r["target_kind"] == "settings"]
+    [entry] = await running.settings.service().history(1)
+    assert row["settings_entry_id"] == entry.id
+
+    store = await running.call(admin, "manage.create_store", {"name": "notes"})
+    store_id = store.data["target"]["id"]
+
+    def describe(text: str) -> Any:
+        return running.call(
+            admin, "manage.update_store", {"store_id": store_id, "description": text}
+        )
+
+    _one_wins(*(await asyncio.gather(describe("A"), describe("B"))), "version_conflict")
+
+    def enabled(value: bool) -> Any:
+        return running.call(
+            admin, "manage.set_agent_enabled", {"agent_id": other.id, "enabled": value}
+        )
+
+    # Both plans see the agent on. The second disable must not run.
+    _one_wins(
+        *(await asyncio.gather(enabled(False), enabled(False))), "version_conflict"
+    )
+    assert (await running.agents.get(other.id)).enabled is False
+    # A copy and a delete made from the same version: one of them fails.
+    copy, delete = await asyncio.gather(
+        running.call(admin, "manage.copy_agent", {"agent_id": other.id}),
+        running.call(
+            admin,
+            "manage.update_agent",
+            {"agent_id": other.id, "base_version": 1, "changes": {"name": "Moved"}},
+        ),
+    )
+    assert copy.ok or delete.ok
+    assert {r.error_code for r in (copy, delete) if not r.ok} <= {"version_conflict"}
+
+
+async def test_two_held_changes_of_one_item(running: Running) -> None:
+    """Both diffs show the same old state. After both accepts, only the
+    first change runs; the second fails with approval_stale (review M1)."""
+    admin = await running.admin(approval={"tools": ["manage.update_agent_item"]})
+    other = await running.agent(name="Other", tools__self=True)
+    created = await running.call(
+        admin,
+        "manage.create_agent_item",
+        {"agent_id": other.id, "kind": "rule", "spec": RULE},
+    )
+    rule_id = created.data["target"]["id"]
+    invocation_id = await running.chat_invocation(admin)
+
+    def update(match: str) -> asyncio.Task[ToolResult]:
+        return asyncio.create_task(
+            running.call(
+                admin,
+                "manage.update_agent_item",
+                {
+                    "agent_id": other.id,
+                    "kind": "rule",
+                    "item_id": rule_id,
+                    "spec": {**RULE, "match": match},
+                },
+                invocation_id=invocation_id,
+                source="chat",
+            )
+        )
+
+    tasks = [update("{{ 1 }}"), update("{{ 2 }}")]
+    service = running.approvals.service()
+    await wait_until(lambda: len(service._waiters) == 2)
+    records = await service.list_requests(status="pending")
+    assert {r.diff["changes"][0]["old"] for r in records} == {"{{ true }}"}
+    await asyncio.gather(
+        *(service.answer(r.id, "accept", APPROVER, "api") for r in records)
+    )
+    first, second = [await t for t in tasks]
+    winner = _one_wins(first, second, "approval_stale")
+    [rule] = await running.scheduler.state_store.list_items(other.id, "rule")
+    assert rule["latest_version"] == 2
+    expected = "{{ 1 }}" if winner is first else "{{ 2 }}"
+    assert rule["spec"]["match"] == expected

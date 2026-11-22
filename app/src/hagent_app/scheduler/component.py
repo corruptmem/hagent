@@ -51,6 +51,7 @@ from hagent_app.scheduler import store
 from hagent_app.scheduler.config import SchedulerConfig
 from hagent_app.scheduler.cron import cron_trigger, min_gap_seconds
 from hagent_app.scheduler.redact import redact
+from hagent_app.storage import transaction
 from hagent_app.tools.base import ToolContext, ToolEnv
 from hagent_app.tools.scope import ScopeDeniedError
 from hagent_app.tools.store_tools import (
@@ -58,7 +59,7 @@ from hagent_app.tools.store_tools import (
     MAX_TIMER_DELAY,
     SPEC_CHECKS,
 )
-from hagent_app.tools.stores import AgentStateStore, StateKind, StoreError
+from hagent_app.tools.stores import AgentStateStore, Guard, StateKind, StoreError
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -194,32 +195,64 @@ class SchedulerStateStore:
         return await self._component.list_public(agent_id, kind)
 
     async def create(
-        self, agent_id: str, kind: StateKind, spec: Mapping[str, Any]
+        self,
+        agent_id: str,
+        kind: StateKind,
+        spec: Mapping[str, Any],
+        *,
+        guard: Guard | None = None,
     ) -> dict[str, Any]:
         if kind == "rule":
-            return await self._rules().create(agent_id, kind, spec)
-        return await self._component.create_item(agent_id, kind, spec)
+            return await self._rules().create(agent_id, kind, spec, guard=guard)
+        return await self._component.create_item(agent_id, kind, spec, guard=guard)
 
     async def update(
-        self, agent_id: str, kind: StateKind, item_id: str, spec: Mapping[str, Any]
+        self,
+        agent_id: str,
+        kind: StateKind,
+        item_id: str,
+        spec: Mapping[str, Any],
+        *,
+        guard: Guard | None = None,
     ) -> dict[str, Any]:
         if kind == "rule":
-            return await self._rules().update(agent_id, kind, item_id, spec)
-        return await self._component.update_item(agent_id, kind, item_id, spec)
+            return await self._rules().update(
+                agent_id, kind, item_id, spec, guard=guard
+            )
+        return await self._component.update_item(
+            agent_id, kind, item_id, spec, guard=guard
+        )
 
     async def set_enabled(
-        self, agent_id: str, kind: StateKind, item_id: str, enabled: bool
+        self,
+        agent_id: str,
+        kind: StateKind,
+        item_id: str,
+        enabled: bool,
+        *,
+        guard: Guard | None = None,
     ) -> None:
         if kind == "rule":
-            await self._rules().set_enabled(agent_id, kind, item_id, enabled)
+            await self._rules().set_enabled(
+                agent_id, kind, item_id, enabled, guard=guard
+            )
             return
-        await self._component.set_item_enabled(agent_id, kind, item_id, enabled)
+        await self._component.set_item_enabled(
+            agent_id, kind, item_id, enabled, guard=guard
+        )
 
-    async def delete(self, agent_id: str, kind: StateKind, item_id: str) -> None:
+    async def delete(
+        self,
+        agent_id: str,
+        kind: StateKind,
+        item_id: str,
+        *,
+        guard: Guard | None = None,
+    ) -> None:
         if kind == "rule":
-            await self._rules().delete(agent_id, kind, item_id)
+            await self._rules().delete(agent_id, kind, item_id, guard=guard)
             return
-        await self._component.delete_item(agent_id, kind, item_id)
+        await self._component.delete_item(agent_id, kind, item_id, guard=guard)
 
     async def reorder_rules(self, agent_id: str, rule_ids: Sequence[str]) -> list[str]:
         """Set the order of the agent's rules (task-13)."""
@@ -772,25 +805,37 @@ class SchedulerComponent:
         return None
 
     async def create_item(
-        self, agent_id: str, kind: str, spec: Mapping[str, Any]
+        self,
+        agent_id: str,
+        kind: str,
+        spec: Mapping[str, Any],
+        *,
+        guard: Guard | None = None,
     ) -> dict[str, Any]:
-        """Create a schedule or a subscription, within the definition limits."""
+        """Create a schedule or a subscription, within the definition limits.
+
+        ``guard`` runs in the same database call as the insert.
+        """
         agent = await self._agent(agent_id)
         run_at = self._check_schedule(agent, spec) if kind == "schedule" else None
         limit = agent.definition.scheduling.max_schedules
         now = _iso(self._clock())
-        try:
-            item = await self._db.run(
-                lambda c: store.insert_item(
-                    c,
-                    agent_id=agent_id,
-                    kind=kind,  # type: ignore[arg-type]
-                    spec=spec,
-                    run_at=run_at,
-                    limit=limit,
-                    now=now,
-                )
+
+        def insert(conn: Any) -> store.Item:
+            if guard is not None:
+                guard(conn)
+            return store.insert_item(
+                conn,
+                agent_id=agent_id,
+                kind=kind,  # type: ignore[arg-type]
+                spec=spec,
+                run_at=run_at,
+                limit=limit,
+                now=now,
             )
+
+        try:
+            item = await self._db.run(insert)
         except store.LimitError:
             raise StoreError(
                 "limit_reached",
@@ -800,16 +845,32 @@ class SchedulerComponent:
         return self._public(item)
 
     async def update_item(
-        self, agent_id: str, kind: str, item_id: str, spec: Mapping[str, Any]
+        self,
+        agent_id: str,
+        kind: str,
+        item_id: str,
+        spec: Mapping[str, Any],
+        *,
+        guard: Guard | None = None,
     ) -> dict[str, Any]:
-        """Replace the spec of an item that the agent owns."""
+        """Replace the spec of an item that the agent owns.
+
+        ``guard`` runs in the same transaction as the update.
+        """
         await self._owned(agent_id, kind, item_id)
         agent = await self._agent(agent_id)
         run_at = self._check_schedule(agent, spec) if kind == "schedule" else None
         now = _iso(self._clock())
-        item = await self._db.run(
-            lambda c: store.update_item(c, item_id, spec=spec, run_at=run_at, now=now)
-        )
+
+        def update(conn: Any) -> store.Item | None:
+            with transaction(conn):
+                if guard is not None:
+                    guard(conn)
+                return store.update_item(
+                    conn, item_id, spec=spec, run_at=run_at, now=now
+                )
+
+        item = await self._db.run(update)
         if item is None:
             raise StoreError("not_owner", f"the {kind} does not belong to the agent")
         await self._deactivate(item)
@@ -817,9 +878,15 @@ class SchedulerComponent:
         return self._public(item)
 
     async def set_item_enabled(
-        self, agent_id: str, kind: str, item_id: str, enabled: bool
+        self,
+        agent_id: str,
+        kind: str,
+        item_id: str,
+        enabled: bool,
+        *,
+        guard: Guard | None = None,
     ) -> None:
-        """Turn an item on or off."""
+        """Turn an item on or off. ``guard`` runs in the same transaction."""
         current = await self._owned(agent_id, kind, item_id)
         if (
             enabled
@@ -828,16 +895,32 @@ class SchedulerComponent:
         ):
             raise StoreError("in_the_past", "the timer time has passed")
         now = _iso(self._clock())
-        item = await self._db.run(lambda c: store.set_enabled(c, item_id, enabled, now))
+
+        def set_flag(conn: Any) -> store.Item | None:
+            with transaction(conn):
+                if guard is not None:
+                    guard(conn)
+                return store.set_enabled(conn, item_id, enabled, now)
+
+        item = await self._db.run(set_flag)
         if item is None:
             return
         await self._deactivate(item)
         await self._activate(item)
 
-    async def delete_item(self, agent_id: str, kind: str, item_id: str) -> None:
-        """Delete an item."""
+    async def delete_item(
+        self, agent_id: str, kind: str, item_id: str, *, guard: Guard | None = None
+    ) -> None:
+        """Delete an item. ``guard`` runs in the same transaction."""
         item = await self._owned(agent_id, kind, item_id)
-        await self._db.run(lambda c: store.delete_item(c, item_id))
+
+        def delete(conn: Any) -> None:
+            with transaction(conn):
+                if guard is not None:
+                    guard(conn)
+                store.delete_item(conn, item_id)
+
+        await self._db.run(delete)
         await self._deactivate(item)
 
     async def _activate(self, item: store.Item) -> None:
