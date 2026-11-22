@@ -1,11 +1,11 @@
 ---
 id: TASK-33
 title: One chat per agent in the management UI
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-22 02:51'
-updated_date: '2026-11-22 03:13'
+updated_date: '2026-11-22 03:24'
 labels:
   - feature
 dependencies:
@@ -66,6 +66,8 @@ Validation:
 - mise run check: passed (1451 app, 53 integration, 195 frontend tests).
 
 Review fix: the row of a collapsed entry now shows the trace link (it was inside the closed details). The message box key includes the agent ID. A send clears the about search value. Screenshots taken again with the entries collapsed. mise run check passed again (1451 app, 53 integration, 196 frontend tests).
+
+Lead review: merged into impl2 (b70de01). mise run check passes on impl2: 1451 app, 53 integration, 196 frontend tests. Screenshots checked.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
