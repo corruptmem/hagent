@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-22 03:28'
-updated_date: '2026-11-22 04:24'
+updated_date: '2026-11-22 04:27'
 labels:
   - feature
 dependencies: []
@@ -80,6 +80,8 @@ Review fixes (branch task-35-fix, commits 6270c90, 71bf55b, 2335f97):
 - Interface changes for task-36: AgentWorkspace and Workspaces take new keyword-only arguments (max_entries, is_removed) with defaults. Workspaces.get raises WorkspaceError(not_found) for a deleted agent. New codes workspace_entries; new methods sweep(); check() takes readable. The listing has max_entries.
 - Open notes (not fixed): N1 backup_exclude patterns need a check on a test install. N4 knowledge.read output_file accepts any extension: task-36 must never run a workspace file because of its name. N5 sandbox writes bypass the quota lock: task-36 needs its own size limit. A sandbox bind mount of a folder inside the workspace could still make rmtree (delete, clear) remove content of the mount source; the read rule covers reads only. task-36 should keep mounts out of the app mount namespace.
 Validation: mise run check passes (exit 0): app 1551 tests (19 new in test_workspace.py), integration 43 + 10, frontend 200.
+
+Follow-up checks: a new test proves that ToolEnv.manage.redact (link secret, API keys) runs on memory.read_turn and memory.export_invocations files. ManageReader.redact does not raise before start; the secret list is then empty. Agent IDs are always new uuid4 values (agents/store.py create_agent), so a removed ID never comes back and Workspaces._removed needs no reset. Design 13.5 now says that the entry limit bounds the walk cost only for content that the app writes: os.fwalk reads each folder as a whole, so a folder that the sandbox fills stays a task-36 concern (N5). Private helpers of AgentWorkspace changed (task-36 merge note): _open_parent(path) returns (fd, name, root_dev) and has no create flag; writes use _open_existing and _store_sync; reads use _open_file; _usage uses _scan; reads and listing() no longer create the root.
 <!-- SECTION:NOTES:END -->
 
 ## Comments
@@ -95,5 +97,5 @@ Proposed follow-ups (not created): 1. Confirm the Supervisor backup_exclude patt
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Each agent now has one analysis workspace under the app data folder, with a quota from the definition or the workspace_quota_mb setting. Seven data tools take an optional output_file: the tool writes its full, scope-filtered result as CSV or JSON (knowledge.read copies the item as it is) and returns only a summary. The new memory.export_invocations exports the agent's own invocations. The workspace tool group lists, reads (clipped), copies and deletes files, and saves a text file to a read_write store, under the knowledge approval rules. Path rules refuse absolute paths, '..' and every symlink, with O_NOFOLLOW on each step. The management UI has a Workspace tab to delete files or clear the workspace. Deleting an agent removes its workspace, and backups leave workspaces out. The same folder is available as a pydantic_ai Workspace for TASK-36 and TASK-37. Verified with mise run check, 48 new workspace tests, 33 new out-of-scope cases, and screenshots. Open: confirm the Supervisor backup_exclude glob syntax; Parquet not added.
+Each agent now has one analysis workspace under the app data folder, with a quota from the definition or the workspace_quota_mb setting. Seven data tools take an optional output_file: the tool writes its full, scope-filtered result as CSV or JSON (knowledge.read copies the item as it is) and returns only a summary. The new memory.export_invocations exports the agent's own invocations. The workspace tool group lists, reads (clipped), copies and deletes files, and saves a text file to a read_write store, under the knowledge approval rules. Path rules refuse absolute paths, '..' and every symlink, with O_NOFOLLOW on each step. The management UI has a Workspace tab to delete files or clear the workspace. Deleting an agent removes its workspace, and backups leave workspaces out. The same folder is available as a pydantic_ai Workspace for TASK-36 and TASK-37. Verified with mise run check, 48 new workspace tests, 33 new out-of-scope cases, and screenshots. Review fixes (branch task-35-fix): reads refuse hard links and other file systems; save_to_store binds the approved content (approval_stale on a change); left-over temp files do not count and are removed; a workspace_max_entries setting limits entries; no write recreates the folder of a deleted agent; copy works in parts; the export query reads only the selected invocations; full exports are redacted; the read offset has a bound. Verified with 20 new regression tests and mise run check. Open: confirm the Supervisor backup_exclude glob syntax (N1); Parquet not added; N4 and N5 belong to TASK-36.
 <!-- SECTION:FINAL_SUMMARY:END -->
