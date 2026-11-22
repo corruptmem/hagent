@@ -1,11 +1,11 @@
 ---
 id: TASK-41
 title: Expose last_reported of HA states to agents
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-22 12:52'
-updated_date: '2026-11-22 13:12'
+updated_date: '2026-11-22 13:31'
 labels:
   - feature
 dependencies: []
@@ -69,5 +69,5 @@ Proposed follow-ups (not created). 1: Forward state_reported events through the 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Added last_reported to the HA state cache, ha.get_state, ha.find_entities, rule templates and the prompt (new 'Input times' line; inputs unchanged). HA Core refuses a WebSocket subscription to state_reported, so the cache refreshes last_reported from get_states every 60 s (states.report_refresh_seconds) instead; report_event handles state_reported payloads for a future source. docs/api.md ('HA state times') and docs/design.md 13.2 describe the three times. Verified with new fake-HA tests and mise run check. AC1 open: live state_reported events cannot reach the app; follow-up proposed: forward state_reported through the integration link, coalesced.
+hagent keeps HA last_reported in the state cache from the initial load, state_changed events and a periodic get_states refresh (states.report_refresh_seconds, default 300 s, 0 off; HA refuses unfiltered state_reported subscriptions). ha.get_state, ha.find_entities, an Input times prompt line and rule templates expose it; agents are told it can lag by one refresh interval. The refresh never changes states or triggers subscriptions. Reviewed with task-40.
 <!-- SECTION:FINAL_SUMMARY:END -->

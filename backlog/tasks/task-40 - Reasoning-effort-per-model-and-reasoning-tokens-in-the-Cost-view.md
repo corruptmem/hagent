@@ -1,11 +1,11 @@
 ---
 id: TASK-40
 title: Reasoning effort per model and reasoning tokens in the Cost view
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-22 12:48'
-updated_date: '2026-11-22 13:28'
+updated_date: '2026-11-22 13:31'
 labels:
   - feature
 dependencies: []
@@ -57,6 +57,8 @@ Verified: models are not in the epoch base parts (turns/prompt.py BaseParts.hash
 AC evidence: AC1 test_agents_api::test_reasoning_effort_is_validated (values, decision rejection, schema enum) plus docs/api.md and docs/design.md. AC2 test_providers_reasoning.py (OpenAI reasoning.effort, OpenRouter reasoning object, unset sends no effort for 5 models, non-reasoning model). AC3 test_turns::test_each_turn_kind_sends_the_effort_of_its_model (chat, review, summary through RetryingChatModels) and test_inspect::test_a_trace_shows_the_reasoning_effort_of_each_call. AC4 AgentEditor.test 'sets the reasoning effort of each model', help.test completeness (models.chat.reasoning_effort) and the summary/review help case. AC5 Others.test 'shows reasoning tokens next to output tokens by agent and by day'. AC6 test_agents_api::test_a_definition_from_before_reasoning_effort_loads_and_saves_unchanged; no stored-definition migration. mise run check passes after git merge impl2 (1753 app, 53 integration, 216 frontend tests).
 
 Review fixes (lead review of task-40 and task-41): L1 states.report_refresh_seconds is validated in StatesConfig (a number, not bool; 0 = off, else at least 10), and is in hagent/config.yaml with translations and DOCS.md. L2 the default refresh is now 300 s. N2 a failing refresh logs a warning on failures 1, 2, 4, 8 and so on, and logs the recovery once. N4 the ha.get_state description and the Input times line say that last_reported can be one refresh interval late (static text, 5 minutes by default). L3 the trace column and the API docs say 'requested effort'; the effort after the mapping is not recorded. N3 'Set' on the summary or review model copies the chat effort. mise run check passes (1776 app, 53 integration, 216 frontend tests).
+
+Lead: independent review (review-40-41) found 0 high, 0 medium, 4 low, 5 notes; L1, L2, L3, N2, N3, N4 fixed (1deb3d3, 35a0df8); L4 (save-time warning for OpenRouter models without reasoning) and N5 (budget reservation vs reasoning tokens) deferred as proposals. Upgrade check on a copy of the live 0.3.1 database (18323 rows): migrations 1130, 1131, 1140 applied, counts unchanged, fk and integrity ok. Lead re-ran mise run check (app 1776 passed, 5 skipped; frontend 216; integration 43+10) and mise run smoke-app (passed).
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
