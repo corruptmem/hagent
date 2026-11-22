@@ -10,6 +10,7 @@ import {
   catalogQuery,
   defaultsQuery,
   keys,
+  schedulesQuery,
   storesQuery,
 } from "../api/queries";
 import type { Agent, AgentDefinition } from "../api/types";
@@ -79,6 +80,14 @@ function Editor({ initial, defaults, agent, onReload }: EditorProps) {
   const storeList = useQuery(storesQuery());
   // The prompt texts that apply when the definition sets none.
   const newAgentDefaults = useQuery(defaultsQuery());
+  // The saved review schedule and next review of an existing agent.
+  const schedules = useQuery({
+    ...schedulesQuery(agent?.id ?? ""),
+    enabled: agent !== null,
+  });
+  const savedReview = schedules.data?.review_schedules?.find(
+    (r) => r.agent_id === agent?.id,
+  );
   const stores = storeList.isError
     ? undefined
     : (storeList.data ?? []).map((s) => ({
@@ -233,6 +242,7 @@ function Editor({ initial, defaults, agent, onReload }: EditorProps) {
           options={pickerOptions(catalog.data)}
           privateStore={agent?.private_store ?? null}
           inheritedPrompts={newAgentDefaults.data?.prompts}
+          nextReview={savedReview}
           {...(stores ? { stores } : {})}
           {...(cacheLifetimes.data
             ? { cacheLifetimes: cacheLifetimes.data }

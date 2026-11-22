@@ -184,6 +184,10 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     tools.agent_state = scheduler.state_store
     scheduler.state_store.rules = rules.agent_state
     tools.calls = scheduler.calls
+    # The flexible review schedule (task-43): the review tools, and the
+    # hook before each review turn.
+    tools.reviews = scheduler
+    router.review_hook = scheduler.review_started
 
     async def agent_cost(agent_id: str) -> tuple[Decimal, Decimal]:
         state = await providers.meter.budget_state(agent_id)
@@ -200,7 +204,11 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # invocations change events from the router listeners. Its responses
     # never hold an API key or the link secret.
     inspect_area = InspectComponent(
-        http.events, tools=tools, router=router, secrets=inspect_secrets
+        http.events,
+        tools=tools,
+        router=router,
+        secrets=inspect_secrets,
+        reviews=scheduler.review_schedules,
     )
     http.add_routes(inspect_area.routes())
     # The chat screen: real chat turns through the router, a review and a

@@ -480,6 +480,35 @@ RULE_CASES = [
         setup="other_owner",
     ),
     Case("self.backtest_rule", {"rule_id": "r1"}, "tool_off"),
+    # Task-43: the review tools. The agent ID comes from the invocation, so
+    # an argument cannot name another agent. Mode cron or reviews off
+    # refuse a move before the store.
+    Case(
+        "self.set_next_review",
+        {"delay_seconds": 3600},
+        "not_flexible",
+        {"tools__self": True},
+    ),
+    Case(
+        "self.set_next_review",
+        {"delay_seconds": 3600},
+        "reviews_off",
+        {"tools__self": True, "review": {"enabled": False, "mode": "flexible"}},
+    ),
+    Case(
+        "self.set_next_review",
+        {"delay_seconds": 3600, "agent_id": OTHER_STORE},
+        "invalid_arguments",
+        {"tools__self": True, "review": {"mode": "flexible"}},
+    ),
+    Case("self.set_next_review", {"delay_seconds": 3600}, "tool_off"),
+    Case(
+        "self.get_next_review",
+        {"agent_id": OTHER_STORE},
+        "invalid_arguments",
+        {"tools__self": True},
+    ),
+    Case("self.get_next_review", {}, "tool_off"),
     # Task-42: the rule state and the template test of another agent's rule
     # or invocation never reach the store.
     Case(
@@ -959,6 +988,7 @@ FILTER_TOOLS = {
     "self.list": "test_memory_and_self_use_the_invocation_agent",
     "workspace.list": "test_workspace_list_uses_the_invocation_agent",
     "workspace.clear": "test_workspace_clear_uses_the_invocation_agent",
+    "self.get_next_review": "test_review_tools_use_the_invocation_agent",
 }
 NOT_SCOPE_CODES = {"tool_off", "invalid_arguments", "unknown_tool"}
 # Tools whose whole scope is their group: "tool_off" is their scope denial.
@@ -1256,6 +1286,36 @@ async def test_memory_and_self_use_the_invocation_agent(h: Harness) -> None:
     assert (await h.call(agent, "self.delete", {"kind": "rule", "item_id": "r1"})).ok
     agent_ids = {call[1] for call in h.store_calls()}
     assert agent_ids == {agent.id}
+
+
+async def test_review_tools_use_the_invocation_agent(h: Harness) -> None:
+    """Task-43: the review tools read and move the invocation agent only."""
+    agent = await h.agent(tools__self=True, review={"mode": "flexible"})
+    h.reset()
+    read = await h.call(agent, "self.get_next_review", {})
+    assert read.ok, read.error
+    moved = await h.call(
+        agent,
+        "self.set_next_review",
+        {"at": "2026-12-01T10:00:00+00:00", "note": "check the heating"},
+    )
+    assert moved.ok, moved.error
+    assert h.reviews.calls == [
+        ("next_review", agent.id),
+        ("set_next_review", agent.id, None, "2026-12-01T10:00:00+00:00"),
+    ]
+    # Exactly one of delay_seconds and at.
+    both = await h.call(
+        agent, "self.set_next_review", {"delay_seconds": 60, "at": "2026-12-01"}
+    )
+    assert both.error_code == "invalid_arguments"
+    # A test invocation records the move but does not make it.
+    h.reset()
+    dry = await h.call(
+        agent, "self.set_next_review", {"delay_seconds": 3600}, dry_run=True
+    )
+    assert dry.ok
+    assert h.reviews.calls == []
 
 
 async def test_workspace_list_uses_the_invocation_agent(h: Harness) -> None:

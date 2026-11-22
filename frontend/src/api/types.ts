@@ -85,6 +85,8 @@ export type ResultType = "none" | "text" | "structured";
 export type RetrievalMode = "off" | "assist" | "all";
 export type ConcurrencyMode = "queued" | "single" | "restart" | "parallel";
 export type FallbackMode = "last_result" | "fixed" | "no_change" | "error";
+/** The review mode (design section 14, task-43). */
+export type ReviewMode = "cron" | "flexible";
 
 export interface AgentDefinition {
   name: string;
@@ -125,7 +127,15 @@ export interface AgentDefinition {
     max_schedules: number;
     debounce_seconds: number;
   };
-  review: { enabled: boolean; cron: string; prompt: string | null };
+  review: {
+    enabled: boolean;
+    mode: ReviewMode;
+    cron: string;
+    default_interval_seconds: number;
+    min_interval_seconds: number;
+    max_interval_seconds: number;
+    prompt: string | null;
+  };
   summary: { instructions: string | null };
   /** quota_mb null: the workspace_quota_mb setting. */
   workspace: { quota_mb: number | null };
@@ -851,9 +861,30 @@ export interface ScheduleItem {
   } | null;
 }
 
+/** The review schedule of one agent and its next review (task-43). */
+export interface ReviewSchedule {
+  agent_id: string;
+  enabled: boolean;
+  mode: ReviewMode;
+  next_review_at: string | null;
+  cron?: string;
+  default_interval_seconds?: number;
+  min_interval_seconds?: number;
+  max_interval_seconds?: number;
+  /** default: the last review plus the default; agent: the agent set it. */
+  reason?: "default" | "agent";
+  set_at?: string;
+  /** The last review that fired, started or was skipped. */
+  last_review_at?: string;
+  /** The last review plus the maximum interval: no next review is later. */
+  latest_at?: string;
+  brief?: { note?: string; data?: unknown } | null;
+}
+
 export interface Schedules {
   items: ScheduleItem[];
   reviews: (ScheduleRun & { agent_id: string })[];
+  review_schedules?: ReviewSchedule[];
 }
 
 export interface CostTotals extends BilledTokens {

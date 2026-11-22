@@ -77,7 +77,11 @@
     },
     "review": {
       "enabled": true,
+      "mode": "cron",
       "cron": "0 4 * * *",
+      "default_interval_seconds": 86400,
+      "min_interval_seconds": 3600,
+      "max_interval_seconds": 259200,
       "prompt": null
     },
     "summary": {
