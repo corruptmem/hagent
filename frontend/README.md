@@ -93,6 +93,21 @@ To test the build with the app, run `npm run build`. The app serves
   `api/approvals/{id}/answer`, with the decision alone. The app takes the
   approver from the Ingress header. The card enables Accept and Reject
   only when `can_answer` of `api/approvals` is true.
+- The invocation log (`Invocations`) keeps a fixed end time: `now` of
+  the app when the first page loaded, never the browser clock. Its query
+  key (`invocation-log`) is not below `inspect`, so a change event does
+  not load every page again. The query for the invocations after the end
+  time is below `inspect`. The summary (`invocation-summary`) is not: it
+  loads again after an event at most every 10 seconds. After a failed
+  page, only the Load more button tries again. While the log shows only its
+  first page and is at the top, each change event loads that page again
+  from now: new invocations show, and a running invocation shows its end.
+  Else a button shows the new invocations and scrolls to the top. The
+  list renders only the rows in view (`VirtualList`, fixed row height).
+- The trace side panel uses `Trace` with `compact`: the tool calls, each
+  large result and the provider call tables open only on request
+  (`LazyDetails`). At 720 px wide or less, the panel fills the screen and
+  the list hides.
 - The chat loads the newest timeline page (the **head page**) with a key
   below `inspect`, so the `invocations` change events update it. The
   `approvals` events update it too. While a message is queued, running
@@ -147,26 +162,6 @@ conventional chat (task-44).
   no live region, because the virtual list mounts rows again on scroll.
 - jsdom has no layout. `src/test/layout.ts` gives the chat scroll box
   and its rows sizes in tests, and keeps `scrollTop` and `scrollTo`.
-
-- The invocation log (`Invocations`) keeps a fixed end time: `now` of
-  the app when the first page loaded, never the browser clock. Its query
-  key (`invocation-log`) is not below `inspect`, so a change event does
-  not load every page again. The query for the invocations after the end
-  time is below `inspect`. The summary (`invocation-summary`) is not: it
-  loads again after an event at most every 10 seconds. After a failed
-  page, only the Load more button tries again. While the log shows only its
-  first page and is at the top, each change event loads that page again
-  from now: new invocations show, and a running invocation shows its end.
-  Else a button shows the new invocations and scrolls to the top. The list renders only the rows in view
-  (`VirtualList`, fixed row height).
-- The trace side panel uses `Trace` with `compact`: the tool calls, each
-  large result and the provider call tables open only on request
-  (`LazyDetails`). At 720 px wide or less, the panel fills the screen and
-  the list hides.
-- The chat query keys are below `inspect`, so the `invocations` change
-  events update the chat. The `approvals` events update it too. While a
-  message is queued, running or waits for approval, the chat also polls
-  every 2 seconds.
 
 ## Defaults and reset
 

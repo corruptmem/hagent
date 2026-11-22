@@ -15,7 +15,13 @@ import { ErrorMessage } from "../../components/ErrorMessage";
 import { Markdown } from "../../components/Markdown";
 import { cutMarkdown, cutText } from "../../components/markdownText";
 import { ShowMore } from "../../components/ShowMore";
-import { Card, CodeBlock, StatusChip, statusTone } from "../../components/ui";
+import {
+  Card,
+  CodeBlock,
+  LazyDetails,
+  StatusChip,
+  statusTone,
+} from "../../components/ui";
 import { NOTES } from "../../help";
 import { InvocationLink } from "../inspect/common";
 import { formatUsd, when } from "../inspect/format";
@@ -52,33 +58,9 @@ function EntryRow({ agentId, entry }: { agentId: string; entry: ChatEntry }) {
  */
 export const EntryView = memo(EntryRow);
 
-/**
- * A `details` element that renders its content only while it is open.
- * A closed entry therefore costs only its summary line.
- */
-function Disclosure({
-  summary,
-  className,
-  children,
-}: {
-  summary: ReactNode;
-  className?: string;
-  children: () => ReactNode;
-}) {
-  const [open, setOpen] = useState(false);
-  return (
-    <details
-      className={className}
-      open={open}
-      onToggle={(e) => {
-        setOpen(e.currentTarget.open);
-      }}
-    >
-      <summary>{summary}</summary>
-      {open ? children() : null}
-    </details>
-  );
-}
+// A closed entry costs only its summary line: the shared LazyDetails
+// renders the content only while it is open.
+const Disclosure = LazyDetails;
 
 /** A person's message (right) and the agent reply (left). */
 function MessageRow({
