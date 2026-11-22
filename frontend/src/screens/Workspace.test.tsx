@@ -581,6 +581,36 @@ describe("workspace explorer: preview", () => {
   });
 });
 
+describe("workspace explorer: copy fallback", () => {
+  it("shows the path in a field when the browser refuses to copy", async () => {
+    // Plain http has no clipboard API.
+    const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", {
+      value: undefined,
+      configurable: true,
+    });
+    try {
+      withFiles(SMALL);
+      renderApp(`/agents/${AGENT_ID}/workspace?file=readme.txt`);
+      const region = await screen.findByRole("region", {
+        name: "Preview of readme.txt",
+      });
+      await userEvent.click(
+        within(region).getByRole("button", { name: "Copy path" }),
+      );
+      expect(
+        await within(region).findByText(/does not let the app copy/),
+      ).toBeInTheDocument();
+      expect(
+        within(region).getByRole("textbox", { name: "Workspace path" }),
+      ).toHaveValue("readme.txt");
+    } finally {
+      if (original) Object.defineProperty(navigator, "clipboard", original);
+      else delete (navigator as { clipboard?: unknown }).clipboard;
+    }
+  });
+});
+
 describe("workspace explorer: delete", () => {
   it("deletes the previewed file after a confirmation and closes the preview", async () => {
     const { api } = withFiles(SMALL);
