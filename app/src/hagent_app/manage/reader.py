@@ -30,7 +30,6 @@ A handle is resolved when a tool runs. A service that is not running gives
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import sqlite3
 from collections.abc import Callable, Mapping
@@ -43,7 +42,6 @@ from hagent_app.backtest import store as backtest_store
 from hagent_app.inspection import queries
 from hagent_app.inspection.api import cost_since, redact_secrets_text
 from hagent_app.link.secret import load_or_create_secret
-from hagent_app.providers.config import PROVIDERS
 from hagent_app.scheduler.redact import redact as redact_approval_ids
 from hagent_app.settings.api import settings_view
 from hagent_app.tools.base import ToolUnavailableError
@@ -106,13 +104,9 @@ class ManageComponent:
     # ---------------------------------------------------------- helpers
 
     def secrets(self) -> list[str]:
-        """The secret values that ``redact`` replaces."""
-        values = [self._link_secret]
-        with contextlib.suppress(RuntimeError):
-            for provider in PROVIDERS:
-                key = self._settings.keys.key(provider)
-                if key:
-                    values.append(key.reveal())
+        """The secret values that ``redact`` replaces: the link secret, the
+        HA access token and every API key, also a shadowed fallback key."""
+        values = [self._link_secret, *self._settings.secret_values()]
         return [v for v in values if v]
 
     def redact(self, data: Any) -> Any:

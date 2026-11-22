@@ -10,7 +10,6 @@ To add a component, add it to ``default_components``. See ``app/README.md``.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 import sqlite3
 import uuid
@@ -81,7 +80,6 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         ManageWriterComponent,
     )
     from hagent_app.providers import ProvidersComponent  # noqa: PLC0415 - import cycle
-    from hagent_app.providers.config import PROVIDERS  # noqa: PLC0415 - import cycle
     from hagent_app.router import (  # noqa: PLC0415 - import cycle
         RetryingChatModels,
         RouterComponent,
@@ -89,9 +87,6 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     from hagent_app.rules import RulesComponent  # noqa: PLC0415 - import cycle
     from hagent_app.scheduler import SchedulerComponent  # noqa: PLC0415 - import cycle
     from hagent_app.settings import SettingsComponent  # noqa: PLC0415 - import cycle
-    from hagent_app.settings.component import (  # noqa: PLC0415 - import cycle
-        SettingsNotStartedError,
-    )
     from hagent_app.turns import TurnsComponent  # noqa: PLC0415 - import cycle
 
     http = HttpServer()
@@ -161,13 +156,8 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     http.add_routes(link.routes())
 
     def inspect_secrets() -> list[str]:
-        values = [link.secret]
-        with contextlib.suppress(SettingsNotStartedError):
-            for provider in PROVIDERS:
-                key = settings.keys.key(provider)
-                if key:
-                    values.append(key.reveal())
-        return values
+        # The link secret, the HA access token and every API key.
+        return [link.secret, *settings.secret_values()]
 
     # The inspect area reads the tables of other areas and publishes the
     # invocations change events from the router listeners. Its responses

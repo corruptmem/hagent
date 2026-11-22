@@ -53,6 +53,8 @@ from helpers.wait import wait_until
 
 APPROVER = "a" * 32
 UNKNOWN = "0" * 32
+FALLBACK_KEY = "sk-fallback-" + "f" * 30
+STORED_KEY = "sk-stored-" + "s" * 30
 RULE = {
     "name": "probe",
     "match": "{{ true }}",
@@ -141,7 +143,11 @@ async def running(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Running]:
         ha_token=fake_ha.token,
         data_dir=tmp_path,
         port=0,
-        options={"approvals": {"approvers": [APPROVER], "timeout_seconds": 5}},
+        options={
+            "approvals": {"approvers": [APPROVER], "timeout_seconds": 5},
+            # A fallback key that the stored key of a test can shadow.
+            "providers": {"openai_api_key": FALLBACK_KEY},
+        },
     )
     components = default_components()
     app = App(config, components)
@@ -1224,3 +1230,32 @@ async def test_create_agent_diff_shows_each_schema_key(running: Running) -> None
     assert row == {"path": "result.schema", "old": None, "new": schema}
     await running.answer(record, "reject")
     await task
+
+
+# ------------------------------------------- review L3: secrets in reads
+
+
+async def test_reads_redact_the_ha_token_and_a_shadowed_key(
+    running: Running, fake_ha: FakeHA
+) -> None:
+    admin = await running.admin()
+    # The stored key shadows the fallback key of the options.
+    await running.settings.service().set_key("openai", STORED_KEY)
+    assert running.settings.keys.key("openai").reveal() == STORED_KEY  # type: ignore[union-attr]
+    knowledge = running.knowledge.service()
+    store = await knowledge.create_store("notes", "", None)
+    text = f"token: {fake_ha.token}\nold key: {FALLBACK_KEY}\nkey: {STORED_KEY}\n"
+    await knowledge.put_file(store["id"], "secrets.md", text, None)
+    for tool, args in (
+        ("manage.read_text", {"store_id": store["id"], "path": "secrets.md"}),
+        ("manage.read_item", {"store_id": store["id"], "path": "secrets.md"}),
+    ):
+        result = await running.call(admin, tool, args)
+        assert result.ok, result.error
+        dumped = json.dumps(result.data)
+        for secret in (fake_ha.token, FALLBACK_KEY, STORED_KEY):
+            assert secret not in dumped, (tool, secret)
+        assert "[redacted]" in dumped
+    # Inspect uses the same list.
+    values = running.settings.secret_values()
+    assert {fake_ha.token, FALLBACK_KEY, STORED_KEY} <= set(values)

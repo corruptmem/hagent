@@ -96,6 +96,20 @@ class SettingsKeySource:
             return None, None
         return fallback
 
+    def all_values(self) -> list[str]:
+        """Every key value that the app knows: the stored keys and each
+        fallback key, also one that a stored key shadows. Redaction of
+        read results replaces each of them (task-31.2 review L3)."""
+        values = []
+        for provider in ("openai", "openrouter"):
+            stored = self._settings.key(provider)
+            if stored:
+                values.append(stored.reveal())
+            fallback = self._fallback.get(provider)
+            if fallback is not None and fallback[1]:
+                values.append(fallback[1].reveal())
+        return [v for v in values if v]
+
     def default_source(self, provider: Provider) -> KeySourceName | None:
         """The source that the app uses when the settings hold no key."""
         fallback = self._fallback.get(provider)
