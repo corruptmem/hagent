@@ -3,9 +3,11 @@ id: TASK-48
 title: >-
   Collapse tool results early within a turn to keep the context small and
   cacheable
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-11-22 20:36'
+updated_date: '2026-11-22 20:41'
 labels:
   - feature
 dependencies: []
@@ -27,3 +29,14 @@ A long agent turn (a review can make 60-90 model requests) re-sends every earlie
 - [ ] #4 The turn trace and memory.read_turn still show the full results; only the provider request is compacted; compaction across turns (history epochs) is unchanged
 - [ ] #5 A test with a fake provider shows a large drop in sent and cache-written tokens for a multi-step turn, and that the model can still re-read a collapsed result through workspace.read
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Definition: add tool_results.collapse (default true) and tool_results.keep_full (default 1, 1 to 50). Update the defaults fixture, types.ts, DefinitionForm, help.ts, docs/api.md and docs/design.md.
+2. New module turns/collapse.py: a per-turn ledger (tool_call_id -> original text, compact text) and a ToolResultCollapse capability. Its before_model_request replaces each tool result outside the newest N results (and never in the newest request) with a compact form, once. It writes the result back to the run history (like ClearToolResults), so the compact form never changes and TieredCompaction measures the compacted size. It builds new message objects and never mutates parts in place.
+3. The compact form is a pure function of the tool name, the sorted short arguments, ok or the error code, the result size, the workspace path with the read hint, and the summary block that the reducer recorded (same marker), else a bounded head. A result whose compact form is not shorter stays as it is.
+4. ResultReducer records per call the path, the summary block and the error code for the ledger.
+5. Runner: put the capability ahead of TieredCompaction when collapse is on. In _finish, restore the full results into a copy of the messages for messages_json, so the trace keeps full results. turn_tool_calls (read_turn) is unchanged.
+6. Tests: fake provider records request bodies; prefix property with N=1; collapse slot is stable; off restores today's behaviour; parallel calls stay full on their first request; trace keeps full results; re-read through workspace.read; simulated prefix cache reports sent, read and written tokens.
+<!-- SECTION:PLAN:END -->
