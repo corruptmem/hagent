@@ -11,6 +11,8 @@ import type {
   ReasoningEffort,
   ResultType,
   RetrievalMode,
+  ReviewMode,
+  ReviewSchedule,
   StoreRef,
   ValidationIssue,
 } from "../api/types";
@@ -27,6 +29,8 @@ import {
   TextInput,
 } from "./fields";
 import { FormSection } from "./defaults";
+import { ReviewBrief } from "../screens/inspect/reviews";
+import { nextReview, reviewSchedule } from "../screens/inspect/reviewText";
 import { fieldProps, helpId } from "./helpProps";
 import {
   DEFINITION_FIELDS,
@@ -47,6 +51,19 @@ const CONCURRENCY: readonly ConcurrencyMode[] = [
   "restart",
   "parallel",
 ];
+const REVIEW_MODES: readonly ReviewMode[] = ["cron", "flexible"];
+type IntervalPath =
+  | "review.default_interval_seconds"
+  | "review.min_interval_seconds"
+  | "review.max_interval_seconds";
+
+/** The key in the review section of an interval field path. */
+function intervalKey(
+  path: IntervalPath,
+):
+  "default_interval_seconds" | "min_interval_seconds" | "max_interval_seconds" {
+  return path.slice("review.".length) as ReturnType<typeof intervalKey>;
+}
 const FALLBACK: readonly FallbackMode[] = [
   "last_result",
   "fixed",
@@ -209,6 +226,8 @@ interface DefinitionFormProps {
   onJsonValidity: (path: string, valid: boolean) => void;
   /** The prompt texts that apply when the definition sets none. */
   inheritedPrompts?: Prompts | undefined;
+  /** The saved review schedule and next review of the agent (task-43). */
+  nextReview?: ReviewSchedule | undefined;
 }
 
 /** The help module entry of a definition field. */
@@ -229,6 +248,7 @@ export function DefinitionForm({
   cacheLifetimes,
   onJsonValidity,
   inheritedPrompts,
+  nextReview: saved,
 }: DefinitionFormProps) {
   const set = (path: string) => (value: unknown) => {
     onChange(setPath(d, path, value));
@@ -852,7 +872,15 @@ export function DefinitionForm({
 
       <FormSection
         legend={SECTION.scheduling}
-        paths={["scheduling", "review.enabled", "review.cron"]}
+        paths={[
+          "scheduling",
+          "review.enabled",
+          "review.mode",
+          "review.cron",
+          "review.default_interval_seconds",
+          "review.min_interval_seconds",
+          "review.max_interval_seconds",
+        ]}
       >
         <div className="row">
           <Field
@@ -903,6 +931,19 @@ export function DefinitionForm({
           onChange={set("review.enabled")}
         />
         <Field
+          path="review.mode"
+          {...t("review.mode")}
+          issues={is("review.mode")}
+        >
+          <Select
+            path="review.mode"
+            labels={DEFINITION_OPTIONS["review.mode"]}
+            value={d.review.mode}
+            options={REVIEW_MODES}
+            onChange={set("review.mode")}
+          />
+        </Field>
+        <Field
           path="review.cron"
           {...t("review.cron")}
           issues={is("review.cron")}
@@ -911,8 +952,45 @@ export function DefinitionForm({
             path="review.cron"
             value={d.review.cron}
             onChange={set("review.cron")}
+            disabled={d.review.mode !== "cron"}
           />
         </Field>
+        <div className="row">
+          {(
+            [
+              "review.default_interval_seconds",
+              "review.min_interval_seconds",
+              "review.max_interval_seconds",
+            ] as const satisfies readonly IntervalPath[]
+          ).map((path) => (
+            <Field key={path} path={path} {...t(path)} issues={is(path)}>
+              <NumberInput
+                path={path}
+                value={d.review[intervalKey(path)]}
+                min={300}
+                max={2592000}
+                onChange={set(path)}
+                disabled={d.review.mode !== "flexible"}
+              />
+            </Field>
+          ))}
+        </div>
+        {saved ? (
+          <dl className="review-status" aria-label="Saved review schedule">
+            <dt>Saved schedule</dt>
+            <dd>{reviewSchedule(saved)}</dd>
+            <dt>Next review</dt>
+            <dd>{nextReview(saved)}</dd>
+            {saved.mode === "flexible" ? (
+              <>
+                <dt>Brief</dt>
+                <dd>
+                  <ReviewBrief review={saved} />
+                </dd>
+              </>
+            ) : null}
+          </dl>
+        ) : null}
       </FormSection>
 
       <FormSection

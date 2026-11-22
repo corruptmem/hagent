@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.4
+
+- Rule simulation: backtests report coverage and show why cases did not
+  match. A new tool tests one rule template against the current state or a
+  past invocation. A new rule state, shadow, runs a rule next to the agent
+  turn and records agreement, without any effect. Rule coverage (the share
+  of invocations answered by rules) shows in the rule statistics and in
+  Inspect.
+- Flexible review schedule: a definition can set reviews to a default
+  interval with a minimum and a maximum. The agent can move its next review
+  inside the bounds and give it a brief. A review runs at least once per
+  maximum interval. The Schedules tab and the definition editor show the
+  review schedule and the next review.
+- Workspace screen: a file explorer with a folder tree, a sortable folder
+  table, breadcrumbs and a preview of text, Markdown, JSON and CSV files,
+  with download.
+
 ## 0.3.3
 
 - Reasoning effort: the chat, summary and review models of an agent can

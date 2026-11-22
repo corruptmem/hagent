@@ -258,6 +258,49 @@ async def test_a_definition_from_before_reasoning_effort_loads_and_saves_unchang
     assert changed["definition"]["models"]["review"]["reasoning_effort"] == "high"
 
 
+async def test_a_definition_from_before_the_review_mode_saves_unchanged(
+    api: Api,
+) -> None:
+    """Task-43 AC1: a stored cron definition without the flexible fields
+    loads in mode cron, and a save of it adds no version."""
+    agent = await api.create(review={"cron": "30 3 * * *"})
+    old = json.loads(json.dumps(agent["definition"]))
+    for key in (
+        "mode",
+        "default_interval_seconds",
+        "min_interval_seconds",
+        "max_interval_seconds",
+    ):
+        del old["review"][key]
+
+    def store_old(conn: Any) -> None:
+        conn.execute(
+            "UPDATE agent_versions SET definition = ? WHERE agent_id = ?",
+            (json.dumps(old), agent["id"]),
+        )
+
+    await api.ctx.db.run(store_old)
+    status, loaded = await api.call("GET", f"/api/agents/{agent['id']}")
+    assert status == 200
+    assert loaded["definition"]["review"]["mode"] == "cron"
+    assert loaded["definition"]["review"]["cron"] == "30 3 * * *"
+    for body in (old, loaded["definition"]):
+        status, same = await api.call(
+            "PUT",
+            f"/api/agents/{agent['id']}",
+            {"definition": body, "base_version": 1},
+        )
+        assert status == 200, same
+        assert same["version"] == 1
+    status, bad = await api.put(
+        loaded,
+        review__mode="flexible",
+        review__min_interval_seconds=7200,
+        review__default_interval_seconds=3600,
+    )
+    assert status == 422, bad
+
+
 async def test_reasoning_effort_is_validated(api: Api) -> None:
     """Task-40 AC1: provider-neutral values only, and none on the decision
     model. The schema describes the field."""

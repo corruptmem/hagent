@@ -177,6 +177,7 @@ async def scheduler_env(
     scheduler = SchedulerComponent(router, tools, events, clock=clock)
     tools.agent_state = scheduler.state_store
     tools.calls = scheduler.calls
+    tools.reviews = scheduler
     client = HAClient(ha.url, ha.token, backoff_initial=0.05, backoff_max=0.1)
     app = App(config, [tools, scheduler], client=client)
     ctx = await app.start()

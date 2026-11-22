@@ -16,6 +16,7 @@ from aiohttp import web
 from hagent_app.http.errors import ApiError
 from hagent_app.inspection import queries
 from hagent_app.providers.meter import local_now
+from hagent_app.scheduler.redact import redact
 from hagent_app.tools.executor import HA_CHANGE_TOOLS
 
 if TYPE_CHECKING:
@@ -45,6 +46,13 @@ def redact_secrets_text(text: str, secrets: list[str]) -> str:
         if secret:
             text = text.replace(json.dumps(secret)[1:-1], REDACTED)
     return text
+
+
+def _redacted_review(view: dict[str, Any]) -> dict[str, Any]:
+    """A review schedule with the brief redacted as a schedule spec is."""
+    if view.get("brief") is None:
+        return view
+    return {**view, "brief": redact(view["brief"])}
 
 
 def cost_since(days: int) -> str:
@@ -182,7 +190,11 @@ class InspectApi:
         def run(conn: sqlite3.Connection) -> dict[str, Any]:
             return queries.schedules(conn, agent_id)
 
-        return self._json(await self._run(run))
+        data = await self._run(run)
+        source = self._component.reviews
+        schedules = [] if source is None else await source(agent_id)
+        data["review_schedules"] = [_redacted_review(r) for r in schedules]
+        return self._json(data)
 
     async def cost(self, request: web.Request) -> web.Response:
         """Cost totals by agent, day, path and call type."""

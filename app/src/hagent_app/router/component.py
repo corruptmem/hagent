@@ -30,7 +30,7 @@ import contextlib
 import logging
 import uuid
 from collections import deque
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
@@ -117,6 +117,12 @@ def _agent_refusal(agent: Agent, request: InvocationRequest) -> tuple[str, str] 
 type Mode = Literal["queued", "single", "restart", "parallel"]
 type ResultListener = Callable[[InvocationResult], None]
 type ActivityListener = Callable[[str, int], None]
+# The hook before each review turn (task-43): it takes the agent, the
+# turn data and the invocation ID, and returns the changed keys of the turn
+# data, or None.
+type ReviewHook = Callable[
+    [Agent, Mapping[str, Any], str], Awaitable[Mapping[str, Any] | None]
+]
 
 # Stop reasons of an agent turn -> fallback reasons (design section 9.7).
 _REASONS: dict[str, FallbackReason] = {
@@ -256,6 +262,8 @@ class RouterComponent:
         # The outside check of a definition save (task-29: the cache
         # lifetime). A test invocation with a draft runs it too.
         self.definition_check: DefinitionCheck | None = None
+        # The scheduler hook before each review turn (task-43), or None.
+        self.review_hook: ReviewHook | None = None
         self._ctx: AppContext | None = None
         self._reader: AgentReader | None = None
         self._config = RouterConfig()
@@ -696,6 +704,9 @@ class RouterComponent:
         rule_version = outcome.rule_version if outcome else None
         # Why the rule declined or failed, for the trace (design 10.4).
         rule_detail = outcome.detail if outcome else None
+        data = self._turn_data(agent, request)
+        if request.source == "review" and not job.dry_run:
+            data.update(await self._review_started(job, agent, data))
         try:
             turn = await self._turns.run_turn(
                 agent,
@@ -703,7 +714,7 @@ class RouterComponent:
                     source=request.source,
                     inputs=inputs,
                     input_times=input_times,
-                    data=self._turn_data(agent, request),
+                    data=data,
                     invocation_id=job.id,
                     conversation_id=request.conversation_id,
                     result_schema=request.result_schema,
@@ -787,6 +798,31 @@ class RouterComponent:
                 agent.definition, "review_prompt", self.prompt_settings
             ).text
         return data
+
+    async def _review_started(
+        self, job: _Job, agent: Agent, data: Mapping[str, Any]
+    ) -> Mapping[str, Any]:
+        """Run the review hook before a review turn (design section 14).
+
+        The hook runs before the turn and the router waits for it, so a
+        ``self.set_next_review`` call of this turn always comes after it.
+        The changed data also goes into the request of the invocation row,
+        so that Inspect shows it and a replay of the job keeps it. A failed
+        hook does not stop the review.
+        """
+        if self.review_hook is None:
+            return {}
+        try:
+            extra = await self.review_hook(agent, data, job.id) or {}
+        except Exception:
+            _LOG.exception("the review hook failed for agent %s", agent.id)
+            return {}
+        if extra:
+            # The job keeps its request: the router compares it to find a
+            # copy of a queued follow-up.
+            request = replace(job.request, data={**job.request.data, **extra})
+            await self._db().run(lambda c: store.set_request(c, job.id, request))
+        return extra
 
     async def _inputs(
         self, agent: Agent, samples: Mapping[str, State]
