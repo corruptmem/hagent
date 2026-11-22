@@ -6,6 +6,7 @@ export const keys = {
   agents: ["agents"] as const,
   agent: (id: string) => ["agents", id] as const,
   workspaces: ["workspaces"] as const,
+  sandbox: ["sandbox"] as const,
   workspace: (id: string) => ["workspaces", id] as const,
   versions: (id: string) => ["agents", id, "versions"] as const,
   version: (id: string, version: number) =>
@@ -61,6 +62,9 @@ export const agentsQuery = () =>
 
 export const agentQuery = (id: string) =>
   queryOptions({ queryKey: keys.agent(id), queryFn: () => api.getAgent(id) });
+
+export const sandboxQuery = () =>
+  queryOptions({ queryKey: keys.sandbox, queryFn: api.getSandbox });
 
 export const workspaceQuery = (id: string) =>
   queryOptions({

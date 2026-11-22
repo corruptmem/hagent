@@ -56,6 +56,7 @@ const TOOL_GROUPS = [
   "ha",
   "manage",
   "workspace",
+  "sandbox",
 ] as const;
 // The manage tools that change data (task-31.2). Each can need approval
 // alone, for example manage.update_agent.
@@ -350,7 +351,10 @@ export function DefinitionForm({
         </Field>
       </FormSection>
 
-      <FormSection legend={SECTION.tools} paths={["tools", "workspace"]}>
+      <FormSection
+        legend={SECTION.tools}
+        paths={["tools", "workspace", "tool_results", "sandbox"]}
+      >
         <div className="row">
           <Checkbox
             path="tools.self"
@@ -420,6 +424,104 @@ export function DefinitionForm({
               max={1000000}
               placeholder="Settings default"
               onChange={set("tool_results.threshold_chars")}
+            />
+          </Field>
+        </div>
+        <Checkbox
+          path="tools.sandbox"
+          {...c("tools.sandbox")}
+          value={d.tools.sandbox}
+          onChange={set("tools.sandbox")}
+        />
+        <div className="row">
+          <Field
+            path="sandbox.cpu_seconds"
+            {...t("sandbox.cpu_seconds")}
+            issues={is("sandbox.cpu_seconds")}
+          >
+            <OptionalNumberInput
+              path="sandbox.cpu_seconds"
+              value={d.sandbox.cpu_seconds}
+              step={1}
+              min={1}
+              max={3600}
+              placeholder="Settings default"
+              onChange={set("sandbox.cpu_seconds")}
+            />
+          </Field>
+          <Field
+            path="sandbox.wall_seconds"
+            {...t("sandbox.wall_seconds")}
+            issues={is("sandbox.wall_seconds")}
+          >
+            <OptionalNumberInput
+              path="sandbox.wall_seconds"
+              value={d.sandbox.wall_seconds}
+              step={1}
+              min={1}
+              max={3600}
+              placeholder="Settings default"
+              onChange={set("sandbox.wall_seconds")}
+            />
+          </Field>
+          <Field
+            path="sandbox.memory_mb"
+            {...t("sandbox.memory_mb")}
+            issues={is("sandbox.memory_mb")}
+          >
+            <OptionalNumberInput
+              path="sandbox.memory_mb"
+              value={d.sandbox.memory_mb}
+              step={1}
+              min={64}
+              max={65536}
+              placeholder="Settings default"
+              onChange={set("sandbox.memory_mb")}
+            />
+          </Field>
+          <Field
+            path="sandbox.processes"
+            {...t("sandbox.processes")}
+            issues={is("sandbox.processes")}
+          >
+            <OptionalNumberInput
+              path="sandbox.processes"
+              value={d.sandbox.processes}
+              step={1}
+              min={1}
+              max={1024}
+              placeholder="Settings default"
+              onChange={set("sandbox.processes")}
+            />
+          </Field>
+          <Field
+            path="sandbox.output_kb"
+            {...t("sandbox.output_kb")}
+            issues={is("sandbox.output_kb")}
+          >
+            <OptionalNumberInput
+              path="sandbox.output_kb"
+              value={d.sandbox.output_kb}
+              step={1}
+              min={1}
+              max={10240}
+              placeholder="Settings default"
+              onChange={set("sandbox.output_kb")}
+            />
+          </Field>
+          <Field
+            path="sandbox.runs_per_turn"
+            {...t("sandbox.runs_per_turn")}
+            issues={is("sandbox.runs_per_turn")}
+          >
+            <OptionalNumberInput
+              path="sandbox.runs_per_turn"
+              value={d.sandbox.runs_per_turn}
+              step={1}
+              min={1}
+              max={100}
+              placeholder="Settings default"
+              onChange={set("sandbox.runs_per_turn")}
             />
           </Field>
         </div>

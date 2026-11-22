@@ -33,6 +33,7 @@ function makeSettings(
     workspace_quota_mb: null,
     tool_result_threshold_chars: null,
     workspace_max_entries: null,
+    sandbox_limits: null,
   };
   return {
     keys: {
@@ -476,5 +477,85 @@ describe("settings", () => {
       ),
     ).toBeInTheDocument();
     expect(screen.getByLabelText("Other user IDs")).toBeInTheDocument();
+  });
+});
+
+describe("code sandbox settings", () => {
+  const limits = {
+    cpu_seconds: 30,
+    wall_seconds: 60,
+    memory_mb: 1024,
+    processes: 64,
+    output_kb: 32,
+    runs_per_turn: 10,
+  };
+  const status = (available: boolean) => ({
+    available,
+    reason: available ? null : "the program bwrap is missing",
+    checked_at: "2026-11-22T04:00:00+00:00",
+    mode: "isolated_uid",
+    rootfs: "/opt/sandbox-root",
+    limits,
+  });
+
+  it("shows why the sandbox does not work and checks it again", async () => {
+    let probes = 0;
+    const api = settingsApi((call) => {
+      if (call.method === "GET" && call.path === "/api/sandbox")
+        return ok(status(false));
+      if (call.method === "POST" && call.path === "/api/sandbox/probe") {
+        probes += 1;
+        return ok(status(true));
+      }
+      return undefined;
+    });
+    await openSettings();
+    const view = await screen.findByRole("status", { name: "Sandbox status" });
+    await waitFor(() => {
+      expect(view).toHaveTextContent("the program bwrap is missing");
+    });
+    await userEvent.click(
+      screen.getByRole("button", { name: "Check the sandbox again" }),
+    );
+    await waitFor(() => {
+      expect(view).toHaveTextContent("The sandbox works");
+    });
+    expect(probes).toBe(1);
+    expect(api.calls).toContainEqual({
+      method: "POST",
+      path: "/api/sandbox/probe",
+      body: undefined,
+    });
+  });
+
+  it("saves the default limits as one object", async () => {
+    const api = settingsApi((call) => {
+      if (call.method === "GET" && call.path === "/api/settings")
+        return ok(
+          makeSettings({
+            defaults: {
+              ...makeSettings().defaults,
+              sandbox_limits: limits,
+            },
+          }),
+        );
+      if (call.method === "PATCH" && call.path === "/api/settings")
+        return ok(makeSettings());
+      return undefined;
+    });
+    await openSettings();
+    const cpu = screen.getByLabelText("Default CPU time (seconds)");
+    expect(cpu).toHaveAttribute("placeholder", "30");
+    await userEvent.type(cpu, "5");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Save sandbox limits" }),
+    );
+    await waitFor(() => {
+      expect(api.calls).toContainEqual({
+        method: "PATCH",
+        path: "/api/settings",
+        body: { sandbox_limits: { ...limits, cpu_seconds: 5 } },
+      });
+    });
   });
 });

@@ -8,6 +8,7 @@
   "installation_daily_budget_usd",
   "price_overrides",
   "review_prompt",
+  "sandbox_limits",
   "summary_instructions",
   "tool_result_threshold_chars",
   "workspace_max_entries",

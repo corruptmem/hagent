@@ -26,6 +26,7 @@ const EMPTY: SettingValues = {
   workspace_quota_mb: null,
   tool_result_threshold_chars: null,
   workspace_max_entries: null,
+  sandbox_limits: null,
 };
 
 const DEFAULTS: SettingValues = {
@@ -42,6 +43,14 @@ const DEFAULTS: SettingValues = {
   workspace_quota_mb: 100,
   tool_result_threshold_chars: 4000,
   workspace_max_entries: 10000,
+  sandbox_limits: {
+    cpu_seconds: 30,
+    wall_seconds: 60,
+    memory_mb: 1024,
+    processes: 64,
+    output_kb: 32,
+    runs_per_turn: 10,
+  },
 };
 
 function makeSettings(

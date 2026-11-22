@@ -7,6 +7,7 @@ import {
   keys,
   knowledgeSettingsQuery,
   knowledgeStatusQuery,
+  sandboxQuery,
   settingsHistoryQuery,
   settingsQuery,
 } from "../api/queries";
@@ -21,6 +22,7 @@ import {
   type PriceOverride,
   type PromptName,
   type Provider,
+  type SandboxLimits,
   type SettingName,
   type SettingValues,
   type SettingsHistoryEntry,
@@ -103,6 +105,10 @@ export function Settings() {
             ])}
             data={settings.data}
           />
+          <SandboxSettings
+            key={JSON.stringify(settings.data.settings.sandbox_limits)}
+            data={settings.data}
+          />
           <Approvals
             key={JSON.stringify(settings.data.settings.approvals)}
             data={settings.data}
@@ -159,6 +165,7 @@ const SETTING_NAMES: readonly SettingName[] = [
   "workspace_quota_mb",
   "workspace_max_entries",
   "tool_result_threshold_chars",
+  "sandbox_limits",
 ];
 
 /**
@@ -829,6 +836,124 @@ function WorkspaceQuota({ data }: { data: SettingsResponse }) {
         }}
       >
         Save workspace settings
+      </button>
+    </FormSection>
+  );
+}
+
+// ---------------------------------------------------------------- sandbox
+
+const SANDBOX_LIMITS: readonly [keyof SandboxLimits, number, number][] = [
+  ["cpu_seconds", 1, 3600],
+  ["wall_seconds", 1, 3600],
+  ["memory_mb", 64, 65536],
+  ["processes", 1, 1024],
+  ["output_kb", 1, 10240],
+  ["runs_per_turn", 1, 100],
+];
+
+/** The result of the start-up probe of the sandbox, with a new probe. */
+function SandboxStatusView() {
+  const client = useQueryClient();
+  const status = useQuery(sandboxQuery());
+  const probe = useMutation({
+    mutationFn: api.probeSandbox,
+    onSuccess: (data) => {
+      client.setQueryData(keys.sandbox, data);
+    },
+  });
+  const data = status.data;
+  return (
+    <div className="sandbox-status">
+      <p role="status" aria-label="Sandbox status">
+        {data
+          ? data.available
+            ? `The sandbox works (${data.mode === "isolated_uid" ? "one user per workspace" : "same user as the app"}).`
+            : `The sandbox does not work on this system: ${data.reason ?? "unknown reason"}. Agents with the sandbox tool group get this message when they call sandbox.run.`
+          : status.isPending
+            ? "Checking the sandbox."
+            : "The sandbox status is not available."}
+        {data?.checked_at ? ` Checked ${data.checked_at}.` : ""}
+      </p>
+      <ErrorMessage error={probe.error} />
+      <button
+        type="button"
+        disabled={probe.isPending}
+        aria-busy={probe.isPending}
+        onClick={() => {
+          probe.mutate();
+        }}
+      >
+        Check the sandbox again
+      </button>
+    </div>
+  );
+}
+
+function SandboxSettings({ data }: { data: SettingsResponse }) {
+  const patch = usePatch();
+  const stored = data.settings.sandbox_limits;
+  const defaults = data.defaults.sandbox_limits;
+  const [values, setValues] = useState<Record<string, string>>(() =>
+    Object.fromEntries(
+      SANDBOX_LIMITS.map(([name]) => [
+        name,
+        numberText(stored?.[name] ?? null),
+      ]),
+    ),
+  );
+  const save = () => {
+    const entered = SANDBOX_LIMITS.map(([name]) => values[name]?.trim() ?? "");
+    if (entered.every((v) => v === "")) {
+      patch.mutate({ sandbox_limits: null });
+      return;
+    }
+    // A full object: an empty field takes the default value.
+    const next = Object.fromEntries(
+      SANDBOX_LIMITS.map(([name], i) => [
+        name,
+        entered[i] ? Number(entered[i]) : (defaults?.[name] ?? null),
+      ]),
+    ) as unknown as SandboxLimits<number | null>;
+    patch.mutate({ sandbox_limits: next });
+  };
+  return (
+    <FormSection
+      legend={SECTION.sandbox.title}
+      paths={SANDBOX_LIMITS.map(([name]) => `sandbox_limits.${name}`)}
+    >
+      <p className="help">{SECTION.sandbox.intro}</p>
+      <SandboxStatusView />
+      {SANDBOX_LIMITS.map(([name, min, max]) => {
+        const path = `sandbox_limits.${name}`;
+        return (
+          <Field key={name} path={path} {...fieldProps(text(path))}>
+            <input
+              id={path}
+              aria-describedby={helpId(path)}
+              type="number"
+              min={min}
+              max={max}
+              step="1"
+              placeholder={String(defaults?.[name] ?? "")}
+              value={values[name] ?? ""}
+              onChange={(e) => {
+                const value = e.target.value;
+                setValues((old) => ({ ...old, [name]: value }));
+              }}
+            />
+          </Field>
+        );
+      })}
+      <SettingsError error={patch.error} />
+      <button
+        type="button"
+        className="primary"
+        disabled={patch.isPending}
+        aria-busy={patch.isPending}
+        onClick={save}
+      >
+        Save sandbox limits
       </button>
     </FormSection>
   );

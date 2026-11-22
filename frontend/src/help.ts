@@ -123,6 +123,34 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Workspace quota (MiB)",
     help: "The most data that the workspace of the agent can hold. A write that would pass the quota fails and writes nothing. Empty: the default workspace quota of the settings. 1 to 100,000.",
   },
+  "tools.sandbox": {
+    label: "Let the agent run code in a sandbox",
+    help: "On: the agent can run bash and Python scripts in an isolated sandbox with no network. The sandbox has pandas, numpy and scipy. The workspace is the only folder that the code can write, so this needs the workspace. The code cannot read the app data, other workspaces or the app environment. Off: the agent cannot run code. Check the sandbox status in the settings. A change starts a new history epoch.",
+  },
+  "sandbox.cpu_seconds": {
+    label: "CPU time (seconds)",
+    help: "The most CPU time that one sandbox run can use, 1 to 3,600. At the limit the kernel stops the run, and the result names the limit cpu_time. Empty: the default sandbox limit of the settings.",
+  },
+  "sandbox.wall_seconds": {
+    label: "Wall time (seconds)",
+    help: "The most clock time that one sandbox run can take, 1 to 3,600. At the limit the app stops every process of the run, and the result names the limit wall_time. Empty: the default sandbox limit of the settings.",
+  },
+  "sandbox.memory_mb": {
+    label: "Memory (MiB)",
+    help: "The most address space of each sandbox process, 64 to 65,536. A larger allocation fails, for example with MemoryError in Python. The result then names the limit memory. Each run can start several processes, so choose a value for the memory of your host. Empty: the default sandbox limit of the settings.",
+  },
+  "sandbox.processes": {
+    label: "Processes",
+    help: "The most processes of one workspace at a time, 1 to 1,024. A fork after the limit fails, and the result names the limit processes. Empty: the default sandbox limit of the settings.",
+  },
+  "sandbox.output_kb": {
+    label: "Output (KiB)",
+    help: "The most output of stdout and of stderr that the app reads from one run, 1 to 10,240. More output stops the run, and the result names the limit output. Code should write large results to workspace files. Empty: the default sandbox limit of the settings.",
+  },
+  "sandbox.runs_per_turn": {
+    label: "Runs per turn",
+    help: "The most sandbox runs in one agent turn, 1 to 100. Each run also counts as a tool call for the tool call limit of the turn. Empty: the default sandbox limit of the settings.",
+  },
   "tool_results.summaries": {
     label: "Summarise large tool results",
     help: "On: when a tool result is larger than the threshold, the app saves the full result as a file in the workspace of the agent, under tool-results/. The agent receives a summary with the file path, the size and the structure. The summary model writes the summary, and the cost counts against the agent budget. If the budget does not allow it, the app writes a short structural summary itself. Off: the agent receives each result in full, up to the hard limit of the app options. In both cases a tool call can ask for the full result or for the file only.",
@@ -345,6 +373,30 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     label: "Default summary threshold (characters)",
     help: "The summary threshold of each agent whose definition sets none. A tool result larger than this gets a summary, and the full result goes to a file in the workspace of the agent. The hard limit of the app options caps it. Empty: 4,000 characters.",
   },
+  "sandbox_limits.cpu_seconds": {
+    label: "Default CPU time (seconds)",
+    help: "The most CPU time that one sandbox run can use, 1 to 3,600. At the limit the kernel stops the run, and the result names the limit cpu_time. An agent definition can set its own value. Empty: 30.",
+  },
+  "sandbox_limits.wall_seconds": {
+    label: "Default wall time (seconds)",
+    help: "The most clock time that one sandbox run can take, 1 to 3,600. At the limit the app stops every process of the run, and the result names the limit wall_time. An agent definition can set its own value. Empty: 60.",
+  },
+  "sandbox_limits.memory_mb": {
+    label: "Default memory (MiB)",
+    help: "The most address space of each sandbox process, 64 to 65,536. A larger allocation fails, for example with MemoryError in Python. The result then names the limit memory. Each run can start several processes, so choose a value for the memory of your host. An agent definition can set its own value. Empty: 1,024.",
+  },
+  "sandbox_limits.processes": {
+    label: "Default processes",
+    help: "The most processes of one workspace at a time, 1 to 1,024. A fork after the limit fails, and the result names the limit processes. An agent definition can set its own value. Empty: 64.",
+  },
+  "sandbox_limits.output_kb": {
+    label: "Default output (KiB)",
+    help: "The most output of stdout and of stderr that the app reads from one run, 1 to 10,240. More output stops the run, and the result names the limit output. Code should write large results to workspace files. An agent definition can set its own value. Empty: 32.",
+  },
+  "sandbox_limits.runs_per_turn": {
+    label: "Default runs per turn",
+    help: "The most sandbox runs in one agent turn, 1 to 100. Each run also counts as a tool call for the tool call limit of the turn. An agent definition can set its own value. Empty: 10.",
+  },
   workspace_max_entries: {
     label: "Workspace entry limit",
     help: "The maximum number of files and folders in one agent workspace, 100 to 1,000,000. A write that would pass the limit fails and writes nothing. The limit also keeps the size check of each write fast. Empty: 10,000.",
@@ -483,6 +535,11 @@ export const SETTINGS_SECTIONS = {
     title: "Workspaces",
     intro:
       "Each agent has a private folder for data files. The folder is under the app data folder. The app deletes it when you delete the agent. The app also saves the full result of a large tool call there, and gives the agent a summary.",
+  },
+  sandbox: {
+    title: "Code sandbox",
+    intro:
+      "Agents with the sandbox tool group run bash and Python code in an isolated sandbox. The sandbox has no network, sees only the workspace of its agent, and runs as a separate user for each workspace. At start, the app runs one test command in the sandbox. The status shows the result. These limits apply to each agent whose definition sets none.",
   },
   history: {
     title: "Settings history",
