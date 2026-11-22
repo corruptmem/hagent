@@ -507,6 +507,8 @@ export interface InvocationSummary {
   agent_version: number | null;
   rule_id: string | null;
   rule_version: number | null;
+  /** Why the rule declined or failed before the agent turn, or null. */
+  rule_detail?: string | null;
   turn_id: string | null;
   cost_usd: number;
 }
@@ -799,6 +801,8 @@ export interface RuleVersionStats {
   cost_usd: number;
   last_used_at: string | null;
   last_error: string | null;
+  last_decline?: string | null;
+  last_decline_at?: string | null;
   backtest?: {
     runs: number;
     cost_usd: number;

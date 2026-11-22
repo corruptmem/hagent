@@ -6,7 +6,13 @@ import { api } from "../../api/client";
 import { traceQuery } from "../../api/queries";
 import type { TraceTurn } from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
-import { ApprovalLink, InspectListLink, Json, RuleLink } from "./common";
+import {
+  ApprovalLink,
+  InspectListLink,
+  Json,
+  RuleLink,
+  RuleScript,
+} from "./common";
 import { TraceCost } from "./TraceCost";
 import { formatUsd, useAgentNames, when } from "./format";
 import {
@@ -42,7 +48,12 @@ function RuleSpec({
         version {version}
       </h2>
       <ErrorMessage error={spec.error} />
-      {spec.data ? <Json label="Rule spec" value={spec.data.spec} /> : null}
+      {spec.data ? (
+        <>
+          <RuleScript label="Rule script" spec={spec.data.spec} />
+          <Json label="Rule spec" value={spec.data.spec} />
+        </>
+      ) : null}
     </div>
   );
 }
@@ -172,6 +183,11 @@ export function Trace({ invocationId }: { invocationId: string }) {
       <Card title="Inputs">
         <Json label="Request" value={inv.request} />
       </Card>
+      {inv.rule_detail ? (
+        <p className="muted" aria-label="Rule outcome">
+          The rule did not answer: {inv.rule_detail}
+        </p>
+      ) : null}
       {inv.rule_id && inv.rule_version ? (
         <RuleSpec
           agentId={inv.agent_id}

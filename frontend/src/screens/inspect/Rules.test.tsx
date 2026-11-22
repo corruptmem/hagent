@@ -112,6 +112,56 @@ describe("rules", () => {
     );
   });
 
+  it("shows the script of a python rule version read-only", async () => {
+    const script = "import json, sys\nprint(json.dumps({'flow': 40}))\n";
+    rulesApi((call) =>
+      call.path === `${BASE}/${RULE_ID}/versions/1`
+        ? {
+            status: 200,
+            body: {
+              rule_id: RULE_ID,
+              version: 1,
+              spec: {
+                name: "trim",
+                match: "{{ true }}",
+                action: { type: "python", script },
+              },
+            },
+          }
+        : undefined,
+    );
+    renderApp(`/inspect/rules/${AGENT_ID}/${RULE_ID}`);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Spec 1" }),
+    );
+    const block = await screen.findByLabelText("Script of version 1");
+    expect(block.tagName).toBe("PRE");
+    expect(block.textContent).toBe(script);
+    // Read-only: no text field, and the spec shows as JSON too.
+    expect(within(block).queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("textbox", { name: /script/i })).toBeNull();
+    expect(screen.getByLabelText("Spec of version 1")).toHaveTextContent(
+      '"type": "python"',
+    );
+  });
+
+  it("shows no script for a template rule version", async () => {
+    rulesApi((call) =>
+      call.path === `${BASE}/${RULE_ID}/versions/1`
+        ? {
+            status: 200,
+            body: { rule_id: RULE_ID, version: 1, spec: { name: "first try" } },
+          }
+        : undefined,
+    );
+    renderApp(`/inspect/rules/${AGENT_ID}/${RULE_ID}`);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Spec 1" }),
+    );
+    await screen.findByLabelText("Spec of version 1");
+    expect(screen.queryByLabelText("Script of version 1")).toBeNull();
+  });
+
   it("turns a rule off, rolls it back and deletes it", async () => {
     const api = rulesApi((call) => {
       if (call.method === "POST" && call.path.endsWith("/state")) {

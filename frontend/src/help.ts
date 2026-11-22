@@ -125,7 +125,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "tools.sandbox": {
     label: "Let the agent run code in a sandbox",
-    help: "On: the agent can run bash and Python scripts in an isolated sandbox with no network. The sandbox has pandas, numpy and scipy. The workspace is the only folder that the code can write, so this needs the workspace. The code cannot read the app data, other workspaces or the app environment. Off: the agent cannot run code. Check the sandbox status in the settings. A change starts a new history epoch.",
+    help: "On: the agent can run bash and Python scripts in an isolated sandbox with no network. The sandbox has pandas, numpy and scipy. The workspace is the only folder that the code can write, so this needs the workspace. The code cannot read the app data, other workspaces or the app environment. A rule with a python action also needs this. Off: the agent cannot run code, and its python rules decline. Check the sandbox status in the settings. A change starts a new history epoch.",
   },
   "sandbox.cpu_seconds": {
     label: "CPU time (seconds)",

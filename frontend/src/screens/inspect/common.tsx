@@ -202,6 +202,25 @@ export function AgentSelect({
 }
 
 /** JSON data in a block. */
+/** The script of a python rule action, or null (design section 10.8). */
+function pythonScript(spec: unknown): string | null {
+  if (typeof spec !== "object" || spec === null) return null;
+  const action = (spec as { action?: unknown }).action;
+  if (typeof action !== "object" || action === null) return null;
+  const { type, script } = action as { type?: unknown; script?: unknown };
+  return type === "python" && typeof script === "string" ? script : null;
+}
+
+/** The script of a python rule spec, read-only. Nothing for other actions. */
+export function RuleScript({ spec, label }: { spec: unknown; label: string }) {
+  const script = pythonScript(spec);
+  return script === null ? null : (
+    <CodeBlock label={label} variant="content">
+      {script}
+    </CodeBlock>
+  );
+}
+
 export function Json({ value, label }: { value: unknown; label?: string }) {
   return (
     <CodeBlock label={label}>

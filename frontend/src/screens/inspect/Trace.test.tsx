@@ -181,6 +181,45 @@ describe("invocation trace", () => {
     expect(api.calls.some((c) => c.path.includes("/rules/"))).toBe(true);
   });
 
+  it("shows the decline reason and the script of a python rule", async () => {
+    const trace = makeTrace({ turns: [] });
+    trace.invocation = {
+      ...trace.invocation,
+      ...makeInvocation({
+        path: "agent_turn",
+        rule_id: RULE_ID,
+        rule_version: 2,
+        rule_detail: "python: the script timed out (wall_time limit)",
+      }),
+    };
+    fakeApi((call) => {
+      if (call.path === `/api/inspect/invocations/${INV_ID}`) {
+        return { status: 200, body: trace };
+      }
+      if (call.path === `/api/agents/${AGENT_ID}/rules/${RULE_ID}/versions/2`) {
+        return {
+          status: 200,
+          body: {
+            rule_id: RULE_ID,
+            version: 2,
+            spec: {
+              name: "trim",
+              action: { type: "python", script: "print(1)" },
+            },
+          },
+        };
+      }
+      return undefined;
+    });
+    renderApp(`/inspect/invocations/${INV_ID}`);
+    expect(await screen.findByLabelText("Rule outcome")).toHaveTextContent(
+      "python: the script timed out (wall_time limit)",
+    );
+    expect((await screen.findByLabelText("Rule script")).textContent).toBe(
+      "print(1)",
+    );
+  });
+
   it("shows an unknown invocation as an error", async () => {
     fakeApi((call) =>
       call.path.startsWith("/api/inspect/invocations/")

@@ -19,6 +19,7 @@ import {
   InvocationLink,
   Json,
   RuleLink,
+  RuleScript,
 } from "./common";
 import { useAgentFilter, useOpenList } from "./scope";
 import { formatRate, formatUsd, when } from "./format";
@@ -114,7 +115,16 @@ function VersionSpec({
   });
   if (spec.error) return <ErrorMessage error={spec.error} />;
   return spec.data ? (
-    <Json label={`Spec of version ${String(version)}`} value={spec.data.spec} />
+    <>
+      <RuleScript
+        label={`Script of version ${String(version)}`}
+        spec={spec.data.spec}
+      />
+      <Json
+        label={`Spec of version ${String(version)}`}
+        value={spec.data.spec}
+      />
+    </>
   ) : (
     <Loading />
   );
@@ -168,7 +178,7 @@ function Versions({
                 </td>
                 <td>{v.matched}</td>
                 <td>{v.answered}</td>
-                <td>{v.declined}</td>
+                <td title={v.last_decline ?? undefined}>{v.declined}</td>
                 <td>{v.cache_hits}</td>
                 <td title={v.last_error ?? undefined}>{v.errors}</td>
                 <td>{formatUsd(v.cost_usd)}</td>
@@ -344,6 +354,7 @@ export function RuleView({
       />
       <details>
         <summary>Current spec (templates and context)</summary>
+        <RuleScript label="Current script" spec={data.spec} />
         <Json label="Current spec" value={data.spec} />
       </details>
       <h3>Backtests</h3>
