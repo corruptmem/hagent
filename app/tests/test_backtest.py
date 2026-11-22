@@ -1622,3 +1622,53 @@ async def test_the_rule_routes_validate_python_specs(py_env: Env) -> None:
             await api.post(f"{base}/{rule_id}/backtests", json={"version": 1})
         )
         assert (status, body["error"]["code"]) == (422, "invalid_rule")
+
+
+async def test_m1_a_python_backtest_has_a_low_default_case_limit(
+    py_env: Env,
+) -> None:
+    env = py_env
+    agent = await env.agent(**PY_SANDBOX)
+    await _history(env, agent, [("18", 40), ("19", 38), ("20", 36)])
+    rule_id = await env.rule(agent, action={"type": "python", "script": "print(40)"})
+    assert env.backtest.backtester.script_limits() == (50, 120)
+    env.backtest.backtester.script_limits = lambda: (2, 120)
+    result = await env.backtest.backtester.run(agent, rule_id)
+    assert (result["status"], result["matched"], result["max_cases"]) == (
+        "ok",
+        2,
+        2,
+    )
+    # A caller can still ask for more.
+    more = await env.backtest.backtester.run(agent, rule_id, BacktestOptions(limit=3))
+    assert more["matched"] == 3
+
+
+async def test_m1_a_python_backtest_stops_at_its_time_budget(py_env: Env) -> None:
+    env = py_env
+    agent = await env.agent(**PY_SANDBOX)
+    await _history(env, agent, [("18", 40), ("19", 38), ("20", 36)])
+    script = "import time\ntime.sleep(30)\nprint(1)\n"
+    rule_id = await env.rule(
+        agent,
+        action={"type": "python", "script": script, "limits": {"wall_seconds": 60}},
+    )
+    env.backtest.backtester.script_limits = lambda: (50, 1)
+    started = time.monotonic()
+    result = await env.backtest.backtester.run(agent, rule_id)
+    assert time.monotonic() - started < 10
+    assert result["status"] == "time_limit"
+    assert "time budget of 1 s" in result["error"]
+    assert env.h.ha.commands_of("call_service") == []
+    source = env.tools.sandbox
+    assert isinstance(source, SandboxSource)
+    await wait_until(lambda: list(source.sandbox.scratch_root.iterdir()) == [], 5)
+
+
+async def test_m1_template_backtests_have_no_time_budget(env: Env) -> None:
+    agent = await env.agent()
+    await _history(env, agent, [("18", "on")])
+    rule_id = await env.rule(agent)
+    env.backtest.backtester.script_limits = lambda: (1, 0)
+    result = await env.backtest.backtester.run(agent, rule_id)
+    assert result["status"] == "ok"

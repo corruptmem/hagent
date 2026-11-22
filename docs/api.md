@@ -1504,7 +1504,9 @@ The app never writes a key to the log.
     "tool_result_retention_days": null,
     "workspace_max_entries": null,
     "sandbox_limits": null,
-    "sandbox_min_free_disk_mb": null
+    "sandbox_min_free_disk_mb": null,
+    "rule_backtest_cases": null,
+    "rule_backtest_seconds": null
   },
   "defaults": {
     "installation_daily_budget_usd": 5.0,
@@ -1523,6 +1525,8 @@ The app never writes a key to the log.
     "tool_result_retention_days": 7,
     "workspace_max_entries": 10000,
     "sandbox_min_free_disk_mb": 1024,
+    "rule_backtest_cases": 50,
+    "rule_backtest_seconds": 120,
     "sandbox_limits": {"cpu_seconds": 30, "wall_seconds": 60,
                        "memory_mb": 1024, "processes": 8,
                        "run_memory_mb": 4096,
@@ -1562,6 +1566,8 @@ The settings:
 | `workspace_max_entries` | The most entries (files, folders and other entries) of one agent workspace, 100 to 1,000,000. The default is 10,000. |
 | `sandbox_limits` | The limits of the code sandbox, as an object with `cpu_seconds`, `wall_seconds`, `memory_mb`, `processes`, `run_memory_mb`, `output_kb` and `runs_per_turn` (ranges as in the definition). A field that is `null` or missing uses the built-in default. Each value is a ceiling: a definition value can only lower it (see "Code sandbox"). |
 | `sandbox_min_free_disk_mb` | The least free space of the data folder in MiB, 100 to 1,000,000. A sandbox run does not start, and a running one stops, below it. The default is 1024. |
+| `rule_backtest_cases` | The default `limit` of a backtest of a python rule, 1 to 1000. Each case starts one sandbox run. The default is 50. |
+| `rule_backtest_seconds` | The time budget of one backtest of a python rule in seconds, 10 to 3600. At the budget the backtest stops the running case and ends with the status `time_limit`. The default is 120. |
 
 A change takes effect for the next call. It needs no restart.
 
@@ -2076,7 +2082,7 @@ Every field is optional.
 |---|---|---|
 | `version` | the current version | 1 or more. A draft version can run a backtest. |
 | `days` | 7 (option `backtest.default_days`) | 1 to `backtest.max_days` (30). The window ends now. |
-| `limit` | 20 for a decision action (option `backtest.decision_cases`), else 1000 | 1 to `backtest.max_cases` (1000). The most matched invocations. |
+| `limit` | 20 for a decision action (option `backtest.decision_cases`), 50 for a python action (setting `rule_backtest_cases`), else 1000 | 1 to `backtest.max_cases` (1000). The most matched invocations. |
 | `live` | `true` | `false` replays recorded decision answers only. |
 
 The app runs the backtest and answers when it ends. The steps:
@@ -2109,6 +2115,12 @@ Replay rules:
   it sends the request if `live` is true, else it skips the case. Each live
   request counts towards the budget of the agent. When the budget is spent,
   the backtest stops with the status `budget`.
+- Python actions: the script runs in a sandbox scratch folder with the
+  input document of the past invocation (design section 10.8). The whole
+  backtest has a time budget, the `rule_backtest_seconds` setting (120 s).
+  At the budget it stops the running case and ends with the status
+  `time_limit`. These runs do not count towards `runs_per_turn`: the case
+  limit and the time budget bound them.
 - Writes: the backtest checks each rendered write against the scope and
   the approval rules, and records it in the case. A write that fails the
   check makes the case `error`. The backtest never sends a write to HA, and
@@ -2132,8 +2144,9 @@ Response (status 200): a backtest object with its cases.
    "detail": null}]}
 ```
 
-- `status` is `ok`, `budget` (the budget stopped it), `failed` or
-  `cancelled` (the app stopped).
+- `status` is `ok`, `budget` (the budget stopped it), `time_limit` (a
+  python rule backtest reached its time budget), `failed` or `cancelled`
+  (the app stopped). The cases that finished stay in the result.
 - `outcome` is `agreed`, `disagreed`, `no_match`, `declined`, `error` or
   `skipped`. `detail` says why for `declined`, `error` and `skipped`.
 - `agreement_rate` is `agreed / compared`, or `null` when no case was
@@ -2314,7 +2327,9 @@ The token fields are the sums of the provider calls of the invocation:
   version that answered, or that declined or failed before the agent turn.
   Read its spec with "Read a version" in "Rules".
 - `invocation.rule_detail` is the decline reason or the error of that rule,
-  or `null` when the rule answered or no rule matched. For example:
+  or `null` when the rule answered or no rule matched. The app replaces
+  approval action IDs and tags in it with `[redacted]`. An unexpected
+  error has a generic text; the app log has the detail. For example:
   `python: the script exited with code 1: ...`.
 - `tool_calls[].audit` is the audit row of the call, or `null`.
 - `tool_calls[].result` is the full result. `cut` is `true` when the model

@@ -8,16 +8,25 @@ scope use the fake sandbox of ``helpers.tools``.
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 import json
+import os
+import time
 from collections.abc import AsyncIterator
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import pytest
+from hagent_app.inspection import queries
+from hagent_app.router import store as router_store
+from hagent_app.router.models import InvocationRequest, InvocationResult
 from hagent_app.router.retry import RetryPolicy
-from hagent_app.rules import AgentStateStores, RuleEngine, RuleStore
+from hagent_app.router.rules import RuleRequest
+from hagent_app.rules import AgentStateStores, RuleEngine, RuleStore, stage
 from hagent_app.rules.python import (
     MAX_INPUT_BYTES,
     ScriptDeclined,
@@ -26,10 +35,14 @@ from hagent_app.rules.python import (
     script_input,
 )
 from hagent_app.rules.spec import PythonAction, RuleSpec
-from hagent_app.sandbox.service import EffectiveLimits
+from hagent_app.sandbox.component import SandboxComponent
+from hagent_app.sandbox.service import SCRATCH_MAX_AGE_SECONDS, EffectiveLimits, Sandbox
+from hagent_app.settings import SettingsComponent
+from hagent_app.settings.model import SettingsPatch
 from hagent_app.tools import ToolContext, ToolExecutor
 from helpers.sandbox import SandboxSource, probe_or_skip
 from helpers.tools import harness
+from helpers.wait import wait_until
 from pydantic import ValidationError
 from test_rules import Clock, Env, FakeDecisions, _no_sleep, rule_args
 
@@ -415,3 +428,209 @@ async def test_left_over_scratch_folders_go_at_start(tmp_path: Path) -> None:
     assert list(sandbox.scratch_root.iterdir()) == []
     # The symlink target stays: the removal follows no symlink.
     assert (tmp_path / "rootfs").is_dir()
+
+
+# ------------------------------------------------- review fixes (task-38)
+
+
+def test_n5_the_input_document_accepts_only_known_types() -> None:
+    now = datetime(2026, 11, 22, 8, 0, tzinfo=UTC)
+    data = script_input(
+        source="invoke",
+        inputs={},
+        data={"at": now, "day": date(2026, 11, 22), "price": Decimal("0.25")},
+        context={},
+        now=now,
+    )
+    assert json.loads(data)["data"] == {
+        "at": "2026-11-22T08:00:00+00:00",
+        "day": "2026-11-22",
+        "price": 0.25,
+    }
+    for value in (object(), {1, 2}, b"raw", Decimal("NaN")):
+        with pytest.raises(ScriptDeclined, match="no JSON form"):
+            script_input(
+                source="invoke", inputs={}, data={"v": value}, context={}, now=now
+            )
+
+
+async def test_n3_an_unexpected_error_stores_a_generic_text(
+    fake: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def broken(*_args: Any) -> Any:
+        msg = "secret detail of the failure"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(stage, "run_script", broken)
+    agent = await fake.agent(**SANDBOX)
+    rule_id = await fake.rule(agent, action=python("print(1)"))
+    outcome = await fake.invoke(agent)
+    assert outcome.reason == "rule_error"
+    assert outcome.detail is not None
+    assert "secret detail" not in outcome.detail
+    assert "internal error (RuntimeError)" in outcome.detail
+    stats = await fake.store.rule_stats(agent.id, rule_id)
+    assert "secret detail" not in stats["versions"][0]["last_error"]
+    # The log keeps the detail.
+    assert "secret detail of the failure" in caplog.text
+
+
+async def test_n2_decline_reasons_are_redacted(fake: Env) -> None:
+    action_id = "HAGENT_ACCEPT_" + "c" * 32
+    agent = await fake.agent(**SANDBOX)
+    rule_id = await fake.rule(agent, action=python("print(1)"))
+    fake.h.sandbox.scratch_result = {
+        "exit_code": 1,
+        "stdout": "",
+        "stderr": f"leaked {action_id}",
+        "limit": None,
+    }
+    request = InvocationRequest(agent.id, "invoke")
+    await fake.h.db.run(
+        lambda c: router_store.insert(c, "inv-redact", request, status="running")
+    )
+    outcome = await fake.engine.try_rules(RuleRequest("inv-redact", agent, request, {}))
+    assert outcome.detail is not None
+    assert action_id in outcome.detail
+    result = InvocationResult(
+        "inv-redact",
+        agent.id,
+        "ok",
+        path="agent_turn",
+        rule_id=rule_id,
+        rule_version=1,
+        rule_detail=outcome.detail,
+    )
+    await fake.h.db.run(lambda c: router_store.finish(c, result))
+    trace = await fake.h.db.run(lambda c: queries.invocation_trace(c, "inv-redact"))
+    assert trace is not None
+    assert action_id not in trace["invocation"]["rule_detail"]
+    assert "[redacted]" in trace["invocation"]["rule_detail"]
+    [item] = await fake.h.db.run(
+        lambda c: queries.list_invocations(c, queries.InvocationFilter(agent.id))
+    )
+    assert action_id not in item["rule_detail"]
+    stats = await fake.store.rule_stats(agent.id, rule_id)
+    assert action_id not in stats["versions"][0]["last_decline"]
+
+
+async def test_n4_scratch_runs_never_count_and_run_takes_no_count(
+    tmp_path: Path,
+) -> None:
+    sandbox = await probe_or_skip(tmp_path)
+    assert "count" not in inspect.signature(sandbox.run).parameters
+    limits = _limits(processes=4)
+    await sandbox.run_scratch("a" * 32, limits, "python", "print(1)")
+    assert sandbox.runs_in(None) == 0
+
+
+async def test_n1_scratch_runs_of_one_agent_do_not_overlap(tmp_path: Path) -> None:
+    sandbox = await probe_or_skip(tmp_path)
+    script = (
+        "import json, time\nstart = time.time()\ntime.sleep(0.4)\n"
+        "print(json.dumps([start, time.time()]))\n"
+    )
+    limits = _limits()
+    same = await asyncio.gather(
+        sandbox.run_scratch("a" * 32, limits, "python", script),
+        sandbox.run_scratch("a" * 32, limits, "python", script),
+    )
+    (_s1, e1), (s2, _e2) = sorted(json.loads(r["stdout"]) for r in same)
+    assert e1 <= s2
+    # Two agents still run at the same time.
+    other = await asyncio.gather(
+        sandbox.run_scratch("a" * 32, limits, "python", script),
+        sandbox.run_scratch("b" * 32, limits, "python", script),
+    )
+    (_s1, e1), (s2, _e2) = sorted(json.loads(r["stdout"]) for r in other)
+    assert s2 < e1
+
+
+async def test_l1_a_cancelled_run_waits_and_removes_its_folder(
+    tmp_path: Path,
+) -> None:
+    sandbox = await probe_or_skip(tmp_path)
+    script = (
+        "import time\nopen('started', 'w').write('x')\n"
+        "while True:\n    open('f', 'a').write('x')\n    time.sleep(0.01)\n"
+    )
+    task = asyncio.create_task(
+        sandbox.run_scratch("a" * 32, _limits(), "python", script)
+    )
+    root = sandbox.scratch_root
+
+    def started() -> bool:
+        return root.exists() and any((p / "started").exists() for p in root.iterdir())
+
+    await wait_until(started, limit=10)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    # The removal runs shielded; give it its retry time.
+    await wait_until(lambda: list(root.iterdir()) == [], limit=5)
+
+
+def test_l1_the_timer_removes_only_old_scratch_folders(tmp_path: Path) -> None:
+    sandbox = Sandbox(None, tmp_path, allow_same_uid=True)
+    old = sandbox.scratch_root / ("a" * 32 + "-old")
+    new = sandbox.scratch_root / ("a" * 32 + "-new")
+    (old / "sub").mkdir(parents=True)
+    new.mkdir()
+    past = time.time() - SCRATCH_MAX_AGE_SECONDS - 60
+    os.utime(old, (past, past))
+    assert sandbox.clear_scratch(SCRATCH_MAX_AGE_SECONDS) == 1
+    assert [p.name for p in sandbox.scratch_root.iterdir()] == [new.name]
+
+
+async def test_l1_the_component_sweeps_scratch_folders_on_a_timer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sandbox = Sandbox(None, tmp_path, allow_same_uid=True)
+    calls: list[float | None] = []
+
+    def clear(older: float | None = None) -> int:
+        calls.append(older)
+        return 0
+
+    monkeypatch.setattr(sandbox, "clear_scratch", clear)
+    component = SandboxComponent()
+    component.sweep_seconds = 0.01
+    sweeper = asyncio.create_task(component._sweep(sandbox))
+    await wait_until(lambda: len(calls) >= 2, limit=5)
+    sweeper.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await sweeper
+    assert calls[0] == SCRATCH_MAX_AGE_SECONDS
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root removes any folder anyway")
+async def test_l2_a_locked_folder_does_not_stay_in_same_uid_mode(
+    tmp_path: Path,
+) -> None:
+    sandbox = await probe_or_skip(tmp_path)
+    script = (
+        "import os\nos.makedirs('a/b/c')\nopen('a/b/c/f', 'w').write('x')\n"
+        "os.chmod('a/b', 0)\nos.chmod('a', 0o100)\nprint(1)\n"
+    )
+    result = await sandbox.run_scratch("a" * 32, _limits(), "python", script)
+    assert result["exit_code"] == 0, result
+    assert list(sandbox.scratch_root.iterdir()) == []
+
+
+def test_m1_the_backtest_limits_are_settings_with_bounds() -> None:
+    assert (
+        SettingsPatch.model_validate(
+            {"rule_backtest_cases": 10, "rule_backtest_seconds": 60}
+        ).rule_backtest_cases
+        == 10
+    )
+    for bad in (
+        {"rule_backtest_cases": 0},
+        {"rule_backtest_cases": 1001},
+        {"rule_backtest_seconds": 5},
+        {"rule_backtest_seconds": 3601},
+    ):
+        with pytest.raises(ValidationError):
+            SettingsPatch.model_validate(bad)
+    # Before start, the built-in defaults apply.
+    assert SettingsComponent().rule_backtest_limits() == (50, 120)

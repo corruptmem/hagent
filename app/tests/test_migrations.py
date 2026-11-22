@@ -109,3 +109,33 @@ async def test_database_open_runs_migrations(tmp_path: Path) -> None:
         assert db.applied_migrations == []
     finally:
         await db.close()
+
+
+def test_1131_keeps_backtests_and_cases_and_allows_time_limit(
+    tmp_path: Path,
+) -> None:
+    """The rebuild of rule_backtests keeps the cases (ON DELETE CASCADE)."""
+    early = tmp_path / "early"
+    early.mkdir()
+    for item in default_source().iterdir():
+        if item.name.endswith(".sql") and int(item.name[:4]) < 1131:
+            _write(early, item.name, item.read_text())
+    conn = connect(tmp_path / "db.sqlite")
+    migrate(conn, early)
+    conn.execute(
+        "INSERT INTO rule_backtests (id, agent_id, rule_id, version, agent_version,"
+        " status, started_at, since, until) VALUES"
+        " ('b1', 'a', 'r', 1, 1, 'ok', 't', 's', 'u')"
+    )
+    conn.execute(
+        "INSERT INTO rule_backtest_cases (backtest_id, seq, invocation_id,"
+        " invocation_at, outcome) VALUES ('b1', 0, 'i', 't', 'agreed')"
+    )
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute("UPDATE rule_backtests SET status = 'time_limit'")
+    assert migrate(conn) == [1131]
+    assert conn.execute("SELECT COUNT(*) FROM rule_backtest_cases").fetchone()[0] == 1
+    conn.execute("UPDATE rule_backtests SET status = 'time_limit'")
+    # The cascade still works after the rebuild.
+    conn.execute("DELETE FROM rule_backtests WHERE id = 'b1'")
+    assert conn.execute("SELECT COUNT(*) FROM rule_backtest_cases").fetchone()[0] == 0

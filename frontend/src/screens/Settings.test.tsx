@@ -36,6 +36,8 @@ function makeSettings(
     workspace_max_entries: null,
     sandbox_limits: null,
     sandbox_min_free_disk_mb: null,
+    rule_backtest_cases: null,
+    rule_backtest_seconds: null,
   };
   return {
     keys: {
@@ -560,6 +562,50 @@ describe("code sandbox settings", () => {
         body: {
           sandbox_limits: { ...limits, cpu_seconds: 5 },
           sandbox_min_free_disk_mb: null,
+          rule_backtest_cases: null,
+          rule_backtest_seconds: null,
+        },
+      });
+    });
+  });
+
+  it("saves the limits of python rule backtests", async () => {
+    const api = settingsApi((call) => {
+      if (call.method === "GET" && call.path === "/api/settings")
+        return ok(
+          makeSettings({
+            defaults: {
+              ...makeSettings().defaults,
+              rule_backtest_cases: 50,
+              rule_backtest_seconds: 120,
+            },
+          }),
+        );
+      if (call.method === "PATCH" && call.path === "/api/settings")
+        return ok(makeSettings());
+      return undefined;
+    });
+    await openSettings();
+    const cases = screen.getByLabelText("Cases in a python rule backtest");
+    expect(cases).toHaveAttribute("placeholder", "50");
+    const seconds = screen.getByLabelText(
+      "Time budget of a python rule backtest (s)",
+    );
+    expect(seconds).toHaveAttribute("placeholder", "120");
+    await userEvent.type(cases, "10");
+    await userEvent.type(seconds, "60");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Save sandbox limits" }),
+    );
+    await waitFor(() => {
+      expect(api.calls).toContainEqual({
+        method: "PATCH",
+        path: "/api/settings",
+        body: {
+          sandbox_limits: null,
+          sandbox_min_free_disk_mb: null,
+          rule_backtest_cases: 10,
+          rule_backtest_seconds: 60,
         },
       });
     });

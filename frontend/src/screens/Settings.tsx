@@ -110,6 +110,8 @@ export function Settings() {
             key={JSON.stringify([
               settings.data.settings.sandbox_limits,
               settings.data.settings.sandbox_min_free_disk_mb,
+              settings.data.settings.rule_backtest_cases,
+              settings.data.settings.rule_backtest_seconds,
             ])}
             data={settings.data}
           />
@@ -172,6 +174,8 @@ const SETTING_NAMES: readonly SettingName[] = [
   "tool_result_retention_days",
   "sandbox_limits",
   "sandbox_min_free_disk_mb",
+  "rule_backtest_cases",
+  "rule_backtest_seconds",
 ];
 
 /**
@@ -937,6 +941,12 @@ function SandboxSettings({ data }: { data: SettingsResponse }) {
   const [disk, setDisk] = useState(
     numberText(data.settings.sandbox_min_free_disk_mb),
   );
+  const [ruleCases, setRuleCases] = useState(
+    numberText(data.settings.rule_backtest_cases),
+  );
+  const [ruleSeconds, setRuleSeconds] = useState(
+    numberText(data.settings.rule_backtest_seconds),
+  );
   const save = () => {
     const entered = SANDBOX_LIMITS.map(([name]) => values[name]?.trim() ?? "");
     // A full object: an empty field takes the default value.
@@ -951,6 +961,8 @@ function SandboxSettings({ data }: { data: SettingsResponse }) {
     patch.mutate({
       sandbox_limits: next,
       sandbox_min_free_disk_mb: disk.trim() ? Number(disk) : null,
+      rule_backtest_cases: ruleCases.trim() ? Number(ruleCases) : null,
+      rule_backtest_seconds: ruleSeconds.trim() ? Number(ruleSeconds) : null,
     });
   };
   return (
@@ -959,6 +971,8 @@ function SandboxSettings({ data }: { data: SettingsResponse }) {
       paths={[
         ...SANDBOX_LIMITS.map(([name]) => `sandbox_limits.${name}`),
         "sandbox_min_free_disk_mb",
+        "rule_backtest_cases",
+        "rule_backtest_seconds",
       ]}
     >
       <p className="help">{SECTION.sandbox.intro}</p>
@@ -1002,6 +1016,28 @@ function SandboxSettings({ data }: { data: SettingsResponse }) {
           }}
         />
       </Field>
+      {(
+        [
+          ["rule_backtest_cases", 1, 1000, ruleCases, setRuleCases],
+          ["rule_backtest_seconds", 10, 3600, ruleSeconds, setRuleSeconds],
+        ] as const
+      ).map(([path, min, max, value, setValue]) => (
+        <Field key={path} path={path} {...fieldProps(text(path))}>
+          <input
+            id={path}
+            aria-describedby={helpId(path)}
+            type="number"
+            min={min}
+            max={max}
+            step="1"
+            placeholder={String(data.defaults[path] ?? "")}
+            value={value}
+            onChange={(e) => {
+              setValue(e.target.value);
+            }}
+          />
+        </Field>
+      ))}
       <SettingsError error={patch.error} />
       <button
         type="button"

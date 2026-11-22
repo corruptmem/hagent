@@ -29,6 +29,8 @@ const EMPTY: SettingValues = {
   workspace_max_entries: null,
   sandbox_limits: null,
   sandbox_min_free_disk_mb: null,
+  rule_backtest_cases: null,
+  rule_backtest_seconds: null,
 };
 
 const DEFAULTS: SettingValues = {
@@ -56,6 +58,8 @@ const DEFAULTS: SettingValues = {
     runs_per_turn: 10,
   },
   sandbox_min_free_disk_mb: 1024,
+  rule_backtest_cases: 50,
+  rule_backtest_seconds: 120,
 };
 
 function makeSettings(

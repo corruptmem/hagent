@@ -952,6 +952,16 @@ and does not count towards `runs_per_turn`. All other parts of a sandbox
 run apply: the UID, the rlimits, the seccomp filter, the network
 namespace, the quota watch and the disk guard.
 
+Only one scratch run of each agent runs at a time (`_scratch_lock`). A
+cancelled run waits up to 2 s for the killed chain, and the service tries
+the removal of the folder twice. Without root, the removal gives the owner
+bits back to folders that the code locked. The sandbox component removes
+scratch folders older than one hour every 15 minutes. A backtest of a
+python rule has a default limit of `rule_backtest_cases` (50) and a time
+budget of `rule_backtest_seconds` (120 s); at the budget it ends with the
+status `time_limit` (migration `1131`). An unexpected error of a rule
+stores a generic text; the log keeps the detail.
+
 The time limits default to 10 s for a rule (`PYTHON_WALL_SECONDS`,
 `PYTHON_CPU_SECONDS`). The other limits come from the sandbox limits of the
 agent (`SandboxHandle.limits_for`). `rule_limits` takes the lower value of

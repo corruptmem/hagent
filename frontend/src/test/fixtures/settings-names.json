@@ -8,6 +8,8 @@
   "installation_daily_budget_usd",
   "price_overrides",
   "review_prompt",
+  "rule_backtest_cases",
+  "rule_backtest_seconds",
   "sandbox_limits",
   "sandbox_min_free_disk_mb",
   "summary_instructions",

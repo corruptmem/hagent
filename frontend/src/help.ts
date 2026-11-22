@@ -413,6 +413,14 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     label: "Least free disk space (MiB)",
     help: "A sandbox run does not start, and a running one stops, when the data folder has less free space than this, 100 to 1,000,000. It protects HA from a full disk: a file that code deletes while it holds it open takes space that the workspace quota cannot see. The app checks the free space every 0.1 s, so very fast storage can pass the floor by some hundred MiB; set a larger value there. Empty: 1,024.",
   },
+  rule_backtest_cases: {
+    label: "Cases in a python rule backtest",
+    help: "The default number of past invocations that a backtest of a python rule tests, 1 to 1,000. Each case starts one sandbox run, and an agent turn that starts the backtest waits for all of them. A backtest call can ask for more, up to 1,000. Empty: 50.",
+  },
+  rule_backtest_seconds: {
+    label: "Time budget of a python rule backtest (s)",
+    help: "The most clock time of one backtest of a python rule, 10 to 3,600 seconds. At the budget the backtest stops the running case and ends with the status time_limit. The cases that finished stay in the result. Empty: 120.",
+  },
   tool_result_retention_days: {
     label: "Default retention of result files (days)",
     help: "The app deletes the result files of large tool results after this many days, for each agent whose definition sets no value. The result files of an agent also never use more than a quarter of its workspace quota. Empty: 7 days.",
@@ -786,7 +794,7 @@ export const TERMS = {
   },
   "backtest.status": {
     name: "Status",
-    text: "ok: the backtest finished. budget: the budget stopped it. failed: it failed. cancelled: the app stopped.",
+    text: "ok: the backtest finished. budget: the budget stopped it. time_limit: a python rule backtest reached its time budget. failed: it failed. cancelled: the app stopped.",
   },
   "approval.status": {
     name: "Status",

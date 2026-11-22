@@ -422,6 +422,8 @@ export interface SettingValues {
   workspace_max_entries: number | null;
   sandbox_limits: SandboxLimits<number | null> | null;
   sandbox_min_free_disk_mb: number | null;
+  rule_backtest_cases: number | null;
+  rule_backtest_seconds: number | null;
 }
 
 /** One entry of an agent workspace (docs/api.md, "Workspaces"). */

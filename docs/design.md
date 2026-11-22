@@ -977,6 +977,22 @@ of 16 MiB and 100 entries, and goes away after the run. The reasons:
   (RLIMIT_NPROC counts each process of a UID). A run can then fail with a
   `processes` hint, and the rule declines.
 
+Only one scratch run of an agent runs at a time, so two rule runs of one
+agent never compete for its process limit. A run that the app cancels (for
+example at the time budget of a backtest) waits up to 2 s for the killed
+processes before the app removes its folder. The app tries the removal
+twice. A timer removes scratch folders older than one hour every 15
+minutes, so a folder that stays cannot fill the disk.
+
+**Backtests.** Each case of a python rule backtest starts one sandbox run.
+So the default case limit is low, the `rule_backtest_cases` setting (50),
+and the whole backtest has a time budget, the `rule_backtest_seconds`
+setting (120 s). At the budget the backtest stops and ends with the status
+`time_limit`. An agent turn that calls `self.backtest_rule` therefore
+waits at most about that long. These runs do not count towards
+`runs_per_turn`, because they never touch the workspace and the two
+settings bound them.
+
 Data that a script needs from earlier analysis goes into the input
 document, for example through a `store_file` context item. A rule run does
 not count towards `runs_per_turn`. All other sandbox parts apply: the
