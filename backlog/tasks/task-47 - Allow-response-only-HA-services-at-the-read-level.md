@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-22 20:36'
-updated_date: '2026-11-22 21:06'
+updated_date: '2026-11-22 21:13'
 labels:
   - feature
   - security
@@ -77,6 +77,15 @@ Review fixes (round 1):
 - UI: the services picker is on for read and control. Help text, tool description, design.md and api.md updated.
 - Tests: allowlist passes; browse_media, search_media, assist_satellite.ask_question and ai_task.generate_image with a declared target, and a custom response-only service fail with not_allowlisted and never reach the fake HA; a services-list extension passes and still refuses an out-of-scope target; dry run performs a read-path call; no audit row for it.
 - mise run check passed after git merge impl2 (1903 app, 53 integration, 318 frontend tests).
+
+Review fixes (round 2):
+- At control, only a response-only service (per HA metadata) takes the read path. Other calls on entities outside the control scope keep out_of_scope, also with missing metadata.
+- Prepared.audit_level: the audit log records the path of a checked ha.call_service call (read, control, outputs, admin).
+- approval.services and approval.entities are valid at level read. Service and entity approval holds read-path calls (needs_approval uses the class flag Tool.writes again). The rule context refuses such items (rules cannot wait for approval).
+- A read-level out_of_scope message names entities outside the read scope, not the control scope.
+- docs/api.md lists every read-path denial code in a table.
+- Tests: approval holds a read-path call (service and entity approval, audit level read); area and floor targets that resolve to mixed entities never reach the fake HA; control keeps out_of_scope; read denial message.
+- Checks: lint, mypy, integration tests and app tests passed (1910 app tests, mise run test). In the full mise run check, two timing-sensitive frontend tests failed under load: a Markdown render-time limit (837 ms > 750 ms) and an Invocations event-wait count. They pass when run alone (59/59). This round changed only help.ts text in the frontend.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
