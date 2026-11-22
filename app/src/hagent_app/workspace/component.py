@@ -60,7 +60,7 @@ _DIGITS = re.compile(r"[0-9]{1,15}")
 _DOWNLOAD_HEADERS = {
     "Content-Type": "application/octet-stream",
     "X-Content-Type-Options": "nosniff",
-    "Content-Security-Policy": "sandbox",
+    "Content-Security-Policy": "default-src 'none'; sandbox",
     "Cache-Control": "no-store",
 }
 
@@ -79,6 +79,28 @@ def _query_choice(request: web.Request, key: str, choices: tuple[str, ...]) -> s
     if raw not in choices:
         raise ApiError(400, "invalid_query", f"{key} must be one of {choices}")
     return raw
+
+
+def _close_opened(task: asyncio.Task[tuple[int, int]]) -> None:
+    """Close the descriptor of an open that nobody waits for any more."""
+    if not task.cancelled() and task.exception() is None:
+        with contextlib.suppress(OSError):
+            os.close(task.result()[0])
+
+
+async def _open_owned(workspace: AgentWorkspace, path: str) -> tuple[int, int]:
+    """Open a file for a download in a worker thread.
+
+    If the request is cancelled while the thread runs, the thread still
+    finishes the open. A callback then closes the descriptor, so a cancel
+    never leaks it.
+    """
+    task = asyncio.ensure_future(asyncio.to_thread(workspace.open_for_download, path))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        task.add_done_callback(_close_opened)
+        raise
 
 
 def _raise_workspace(err: WorkspaceError) -> NoReturn:
@@ -273,7 +295,7 @@ class WorkspacesComponent:
         path = request.match_info["path"]
         try:
             check_path(path)
-            fd, size = await asyncio.to_thread(workspace.open_for_download, path)
+            fd, size = await _open_owned(workspace, path)
         except ValueError as err:
             raise ApiError(400, "workspace_path", str(err)) from err
         except WorkspaceError as err:
@@ -298,7 +320,12 @@ class WorkspacesComponent:
                     os.pread, fd, min(DOWNLOAD_CHUNK_BYTES, size - done), done
                 )
                 if not chunk:
-                    break
+                    # The file became shorter. The header promised more
+                    # bytes, so close the connection: the client sees an
+                    # error, not a short file.
+                    response.force_close()
+                    msg = f"{path!r} became shorter during the download"
+                    raise ConnectionResetError(msg)
                 await response.write(chunk)
                 done += len(chunk)
             await response.write_eof()

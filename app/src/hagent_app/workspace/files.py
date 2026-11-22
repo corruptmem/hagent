@@ -50,11 +50,12 @@ import re
 import secrets
 import shutil
 import stat
+import time
 from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from pydantic_ai.workspaces import LocalWorkspaceBackend, Workspace
 
@@ -82,6 +83,7 @@ FOLDER_SORTS = ("name", "size", "modified")
 # The file preview of the management API (task-45).
 DEFAULT_PREVIEW_BYTES = 65_536
 MAX_PREVIEW_BYTES = 262_144
+MIN_PREVIEW_BYTES = 4
 DOWNLOAD_CHUNK_BYTES = MIB
 _AGENT_ID = re.compile(r"[a-f0-9]{32}")
 _PATH_CHARS = re.compile(r"[A-Za-z0-9_\-./ ]{1,255}")
@@ -162,6 +164,15 @@ def _parts(path: str) -> list[str]:
         raise WorkspaceError("workspace_path", str(err)) from err
 
 
+def _addressable(path: str) -> bool:
+    """True if the routes can name ``path``: it passes ``check_path``."""
+    try:
+        check_path(path)
+    except ValueError:
+        return False
+    return True
+
+
 def _is_temp(name: str, mode: int) -> bool:
     """True for a temporary file of a write. A folder or a FIFO with the
     prefix is not one, so it still counts."""
@@ -240,6 +251,59 @@ def _iso(timestamp: float) -> str:
     return datetime.fromtimestamp(timestamp, UTC).isoformat()
 
 
+class ListingCache:
+    """The folder data and the usage of one workspace for the folder route.
+
+    Each workspace change (``AgentWorkspace.changed``) makes a new
+    generation, and a result also expires after ``ttl`` seconds, for
+    changes that the app does not see (sandbox code during a run). The
+    lock lets one folder request of a workspace run at a time, so that
+    repeated requests read the cache and do not fill the worker threads.
+    """
+
+    MAX_FOLDERS = 16
+
+    def __init__(self, ttl: float = 5.0) -> None:
+        self.ttl = ttl
+        self.generation = 0
+        self.lock = asyncio.Lock()
+        self._folders: dict[str, tuple[int, float, dict[str, Any]]] = {}
+        self._usage: tuple[int, float, tuple[int, int, bool]] | None = None
+
+    def bump(self) -> None:
+        """Forget every result: the workspace changed."""
+        self.generation += 1
+        self._folders.clear()
+        self._usage = None
+
+    def _fresh(self, generation: int, at: float) -> bool:
+        return generation == self.generation and time.monotonic() - at < self.ttl
+
+    def folder(self, path: str) -> dict[str, Any] | None:
+        """The cached data of a folder, or ``None``."""
+        item = self._folders.get(path)
+        return item[2] if item and self._fresh(item[0], item[1]) else None
+
+    def put_folder(self, path: str, generation: int, data: dict[str, Any]) -> None:
+        """Keep the data of a folder that a walk of ``generation`` found."""
+        if generation != self.generation:
+            return
+        self._folders.pop(path, None)
+        while len(self._folders) >= self.MAX_FOLDERS:
+            self._folders.pop(next(iter(self._folders)))
+        self._folders[path] = (generation, time.monotonic(), data)
+
+    def usage(self) -> tuple[int, int, bool] | None:
+        """The cached usage, or ``None``."""
+        item = self._usage
+        return item[2] if item and self._fresh(item[0], item[1]) else None
+
+    def put_usage(self, generation: int, value: tuple[int, int, bool]) -> None:
+        """Keep the usage that a walk of ``generation`` found."""
+        if generation == self.generation:
+            self._usage = (generation, time.monotonic(), value)
+
+
 class AgentWorkspace:
     """The workspace of one agent: safe file operations with a quota.
 
@@ -263,6 +327,7 @@ class AgentWorkspace:
         *,
         max_entries: int = DEFAULT_MAX_ENTRIES,
         is_removed: Callable[[], bool] | None = None,
+        cache: ListingCache | None = None,
     ) -> None:
         if not _AGENT_ID.fullmatch(agent_id):
             msg = f"not an agent ID: {agent_id!r}"
@@ -274,6 +339,7 @@ class AgentWorkspace:
         self._lock = lock
         self._on_change = on_change
         self._is_removed = is_removed
+        self._cache = cache if cache is not None else ListingCache()
 
     # ------------------------------------------------------------ helpers
 
@@ -526,6 +592,7 @@ class AgentWorkspace:
         return disk_size(info) if stat.S_ISREG(info.st_mode) else 0
 
     def _changed(self) -> None:
+        self._cache.bump()
         if self._on_change is not None:
             self._on_change(self.agent_id)
 
@@ -698,66 +765,126 @@ class AgentWorkspace:
             raise
         return fd
 
-    def _folder_entries(self, fd: int, prefix: str) -> dict[str, dict[str, Any]]:
-        """The entries of one open folder, with the totals of each sub-folder.
+    def _folder_entries(
+        self, fd: int, prefix: str
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """The entries of one open folder: at most ``max_entries`` of them.
 
-        One walk of the folder counts the entries and the bytes of the
-        regular files below each sub-folder. It follows no symlink.
+        Return the entries and ``True`` when the folder has more. Sandbox
+        code can make a folder with very many entries, so the work has a
+        limit.
         """
-        entries: dict[str, dict[str, Any]] = {}
-        # A descriptor, not a path: Path.iterdir cannot list it.
-        for name in os.listdir(fd):
-            try:
-                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-            except FileNotFoundError:
-                continue
-            if _is_temp(name, info.st_mode):
-                continue
-            kind = _kind(info.st_mode)
-            text = safe_text(name)
-            entry: dict[str, Any] = {
-                "name": text,
-                "path": prefix + text,
-                "kind": kind,
-                "size": info.st_size if kind == "file" else 0,
-                "modified": _iso(info.st_mtime),
-                "_mtime": info.st_mtime,
-            }
-            if kind == "dir":
-                entry["entries"] = 0
-                entry["total_bytes"] = 0
-            entries[name] = entry
-        for folder, dirs, files, dir_fd in os.fwalk(
-            ".", dir_fd=fd, follow_symlinks=False
-        ):
-            if folder == ".":
-                continue
-            owner = entries.get(folder.removeprefix("./").split("/", 1)[0])
-            if owner is None or owner["kind"] != "dir":
-                continue
-            for name in dirs + files:
+        entries: list[dict[str, Any]] = []
+        truncated = False
+        with os.scandir(fd) as scan:
+            for item in scan:
                 try:
-                    info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+                    info = item.stat(follow_symlinks=False)
                 except FileNotFoundError:
                     continue
-                if _is_temp(name, info.st_mode):
+                if _is_temp(item.name, info.st_mode):
                     continue
-                owner["entries"] += 1
-                if stat.S_ISREG(info.st_mode):
-                    owner["total_bytes"] += info.st_size
-        return entries
+                if len(entries) >= self.max_entries:
+                    truncated = True
+                    break
+                kind = _kind(info.st_mode)
+                text = safe_text(item.name)
+                entry: dict[str, Any] = {
+                    "name": text,
+                    "path": prefix + text,
+                    "kind": kind,
+                    "size": info.st_size if kind == "file" else 0,
+                    "modified": _iso(info.st_mtime),
+                    "addressable": text == item.name and _addressable(prefix + text),
+                    "_raw": item.name,
+                    "_mtime": info.st_mtime,
+                }
+                if kind == "dir":
+                    entry["entries"] = 0
+                    entry["total_bytes"] = 0
+                entries.append(entry)
+        return entries, truncated
+
+    def _folder_totals(self, fd: int, entries: list[dict[str, Any]]) -> bool:
+        """Add ``entries`` and ``total_bytes`` to each sub-folder entry.
+
+        One walk of the folder counts at most ``max_entries`` entries. It
+        follows no symlink. Return ``True`` when the walk stopped early, so
+        that the totals are lower bounds.
+        """
+        owners = {e["_raw"]: e for e in entries if e["kind"] == "dir"}
+        budget = self.max_entries
+        # A generator: close() releases its folder descriptors at once.
+        walk = cast(
+            "Generator[tuple[str, list[str], list[str], int]]",
+            os.fwalk(".", dir_fd=fd, follow_symlinks=False),
+        )
+        try:
+            for folder, dirs, files, dir_fd in walk:
+                if folder == ".":
+                    # Walk only into the listed sub-folders.
+                    dirs[:] = [d for d in dirs if d in owners]
+                    continue
+                owner = owners[folder.removeprefix("./").split("/", 1)[0]]
+                for name in dirs + files:
+                    try:
+                        info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue
+                    if _is_temp(name, info.st_mode):
+                        continue
+                    budget -= 1
+                    if budget < 0:
+                        return True
+                    owner["entries"] += 1
+                    if stat.S_ISREG(info.st_mode):
+                        owner["total_bytes"] += info.st_size
+        finally:
+            walk.close()
+        return False
+
+    def _folder_data(self, path: str) -> dict[str, Any]:
+        """The entries of a folder with totals, from the cache if fresh."""
+        cached = self._cache.folder(path)
+        if cached is not None:
+            return cached
+        generation = self._cache.generation
+        fd = self._open_folder(path)
+        data: dict[str, Any] = {
+            "entries": [],
+            "listing_truncated": False,
+            "totals_truncated": False,
+        }
+        if fd is not None:
+            try:
+                prefix = f"{path}/" if path else ""
+                entries, truncated = self._folder_entries(fd, prefix)
+                data["entries"] = entries
+                data["listing_truncated"] = truncated
+                data["totals_truncated"] = self._folder_totals(fd, entries)
+            finally:
+                os.close(fd)
+        for entry in data["entries"]:
+            del entry["_raw"]
+        self._cache.put_folder(path, generation, data)
+        return data
+
+    def _usage_data(self) -> tuple[int, int, bool]:
+        """The used bytes, the entry count, and ``True`` if the walk stopped."""
+        cached = self._cache.usage()
+        if cached is not None:
+            return cached
+        generation = self._cache.generation
+        used, entries = self._scan(stop_after=self.max_entries)
+        result = (used, min(entries, self.max_entries), entries > self.max_entries)
+        self._cache.put_usage(generation, result)
+        return result
 
     def _folder_sync(
         self, path: str, *, sort: str, order: str, offset: int, limit: int
     ) -> dict[str, Any]:
-        fd = self._open_folder(path)
-        entries: list[dict[str, Any]] = []
-        if fd is not None:
-            try:
-                prefix = f"{path}/" if path else ""
-                entries = list(self._folder_entries(fd, prefix).values())
-            finally:
-                os.close(fd)
+        data = self._folder_data(path)
+        entries: list[dict[str, Any]] = list(data["entries"])
 
         def key(entry: dict[str, Any]) -> tuple[Any, ...]:
             if sort == "size":
@@ -771,11 +898,12 @@ class AgentWorkspace:
         entries.sort(key=key, reverse=order == "desc")
         # Folders come first in each order.
         entries.sort(key=lambda e: e["kind"] != "dir")
-        page = entries[offset : offset + limit]
-        for entry in entries:
-            entry.pop("_mtime", None)
+        page = [
+            {k: v for k, v in e.items() if k != "_mtime"}
+            for e in entries[offset : offset + limit]
+        ]
         end = offset + len(page)
-        used, total = self._scan()
+        used, total, partial = self._usage_data()
         return {
             "path": path,
             "entries": page,
@@ -786,7 +914,10 @@ class AgentWorkspace:
             "order": order,
             "truncated": end < len(entries),
             "next_offset": end if end < len(entries) else None,
+            "listing_truncated": data["listing_truncated"],
+            "totals_truncated": data["totals_truncated"],
             "used_bytes": used,
+            "used_partial": partial,
             "workspace_entries": total,
             "quota_bytes": self.quota_bytes,
             "max_entries": self.max_entries,
@@ -925,14 +1056,15 @@ class AgentWorkspace:
             raise ValueError(msg)
         limit = max(1, min(limit, MAX_FOLDER_PAGE))
         offset = max(0, offset)
-        return await asyncio.to_thread(
-            self._folder_sync,
-            path,
-            sort=sort,
-            order=order,
-            offset=offset,
-            limit=limit,
-        )
+        async with self._cache.lock:
+            return await asyncio.to_thread(
+                self._folder_sync,
+                path,
+                sort=sort,
+                order=order,
+                offset=offset,
+                limit=limit,
+            )
 
     async def preview(
         self, path: str, offset: int = 0, length: int = DEFAULT_PREVIEW_BYTES
@@ -943,7 +1075,9 @@ class AgentWorkspace:
         byte or with bytes that are not UTF-8 is binary: it has no
         ``content``. ``offset`` should be 0 or a ``next_offset``.
         """
-        length = max(1, min(length, MAX_PREVIEW_BYTES))
+        # A UTF-8 character has at most 4 bytes, so a part of 4 bytes or more
+        # always moves on.
+        length = max(MIN_PREVIEW_BYTES, min(length, MAX_PREVIEW_BYTES))
         offset = max(0, min(offset, MAX_QUOTA_BYTES))
         data, size = await asyncio.to_thread(self._read_sync, path, offset, length)
         end = offset + len(data)
@@ -1017,6 +1151,7 @@ class Workspaces:
         self._max_entries = max_entries
         self._on_change = on_change
         self._locks: dict[str, asyncio.Lock] = {}
+        self._caches: dict[str, ListingCache] = {}
         self._removed: set[str] = set()
 
     def quota_mb(self, quota_mb: int | None) -> int:
@@ -1045,6 +1180,7 @@ class Workspaces:
             self._on_change,
             max_entries=self.max_entries(),
             is_removed=lambda: agent_id in self._removed,
+            cache=self._caches.setdefault(agent_id, ListingCache()),
         )
 
     def for_agent(self, agent: Any) -> AgentWorkspace:

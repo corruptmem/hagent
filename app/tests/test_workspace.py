@@ -13,11 +13,13 @@ import csv
 import io
 import json
 import os
+import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
 import pytest
+from aiohttp import ClientPayloadError
 from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.http import ChangeEvents, HttpServer
@@ -28,6 +30,7 @@ from hagent_app.workspace import (
     WorkspacesComponent,
     check_path,
 )
+from hagent_app.workspace import component as component_module
 from hagent_app.workspace import files as files_module
 from hagent_app.workspace.files import disk_size
 from hagent_app.workspace.output import encode_rows, history_rows, statistics_rows
@@ -891,7 +894,7 @@ async def test_api_download_is_an_attachment_that_never_renders(
     assert headers["Content-Type"] == "application/octet-stream"
     assert headers["Content-Disposition"] == 'attachment; filename="page.html"'
     assert headers["X-Content-Type-Options"] == "nosniff"
-    assert headers["Content-Security-Policy"] == "sandbox"
+    assert headers["Content-Security-Policy"] == "default-src 'none'; sandbox"
     assert headers["Content-Length"] == str(len(page))
     # The preview gives JSON, never the HTML as a page.
     preview = await client.get(f"/api/agents/{AGENT}/workspace/files/out/page.html")
@@ -907,6 +910,138 @@ async def test_api_download_streams_a_large_file(
     await ws.write_bytes("big.bin", data)
     response = await client.get(f"/api/agents/{AGENT}/workspace/download/big.bin")
     assert await response.read() == data
+
+
+async def test_folder_walks_stop_at_the_entry_limit(tmp_path: Path) -> None:
+    # Review M1: sandbox code can make more entries than the limit.
+    workspaces = Workspaces(tmp_path / "w", lambda: 10, max_entries=lambda: 5)
+    ws = workspaces.get(AGENT)
+    await ws.write_bytes("a.txt", b"1")
+    for index in range(8):
+        (ws.root / f"f{index}.txt").write_bytes(b"x")
+    (ws.root / "sub").mkdir()
+    for index in range(8):
+        (ws.root / "sub" / f"g{index}.txt").write_bytes(b"xy")
+    ws.changed()
+    root = await ws.folder("")
+    assert root["listing_truncated"] is True
+    assert root["count"] == 5
+    assert root["used_partial"] is True
+    assert root["workspace_entries"] == 5
+    sub_parent = Workspaces(tmp_path / "w2", lambda: 10, max_entries=lambda: 5)
+    ws2 = sub_parent.get(AGENT)
+    await ws2.write_bytes("sub/a.txt", b"1")
+    for index in range(8):
+        (ws2.root / "sub" / f"g{index}.txt").write_bytes(b"xy")
+    ws2.changed()
+    data = await ws2.folder("")
+    assert data["listing_truncated"] is False
+    assert data["totals_truncated"] is True
+    assert data["entries"][0]["entries"] == 5
+    small = await ws2.folder("sub", limit=3)
+    assert small["listing_truncated"] is True
+
+
+async def test_folder_results_come_from_the_cache_until_a_change(
+    tmp_path: Path,
+) -> None:
+    workspaces = Workspaces(tmp_path / "w", lambda: 10)
+    ws = workspaces.get(AGENT)
+    await ws.write_bytes("a.txt", b"1")
+    assert (await ws.folder(""))["count"] == 1
+    # A file that the app does not see (sandbox code during a run).
+    (ws.root / "b.txt").write_bytes(b"2")
+    again = workspaces.get(AGENT)
+    assert (await again.folder(""))["count"] == 1
+    # A change of the workspace makes a new generation.
+    again.changed()
+    assert (await ws.folder(""))["count"] == 2
+    # A result also expires after the time to live.
+    (ws.root / "c.txt").write_bytes(b"3")
+    monkey = workspaces._caches[AGENT]
+    monkey.ttl = 0
+    assert (await ws.folder(""))["count"] == 3
+
+
+async def test_folder_marks_names_that_the_routes_cannot_name(
+    tmp_path: Path,
+) -> None:
+    # Review L3: sandbox code can make names that check_path refuses.
+    ws = _workspace(tmp_path)
+    await ws.write_bytes("ok.txt", b"1")
+    (ws.root / "bad:name.txt").write_bytes(b"2")
+    (ws.root / os.fsdecode(b"raw\xff.txt")).write_bytes(b"3")
+    ws.changed()
+    entries = {e["name"]: e["addressable"] for e in (await ws.folder(""))["entries"]}
+    assert entries == {
+        "ok.txt": True,
+        "bad:name.txt": False,
+        "raw\\xff.txt": False,
+    }
+
+
+async def test_api_preview_always_moves_on(
+    api: tuple[TestClient[Any, Any], Any],
+) -> None:
+    # Review L4: a part shorter than one character made no progress.
+    client, (_component, workspaces, _events, _seen) = api
+    await workspaces.get(AGENT).write_bytes("e.txt", "\U0001f600ab".encode())
+    part = await (
+        await client.get(f"/api/agents/{AGENT}/workspace/files/e.txt?length=1")
+    ).json()
+    assert part["content"] == "\U0001f600"
+    assert part["length"] == 4
+    assert part["next_offset"] == 4
+
+
+async def test_api_download_fails_when_the_file_gets_shorter(
+    api: tuple[TestClient[Any, Any], Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Review L2: a short read must not look like a whole file.
+    client, (_component, workspaces, _events, _seen) = api
+    ws = workspaces.get(AGENT)
+    await ws.write_bytes("s.bin", b"x" * 100)
+    original = AgentWorkspace.open_for_download
+
+    def longer(self: AgentWorkspace, path: str) -> tuple[int, int]:
+        fd, size = original(self, path)
+        return fd, size + 50
+
+    monkeypatch.setattr(AgentWorkspace, "open_for_download", longer)
+    response = await client.get(f"/api/agents/{AGENT}/workspace/download/s.bin")
+    assert response.headers["Content-Length"] == "150"
+    with pytest.raises(ClientPayloadError):
+        await response.read()
+
+
+async def test_a_cancelled_download_open_closes_the_descriptor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws = _workspace(tmp_path)
+    await ws.write_bytes("a.bin", b"1")
+    opened: list[int] = []
+    original = AgentWorkspace.open_for_download
+
+    def slow(self: AgentWorkspace, path: str) -> tuple[int, int]:
+        time.sleep(0.2)
+        result = original(self, path)
+        opened.append(result[0])
+        return result
+
+    monkeypatch.setattr(AgentWorkspace, "open_for_download", slow)
+    task = asyncio.create_task(component_module._open_owned(ws, "a.bin"))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    for _ in range(100):
+        if opened:
+            break
+        await asyncio.sleep(0.01)
+    await asyncio.sleep(0.05)
+    with pytest.raises(OSError, match="Bad file descriptor"):
+        os.fstat(opened[0])
 
 
 # ------------------------------------------------- the invocation export

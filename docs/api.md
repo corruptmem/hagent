@@ -920,9 +920,10 @@ entries of the folder only.
   "entries": [
     {"name": "4f0c…", "path": "tool-results/4f0c…", "kind": "dir",
      "size": 0, "modified": "2026-11-20T10:00:00+00:00",
-     "entries": 3, "total_bytes": 48211},
+     "entries": 3, "total_bytes": 48211, "addressable": true},
     {"name": "notes.md", "path": "tool-results/notes.md", "kind": "file",
-     "size": 120, "modified": "2026-11-20T09:00:00+00:00"}
+     "size": 120, "modified": "2026-11-20T09:00:00+00:00",
+     "addressable": true}
   ],
   "count": 2,
   "offset": 0,
@@ -931,7 +932,10 @@ entries of the folder only.
   "order": "asc",
   "truncated": false,
   "next_offset": null,
+  "listing_truncated": false,
+  "totals_truncated": false,
   "used_bytes": 52224,
+  "used_partial": false,
   "workspace_entries": 6,
   "quota_bytes": 104857600,
   "max_entries": 10000,
@@ -964,6 +968,31 @@ target. The listing leaves out the temporary files of a write.
 is the number of entries of the whole workspace, for the entry limit
 (`max_entries`). A workspace that has no folder yet gives an empty list.
 
+Sandbox code can make more entries than the entry limit. So each walk
+stops at `max_entries` entries:
+
+- `listing_truncated` is `true` when the folder has more entries than
+  `max_entries`. The listing then holds only the first `max_entries`
+  entries in the order of the file system, and `count` counts them only.
+- `totals_truncated` is `true` when the walk for the folder totals
+  stopped. The `entries` and `total_bytes` of the folders are then lower
+  bounds.
+- `used_partial` is `true` when the walk for `used_bytes` stopped.
+  `used_bytes` is then a lower bound, and `workspace_entries` is
+  `max_entries`.
+
+`addressable` is `false` for an entry whose path the routes cannot name:
+a name with other characters than the workspace path permits, a name that
+is not UTF-8, or a path with more than 8 parts. The read, the download and
+the delete refuse such a path. The `name` of a name that is not UTF-8
+shows each such byte as `\xNN`.
+
+The app keeps the folder data and the usage of each workspace in a
+**listing cache**. A change of the workspace through the app empties it.
+Each result also expires after 5 seconds, so a change by sandbox code
+shows after at most 5 seconds. One folder request of a workspace runs at a
+time.
+
 Errors: 400 `workspace_path` for a path that is not permitted, that passes
 through a symlink, or that is a file. 404 `not_found` for a missing
 folder. 400 `invalid_query` for a bad parameter. 404 `agent_not_found`.
@@ -987,7 +1016,8 @@ one part of a file for the preview:
 }
 ```
 
-`length` is 1 to 262,144 bytes (default 65,536). A text part never ends
+`length` is 1 to 262,144 bytes (default 65,536). The app reads at least 4
+bytes, the longest UTF-8 character, so each part moves on. A text part never ends
 inside a UTF-8 character, so `length` in the answer can be less than the
 request. A part with a NUL byte or with bytes that are not UTF-8 is
 **binary**: `binary` is `true` and `content` is `null`. `content_type`
@@ -1005,7 +1035,9 @@ device), 404 `not_found`, 400 `invalid_query`, 404 `agent_not_found`.
 `GET api/agents/{id}/workspace/download/{path}` sends the whole file. The
 path rules and the errors are as for the read. The app opens the file
 once, checks it, and sends the data of that open file in parts of 1 MiB.
-It sends at most the size at the open.
+It sends at most the size at the open. If the file becomes shorter during
+the download, the app closes the connection, so the client sees an error
+and not a short file.
 
 Sandbox code can write any content into a workspace file. So the response
 never shows the file as a page in the UI origin. It has these headers:
@@ -1015,7 +1047,7 @@ never shows the file as a page in the UI origin. It has these headers:
 | `Content-Type` | `application/octet-stream` |
 | `Content-Disposition` | `attachment; filename="<name>"` |
 | `X-Content-Type-Options` | `nosniff` |
-| `Content-Security-Policy` | `sandbox` |
+| `Content-Security-Policy` | `default-src 'none'; sandbox` |
 | `Cache-Control` | `no-store` |
 
 ### Delete a workspace entry
