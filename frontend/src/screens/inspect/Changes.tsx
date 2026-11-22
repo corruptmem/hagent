@@ -1,4 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
+import { ExplainedHeader } from "../../components/Explain";
+import { Intro } from "../../components/helpText";
 import { useState } from "react";
 import { auditQuery } from "../../api/queries";
 import { ErrorMessage } from "../../components/ErrorMessage";
@@ -23,6 +25,7 @@ export function Changes() {
   const log = useQuery(auditQuery(filters));
   return (
     <section>
+      <Intro id="changes" />
       <div className="toolbar">
         <AgentSelect allowAll value={agentId} onChange={setAgentId} />
         <label className="field inline">
@@ -52,9 +55,12 @@ export function Changes() {
                 <th>Time</th>
                 <th>Agent</th>
                 <th>Tool</th>
-                <th>Status</th>
+                <ExplainedHeader label="Status" term="change.status" />
                 <th>Request</th>
-                <th>Previous version</th>
+                <ExplainedHeader
+                  label="Previous version"
+                  term="change.previous"
+                />
               </tr>
             </thead>
             <tbody>

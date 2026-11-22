@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Intro } from "../components/helpText";
 import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { ApiError, api } from "../api/client";
@@ -125,6 +126,7 @@ function Editor({ initial, defaults, agent, onReload }: EditorProps) {
         save.mutate(draft);
       }}
     >
+      <Intro id={agent === null ? "newAgent" : "definition"} />
       <div className="toolbar">
         <button
           type="submit"

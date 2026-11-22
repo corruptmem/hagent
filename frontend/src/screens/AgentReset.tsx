@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { NOTES } from "../help";
 import { useState } from "react";
 import { api } from "../api/client";
 import { keys } from "../api/queries";
@@ -128,10 +129,7 @@ export function AgentResetDialog({
             />
             Keep the knowledge attachments
           </label>
-          <p className="help">
-            The private store always stays attached. The reset never deletes a
-            store or its items.
-          </p>
+          <p className="help">{NOTES.resetKeep}</p>
         </fieldset>
       ) : null}
       <label className="checkbox">
@@ -144,10 +142,7 @@ export function AgentResetDialog({
         />
         Turn off the active rules of the agent
       </label>
-      <p className="help">
-        The reset keeps the rules unless you select this. A version restore does
-        not turn rules on again. Turn them on in Inspect, Rules.
-      </p>
+      <p className="help">{NOTES.resetRules}</p>
       {rulesOff && rules.data ? (
         <p>
           {activeRules.length === 1

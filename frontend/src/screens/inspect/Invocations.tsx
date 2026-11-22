@@ -1,4 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
+import { ExplainedHeader } from "../../components/Explain";
+import { Intro } from "../../components/helpText";
 import { useState } from "react";
 import { invocationsQuery } from "../../api/queries";
 import type { InvocationFilters } from "../../api/types";
@@ -57,6 +59,7 @@ export function Invocations() {
 
   return (
     <section>
+      <Intro id="invocations" />
       <div className="toolbar">
         <AgentSelect
           allowAll
@@ -146,19 +149,24 @@ export function Invocations() {
               <tr>
                 <th>Time</th>
                 <th>Agent</th>
-                <th>Source</th>
-                <th>Path</th>
-                <th>Result</th>
+                <ExplainedHeader label="Source" term="invocation.source" />
+                <ExplainedHeader label="Path" term="invocation.path" />
+                <ExplainedHeader label="Result" term="invocation.result" />
                 {showTokens ? (
                   <>
-                    <th title="Input tokens without cache reads and cache writes">
-                      Uncached input
-                    </th>
-                    <th>Cache read</th>
-                    <th>Cache write</th>
-                    <th title="Output tokens, with the reasoning tokens">
-                      Output
-                    </th>
+                    <ExplainedHeader
+                      label="Uncached input"
+                      term="tokens.uncached"
+                    />
+                    <ExplainedHeader
+                      label="Cache read"
+                      term="tokens.cache_read"
+                    />
+                    <ExplainedHeader
+                      label="Cache write"
+                      term="tokens.cache_write"
+                    />
+                    <ExplainedHeader label="Output" term="tokens.output" />
                   </>
                 ) : null}
                 <th>Cost</th>

@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Intro } from "../components/helpText";
 import {
   createColumnHelper,
   tableFeatures,
@@ -164,6 +165,7 @@ export function Versions({ agentId }: { agentId: string }) {
 
   return (
     <section className="versions">
+      <Intro id="versions" />
       {restoring !== null ? (
         <Dialog
           label="Restore version"

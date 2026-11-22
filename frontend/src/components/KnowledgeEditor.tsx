@@ -1,4 +1,7 @@
 import type { KnowledgeAttachment, StoreAccess, StoreRef } from "../api/types";
+import { KNOWLEDGE_EDITOR as TEXT } from "../help";
+import { Explain } from "./Explain";
+import { helpId } from "./helpProps";
 import { TableWrap } from "./ui";
 
 interface KnowledgeEditorProps {
@@ -38,9 +41,13 @@ export function KnowledgeEditor({
         <table className="data">
           <thead>
             <tr>
-              <th>Store</th>
-              <th>Access</th>
-              <th>Inject main file</th>
+              <th>{TEXT.store}</th>
+              <th>
+                {TEXT.access} <Explain term="knowledge.access" />
+              </th>
+              <th>
+                {TEXT.injectMain} <Explain term="knowledge.inject_main" />
+              </th>
               <th />
             </tr>
           </thead>
@@ -48,7 +55,7 @@ export function KnowledgeEditor({
             {value.length === 0 ? (
               <tr>
                 <td colSpan={4} className="muted">
-                  No stores. On create, the app attaches the private store.
+                  {TEXT.empty}
                 </td>
               </tr>
             ) : null}
@@ -64,8 +71,9 @@ export function KnowledgeEditor({
                     ) : (
                       <input
                         type="text"
-                        aria-label={`Store ID ${index + 1}`}
-                        placeholder="Store ID"
+                        aria-label={`${TEXT.storeId} ${index + 1}`}
+                        aria-describedby={helpId(path)}
+                        placeholder={TEXT.storeId}
                         value={attachment.store_id}
                         onChange={(e) => {
                           update(index, { store_id: e.target.value.trim() });
@@ -75,7 +83,8 @@ export function KnowledgeEditor({
                   </td>
                   <td>
                     <select
-                      aria-label={`Access ${index + 1}`}
+                      aria-label={`${TEXT.access} ${index + 1}`}
+                      aria-describedby={helpId(path)}
                       value={attachment.access}
                       disabled={isPrivate}
                       onChange={(e) => {
@@ -94,7 +103,8 @@ export function KnowledgeEditor({
                   <td>
                     <input
                       type="checkbox"
-                      aria-label={`Inject main file ${index + 1}`}
+                      aria-label={`${TEXT.injectMain} ${index + 1}`}
+                      aria-describedby={helpId(path)}
                       checked={attachment.inject_main}
                       onChange={(e) => {
                         update(index, { inject_main: e.target.checked });
@@ -121,6 +131,7 @@ export function KnowledgeEditor({
       {stores ? (
         <select
           aria-label="Attach a store"
+          aria-describedby={helpId(path)}
           value=""
           onChange={(e) => {
             if (e.target.value) {
@@ -135,7 +146,7 @@ export function KnowledgeEditor({
             }
           }}
         >
-          <option value="">Attach a store…</option>
+          <option value="">{TEXT.attach}</option>
           {stores
             .filter((s) => !attached.has(s.id))
             .map((s) => (
@@ -147,6 +158,7 @@ export function KnowledgeEditor({
       ) : (
         <button
           type="button"
+          aria-describedby={helpId(path)}
           onClick={() => {
             onChange([
               ...value,

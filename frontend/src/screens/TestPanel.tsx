@@ -1,4 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
+import { HelpText, Intro } from "../components/helpText";
+import { helpId } from "../components/helpProps";
+import { TEST_FIELDS } from "../help";
 import { useState } from "react";
 import { ApiError, api } from "../api/client";
 import type { TestRequest } from "../api/types";
@@ -67,25 +70,25 @@ export function TestPanel({ agentId }: { agentId: string }) {
         run.mutate(body);
       }}
     >
-      <p className="muted">
-        A test invocation runs one agent turn with sample data. The app records
-        service calls but does not send them to HA.
-      </p>
+      <Intro id="test" />
       <div className="field">
-        <label htmlFor="test-text">Text</label>
+        <label htmlFor="test-text">{TEST_FIELDS.text.label}</label>
         <textarea
           id="test-text"
+          aria-describedby={helpId("test.text")}
           rows={3}
           value={text}
           onChange={(e) => {
             setText(e.target.value);
           }}
         />
+        <HelpText path="test.text" text={TEST_FIELDS.text} />
       </div>
       <div className="field">
-        <label htmlFor="test-data">Data (JSON object)</label>
+        <label htmlFor="test-data">{TEST_FIELDS.data.label}</label>
         <textarea
           id="test-data"
+          aria-describedby={helpId("test.data")}
           className="json"
           rows={4}
           value={data}
@@ -93,11 +96,13 @@ export function TestPanel({ agentId }: { agentId: string }) {
             setData(e.target.value);
           }}
         />
+        <HelpText path="test.data" text={TEST_FIELDS.data} />
       </div>
       <div className="field">
-        <label htmlFor="test-states">Sample states (JSON object)</label>
+        <label htmlFor="test-states">{TEST_FIELDS.states.label}</label>
         <textarea
           id="test-states"
+          aria-describedby={helpId("test.states")}
           className="json"
           rows={6}
           value={states}
@@ -105,6 +110,7 @@ export function TestPanel({ agentId }: { agentId: string }) {
             setStates(e.target.value);
           }}
         />
+        <HelpText path="test.states" text={TEST_FIELDS.states} />
       </div>
       <button
         type="submit"

@@ -1,4 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { NOTES } from "../help";
+import { Intro } from "../components/helpText";
 import { useNavigate } from "@tanstack/react-router";
 import { useState, type SyntheticEvent } from "react";
 import { ApiError, api } from "../api/client";
@@ -58,6 +60,7 @@ export function Chat({
   const off = agent.data ? !agent.data.enabled : false;
   return (
     <div className="chat">
+      <Intro id="chat" />
       {off ? (
         <p className="warning-box" role="status">
           The agent is turned off. Turn it on to chat, run a review or compact
@@ -207,10 +210,7 @@ function Conversation({
               if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) submit(e);
             }}
           />
-          <small className="help">
-            The agent answers with its own tools and scopes. A call that needs
-            approval waits here for an approver. Ctrl+Enter sends.
-          </small>
+          <small className="help">{NOTES.chatComposer}</small>
         </div>
         <ErrorMessage error={send.error} />
         <div className="actions">
@@ -493,12 +493,7 @@ function ChatActions({
           </button>
         )}
       </div>
-      <p className="help">
-        A review runs the review instructions of the agent now. A compaction
-        starts a new history epoch: the summary model replaces the history with
-        a summary, and keeps the latest conversation messages in full. Both
-        count against the budget of the agent.
-      </p>
+      <p className="help">{NOTES.chatActions}</p>
       <ErrorMessage error={review.error} />
       <ErrorMessage error={compact.error} />
       {review.data ? (

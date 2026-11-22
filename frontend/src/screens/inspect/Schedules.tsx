@@ -1,4 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
+import { ExplainedHeader } from "../../components/Explain";
+import { Intro } from "../../components/helpText";
 import { schedulesQuery } from "../../api/queries";
 import type { ScheduleItem } from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
@@ -25,6 +27,7 @@ export function Schedules() {
   const agentName = useAgentNames();
   return (
     <section>
+      <Intro id="schedules" />
       <div className="toolbar">
         <AgentSelect allowAll value={agentId} onChange={setAgentId} />
       </div>
@@ -39,7 +42,7 @@ export function Schedules() {
             <thead>
               <tr>
                 <th>Agent</th>
-                <th>Kind</th>
+                <ExplainedHeader label="Kind" term="schedule.kind" />
                 <th>Active</th>
                 <th>Spec</th>
                 <th>Last run</th>
