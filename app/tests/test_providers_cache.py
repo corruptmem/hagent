@@ -53,6 +53,7 @@ def test_built_in_table_covers_each_form() -> None:
                     "form": entry.form,
                     "lifetimes": {k: str(v) for k, v in entry.lifetimes.items()},
                     "default": entry.default,
+                    "default_needs_markers": entry.default_needs_markers,
                 },
             )
             == entry
@@ -120,6 +121,10 @@ def test_refusal_and_resolve() -> None:
     # An unsupported or empty lifetime gives the known provider default.
     assert table.resolve("openai", "gpt-6-luna", "1h") == CacheUse("30m", False)
     assert table.resolve("openai", "gpt-6-luna", None) == CacheUse("30m", False)
+    # Anthropic caches at 5m only at cache markers.
+    assert table.resolve("openrouter", "anthropic/claude-sonnet-4.6", None) == (
+        CacheUse("5m", False, needs_markers=True)
+    )
     # No known default, or no entry: nothing.
     assert table.resolve("openai", "gpt-5-mini", None) is None
     assert table.resolve("openai", "unknown-model", "12h") is None
@@ -515,3 +520,32 @@ async def test_lifetime_keeps_the_breakpoints_of_the_caching_capability(
         assert sent["prompt_cache_options"] == {"mode": "implicit", "ttl": lifetime}
         if default is not None:
             assert base["prompt_cache_options"]["ttl"] == default
+
+
+async def test_default_lifetime_is_recorded_when_the_request_has_markers(
+    providers_env: StartEnv,
+) -> None:
+    """Without a lifetime, an Anthropic call caches at 5m only at cache
+    markers. The meter records 5m (not sent) for a turn-like request, and
+    nothing for a request without markers (an epoch summary)."""
+    env = await providers_env()
+    model = "anthropic/claude-sonnet-4.6"
+    turn = await _send_turn_like(env, "openrouter", model, None)
+    assert set(_ttls(turn)) == {"5m"}
+    await _send(env, "openrouter", model, None)  # no markers
+    # A cache point alone also places a marker.
+    env.fake.reply(
+        route("openrouter", "/chat/completions"), Reply(json_body=_openrouter_body())
+    )
+    metered = env.component.chat_model("openrouter", model, agent_id="a1")
+    await Agent(metered, instructions="Answer.").run(["history", CachePoint(), "now"])
+    rows = await env.calls()
+    assert [(r["cache_lifetime"], r["cache_lifetime_sent"]) for r in rows] == [
+        ("5m", 0),
+        (None, 0),
+        ("5m", 0),
+    ]
+    # A sent lifetime is recorded as sent, with or without markers.
+    await _send_turn_like(env, "openrouter", model, "1h")
+    last = (await env.calls())[-1]
+    assert (last["cache_lifetime"], last["cache_lifetime_sent"]) == ("1h", 1)

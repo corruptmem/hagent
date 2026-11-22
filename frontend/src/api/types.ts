@@ -24,6 +24,8 @@ export interface CacheLifetimeTable {
     {
       form: CacheRequestForm;
       default: CacheLifetime | null;
+      /** True when the default applies only to a request with cache markers. */
+      default_needs_markers: boolean;
       lifetimes: {
         id: CacheLifetime;
         write_multiplier: number;
@@ -40,6 +42,7 @@ export interface CacheLifetimeEntry {
   form: CacheRequestForm;
   lifetimes: Partial<Record<CacheLifetime, number>>;
   default: CacheLifetime | null;
+  default_needs_markers?: boolean;
 }
 
 export interface HaScope {

@@ -124,7 +124,13 @@ describe("invocation trace", () => {
           cache_lifetime: "30m",
           cache_lifetime_sent: false,
         }),
-        makeProviderCall({ id: 3 }),
+        makeProviderCall({
+          id: 3,
+          provider: "openrouter",
+          cache_lifetime: "5m",
+          cache_lifetime_sent: false,
+        }),
+        makeProviderCall({ id: 4 }),
       ],
     });
     fakeApi((call) =>
@@ -142,7 +148,12 @@ describe("invocation trace", () => {
       .getAllByRole("row")
       .slice(1)
       .map((row) => within(row).getAllByRole("cell")[column]?.textContent);
-    expect(cells).toEqual(["12 hours", "30 minutes (provider default)", "–"]);
+    expect(cells).toEqual([
+      "12 hours",
+      "30 minutes (provider default)",
+      "5 minutes (provider default)",
+      "–",
+    ]);
   });
 
   it("shows the spec of the rule version that answered", async () => {

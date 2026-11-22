@@ -140,6 +140,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     turns.history.rules = rules.store
     router = RouterComponent(turns, tools=tools, rules=backtest, models=models)
     router.prompt_settings = settings.prompt_text
+    router.definition_check = agents.check_definition
     http.add_routes(router.routes())
     turns.review_queue = review_queue(router)
     # The scheduler holds the agent state of the self tools and sees each

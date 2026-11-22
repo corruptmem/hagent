@@ -1612,8 +1612,10 @@ function PromptCache({ data }: { data: SettingsResponse }) {
             <code>openai</code> only) or <code>anthropic_cache_control</code>{" "}
             (Anthropic models on OpenRouter). <code>lifetimes</code> maps each
             lifetime to the cache-write rate as a multiple of the input rate.{" "}
-            <code>default</code> is the lifetime when the request names none. An
-            entry with no lifetimes removes the choice for a model.
+            <code>default</code> is the lifetime when the request names none.{" "}
+            <code>default_needs_markers</code> is true when the provider caches
+            with the default only at cache markers (Anthropic). An entry with no
+            lifetimes removes the choice for a model.
           </>
         }
       >
@@ -1687,7 +1689,11 @@ function PromptCache({ data }: { data: SettingsResponse }) {
                           ? entry.lifetimes.map((l) => l.effect).join("; ")
                           : "none"}
                       </td>
-                      <td>{entry.default ?? "not known"}</td>
+                      <td>
+                        {entry.default
+                          ? `${entry.default}${entry.default_needs_markers ? " (at cache markers)" : ""}`
+                          : "not known"}
+                      </td>
                     </tr>
                   ))}
                 </tbody>

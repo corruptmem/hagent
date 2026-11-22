@@ -19,6 +19,7 @@ from hagent_app.agents import Agent
 from hagent_app.app import AppContext
 from hagent_app.config import Config
 from hagent_app.http import HttpServer
+from hagent_app.providers.cache import CacheTable, cache_lifetime_errors
 from hagent_app.router import RouterComponent
 from hagent_app.tools import StateView
 from hagent_app.turns import TurnHistory, TurnInput, TurnResult, TurnRunner
@@ -67,6 +68,11 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         history = TurnHistory(h.db)
         runner = TurnRunner(lambda: h.executor, history, Models(chat))
         router = RouterComponent(RealTurns(runner, history))
+        table = CacheTable()
+        # As app.py wires it: the check of the agents component.
+        router.definition_check = lambda d: cache_lifetime_errors(
+            table, d.models.chat.provider, d.models.chat.model, d.models.cache_lifetime
+        )
         http = HttpServer(host="127.0.0.1", port=0)
         http.add_routes(router.routes())
         app = http.make_app()
@@ -196,6 +202,29 @@ async def test_test_invocation_does_not_use_the_queue(env: Env) -> None:
     assert body["result"] == "ok"
 
 
+async def test_draft_with_an_unsupported_cache_lifetime_is_refused(
+    env: Env,
+) -> None:
+    """Task-29: a draft is checked as a save is checked."""
+    agent = await env.h.agent()
+    draft = json.loads(agent.definition.to_json())
+    draft["models"] = {
+        "chat": {"provider": "openai", "model": "gpt-6-luna"},
+        "cache_lifetime": "24h",
+    }
+    status, body = await env.post(agent.id, {"definition": draft})
+    assert (status, body["error"]["code"]) == (422, "definition_invalid")
+    [issue] = body["error"]["details"]
+    assert issue["loc"] == ["models", "cache_lifetime"]
+    assert issue["type"] == "cache_lifetime_unsupported"
+    assert env.chat.calls == []
+    # A supported lifetime runs.
+    env.chat.default = text("ok")
+    draft["models"]["cache_lifetime"] = "12h"
+    status, body = await env.post(agent.id, {"definition": draft})
+    assert status == 200, body
+
+
 async def test_test_invocation_errors(env: Env) -> None:
     agent = await env.h.agent()
     status, body = await env.post("f" * 32, {})
@@ -238,3 +267,13 @@ async def test_test_invocation_failure_reports_the_fallback(env: Env) -> None:
     assert body["status"] == "fallback"
     assert body["path"] == "fallback"
     assert body["fallback_reason"] == "turn_failed"
+
+
+def test_app_wires_the_definition_check_into_the_router() -> None:
+    from hagent_app.agents import AgentsComponent  # noqa: PLC0415
+    from hagent_app.app import default_components  # noqa: PLC0415
+
+    components = default_components()
+    [router] = [c for c in components if isinstance(c, RouterComponent)]
+    [agents] = [c for c in components if isinstance(c, AgentsComponent)]
+    assert router.definition_check == agents.check_definition

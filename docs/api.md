@@ -450,6 +450,7 @@ a cache write costs for each lifetime. The app has a built-in table. The
     "openai:gpt-6-luna": {
       "form": "openai_ttl",
       "default": "30m",
+      "default_needs_markers": false,
       "lifetimes": [
         {"id": "30m", "write_multiplier": 1.25,
          "effect": "30 minutes: cache writes cost 1.25x input"},
@@ -471,8 +472,12 @@ a cache write costs for each lifetime. The app has a built-in table. The
   models, provider `openai` only) or `anthropic_cache_control`
   (`cache_control` with a `ttl`, Anthropic models on OpenRouter).
 - `default` is the lifetime that the provider uses when the request names
-  none, or `null` when it is not known or when such a request does not
-  cache.
+  none, or `null` when it is not known.
+- `default_needs_markers` is `true` when the provider caches with the
+  default only if the request has cache markers. Anthropic models cache at
+  5 minutes only at `cache_control` breakpoints, for example from the
+  `Caching` capability of an agent turn. An epoch summary has no markers, so
+  it does not cache there.
 - `write_multiplier` is the cache-write rate as a multiple of the input
   rate. `effect` is the same fact as text.
 - `default_cache_lifetime` is the setting of the same name.
@@ -481,7 +486,8 @@ A save (create, edit, restore) refuses a `models.cache_lifetime` that the
 table does not list for `models.chat`. The error is `definition_invalid`
 with a detail at `["models", "cache_lifetime"]` and the type
 `cache_lifetime_unsupported`. A change of `models.chat` that makes the
-lifetime unsupported fails in the same way.
+lifetime unsupported fails in the same way. A test invocation with a draft
+definition (`POST api/agents/{id}/test`) refuses it in the same way.
 
 ### Test invocation
 
@@ -1166,7 +1172,7 @@ The settings:
 | `review_prompt` | Text, 1 to 20,000 characters, not blank. It replaces the built-in review prompt for all agents. A definition with `review.prompt` replaces it for one agent (see "Prompts"). |
 | `summary_instructions` | Text, 1 to 20,000 characters, not blank. It replaces the built-in summary instructions for all agents. A definition with `summary.instructions` replaces it for one agent (see "Prompts"). |
 | `default_cache_lifetime` | The prompt cache lifetime for agents whose definition sets none. It applies only to models that support it. `null` uses the provider default. |
-| `cache_lifetime_overrides` | Entries of the lifetime table (see "Cache lifetimes"), keyed by `"<provider>:<model>"`. Each value is `{"form": ..., "lifetimes": {<lifetime>: <write multiplier>}, "default": <lifetime> or null}`. The form must suit the provider, and each lifetime and the default must suit the form. An entry adds a model or replaces a built-in entry. An entry with no lifetimes removes the choice for a model. |
+| `cache_lifetime_overrides` | Entries of the lifetime table (see "Cache lifetimes"), keyed by `"<provider>:<model>"`. Each value is `{"form": ..., "lifetimes": {<lifetime>: <write multiplier>}, "default": <lifetime> or null, "default_needs_markers": true or false}`. The form must suit the provider, and each lifetime and the default must suit the form. An entry adds a model or replaces a built-in entry. An entry with no lifetimes removes the choice for a model. |
 
 A change takes effect for the next call. It needs no restart.
 
@@ -1885,8 +1891,10 @@ The token fields are the sums of the provider calls of the invocation:
 - `cache_lifetime` is the prompt cache lifetime of the call (see "Cache
   lifetimes"). `cache_lifetime_sent` is `true` when the request named it,
   and `false` when the call used the provider default of the lifetime
-  table. `cache_lifetime` is `null` when the lifetime is not known, and for
-  calls from before this field.
+  table. A default with `default_needs_markers` counts only for a request
+  with cache markers. `cache_lifetime` is `null` when the lifetime is not
+  known, when the call did not cache, and for calls from before this
+  field.
 - The `cache_write` rate is the rate for the cache lifetime of the call:
   the rate for that lifetime in a price override, else (for a lifetime
   that the request named) the input rate times the write multiplier of the

@@ -20,7 +20,10 @@ The reservation assumes an uncached prompt and the full output limit:
 ``cache`` is the prompt cache lifetime of the requests (``cache.py``).
 ``ProvidersComponent.chat_model`` puts the provider-specific cache settings
 in the model settings of the wrapped model, and gives the ``CacheUse`` to
-``MeteredModel``, so that the meter prices cache writes by lifetime.
+``MeteredModel``, so that the meter prices cache writes by lifetime. A
+provider default that needs cache markers (Anthropic) counts only for a
+request with markers: the unified ``cache`` setting (the ``Caching``
+capability), a provider cache setting, or a ``CachePoint`` in the messages.
 """
 
 from __future__ import annotations
@@ -32,7 +35,14 @@ from typing import Any
 
 import httpx2
 from openai import AsyncOpenAI
-from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter, ModelResponse
+from pydantic_ai.messages import (
+    CachePoint,
+    ModelMessage,
+    ModelMessagesTypeAdapter,
+    ModelRequest,
+    ModelResponse,
+    UserPromptPart,
+)
 from pydantic_ai.models import Model, ModelRequestParameters, StreamedResponse
 from pydantic_ai.models.openai import OpenAIResponsesModel
 from pydantic_ai.models.openrouter import OpenRouterModel
@@ -117,6 +127,33 @@ def reasoning_tokens(usage: RequestUsage) -> int:
     )
 
 
+_CACHE_SETTING_PREFIXES = ("openrouter_cache_", "anthropic_cache")
+
+
+def has_cache_markers(
+    messages: Sequence[ModelMessage], settings: dict[str, Any]
+) -> bool:
+    """True when a request asks the provider to cache at markers."""
+    if settings.get("cache"):
+        return True
+    if any(
+        value and key.startswith(_CACHE_SETTING_PREFIXES)
+        for key, value in settings.items()
+    ):
+        return True
+    for message in messages:
+        if not isinstance(message, ModelRequest):
+            continue
+        for part in message.parts:
+            if (
+                isinstance(part, UserPromptPart)
+                and not isinstance(part.content, str)
+                and any(isinstance(item, CachePoint) for item in part.content)
+            ):
+                return True
+    return False
+
+
 def reported_cost(response: ModelResponse) -> Decimal | None:
     """The cost that the provider reported (OpenRouter ``usage.cost``)."""
     cost = (response.provider_details or {}).get("cost")
@@ -145,15 +182,27 @@ class MeteredModel(WrapperModel):
         self._max_output_tokens = max_output_tokens
         self.cache = cache
 
-    def _spec(self) -> CallSpec:
+    def _spec(
+        self, messages: Sequence[ModelMessage], model_settings: ModelSettings | None
+    ) -> CallSpec:
         return CallSpec(
             self._agent_id,
             self._vendor,
             "chat",
             self.wrapped.model_name,
             self._vendor,
-            cache=self.cache,
+            cache=self._cache_for(messages, model_settings),
         )
+
+    def _cache_for(
+        self, messages: Sequence[ModelMessage], model_settings: ModelSettings | None
+    ) -> CacheUse | None:
+        """The cache lifetime of one request (see the module docstring)."""
+        use = self.cache
+        if use is None or not use.needs_markers:
+            return use
+        merged: dict[str, Any] = {**(self.settings or {}), **(model_settings or {})}
+        return use if has_cache_markers(messages, merged) else None
 
     def _estimate(
         self,
@@ -176,7 +225,9 @@ class MeteredModel(WrapperModel):
         model_request_parameters: ModelRequestParameters,
     ) -> ModelResponse:
         estimate = self._estimate(messages, model_settings, model_request_parameters)
-        async with self._meter.call(self._spec(), estimate) as call:
+        async with self._meter.call(
+            self._spec(messages, model_settings), estimate
+        ) as call:
             response = await self.wrapped.request(
                 messages, model_settings, model_request_parameters
             )
@@ -193,7 +244,7 @@ class MeteredModel(WrapperModel):
     ) -> AsyncIterator[StreamedResponse]:
         estimate = self._estimate(messages, model_settings, model_request_parameters)
         async with (
-            self._meter.call(self._spec(), estimate) as call,
+            self._meter.call(self._spec(messages, model_settings), estimate) as call,
             self.wrapped.request_stream(
                 messages, model_settings, model_request_parameters, run_context
             ) as stream,

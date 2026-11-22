@@ -73,12 +73,16 @@ class CacheEntry:
     ``lifetimes`` maps each supported lifetime to the cache-write rate as a
     multiple of the input rate. ``default`` is the lifetime of a request
     that names none, or ``None`` when it is not known or when such a
-    request does not cache.
+    request does not cache. ``default_needs_markers`` is true when the
+    provider caches with the default only if the request has cache markers
+    (Anthropic: ``cache_control`` breakpoints, for example from the
+    ``Caching`` capability of an agent turn).
     """
 
     form: RequestForm
     lifetimes: Mapping[str, Decimal]
     default: str | None = None
+    default_needs_markers: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,12 +98,20 @@ class CacheUse:
     lifetime: str
     sent: bool
     write_multiplier: Decimal | None = None
+    # A provider default that applies only to a request with cache markers.
+    needs_markers: bool = False
 
 
 def _entry(
-    form: RequestForm, default: str | None, lifetimes: Mapping[str, str]
+    form: RequestForm,
+    default: str | None,
+    lifetimes: Mapping[str, str],
+    *,
+    needs_markers: bool = False,
 ) -> CacheEntry:
-    return CacheEntry(form, {k: Decimal(v) for k, v in lifetimes.items()}, default)
+    return CacheEntry(
+        form, {k: Decimal(v) for k, v in lifetimes.items()}, default, needs_markers
+    )
 
 
 # Facts from the OpenAI and OpenRouter prompt caching guides (checked
@@ -110,7 +122,10 @@ def _entry(
 _OPENAI_TTL = _entry("openai_ttl", "30m", {"30m": "1.25", "12h": "2.5"})
 _OPENAI_RETENTION = _entry("openai_retention", None, {"in_memory": "1", "24h": "1"})
 _OPENAI_RETENTION_24H = _entry("openai_retention", None, {"24h": "1"})
-_ANTHROPIC = _entry("anthropic_cache_control", None, {"5m": "1.25", "1h": "2"})
+# Anthropic caches only at cache markers; then the default is 5 minutes.
+_ANTHROPIC = _entry(
+    "anthropic_cache_control", "5m", {"5m": "1.25", "1h": "2"}, needs_markers=True
+)
 
 _OPENAI_TTL_MODELS = (
     "gpt-5.6-luna",
@@ -164,7 +179,8 @@ def entry_from_data(key: str, raw: Mapping[str, Any]) -> CacheEntry:
     """Build and check a ``CacheEntry`` from its JSON form.
 
     The JSON form is ``{"form": ..., "lifetimes": {lifetime: multiplier},
-    "default": lifetime or null}``. Raise ``ValueError``.
+    "default": lifetime or null, "default_needs_markers": bool}``. Raise
+    ``ValueError``.
     """
     provider, sep, model = key.partition(":")
     if not sep or not model:
@@ -189,7 +205,11 @@ def entry_from_data(key: str, raw: Mapping[str, Any]) -> CacheEntry:
     if default is not None and default not in allowed:
         msg = f"{key}: the default must be one of {', '.join(allowed)}"
         raise ValueError(msg)
-    return CacheEntry(form, lifetimes, default)
+    needs_markers = raw.get("default_needs_markers", False)
+    if not isinstance(needs_markers, bool):
+        msg = f"{key}: default_needs_markers must be true or false"
+        raise ValueError(msg)  # noqa: TRY004 - the callers catch ValueError
+    return CacheEntry(form, lifetimes, default, needs_markers)
 
 
 def entry_to_data(entry: CacheEntry) -> dict[str, Any]:
@@ -198,6 +218,7 @@ def entry_to_data(entry: CacheEntry) -> dict[str, Any]:
         "form": entry.form,
         "lifetimes": {k: float(v) for k, v in entry.lifetimes.items()},
         "default": entry.default,
+        "default_needs_markers": entry.default_needs_markers,
     }
 
 
@@ -296,7 +317,9 @@ class CacheTable:
 
         A requested lifetime that the model supports is sent. Otherwise the
         call uses the provider default: the result then names the default of
-        the entry, or is ``None`` when that is not known.
+        the entry, or is ``None`` when that is not known. A default that
+        needs cache markers has ``needs_markers`` set: the chat model keeps it
+        only for a request with markers (``chat.py``).
         """
         entry = self.entry(provider, model)
         if entry is None:
@@ -304,7 +327,9 @@ class CacheTable:
         if requested is not None and requested in entry.lifetimes:
             return CacheUse(requested, True, entry.lifetimes[requested])
         if entry.default is not None:
-            return CacheUse(entry.default, False)
+            return CacheUse(
+                entry.default, False, needs_markers=entry.default_needs_markers
+            )
         return None
 
     def settings_for(
@@ -327,6 +352,7 @@ class CacheTable:
             models[key] = {
                 "form": entry.form,
                 "default": entry.default,
+                "default_needs_markers": entry.default_needs_markers,
                 "lifetimes": [
                     {
                         "id": lifetime,

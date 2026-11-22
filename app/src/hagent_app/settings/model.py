@@ -95,6 +95,7 @@ class CacheLifetimeEntry(_Strict):
     form: RequestForm
     lifetimes: dict[CacheLifetime, Multiplier] = Field(default_factory=dict)
     default: CacheLifetime | None = None
+    default_needs_markers: bool = False
 
 
 class DecisionModelEntry(_Strict):

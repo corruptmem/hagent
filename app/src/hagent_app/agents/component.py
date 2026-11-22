@@ -65,9 +65,11 @@ class AgentsComponent:
 
     async def start(self, ctx: AppContext) -> None:
         """Bind the service to the database."""
-        self._service = AgentService(ctx.db, self._events, self._check)
+        self._service = AgentService(ctx.db, self._events, self.check_definition)
 
-    def _check(self, definition: AgentDefinition) -> list[dict[str, Any]]:
+    def check_definition(self, definition: AgentDefinition) -> list[dict[str, Any]]:
+        """The errors of the checks against outside data (the cache lifetime
+        table). A save and a test invocation with a draft run them."""
         if self._cache_table is None:
             return []
         chat = definition.models.chat

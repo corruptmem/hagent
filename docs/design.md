@@ -1332,7 +1332,8 @@ different models, so the app does not parse model names. A person can add
 or replace entries in the management UI settings. The management UI shows
 only the lifetimes that the table lists for the chat model, with the price
 effect of each. A save refuses a lifetime that the table does not list for
-the chat model. At run time, a lifetime that a later table change made
+the chat model, and a test invocation with a draft definition refuses it
+in the same way. At run time, a lifetime that a later table change made
 unsupported is not sent: the call uses the provider default.
 
 The chat adapter sends the lifetime through the provider-specific Pydantic
@@ -1349,7 +1350,11 @@ no breakpoint for OpenAI models, so the adapter sends only
 (30m on GPT-5.6 and later, 5m on Anthropic models).
 
 The meter records the lifetime of each call: the lifetime that the request
-named, or the provider default of the table. The price table holds one
+named, or the provider default of the table. Some providers cache with the
+default only at cache markers (Anthropic: 5 minutes). For such a model, the
+meter records the default only for a request with markers: the `Caching`
+capability of an agent turn, a provider cache setting, or a `CachePoint`.
+An epoch summary has no markers, so it records no lifetime. The price table holds one
 cache-write rate per model, and an override can add a rate for each
 lifetime. The cache-write rate of a call is, in this order: the override
 rate for its lifetime, the input rate times the table multiplier (for a

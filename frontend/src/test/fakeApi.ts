@@ -78,6 +78,7 @@ export const CACHE_LIFETIMES: CacheLifetimeTable = {
     "openai:gpt-6-luna": {
       form: "openai_ttl",
       default: "30m",
+      default_needs_markers: false,
       lifetimes: [
         {
           id: "30m",
@@ -94,6 +95,7 @@ export const CACHE_LIFETIMES: CacheLifetimeTable = {
     "openai:gpt-5-mini": {
       form: "openai_retention",
       default: null,
+      default_needs_markers: false,
       lifetimes: [
         {
           id: "in_memory",
