@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-22 10:42'
-updated_date: '2026-11-22 11:08'
+updated_date: '2026-11-22 11:31'
 labels:
   - feature
 dependencies: []
@@ -65,6 +65,17 @@ Verification:
 - AC6: the tests above run with fake HA and no provider; real bwrap tests skip with the probe reason when bwrap cannot run; test_output_feeds_writes_that_are_checked_again proves an out-of-scope value from the script never reaches HA (audit denied, out_of_scope).
 - AC7: frontend Rules.test.tsx 'shows the script of a python rule version read-only' (a pre element, no text box) and Trace.test.tsx 'shows the decline reason and the script of a python rule'.
 - mise run check passed after git merge impl2 (app 1718 passed, 5 skipped root/ext4 tests that existed before; frontend 211 passed; integration 43 + 10 passed).
+
+Security review fixes (review38):
+- M1: settings rule_backtest_cases (default 50, 1-1000) and rule_backtest_seconds (default 120, 10-3600), with help text. A python rule backtest uses the case setting as its default limit, and asyncio.timeout over the whole case loop; at the budget it ends with status time_limit (migration 1131 rebuilds rule_backtests with the new status and keeps the cases). Scratch runs of backtests do not count towards runs_per_turn; the two settings bound them instead (documented in runner.py, design 10.8, api.md). Tests: test_m1_a_python_backtest_has_a_low_default_case_limit, test_m1_a_python_backtest_stops_at_its_time_budget, test_m1_template_backtests_have_no_time_budget, test_m1_the_backtest_limits_are_settings_with_bounds, test_1131_keeps_backtests_and_cases_and_allows_time_limit, Settings.test.tsx 'saves the limits of python rule backtests'.
+- L1: the launcher waits up to 2 s (shielded) for the killed chain on cancel; run_scratch removes its folder shielded and tries twice; the sandbox component removes scratch folders older than 1 h every 15 min. Tests: test_l1_a_cancelled_run_waits_and_removes_its_folder, test_l1_the_timer_removes_only_old_scratch_folders, test_l1_the_component_sweeps_scratch_folders_on_a_timer.
+- L2: in same-UID mode a failed removal gives owner rwx back to each folder (no symlink followed, depth bound) and tries again. Test: test_l2_a_locked_folder_does_not_stay_in_same_uid_mode.
+- N1: one scratch run at a time per agent (asyncio.Lock per agent). Test: test_n1_scratch_runs_of_one_agent_do_not_overlap.
+- N2: rule_detail is redacted in the invocation list and trace queries, last_decline in rule statistics. Test: test_n2_decline_reasons_are_redacted.
+- N3: an unexpected rule or backtest-case error stores 'internal error (<type>); the app log has the detail'. Test: test_n3_an_unexpected_error_stores_a_generic_text.
+- N4: Sandbox.run has no count parameter; run and run_scratch call a private _run. Test: test_n4_scratch_runs_never_count_and_run_takes_no_count.
+- N5: the input document accepts JSON types plus datetime, date and finite Decimal only. Test: test_n5_the_input_document_accepts_only_known_types.
+- mise run check passed after git merge impl2 (app 1732 passed, 5 skipped root/ext4; frontend 212; integration 43 + 10). mise run smoke-app passed (AppArmor profile loaded, isolated_uid, scratch run PASS).
 <!-- SECTION:NOTES:END -->
 
 ## Comments
