@@ -13,7 +13,7 @@ before ``run``. A tool reaches HA or a store only in ``run``.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar, Protocol
 
@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from hagent_app.agents.definition import AgentDefinition
     from hagent_app.ha import HAClient, State
     from hagent_app.tools.manage import ManageReader
+    from hagent_app.tools.manage_change import ManageWriter
     from hagent_app.tools.registry import HARegistry
     from hagent_app.tools.stores import (
         AgentStateStore,
@@ -109,7 +110,11 @@ class ToolEnv:
     """The services that tools can use. It holds no definition writer.
 
     ``manage`` is the read-only view of the management data for the
-    ``manage`` tools (task-31).
+    ``manage`` read tools (task-31.1). ``manage_writer`` is the write path
+    of the ``manage`` change tools (task-31.2). It is the only handle in
+    the tool services that can change agent definitions, rules of any
+    agent, stores and settings. The executor gives it to a tool only after
+    the scope check: the definition must turn on the ``manage`` group.
     """
 
     ha: HAClient
@@ -121,6 +126,7 @@ class ToolEnv:
     entities: EntitySearch | None = None
     calls: ServiceCallObserver | None = None
     manage: ManageReader | None = None
+    manage_writer: ManageWriter | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,6 +138,14 @@ class Prepared:
     ``previous`` is the previous version of an ``admin`` change.
     ``approval_required`` marks a writing call for approval, for example
     when the entity scan of an ``admin`` call could not finish.
+
+    ``diff`` is the change of a ``manage`` change tool against the current
+    state (task-31.2). The approval request stores it, so the approver sees
+    the change that ``run`` makes. ``recheck`` returns why the target of
+    the call changed after ``authorize``, or ``None``. The approval flow
+    runs it after an accept: a reason denies the call with
+    ``approval_stale``. The executor sets ``approval_id`` and
+    ``approved_by`` after an accept. They do not change ``payload``.
     """
 
     request: Mapping[str, Any]
@@ -141,6 +155,10 @@ class Prepared:
     previous: Any = None
     previous_note: str | None = None
     approval_required: bool = False
+    diff: Any = None
+    recheck: Callable[[], Awaitable[str | None]] | None = None
+    approval_id: str | None = None
+    approved_by: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -173,7 +173,10 @@ class AgentsApi:
             AgentDefinition.model_json_schema(by_alias=True, mode="validation")
         )
 
-    def _defaults(self) -> dict[str, Any]:
+    def new_agent_defaults(self) -> dict[str, Any]:
+        """The definition data of a new agent: the defaults and the default
+        agent budget of the settings. ``manage.create_agent`` merges its
+        patch over it (task-31.2)."""
         data = default_definition_data()
         if self._default_budget is not None:
             with contextlib.suppress(RuntimeError):
@@ -202,7 +205,7 @@ class AgentsApi:
         """
         return web.json_response(
             {
-                "definition": self._defaults(),
+                "definition": self.new_agent_defaults(),
                 "prompts": effective_prompts(None, self._prompt_settings),
             }
         )

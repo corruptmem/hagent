@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
@@ -43,6 +43,10 @@ class AgentsComponent:
         if self._service is None:
             raise ApiError(503, "not_ready", "the agents component is not running")
         return self._service
+
+    def new_agent_defaults(self) -> dict[str, Any]:
+        """The definition data of a new agent, as ``GET api/agents/defaults``."""
+        return self._api.new_agent_defaults()
 
     def routes(self) -> list[web.RouteDef]:
         """The routes for ``HttpServer.add_routes``."""

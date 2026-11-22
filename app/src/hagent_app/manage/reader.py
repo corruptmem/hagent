@@ -176,6 +176,22 @@ class ManageComponent:
             raise StoreError(err.code, err.message) from err
         return [{"path": c.path, "old": c.old, "new": c.new} for c in changes]
 
+    async def definition_text(self, agent_id: str, field: str) -> dict[str, Any]:
+        agent = await self._reader().get(agent_id)
+        if agent is None:
+            raise StoreError("agent_not_found", "the agent does not exist")
+        value: Any = agent.definition.to_data()
+        for part in field.split("."):
+            if isinstance(value, dict) and part in value:
+                value = value[part]
+            elif isinstance(value, list) and part.isdigit() and int(part) < len(value):
+                value = value[int(part)]
+            else:
+                raise StoreError("field_not_found", f"the definition has no {field}")
+        if not isinstance(value, str):
+            raise StoreError("not_text", f"{field} is not a text field")
+        return {"text": value, "version": agent.version}
+
     # ------------------------------------------------------------ rules
 
     async def list_rules(self, agent_id: str) -> list[dict[str, Any]]:
@@ -303,6 +319,12 @@ class ManageComponent:
             store_id, path, section
         )
         return item
+
+    async def file_text(self, store_id: str, path: str) -> dict[str, Any]:
+        state = await self._knowledge_service().file_state(store_id, path)
+        if state is None:
+            raise StoreError("not_found", "the item does not exist")
+        return {"text": state["content"], "version": state["version"]}
 
     async def search_knowledge(
         self, store_ids: list[str] | None, query: str, limit: int, agent_id: str

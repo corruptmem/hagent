@@ -76,7 +76,10 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     from hagent_app.inspection import InspectComponent  # noqa: PLC0415 - import cycle
     from hagent_app.knowledge import KnowledgeComponent  # noqa: PLC0415 - import cycle
     from hagent_app.link import LinkComponent  # noqa: PLC0415 - import cycle
-    from hagent_app.manage import ManageComponent  # noqa: PLC0415 - import cycle
+    from hagent_app.manage import (  # noqa: PLC0415 - import cycle
+        ManageComponent,
+        ManageWriterComponent,
+    )
     from hagent_app.providers import ProvidersComponent  # noqa: PLC0415 - import cycle
     from hagent_app.providers.config import PROVIDERS  # noqa: PLC0415 - import cycle
     from hagent_app.router import (  # noqa: PLC0415 - import cycle
@@ -187,6 +190,15 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         rules=rules.store,
     )
     tools.manage = manage
+    # The write path of the manage change tools (task-31.2). The executor
+    # gives it only to a tool of an agent with the manage group.
+    manage_writer = ManageWriterComponent(
+        agents=agents,
+        settings=settings,
+        knowledge=knowledge,
+        agent_state=lambda: scheduler.state_store,
+    )
+    tools.manage_writer = manage_writer
     ui = UiComponent()
     http.add_routes(ui.routes())
     return [
@@ -207,6 +219,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         link,
         catalog,
         manage,
+        manage_writer,
         ui,
         http,
     ]

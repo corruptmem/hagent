@@ -74,6 +74,9 @@ ADMIN_ID_KEYS = (
     *(f"{domain}_id" for domain in HELPER_DOMAINS),
 )
 TOPIC = "approvals"
+DIFF_TARGET_KINDS = frozenset(
+    {"agent", "rule", "schedule", "subscription", "store", "file", "settings"}
+)
 MAX_LISTED = 10
 
 type Decision = Literal["accept", "reject"]
@@ -87,7 +90,7 @@ type AnswerOutcome = Literal[
 _COLUMNS = (
     "id, created_at, expires_at, agent_id, agent_version, invocation_id, tool, "
     "summary, request, approvers, targets, problems, status, finished_at, "
-    "answered_by, answered_via, reason, "
+    "answered_by, answered_via, reason, diff, "
     # The channel follows from the source of the invocation: a request of a
     # chat turn goes to the chat. The invocation row never changes source.
     "CASE WHEN EXISTS (SELECT 1 FROM invocations i WHERE"
@@ -121,6 +124,7 @@ class ApprovalRecord:
     answered_by: str | None
     answered_via: str | None
     reason: str | None
+    diff: Any = None
     channel: str = "notify"
 
     @classmethod
@@ -144,7 +148,8 @@ class ApprovalRecord:
             answered_by=row[14],
             answered_via=row[15],
             reason=row[16],
-            channel=row[17],
+            diff=json.loads(row[17]) if row[17] is not None else None,
+            channel=row[18],
         )
 
     def to_json(self) -> dict[str, Any]:
@@ -167,6 +172,7 @@ class ApprovalRecord:
             "answered_by": self.answered_by,
             "answered_via": self.answered_via,
             "reason": self.reason,
+            "diff": self.diff,
             "channel": self.channel,
         }
 
@@ -189,6 +195,8 @@ def summarize(agent_name: str, tool: str, prepared: Prepared) -> str:
     lines = [f"Agent {agent_name!r} asks to run {tool}."]
     if tool == ADMIN_CHANGE:
         lines.extend(_admin_lines(prepared.request))
+    if prepared.diff is not None:
+        lines.extend(_diff_lines(prepared.diff))
     for label, values in (
         ("Services", prepared.services),
         ("Entities", prepared.entities),
@@ -218,6 +226,27 @@ def _admin_lines(command: Mapping[str, Any]) -> list[str]:
         value = command.get(key)
         if isinstance(value, str) and ID_VALUE.fullmatch(value):
             lines.append(f"{key}: {value}")
+    return lines
+
+
+def _diff_lines(diff: Any) -> list[str]:
+    """The target of a manage change, if its kind and ID are plain values.
+
+    The diff itself holds free text (a definition, a file). It stays out of
+    the notification. The approval screens show it.
+    """
+    lines = []
+    target = diff.get("target") if isinstance(diff, Mapping) else None
+    if isinstance(target, Mapping):
+        kind = target.get("kind")
+        if isinstance(kind, str) and kind in DIFF_TARGET_KINDS:
+            line = f"Target: {kind}"
+            for key in ("agent_id", "id"):
+                value = target.get(key)
+                if isinstance(value, str) and REQUEST_ID.fullmatch(value):
+                    line += f" {key}={value}"
+            lines.append(line)
+    lines.append("The approval screen shows the change.")
     return lines
 
 
@@ -313,7 +342,7 @@ class ApprovalService:
                 # The chat shows the request. No phone gets it, so the
                 # notifier never sends or clears anything for it.
                 status = await self._wait(request_id, waiter, expires)
-                return await self._outcome(ctx, request_id, status)
+                return await self._outcome(ctx, request_id, status, prepared)
             delivery = await self._notifier.send(message, sorted(approvers))
             await self._set_delivery(request_id, delivery)
             if not delivery.targets:
@@ -342,7 +371,7 @@ class ApprovalService:
         finally:
             self._waiters.pop(request_id, None)
         await self._notifier.clear(message, delivery.targets)
-        return await self._outcome(ctx, request_id, status)
+        return await self._outcome(ctx, request_id, status, prepared)
 
     def _refusal(self) -> ApprovalOutcome | None:
         """Why the service cannot send a request now, or ``None``."""
@@ -355,14 +384,33 @@ class ApprovalService:
         return None
 
     async def _outcome(
-        self, ctx: ToolContext, request_id: str, status: str
+        self, ctx: ToolContext, request_id: str, status: str, prepared: Prepared
     ) -> ApprovalOutcome:
-        """The gate answer for a final status. An accept needs a fresh agent."""
+        """The gate answer for a final status.
+
+        An accept needs a fresh agent, and a target that did not change
+        (``Prepared.recheck``, task-31.2). The accepted outcome names the
+        request and the approver.
+        """
         if status == "accepted":
             stale = await self._stale_reason(ctx)
+            if stale is None and prepared.recheck is not None:
+                try:
+                    stale = await prepared.recheck()
+                except Exception:
+                    _LOG.exception("cannot check the target after an approval")
+                    stale = "the target could not be read after the approval"
             if stale is not None:
                 await self._note(request_id, f"accepted, but not run: {stale}")
                 return ApprovalOutcome(False, "approval_stale", stale)
+            record = await self.get(request_id)
+            return ApprovalOutcome(
+                True,
+                "approved",
+                "an approver accepted the call",
+                request_id=request_id,
+                approver=record.answered_by if record else None,
+            )
         return _OUTCOMES.get(status) or _unavailable(
             f"the approval request ended: {status}"
         )
@@ -607,6 +655,7 @@ class ApprovalService:
             summary,
             json.dumps(dict(prepared.request), default=str),
             json.dumps(sorted(approvers)),
+            None if prepared.diff is None else json.dumps(prepared.diff, default=str),
         )
 
         def run(conn: sqlite3.Connection) -> None:
@@ -614,8 +663,8 @@ class ApprovalService:
                 conn.execute(
                     "INSERT INTO approval_requests (id, created_at, expires_at, "
                     "agent_id, agent_version, invocation_id, tool, summary, request, "
-                    "approvers, status) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')",
+                    "approvers, diff, status) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')",
                     values,
                 )
 
@@ -705,7 +754,6 @@ class ApprovalService:
 
 
 _OUTCOMES = {
-    "accepted": ApprovalOutcome(True, "approved", "an approver accepted the call"),
     "rejected": ApprovalOutcome(
         False, "approval_rejected", "the approver rejected the call"
     ),

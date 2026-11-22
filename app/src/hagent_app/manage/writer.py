@@ -1,0 +1,816 @@
+"""``ManageWriterComponent``: the write path of the ``manage`` change tools.
+
+Task-31.2. Each change uses the same service code as the management API
+route that makes the same change (``docs/api.md``):
+
+- agents: ``AgentService`` of the agents component, the definition parser
+  and the new-agent defaults of the agents API;
+- rules, schedules and subscriptions: the agent state store of the
+  ``self`` tools (``SchedulerStateStore``), with the target agent ID;
+- knowledge stores and files: ``KnowledgeService``;
+- settings: ``parse_patch`` and ``apply_settings_change`` of the settings
+  API. API keys are not settings: no change tool can read or set a key.
+
+A ``plan_*`` method only reads. It validates, merges the change into the
+current state, computes the diff and returns a ``ChangePlan``. ``apply``
+checks the base token of the plan again and writes the frozen payload.
+Where the service takes a base version (agents, files), the check and the
+write use one transaction. Then ``apply`` writes a row of
+``manage_changes`` with the acting agent and, for an approved call, the
+approver.
+
+The component is the only handle of the tool services that holds a
+definition writer. The executor gives it to a tool only when the
+definition turns on the ``manage`` group. ``ManageComponent`` (the read
+view) stays free of writers.
+"""
+
+from __future__ import annotations
+
+import difflib
+import json
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any, Literal
+
+from pydantic import ValidationError
+
+from hagent_app.agents.models import Agent, AgentError
+from hagent_app.agents.store import diff_definitions, parse_definition
+from hagent_app.settings.api import apply_settings_change
+from hagent_app.settings.model import Actor, parse_patch
+from hagent_app.tools.base import ToolUnavailableError
+from hagent_app.tools.manage_change import (
+    ChangePlan,
+    ChangeRecord,
+    ItemKind,
+    TargetKind,
+)
+from hagent_app.tools.stores import AgentStateStore, StoreError
+
+if TYPE_CHECKING:
+    from hagent_app.agents import AgentsComponent
+    from hagent_app.agents.service import AgentService
+    from hagent_app.app import AppContext
+    from hagent_app.knowledge import KnowledgeComponent
+    from hagent_app.knowledge.service import KnowledgeService
+    from hagent_app.settings import SettingsComponent
+    from hagent_app.storage import Database
+
+# A string change with a line break, or longer than this, also gets a
+# unified diff, so that the approver sees the changed lines.
+UNIFIED_FROM = 200
+# The base token keys of an item, by kind.
+_RULE_BASE = ("state", "current_version", "latest_version", "spec")
+_ITEM_BASE = ("enabled", "spec", "updated_at")
+_STORE_BASE = ("name", "description", "size_limit")
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def _text(value: Any) -> str:
+    """Canonical JSON text."""
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
+
+
+def merge_patch(target: Any, patch: Any) -> Any:
+    """Apply a JSON merge patch (RFC 7386). Return a new value."""
+    if not isinstance(patch, Mapping):
+        return json.loads(json.dumps(patch))
+    result = dict(target) if isinstance(target, Mapping) else {}
+    for key, value in patch.items():
+        if value is None:
+            result.pop(key, None)
+        else:
+            result[key] = merge_patch(result.get(key), value)
+    return result
+
+
+def _flatten(value: Any, prefix: str, out: dict[str, Any]) -> None:
+    if isinstance(value, Mapping) and value:
+        for key, item in value.items():
+            _flatten(item, f"{prefix}.{key}" if prefix else str(key), out)
+    else:
+        out[prefix] = value
+
+
+def _change(path: str, old: Any, new: Any) -> dict[str, Any]:
+    data: dict[str, Any] = {"path": path, "old": old, "new": new}
+    texts = [v for v in (old, new) if isinstance(v, str)]
+    if texts and any("\n" in t or len(t) > UNIFIED_FROM for t in texts):
+        before = old if isinstance(old, str) else ""
+        after = new if isinstance(new, str) else ""
+        data["unified"] = "".join(
+            difflib.unified_diff(
+                before.splitlines(keepends=True),
+                after.splitlines(keepends=True),
+                fromfile="old",
+                tofile="new",
+            )
+        )
+    return data
+
+
+def field_changes(old: Any, new: Any) -> list[dict[str, Any]]:
+    """The changed fields between two JSON values, sorted by path.
+
+    A list counts as one value, as in the definition diff.
+    """
+    a: dict[str, Any] = {}
+    b: dict[str, Any] = {}
+    if old is not None:
+        _flatten(old, "", a)
+    if new is not None:
+        _flatten(new, "", b)
+    return [
+        _change(path, a.get(path), b.get(path))
+        for path in sorted(a.keys() | b.keys())
+        if a.get(path) != b.get(path)
+    ]
+
+
+def _store_error(err: AgentError) -> StoreError:
+    """The error of the agents API, with its details, for the agent."""
+    message = err.message
+    if isinstance(err.details, list) and err.details:
+        parts = []
+        for item in err.details[:8]:
+            if isinstance(item, Mapping):
+                loc = ".".join(str(p) for p in item.get("loc", [])) or "definition"
+                parts.append(f"{loc}: {item.get('msg')}")
+        if parts:
+            message += ": " + "; ".join(parts)
+    elif isinstance(err.details, Mapping) and err.details:
+        message += f" ({_text(err.details)})"
+    return StoreError(err.code, message)
+
+
+def _plan(  # noqa: PLR0913 - one argument per plan field
+    action: str,
+    kind: TargetKind,
+    target_id: str | None,
+    *,
+    payload: Any,
+    base: Any,
+    changes: list[dict[str, Any]],
+    target: dict[str, Any],
+    path: str | None = None,
+    owner_id: str | None = None,
+) -> ChangePlan:
+    if not changes:
+        raise StoreError("no_change", "the change does not change anything")
+    diff = {
+        "action": action,
+        "target": {"kind": kind, **target},
+        "changes": changes,
+    }
+    return ChangePlan(
+        action=action,
+        target_kind=kind,
+        target_id=target_id,
+        payload_json=_text(payload),
+        base_json=_text(base),
+        diff_json=_text(diff),
+        target_path=path,
+        owner_id=owner_id,
+    )
+
+
+def _stale(message: str) -> StoreError:
+    return StoreError("stale", message)
+
+
+class ManageWriterComponent:
+    """The ``ManageWriter`` of the app. Register it as a component."""
+
+    name = "manage_writer"
+
+    def __init__(
+        self,
+        *,
+        agents: AgentsComponent,
+        settings: SettingsComponent,
+        knowledge: KnowledgeComponent,
+        agent_state: Callable[[], AgentStateStore | None],
+    ) -> None:
+        self._agents = agents
+        self._settings = settings
+        self._knowledge = knowledge
+        self._agent_state = agent_state
+        self._db: Database | None = None
+
+    async def start(self, ctx: AppContext) -> None:
+        """Bind to the database."""
+        self._db = ctx.db
+
+    async def stop(self) -> None:
+        """Release the database."""
+        self._db = None
+
+    # ---------------------------------------------------------- handles
+
+    def _service(self) -> AgentService:
+        try:
+            return self._agents.service()
+        except Exception as err:
+            msg = "the agents are not available"
+            raise ToolUnavailableError(msg) from err
+
+    def _store(self) -> AgentStateStore:
+        store = self._agent_state()
+        if store is None:
+            msg = "the rules and schedules are not available"
+            raise ToolUnavailableError(msg)
+        return store
+
+    def _knowledge_service(self) -> KnowledgeService:
+        service = self._knowledge.running_service()
+        if service is None:
+            msg = "the knowledge stores are not available"
+            raise ToolUnavailableError(msg)
+        return service
+
+    async def _find(self, agent_id: str) -> Agent | None:
+        try:
+            return await self._service().reader.get(agent_id)
+        except AgentError as err:
+            raise _store_error(err) from err
+
+    async def agent(self, agent_id: str) -> Agent:
+        """The live agent. Raise ``StoreError`` if it does not exist."""
+        agent = await self._find(agent_id)
+        if agent is None:
+            raise StoreError("agent_not_found", "the agent does not exist")
+        return agent
+
+    # ----------------------------------------------------------- agents
+
+    def _parse(self, data: Any) -> Any:
+        try:
+            return parse_definition(_text(data))
+        except AgentError as err:
+            raise _store_error(err) from err
+
+    async def plan_create_agent(self, patch: Mapping[str, Any]) -> ChangePlan:
+        """A new agent from the new-agent defaults and the merge patch."""
+        definition = self._parse(merge_patch(self._agents.new_agent_defaults(), patch))
+        data = definition.to_data()
+        return _plan(
+            "agent.create",
+            "agent",
+            None,
+            payload=data,
+            base=None,
+            changes=field_changes(None, data),
+            target={"name": definition.name},
+        )
+
+    async def plan_update_agent(
+        self, agent_id: str, base_version: int, patch: Mapping[str, Any]
+    ) -> ChangePlan:
+        """A new definition version. The draft check of the agents API runs."""
+        agent = await self.agent(agent_id)
+        if agent.version != base_version:
+            msg = (
+                f"the current version is {agent.version}, "
+                f"not the base version {base_version}"
+            )
+            raise StoreError("version_conflict", msg)
+        definition = self._parse(merge_patch(agent.definition.to_data(), patch))
+        try:
+            await self._service().reader.check_draft(agent_id, definition)
+        except AgentError as err:
+            raise _store_error(err) from err
+        changes = [
+            _change(c.path, c.old, c.new)
+            for c in diff_definitions(agent.definition, definition)
+        ]
+        return _plan(
+            "agent.update",
+            "agent",
+            agent_id,
+            payload=definition.to_data(),
+            base={"version": agent.version},
+            changes=changes,
+            target={"id": agent_id, "name": agent.name, "version": agent.version},
+        )
+
+    async def plan_copy_agent(self, agent_id: str, name: str | None) -> ChangePlan:
+        """A copy of an agent at its current version."""
+        agent = await self.agent(agent_id)
+        new_name = name if name is not None else f"(a free name from {agent.name!r})"
+        return _plan(
+            "agent.copy",
+            "agent",
+            agent_id,
+            payload={"name": name},
+            base={"version": agent.version},
+            changes=[_change("copy.name", None, new_name)],
+            target={"id": agent_id, "name": agent.name, "version": agent.version},
+        )
+
+    async def plan_agent_enabled(self, agent_id: str, enabled: bool) -> ChangePlan:
+        """Turn an agent on or off."""
+        agent = await self.agent(agent_id)
+        changes = (
+            [_change("enabled", agent.enabled, enabled)]
+            if agent.enabled != enabled
+            else []
+        )
+        return _plan(
+            "agent.enable" if enabled else "agent.disable",
+            "agent",
+            agent_id,
+            payload={"enabled": enabled},
+            base={"version": agent.version, "enabled": agent.enabled},
+            changes=changes,
+            target={"id": agent_id, "name": agent.name, "version": agent.version},
+        )
+
+    async def plan_delete_agent(
+        self, agent_id: str, private_store: Literal["keep", "delete"]
+    ) -> ChangePlan:
+        """Delete an agent."""
+        agent = await self.agent(agent_id)
+        changes = [_change("deleted", False, True)]
+        if agent.private_store is not None:
+            changes.append(
+                _change("private_store", agent.private_store.name, private_store)
+            )
+        return _plan(
+            "agent.delete",
+            "agent",
+            agent_id,
+            payload={"private_store": private_store},
+            base={"version": agent.version},
+            changes=changes,
+            target={"id": agent_id, "name": agent.name, "version": agent.version},
+        )
+
+    async def _agent_stale(self, plan: ChangePlan) -> str | None:
+        agent = await self._find(plan.target_id or "")
+        if agent is None:
+            return "the agent was deleted"
+        base = plan.base
+        if agent.version != base.get("version"):
+            return "the agent definition changed"
+        if "enabled" in base and agent.enabled != base["enabled"]:
+            return "the agent was turned on or off"
+        return None
+
+    async def _apply_agent(
+        self, plan: ChangePlan
+    ) -> tuple[dict[str, Any], str | None, int | None]:
+        service = self._service()
+        payload = plan.payload
+        base = plan.base
+        try:
+            if plan.action == "agent.create":
+                agent = await service.create(self._parse(payload))
+                return _agent_result(agent), agent.id, agent.version
+            target = plan.target_id or ""
+            if plan.action == "agent.update":
+                agent = await service.update(
+                    target, self._parse(payload), base_version=base["version"]
+                )
+                return _agent_result(agent), target, agent.version
+            stale = await self._agent_stale(plan)
+            if stale is not None:
+                raise _stale(stale)
+            if plan.action == "agent.copy":
+                agent = await service.copy(target, payload["name"])
+                return _agent_result(agent), agent.id, agent.version
+            if plan.action in {"agent.enable", "agent.disable"}:
+                agent = await service.set_enabled(target, payload["enabled"])
+                return _agent_result(agent), target, agent.version
+            await service.delete(target, payload["private_store"])
+        except AgentError as err:
+            if err.code == "version_conflict":
+                msg = "the agent definition changed"
+                raise _stale(msg) from err
+            raise _store_error(err) from err
+        else:
+            return {"deleted": target}, target, None
+
+    # ------------------------------------- rules, schedules, subscriptions
+
+    async def _item(self, agent: Agent, kind: ItemKind, item_id: str) -> dict[str, Any]:
+        for item in await self._store().list_items(agent.id, kind):
+            if item.get("id") == item_id:
+                return item
+        raise StoreError("not_found", f"the agent has no {kind} {item_id}")
+
+    @staticmethod
+    def _item_base(kind: ItemKind, item: Mapping[str, Any]) -> dict[str, Any]:
+        keys = _RULE_BASE if kind == "rule" else _ITEM_BASE
+        return {k: item.get(k) for k in keys}
+
+    @staticmethod
+    def _item_target(agent: Agent, item_id: str | None) -> dict[str, Any]:
+        target: dict[str, Any] = {"agent_id": agent.id, "agent_name": agent.name}
+        if item_id is not None:
+            target["id"] = item_id
+        return target
+
+    async def plan_create_item(
+        self, agent: Agent, kind: ItemKind, spec: Mapping[str, Any]
+    ) -> ChangePlan:
+        """A new item with a spec that passed the check of the ``self`` tools."""
+        return _plan(
+            f"{kind}.create",
+            kind,
+            None,
+            payload={"spec": dict(spec)},
+            base={"agent_version": agent.version},
+            changes=field_changes(None, {"spec": dict(spec)}),
+            target=self._item_target(agent, None),
+            owner_id=agent.id,
+        )
+
+    async def plan_update_item(
+        self, agent: Agent, kind: ItemKind, item_id: str, spec: Mapping[str, Any]
+    ) -> ChangePlan:
+        """A new spec for an item of the agent."""
+        item = await self._item(agent, kind, item_id)
+        return _plan(
+            f"{kind}.update",
+            kind,
+            item_id,
+            payload={"spec": dict(spec)},
+            base=self._item_base(kind, item),
+            changes=field_changes({"spec": item.get("spec")}, {"spec": dict(spec)}),
+            target=self._item_target(agent, item_id),
+            owner_id=agent.id,
+        )
+
+    async def plan_item_enabled(
+        self, agent: Agent, kind: ItemKind, item_id: str, enabled: bool
+    ) -> ChangePlan:
+        """Turn an item on or off. A rule moves to ``active`` or ``off``."""
+        item = await self._item(agent, kind, item_id)
+        if kind == "rule":
+            new = "active" if enabled else "off"
+            old = item.get("state")
+            changes = [] if old == new else [_change("state", old, new)]
+        else:
+            old_enabled = bool(item.get("enabled"))
+            changes = (
+                []
+                if old_enabled == enabled
+                else [_change("enabled", old_enabled, enabled)]
+            )
+        return _plan(
+            f"{kind}.{'enable' if enabled else 'disable'}",
+            kind,
+            item_id,
+            payload={"enabled": enabled},
+            base=self._item_base(kind, item),
+            changes=changes,
+            target=self._item_target(agent, item_id),
+            owner_id=agent.id,
+        )
+
+    async def plan_delete_item(
+        self, agent: Agent, kind: ItemKind, item_id: str
+    ) -> ChangePlan:
+        """Delete an item of the agent."""
+        item = await self._item(agent, kind, item_id)
+        return _plan(
+            f"{kind}.delete",
+            kind,
+            item_id,
+            payload={},
+            base=self._item_base(kind, item),
+            changes=field_changes({"spec": item.get("spec")}, None),
+            target=self._item_target(agent, item_id),
+            owner_id=agent.id,
+        )
+
+    async def _item_stale(self, plan: ChangePlan) -> str | None:
+        agent = await self._find(plan.owner_id or "")
+        if agent is None:
+            return "the agent was deleted"
+        kind: ItemKind = plan.target_kind  # type: ignore[assignment]
+        if plan.target_id is None:
+            return None
+        try:
+            item = await self._item(agent, kind, plan.target_id)
+        except StoreError:
+            return f"the {kind} was deleted"
+        if self._item_base(kind, item) != plan.base:
+            return f"the {kind} changed"
+        return None
+
+    async def _apply_item(
+        self, plan: ChangePlan
+    ) -> tuple[dict[str, Any], str | None, int | None]:
+        kind: ItemKind = plan.target_kind  # type: ignore[assignment]
+        owner = plan.owner_id or ""
+        store = self._store()
+        payload = plan.payload
+        if plan.target_id is None:
+            created = await store.create(owner, kind, payload["spec"])
+            return created, _item_id(created), _item_version(created)
+        stale = await self._item_stale(plan)
+        if stale is not None:
+            raise _stale(stale)
+        item_id = plan.target_id
+        if plan.action.endswith(".update"):
+            updated = await store.update(owner, kind, item_id, payload["spec"])
+            return updated, item_id, _item_version(updated)
+        if plan.action.endswith(".delete"):
+            await store.delete(owner, kind, item_id)
+            return {"deleted": item_id}, item_id, None
+        await store.set_enabled(owner, kind, item_id, payload["enabled"])
+        return {"item_id": item_id, "enabled": payload["enabled"]}, item_id, None
+
+    # -------------------------------------------------------- knowledge
+
+    async def plan_create_store(
+        self, name: str, description: str, size_limit: int | None
+    ) -> ChangePlan:
+        """A new shared store. The name and limit checks of the API run."""
+        service = self._knowledge_service()
+        service.check_store_fields(name, size_limit)
+        payload = {"name": name, "description": description, "size_limit": size_limit}
+        return _plan(
+            "store.create",
+            "store",
+            None,
+            payload=payload,
+            base=None,
+            changes=field_changes(None, payload),
+            target={"name": name},
+        )
+
+    async def plan_update_store(
+        self,
+        store_id: str,
+        name: str | None,
+        description: str | None,
+        size_limit: int | None,
+    ) -> ChangePlan:
+        """New store fields. The name and limit checks of the API run."""
+        service = self._knowledge_service()
+        service.check_store_fields(name, size_limit)
+        current = await service.store(store_id)
+        new = {
+            "name": current["name"] if name is None else name,
+            "description": (
+                current["description"] if description is None else description
+            ),
+            "size_limit": current["size_limit"] if size_limit is None else size_limit,
+        }
+        base = {k: current[k] for k in _STORE_BASE}
+        return _plan(
+            "store.update",
+            "store",
+            store_id,
+            payload={
+                "name": name,
+                "description": description,
+                "size_limit": size_limit,
+            },
+            base=base,
+            changes=field_changes(base, new),
+            target={"id": store_id, "name": current["name"]},
+        )
+
+    async def plan_write_file(
+        self, store_id: str, path: str, content: str, base_version: int | None
+    ) -> ChangePlan:
+        """The whole new text of a file, against the version that was read."""
+        service = self._knowledge_service()
+        store = await service.store(store_id)
+        current = await service.file_state(store_id, path)
+        if current is not None and current["kind"] != "file":
+            raise StoreError(
+                "document_read_only", "documents cannot be changed this way"
+            )
+        if current is None and base_version is not None:
+            raise StoreError("not_found", "the file does not exist")
+        if current is not None and base_version is None:
+            raise StoreError(
+                "file_exists",
+                f"the file exists at version {current['version']}; give "
+                "base_version to change it",
+            )
+        if current is not None and current["version"] != base_version:
+            raise StoreError(
+                "version_conflict",
+                f"the file is at version {current['version']}, not {base_version}",
+            )
+        old = None if current is None else current["content"]
+        return _plan(
+            "file.write" if current is not None else "file.create",
+            "file",
+            store_id,
+            payload={"content": content},
+            base={"version": base_version},
+            changes=[_change("content", old, content)] if old != content else [],
+            target={"id": store_id, "store_name": store["name"], "path": path},
+            path=path,
+        )
+
+    async def _store_stale(self, plan: ChangePlan) -> str | None:
+        service = self._knowledge_service()
+        try:
+            current = await service.store(plan.target_id or "")
+        except StoreError:
+            return "the store was deleted"
+        if plan.target_kind == "store":
+            if {k: current[k] for k in _STORE_BASE} != plan.base:
+                return "the store changed"
+            return None
+        state = await service.file_state(plan.target_id or "", plan.target_path or "")
+        version = None if state is None else state["version"]
+        if version != plan.base.get("version"):
+            return "the file changed"
+        return None
+
+    async def _apply_knowledge(
+        self, plan: ChangePlan, record: ChangeRecord
+    ) -> tuple[dict[str, Any], str | None, int | None]:
+        service = self._knowledge_service()
+        payload = plan.payload
+        if plan.action == "store.create":
+            store = await service.create_store(
+                payload["name"], payload["description"], payload["size_limit"]
+            )
+            return store, store["id"], None
+        store_id = plan.target_id or ""
+        if plan.action == "store.update":
+            stale = await self._store_stale(plan)
+            if stale is not None:
+                raise _stale(stale)
+            store = await service.update_store(
+                store_id,
+                name=payload["name"],
+                description=payload["description"],
+                size_limit=payload["size_limit"],
+            )
+            return store, store_id, None
+        try:
+            # The service checks the base version in the write transaction.
+            result = await service.put_file(
+                store_id,
+                plan.target_path or "",
+                payload["content"],
+                plan.base["version"],
+                author=record.actor_agent_id,
+            )
+        except StoreError as err:
+            if err.code in {"version_conflict", "not_found", "file_exists"}:
+                msg = "the file changed"
+                raise _stale(msg) from err
+            raise
+        version = result.get("version")
+        return result, store_id, version if isinstance(version, int) else None
+
+    # --------------------------------------------------------- settings
+
+    async def plan_settings(self, changes: Mapping[str, Any]) -> ChangePlan:
+        """A settings change. The validation of ``PATCH api/settings`` runs."""
+        try:
+            patch = parse_patch(dict(changes))
+        except ValidationError as err:
+            parts = []
+            for item in err.errors(include_url=False, include_input=False)[:8]:
+                loc = ".".join(str(p) for p in item["loc"]) or "settings"
+                parts.append(f"{loc}: {item['msg']}")
+            msg = "the settings are not valid: " + "; ".join(parts)
+            raise StoreError("settings_invalid", msg) from err
+        values = patch.changes()
+        service = self._settings.service()
+        before = {name: service.stored(name) for name in sorted(values)}
+        changes_list = [
+            change
+            for name in sorted(values)
+            for change in field_changes(
+                {name: before[name]} if before[name] is not None else None,
+                {name: values[name]} if values[name] is not None else None,
+            )
+        ]
+        return _plan(
+            "settings.change",
+            "settings",
+            None,
+            payload=values,
+            base=before,
+            changes=changes_list,
+            target={},
+        )
+
+    def _settings_stale(self, plan: ChangePlan) -> str | None:
+        service = self._settings.service()
+        base: dict[str, Any] = plan.base
+        for name, value in base.items():
+            if _text(service.stored(name)) != _text(value):
+                return f"the setting {name} changed"
+        return None
+
+    async def _apply_settings(
+        self, plan: ChangePlan, record: ChangeRecord
+    ) -> tuple[dict[str, Any], int | None]:
+        stale = self._settings_stale(plan)
+        if stale is not None:
+            raise _stale(stale)
+        values: dict[str, Any] = plan.payload
+        await apply_settings_change(
+            self._settings, values, Actor("agent", record.actor_agent_id)
+        )
+        entries = await self._settings.service().history(1)
+        entry_id = entries[0].id if entries else None
+        return {"changed": sorted(values)}, entry_id
+
+    # ------------------------------------------------------------ apply
+
+    async def stale(self, plan: ChangePlan) -> str | None:
+        """Why the target changed since the plan step, or ``None``."""
+        if plan.target_kind == "agent":
+            return None if plan.target_id is None else await self._agent_stale(plan)
+        if plan.target_kind in {"rule", "schedule", "subscription"}:
+            return await self._item_stale(plan)
+        if plan.target_kind in {"store", "file"}:
+            return None if plan.target_id is None else await self._store_stale(plan)
+        return self._settings_stale(plan)
+
+    async def apply(self, plan: ChangePlan, record: ChangeRecord) -> dict[str, Any]:
+        """Make the change of the plan, then record it."""
+        entry_id: int | None = None
+        version: int | None = None
+        target_id = plan.target_id
+        if plan.target_kind == "agent":
+            result, target_id, version = await self._apply_agent(plan)
+        elif plan.target_kind in {"rule", "schedule", "subscription"}:
+            result, target_id, version = await self._apply_item(plan)
+        elif plan.target_kind in {"store", "file"}:
+            result, target_id, version = await self._apply_knowledge(plan, record)
+        else:
+            result, entry_id = await self._apply_settings(plan, record)
+        change_id = await self._record(plan, record, target_id, version, entry_id)
+        return {
+            "action": plan.action,
+            "target": {**plan.diff["target"], "id": target_id},
+            "change_id": change_id,
+            "result": result,
+        }
+
+    async def _record(
+        self,
+        plan: ChangePlan,
+        record: ChangeRecord,
+        target_id: str | None,
+        version: int | None,
+        entry_id: int | None,
+    ) -> int | None:
+        db = self._db
+        if db is None:
+            return None
+        values = (
+            _now(),
+            record.actor_agent_id,
+            record.invocation_id,
+            record.tool,
+            plan.action,
+            plan.target_kind,
+            target_id,
+            plan.target_path,
+            version,
+            entry_id,
+            record.approval_id,
+            record.approved_by,
+        )
+
+        def run(conn: Any) -> int | None:
+            cur = conn.execute(
+                "INSERT INTO manage_changes (changed_at, actor_agent_id, "
+                "invocation_id, tool, action, target_kind, target_id, target_path, "
+                "target_version, settings_entry_id, approval_request_id, "
+                "approved_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                values,
+            )
+            return int(cur.lastrowid) if cur.lastrowid is not None else None
+
+        return await db.run(run)
+
+
+def _agent_result(agent: Agent) -> dict[str, Any]:
+    return {
+        "id": agent.id,
+        "name": agent.name,
+        "version": agent.version,
+        "enabled": agent.enabled,
+    }
+
+
+def _item_id(data: Mapping[str, Any]) -> str | None:
+    value = data.get("id", data.get("item_id"))
+    return value if isinstance(value, str) else None
+
+
+def _item_version(data: Mapping[str, Any]) -> int | None:
+    value = data.get("version")
+    return value if isinstance(value, int) else None

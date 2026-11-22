@@ -195,6 +195,8 @@ READ_METHODS = {
     "cost",
     "settings",
     "ha_catalog",
+    "definition_text",
+    "file_text",
 }
 
 

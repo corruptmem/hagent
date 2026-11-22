@@ -115,6 +115,18 @@ def settings_view(component: SettingsComponent) -> dict[str, Any]:
     }
 
 
+async def apply_settings_change(
+    component: SettingsComponent, changes: dict[str, Any], actor: Actor
+) -> None:
+    """Store validated settings changes and publish the change event.
+
+    ``PATCH api/settings`` and ``manage.change_settings`` use it.
+    """
+    if changes:
+        await component.service().update(changes, actor)
+        component.publish_change()
+
+
 class SettingsApi:
     """The routes of the settings area."""
 
@@ -155,10 +167,9 @@ class SettingsApi:
                 "the settings are not valid",
                 validation_details(err),
             ) from err
-        changes = patch.changes()
-        if changes:
-            await self._component.service().update(changes, request_actor(request))
-            self._component.publish_change()
+        await apply_settings_change(
+            self._component, patch.changes(), request_actor(request)
+        )
         return web.json_response(self._body())
 
     async def put_key(self, request: web.Request) -> web.Response:

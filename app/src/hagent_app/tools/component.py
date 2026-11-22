@@ -11,6 +11,7 @@ from hagent_app.tools.audit import AuditLog
 from hagent_app.tools.base import ServiceCallObserver, ToolEnv
 from hagent_app.tools.executor import ApprovalGate, ToolExecutor
 from hagent_app.tools.manage import ManageReader
+from hagent_app.tools.manage_change import ManageWriter
 from hagent_app.tools.monitor import ScopeMonitor
 from hagent_app.tools.registry import HARegistry
 from hagent_app.tools.stores import (
@@ -36,7 +37,8 @@ class ToolsComponent:
     before the app starts. Task-11 also sets ``entities``, the ranked entity
     search of ``ha.find_entities``. Task-16 sets ``approval``. Task-15 sets
     ``calls``, which sees each agent service call (own-write detection).
-    Task-31 sets ``manage``, the read view of the ``manage`` tools.
+    Task-31 sets ``manage``, the read view of the ``manage`` tools, and
+    ``manage_writer``, the write path of the ``manage`` change tools.
     """
 
     name = "tools"
@@ -50,6 +52,7 @@ class ToolsComponent:
         self.approval: ApprovalGate | None = None
         self.calls: ServiceCallObserver | None = None
         self.manage: ManageReader | None = None
+        self.manage_writer: ManageWriter | None = None
         self.registry: HARegistry | None = None
         self.audit: AuditLog | None = None
         self.monitor: ScopeMonitor | None = None
@@ -84,6 +87,7 @@ class ToolsComponent:
             entities=self.entities,
             calls=self.calls,
             manage=self.manage,
+            manage_writer=self.manage_writer,
         )
         self._executor = ToolExecutor(env, self.audit, approval=self.approval)
         await self.registry.start()
