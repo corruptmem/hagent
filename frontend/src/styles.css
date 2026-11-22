@@ -1639,8 +1639,22 @@ summary {
   white-space: nowrap;
 }
 
+/* The time, the path and the result keep their width; the agent and the
+   source shrink first, and the numbers at the end are cut. */
+.activity-line > * {
+  flex-shrink: 0;
+}
+
 .activity-time {
   font-variant-numeric: tabular-nums;
+}
+
+.activity-line > .activity-agent,
+.activity-line > .activity-source {
+  flex-shrink: 1;
+  min-width: 2em;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .activity-agent {
@@ -1657,8 +1671,9 @@ summary {
 }
 
 .path-badge {
+  display: inline-block;
   overflow: hidden;
-  max-width: 14em;
+  max-width: min(14em, 40vw);
   text-overflow: ellipsis;
 }
 
@@ -1723,4 +1738,9 @@ summary {
 
 .trace.compact details > summary {
   cursor: pointer;
+}
+
+/* The panel moves the focus to its heading; the heading is no control. */
+.trace-panel-header h2:focus {
+  outline: none;
 }

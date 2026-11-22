@@ -93,6 +93,17 @@ To test the build with the app, run `npm run build`. The app serves
   `api/approvals/{id}/answer`, with the decision alone. The app takes the
   approver from the Ingress header. The card enables Accept and Reject
   only when `can_answer` of `api/approvals` is true.
+- The invocation log (`Invocations`) keeps a fixed end time. Its query
+  key (`invocation-log`) is not below `inspect`, so a change event does
+  not load every page again. The summary and a query for the invocations
+  after the end time are below `inspect`. New invocations show at once
+  while the log shows only its first page and is at the top; else a
+  button shows them. The list renders only the rows in view
+  (`VirtualList`, fixed row height).
+- The trace side panel uses `Trace` with `compact`: the tool calls, each
+  large result and the provider call tables open only on request
+  (`LazyDetails`). At 720 px wide or less, the panel fills the screen and
+  the list hides.
 - The chat query keys are below `inspect`, so the `invocations` change
   events update the chat. The `approvals` events update it too. While a
   message is queued, running or waits for approval, the chat also polls
@@ -250,7 +261,7 @@ fail the contrast rule. The UI cannot correct that.
 | `agents/<id>/<tab>`            | inspect screens             | The inspect screens of one agent (see "Inspect tabs of an agent").                                                                                                                                                                                                       |
 | `knowledge`                    | `KnowledgeList`             | The stores, their size and the agents that attach each store. Create a store.                                                                                                                                                                                            |
 | `knowledge/<id>`               | `StoreView`                 | One store: its settings, its agents and its items. Upload, replace and delete documents. Create, edit and delete files. See the history of a path, also of a deleted file, and restore a version.                                                                        |
-| `inspect/invocations`          | `Invocations`               | The invocation list with filters by agent, source, path and result, and the history search. The `invocations` change events update it live.                                                                                                                              |
+| `inspect/invocations`          | `Invocations`               | The activity log: a summary chart of the range (stacked bars by path, totals), filter chips for source, path and result, a date range, the history search, and a virtual list with pages on scroll. `?trace=<id>` opens the trace in a side panel.                       |
 | `inspect/invocations/<id>`     | `Trace`                     | One invocation: inputs, the rule spec or the agent turns with their model messages, each tool call with its scope decision, each compaction, the result and the cost.                                                                                                    |
 | `inspect/rules`                | `Rules`                     | The rules of one agent, in router order.                                                                                                                                                                                                                                 |
 | `inspect/rules/<agent>/<rule>` | `RuleView`                  | One rule: versions with statistics, backtests and trials. Turn off or on, delete, and roll back.                                                                                                                                                                         |
