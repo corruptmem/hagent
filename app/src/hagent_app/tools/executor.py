@@ -55,11 +55,12 @@ from hagent_app.tools.registry import RegistryUnavailableError
 from hagent_app.tools.scope import ScopeDeniedError
 from hagent_app.tools.store_tools import STORE_TOOLS
 from hagent_app.tools.stores import StoreError
+from hagent_app.tools.workspace_tools import WORKSPACE_TOOLS
 
 _LOG = logging.getLogger(__name__)
 
 ALL_TOOLS: tuple[Tool, ...] = (
-    HA_TOOLS + STORE_TOOLS + MANAGE_TOOLS + MANAGE_CHANGE_TOOLS
+    HA_TOOLS + STORE_TOOLS + WORKSPACE_TOOLS + MANAGE_TOOLS + MANAGE_CHANGE_TOOLS
 )
 # The tools whose permitted calls change HA. The "Changes to HA" view of
 # the audit log shows only these permitted calls (design section 7).
@@ -121,6 +122,8 @@ def needs_approval(definition: AgentDefinition, tool: Tool, prepared: Prepared) 
     """True if the definition marks this call for approval (design section 8)."""
     approval = definition.approval
     refs = {tool.group, f"{tool.group}.*", tool.name}
+    for ref in tool.approval_refs:
+        refs |= {ref, f"{ref}.*"} if "." not in ref else {ref}
     if refs & set(approval.tools):
         return True
     if not tool.writes:

@@ -27,6 +27,12 @@ discovery:
 # recent writes in hagent.db-wal. A hot copy of the database file and the
 # WAL file can be inconsistent. A cold backup copies closed files.
 backup: cold
+# The agent workspaces (/data/workspaces) hold derived data files and can be
+# large. The backup leaves them out. An agent saves a file that it must keep
+# to a knowledge store, which is in the database.
+backup_exclude:
+  - "*/workspaces"
+  - "*/workspaces/*"
 options:
   log_level: info
   providers:

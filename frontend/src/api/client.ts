@@ -1,6 +1,7 @@
 import { appUrl } from "../base";
 import type {
   CacheLifetimeTable,
+  WorkspaceListing,
   Agent,
   AgentDefaults,
   AgentResetDefaults,
@@ -153,6 +154,18 @@ export interface StoreChange {
 }
 
 export const api = {
+  getWorkspace: (id: string) =>
+    request<WorkspaceListing>("GET", `${agentPath(id)}/workspace`),
+  deleteWorkspaceFile: (id: string, path: string) =>
+    request<{ deleted: string }>(
+      "DELETE",
+      `${agentPath(id)}/workspace/files/${itemPath(path)}`,
+    ),
+  clearWorkspace: (id: string) =>
+    request<{ cleared: boolean; entries: number }>(
+      "DELETE",
+      `${agentPath(id)}/workspace`,
+    ),
   listAgents: () =>
     request<{ agents: AgentSummary[] }>("GET", "api/agents").then(
       (r) => r.agents,

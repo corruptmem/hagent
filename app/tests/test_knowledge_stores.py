@@ -512,6 +512,10 @@ async def test_upload_errors(k: KnowledgeEnv) -> None:
     assert first.ok
     assert first.data["part"] == 1 and first.data["parts"] > 10
     assert first.data["next_section"] == "part 2"
+    # The output file of knowledge.read takes the whole content (task-35).
+    whole = await k.service.read(store["id"], "big.txt", None, full=True)
+    assert "part" not in whole
+    assert len(whole["content"]) > 1_100_000
 
 
 async def test_upload_over_the_option_limit(tmp_path: Path) -> None:

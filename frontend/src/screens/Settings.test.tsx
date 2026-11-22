@@ -30,6 +30,7 @@ function makeSettings(
     summary_instructions: null,
     default_cache_lifetime: null,
     cache_lifetime_overrides: null,
+    workspace_quota_mb: null,
   };
   return {
     keys: {

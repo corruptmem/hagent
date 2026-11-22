@@ -95,6 +95,10 @@ export function Settings() {
           <ApiKeys data={settings.data} />
           <Embedding />
           <Budgets key={budgetKey(settings.data)} data={settings.data} />
+          <WorkspaceQuota
+            key={String(settings.data.settings.workspace_quota_mb)}
+            data={settings.data}
+          />
           <Approvals
             key={JSON.stringify(settings.data.settings.approvals)}
             data={settings.data}
@@ -148,6 +152,7 @@ const SETTING_NAMES: readonly SettingName[] = [
   "summary_instructions",
   "default_cache_lifetime",
   "cache_lifetime_overrides",
+  "workspace_quota_mb",
 ];
 
 /**
@@ -719,6 +724,55 @@ function Budgets({ data }: { data: SettingsResponse }) {
         }}
       >
         Save budgets
+      </button>
+    </FormSection>
+  );
+}
+
+// ------------------------------------------------------------- workspaces
+
+function WorkspaceQuota({ data }: { data: SettingsResponse }) {
+  const patch = usePatch();
+  const [quota, setQuota] = useState(
+    numberText(data.settings.workspace_quota_mb),
+  );
+  return (
+    <FormSection
+      legend={SECTION.workspace.title}
+      paths={["workspace_quota_mb"]}
+    >
+      <p className="help">{SECTION.workspace.intro}</p>
+      <Field
+        path="workspace_quota_mb"
+        {...fieldProps(text("workspace_quota_mb"))}
+      >
+        <input
+          id="workspace_quota_mb"
+          aria-describedby={helpId("workspace_quota_mb")}
+          type="number"
+          min={1}
+          max={100000}
+          step="1"
+          placeholder={String(data.defaults.workspace_quota_mb)}
+          value={quota}
+          onChange={(e) => {
+            setQuota(e.target.value);
+          }}
+        />
+      </Field>
+      <SettingsError error={patch.error} />
+      <button
+        type="button"
+        className="primary"
+        disabled={patch.isPending}
+        aria-busy={patch.isPending}
+        onClick={() => {
+          patch.mutate({
+            workspace_quota_mb: quota.trim() ? Number(quota) : null,
+          });
+        }}
+      >
+        Save workspace quota
       </button>
     </FormSection>
   );

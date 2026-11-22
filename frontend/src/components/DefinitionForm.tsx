@@ -49,7 +49,14 @@ const FALLBACK: readonly FallbackMode[] = [
   "no_change",
   "error",
 ];
-const TOOL_GROUPS = ["self", "knowledge", "memory", "ha", "manage"] as const;
+const TOOL_GROUPS = [
+  "self",
+  "knowledge",
+  "memory",
+  "ha",
+  "manage",
+  "workspace",
+] as const;
 // The manage tools that change data (task-31.2). Each can need approval
 // alone, for example manage.update_agent.
 const MANAGE_CHANGE_TOOLS = [
@@ -343,7 +350,7 @@ export function DefinitionForm({
         </Field>
       </FormSection>
 
-      <FormSection legend={SECTION.tools} paths={["tools"]}>
+      <FormSection legend={SECTION.tools} paths={["tools", "workspace"]}>
         <div className="row">
           <Checkbox
             path="tools.self"
@@ -370,6 +377,29 @@ export function DefinitionForm({
           value={d.tools.manage}
           onChange={set("tools.manage")}
         />
+        <div className="row">
+          <Checkbox
+            path="tools.workspace"
+            {...c("tools.workspace")}
+            value={d.tools.workspace}
+            onChange={set("tools.workspace")}
+          />
+          <Field
+            path="workspace.quota_mb"
+            {...t("workspace.quota_mb")}
+            issues={is("workspace.quota_mb")}
+          >
+            <OptionalNumberInput
+              path="workspace.quota_mb"
+              value={d.workspace.quota_mb}
+              step={1}
+              min={1}
+              max={100000}
+              placeholder="Settings default"
+              onChange={set("workspace.quota_mb")}
+            />
+          </Field>
+        </div>
         <Field
           path="tools.ha.level"
           {...t("tools.ha.level")}

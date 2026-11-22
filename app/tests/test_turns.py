@@ -201,7 +201,9 @@ def set_store(
     async def list_items(store_id: str) -> list[dict[str, Any]]:
         return list(items or [])
 
-    async def read(store_id: str, path: str, section: str | None) -> dict[str, Any]:
+    async def read(
+        store_id: str, path: str, section: str | None, *, full: bool = False
+    ) -> dict[str, Any]:
         return {"text": main_text if path == "MAIN.md" else "x" * 20_000}
 
     h.knowledge.describe = describe  # type: ignore[method-assign]

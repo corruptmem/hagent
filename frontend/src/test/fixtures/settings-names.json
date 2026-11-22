@@ -8,5 +8,6 @@
   "installation_daily_budget_usd",
   "price_overrides",
   "review_prompt",
-  "summary_instructions"
+  "summary_instructions",
+  "workspace_quota_mb"
 ]

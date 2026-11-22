@@ -87,6 +87,7 @@ export interface AgentDefinition {
     knowledge: boolean;
     memory: boolean;
     manage: boolean;
+    workspace: boolean;
     ha: { level: HaLevel; scope: HaScope; services: string[] };
   };
   knowledge: KnowledgeAttachment[];
@@ -108,6 +109,8 @@ export interface AgentDefinition {
   };
   review: { enabled: boolean; cron: string; prompt: string | null };
   summary: { instructions: string | null };
+  /** quota_mb null: the workspace_quota_mb setting. */
+  workspace: { quota_mb: number | null };
 }
 
 // The review prompt and the summary instructions (docs/api.md, "Prompts").
@@ -381,6 +384,25 @@ export interface SettingValues {
   summary_instructions: string | null;
   default_cache_lifetime: CacheLifetime | null;
   cache_lifetime_overrides: Record<string, CacheLifetimeEntry> | null;
+  workspace_quota_mb: number | null;
+}
+
+/** One entry of an agent workspace (docs/api.md, "Workspaces"). */
+export interface WorkspaceEntry {
+  path: string;
+  kind: "file" | "dir" | "symlink" | "other";
+  size: number;
+  modified: string;
+}
+
+export interface WorkspaceListing {
+  files: WorkspaceEntry[];
+  count: number;
+  truncated: boolean;
+  used_bytes: number;
+  quota_bytes: number;
+  quota_mb: number;
+  quota_source: "definition" | "settings";
 }
 
 export interface SettingsResponse {

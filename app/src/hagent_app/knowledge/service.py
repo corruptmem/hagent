@@ -523,13 +523,20 @@ def _save_document(  # noqa: PLR0913
 
 
 def _read(
-    conn: sqlite3.Connection, store_id: str, path: str, section: str | None
+    conn: sqlite3.Connection,
+    store_id: str,
+    path: str,
+    section: str | None,
+    full: bool = False,
 ) -> dict[str, Any]:
     row = _item(conn, store_id, path)
     if row is None:
         raise _not_found("the item")  # noqa: TRY003
     data = _item_json(row)
     data["store_id"] = store_id
+    if full:
+        data["content"] = str(row["content"])
+        return data
     if row["kind"] == "file":
         sections = markdown_sections(str(row["content"]))
         outline: list[dict[str, Any]] = [
@@ -791,10 +798,13 @@ class KnowledgeService:
         return await self._db.run(items)
 
     async def read(
-        self, store_id: str, path: str, section: str | None
+        self, store_id: str, path: str, section: str | None, *, full: bool = False
     ) -> dict[str, Any]:
-        """One item, or one section, page or part of it, with its version."""
-        return await self._db.run(lambda c: _read(c, store_id, path, section))
+        """One item, or one section, page or part of it, with its version.
+
+        With ``full``, the result holds the whole content in one part.
+        """
+        return await self._db.run(lambda c: _read(c, store_id, path, section, full))
 
     async def search(
         self, store_ids: Sequence[str], query: str, limit: int, *, agent_id: str

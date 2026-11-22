@@ -108,6 +108,13 @@ export function AgentShell() {
         >
           Chat
         </Link>
+        <Link
+          to="/agents/$agentId/workspace"
+          params={{ agentId }}
+          activeProps={{ className: "active" }}
+        >
+          Workspace
+        </Link>
         {AGENT_INSPECT_TABS.map(([tab, label]) => (
           <Link
             key={tab}

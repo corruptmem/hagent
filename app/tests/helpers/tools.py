@@ -18,6 +18,7 @@ from hagent_app.tools import AuditLog, HARegistry, ToolContext, ToolExecutor, To
 from hagent_app.tools.base import Prepared, ToolEnv
 from hagent_app.tools.manage import ManageReader
 from hagent_app.tools.stores import StateKind
+from hagent_app.workspace import Workspaces
 
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
@@ -30,6 +31,7 @@ class FakeKnowledge:
 
     def __init__(self) -> None:
         self.calls: list[tuple[Any, ...]] = []
+        self.contents: dict[tuple[str, str], dict[str, Any]] = {}
 
     async def describe(self, store_ids: Sequence[str]) -> list[dict[str, Any]]:
         self.calls.append(("describe", tuple(store_ids)))
@@ -40,10 +42,10 @@ class FakeKnowledge:
         return []
 
     async def read(
-        self, store_id: str, path: str, section: str | None
+        self, store_id: str, path: str, section: str | None, *, full: bool = False
     ) -> dict[str, Any]:
         self.calls.append(("read", store_id, path))
-        return {"text": ""}
+        return dict(self.contents.get((store_id, path), {"text": ""}))
 
     async def search(
         self, store_ids: Sequence[str], query: str, limit: int, *, agent_id: str
@@ -77,6 +79,7 @@ class FakeHistory:
     def __init__(self) -> None:
         self.calls: list[tuple[Any, ...]] = []
         self.owners: dict[str, str] = {}
+        self.invocation_rows: list[dict[str, Any]] = []
 
     async def search(
         self, agent_id: str, query: str, filters: Mapping[str, Any], limit: int
@@ -87,9 +90,17 @@ class FakeHistory:
     async def turn_owner(self, turn_id: str) -> str | None:
         return self.owners.get(turn_id)
 
-    async def read_turn(self, agent_id: str, turn_id: str) -> dict[str, Any] | None:
-        self.calls.append(("read_turn", agent_id, turn_id))
+    async def read_turn(
+        self, agent_id: str, turn_id: str, *, full: bool = False
+    ) -> dict[str, Any] | None:
+        self.calls.append(("read_turn", agent_id, turn_id, full))
         return {"turn_id": turn_id}
+
+    async def invocations(
+        self, agent_id: str, since: str, until: str | None, limit: int
+    ) -> list[dict[str, Any]]:
+        self.calls.append(("invocations", agent_id, since, until, limit))
+        return list(self.invocation_rows)
 
     async def rule_owner(self, rule_id: str) -> str | None:
         return self.owners.get(rule_id)
@@ -221,6 +232,18 @@ class Harness:
     history: FakeHistory = field(default_factory=FakeHistory)
     agent_state: FakeAgentState = field(default_factory=FakeAgentState)
     manage: FakeManage = field(default_factory=FakeManage)
+    workspaces: Workspaces | None = None
+
+    def workspace_files(self) -> list[str]:
+        """Every file and link below the workspaces folder (all agents)."""
+        if self.workspaces is None or not self.workspaces.base.exists():
+            return []
+        base = self.workspaces.base
+        return sorted(
+            str(p.relative_to(base))
+            for p in base.rglob("*")
+            if p.is_symlink() or not p.is_dir()
+        )
 
     async def agent(self, **changes: Any) -> Agent:
         """Create an agent with a definition from ``helpers.agents``."""
@@ -278,6 +301,8 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
                 FakeAgentState(),
                 FakeManage(),
             )
+            # A 1 MiB default quota, so that a test can pass it.
+            workspaces = Workspaces(tmp_path / "workspaces", lambda: 1)
             env = ToolEnv(
                 ha=client,
                 states=states,
@@ -286,6 +311,7 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
                 history=history,
                 agent_state=agent_state,
                 manage=cast("ManageReader", manage),
+                workspaces=workspaces,
             )
             audit = AuditLog(db)
             executor = ToolExecutor(env, audit, **executor_options)
@@ -302,6 +328,7 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
                 history,
                 agent_state,
                 manage,
+                workspaces,
             )
         finally:
             await registry.stop()
