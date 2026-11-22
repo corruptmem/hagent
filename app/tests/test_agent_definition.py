@@ -184,12 +184,13 @@ INVALID: list[tuple[str, dict[str, Any], str]] = [
         "tools.ha",
     ),
     (
-        "read with services",
+        # At read, the list names response-only services exactly (task-47).
+        "read with a service wildcard",
         definition(
             tools__ha={
                 "level": "read",
                 "scope": {"all": True},
-                "services": ["light.turn_on"],
+                "services": ["custom_x.*"],
             }
         ),
         "tools.ha",
@@ -271,7 +272,7 @@ INVALID: list[tuple[str, dict[str, Any], str]] = [
     ("approval of an off group", definition(approval__tools=["self"]), ""),
     ("approval of ha when off", definition(approval__tools=["ha.call_service"]), ""),
     (
-        "service approval without control",
+        "service approval at level none",
         definition(approval__services=["light.turn_on"]),
         "",
     ),

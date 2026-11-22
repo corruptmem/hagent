@@ -702,7 +702,7 @@ export function DefinitionForm({
         {picker(
           "tools.ha.services",
           options.services,
-          d.tools.ha.level !== "control",
+          d.tools.ha.level !== "control" && d.tools.ha.level !== "read",
         )}
       </FormSection>
 

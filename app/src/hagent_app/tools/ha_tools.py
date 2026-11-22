@@ -400,26 +400,36 @@ def _snapshot_states(env: ToolEnv, entity_ids: frozenset[str]) -> dict[str, Any]
 
 
 class CallService(Tool):
-    """Call an HA service on entities in the control scope or the outputs."""
+    """Call an HA service on entities in the control scope or the outputs.
+
+    At the ``read`` and ``control`` levels, the read scope also permits a
+    response-only service with ``return_response`` (the read path).
+    """
 
     name = "ha.call_service"
     group = "ha"
     description = (
         "Call a Home Assistant service. Name the target entities. The call "
-        "must stay inside your scope and outputs."
+        "must stay inside your scope and outputs. With read access, you can "
+        "call only data-only services: weather.get_forecasts, "
+        "calendar.get_events, todo.get_items, schedule.get_schedule, and the "
+        "response-only services that your definition names. Set "
+        "return_response to true and name target entities in your read scope."
     )
     args_model = CallServiceArgs
     changes_ha = True
     writes = True
 
     def available(self, definition: AgentDefinition) -> bool:
-        return definition.tools.ha.level in {"control", "admin"} or bool(
+        return definition.tools.ha.level in {"read", "control", "admin"} or bool(
             definition.outputs
         )
 
     def level(self, definition: AgentDefinition) -> str:
         level = definition.tools.ha.level
-        return level if level in {"control", "admin"} else "outputs"
+        if level in {"control", "admin"}:
+            return level
+        return "outputs" if definition.outputs else level
 
     async def authorize(
         self, ctx: ToolContext, env: ToolEnv, args: CallServiceArgs
@@ -464,6 +474,8 @@ class CallService(Tool):
             previous=previous,
             previous_note=note,
             approval_required=approval_required,
+            read_only=call.path == "read",
+            audit_level=call.path,
         )
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:

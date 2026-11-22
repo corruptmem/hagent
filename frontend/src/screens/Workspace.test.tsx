@@ -9,8 +9,8 @@ import type {
 import { AGENT_ID, DEFAULTS, fakeApi, makeAgent } from "../test/fakeApi";
 import type { Call } from "../test/fakeApi";
 import { renderApp } from "../test/render";
-import { parseCsv } from "./workspace/csv";
-import { dayLabel } from "./workspace/paths";
+import { parseCsv } from "../components/explorer/csv";
+import { dayLabel } from "../components/explorer/paths";
 
 // A fake workspace on the folder, read and delete routes (task-45). It
 // sorts and pages on the "server", as the app does.

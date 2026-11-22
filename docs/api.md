@@ -231,12 +231,54 @@ receives the brief in `data.review.brief` (with `written_by`), the reason in
 - A scope with `all` set to true must have empty lists.
 - For `none` and `admin`, the scope must be empty, and `services` must be
   empty. `admin` has no narrower form (design section 8).
+- For `read`, `services` names response-only services that the read path
+  permits in addition to the built-in allowlist. Each entry must be an
+  exact name. A wildcard such as `custom_x.*` fails.
 - Indirect services must be named one by one. A wildcard such as `script.*`
   is not permitted. The indirect domains are `script`, `automation`,
   `scene`, `homeassistant`, `shell_command`, `rest_command`,
   `python_script`, `pyscript`, `hassio`, `notify`, `recorder`, `zwave_js`,
   `zha`, `matter`, `knx`, `mqtt`, `group`, `logger`, `system_log`, `backup`
   and `hagent`.
+
+`ha.call_service` is available at `read`, `control` and `admin`, and to an
+agent with outputs. At `read`, it permits only response-only services: HA
+declares the response as required (`"response": {"optional": false}`), for
+example `weather.get_forecasts`. The service must also be on the built-in
+allowlist (`weather.get_forecasts`, `calendar.get_events`,
+`todo.get_items` and `schedule.get_schedule`), or `services` must name it
+exactly. The call must set `return_response` to true. It must name at least
+one target entity, each with the service domain. Each entity that it names
+must be in the read scope (the scope, the inputs and the outputs). This is
+the read path.
+
+At `control`, the read path applies to a response-only service on entities
+in the read scope but outside the control scope. Any other call on such
+entities fails with `out_of_scope`, as before.
+
+The denial codes of the read path:
+
+| Code | Reason |
+|---|---|
+| `not_response_only` | At `read`: the service can change HA. |
+| `not_allowlisted` | The service is response-only, but it is not on the allowlist and `services` does not name it. |
+| `return_response_required` | The call does not set `return_response`. |
+| `service_metadata` | At `read`: HA declares no metadata for the service. |
+| `cross_domain` | A target entity has a domain other than the service domain. |
+| `no_target` | At `read`: the call names no target entity. |
+| `indirect_service` | At `read`: the service is indirect. |
+| `out_of_scope` | An entity is outside the read scope, or the call names `all` or `none`. |
+| `registry_unavailable` | The registry data is not current. |
+
+The declared target and field checks (`target_not_declared`,
+`unknown_field`) and the template check (`template`) apply too.
+
+A permitted call on the read path is a read. The audit log does not record
+it as a change, and a dry run performs it. `approval.services` and
+`approval.entities` hold it for approval. For an `ha.call_service` call that
+passes the scope check, the audit log records the path as its level:
+`read`, `control`, `outputs` or `admin`. The rule context item `action_response` uses the same check
+(design section 8).
 
 The app does not check that HA entities, devices, areas or labels exist. HA
 can be offline, and entities change. The tool executor resolves the scope
@@ -277,7 +319,8 @@ The defaults are `read` and `false`.
   approval list itself. Without it, an agent with the `manage` group can
   remove an approval from its own definition without asking.
 - `approval.services` and `approval.entities` need `tools.ha.level` set to
-  `control` or `admin`, or at least one output.
+  `read`, `control` or `admin`, or at least one output. At `read`, they
+  hold calls on the read path of `ha.call_service`.
 
 ## Agent object
 
@@ -1616,6 +1659,82 @@ path:
 
 `updated_by_agent_id` is `null` for a change by the user.
 
+This route lists every item of the store. The store view of the UI uses
+the folder route below instead.
+
+### List one folder of a store
+
+`GET api/knowledge/stores/{store_id}/folders` lists the top folder of a
+store. `GET api/knowledge/stores/{store_id}/folders/{path}` lists one
+folder below it. Encode each part of the path.
+
+Terms:
+
+- **Folder**: the part of an item path before a `/`. A store has no
+  folder objects. The app finds the folders in the item paths, so a folder
+  exists while an item path passes through it.
+
+The listing is not recursive: it gives the direct entries of the folder
+only.
+
+```json
+{
+  "path": "rooms",
+  "entries": [
+    {"name": "upstairs", "path": "rooms/upstairs", "kind": "dir",
+     "size": 0, "version": null, "updated_at": "<time>",
+     "updated_by_agent_id": null, "entries": 4, "total_bytes": 2210},
+    {"name": "kitchen.md", "path": "rooms/kitchen.md", "kind": "file",
+     "version": 3, "size": 812, "updated_at": "<time>",
+     "updated_by_agent_id": "<agent ID or null>"},
+    {"name": "boiler.pdf", "path": "rooms/boiler.pdf", "kind": "document",
+     "version": 1, "size": 40210, "updated_at": "<time>",
+     "updated_by_agent_id": null, "media_type": "application/pdf",
+     "pages": 24}
+  ],
+  "count": 3,
+  "folders": 1,
+  "items": 6,
+  "offset": 0,
+  "limit": 200,
+  "sort": "name",
+  "order": "asc",
+  "truncated": false,
+  "next_offset": null
+}
+```
+
+Query parameters:
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `sort` | `name` | `name` (no case), `kind`, `size`, `version`, `updated` or `updated_by`. A folder sorts by its `total_bytes`, with version 0 and no author. `updated_by` puts the changes of the user before the changes of agents, then sorts by name. |
+| `order` | `asc` | `asc` or `desc`. |
+| `offset` | 0 | The first entry of the page. |
+| `limit` | 200 | The most entries of the page, 1 to 1000. |
+
+Folders come first in each order. The name is the second sort key. The
+app sorts all entries of the folder before it cuts the page, so each page
+keeps the order. `count` is the number of direct entries, and `folders`
+is the number of folders among them. `items` is the number of items below
+the folder at all depths. `truncated` is `true` when entries follow the
+page, and `next_offset` is then the `offset` of the next page.
+
+A folder entry has `entries`, the number of items below it at all depths,
+`total_bytes`, the size of these items, and `updated_at`, the newest
+change below it. A file entry and a document entry have the fields of
+"List items" and `name`.
+
+Paths do not depend on case. So `Notes/a.md` and `notes/b.md` are in one
+folder. The first path in path order gives the name of the folder. A file
+can have the name of a folder, for example `notes` next to
+`notes/b.md`: the listing then has both entries.
+
+A folder that no item path passes through gives an empty list, not an
+error. Each request reads the metadata of every item below the folder
+(design section 13.4). Errors: 422 `invalid_path`, 400 `invalid_query`, 404 `not_found`
+for an unknown store.
+
 ### Read an item
 
 `GET api/knowledge/stores/{store_id}/items/{path}` returns the item fields
@@ -1626,8 +1745,17 @@ and its text in `content`. The optional query `section` selects a part:
 - a part of a large item, for example `section=part 2`.
 
 An item with more than 20000 characters returns `part 1` when the request
-names no section. A part response adds `part`, `parts`, `outline` (the
-headings and pages) and `next_section`.
+names no section. A part response adds `part`, `parts` and
+`next_section`.
+
+Each response of this route has `outline`: the headings of a file, or
+the headings and pages of a document, at most 200 entries. Each entry has
+`heading`, `page` or both. Give `page <page>` as `section` to read a
+page. Give a heading as `heading` (for example `heading=Pressure`) to read
+that heading. `heading` never reads a part or a page, also when the
+heading is `Part 2`. When the request has `heading`, the app ignores
+`section`. The `knowledge.read` tool of the agents
+returns the outline only in a part response.
 
 ### Write a file
 

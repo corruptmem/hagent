@@ -1,33 +1,73 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ADMIN } from "../../help";
-import { ExplainedHeader } from "../../components/Explain";
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
+import { useCallback, useRef, useState } from "react";
+import { ApiError, api } from "../../api/client";
+import {
+  agentsQuery,
+  keys,
+  storeFolderQuery,
+  storeQuery,
+} from "../../api/queries";
+import type { Store, StoreFolderEntry, StoreFolderSort } from "../../api/types";
+import { ErrorMessage } from "../../components/ErrorMessage";
+import { Explain } from "../../components/Explain";
+import {
+  Breadcrumbs,
+  ExplorerLayout,
+  FolderPager,
+  FolderTable,
+  type Column,
+  type ExplorerPlace,
+} from "../../components/explorer/Explorer";
+import {
+  FolderTree,
+  type TreeLevel,
+} from "../../components/explorer/FolderTree";
+import {
+  useFolderSort,
+  caseless,
+  useTreeState,
+  type SortState,
+} from "../../components/explorer/hooks";
+import { parentOf, readableTime } from "../../components/explorer/paths";
+import { formatBytes } from "../../components/format";
 import { HelpText, Intro } from "../../components/helpText";
 import { helpId } from "../../components/helpProps";
-import { STORE_FIELDS } from "../../help";
-import { useNavigate } from "@tanstack/react-router";
-import { useRef, useState } from "react";
-import { ApiError, api } from "../../api/client";
-import { itemsQuery, keys, storeQuery } from "../../api/queries";
-import type { Item, Store } from "../../api/types";
-import { ErrorMessage } from "../../components/ErrorMessage";
-import { formatBytes, formatTime } from "../../components/format";
-import { ItemPanel } from "./ItemPanel";
-import { AttachedAgents } from "./KnowledgeList";
 import {
   Dialog,
   EmptyState,
   Loading,
   PageHeader,
   StatusChip,
-  TableWrap,
 } from "../../components/ui";
+import { ADMIN, NOTES, STORE_FIELDS } from "../../help";
+import { ItemPreview, type DeleteTarget } from "./ItemPreview";
+import { AttachedAgents } from "./KnowledgeList";
 
-/** One store: its settings, its agents, its items and the item panel. */
-export function StoreView({ storeId }: { storeId: string }) {
+const NAME_SORT: SortState<StoreFolderSort> = { sort: "name", order: "asc" };
+
+/**
+ * One store: its settings, its agents, and its items as a file explorer
+ * (task-49). The route keeps the open folder and the selected item in the
+ * URL search (`path`, `file`).
+ */
+export function StoreView({
+  storeId,
+  path,
+  file,
+  onOpen,
+}: {
+  storeId: string;
+  path: string;
+  file: string | null;
+  onOpen: (place: ExplorerPlace) => void;
+}) {
   const store = useQuery(storeQuery(storeId));
-  const [selected, setSelected] = useState<string | null>(null);
-  const [newFile, setNewFile] = useState(false);
-
   if (store.error) return <ErrorMessage error={store.error} />;
   if (!store.data) return <Loading />;
   const data = store.data;
@@ -52,39 +92,7 @@ export function StoreView({ storeId }: { storeId: string }) {
       <h2>Attached to</h2>
       <AttachedAgents store={data} />
       <h2>Items</h2>
-      <div className="toolbar">
-        <UploadDocument storeId={storeId} onUploaded={setSelected} />
-        <button
-          type="button"
-          onClick={() => {
-            setNewFile(true);
-            setSelected(null);
-          }}
-        >
-          New file
-        </button>
-        <OpenHistory onOpen={setSelected} />
-      </div>
-      <Items storeId={storeId} selected={selected} onSelect={setSelected} />
-      {newFile ? (
-        <NewFile
-          storeId={storeId}
-          onDone={(path) => {
-            setNewFile(false);
-            if (path) setSelected(path);
-          }}
-        />
-      ) : null}
-      {selected ? (
-        <ItemPanel
-          key={selected}
-          storeId={storeId}
-          path={selected}
-          onClose={() => {
-            setSelected(null);
-          }}
-        />
-      ) : null}
+      <StoreItems store={data} path={path} file={file} onOpen={onOpen} />
     </section>
   );
 }
@@ -257,62 +265,358 @@ function StoreSettings({ store }: { store: Store }) {
   );
 }
 
-function Items({
-  storeId,
-  selected,
-  onSelect,
+/** The folders of one tree level of a store. It shares the cache of the
+ * table when the table sorts by name. */
+function useStoreLevel(storeId: string, path: string): TreeLevel {
+  const folder = useInfiniteQuery(
+    storeFolderQuery(storeId, path, "name", "asc"),
+  );
+  const first = folder.data?.pages[0];
+  if (!first) return null;
+  const dirs = first.entries
+    .filter((e) => e.kind === "dir")
+    .map((e) => ({ path: e.path, entries: e.entries ?? 0 }));
+  return { dirs, more: dirs.length < first.folders };
+}
+
+function StoreItems({
+  store,
+  path,
+  file,
+  onOpen,
 }: {
-  storeId: string;
-  selected: string | null;
-  onSelect: (path: string) => void;
+  store: Store;
+  path: string;
+  file: string | null;
+  onOpen: (place: ExplorerPlace) => void;
 }) {
-  const items = useQuery(itemsQuery(storeId));
-  if (items.error) return <ErrorMessage error={items.error} />;
-  if (!items.data) return <Loading />;
-  if (items.data.length === 0) return <EmptyState>No items.</EmptyState>;
+  const storeId = store.id;
+  const readOnly = store.builtin === true;
+  const client = useQueryClient();
+  const agents = useQuery(agentsQuery());
+  const authorOf = (agentId: string | null): string => {
+    if (!agentId) return "a user";
+    const agent = agents.data?.find((a) => a.id === agentId);
+    return agent ? agent.name : "an agent";
+  };
+  const [sort, chooseSort] = useFolderSort<StoreFolderSort>(
+    path,
+    () => NAME_SORT,
+    (column) => column === "name" || column === "kind",
+  );
+  const folder = useInfiniteQuery(
+    storeFolderQuery(storeId, path, sort.sort, sort.order),
+  );
+  // Store paths do not depend on case, as in the folder listing.
+  const tree = useTreeState(path, caseless);
+  const useLevel = useCallback(
+    // eslint-disable-next-line react-hooks/rules-of-hooks -- the tree calls it as a hook
+    (p: string) => useStoreLevel(storeId, p),
+    [storeId],
+  );
+  const [newFile, setNewFile] = useState(false);
+  const [pending, setPending] = useState<DeleteTarget | null>(null);
+  const remove = useMutation({
+    mutationFn: (target: DeleteTarget) =>
+      api.deleteItem(storeId, target.path, target.version),
+    onSuccess: async (_data, target) => {
+      setPending(null);
+      const last = (folder.data?.pages[0]?.items ?? 0) <= 1;
+      if (last && path) onOpen({ path: parentOf(path), file: null });
+      else if (file === target.path) onOpen({ path, file: null });
+      await client.invalidateQueries({ queryKey: keys.store(storeId) });
+    },
+  });
+  const conflict =
+    remove.error instanceof ApiError &&
+    remove.error.code === "version_conflict";
+  const ask = (target: DeleteTarget) => {
+    remove.reset();
+    setPending(target);
+  };
+  const open = (next: string) => {
+    onOpen({ path: next, file: null });
+  };
+  const pages = folder.data?.pages;
+  const head = pages?.[0];
+  const entries = pages?.flatMap((p) => p.entries) ?? [];
+
   return (
-    <TableWrap>
-      <table className="data">
-        <thead>
-          <tr>
-            <th>Path</th>
-            <ExplainedHeader label="Kind" term="store.kind" />
-            <ExplainedHeader label="Version" term="store.version" />
-            <th>Size</th>
-            <th>Changed</th>
-            <th>By</th>
-          </tr>
-        </thead>
-        <tbody>
-          {items.data.map((item: Item) => (
-            <tr
-              key={item.path}
-              className={item.path === selected ? "selected" : undefined}
-            >
-              <td>
+    <section className="ws store-items" aria-label="Items">
+      {readOnly ? null : (
+        <div className="toolbar">
+          <UploadDocument
+            storeId={storeId}
+            folder={path}
+            onUploaded={(uploaded) => {
+              onOpen({ path: parentOf(uploaded), file: uploaded });
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => {
+              setNewFile(true);
+            }}
+          >
+            New file
+          </button>
+          <OpenPath
+            onOpen={(p) => {
+              onOpen({ path: parentOf(p), file: p });
+            }}
+          />
+        </div>
+      )}
+      {readOnly ? (
+        <OpenPath
+          onOpen={(p) => {
+            onOpen({ path: parentOf(p), file: p });
+          }}
+        />
+      ) : null}
+      {newFile ? (
+        <NewFile
+          storeId={storeId}
+          folder={path}
+          onDone={(created) => {
+            setNewFile(false);
+            if (created) onOpen({ path: parentOf(created), file: created });
+          }}
+        />
+      ) : null}
+      <Breadcrumbs path={path} rootLabel={store.name} onOpen={open} />
+      <ExplorerLayout
+        tree={
+          <FolderTree
+            keyOf={caseless}
+            rootLabel={store.name}
+            current={path}
+            expanded={tree.expanded}
+            onToggle={tree.toggle}
+            onOpen={open}
+            useLevel={useLevel}
+          />
+        }
+        main={
+          <>
+            {folder.isPending ? <Loading /> : null}
+            <ErrorMessage error={folder.error} />
+            {head && entries.length === 0 ? (
+              <EmptyState>
+                {path ? NOTES.explorerEmptyFolder : NOTES.storeEmpty}
+              </EmptyState>
+            ) : null}
+            {head && entries.length > 0 ? (
+              <>
+                <Entries
+                  entries={entries}
+                  sort={sort}
+                  selected={file}
+                  readOnly={readOnly}
+                  authorOf={authorOf}
+                  onSort={chooseSort}
+                  onOpen={(entry) => {
+                    if (entry.kind === "dir") open(entry.path);
+                    else onOpen({ path, file: entry.path });
+                  }}
+                  onDelete={ask}
+                />
+                {folder.hasNextPage ? (
+                  <FolderPager
+                    shown={entries.length}
+                    count={head.count}
+                    loading={folder.isFetchingNextPage}
+                    onMore={() => void folder.fetchNextPage()}
+                  />
+                ) : null}
+              </>
+            ) : null}
+          </>
+        }
+        preview={
+          file ? (
+            <ItemPreview
+              key={file}
+              storeId={storeId}
+              path={file}
+              readOnly={readOnly}
+              authorOf={authorOf}
+              onDelete={ask}
+              onClose={() => {
+                onOpen({ path, file: null });
+              }}
+            />
+          ) : null
+        }
+      />
+      {pending ? (
+        <Dialog
+          label="Delete item"
+          onClose={() => {
+            setPending(null);
+          }}
+          actions={
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setPending(null);
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="danger"
+                disabled={remove.isPending}
+                aria-busy={remove.isPending}
+                onClick={() => {
+                  remove.mutate(pending);
+                }}
+              >
+                Delete item
+              </button>
+            </>
+          }
+        >
+          <p>
+            Delete <strong>{pending.path}</strong>?{" "}
+            {pending.kind === "file"
+              ? "The history keeps its versions, so you can restore it."
+              : "A document cannot be restored. Upload it again if you need it."}
+          </p>
+          {conflict ? (
+            <p className="error" role="alert">
+              Another change saved a newer version, so the item is not deleted.
+              Close this dialog and check the item first.
+            </p>
+          ) : (
+            <ErrorMessage error={remove.error} />
+          )}
+        </Dialog>
+      ) : null}
+    </section>
+  );
+}
+
+function Entries({
+  entries,
+  sort,
+  selected,
+  readOnly,
+  authorOf,
+  onSort,
+  onOpen,
+  onDelete,
+}: {
+  entries: StoreFolderEntry[];
+  sort: SortState<StoreFolderSort>;
+  selected: string | null;
+  readOnly: boolean;
+  authorOf: (agentId: string | null) => string;
+  onSort: (column: StoreFolderSort) => void;
+  onOpen: (entry: StoreFolderEntry) => void;
+  onDelete: (target: DeleteTarget) => void;
+}) {
+  const columns: Column<StoreFolderEntry, StoreFolderSort>[] = [
+    {
+      id: "name",
+      label: "Name",
+      className: "ws-name",
+      cell: (entry) => (
+        <button
+          type="button"
+          className={`link ws-${entry.kind === "dir" ? "dir" : "file"}`}
+          title={entry.path}
+          aria-label={
+            entry.kind === "dir"
+              ? `Open ${entry.path}`
+              : `Preview ${entry.path}`
+          }
+          onClick={() => {
+            onOpen(entry);
+          }}
+        >
+          {entry.name}
+          {entry.kind === "dir" ? "/" : ""}
+        </button>
+      ),
+    },
+    {
+      id: "kind",
+      label: "Kind",
+      about: <Explain term="store.kind" />,
+      cell: (entry) =>
+        entry.kind === "dir"
+          ? "folder"
+          : entry.pages
+            ? `${entry.kind} (${entry.pages} pages)`
+            : entry.kind,
+    },
+    {
+      id: "size",
+      label: "Size",
+      className: "ws-size",
+      about: <Explain term="store.size" />,
+      cell: (entry) =>
+        entry.kind === "dir"
+          ? `${formatBytes(entry.total_bytes ?? 0)} · ${(entry.entries ?? 0).toLocaleString()} ${entry.entries === 1 ? "item" : "items"}`
+          : formatBytes(entry.size),
+    },
+    {
+      id: "version",
+      label: "Version",
+      about: <Explain term="store.version" />,
+      cell: (entry) => entry.version ?? "",
+    },
+    {
+      id: "updated",
+      label: "Changed",
+      className: "ws-time",
+      cell: (entry) => readableTime(entry.updated_at),
+    },
+    {
+      id: "updated_by",
+      label: "By",
+      about: <Explain term="store.updated_by" />,
+      cell: (entry) =>
+        entry.kind === "dir" ? "" : authorOf(entry.updated_by_agent_id),
+    },
+  ];
+  return (
+    <FolderTable
+      columns={columns}
+      entries={entries}
+      sort={sort}
+      onSort={onSort}
+      rowKey={(entry, index) => `${index}:${entry.kind}:${entry.path}`}
+      isSelected={(entry) =>
+        entry.kind !== "dir" &&
+        selected !== null &&
+        caseless(selected) === caseless(entry.path)
+      }
+      actions={
+        readOnly
+          ? undefined
+          : (entry) =>
+              entry.kind === "dir" || entry.version === null ? null : (
                 <button
                   type="button"
-                  className="link"
+                  className="danger"
+                  aria-label={`Delete ${entry.path}`}
                   onClick={() => {
-                    onSelect(item.path);
+                    onDelete({
+                      path: entry.path,
+                      kind: entry.kind === "document" ? "document" : "file",
+                      version: entry.version ?? 0,
+                    });
                   }}
                 >
-                  {item.path}
+                  Delete
                 </button>
-              </td>
-              <td>
-                {item.kind}
-                {item.pages ? ` (${item.pages} pages)` : ""}
-              </td>
-              <td>{item.version}</td>
-              <td>{formatBytes(item.size)}</td>
-              <td>{formatTime(item.updated_at)}</td>
-              <td>{item.updated_by_agent_id ? "agent" : "user"}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </TableWrap>
+              )
+      }
+    />
   );
 }
 
@@ -320,15 +624,17 @@ const ACCEPT = ".pdf,.md,.markdown,.txt,.text,.html,.htm";
 
 function UploadDocument({
   storeId,
+  folder,
   onUploaded,
 }: {
   storeId: string;
+  folder: string;
   onUploaded: (path: string) => void;
 }) {
   const client = useQueryClient();
   const input = useRef<HTMLInputElement>(null);
   const upload = useMutation({
-    mutationFn: (file: File) => api.uploadDocument(storeId, file),
+    mutationFn: (file: File) => api.uploadDocument(storeId, file, folder),
     onSuccess: async (result) => {
       await client.invalidateQueries({ queryKey: keys.store(storeId) });
       onUploaded(result.path);
@@ -348,6 +654,7 @@ function UploadDocument({
           type="file"
           accept={ACCEPT}
           aria-label="Upload document"
+          aria-describedby="store-upload-help"
           className="visually-hidden"
           onChange={(e) => {
             const file = e.target.files?.[0];
@@ -355,6 +662,9 @@ function UploadDocument({
           }}
         />
       </label>
+      <small className="help" id="store-upload-help">
+        {NOTES.storeUpload}
+      </small>
       {upload.isPending ? <Loading inline text="Uploading…" /> : null}
       {exists ? (
         <span className="error">
@@ -369,13 +679,15 @@ function UploadDocument({
 
 function NewFile({
   storeId,
+  folder,
   onDone,
 }: {
   storeId: string;
+  folder: string;
   onDone: (path: string | null) => void;
 }) {
   const client = useQueryClient();
-  const [path, setPath] = useState("");
+  const [path, setPath] = useState(folder ? `${folder}/` : "");
   const [content, setContent] = useState("");
   const create = useMutation({
     mutationFn: () => api.putFile(storeId, path.trim(), content),
@@ -398,11 +710,17 @@ function NewFile({
         <input
           id="new-file-path"
           placeholder="notes/rooms.md"
+          aria-describedby={folder ? "new-file-path-help" : undefined}
           value={path}
           onChange={(e) => {
             setPath(e.target.value);
           }}
         />
+        {folder ? (
+          <span className="help" id="new-file-path-help">
+            {NOTES.storeNewFileFolder(folder)}
+          </span>
+        ) : null}
       </div>
       <div className="field">
         <label htmlFor="new-file-content">Content (Markdown)</label>
@@ -437,10 +755,10 @@ function NewFile({
 }
 
 /**
- * Open the history of a path by name. The item list does not show deleted
- * files, so this is the way to restore one.
+ * Open an item by its path. The explorer does not show deleted files, so
+ * this is the way to restore one.
  */
-function OpenHistory({ onOpen }: { onOpen: (path: string) => void }) {
+function OpenPath({ onOpen }: { onOpen: (path: string) => void }) {
   const [path, setPath] = useState("");
   return (
     <form
@@ -453,6 +771,7 @@ function OpenHistory({ onOpen }: { onOpen: (path: string) => void }) {
     >
       <input
         aria-label="Path to open"
+        aria-describedby="store-open-help"
         placeholder="Path, also of a deleted file"
         value={path}
         onChange={(e) => {
@@ -462,6 +781,9 @@ function OpenHistory({ onOpen }: { onOpen: (path: string) => void }) {
       <button type="submit" disabled={!path.trim()}>
         Open
       </button>
+      <small className="help" id="store-open-help">
+        {NOTES.storeOpenPath}
+      </small>
     </form>
   );
 }

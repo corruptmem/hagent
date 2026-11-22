@@ -360,12 +360,55 @@ export interface Item {
   pages?: number | null;
 }
 
+/** One entry of the outline of an item: a heading, a page or both. */
+export interface OutlineEntry {
+  heading?: string;
+  page?: number;
+}
+
 export interface ItemContent extends Item {
   content: string;
   part?: number;
   parts?: number;
-  outline?: string[];
+  page?: number;
+  section?: string;
+  outline?: OutlineEntry[];
   next_section?: string | null;
+}
+
+/** The sort columns of a store folder (docs/api.md, "List one folder of a
+ * store"). */
+export type StoreFolderSort =
+  "name" | "kind" | "size" | "version" | "updated" | "updated_by";
+
+/** One direct entry of a store folder: a folder, a file or a document. */
+export interface StoreFolderEntry {
+  name: string;
+  path: string;
+  kind: "dir" | ItemKind;
+  version: number | null;
+  size: number;
+  updated_at: string;
+  updated_by_agent_id: string | null;
+  media_type?: string;
+  pages?: number | null;
+  entries?: number;
+  total_bytes?: number;
+}
+
+/** One page of one store folder. */
+export interface StoreFolder {
+  path: string;
+  entries: StoreFolderEntry[];
+  count: number;
+  folders: number;
+  items: number;
+  offset: number;
+  limit: number;
+  sort: StoreFolderSort;
+  order: SortOrder;
+  truncated: boolean;
+  next_offset: number | null;
 }
 
 export interface ItemVersion {

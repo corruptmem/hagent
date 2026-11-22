@@ -453,12 +453,14 @@ def test_outputs_do_not_permit_indirect_services_or_other_entities() -> None:
     assert _denied(scope, "input_boolean.turn_on", target=target) == "out_of_scope"
 
 
-def test_read_level_cannot_call_services() -> None:
+def test_read_level_cannot_call_services_that_change_ha() -> None:
     scope = _scope(tools__ha={"level": "read", "scope": {"all": True}})
-    assert (
-        _denied(scope, "light.turn_on", target={"entity_id": "light.kitchen"})
-        == "level"
-    )
+    target = {"entity_id": "light.kitchen"}
+    for return_response in (False, True):
+        code = _denied(
+            scope, "light.turn_on", target=target, return_response=return_response
+        )
+        assert code == "not_response_only"
 
 
 def test_stale_registry_denies_control() -> None:
@@ -692,3 +694,299 @@ def test_service_descriptions_are_parsed(
     description: Any, expected: ServiceInfo | None
 ) -> None:
     assert parse_service_info(description) == expected
+
+
+# ------------------------------------------- response-only services (task-47)
+
+
+def _desc(target: str | None, response: dict[str, Any] | None = None) -> dict[str, Any]:
+    description: dict[str, Any] = {"fields": {"type": {"selector": {}}}}
+    if target == "*":
+        description["target"] = {"entity": [{"integration": "test"}]}
+    elif target is not None:
+        description["target"] = {"entity": {"domain": target}}
+    if response is not None:
+        description["response"] = response
+    return description
+
+
+def _read_reg() -> Any:
+    """The sample home, plus services for each response case."""
+    services = home_services()
+    services["weather"].update(
+        {
+            "optional_response": _desc("weather", {"optional": True}),
+            "no_response": _desc("weather"),
+            "no_metadata": {"name": "no fields key"},
+            "no_target": _desc(None, {"optional": False}),
+            "any_target": _desc("*", {"optional": False}),
+        }
+    )
+    services["script"]["get_data"] = _desc("script", {"optional": False})
+    for name in (
+        "calendar.get_events",
+        "todo.get_items",
+        "schedule.get_schedule",
+        "media_player.browse_media",
+        "media_player.search_media",
+        "assist_satellite.ask_question",
+        "ai_task.generate_image",
+        "custom_x.get_data",
+    ):
+        domain, service = name.split(".")
+        services.setdefault(domain, {})[service] = _desc(domain, {"optional": False})
+    return parse_snapshot(
+        entities=[{"entity_id": e["entity_id"]} for e in ENTITIES],
+        devices=[],
+        areas=[],
+        floors=[],
+        labels=[],
+        services=services,
+    )
+
+
+READ_REG = _read_reg()
+WEATHER = {"entity_id": "weather.home"}
+
+
+def _read_scope(**changes: Any) -> AgentScope:
+    data = definition(**changes)
+    return agent_scope(AgentDefinition.from_json(json.dumps(data)), READ_REG)
+
+
+def _read(entities: list[str], services: list[str] | None = None) -> AgentScope:
+    ha: dict[str, Any] = {"level": "read", "scope": {"entities": entities}}
+    if services:
+        ha["services"] = services
+    return _read_scope(tools__ha=ha)
+
+
+def _read_call(scope: AgentScope, name: str, **kwargs: Any) -> Any:
+    domain, service = name.split(".")
+    kwargs.setdefault("return_response", True)
+    return check_service_call(scope, READ_REG, KNOWN, domain, service, **kwargs)
+
+
+def _read_denied(scope: AgentScope, name: str, **kwargs: Any) -> str:
+    with pytest.raises(ScopeDeniedError) as info:
+        _read_call(scope, name, **kwargs)
+    return info.value.code
+
+
+def test_read_level_permits_a_response_only_service() -> None:
+    scope = _read(["weather.home"])
+    assert scope.can_call_services
+    call = _read_call(
+        scope, "weather.get_forecasts", target=WEATHER, data={"type": "hourly"}
+    )
+    assert call.path == "read"
+    assert call.return_response is True
+    assert call.target == {"entity_id": ["weather.home"]}
+    # A read scope with all=true permits it too.
+    scope = _read_scope(tools__ha={"level": "read", "scope": {"all": True}})
+    assert _read_call(scope, "weather.get_forecasts", target=WEATHER).path == "read"
+
+
+def test_control_level_uses_the_read_scope_for_response_only_services() -> None:
+    # weather.home is an input: in the read scope, not in the control scope.
+    scope = _read_scope(
+        tools__ha={"level": "control", "scope": {"entities": ["light.hall"]}},
+        inputs={"entities": ["weather.home"]},
+    )
+    assert _read_call(scope, "weather.get_forecasts", target=WEATHER).path == "read"
+    # A light service in the control scope keeps the control path.
+    call = _read_call(scope, "light.turn_on", target={"entity_id": "light.hall"})
+    assert call.path == "control"
+    # The services list limits the read path too.
+    scope = _read_scope(
+        tools__ha={
+            "level": "control",
+            "scope": {"entities": ["light.hall"]},
+            "services": ["light.*"],
+        },
+        inputs={"entities": ["weather.home"]},
+    )
+    assert _read_denied(scope, "weather.get_forecasts", target=WEATHER) == (
+        "out_of_scope"
+    )
+
+
+@pytest.mark.parametrize(
+    ("service", "kwargs", "code"),
+    [
+        # Any service that can change HA.
+        ("light.turn_on", {"target": {"entity_id": "light.hall"}}, "not_response_only"),
+        ("weather.optional_response", {"target": WEATHER}, "not_response_only"),
+        ("weather.no_response", {"target": WEATHER}, "not_response_only"),
+        # The call must ask for the response.
+        (
+            "weather.get_forecasts",
+            {"target": WEATHER, "return_response": False},
+            "return_response_required",
+        ),
+        # HA declares no metadata: no guessing.
+        ("weather.no_metadata", {"target": WEATHER}, "service_metadata"),
+        # No target entity.
+        ("weather.no_target", {"data": {"type": "x"}}, "no_target"),
+        ("weather.get_forecasts", {}, "no_target"),
+        # An indirect service.
+        (
+            "script.get_data",
+            {"target": {"entity_id": "script.morning"}},
+            "indirect_service",
+        ),
+        # A target entity outside the read scope.
+        (
+            "weather.get_forecasts",
+            {"target": {"entity_id": "weather.other"}},
+            "out_of_scope",
+        ),
+        # An entity in the service data outside the read scope.
+        (
+            "weather.get_forecasts",
+            {"target": WEATHER, "data": {"type": "lock.front"}},
+            "out_of_scope",
+        ),
+        # A group member outside the read scope.
+        (
+            "weather.get_forecasts",
+            {"target": WEATHER, "group_members": {"weather.home": ["lock.front"]}},
+            "out_of_scope",
+        ),
+        # An entity of another domain.
+        (
+            "weather.any_target",
+            {"target": {"entity_id": "light.hall"}},
+            "cross_domain",
+        ),
+        # all and none.
+        ("weather.get_forecasts", {"target": {"entity_id": "all"}}, "out_of_scope"),
+        # An undeclared field.
+        (
+            "weather.get_forecasts",
+            {"target": WEATHER, "data": {"other": 1}},
+            "unknown_field",
+        ),
+        # A template in the service data.
+        (
+            "weather.get_forecasts",
+            {"target": WEATHER, "data": {"type": "{{ 1 }}"}},
+            "template",
+        ),
+    ],
+)
+def test_read_level_refuses_other_calls(
+    service: str, kwargs: dict[str, Any], code: str
+) -> None:
+    # The services list names weather.any_target, so that the later checks
+    # run for it.
+    scope = _read(
+        ["weather.home", "light.hall", "script.morning"], ["weather.any_target"]
+    )
+    assert _read_denied(scope, service, **kwargs) == code
+
+
+@pytest.mark.parametrize(
+    "service",
+    [
+        "weather.get_forecasts",
+        "calendar.get_events",
+        "todo.get_items",
+        "schedule.get_schedule",
+    ],
+)
+def test_read_allowlist_services_pass(service: str) -> None:
+    domain = service.split(".", 1)[0]
+    target = {"entity_id": f"{domain}.main"}
+    call = _read_call(_read([f"{domain}.main"]), service, target=target)
+    assert call.path == "read"
+
+
+@pytest.mark.parametrize(
+    "service",
+    [
+        "media_player.browse_media",
+        "media_player.search_media",
+        "assist_satellite.ask_question",
+        "ai_task.generate_image",
+        "custom_x.get_data",
+    ],
+)
+def test_response_only_services_off_the_allowlist_are_refused(service: str) -> None:
+    domain = service.split(".", 1)[0]
+    entity = f"{domain}.main"
+    assert _read_denied(_read([entity]), service, target={"entity_id": entity}) == (
+        "not_allowlisted"
+    )
+    # The services list adds the service. The other checks still apply.
+    scope = _read([entity], [service])
+    assert _read_call(scope, service, target={"entity_id": entity}).path == "read"
+    code = _read_denied(scope, service, target={"entity_id": f"{domain}.other"})
+    assert code == "out_of_scope"
+    code = _read_denied(
+        scope, service, target={"entity_id": entity}, return_response=False
+    )
+    assert code == "return_response_required"
+
+
+def test_read_path_needs_a_current_registry() -> None:
+    scope = _read(["weather.home"])
+    with pytest.raises(RegistryUnavailableError):
+        check_service_call(
+            scope,
+            None,
+            KNOWN,
+            "weather",
+            "get_forecasts",
+            target=WEATHER,
+            return_response=True,
+        )
+
+
+def test_inputs_without_a_read_level_permit_no_service() -> None:
+    scope = _read_scope(
+        outputs=["input_boolean.guest"], inputs={"entities": ["weather.home"]}
+    )
+    assert _read_denied(scope, "weather.get_forecasts", target=WEATHER) == (
+        "out_of_scope"
+    )
+    scope = _read_scope(inputs={"entities": ["weather.home"]})
+    assert _read_denied(scope, "weather.get_forecasts", target=WEATHER) == "level"
+
+
+def test_read_denial_names_entities_outside_the_read_scope() -> None:
+    scope = _read(["weather.home"])
+    with pytest.raises(ScopeDeniedError) as info:
+        _read_call(
+            scope,
+            "weather.get_forecasts",
+            target={"entity_id": ["weather.home", "weather.other"]},
+        )
+    assert info.value.code == "out_of_scope"
+    # Only the entity outside the read scope, not every entity outside the
+    # (empty) control scope.
+    assert info.value.message == "outside the scope: weather.other"
+
+
+def test_control_keeps_out_of_scope_for_calls_that_change_ha() -> None:
+    scope = _read_scope(
+        tools__ha={"level": "control", "scope": {"entities": ["light.hall"]}},
+        inputs={"entities": ["weather.home", "light.kitchen"]},
+    )
+    target = {"entity_id": "light.kitchen"}
+    assert _read_denied(scope, "light.turn_on", target=target) == "out_of_scope"
+    # Missing metadata at control: out_of_scope too, as before.
+    assert _read_denied(scope, "weather.no_metadata", target=WEATHER) == (
+        "out_of_scope"
+    )
+    # A response-only service off the allowlist gets the read-path code.
+    scope = _read_scope(
+        tools__ha={
+            "level": "control",
+            "scope": {"entities": ["light.hall"]},
+        },
+        inputs={"entities": ["weather.home"]},
+    )
+    assert _read_denied(scope, "weather.any_target", target=WEATHER) == (
+        "not_allowlisted"
+    )

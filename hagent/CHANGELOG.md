@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.6
+
+- Knowledge stores use the shared file explorer: a folder tree, a sortable
+  and paged folder table, breadcrumbs, the open folder and item in the URL,
+  and a preview that reads large items by part, page or heading. Editing
+  checks the version and opens only on the whole text of an item. New
+  per-folder listing route.
+- Invocations: collapsed details load only when opened.
+
 ## 0.3.5
 
 - Chat screen: a conventional chat. The newest entry is at the bottom,

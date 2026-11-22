@@ -4,37 +4,44 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { Fragment, useState } from "react";
+import { useCallback, useState } from "react";
 import { api } from "../api/client";
 import { agentQuery, keys, workspaceFolderQuery } from "../api/queries";
 import type {
-  SortOrder,
   WorkspaceFolder,
   WorkspaceFolderEntry,
   WorkspaceSort,
 } from "../api/types";
 import { Explain } from "../components/Explain";
-import { formatBytes } from "../components/format";
-import { Intro } from "../components/helpText";
 import {
-  Dialog,
-  EmptyState,
-  ErrorMessage,
-  Loading,
-  TableWrap,
-} from "../components/ui";
-import { NOTES } from "../help";
-import { FolderTree } from "./workspace/FolderTree";
+  Breadcrumbs,
+  ExplorerLayout,
+  FolderPager,
+  FolderTable,
+  type Column,
+  type ExplorerPlace,
+} from "../components/explorer/Explorer";
 import {
-  RESULT_DIR,
-  ancestors,
+  useFolderSort,
+  useTreeState,
+  type SortState,
+} from "../components/explorer/hooks";
+import { FolderTree, type TreeLevel } from "../components/explorer/FolderTree";
+import {
   dayKey,
   dayLabel,
   isInside,
-  isTurnFolder,
   parentOf,
-  partLabel,
   readableTime,
+} from "../components/explorer/paths";
+import { formatBytes } from "../components/format";
+import { Intro } from "../components/helpText";
+import { Dialog, EmptyState, ErrorMessage, Loading } from "../components/ui";
+import { NOTES } from "../help";
+import {
+  RESULT_DIR,
+  isTurnFolder,
+  partLabel,
   turnLabel,
 } from "./workspace/paths";
 import { Preview } from "./workspace/Preview";
@@ -43,18 +50,10 @@ import { Preview } from "./workspace/Preview";
 type Pending = { kind: "file"; path: string } | { kind: "clear" } | null;
 
 /** The place of the explorer: the open folder and the selected file. */
-export interface WorkspacePlace {
-  path: string;
-  file: string | null;
-}
-
-interface SortState {
-  sort: WorkspaceSort;
-  order: SortOrder;
-}
+export type WorkspacePlace = ExplorerPlace;
 
 /** The tool-results folder lists the newest turn first. */
-function defaultSort(path: string): SortState {
+function defaultSort(path: string): SortState<WorkspaceSort> {
   return path === RESULT_DIR
     ? { sort: "modified", order: "desc" }
     : { sort: "name", order: "asc" };
@@ -79,22 +78,20 @@ export function Workspace({
 }) {
   const client = useQueryClient();
   const agent = useQuery(agentQuery(agentId));
-  const [chosen, setChosen] = useState<(SortState & { path: string }) | null>(
-    null,
+  const [sort, chooseSort] = useFolderSort<WorkspaceSort>(
+    path,
+    defaultSort,
+    (column) => column === "name",
   );
-  const sort = chosen?.path === path ? chosen : defaultSort(path);
   const folder = useInfiniteQuery(
     workspaceFolderQuery(agentId, path, sort.sort, sort.order),
   );
-  // A tree node is open when the person opened it, or when it holds the
-  // open folder and the person did not close it.
-  const [toggled, setToggled] = useState<ReadonlyMap<string, boolean>>(
-    new Map(),
+  const tree = useTreeState(path);
+  const useLevel = useCallback(
+    // eslint-disable-next-line react-hooks/rules-of-hooks -- the tree calls it as a hook
+    (p: string) => useWorkspaceLevel(agentId, p),
+    [agentId],
   );
-  const expanded = new Set<string>();
-  for (const p of ancestors(path))
-    if (toggled.get(p) !== false) expanded.add(p);
-  for (const [p, isOpen] of toggled) if (isOpen) expanded.add(p);
 
   const [pending, setPending] = useState<Pending>(null);
   const remove = useMutation({
@@ -150,99 +147,89 @@ export function Workspace({
           }}
         />
       ) : null}
-      <Breadcrumbs path={path} onOpen={open} />
-      <div className={file ? "ws-explorer ws-has-preview" : "ws-explorer"}>
-        <FolderTree
-          agentId={agentId}
-          current={path}
-          expanded={expanded}
-          onToggle={(p) => {
-            const next = new Map(toggled);
-            next.set(p, !expanded.has(p));
-            setToggled(next);
-          }}
-          onOpen={open}
-        />
-        <div className="ws-main">
-          {folder.isPending ? <Loading /> : null}
-          <ErrorMessage error={folder.error} />
-          {head && entries.length === 0 ? (
-            <EmptyState>
-              {path ? NOTES.workspaceEmptyFolder : "The workspace is empty."}
-            </EmptyState>
-          ) : null}
-          {head && entries.length > 0 ? (
-            <>
-              <Entries
-                path={path}
-                entries={entries}
-                sort={sort}
-                selected={file}
-                onSort={(column) => {
-                  const order: SortOrder =
-                    column === sort.sort
-                      ? sort.order === "asc"
-                        ? "desc"
-                        : "asc"
-                      : column === "name"
-                        ? "asc"
-                        : "desc";
-                  setChosen({ path, sort: column, order });
-                }}
-                onOpen={(entry) => {
-                  if (entry.kind === "dir") open(entry.path);
-                  else onOpen({ path, file: entry.path });
-                }}
-                onDelete={(p) => {
-                  ask({ kind: "file", path: p });
-                }}
-                onPin={(entry) => {
-                  pin.mutate(entry);
-                }}
-              />
-              <ErrorMessage error={pin.error} />
-              {head.listing_truncated ? (
-                <p className="warning-box" role="note">
-                  {NOTES.workspaceListingCapped(head.count.toLocaleString())}
-                </p>
-              ) : null}
-              {head.totals_truncated ? (
-                <p className="help">{NOTES.workspaceTotalsPartial}</p>
-              ) : null}
-              {folder.hasNextPage ? (
-                <div className="ws-more">
-                  <p className="help">
-                    {NOTES.workspaceShown(`${entries.length} of ${head.count}`)}
-                  </p>
-                  <button
-                    type="button"
-                    disabled={folder.isFetchingNextPage}
-                    aria-busy={folder.isFetchingNextPage}
-                    onClick={() => void folder.fetchNextPage()}
-                  >
-                    Load more
-                  </button>
-                </div>
-              ) : null}
-            </>
-          ) : null}
-        </div>
-        {file ? (
-          <Preview
-            key={file}
-            agentId={agentId}
-            path={file}
-            onDelete={(p) => {
-              ask({ kind: "file", path: p });
-            }}
-            onClose={() => {
-              onOpen({ path, file: null });
-            }}
+      <Breadcrumbs
+        path={path}
+        rootLabel="Workspace"
+        labelOf={partLabel}
+        onOpen={open}
+      />
+      <ExplorerLayout
+        tree={
+          <FolderTree
+            rootLabel="Workspace"
+            labelOf={partLabel}
+            current={path}
+            expanded={tree.expanded}
+            onToggle={tree.toggle}
+            onOpen={open}
+            useLevel={useLevel}
           />
-        ) : (
-          <p className="help ws-no-file">{NOTES.workspaceNoFile}</p>
-        )}
-      </div>
+        }
+        main={
+          <>
+            {folder.isPending ? <Loading /> : null}
+            <ErrorMessage error={folder.error} />
+            {head && entries.length === 0 ? (
+              <EmptyState>
+                {path ? NOTES.explorerEmptyFolder : "The workspace is empty."}
+              </EmptyState>
+            ) : null}
+            {head && entries.length > 0 ? (
+              <>
+                <Entries
+                  path={path}
+                  entries={entries}
+                  sort={sort}
+                  selected={file}
+                  onSort={chooseSort}
+                  onOpen={(entry) => {
+                    if (entry.kind === "dir") open(entry.path);
+                    else onOpen({ path, file: entry.path });
+                  }}
+                  onDelete={(p) => {
+                    ask({ kind: "file", path: p });
+                  }}
+                  onPin={(entry) => {
+                    pin.mutate(entry);
+                  }}
+                />
+                <ErrorMessage error={pin.error} />
+                {head.listing_truncated ? (
+                  <p className="warning-box" role="note">
+                    {NOTES.workspaceListingCapped(head.count.toLocaleString())}
+                  </p>
+                ) : null}
+                {head.totals_truncated ? (
+                  <p className="help">{NOTES.workspaceTotalsPartial}</p>
+                ) : null}
+                {folder.hasNextPage ? (
+                  <FolderPager
+                    shown={entries.length}
+                    count={head.count}
+                    loading={folder.isFetchingNextPage}
+                    onMore={() => void folder.fetchNextPage()}
+                  />
+                ) : null}
+              </>
+            ) : null}
+          </>
+        }
+        preview={
+          file ? (
+            <Preview
+              key={file}
+              agentId={agentId}
+              path={file}
+              onDelete={(p) => {
+                ask({ kind: "file", path: p });
+              }}
+              onClose={() => {
+                onOpen({ path, file: null });
+              }}
+            />
+          ) : null
+        }
+      />
       {pending ? (
         <Dialog
           label={pending.kind === "clear" ? "Clear workspace" : "Delete entry"}
@@ -342,45 +329,26 @@ function Quota({
   );
 }
 
-function Breadcrumbs({
-  path,
-  onOpen,
-}: {
-  path: string;
-  onOpen: (path: string) => void;
-}) {
-  const parts = ["", ...ancestors(path)];
-  return (
-    <nav className="ws-crumbs" aria-label="Breadcrumbs">
-      <ol>
-        {parts.map((p) => (
-          <li key={p || "/"}>
-            {p === path ? (
-              <span aria-current="page">{p ? partLabel(p) : "Workspace"}</span>
-            ) : (
-              <button
-                type="button"
-                className="link"
-                onClick={() => {
-                  onOpen(p);
-                }}
-              >
-                {p ? partLabel(p) : "Workspace"}
-              </button>
-            )}
-          </li>
-        ))}
-      </ol>
-    </nav>
+/**
+ * The folders of one tree level of the workspace. It shares the cache of
+ * the table when the table sorts by name.
+ */
+function useWorkspaceLevel(agentId: string, path: string): TreeLevel {
+  const folder = useInfiniteQuery(
+    workspaceFolderQuery(agentId, path, "name", "asc"),
   );
+  const first = folder.data?.pages[0];
+  if (!first) return null;
+  // The tree can open only a folder that the routes can name.
+  const dirs = first.entries
+    .filter((e) => e.kind === "dir" && e.addressable)
+    .map((e) => ({ path: e.path, entries: e.entries ?? 0 }));
+  // Folders come first, so a full page that ends with a folder may have
+  // more folders after it.
+  const more =
+    first.truncated && first.entries[first.entries.length - 1]?.kind === "dir";
+  return { dirs, more };
 }
-
-const COLUMNS: { id: WorkspaceSort; label: string }[] = [
-  { id: "name", label: "Name" },
-  { id: "size", label: "Size" },
-  { id: "modified", label: "Modified" },
-  { id: "last_used", label: "Last used" },
-];
 
 function Entries({
   path,
@@ -394,7 +362,7 @@ function Entries({
 }: {
   path: string;
   entries: WorkspaceFolderEntry[];
-  sort: SortState;
+  sort: SortState<WorkspaceSort>;
   selected: string | null;
   onSort: (column: WorkspaceSort) => void;
   onOpen: (entry: WorkspaceFolderEntry) => void;
@@ -404,175 +372,138 @@ function Entries({
   const turns = path === RESULT_DIR;
   // The tool-results folder groups its turns by day when it sorts by time.
   const byDay = turns && sort.sort === "modified";
+  const columns: Column<WorkspaceFolderEntry, WorkspaceSort>[] = [
+    {
+      id: "name",
+      label: "Name",
+      className: "ws-name",
+      about: turns ? <Explain term="workspace.turns" /> : null,
+      cell: (entry) => <NameCell entry={entry} onOpen={onOpen} />,
+    },
+    {
+      id: "size",
+      label: "Size",
+      className: "ws-size",
+      about: <Explain term="workspace.size" />,
+      cell: (entry) =>
+        entry.kind === "dir"
+          ? `${formatBytes(entry.total_bytes ?? 0)} · ${(entry.entries ?? 0).toLocaleString()} ${entry.entries === 1 ? "entry" : "entries"}`
+          : entry.kind === "file"
+            ? formatBytes(entry.size)
+            : "",
+    },
+    {
+      id: "modified",
+      label: "Modified",
+      className: "ws-time",
+      cell: (entry) => readableTime(entry.modified),
+    },
+    {
+      id: "last_used",
+      label: "Last used",
+      className: "ws-time",
+      about: <Explain term="workspace.last_used" />,
+      cell: (entry) => (entry.last_used ? readableTime(entry.last_used) : ""),
+    },
+  ];
   return (
-    <TableWrap>
-      <table className="data ws-table" aria-label="Folder contents">
-        <thead>
-          <tr>
-            {COLUMNS.map((c) => (
-              <th
-                key={c.id}
-                aria-sort={
-                  sort.sort === c.id
-                    ? sort.order === "asc"
-                      ? "ascending"
-                      : "descending"
-                    : undefined
-                }
-              >
-                <button
-                  type="button"
-                  className="link"
-                  onClick={() => {
-                    onSort(c.id);
-                  }}
-                >
-                  {c.label}
-                  <span aria-hidden="true">
-                    {sort.sort === c.id
-                      ? sort.order === "asc"
-                        ? " ▲"
-                        : " ▼"
-                      : ""}
-                  </span>
-                </button>
-                {c.id === "size" ? <Explain term="workspace.size" /> : null}
-                {c.id === "last_used" ? (
-                  <Explain term="workspace.last_used" />
-                ) : null}
-                {c.id === "name" && turns ? (
-                  <Explain term="workspace.turns" />
-                ) : null}
-              </th>
-            ))}
-            <th>
-              <span className="visually-hidden">Actions</span>
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          {entries.map((entry, index) => {
-            const header =
-              byDay &&
-              (index === 0 ||
-                dayKey(entry.modified) !==
-                  dayKey(entries[index - 1]?.modified ?? ""));
-            return (
-              <Fragment key={`${index}:${entry.path}`}>
-                {header ? (
-                  <tr className="ws-day">
-                    <th colSpan={5} scope="colgroup">
-                      {dayLabel(entry.modified)}
-                    </th>
-                  </tr>
-                ) : null}
-                <Row
-                  entry={entry}
-                  selected={selected === entry.path}
-                  onOpen={onOpen}
-                  onDelete={onDelete}
-                  onPin={onPin}
-                />
-              </Fragment>
-            );
-          })}
-        </tbody>
-      </table>
-    </TableWrap>
+    <FolderTable
+      columns={columns}
+      entries={entries}
+      sort={sort}
+      onSort={onSort}
+      rowKey={(entry, index) => `${index}:${entry.path}`}
+      isSelected={(entry) => selected === entry.path}
+      group={
+        byDay
+          ? {
+              key: (entry) => dayKey(entry.modified),
+              label: (entry) => dayLabel(entry.modified),
+            }
+          : undefined
+      }
+      actions={(entry) => (
+        <span className="ws-actions">
+          {canPin(entry) ? (
+            <button
+              type="button"
+              aria-label={`${entry.pinned ? "Unpin" : "Pin"} ${entry.path}`}
+              onClick={() => {
+                onPin(entry);
+              }}
+            >
+              {entry.pinned ? "Unpin" : "Pin"}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="danger"
+            disabled={!entry.addressable}
+            aria-label={`Delete ${entry.path}`}
+            onClick={() => {
+              onDelete(entry.path);
+            }}
+          >
+            Delete
+          </button>
+        </span>
+      )}
+    />
   );
 }
 
-function Row({
-  entry,
-  selected,
-  onOpen,
-  onDelete,
-  onPin,
-}: {
-  entry: WorkspaceFolderEntry;
-  selected: boolean;
-  onOpen: (entry: WorkspaceFolderEntry) => void;
-  onDelete: (path: string) => void;
-  onPin: (entry: WorkspaceFolderEntry) => void;
-}) {
-  // Entries under keep/ are always pinned: no pin action for them.
+/** Entries under keep/ are always pinned: no pin action for them. */
+function canPin(entry: WorkspaceFolderEntry): boolean {
   const kept = entry.path === "keep" || entry.path.startsWith("keep/");
-  const canPin =
+  return (
     entry.addressable &&
     !kept &&
-    (entry.kind === "dir" || entry.kind === "file");
+    (entry.kind === "dir" || entry.kind === "file")
+  );
+}
+
+function NameCell({
+  entry,
+  onOpen,
+}: {
+  entry: WorkspaceFolderEntry;
+  onOpen: (entry: WorkspaceFolderEntry) => void;
+}) {
   const turn = entry.kind === "dir" && isTurnFolder(entry.path);
   const canOpen =
     entry.addressable && (entry.kind === "dir" || entry.kind === "file");
   const label = turn ? turnLabel(entry.name) : entry.name;
   return (
-    <tr className={selected ? "selected" : undefined}>
-      <td className="ws-name">
-        {canOpen ? (
-          <button
-            type="button"
-            className={`link ws-${entry.kind}`}
-            title={entry.path}
-            aria-label={
-              entry.kind === "dir"
-                ? `Open ${entry.path}`
-                : `Preview ${entry.path}`
-            }
-            onClick={() => {
-              onOpen(entry);
-            }}
-          >
-            {label}
-            {entry.kind === "dir" ? "/" : ""}
-          </button>
-        ) : (
-          <span>
-            {entry.name} <span className="badge">{entry.kind}</span>
-          </span>
-        )}
-        {turn ? <code className="ws-turn-id">{entry.name}</code> : null}
-        {entry.pinned ? <span className="badge">pinned</span> : null}
-        {entry.addressable ? null : (
-          <small className="help">
-            {NOTES.workspaceNotAddressable(entry.name)}
-          </small>
-        )}
-      </td>
-      <td className="ws-size">
-        {entry.kind === "dir"
-          ? `${formatBytes(entry.total_bytes ?? 0)} · ${(entry.entries ?? 0).toLocaleString()} ${entry.entries === 1 ? "entry" : "entries"}`
-          : entry.kind === "file"
-            ? formatBytes(entry.size)
-            : ""}
-      </td>
-      <td className="ws-time">{readableTime(entry.modified)}</td>
-      <td className="ws-time">
-        {entry.last_used ? readableTime(entry.last_used) : ""}
-      </td>
-      <td className="ws-actions">
-        {canPin ? (
-          <button
-            type="button"
-            aria-label={`${entry.pinned ? "Unpin" : "Pin"} ${entry.path}`}
-            onClick={() => {
-              onPin(entry);
-            }}
-          >
-            {entry.pinned ? "Unpin" : "Pin"}
-          </button>
-        ) : null}
+    <>
+      {canOpen ? (
         <button
           type="button"
-          className="danger"
-          disabled={!entry.addressable}
-          aria-label={`Delete ${entry.path}`}
+          className={`link ws-${entry.kind}`}
+          title={entry.path}
+          aria-label={
+            entry.kind === "dir"
+              ? `Open ${entry.path}`
+              : `Preview ${entry.path}`
+          }
           onClick={() => {
-            onDelete(entry.path);
+            onOpen(entry);
           }}
         >
-          Delete
+          {label}
+          {entry.kind === "dir" ? "/" : ""}
         </button>
-      </td>
-    </tr>
+      ) : (
+        <span>
+          {entry.name} <span className="badge">{entry.kind}</span>
+        </span>
+      )}
+      {turn ? <code className="ws-turn-id">{entry.name}</code> : null}
+      {entry.pinned ? <span className="badge">pinned</span> : null}
+      {entry.addressable ? null : (
+        <small className="help">
+          {NOTES.workspaceNotAddressable(entry.name)}
+        </small>
+      )}
+    </>
   );
 }
