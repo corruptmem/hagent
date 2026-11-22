@@ -971,7 +971,7 @@ The extension of `output_file` selects the format:
 | `ha.get_statistics` | `.csv`, `.json` | One row for each period: `statistic_id`, `start`, `end`, and the HA values (`mean`, `min`, `max`, `sum`, `state`, `change`). |
 | `memory.search` | `.csv`, `.json` | One row for each hit. |
 | `memory.read_turn` | `.json` | The whole turn. Tool results are not clipped. |
-| `memory.rule_stats` | `.json` | The statistics of each rule version. |
+| `memory.rule_stats` | `.json` | The statistics of each rule version, or the rule coverage of the agent without `rule_id`. |
 | `memory.export_invocations` | `.csv`, `.json` | One row for each invocation of the agent in the time range, with `source`, the times, `input`, `result`, `status`, `path`, `cost_usd` and `tool_calls`. Test invocations are left out. |
 | `knowledge.read` | any | The whole content of the item, as it is. An uploaded CSV file stays a CSV file. `section` is not permitted with `output_file`. |
 | `knowledge.list` | `.csv`, `.json` | One row for each store or item. |
@@ -1985,7 +1985,7 @@ The `link` section of the app options has these keys:
 A **rule** is a fast path that an agent writes with the `self` tools
 (design section 10). The agent owns its rules. The user can read them, roll
 them back, turn them off, delete them and run backtests in the management
-UI. Rule IDs, like other IDs,
+UI. They can also put a rule in shadow. Rule IDs, like other IDs,
 are 32 hexadecimal characters.
 
 Terms:
@@ -1997,6 +1997,12 @@ Terms:
 - **Case**: one past invocation in a backtest.
 - **Trial**: an agent turn that runs next to a rule that answered. It
   writes nothing. Only the rule result takes effect (design section 10.1).
+- **Shadow run**: a run of a rule in the state `shadow` on a live
+  invocation that an agent turn answered. It never answers and never
+  writes. The app compares the rule result with the turn result (design
+  section 10.9).
+- **Coverage**: the part of the invocations that a rule matched or
+  answered (see "Run a backtest" and "Read the rule coverage").
 - **Agreement template**: the `agreement` template of the rule. It receives
   `rule_result` and `agent_result`, and renders true when they agree. A rule
   without it agrees when the two results have the same JSON form.
@@ -2030,8 +2036,9 @@ Returns the rules of the agent in the order that the router tests them:
   "updated_at": "2026-11-15T10:00:00+00:00", "spec": {"name": "...", "...": "..."}}]}
 ```
 
-`state` is `draft`, `active` or `off`. Only active rules answer
-invocations. `spec` is the current version. The rule spec is described in
+`state` is `draft`, `active`, `shadow` or `off`. Only active rules answer
+invocations. A shadow rule runs next to the agent turn with no effect
+(design section 10.9). `spec` is the current version. The rule spec is described in
 the app README, section "Rules". A python action (design section 10.8)
 has the form `{"type": "python", "script": "...", "limits": {...}}`. The
 management UI shows the script read-only.
@@ -2056,11 +2063,14 @@ of each version (design section 10.4):
    "backtest": {"runs": 1, "cost_usd": 0.0, "agreement_rate": 0.9,
                 "last": <backtest without cases>},
    "trial": {"runs": 5, "agreed": 4, "disagreed": 1, "errors": 0,
-             "budget": 0, "agreement_rate": 0.8, "cost_usd": 0.004}}]}
+             "budget": 0, "agreement_rate": 0.8, "cost_usd": 0.004},
+   "shadow": {"matches": 6, "agreed": 4, "disagreed": 1, "declined": 1,
+              "errors": 0, "skipped": 0, "budget": 0,
+              "agreement_rate": 0.8, "cost_usd": 0.0}}]}
 ```
 
 - The live counters (`matched` to `cost_usd`) count real invocations only.
-  Backtests and trials never change them.
+  Backtests, trials and shadow runs never change them.
 - `last_decline` is the reason of the last decline of the version, or
   `null`. A python action that fails declines with a reason that starts
   with `python:` (design section 10.8).
@@ -2068,6 +2078,10 @@ of each version (design section 10.4):
   version. `backtest.cost_usd` is the sum of all its backtests.
 - `trial.agreement_rate` is agreed trials divided by agreed and disagreed
   trials. `trial.budget` counts trials that the budget stopped.
+- `shadow.matches` counts the shadow runs of the version. A run with no
+  match is not recorded. `shadow.agreement_rate` is agreed runs divided by
+  agreed and disagreed runs. `shadow.budget` counts runs that the budget
+  stopped. `shadow.cost_usd` is the cost of their decision requests.
 
 ### Read a version
 
@@ -2089,7 +2103,7 @@ The version becomes the current version. Its statistics continue. The state
 of the rule does not change. The response is
 `{"id": "<rule ID>", "version": 1, "state": "active"}`.
 
-### Turn a rule off or on
+### Set the state of a rule
 
 `POST api/agents/{id}/rules/{rule_id}/state`
 
@@ -2097,8 +2111,10 @@ of the rule does not change. The response is
 {"state": "off"}
 ```
 
-`state` is `off` or `active`. `off` stops the rule: the router does not
-test it, so the agent turn answers. `active` turns an `off` rule on again.
+`state` is `off`, `shadow` or `active`. `off` stops the rule: the router
+does not test it, so the agent turn answers. `shadow` runs the rule next to
+each agent turn with no effect (design section 10.9). The user can set
+`shadow` from each state. `active` turns an `off` or `shadow` rule on.
 The user cannot activate a `draft` rule. The agent activates a draft after
 its backtest (design section 10.7). The current version does not change.
 The response is `{"id": "<rule ID>", "version": 2, "state": "off"}`.
@@ -2179,16 +2195,17 @@ Response (status 200): a backtest object with its cases.
 {"id": "<32 hex>", "rule_id": "<32 hex>", "version": 2, "agent_version": 3,
  "status": "ok", "started_at": "...", "finished_at": "...",
  "since": "...", "until": "...", "max_cases": 20,
- "candidates": 12, "matched": 10, "no_match": 2, "compared": 9,
- "agreed": 8, "disagreed": 1, "declined": 1, "errors": 0, "skipped": 0,
- "live_decisions": 4, "replayed_decisions": 6,
- "agreement_rate": 0.889, "cost_usd": 0.0004, "error": null,
+ "candidates": 12, "matched": 10, "answered": 9, "no_match": 2,
+ "compared": 9, "agreed": 8, "disagreed": 1, "declined": 1, "errors": 0,
+ "skipped": 0, "live_decisions": 4, "replayed_decisions": 6,
+ "coverage": 0.833, "agreement_rate": 0.889, "cost_usd": 0.0004,
+ "error": null,
  "cases": [{"seq": 1, "invocation_id": "<32 hex>",
    "invocation_at": "...", "outcome": "agreed", "decision": "replayed",
    "rule_result": 42.0, "agent_result": 43,
    "writes": [{"service": "input_number.set_value",
                "entity_id": "input_number.<flow>", "data": {"value": 42.0}}],
-   "detail": null}]}
+   "detail": null, "seen": null}]}
 ```
 
 - `status` is `ok`, `budget` (the budget stopped it), `time_limit` (a
@@ -2198,6 +2215,20 @@ Response (status 200): a backtest object with its cases.
   `skipped`. `detail` says why for `declined`, `error` and `skipped`.
 - `agreement_rate` is `agreed / compared`, or `null` when no case was
   compared. Skipped, declined and failed cases do not count.
+- `answered` counts the matched cases where the rule gave a result.
+  `coverage` is `matched / candidates`, or `null` when the backtest
+  considered no case.
+- `seen` is `null`, except for the first 10 `no_match` cases. There it
+  holds what the match template saw: `source`, `inputs`, `data`,
+  `context` (empty at the match step), and `states`: the states of the
+  entities that the template names as constants, from the scoped view
+  (`null` for an entity that is missing or outside the scope). The JSON
+  form has at most 4,000 characters.
+- The `self.backtest_rule` tool returns the same object without the cases,
+  plus `coverage` (`considered`, `matched`, `answered`, `declined` and
+  `rate`), `notable_cases` (at most 20 disagreed, error and skipped
+  cases) and `unmatched_samples` (at most 5 `no_match` cases with
+  `seen`).
 - `decision` is `replayed` or `live` for a decision action, else `null`.
 
 ### List backtests
@@ -2227,6 +2258,60 @@ Returns `{"trials": [...]}`: the newest 50 trials of the rule.
 
 `status` is `running`, `agreed`, `disagreed`, `error`, `budget` (the budget
 was spent before or during the turn) or `cancelled`.
+
+### List shadow runs
+
+`GET api/agents/{id}/rules/{rule_id}/shadow-runs`
+
+Returns `{"shadow_runs": [...]}`: the newest 50 shadow runs of the rule
+(design section 10.9).
+
+```json
+{"id": "<32 hex>", "rule_id": "<32 hex>", "version": 2,
+ "invocation_id": "<32 hex>", "turn_id": "<32 hex>",
+ "created_at": "...", "finished_at": "...", "status": "agreed",
+ "rule_result": 42.0, "agent_result": 43,
+ "writes": [{"service": "input_number.set_value",
+             "entity_id": "input_number.<flow>", "data": {"value": 42.0}}],
+ "detail": null, "cost_usd": 0.0}
+```
+
+- `status` is `agreed`, `disagreed`, `declined`, `error`, `skipped`,
+  `budget` (the budget was spent before or during the run) or
+  `cancelled` (the app stopped). A run with no match is not recorded.
+- `created_at` is the time of the invocation. `rule_result` never reached
+  the caller.
+- `writes` lists the service calls that the rule would make. The app
+  checked them against the scope and never sent them.
+
+### Read the rule coverage
+
+`GET api/agents/{id}/rules/coverage?days=7`
+
+Returns the share of the agent's invocations that rules answered in the
+last `days` days (1 to 30, default 7). The count includes each invocation
+that ran, that is not a dry run, and whose source a rule can answer (not
+review, Assist, chat or test).
+
+```json
+{"days": 7, "since": "...", "invocations": 40, "answered_by_rules": 25,
+ "share": 0.625,
+ "by_source": [{"source": "schedule", "invocations": 30,
+   "answered_by_rules": 25, "share": 0.833}],
+ "rules": [{"rule_id": "<32 hex>", "answered": 25, "not_answered": 2,
+   "share": 0.625}]}
+```
+
+- `share` is `answered_by_rules / invocations`, or `null` when no
+  invocation counts.
+- `by_source` splits the count by source. Scheduled invocations have the
+  source `schedule`.
+- `rules` lists each rule that answered, declined or failed an invocation
+  in the period. `not_answered` counts the invocations where the rule
+  matched but an agent turn answered. `share` is `answered / invocations`.
+
+Errors: 400 `invalid_body` for `days` out of range. The tool
+`memory.rule_stats` without `rule_id` returns the same object.
 
 ### Check a template
 

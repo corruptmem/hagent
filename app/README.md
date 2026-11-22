@@ -983,7 +983,10 @@ error of the rule, for the trace).
 
 - `self.create` writes version 1 in the state `draft`. `self.update`
   writes the next version, makes it current and sets `draft`.
-  `self.set_enabled` sets `active` or `off`. Only active rules answer.
+  `self.set_enabled` sets `active` or `off`. `self.set_rule_state` sets
+  `active`, `shadow` or `off` (design section 10.9). Only active rules
+  answer. `RuleStore.active_rules` reads the state `active` only, so a
+  shadow rule never reaches `RuleEngine.try_rules`.
 - `self.rollback_rule` makes an older version current. Its statistics
   continue. `self.reorder_rules` takes each rule ID of the agent once.
 - `self.delete` marks the rule as deleted. Its versions and statistics stay
@@ -991,7 +994,10 @@ error of the rule, for the trace).
 - `rule_stats` counts `matched`, `answered`, `declined`, `cache_hits`,
   `errors` and `cost_pusd` for each version. `memory.rule_stats` reads
   them through `TurnHistory.rules`. `RuleStore.version_extras` adds the
-  backtest and trial figures (task-14).
+  backtest, trial and shadow figures (task-14, task-42).
+  `RuleStore.coverage` gives the rule coverage of an agent:
+  `memory.rule_stats` without `rule_id` and
+  `GET api/agents/{id}/rules/coverage` read it.
 
 Every SQL statement for an agent's rules filters by the agent ID.
 
@@ -1045,7 +1051,9 @@ no backtest code.
 ### Records and retention
 
 Migration `0750` holds `invocation_records`, `rule_backtests`,
-`rule_backtest_cases` and `rule_trials`. The component deletes records and
+`rule_backtest_cases` and `rule_trials`. Migration `1150` adds the rule
+state `shadow`, `rule_shadow_runs`, `rule_backtests.answered` and
+`rule_backtest_cases.seen`. The component deletes records and
 backtest cases older than `backtest.retention_days` (30) at start and every
 `backtest.purge_hours` (6). It never keeps less than `backtest.max_days`.
 The `invocations` and `turns` tables stay.
@@ -1091,6 +1099,34 @@ steps and the replay rules. Points for maintainers:
   the trial with the status `budget`, and no turn runs.
 - One trial at a time runs for each rule. `stop()` cancels running trials.
 - A later backtest also compares with the result of a finished trial.
+
+### Shadow runs
+
+`ShadowRunner` (`backtest/shadow.py`) runs the rules in the state `shadow`
+(design section 10.9):
+
+- `BacktestComponent.try_rules` calls `ShadowRunner.capture` when no active
+  rule answered and the agent has shadow rules. It keeps a copy of the
+  scoped states (`RuleEngine.scoped_states`), at most 64 invocations.
+- The router calls `BacktestComponent.turn_finished` after the agent turn.
+  It does not wait. A turn that failed or a dry run drops the capture.
+- Each run calls `DryRunEvaluator.evaluate` with `view` set to the copy.
+  So the shadow run never sends a write and never touches the live
+  statistics or the result cache.
+- Each run has its own task and its own `current_invocation`. It reads the
+  budgets first for a decision or python action. `stop()` cancels running
+  runs, and each cancelled run records `cancelled`.
+- Migration `1150` holds `rule_shadow_runs`. A run with no match writes no
+  row.
+
+### Template tests
+
+`TemplateTester` (`backtest/simulate.py`) serves `self.test_template`. It
+renders one template through `TemplateEngine` with the scoped view of the
+agent. It never calls the tool executor. A past invocation comes from
+`runner.past_invocation`, with the recorded input states over the current
+states, as a backtest replays it. The tool checks in `authorize` that the
+agent owns the rule and the invocation.
 
 ### Options
 
