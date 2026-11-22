@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-21 21:17'
-updated_date: '2026-11-22 00:05'
+updated_date: '2026-11-22 00:11'
 labels:
   - app
   - frontend
@@ -83,6 +83,15 @@ Gaps and open points:
 - The integration venv of this worktree was incomplete (homeassistant.components.network missing); uv sync --reinstall-package homeassistant fixed it.
 
 Validation: mise run check passes (app 1355 tests, integration 43 + 10, frontend 171 tests, ruff, mypy, eslint, prettier, tsc).
+
+Follow-up after review:
+- With the Caching capability of a turn, GPT-5.6 sends prompt_cache_options {mode: implicit, ttl: 30m} without a lifetime. The adapter now sends {mode: implicit, ttl: <lifetime>}, so only the ttl changes.
+- Through OpenRouter, the capability adds no breakpoint for OpenAI models. openai_cache_instructions added a prompt_cache_breakpoint part there, and no source confirms that OpenRouter takes it. The adapter now sends only prompt_cache_options through OpenRouter.
+- New test test_lifetime_keeps_the_breakpoints_of_the_caching_capability: for each form, a turn-like request (Caching, tools, a cache point) has the same breakpoint count with and without a lifetime, and the lifetime reaches the body.
+- 'Sends nothing when the setting is empty' is true for this setting. The Caching capability of an agent turn still asks for the provider default: 30m on GPT-5.6 and later, 5m (cache_control without a chosen ttl) on Anthropic models through OpenRouter.
+- Known limitation: an Anthropic turn call without a lifetime caches at 5m, but the trace shows '–', because the Anthropic entry has no default (summary calls run without Caching and do not cache there). The price is still right: the layer cache-write rate is the 5m rate.
+- The definition form now warns about an unsupported lifetime only after the lifetime table has loaded.
+Validation: mise run check passes (app 1359 tests, integration 43 + 10, frontend 171 tests).
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
