@@ -169,9 +169,11 @@ fi
 echo "PASS the app log has no sqlite-vec warning"
 
 step "code sandbox"
-size="$(docker image inspect -f '{{.Size}}' "${image}")"
+# The image growth: the layer that copies the sandbox root file system.
+layer="$(docker history --no-trunc --format '{{.Size}} {{.CreatedBy}}' "${image}" \
+  | grep -m1 'sandbox-root' | cut -d' ' -f1)"
 root_size="$(docker exec "${app}" du -sm /opt/sandbox-root | cut -f1)"
-echo "image $((size / 1024 / 1024)) MiB, sandbox root file system ${root_size} MiB"
+echo "sandbox root file system ${root_size} MiB (image layer ${layer})"
 wait_log "the code sandbox works"
 docker exec "${app}" python -m hagent_app.sandbox >"${work}/sandbox.json" \
   || { cat "${work}/sandbox.json"; fail "sandbox checks"; }
