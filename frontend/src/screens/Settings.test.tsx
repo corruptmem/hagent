@@ -28,6 +28,8 @@ function makeSettings(
     approvals: null,
     review_prompt: null,
     summary_instructions: null,
+    default_cache_lifetime: null,
+    cache_lifetime_overrides: null,
   };
   return {
     keys: {
@@ -335,6 +337,83 @@ describe("settings", () => {
         path: "/api/settings",
         body: {
           decision_models: [{ provider: "openrouter", model: "vendor/new-1" }],
+        },
+      });
+    });
+  });
+
+  it("saves the default cache lifetime, the lifetime table overrides and lifetime write rates", async () => {
+    const api = settingsApi((call) =>
+      call.method === "PATCH" ? ok(makeSettings()) : undefined,
+    );
+    await openSettings();
+    const select = await screen.findByLabelText("Default cache lifetime");
+    await waitFor(() => {
+      expect(within(select).getAllByRole("option")).toHaveLength(7);
+    });
+    await userEvent.selectOptions(select, "12h");
+    await waitFor(() => {
+      expect(api.calls).toContainEqual({
+        method: "PATCH",
+        path: "/api/settings",
+        body: { default_cache_lifetime: "12h" },
+      });
+    });
+
+    const overrides = screen.getByLabelText("Lifetime table overrides");
+    await userEvent.type(overrides, "{{ not json");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Save overrides" }),
+    );
+    expect(
+      await screen.findByText("The overrides are not valid JSON."),
+    ).toBeInTheDocument();
+    await userEvent.clear(overrides);
+    await userEvent.click(overrides);
+    await userEvent.paste(
+      '{"openai:m": {"form": "openai_ttl", "lifetimes": {"12h": 2.5}}}',
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Save overrides" }),
+    );
+    await waitFor(() => {
+      expect(api.calls).toContainEqual({
+        method: "PATCH",
+        path: "/api/settings",
+        body: {
+          cache_lifetime_overrides: {
+            "openai:m": { form: "openai_ttl", lifetimes: { "12h": 2.5 } },
+          },
+        },
+      });
+    });
+
+    await userEvent.click(screen.getByText(/Lifetime table \(2 models\)/));
+    expect(
+      await screen.findByText(
+        "30 minutes: cache writes cost 1.25x input; 12 hours: cache writes cost 2.5x input",
+      ),
+    ).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Add override" }));
+    await userEvent.type(screen.getByLabelText("Price key 1"), "openai:m1");
+    await userEvent.type(screen.getByLabelText("input 1"), "2");
+    await userEvent.type(
+      screen.getByLabelText("cache_write_lifetimes 1"),
+      "30m=2.5, 12h=5",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Save prices" }));
+    await waitFor(() => {
+      expect(api.calls).toContainEqual({
+        method: "PATCH",
+        path: "/api/settings",
+        body: {
+          price_overrides: {
+            "openai:m1": {
+              input: 2,
+              cache_write_lifetimes: { "30m": 2.5, "12h": 5 },
+            },
+          },
         },
       });
     });

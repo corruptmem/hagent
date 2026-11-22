@@ -29,6 +29,7 @@ from pydantic import (
 )
 
 from hagent_app.agents.prompts import MAX_PROMPT_CHARS
+from hagent_app.providers.cache import CacheLifetime, RequestForm, entry_from_data
 
 USER_ID = re.compile(r"[0-9a-f]{32}")
 MOBILE_SERVICE = re.compile(r"mobile_app_[a-z0-9_]+")
@@ -43,12 +44,15 @@ SETTING_NAMES = (
     "genai_prices_auto_update",
     "decision_models",
     "approvals",
+    "default_cache_lifetime",
+    "cache_lifetime_overrides",
     "review_prompt",
     "summary_instructions",
 )
 
 Usd = Annotated[float, Field(ge=0, le=10000, allow_inf_nan=False)]
 Rate = Annotated[float, Field(ge=0, le=100000, allow_inf_nan=False)]
+Multiplier = Annotated[float, Field(ge=0, le=100, allow_inf_nan=False)]
 
 
 def _not_blank(value: str) -> str:
@@ -76,6 +80,22 @@ class PriceOverride(_Strict):
     output: Rate = 0.0
     cache_read: Rate | None = None
     cache_write: Rate | None = None
+    # Cache-write rates for single cache lifetimes (task-29).
+    cache_write_lifetimes: dict[CacheLifetime, Rate] | None = None
+
+
+class CacheLifetimeEntry(_Strict):
+    """An entry of the cache lifetime table (``providers/cache.py``).
+
+    ``lifetimes`` maps each supported lifetime to the cache-write rate as a
+    multiple of the input rate. ``default`` is the lifetime of a request
+    that names none, if known.
+    """
+
+    form: RequestForm
+    lifetimes: dict[CacheLifetime, Multiplier] = Field(default_factory=dict)
+    default: CacheLifetime | None = None
+    default_needs_markers: bool = False
 
 
 class DecisionModelEntry(_Strict):
@@ -146,11 +166,19 @@ class SettingsPatch(_Strict):
         default=None, max_length=100
     )
     approvals: ApprovalSettings | None = None
+    default_cache_lifetime: CacheLifetime | None = None
+    cache_lifetime_overrides: dict[str, CacheLifetimeEntry] | None = None
     review_prompt: PromptText | None = None
     summary_instructions: PromptText | None = None
 
     @model_validator(mode="after")
     def _check(self) -> SettingsPatch:
+        for key, entry in (self.cache_lifetime_overrides or {}).items():
+            try:
+                entry_from_data(key, entry.model_dump(mode="json"))
+            except ValueError as err:
+                msg = f"cache_lifetime_overrides: {err}"
+                raise ValueError(msg) from None
         for key in self.price_overrides or {}:
             if not PRICE_KEY.fullmatch(key):
                 msg = (

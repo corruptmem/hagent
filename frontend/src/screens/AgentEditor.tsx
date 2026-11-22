@@ -5,6 +5,7 @@ import { ApiError, api } from "../api/client";
 import {
   agentDefaultsQuery,
   agentQuery,
+  cacheLifetimesQuery,
   catalogQuery,
   defaultsQuery,
   keys,
@@ -71,6 +72,7 @@ function Editor({ initial, defaults, agent, onReload }: EditorProps) {
   const client = useQueryClient();
   const navigate = useNavigate();
   const catalog = useQuery(catalogQuery());
+  const cacheLifetimes = useQuery(cacheLifetimesQuery());
   // The store picker. If the list does not load, the knowledge editor
   // falls back to a store ID field.
   const storeList = useQuery(storesQuery());
@@ -230,6 +232,9 @@ function Editor({ initial, defaults, agent, onReload }: EditorProps) {
           privateStore={agent?.private_store ?? null}
           inheritedPrompts={newAgentDefaults.data?.prompts}
           {...(stores ? { stores } : {})}
+          {...(cacheLifetimes.data
+            ? { cacheLifetimes: cacheLifetimes.data }
+            : {})}
           onJsonValidity={(path, valid) => {
             setBadJson((current) => {
               const next = new Set(current);

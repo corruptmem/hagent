@@ -33,7 +33,9 @@ class Chat:
         self.infos: list[AgentInfo] = []
         self.prompts: list[str] = []
 
-    def __call__(self, ref: ModelRef, agent_id: str) -> Model:
+    def __call__(
+        self, ref: ModelRef, agent_id: str, /, *, cache_lifetime: str | None = None
+    ) -> Model:
         def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
             self.infos.append(info)
             self.prompts.append(str(messages[0].parts[-1].content))  # type: ignore[union-attr]
@@ -245,7 +247,9 @@ class ToolThenDone:
     """Calls ``knowledge.read`` once per turn, then answers. Summaries say
     'radiator'."""
 
-    def __call__(self, ref: ModelRef, agent_id: str) -> Model:
+    def __call__(
+        self, ref: ModelRef, agent_id: str, /, *, cache_lifetime: str | None = None
+    ) -> Model:
         def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
             if "You compact the history" in (info.instructions or ""):
                 return ModelResponse(parts=[TextPart("The radiator was bled.")])

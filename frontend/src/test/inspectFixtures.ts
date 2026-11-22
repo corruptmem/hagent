@@ -86,6 +86,8 @@ export function makeProviderCall(
     error: null,
     ...BILLED,
     cache_hit_ratio: 600 / 900,
+    cache_lifetime: null,
+    cache_lifetime_sent: false,
     rates: { input: 2, cache_read: 0.5, cache_write: 2.5, output: 8 },
     costs: {
       input: 0.0006,

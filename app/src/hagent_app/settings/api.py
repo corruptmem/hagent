@@ -108,6 +108,8 @@ def settings_view(component: SettingsComponent) -> dict[str, Any]:
             },
             "review_prompt": DEFAULTS["review_prompt"],
             "summary_instructions": DEFAULTS["summary_instructions"],
+            "default_cache_lifetime": base.default_cache_lifetime,
+            "cache_lifetime_overrides": dict(base.cache_lifetime_overrides),
         },
         "built_in_decision_models": [
             dataclasses.asdict(m) for m in DEFAULT_DECISION_MODELS

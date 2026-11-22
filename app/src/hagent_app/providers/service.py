@@ -3,8 +3,9 @@
 ``ProvidersComponent`` builds the price table, the meter and the adapters on
 start. Other components use it for model calls:
 
-- ``chat_model(provider, model, agent_id=...)`` returns a metered Pydantic AI
-  chat model.
+- ``chat_model(provider, model, agent_id=..., cache_lifetime=...)`` returns
+  a metered Pydantic AI chat model.
+- ``cache_table`` is the prompt cache lifetime table (``cache.py``).
 - ``decisions.decide(request, agent_id=...)`` sends a decision request.
 - ``embeddings.embed(provider, model, texts, agent_id=...)`` creates
   embeddings.
@@ -20,11 +21,13 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, cast
 
 import httpx2
 from genai_prices import UpdatePrices
+from pydantic_ai.settings import ModelSettings
 
+from hagent_app.providers.cache import CacheTable
 from hagent_app.providers.chat import MeteredModel, build_chat_model
 from hagent_app.providers.config import (
     ConfigKeySource,
@@ -99,6 +102,10 @@ class ProvidersComponent:
         self._prices: PriceTable | None = None
         self._base: ProvidersConfig | None = None
         self._unsubscribe: Callable[[], None] | None = None
+        # Built-in entries before start, so the agents API can check a
+        # definition at any time.
+        self.cache_table = CacheTable()
+        self._default_cache_lifetime: str | None = None
 
     async def start(self, ctx: AppContext) -> None:
         base = ctx.config.section("providers", ProvidersConfig)
@@ -107,6 +114,7 @@ class ProvidersComponent:
         config = settings.providers_config(base) if settings is not None else base
         self._config = config
         self.decision_models = decision_models(config)
+        self._set_cache(config)
         if self._keys_override is not None:
             self._keys = self._keys_override
         elif settings is not None:
@@ -151,7 +159,21 @@ class ProvidersComponent:
         if self._prices is not None:
             self._prices.set_overrides(config.price_overrides)
         self.decision_models = decision_models(config)
+        self._set_cache(config)
         self._set_auto_update(config.genai_prices_auto_update)
+
+    def _set_cache(self, config: ProvidersConfig) -> None:
+        """Apply the cache lifetime settings."""
+        try:
+            self.cache_table.set_overrides(config.cache_lifetime_overrides)
+        except ValueError:
+            _LOG.exception("the cache lifetime overrides are not valid")
+        self._default_cache_lifetime = config.default_cache_lifetime
+
+    @property
+    def default_cache_lifetime(self) -> str | None:
+        """The cache lifetime for definitions that set none, or ``None``."""
+        return self._default_cache_lifetime
 
     def _set_auto_update(self, enabled: bool) -> None:
         """Start or stop the genai-prices background update."""
@@ -195,13 +217,41 @@ class ProvidersComponent:
         return self._embeddings
 
     def chat_model(
-        self, provider: Provider, model: str, *, agent_id: str | None
+        self,
+        provider: Provider,
+        model: str,
+        *,
+        agent_id: str | None,
+        cache_lifetime: str | None = None,
     ) -> MeteredModel:
-        """A metered chat model. Charge its cost to ``agent_id``."""
+        """A metered chat model. Charge its cost to ``agent_id``.
+
+        ``cache_lifetime`` is the lifetime of the agent definition. When it
+        is ``None``, the settings default applies. A lifetime that the model
+        does not support is not sent: the call then uses the provider
+        default. So the summary model and the review model use the lifetime
+        of the chat model where they support it.
+        """
         if self._config is None or self._keys is None or self._client is None:
             raise NotStartedError(self.name)
+        requested = cache_lifetime or self._default_cache_lifetime
+        use = self.cache_table.resolve(provider, model, requested)
+        if cache_lifetime is not None and (use is None or not use.sent):
+            _LOG.debug(
+                "%s:%s does not support the cache lifetime %s; "
+                "the call uses the provider default",
+                provider,
+                model,
+                cache_lifetime,
+            )
+        settings = self.cache_table.settings_for(provider, model, use)
         inner = build_chat_model(
-            provider, model, self._keys, self._config, self._client
+            provider,
+            model,
+            self._keys,
+            self._config,
+            self._client,
+            settings=cast("ModelSettings", settings) if settings else None,
         )
         return MeteredModel(
             inner,
@@ -209,6 +259,7 @@ class ProvidersComponent:
             provider=provider,
             agent_id=agent_id,
             max_output_tokens=self._config.chat_max_output_tokens,
+            cache=use,
         )
 
 

@@ -9,7 +9,8 @@
       },
       "decision": null,
       "summary": null,
-      "review": null
+      "review": null,
+      "cache_lifetime": null
     },
     "inputs": {
       "entities": [],

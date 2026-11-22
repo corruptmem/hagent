@@ -153,9 +153,13 @@ class Models:
         self.chat = chat
         self.summary = summary or Script(default=text("SUMMARY"))
         self.used: list[str] = []
+        self.lifetimes: list[tuple[str, str | None]] = []
 
-    def __call__(self, ref: ModelRef, agent_id: str) -> Model:
+    def __call__(
+        self, ref: ModelRef, agent_id: str, /, *, cache_lifetime: str | None = None
+    ) -> Model:
         self.used.append(ref.model)
+        self.lifetimes.append((ref.model, cache_lifetime))
         if ref.model == "summary-model":
             return self.summary.model("summary")
         return self.chat.model("chat")
@@ -705,7 +709,9 @@ async def test_concurrent_turns_get_into_the_history_in_finish_order(
         summaries["running"] -= 1
         return ModelResponse(parts=[TextPart("S")])
 
-    def models(ref: ModelRef, agent_id: str) -> Model:
+    def models(
+        ref: ModelRef, agent_id: str, /, *, cache_lifetime: str | None = None
+    ) -> Model:
         if ref.model == "summary-model":
             return FunctionModel(summarize)
         return FunctionModel(respond)
@@ -798,6 +804,25 @@ async def test_dry_runs_never_change_the_history(h: Harness) -> None:
     assert '"dry' not in chat.calls[-1].user_prompt
 
 
+async def test_summary_model_gets_the_chat_cache_lifetime(h: Harness) -> None:
+    """Task-29 AC7: the summary model call uses the lifetime of the
+    definition. The factory sends it only where the model supports it
+    (``test_providers_cache.py``)."""
+    agent = await make_agent(h, models={**TWO_MODELS, "cache_lifetime": "12h"})
+    models = Models(Script(default=text("ok")), Script(default=text("S")))
+    run = runner(h, models)
+    await run.run_turn(
+        agent, TurnInput("assist", data={"text": "q"}, conversation_id="c")
+    )
+    await run.start_epoch(agent)
+    assert ("chat-model", "12h") in models.lifetimes
+    assert ("summary-model", "12h") in models.lifetimes
+    # Without a lifetime, the factory gets None (settings or provider default).
+    plain = await make_agent(h, name="Plain", models=TWO_MODELS)
+    await run.run_turn(plain, TurnInput("invoke"))
+    assert models.lifetimes[-1] == ("chat-model", None)
+
+
 async def test_manual_epoch_on_request(h: Harness) -> None:
     """AC16: the internal function for the manual compaction (task-23)."""
     agent = await make_agent(h, models=TWO_MODELS)
@@ -833,7 +858,9 @@ async def test_summary_failure_on_a_base_change_still_starts_the_epoch(
         msg = "summary model down"
         raise RuntimeError(msg)
 
-    def models(ref: ModelRef, agent_id: str) -> Model:
+    def models(
+        ref: ModelRef, agent_id: str, /, *, cache_lifetime: str | None = None
+    ) -> Model:
         if ref.model == "summary-model":
             return FunctionModel(broken)
         return FunctionModel(lambda _m, _i: ModelResponse(parts=[TextPart("ok")]))
@@ -995,7 +1022,7 @@ async def test_budget_failure_is_reported_to_the_router(h: Harness) -> None:
         raise BudgetExceededError(msg, "agent")
 
     run = TurnRunner(
-        lambda: h.executor, TurnHistory(h.db), lambda _r, _a: FunctionModel(broke)
+        lambda: h.executor, TurnHistory(h.db), lambda _r, _a, **_: FunctionModel(broke)
     )
     result = await run.run_turn(agent, TurnInput("invoke"))
     assert result.status == "failed"
@@ -1012,7 +1039,9 @@ async def test_cancelled_turn_is_recorded(h: Harness) -> None:
         return ModelResponse(parts=[TextPart("late")])
 
     history = TurnHistory(h.db)
-    run = TurnRunner(lambda: h.executor, history, lambda _r, _a: FunctionModel(slow))
+    run = TurnRunner(
+        lambda: h.executor, history, lambda _r, _a, **_: FunctionModel(slow)
+    )
     task = asyncio.create_task(run.run_turn(agent, TurnInput("invoke")))
     await started.wait()
     task.cancel()
@@ -1383,7 +1412,9 @@ async def test_the_pending_review_survives_a_cancelled_turn(h: Harness) -> None:
             await asyncio.sleep(60)
         return ModelResponse(parts=[TextPart("ok")])
 
-    def models(ref: ModelRef, agent_id: str) -> Model:
+    def models(
+        ref: ModelRef, agent_id: str, /, *, cache_lifetime: str | None = None
+    ) -> Model:
         return FunctionModel(respond)
 
     history = TurnHistory(h.db)
@@ -1506,7 +1537,9 @@ async def test_the_turn_source_chooses_the_model(
     used: list[ModelRef] = []
     chat = Script(default=text("ok"))
 
-    def model_for(ref: ModelRef, agent_id: str) -> Model:
+    def model_for(
+        ref: ModelRef, agent_id: str, /, *, cache_lifetime: str | None = None
+    ) -> Model:
         used.append(ref)
         return chat.model(ref.model)
 
@@ -1537,7 +1570,9 @@ async def test_review_turn_cost_and_budget_use_the_review_model(
     async def run_review(env: ProvidersEnv) -> TurnResult:
         env.fake.reply(route("openai", "/responses"), Reply("chat-openai"))
 
-        def model_for(ref: ModelRef, agent_id: str) -> Model:
+        def model_for(
+            ref: ModelRef, agent_id: str, /, *, cache_lifetime: str | None = None
+        ) -> Model:
             return env.component.chat_model(ref.provider, ref.model, agent_id=agent_id)
 
         run = TurnRunner(

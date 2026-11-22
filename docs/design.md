@@ -1007,6 +1007,16 @@ hagent uses four caches:
   on Anthropic models. A cache read costs 0.1 times. The cost records keep
   both the cache-read and the cache-write token counts for each call. Input
   token counts include both.
+
+  The **cache lifetime** is how long the provider keeps a cache entry.
+  With the append-only history (section 13.1), a longer lifetime keeps the
+  cache warm for an agent that runs every hour or less often. A longer
+  lifetime can cost more for each cache write. The agent definition sets
+  the lifetime of the chat model (`models.cache_lifetime`). The settings
+  hold an installation-wide default. When neither is set, the provider
+  default applies. The summary and review models use the same lifetime
+  where they support it, else the provider default. Section 16 lists the
+  request forms and the prices.
 - **Rule result cache.** A rule can return its previous result for the same
   inputs within a time window (section 10.1).
 - **HA state cache.** The app subscribes to HA state changes, so it keeps a
@@ -1298,6 +1308,60 @@ The price table starts from `genai-prices`, the price library that Pydantic
 AI uses. A daily refresh from the OpenRouter models endpoint updates it. A
 person can override a price in the management UI. The runtime compares
 calculated costs with `usage.cost` and records a difference.
+
+Cache lifetime (task-29). Providers let the caller choose the lifetime of
+a prompt cache entry (section 13.2). The request form depends on the
+provider and on the model generation (checked 2026-11-21 in the OpenAI and
+OpenRouter prompt caching guides):
+
+| Provider and models | Request form | Lifetimes | Cache-write price |
+|---|---|---|---|
+| OpenAI GPT-5.6 and later | `prompt_cache_options.ttl` | `30m` (default), `12h` | 1.25x input (30m), 2.5x (12h) |
+| OpenAI before GPT-5.6 | `prompt_cache_retention` | `in_memory`, `24h` (GPT-5.5 and GPT-5.5 Pro: `24h` only) | no cache-write charge |
+| OpenRouter, OpenAI GPT-5.6 and later | `prompt_cache_options.ttl` | as OpenAI | as OpenAI |
+| OpenRouter, Anthropic models | `cache_control` with `ttl` | `5m`, `1h` | 1.25x input (5m), 2x (1h) |
+
+A cache read costs 0.1x input (0.05x on some GPT-6.x models). The OpenRouter
+guide does not mention `prompt_cache_retention`, so the app never sends it
+through OpenRouter.
+
+The **lifetime table** holds these facts as data, keyed by
+`<provider>:<model>`: the request form, the lifetimes with their
+cache-write multiplier, and the provider default lifetime. Sources list
+different models, so the app does not parse model names. A person can add
+or replace entries in the management UI settings. The management UI shows
+only the lifetimes that the table lists for the chat model, with the price
+effect of each. A save refuses a lifetime that the table does not list for
+the chat model, and a test invocation with a draft definition refuses it
+in the same way. At run time, a lifetime that a later table change made
+unsupported is not sent: the call uses the provider default.
+
+The chat adapter sends the lifetime through the provider-specific Pydantic
+AI model settings: `openai_prompt_cache_options`,
+`openai_prompt_cache_retention`, or the three `openrouter_cache_*`
+settings. It does not use the unified `cache` setting, because that setting
+moves an unsupported value to a near lifetime. A provider-specific setting
+turns off the unified setting of the `Caching` capability for the request.
+On OpenAI, the adapter therefore also sets `openai_cache_instructions`, so
+the instruction breakpoint stays. Through OpenRouter, the capability adds
+no breakpoint for OpenAI models, so the adapter sends only
+`prompt_cache_options`. With no lifetime, the adapter adds nothing. The
+`Caching` capability of an agent turn still asks for the provider default
+(30m on GPT-5.6 and later, 5m on Anthropic models).
+
+The meter records the lifetime of each call: the lifetime that the request
+named, or the provider default of the table. Some providers cache with the
+default only at cache markers (Anthropic: 5 minutes). For such a model, the
+meter records the default only for a request with markers: the `Caching`
+capability of an agent turn, a provider cache setting, or a `CachePoint`.
+An epoch summary has no markers, so it records no lifetime. The price table holds one
+cache-write rate per model, and an override can add a rate for each
+lifetime. The cache-write rate of a call is, in this order: the override
+rate for its lifetime, the input rate times the table multiplier (for a
+lifetime that the request named), and the cache-write rate of the price
+table. Where OpenRouter returns the cost, that cost counts. The drift check
+compares it with the computed cost, which includes the cache writes at the
+rate for the lifetime.
 
 The user enters API keys in the management UI settings. The app never sends
 keys to HA and never writes them to logs.

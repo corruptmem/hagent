@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { ApiError, api } from "../api/client";
 import {
+  cacheLifetimesQuery,
   haUsersQuery,
   keys,
   knowledgeSettingsQuery,
@@ -12,6 +13,8 @@ import {
 import {
   PROVIDERS,
   type ApprovalSettings,
+  type CacheLifetime,
+  type CacheLifetimeEntry,
   type EmbeddingModel,
   type HaUser,
   type ModelRef,
@@ -103,6 +106,13 @@ export function Settings() {
             ])}
             data={settings.data}
           />
+          <PromptCache
+            key={JSON.stringify([
+              settings.data.settings.default_cache_lifetime,
+              settings.data.settings.cache_lifetime_overrides,
+            ])}
+            data={settings.data}
+          />
           <SettingsHistory data={settings.data} />
         </SettingsDefaults>
       ) : settings.isPending ? (
@@ -125,6 +135,8 @@ const SETTING_NAMES: readonly SettingName[] = [
   "approvals",
   "review_prompt",
   "summary_instructions",
+  "default_cache_lifetime",
+  "cache_lifetime_overrides",
 ];
 
 /**
@@ -172,6 +184,12 @@ function formatSetting(path: string, value: unknown): string | undefined {
     return Object.keys(value).length
       ? count(Object.keys(value).length, "override", "overrides")
       : "no overrides";
+  if (path === "default_cache_lifetime" && value === null)
+    return "the provider default";
+  if (path === "cache_lifetime_overrides" && value && typeof value === "object")
+    return Object.keys(value).length
+      ? count(Object.keys(value).length, "override", "overrides")
+      : "the built-in table";
   if (path === "decision_models" && Array.isArray(value))
     return value.length
       ? (value as ModelRef[]).map((m) => `${m.provider}:${m.model}`).join(", ")
@@ -877,6 +895,25 @@ interface PriceRow {
   output: string;
   cache_read: string;
   cache_write: string;
+  /** "12h=5, 30m=2.5": cache-write rates for single lifetimes. */
+  cache_write_lifetimes: string;
+}
+
+function lifetimeRatesText(
+  rates: Partial<Record<CacheLifetime, number>> | null | undefined,
+): string {
+  return Object.entries(rates ?? {})
+    .map(([lifetime, rate]) => `${lifetime}=${String(rate)}`)
+    .join(", ");
+}
+
+function lifetimeRates(text: string): Partial<Record<CacheLifetime, number>> {
+  const result: Partial<Record<CacheLifetime, number>> = {};
+  for (const part of text.split(",")) {
+    const [lifetime, rate] = part.split("=").map((s) => s.trim());
+    if (lifetime && rate) result[lifetime as CacheLifetime] = Number(rate);
+  }
+  return result;
 }
 
 function toRows(overrides: Record<string, PriceOverride> | null): PriceRow[] {
@@ -886,6 +923,7 @@ function toRows(overrides: Record<string, PriceOverride> | null): PriceRow[] {
     output: p.output === undefined ? "" : String(p.output),
     cache_read: p.cache_read == null ? "" : String(p.cache_read),
     cache_write: p.cache_write == null ? "" : String(p.cache_write),
+    cache_write_lifetimes: lifetimeRatesText(p.cache_write_lifetimes),
   }));
 }
 
@@ -897,6 +935,9 @@ function fromRows(rows: PriceRow[]): Record<string, PriceOverride> {
     if (row.output) price.output = Number(row.output);
     if (row.cache_read) price.cache_read = Number(row.cache_read);
     if (row.cache_write) price.cache_write = Number(row.cache_write);
+    const lifetimes = lifetimeRates(row.cache_write_lifetimes);
+    if (Object.keys(lifetimes).length > 0)
+      price.cache_write_lifetimes = lifetimes;
     result[row.key.trim()] = price;
   }
   return result;
@@ -926,6 +967,10 @@ function Prices({ data }: { data: SettingsResponse }) {
         price list and the genai-prices library. The key is{" "}
         <code>&lt;price provider&gt;:&lt;model&gt;</code>, for example{" "}
         <code>openai:gpt-6</code> or <code>openrouter:vendor/model</code>.
+        &quot;Cache write by lifetime&quot; sets the cache-write rate for single
+        prompt cache lifetimes, for example <code>30m=2.5, 12h=5</code>. A
+        lifetime without a rate costs the input rate times the multiplier of the
+        lifetime table.
       </p>
       <Field path="price_overrides" label="" name="Price overrides">
         <TableWrap>
@@ -937,13 +982,14 @@ function Prices({ data }: { data: SettingsResponse }) {
                 <th>Output</th>
                 <th>Cache read</th>
                 <th>Cache write</th>
+                <th>Cache write by lifetime</th>
                 <th />
               </tr>
             </thead>
             <tbody>
               {rows.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="muted">
+                  <td colSpan={7} className="muted">
                     No overrides.
                   </td>
                 </tr>
@@ -974,6 +1020,18 @@ function Prices({ data }: { data: SettingsResponse }) {
                     </td>
                   ))}
                   <td>
+                    <input
+                      aria-label={`cache_write_lifetimes ${index + 1}`}
+                      placeholder="12h=5"
+                      value={row.cache_write_lifetimes}
+                      onChange={(e) => {
+                        update(index, {
+                          cache_write_lifetimes: e.target.value,
+                        });
+                      }}
+                    />
+                  </td>
+                  <td>
                     <button
                       type="button"
                       onClick={() => {
@@ -994,7 +1052,14 @@ function Prices({ data }: { data: SettingsResponse }) {
         onClick={() => {
           setRows([
             ...rows,
-            { key: "", input: "", output: "", cache_read: "", cache_write: "" },
+            {
+              key: "",
+              input: "",
+              output: "",
+              cache_read: "",
+              cache_write: "",
+              cache_write_lifetimes: "",
+            },
           ]);
         }}
       >
@@ -1474,6 +1539,169 @@ function PromptSettings({ data }: { data: SettingsResponse }) {
       >
         Save prompts
       </button>
+    </FormSection>
+  );
+}
+
+// ------------------------------------------------------------ prompt cache
+
+const OVERRIDE_EXAMPLE = `{
+  "openai:<model>": {
+    "form": "openai_ttl",
+    "lifetimes": { "30m": 1.25, "12h": 2.5 },
+    "default": "30m"
+  }
+}`;
+
+function PromptCache({ data }: { data: SettingsResponse }) {
+  const patch = usePatch();
+  const table = useQuery(cacheLifetimesQuery());
+  const stored = data.settings.cache_lifetime_overrides;
+  const [text, setText] = useState(
+    stored ? JSON.stringify(stored, null, 2) : "",
+  );
+  const [parseError, setParseError] = useState<string | null>(null);
+  const [tableOpen, setTableOpen] = useState(false);
+  const lifetimes = table.data?.lifetimes ?? [];
+  const value = data.settings.default_cache_lifetime ?? "";
+  return (
+    <FormSection
+      legend="Prompt cache"
+      paths={["default_cache_lifetime", "cache_lifetime_overrides"]}
+    >
+      <p className="help">
+        The cache lifetime is how long the provider keeps the prompt cache of an
+        agent. A longer lifetime keeps the cache warm for agents that run less
+        often, but a cache write can cost more.
+      </p>
+      <Field
+        path="default_cache_lifetime"
+        label="Default cache lifetime"
+        help="For agents whose definition sets no cache lifetime. It applies only to models that support it. Other models use the provider default."
+      >
+        <select
+          id="default_cache_lifetime"
+          value={value}
+          disabled={patch.isPending}
+          aria-busy={patch.isPending}
+          onChange={(e) => {
+            patch.mutate({
+              default_cache_lifetime: e.target.value
+                ? (e.target.value as CacheLifetime)
+                : null,
+            });
+          }}
+        >
+          <option value="">Provider default</option>
+          {lifetimes.map((l) => (
+            <option key={l.id} value={l.id}>
+              {l.label}
+            </option>
+          ))}
+        </select>
+      </Field>
+      <Field
+        path="cache_lifetime_overrides"
+        label="Lifetime table overrides"
+        help={
+          <>
+            JSON, keyed by <code>&lt;provider&gt;:&lt;model&gt;</code>. An entry
+            adds a model to the built-in table or replaces its entry.{" "}
+            <code>form</code> is <code>openai_ttl</code> (GPT-5.6 and later),{" "}
+            <code>openai_retention</code> (earlier OpenAI models, provider{" "}
+            <code>openai</code> only) or <code>anthropic_cache_control</code>{" "}
+            (Anthropic models on OpenRouter). <code>lifetimes</code> maps each
+            lifetime to the cache-write rate as a multiple of the input rate.{" "}
+            <code>default</code> is the lifetime when the request names none.{" "}
+            <code>default_needs_markers</code> is true when the provider caches
+            with the default only at cache markers (Anthropic). An entry with no
+            lifetimes removes the choice for a model.
+          </>
+        }
+      >
+        <textarea
+          id="cache_lifetime_overrides"
+          rows={6}
+          placeholder={OVERRIDE_EXAMPLE}
+          value={text}
+          onChange={(e) => {
+            setText(e.target.value);
+          }}
+        />
+      </Field>
+      <button
+        type="button"
+        className="primary"
+        disabled={patch.isPending}
+        aria-busy={patch.isPending}
+        onClick={() => {
+          let overrides: Record<string, CacheLifetimeEntry> | null = null;
+          if (text.trim()) {
+            try {
+              overrides = JSON.parse(text) as Record<
+                string,
+                CacheLifetimeEntry
+              >;
+            } catch {
+              setParseError("The overrides are not valid JSON.");
+              return;
+            }
+          }
+          setParseError(null);
+          patch.mutate({ cache_lifetime_overrides: overrides });
+        }}
+      >
+        Save overrides
+      </button>
+      {parseError ? (
+        <div className="error-box" role="alert">
+          {parseError}
+        </div>
+      ) : null}
+      <SettingsError error={patch.error} />
+      {table.data ? (
+        <details
+          onToggle={(e) => {
+            setTableOpen(e.currentTarget.open);
+          }}
+        >
+          <summary>
+            Lifetime table ({Object.keys(table.data.models).length} models)
+          </summary>
+          {tableOpen ? (
+            <TableWrap>
+              <table className="data">
+                <thead>
+                  <tr>
+                    <th>Model</th>
+                    <th>Lifetimes</th>
+                    <th>Provider default</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {Object.entries(table.data.models).map(([key, entry]) => (
+                    <tr key={key}>
+                      <td>
+                        <code>{key}</code>
+                      </td>
+                      <td>
+                        {entry.lifetimes.length
+                          ? entry.lifetimes.map((l) => l.effect).join("; ")
+                          : "none"}
+                      </td>
+                      <td>
+                        {entry.default
+                          ? `${entry.default}${entry.default_needs_markers ? " (at cache markers)" : ""}`
+                          : "not known"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </TableWrap>
+          ) : null}
+        </details>
+      ) : null}
     </FormSection>
   );
 }

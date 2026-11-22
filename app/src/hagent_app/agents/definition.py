@@ -25,6 +25,7 @@ from pydantic import (
 )
 
 from hagent_app.agents.prompts import MAX_PROMPT_CHARS
+from hagent_app.providers.cache import CacheLifetime
 
 # Patterns. HA object IDs use lower-case letters, digits and underscores.
 _ENTITY_ID = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
@@ -154,12 +155,19 @@ class Models(_Model):
     the model for review turns (design section 14). If one of them is not
     set, the runtime uses ``chat``. Read them with ``summary_model`` and
     ``review_model``.
+
+    ``cache_lifetime`` is the prompt cache lifetime of the chat model
+    (design section 16). ``None`` uses the default of the settings, else the
+    provider default. The summary and review models use it where they
+    support it. The agents service checks it against the lifetime table at
+    save, because the table can change.
     """
 
     chat: ModelRef
     decision: ModelRef | None = None
     summary: ModelRef | None = None
     review: ModelRef | None = None
+    cache_lifetime: CacheLifetime | None = None
 
     @property
     def summary_model(self) -> ModelRef:

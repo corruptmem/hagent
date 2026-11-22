@@ -98,14 +98,17 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     http.add_middleware(guard.middleware)
     settings = SettingsComponent(http.events)
     http.add_routes(settings.routes())
-    # A new agent takes its daily budget from the settings (task-20).
+    providers = ProvidersComponent(settings=settings)
+    # A new agent takes its daily budget from the settings (task-20). A
+    # save checks the cache lifetime against the lifetime table (task-29).
     agents = AgentsComponent(
         http.events,
         default_budget=lambda: settings.providers_config().agent_daily_budget_usd,
+        cache_table=providers.cache_table,
+        default_cache_lifetime=lambda: providers.default_cache_lifetime,
         prompt_settings=settings.prompt_text,
     )
     http.add_routes(agents.routes())
-    providers = ProvidersComponent(settings=settings)
     approvals = ApprovalsComponent(http.events, settings=settings)
     http.add_routes(approvals.routes())
     tools = ToolsComponent(http.events)
@@ -116,8 +119,8 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     http.add_routes(knowledge.routes())
     # Chat models retry a failed request with backoff (design section 18).
     models = RetryingChatModels(
-        lambda ref, agent_id: providers.chat_model(
-            ref.provider, ref.model, agent_id=agent_id
+        lambda ref, agent_id, cache_lifetime: providers.chat_model(
+            ref.provider, ref.model, agent_id=agent_id, cache_lifetime=cache_lifetime
         )
     )
     # TurnsComponent plugs its history into tools.history.
@@ -137,6 +140,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     turns.history.rules = rules.store
     router = RouterComponent(turns, tools=tools, rules=backtest, models=models)
     router.prompt_settings = settings.prompt_text
+    router.definition_check = agents.check_definition
     http.add_routes(router.routes())
     turns.review_queue = review_queue(router)
     # The scheduler holds the agent state of the self tools and sees each

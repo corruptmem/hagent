@@ -326,6 +326,90 @@ describe("agent editor", () => {
     });
   });
 
+  it("lists only the cache lifetimes of the chat model, with the price effect", async () => {
+    const api = fakeApi((call) =>
+      call.method === "PUT"
+        ? { status: 200, body: makeAgent({ version: 3 }) }
+        : undefined,
+    );
+    renderApp(`/agents/${AGENT_ID}`);
+    const select = await screen.findByLabelText("Cache lifetime");
+    // The fixture chat model is openai:gpt-5-mini (openai_retention).
+    await waitFor(() => {
+      expect(
+        within(select)
+          .getAllByRole("option")
+          .map((o) => o.textContent),
+      ).toEqual([
+        "Provider default",
+        "In memory (5 to 10 minutes): no cache-write charge",
+        "24 hours: no cache-write charge",
+      ]);
+    });
+    // Another chat model changes the list.
+    const model = screen.getByLabelText("models.chat.model");
+    await userEvent.clear(model);
+    await userEvent.type(model, "gpt-6-luna");
+    expect(
+      within(select)
+        .getAllByRole("option")
+        .map((o) => o.textContent),
+    ).toEqual([
+      "Provider default",
+      "30 minutes: cache writes cost 1.25x input",
+      "12 hours: cache writes cost 2.5x input",
+    ]);
+    await userEvent.selectOptions(select, "12h");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(putBody(api.calls)?.definition.models.cache_lifetime).toBe("12h");
+    });
+  });
+
+  it("warns about a cache lifetime that the chat model does not support", async () => {
+    fakeApi((call) =>
+      call.method === "PUT"
+        ? {
+            status: 422,
+            body: {
+              error: {
+                code: "definition_invalid",
+                message: "the agent definition is not valid",
+                details: [
+                  {
+                    loc: ["models", "cache_lifetime"],
+                    msg: "openai:other does not support the cache lifetime 12 hours",
+                    type: "cache_lifetime_unsupported",
+                  },
+                ],
+              },
+            },
+          }
+        : undefined,
+    );
+    renderApp(`/agents/${AGENT_ID}`);
+    const select = await screen.findByLabelText("Cache lifetime");
+    const model = screen.getByLabelText("models.chat.model");
+    await userEvent.clear(model);
+    await userEvent.type(model, "gpt-6-luna");
+    await userEvent.selectOptions(select, "12h");
+    await userEvent.clear(model);
+    await userEvent.type(model, "other");
+    expect(select).toHaveValue("12h");
+    expect(
+      screen.getByText(/does not support this lifetime/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/The lifetime table has no entry for openai:other/),
+    ).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    const alerts = await screen.findAllByText(
+      /does not support the cache lifetime 12 hours/,
+    );
+    expect(alerts.length).toBe(2);
+    expect(select.closest(".field")).toHaveClass("invalid");
+  });
+
   it("clears the review model", async () => {
     const agent = makeAgent();
     const withReview = makeAgent({
