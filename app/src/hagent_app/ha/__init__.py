@@ -9,7 +9,7 @@ from hagent_app.ha.client import (
     ServiceResult,
     Subscription,
 )
-from hagent_app.ha.state_cache import State, StateCache
+from hagent_app.ha.state_cache import State, StateCache, StatesConfig
 
 __all__ = [
     "HAAuthError",
@@ -20,5 +20,6 @@ __all__ = [
     "ServiceResult",
     "State",
     "StateCache",
+    "StatesConfig",
     "Subscription",
 ]

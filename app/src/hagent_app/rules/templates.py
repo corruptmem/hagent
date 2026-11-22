@@ -126,6 +126,9 @@ class _Deadline(BaseException):
 
 # --------------------------------------------------------------- state view
 
+# entity_id, state, attributes, last_changed, last_updated, last_reported.
+type PlainState = tuple[str, str, dict[str, Any], datetime, datetime, datetime]
+
 
 class TemplateState:
     """The template view of one entity state.
@@ -139,6 +142,7 @@ class TemplateState:
         "domain",
         "entity_id",
         "last_changed",
+        "last_reported",
         "last_updated",
         "name",
         "object_id",
@@ -154,8 +158,9 @@ class TemplateState:
         self.name = name if isinstance(name, str) else self.object_id
         self.last_changed = state.last_changed
         self.last_updated = state.last_updated
+        self.last_reported = state.last_reported
 
-    def plain(self) -> tuple[str, str, dict[str, Any], datetime, datetime]:
+    def plain(self) -> PlainState:
         """The state as plain data, for the worker process."""
         return (
             self.entity_id,
@@ -163,15 +168,14 @@ class TemplateState:
             plain_data(self.attributes),
             self.last_changed,
             self.last_updated,
+            self.last_reported,
         )
 
     @classmethod
-    def from_plain(
-        cls, data: tuple[str, str, dict[str, Any], datetime, datetime]
-    ) -> TemplateState:
+    def from_plain(cls, data: PlainState) -> TemplateState:
         """The reverse of ``plain``."""
         self = cls.__new__(cls)
-        entity_id, state, attributes, last_changed, last_updated = data
+        entity_id, state, attributes, last_changed, last_updated, last_reported = data
         self.entity_id = entity_id
         self.domain, _, self.object_id = entity_id.partition(".")
         self.state = state
@@ -180,6 +184,7 @@ class TemplateState:
         self.name = name if isinstance(name, str) else self.object_id
         self.last_changed = last_changed
         self.last_updated = last_updated
+        self.last_reported = last_reported
         return self
 
     def __repr__(self) -> str:
@@ -232,14 +237,12 @@ class ScopedStates:
             digest.update(b"\0")
         return digest.hexdigest()
 
-    def snapshot(self) -> list[tuple[str, str, dict[str, Any], datetime, datetime]]:
+    def snapshot(self) -> list[PlainState]:
         """The view as plain data, for the worker process."""
         return [s.plain() for s in self.states.values()]
 
     @classmethod
-    def from_snapshot(
-        cls, data: Iterable[tuple[str, str, dict[str, Any], datetime, datetime]]
-    ) -> ScopedStates:
+    def from_snapshot(cls, data: Iterable[PlainState]) -> ScopedStates:
         """The reverse of ``snapshot``."""
         return cls({item[0]: TemplateState.from_plain(item) for item in data})
 

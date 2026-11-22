@@ -89,6 +89,8 @@ class TurnInput:
       (design section 9.1).
     - ``inputs``: the current values of the input entities. The router
       collects them (design section 9.4).
+    - ``input_times``: ``last_changed`` and ``last_reported`` of each input
+      entity. Only the prompt shows them.
     - ``data``: the optional data from the caller.
     - ``conversation_id``: the Assist or chat conversation, if any. The
       history entry of the turn names it.
@@ -109,6 +111,7 @@ class TurnInput:
     dry_run: bool = False
     now: datetime | None = None
     attachments: tuple[Attachment, ...] = ()
+    input_times: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

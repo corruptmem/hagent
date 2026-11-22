@@ -669,7 +669,7 @@ class RouterComponent:
             return await self._finish(self._refusal(job, *refusal))
         job.agent = agent
         await self._db().run(lambda c: store.mark_running(c, job.id, agent.version))
-        inputs = await self._inputs(agent, job.samples)
+        inputs, input_times = await self._inputs(agent, job.samples)
 
         outcome: RuleOutcome | None = None
         if request.source not in NO_RULE_SOURCES:
@@ -702,6 +702,7 @@ class RouterComponent:
                 TurnInput(
                     source=request.source,
                     inputs=inputs,
+                    input_times=input_times,
                     data=self._turn_data(agent, request),
                     invocation_id=job.id,
                     conversation_id=request.conversation_id,
@@ -766,8 +767,13 @@ class RouterComponent:
 
     async def _inputs(
         self, agent: Agent, samples: Mapping[str, State]
-    ) -> dict[str, Any]:
-        """The current values of the input entities (design section 9.4)."""
+    ) -> tuple[dict[str, Any], dict[str, dict[str, str]]]:
+        """The current values of the input entities (design section 9.4).
+
+        The second item holds ``last_changed`` and ``last_reported`` of each
+        known input entity. Only the prompt shows it: rules keep the plain
+        values.
+        """
         ctx = self._ctx
         assert ctx is not None  # noqa: S101 - only called while running
         if not ctx.states.ready:
@@ -777,10 +783,16 @@ class RouterComponent:
         ids = list(agent.definition.inputs.entities)
         ids += self._device_entities(agent.definition.inputs.devices)
         values: dict[str, Any] = {}
+        times: dict[str, dict[str, str]] = {}
         for entity_id in [*ids, *samples]:
             state = samples.get(entity_id) or ctx.states.get(entity_id)
             values[entity_id] = None if state is None else state.state
-        return values
+            if state is not None:
+                times[entity_id] = {
+                    "last_changed": state.last_changed.isoformat(),
+                    "last_reported": state.last_reported.isoformat(),
+                }
+        return values, times
 
     def _device_entities(self, devices: Iterable[str]) -> list[str]:
         devices = list(devices)

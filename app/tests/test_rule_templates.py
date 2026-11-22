@@ -23,7 +23,7 @@ NOW = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
 
 
 def _state(entity_id: str, state: str, **attributes: Any) -> State:
-    return State(entity_id, state, attributes, NOW, NOW, {"user_id": "u1"})
+    return State(entity_id, state, attributes, NOW, NOW, {"user_id": "u1"}, NOW)
 
 
 STATES = [
@@ -31,6 +31,15 @@ STATES = [
     _state("sensor.hidden", "secret", note="private"),
     _state("binary_sensor.door", "on"),
     _state("sensor.gone", "unavailable"),
+    State(
+        "sensor.quiet",
+        "20",
+        {},
+        NOW - timedelta(hours=2),
+        NOW - timedelta(hours=2),
+        {},
+        NOW - timedelta(minutes=3),
+    ),
 ]
 
 
@@ -43,6 +52,23 @@ def engine(visible: set[str] | None = None, seconds: float = 1.0) -> TemplateEng
 
 async def render(source: str, **variables: Any) -> Any:
     return await engine().render_value(source, variables)
+
+
+async def test_templates_read_last_reported() -> None:
+    """Task-41: a rule can tell a live but steady sensor from a dead one."""
+    view = engine(visible={"sensor.quiet"})
+    source = (
+        "{{ (states.sensor.quiet.last_reported"
+        " - states.sensor.quiet.last_changed).total_seconds() }}"
+    )
+    assert await view.render_value(source, {}) == 117 * 60
+    assert (
+        await view.render_value("{{ states.sensor.quiet.last_reported.minute }}", {})
+        == 1
+    )
+    # A state outside the scope gives no time.
+    hidden = "{{ states.sensor.quiet.last_reported is defined }}"
+    assert await engine().render_value(hidden, {}) is False
 
 
 @pytest.mark.parametrize(

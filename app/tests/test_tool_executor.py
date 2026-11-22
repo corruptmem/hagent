@@ -1151,6 +1151,42 @@ async def test_get_state_reads_the_cache(h: Harness) -> None:
     assert result.data["state"] == "off"
 
 
+async def test_read_tools_return_last_reported(h: Harness) -> None:
+    """Task-41: the tools show the last report, also of an unchanged value."""
+    agent = await h.agent(**READ_HALL)
+    before = h.states.get("light.hall")
+    assert before is not None
+    await asyncio.sleep(0.01)
+    # The same value again: HA moves only last_reported.
+    await h.ha.set_state("light.hall", before.state, dict(before.attributes))
+    await h.states.refresh_reported()
+    after = h.states.get("light.hall")
+    assert after is not None
+    assert after.last_reported > before.last_reported
+    result = await h.call(agent, "ha.get_state", {"entity_id": "light.hall"})
+    assert result.ok, result.error
+    assert result.data["last_reported"] == after.last_reported.isoformat()
+    assert result.data["last_updated"] == before.last_updated.isoformat()
+    assert result.data["last_changed"] == before.last_changed.isoformat()
+    result = await h.call(agent, "ha.find_entities", {})
+    assert result.ok, result.error
+    assert result.data == [
+        {
+            "entity_id": "light.hall",
+            "name": before.attributes.get("friendly_name"),
+            "state": before.state,
+            "last_reported": after.last_reported.isoformat(),
+        }
+    ]
+    # An entity outside the scope never reaches the agent.
+    h.reset()
+    result = await h.call(agent, "ha.get_state", {"entity_id": "light.kitchen"})
+    assert not result.ok
+    assert result.error is not None
+    assert "light.kitchen" not in json.dumps(result.data)
+    assert h.ha.ha_commands() == []
+
+
 async def test_knowledge_search_passes_only_attached_stores(h: Harness) -> None:
     agent = await h.agent()
     assert agent.private_store is not None

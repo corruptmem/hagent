@@ -82,6 +82,7 @@ def _state_data(env: ToolEnv, entity_id: str) -> dict[str, Any] | None:
         "attributes": dict(state.attributes),
         "last_changed": state.last_changed.isoformat(),
         "last_updated": state.last_updated.isoformat(),
+        "last_reported": state.last_reported.isoformat(),
     }
 
 
@@ -105,7 +106,13 @@ class GetState(_ReadTool):
     """Read the current state of one entity."""
 
     name = "ha.get_state"
-    description = "Read the current state and attributes of one entity."
+    description = (
+        "Read the current state, attributes and times of one entity. "
+        "last_changed: the last change of the value. last_updated: the last "
+        "change of the value or an attribute. last_reported: the last report, "
+        "also with the same value. An old last_changed with a recent "
+        "last_reported means a live sensor with a steady value."
+    )
     args_model = GetStateArgs
 
     async def authorize(
@@ -206,6 +213,7 @@ class FindEntities(_ReadTool):
                     "entity_id": entity_id,
                     "name": state.attributes.get("friendly_name") if state else None,
                     "state": state.state if state else None,
+                    "last_reported": state.last_reported.isoformat() if state else None,
                 }
             )
         return results

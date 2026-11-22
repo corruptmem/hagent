@@ -14,14 +14,31 @@ On each connect, the cache loads all states again:
 
 When the connection closes, the cache keeps its data and sets ``stale``.
 Section 18 needs this: rules continue to work while HA Core restarts.
+
+Each state has three times:
+
+- ``last_changed``: the last change of the value.
+- ``last_updated``: the last change of the value or of an attribute.
+- ``last_reported``: the last report of the entity, also a report with the
+  same value and attributes.
+
+HA fires a ``state_reported`` event for a report that changes nothing. HA
+Core refuses a WebSocket subscription to that event ("Event filter is
+required"). A refused subscription on connect would make the client connect
+again in a loop. So the cache does not subscribe. It reads ``last_reported``
+again from ``get_states`` every ``report_refresh_seconds`` instead. The
+refresh moves only ``last_reported`` and writes nothing to the database.
+``report_event`` applies a ``state_reported`` event from another source.
+``last_reported`` never moves back.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from types import MappingProxyType
 from typing import Any
@@ -41,10 +58,15 @@ class State:
     last_changed: datetime
     last_updated: datetime
     context: Mapping[str, Any]
+    last_reported: datetime
 
     @classmethod
     def from_ha(cls, data: Mapping[str, Any]) -> State:
-        """Build a state from an HA state object."""
+        """Build a state from an HA state object.
+
+        HA before 2024.3 sends no ``last_reported``. The state then uses
+        ``last_updated``.
+        """
         last_updated = _parse_time(data.get("last_updated"))
         return cls(
             entity_id=str(data["entity_id"]),
@@ -53,6 +75,7 @@ class State:
             last_changed=_parse_time(data.get("last_changed"), last_updated),
             last_updated=last_updated,
             context=MappingProxyType(dict(data.get("context") or {})),
+            last_reported=_parse_time(data.get("last_reported"), last_updated),
         )
 
 
@@ -65,11 +88,24 @@ def _parse_time(value: Any, default: datetime | None = None) -> datetime:
     raise ValueError(msg)
 
 
+@dataclass(frozen=True, slots=True)
+class StatesConfig:
+    """The ``states`` section of the app options.
+
+    ``report_refresh_seconds`` is the interval of the ``last_reported``
+    refresh. 0 turns the refresh off.
+    """
+
+    report_refresh_seconds: float = 60.0
+
+
 class StateCache:
     """A current copy of all HA entity states."""
 
-    def __init__(self, client: HAClient) -> None:
+    def __init__(self, client: HAClient, report_refresh_seconds: float = 60.0) -> None:
         self._client = client
+        self._refresh_seconds = report_refresh_seconds
+        self._refresh_task: asyncio.Task[None] | None = None
         self._states: dict[str, State] = {}
         self._held: list[Event] | None = None
         self._ready = asyncio.Event()
@@ -115,11 +151,18 @@ class StateCache:
         self._client.add_connect_listener(self._reload)
         self._client.add_disconnect_listener(self._on_disconnect)
         self._sub = await self._client.subscribe_events(self._on_event, "state_changed")
+        if self._refresh_seconds > 0:
+            self._refresh_task = asyncio.create_task(self._refresh_loop())
         if self._client.connected:
             await self._reload()
 
     async def stop(self) -> None:
-        """Remove the subscription."""
+        """Remove the subscription and stop the refresh."""
+        if self._refresh_task is not None:
+            self._refresh_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._refresh_task
+            self._refresh_task = None
         if self._sub is not None:
             await self._sub.unsubscribe()
             self._sub = None
@@ -154,6 +197,9 @@ class StateCache:
 
     def _apply(self, event: Event) -> None:
         data = event.get("data") or {}
+        if event.get("event_type") == "state_reported":
+            self._apply_report(data)
+            return
         entity_id = data.get("entity_id")
         if not isinstance(entity_id, str):
             return
@@ -169,5 +215,83 @@ class StateCache:
         except KeyError, ValueError:
             _LOG.warning("bad state_changed event for %s", entity_id)
             return
-        if current is None or state.last_updated >= current.last_updated:
+        if current is None or state.last_updated > current.last_updated:
             self._states[entity_id] = state
+        elif state.last_updated == current.last_updated:
+            # The same update again, for example a held event after the
+            # load. Keep the later report.
+            if current.last_reported > state.last_reported:
+                state = replace(state, last_reported=current.last_reported)
+            self._states[entity_id] = state
+
+    def report_event(self, event: Event) -> None:
+        """Apply one HA ``state_reported`` event.
+
+        The event data has ``entity_id``, ``last_reported`` and
+        ``new_state``. The event moves only ``last_reported``, and only when
+        the cached state is the same update (same ``last_updated``). During
+        a load, the cache holds the event like a ``state_changed`` event.
+        """
+        self._on_event({**event, "event_type": "state_reported"})
+
+    def _apply_report(self, data: Mapping[str, Any]) -> None:
+        new = data.get("new_state")
+        if not isinstance(new, Mapping):
+            return
+        try:
+            entity_id = str(data["entity_id"])
+            last_updated = _parse_time(new.get("last_updated"))
+            reported = _parse_time(
+                data.get("last_reported") or new.get("last_reported")
+            )
+        except KeyError, ValueError:
+            _LOG.warning("bad state_reported event")
+            return
+        self._report(entity_id, last_updated, reported)
+
+    def _report(
+        self, entity_id: str, last_updated: datetime, reported: datetime
+    ) -> None:
+        current = self._states.get(entity_id)
+        if (
+            current is not None
+            and current.last_updated == last_updated
+            and reported > current.last_reported
+        ):
+            self._states[entity_id] = replace(current, last_reported=reported)
+
+    def _loading(self) -> bool:
+        return self._held is not None
+
+    async def refresh_reported(self) -> None:
+        """Read ``last_reported`` of every entity again from HA.
+
+        The refresh changes no value, attribute or other time. It skips an
+        entity whose ``last_updated`` differs from the cache: the
+        ``state_changed`` event decides for that entity.
+        """
+        if self._loading() or not self._synced:
+            return
+        raw = await self._client.get_states()
+        if self._loading():
+            return
+        for item in raw:
+            try:
+                entity_id = str(item["entity_id"])
+                last_updated = _parse_time(item.get("last_updated"))
+                reported = _parse_time(item.get("last_reported"), last_updated)
+            except KeyError, ValueError:
+                continue
+            self._report(entity_id, last_updated, reported)
+
+    async def _refresh_loop(self) -> None:
+        while True:
+            await asyncio.sleep(self._refresh_seconds)
+            if not self._client.connected:
+                continue
+            try:
+                await self.refresh_reported()
+            except asyncio.CancelledError:
+                raise
+            except Exception as err:
+                _LOG.info("last_reported refresh failed: %s", err)

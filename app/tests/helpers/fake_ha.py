@@ -6,7 +6,9 @@ WebSocket API that the app uses:
 - authentication (``auth_required``, ``auth``, ``auth_ok`` or
   ``auth_invalid``);
 - ``get_states``;
-- ``subscribe_events`` and ``unsubscribe_events``;
+- ``subscribe_events`` and ``unsubscribe_events``. Like real HA, the fake
+  refuses a subscription to ``state_reported``: HA Core needs an event
+  filter for that event, and the WebSocket API has none;
 - ``call_service``. A call to ``turn_on``, ``turn_off`` or ``toggle``
   changes the target entities. Like real HA (task-2), the fake sends the
   ``state_changed`` events before the call result, and both carry the same
@@ -135,18 +137,20 @@ class FakeHA:
     ) -> asyncio.Task[None]:
         """Set a state and send ``state_changed`` to subscribers.
 
-        Like real HA, the fake sends no event when the state and the
-        attributes do not change. Return the send task. Await it to be sure
-        that the events are sent.
+        Like real HA, the fake sends no ``state_changed`` event when the
+        state and the attributes do not change. It then moves only
+        ``last_reported``. Return the send task. Await it to be sure that the
+        events are sent.
         """
         old = self.states.get(entity_id)
+        stamp = now_iso()
         if (
             old is not None
             and old["state"] == state
             and old["attributes"] == dict(attributes or {})
         ):
+            old["last_reported"] = stamp
             return asyncio.create_task(asyncio.sleep(0))
-        stamp = now_iso()
         changed = old is None or old["state"] != state
         new: Message = {
             "entity_id": entity_id,
@@ -154,6 +158,7 @@ class FakeHA:
             "attributes": dict(attributes or {}),
             "last_changed": stamp if changed or old is None else old["last_changed"],
             "last_updated": stamp,
+            "last_reported": stamp,
             "context": dict(context or make_context()),
         }
         self.states[entity_id] = new
@@ -281,7 +286,7 @@ class FakeHA:
             elif isinstance(kind, str) and kind in self._data_commands():
                 result = self._data_commands()[kind](msg)
             elif kind == "subscribe_events":
-                conn.subs[msg_id] = msg.get("event_type")  # type: ignore[index]
+                _subscribe(conn, msg)
                 result = None
             elif kind == "unsubscribe_events":
                 if conn.subs.pop(msg.get("subscription"), "missing") == "missing":  # type: ignore[arg-type]
@@ -372,6 +377,15 @@ class FakeHA:
                 "error": {"code": code, "message": message},
             }
         )
+
+
+def _subscribe(conn: _Conn, msg: Message) -> None:
+    """Add a subscription. Refuse ``state_reported``, like HA Core."""
+    if msg.get("event_type") == "state_reported":
+        raise FakeCommandError(
+            "home_assistant_error", "Event filter is required for event state_reported"
+        )
+    conn.subs[msg.get("id")] = msg.get("event_type")  # type: ignore[index]
 
 
 class FakeCommandError(Exception):

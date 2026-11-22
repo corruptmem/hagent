@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 from hagent_app.ha import HAClient, StateCache
+from hagent_app.ha.client import HAError
 from helpers.fake_ha import FakeCommandError, FakeHA, make_context
 from helpers.wait import wait_until
 
@@ -161,6 +162,192 @@ async def test_failed_reload_leaves_cache_stale(fake_ha: FakeHA) -> None:
         fake_ha.up()
         await asyncio.wait_for(cache.wait_ready(), 2)
         assert not cache.stale
+    finally:
+        await cache.stop()
+        await client.stop()
+
+
+# ------------------------------------------------- last_reported (task-41)
+
+
+def _reported(entity_id: str, value: str, updated: datetime, reported: datetime) -> Any:
+    state = _state(entity_id, value, updated)
+    state["last_reported"] = reported.isoformat()
+    return state
+
+
+def _report_event(entity_id: str, updated: datetime, reported: datetime) -> Any:
+    """A ``state_reported`` event as HA builds it."""
+    return {
+        "event_type": "state_reported",
+        "time_fired": reported.isoformat(),
+        "data": {
+            "entity_id": entity_id,
+            "last_reported": reported.isoformat(),
+            "old_last_reported": updated.isoformat(),
+            "new_state": _reported(entity_id, "21.5", updated, reported),
+        },
+        "context": make_context(),
+    }
+
+
+T0 = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+@pytest.fixture
+async def timed(fake_ha: FakeHA) -> AsyncIterator[StateCache]:
+    """A cache with one sensor (updated T0, reported T0+10s) and no refresh."""
+    fake_ha.states = {
+        "sensor.t": _reported("sensor.t", "21.5", T0, T0 + timedelta(seconds=10)),
+        "sensor.old": _state("sensor.old", "1", T0),  # HA before 2024.3
+    }
+    client = HAClient(fake_ha.url, fake_ha.token, **FAST)
+    cache = StateCache(client, report_refresh_seconds=0)
+    await cache.start()
+    await client.start()
+    await asyncio.wait_for(cache.wait_ready(), 2)
+    yield cache
+    await cache.stop()
+    await client.stop()
+
+
+def _times(cache: StateCache, entity_id: str) -> tuple[str, datetime, datetime]:
+    state = cache.get(entity_id)
+    assert state is not None
+    return state.state, state.last_updated, state.last_reported
+
+
+async def test_the_load_reads_last_reported(timed: StateCache) -> None:
+    assert _times(timed, "sensor.t") == ("21.5", T0, T0 + timedelta(seconds=10))
+    # A state without last_reported uses last_updated.
+    assert _times(timed, "sensor.old") == ("1", T0, T0)
+
+
+async def test_a_report_moves_only_last_reported_and_never_back(
+    timed: StateCache,
+) -> None:
+    before = timed.get("sensor.t")
+    timed.report_event(_report_event("sensor.t", T0, T0 + timedelta(seconds=20)))
+    after = timed.get("sensor.t")
+    assert after is not None
+    assert before is not None
+    assert after.last_reported == T0 + timedelta(seconds=20)
+    assert (after.state, after.attributes, after.last_changed, after.last_updated) == (
+        before.state,
+        before.attributes,
+        before.last_changed,
+        before.last_updated,
+    )
+    # An older report never moves it back.
+    timed.report_event(_report_event("sensor.t", T0, T0 + timedelta(seconds=15)))
+    assert _times(timed, "sensor.t")[2] == T0 + timedelta(seconds=20)
+    # A report of another update (other last_updated) is not for this state.
+    other = T0 - timedelta(seconds=5)
+    timed.report_event(_report_event("sensor.t", other, T0 + timedelta(seconds=30)))
+    assert _times(timed, "sensor.t")[2] == T0 + timedelta(seconds=20)
+    # A report for an unknown entity adds nothing.
+    timed.report_event(_report_event("sensor.none", T0, T0))
+    assert "sensor.none" not in timed
+    # A bad report is ignored.
+    timed.report_event({"data": {"entity_id": "sensor.t", "new_state": {}}})
+    assert _times(timed, "sensor.t")[2] == T0 + timedelta(seconds=20)
+
+
+async def test_a_state_changed_event_sets_all_times_and_an_old_one_is_skipped(
+    fake_ha: FakeHA, timed: StateCache
+) -> None:
+    t1 = T0 + timedelta(seconds=60)
+    await fake_ha._broadcast(
+        _event("sensor.t", _reported("sensor.t", "22", t1, t1), t1)
+    )
+    await wait_until(lambda: _times(timed, "sensor.t")[0] == "22")
+    assert _times(timed, "sensor.t") == ("22", t1, t1)
+    # The same update again with an older report keeps the later report.
+    timed.report_event(_report_event("sensor.t", t1, t1 + timedelta(seconds=5)))
+    await fake_ha._broadcast(
+        _event("sensor.t", _reported("sensor.t", "22", t1, t1), t1)
+    )
+    await fake_ha._broadcast(_event("sensor.t", _state("sensor.t", "old", T0), T0))
+    await asyncio.sleep(0.05)
+    assert _times(timed, "sensor.t") == ("22", t1, t1 + timedelta(seconds=5))
+
+
+async def test_reports_held_during_a_load_merge_by_time(fake_ha: FakeHA) -> None:
+    snap_reported = T0 + timedelta(seconds=10)
+    fake_ha.states = {
+        "a.x": _reported("a.x", "v", T0, snap_reported),
+        "b.x": _reported("b.x", "v", T0, snap_reported),
+    }
+    client = HAClient(fake_ha.url, fake_ha.token, **FAST)
+    cache = StateCache(client, report_refresh_seconds=0)
+    await cache.start()
+
+    async def get_states_with_race(ha: FakeHA, _msg: dict[str, Any]) -> list[Any]:
+        snapshot = [dict(s) for s in ha.states.values()]
+        # Reports that arrive during the load: one newer, one older than the
+        # snapshot.
+        cache.report_event(_report_event("a.x", T0, T0 + timedelta(seconds=20)))
+        cache.report_event(_report_event("b.x", T0, T0 + timedelta(seconds=5)))
+        return snapshot
+
+    fake_ha.handlers["get_states"] = get_states_with_race
+    await client.start()
+    try:
+        await asyncio.wait_for(cache.wait_ready(), 2)
+        assert _times(cache, "a.x")[2] == T0 + timedelta(seconds=20)
+        assert _times(cache, "b.x")[2] == snap_reported
+    finally:
+        await cache.stop()
+        await client.stop()
+
+
+async def test_the_cache_never_subscribes_to_state_reported(
+    fake_ha: FakeHA, timed: StateCache
+) -> None:
+    kinds = [c.get("event_type") for c in fake_ha.commands_of("subscribe_events")]
+    assert kinds == ["state_changed"]
+    # Like HA Core, the fake refuses the subscription.
+    with pytest.raises(HAError, match="Event filter is required"):
+        await timed._client.command(
+            {"type": "subscribe_events", "event_type": "state_reported"}
+        )
+
+
+async def test_the_refresh_moves_only_last_reported(
+    fake_ha: FakeHA, timed: StateCache
+) -> None:
+    later = T0 + timedelta(seconds=90)
+    fake_ha.states["sensor.t"]["last_reported"] = later.isoformat()
+    # An entity with a newer update in HA: the state_changed event decides.
+    fake_ha.states["sensor.old"] = _reported(
+        "sensor.old", "2", T0 + timedelta(seconds=1), later
+    )
+    before = len(fake_ha.commands)
+    await timed.refresh_reported()
+    assert _times(timed, "sensor.t") == ("21.5", T0, later)
+    assert _times(timed, "sensor.old") == ("1", T0, T0)
+    assert [c["type"] for c in fake_ha.commands[before:]] == ["get_states"]
+
+
+async def test_the_refresh_runs_on_its_interval(fake_ha: FakeHA) -> None:
+    fake_ha.set_state("sensor.t", "21.5")
+    client = HAClient(fake_ha.url, fake_ha.token, **FAST)
+    cache = StateCache(client, report_refresh_seconds=0.05)
+    await cache.start()
+    await client.start()
+    try:
+        await asyncio.wait_for(cache.wait_ready(), 2)
+        first = cache.get("sensor.t")
+        assert first is not None
+        await asyncio.sleep(0.01)
+        # The same value again: HA moves only last_reported and sends no
+        # state_changed event.
+        await fake_ha.set_state("sensor.t", "21.5")
+        await wait_until(lambda: _times(cache, "sensor.t")[2] > first.last_reported, 2)
+        state = cache.get("sensor.t")
+        assert state is not None
+        assert state.last_updated == first.last_updated
+        assert state.last_changed == first.last_changed
     finally:
         await cache.stop()
         await client.stop()

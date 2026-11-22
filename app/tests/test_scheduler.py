@@ -380,6 +380,35 @@ async def test_debounce_merges_changes_and_the_definition_is_a_floor(
         assert len({r["invocation_id"] for r in rows}) == 1
 
 
+async def test_a_report_with_the_same_value_triggers_no_subscription(
+    home: FakeHA, tmp_path: Path
+) -> None:
+    """Task-41: last_reported moves, but a report is not a change."""
+    async with scheduler_env(home, tmp_path) as env:
+        agent = await env.agent(scheduling__debounce_seconds=0, **READ_HALL)
+        await env.create(agent, "subscription", {"entity_ids": ["light.hall"]})
+        before = env.ctx.states.get("light.hall")
+        assert before is not None
+        await asyncio.sleep(0.01)
+        await home.set_state("light.hall", before.state, dict(before.attributes))
+        await env.ctx.states.refresh_reported()
+        # A state_reported event from another source changes nothing either.
+        reported = env.ctx.states.get("light.hall")
+        assert reported is not None
+        assert reported.last_reported > before.last_reported
+        await home.fire_event(
+            "state_reported",
+            {"entity_id": "light.hall", "new_state": dict(home.states["light.hall"])},
+        )
+        await asyncio.sleep(0.3)
+        assert env.router.requests == []
+        assert await env.events(agent) == []
+        # A real change still arrives, alone.
+        await home.set_state("light.hall", "on" if before.state == "off" else "off")
+        await wait_until(lambda: len(env.router.requests) == 1, 4.0)
+        assert env.router.requests[0].data["count"] == 1
+
+
 async def test_a_longer_spec_debounce_wins(home: FakeHA, tmp_path: Path) -> None:
     async with scheduler_env(home, tmp_path) as env:
         agent = await env.agent(scheduling__debounce_seconds=0.1, **READ_HALL)
