@@ -15,6 +15,7 @@ import {
   DEFINITION_FIELDS,
   INTROS,
   KNOWLEDGE_EDITOR,
+  MODEL_EFFORT_FIELDS,
   NOTES,
   SETTINGS_FIELDS,
   SETTINGS_SECTIONS,
@@ -343,6 +344,7 @@ describe("help text of the knowledge store forms", () => {
 describe("help module", () => {
   const texts = [
     ...Object.values(DEFINITION_FIELDS).flatMap((t) => [t.help, t.example]),
+    ...Object.values<FieldText>(MODEL_EFFORT_FIELDS).map((t) => t.help),
     ...Object.values(SETTINGS_FIELDS).flatMap((t) => [t.help, t.example]),
     ...Object.values(INTROS).flatMap((t: { all: string; agent?: string }) => [
       t.all,
@@ -371,6 +373,7 @@ describe("help module", () => {
   it("ends each help text with a full stop", () => {
     const helps = [
       ...Object.values(DEFINITION_FIELDS),
+      ...Object.values<FieldText>(MODEL_EFFORT_FIELDS),
       ...Object.values(SETTINGS_FIELDS),
       ...Object.values(STORE_FIELDS),
       ...Object.values(TEST_FIELDS),

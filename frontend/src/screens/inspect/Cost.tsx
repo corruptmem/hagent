@@ -32,6 +32,7 @@ function Rows({
             <ExplainedHeader label="Cache read" term="tokens.cache_read" />
             <ExplainedHeader label="Cache write" term="tokens.cache_write" />
             <th>Output tokens</th>
+            <ExplainedHeader label="Reasoning tokens" term="tokens.reasoning" />
           </tr>
         </thead>
         <tbody>
@@ -45,6 +46,7 @@ function Rows({
               <td>{r.cache_read_tokens}</td>
               <td>{r.cache_write_tokens}</td>
               <td>{r.output_tokens}</td>
+              <td>{r.reasoning_tokens}</td>
             </tr>
           ))}
         </tbody>
@@ -91,7 +93,8 @@ export function Cost() {
             <strong>{formatUsd(data.total.cost_usd)}</strong>, of which
             embeddings {formatUsd(data.total.embedding_cost_usd)}.{" "}
             {data.total.cache_read_tokens} cached input tokens of{" "}
-            {data.total.input_tokens}.
+            {data.total.input_tokens}. {data.total.reasoning_tokens} reasoning
+            tokens of {data.total.output_tokens} output tokens.
           </p>
           <h3>By agent</h3>
           <Rows

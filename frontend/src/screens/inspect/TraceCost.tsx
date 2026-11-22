@@ -73,6 +73,25 @@ function CacheLifetime({ call }: { call: ProviderCall }) {
   );
 }
 
+/**
+ * The reasoning effort of a call (task-40). "–" when the definition set
+ * none. "(not sent)" when the model has no reasoning, so the request left
+ * the effort out.
+ */
+function ReasoningEffort({ call }: { call: ProviderCall }) {
+  if (call.reasoning_effort === null) {
+    return <span className="muted">–</span>;
+  }
+  return (
+    <span>
+      {call.reasoning_effort}
+      {call.reasoning_effort_sent ? null : (
+        <span className="muted"> (not sent)</span>
+      )}
+    </span>
+  );
+}
+
 /** Tokens of one type, with the rate and the cost below them. */
 function TypeCell({
   tokens,
@@ -181,6 +200,10 @@ export function TraceCost({ trace }: { trace: Trace }) {
                     label="Cache lifetime"
                     term="cost.cache_lifetime"
                   />
+                  <ExplainedHeader
+                    label="Reasoning effort"
+                    term="cost.reasoning_effort"
+                  />
                   <th>Cost</th>
                   <ExplainedHeader label="Source" term="cost.source" />
                 </tr>
@@ -212,6 +235,9 @@ export function TraceCost({ trace }: { trace: Trace }) {
                     <td>{formatRate(c.cache_hit_ratio)}</td>
                     <td>
                       <CacheLifetime call={c} />
+                    </td>
+                    <td>
+                      <ReasoningEffort call={c} />
                     </td>
                     <td>{formatUsd(c.cost_usd)}</td>
                     <td>{costSourceText(c)}</td>

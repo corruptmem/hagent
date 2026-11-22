@@ -156,6 +156,40 @@ describe("invocation trace", () => {
     ]);
   });
 
+  it("shows the reasoning effort of each provider call", async () => {
+    const trace = makeTrace({
+      provider_calls: [
+        makeProviderCall({
+          reasoning_effort: "high",
+          reasoning_effort_sent: true,
+        }),
+        makeProviderCall({
+          id: 2,
+          reasoning_effort: "low",
+          reasoning_effort_sent: false,
+        }),
+        makeProviderCall({ id: 3 }),
+      ],
+    });
+    fakeApi((call) =>
+      call.path === `/api/inspect/invocations/${INV_ID}`
+        ? { status: 200, body: trace }
+        : undefined,
+    );
+    renderApp(`/inspect/invocations/${INV_ID}`);
+    const table = await screen.findByRole("table", { name: "Provider calls" });
+    const headers = within(table)
+      .getAllByRole("columnheader")
+      .map((h) => h.getAttribute("aria-label") ?? h.textContent);
+    const column = headers.indexOf("Reasoning effort");
+    expect(column).toBeGreaterThan(0);
+    const cells = within(table)
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) => within(row).getAllByRole("cell")[column]?.textContent);
+    expect(cells).toEqual(["high", "low (not sent)", "–"]);
+  });
+
   it("shows the spec of the rule version that answered", async () => {
     const trace = makeTrace({ turns: [] });
     trace.invocation = {

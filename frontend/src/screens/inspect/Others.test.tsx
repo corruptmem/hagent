@@ -70,6 +70,63 @@ describe("changes to HA", () => {
 });
 
 describe("cost", () => {
+  it("shows reasoning tokens next to output tokens by agent and by day", async () => {
+    const report: CostReport = {
+      since: "2026-10-17",
+      total: totals(1, { output_tokens: 900, reasoning_tokens: 555 }),
+      by_agent: [
+        {
+          agent_id: AGENT_ID,
+          ...totals(1, { output_tokens: 901, reasoning_tokens: 601 }),
+        },
+      ],
+      by_day: [
+        {
+          day: "2026-11-15",
+          ...totals(1, { output_tokens: 902, reasoning_tokens: 602 }),
+        },
+      ],
+      by_path: [],
+      by_type: [],
+      by_purpose: [],
+      by_day_agent: [
+        {
+          day: "2026-11-15",
+          agent_id: AGENT_ID,
+          ...totals(1, { output_tokens: 903, reasoning_tokens: 603 }),
+        },
+      ],
+    };
+    fakeApi((call) =>
+      call.path.startsWith("/api/inspect/cost")
+        ? { status: 200, body: report }
+        : undefined,
+    );
+    renderApp("/inspect/cost");
+    expect(await screen.findByText(/^Total since/)).toHaveTextContent(
+      "555 reasoning tokens of 900 output tokens",
+    );
+    const cases: [string, string, string][] = [
+      ["Cost by agent", "901", "601"],
+      ["Cost by day", "902", "602"],
+      ["Cost by day and agent", "903", "603"],
+    ];
+    for (const [name, output, reasoning] of cases) {
+      const table = screen.getByRole("table", { name });
+      const headers = within(table)
+        .getAllByRole("columnheader")
+        .map((h) => h.textContent);
+      const outputAt = headers.indexOf("Output tokens");
+      expect(headers[outputAt + 1]).toMatch(/^Reasoning tokens/);
+      const [row] = within(table).getAllByRole("row").slice(1);
+      const cells = within(row as HTMLElement)
+        .getAllByRole("cell")
+        .map((c) => c.textContent);
+      expect(cells[outputAt]).toBe(output);
+      expect(cells[outputAt + 1]).toBe(reasoning);
+    }
+  });
+
   it("shows totals by agent, day and path with cached tokens and embeddings", async () => {
     const report: CostReport = {
       since: "2026-10-17",

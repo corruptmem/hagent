@@ -6,6 +6,23 @@ export const PROVIDERS: readonly Provider[] = ["openai", "openrouter"];
 export interface ModelRef {
   provider: Provider;
   model: string;
+  /** The reasoning effort; null or missing sends none (TASK-40). */
+  reasoning_effort?: ReasoningEffort | null;
+}
+
+/** A reasoning effort of a chat, summary or review model (design section 16). */
+export type ReasoningEffort = "minimal" | "low" | "medium" | "high";
+export const REASONING_EFFORTS: readonly ReasoningEffort[] = [
+  "minimal",
+  "low",
+  "medium",
+  "high",
+];
+
+/** A decision model. It takes no reasoning effort. */
+export interface DecisionModelRef {
+  provider: Provider;
+  model: string;
 }
 
 /** A prompt cache lifetime (design section 16). */
@@ -74,7 +91,7 @@ export interface AgentDefinition {
   instructions: string;
   models: {
     chat: ModelRef;
-    decision: ModelRef | null;
+    decision: DecisionModelRef | null;
     summary: ModelRef | null;
     review: ModelRef | null;
     cache_lifetime: CacheLifetime | null;
@@ -630,6 +647,10 @@ export interface ProviderCall extends BilledTokens {
   cache_lifetime: CacheLifetime | null;
   /** True when the request named the lifetime, false for the provider default. */
   cache_lifetime_sent: boolean;
+  /** The reasoning effort of the model reference; null when none (TASK-40). */
+  reasoning_effort: ReasoningEffort | null;
+  /** True when the request carried the effort. */
+  reasoning_effort_sent: boolean;
   /** USD per million tokens; null when no price was known. */
   rates: ByTokenType | null;
   /** Tokens times rate, in USD; null when no price was known. */

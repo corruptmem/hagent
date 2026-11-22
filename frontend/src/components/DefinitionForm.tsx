@@ -1,3 +1,4 @@
+import { REASONING_EFFORTS } from "../api/types";
 import type {
   AgentDefinition,
   CacheLifetime,
@@ -5,7 +6,9 @@ import type {
   ConcurrencyMode,
   FallbackMode,
   HaLevel,
+  ModelRef,
   Prompts,
+  ReasoningEffort,
   ResultType,
   RetrievalMode,
   StoreRef,
@@ -29,6 +32,7 @@ import {
   DEFINITION_FIELDS,
   DEFINITION_OPTIONS,
   DEFINITION_SECTIONS as SECTION,
+  MODEL_EFFORT_FIELDS,
 } from "../help";
 import { KnowledgeEditor } from "./KnowledgeEditor";
 import { Picker, type PickerOption } from "./Picker";
@@ -159,6 +163,40 @@ function CacheLifetimeSelect({
   );
 }
 
+/**
+ * The reasoning effort of a model reference (task-40). The empty choice
+ * sends no effort, so the provider default applies.
+ */
+function EffortSelect({
+  path,
+  value,
+  onChange,
+}: {
+  path: string;
+  value: ReasoningEffort | null;
+  onChange: (value: ReasoningEffort | null) => void;
+}) {
+  const labels = DEFINITION_OPTIONS.reasoning_effort;
+  return (
+    <select
+      id={path}
+      data-path={path}
+      aria-describedby={helpId(path)}
+      value={value ?? ""}
+      onChange={(e) => {
+        onChange(e.target.value ? (e.target.value as ReasoningEffort) : null);
+      }}
+    >
+      <option value="">{labels[""]}</option>
+      {REASONING_EFFORTS.map((effort) => (
+        <option key={effort} value={effort}>
+          {labels[effort]}
+        </option>
+      ))}
+    </select>
+  );
+}
+
 interface DefinitionFormProps {
   definition: AgentDefinition;
   onChange: (definition: AgentDefinition) => void;
@@ -220,6 +258,27 @@ export function DefinitionForm({
       />
     </Field>
   );
+  // The reasoning effort field of a model that is set.
+  const effort = (
+    slot: "chat" | "summary" | "review",
+    ref: ModelRef | null | undefined,
+  ) => {
+    if (!ref) return null;
+    const path = `models.${slot}.reasoning_effort`;
+    const entry =
+      slot === "chat"
+        ? text(path)
+        : MODEL_EFFORT_FIELDS[path as keyof typeof MODEL_EFFORT_FIELDS];
+    return (
+      <Field path={path} {...fieldProps(entry)} issues={is(path)}>
+        <EffortSelect
+          path={path}
+          value={ref.reasoning_effort ?? null}
+          onChange={set(path)}
+        />
+      </Field>
+    );
+  };
   const scopeOff = d.tools.ha.level === "none" || d.tools.ha.level === "admin";
   const scopeAll = d.tools.ha.scope.all;
 
@@ -256,6 +315,7 @@ export function DefinitionForm({
             onChange={set("models.chat")}
           />
         </Field>
+        {effort("chat", d.models.chat)}
         <Field
           path="models.decision"
           {...t("models.decision")}
@@ -283,6 +343,7 @@ export function DefinitionForm({
             emptyLabel="Chat model"
           />
         </Field>
+        {effort("summary", d.models.summary)}
         <Field
           path="models.review"
           {...t("models.review")}
@@ -297,6 +358,7 @@ export function DefinitionForm({
             emptyLabel="Chat model"
           />
         </Field>
+        {effort("review", d.models.review)}
         <Field
           path="models.cache_lifetime"
           {...t("models.cache_lifetime")}

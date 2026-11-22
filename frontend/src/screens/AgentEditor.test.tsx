@@ -423,6 +423,59 @@ describe("agent editor", () => {
     expect(select.closest(".field")).toHaveClass("invalid");
   });
 
+  it("sets the reasoning effort of each model", async () => {
+    const api = fakeApi((call) =>
+      call.method === "PUT"
+        ? { status: 200, body: makeAgent({ version: 3 }) }
+        : undefined,
+    );
+    renderApp(`/agents/${AGENT_ID}`);
+    const chat = await screen.findByLabelText("Chat reasoning effort");
+    expect(chat).toHaveValue("");
+    expect(
+      within(chat)
+        .getAllByRole("option")
+        .map((o) => o.textContent),
+    ).toEqual(["Provider default", "minimal", "low", "medium", "high"]);
+    expect(chat).toHaveAccessibleDescription(
+      expect.stringContaining("How much the chat model thinks"),
+    );
+    // The decision model takes no effort; the other slots show the field
+    // only when the model is set.
+    expect(screen.queryByLabelText(/Decision.*effort/)).not.toBeInTheDocument();
+    expect(
+      screen.queryByLabelText("Review reasoning effort"),
+    ).not.toBeInTheDocument();
+    await userEvent.selectOptions(chat, "low");
+    await userEvent.click(screen.getByLabelText("Review model: set"));
+    await userEvent.type(
+      screen.getByLabelText("Review model: model name"),
+      "strong-model",
+    );
+    const review = screen.getByLabelText("Review reasoning effort");
+    expect(review).toHaveAccessibleDescription(
+      expect.stringContaining("How much the review model thinks"),
+    );
+    await userEvent.selectOptions(review, "high");
+    await userEvent.click(screen.getByLabelText("Summary model: set"));
+    await userEvent.type(
+      screen.getByLabelText("Summary model: model name"),
+      "small-model",
+    );
+    expect(screen.getByLabelText("Summary reasoning effort")).toHaveValue("");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(putBody(api.calls)?.definition.models).toMatchObject({
+        chat: { reasoning_effort: "low" },
+        review: { model: "strong-model", reasoning_effort: "high" },
+        summary: { model: "small-model" },
+        decision: null,
+      });
+    });
+    const summary = putBody(api.calls)?.definition.models.summary;
+    expect(summary?.reasoning_effort ?? null).toBeNull();
+  });
+
   it("clears the review model", async () => {
     const agent = makeAgent();
     const withReview = makeAgent({

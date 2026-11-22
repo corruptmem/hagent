@@ -33,6 +33,22 @@ export interface FieldText {
   example?: string;
 }
 
+/**
+ * The reasoning effort of the summary and review models (task-40). They
+ * show only when the model is set, so they are not in the defaults, and
+ * `DEFINITION_FIELDS` cannot hold them.
+ */
+export const MODEL_EFFORT_FIELDS = {
+  "models.summary.reasoning_effort": {
+    label: "Summary reasoning effort",
+    help: "How much the summary model thinks before it writes a summary: minimal, low, medium or high. A summary usually needs little reasoning. When it is not set, hagent sends no effort and the provider default applies.",
+  },
+  "models.review.reasoning_effort": {
+    label: "Review reasoning effort",
+    help: "How much the review model thinks in a review turn: minimal, low, medium or high. A review can need more reasoning than a frequent turn. When it is not set, hagent sends no effort and the provider default applies.",
+  },
+} satisfies Record<string, FieldText>;
+
 /** The text of one choice in a select. */
 export type OptionText = Record<string, string>;
 
@@ -59,16 +75,20 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "models.decision": {
     label: "Decision model (for rules)",
-    help: "A model that returns typed answers with probabilities, not text. Only rules with a decision action use it. When it is not set, the agent cannot make a decision rule. A change of decision model needs a new backtest, because the probabilities differ between models.",
+    help: "A model that returns typed answers with probabilities, not text. Only rules with a decision action use it. It takes no reasoning effort. When it is not set, the agent cannot make a decision rule. A change of decision model needs a new backtest, because the probabilities differ between models.",
     example: "openai · gpt-6-luna",
   },
   "models.summary": {
     label: "Summary model",
-    help: "The model that writes the summary of the old history when a new epoch starts. A low-cost model is usually sufficient. When it is not set, the agent uses the chat model.",
+    help: "The model that writes the summary of the old history when a new epoch starts. A low-cost model is usually sufficient. When it is not set, the agent uses the chat model with the chat reasoning effort.",
   },
   "models.review": {
     label: "Review model",
-    help: "The model for review turns. Use it to give reviews a stronger model than the frequent turns. When it is not set, review turns use the chat model.",
+    help: "The model for review turns. Use it to give reviews a stronger model than the frequent turns. When it is not set, review turns use the chat model with the chat reasoning effort.",
+  },
+  "models.chat.reasoning_effort": {
+    label: "Chat reasoning effort",
+    help: "How much the chat model thinks before it answers: minimal, low, medium or high. More effort gives more reasoning tokens, and the provider bills them as output tokens. When it is not set, hagent sends no effort and the provider default applies. hagent sends no effort to an OpenAI model without reasoning. OpenRouter gets the effort for every model and decides what to do with it. A model that has no level sends the nearest level that it accepts: for example, OpenRouter gets minimal as low. When the summary or review model is not set, it uses the chat model with this effort.",
   },
   "models.cache_lifetime": {
     label: "Prompt cache lifetime",
@@ -347,6 +367,13 @@ export const DEFINITION_OPTIONS = {
     fixed: "fixed: the fixed result",
     no_change: "no_change: empty result",
     error: "error",
+  },
+  reasoning_effort: {
+    "": "Provider default",
+    minimal: "minimal",
+    low: "low",
+    medium: "medium",
+    high: "high",
   },
 } satisfies Record<string, OptionText>;
 
@@ -755,6 +782,14 @@ export const TERMS = {
   "tokens.output": {
     name: "Output",
     text: "Tokens that the model wrote, with the reasoning tokens.",
+  },
+  "tokens.reasoning": {
+    name: "Reasoning",
+    text: "Output tokens that the model used to think before it answered. They are part of the output tokens and cost the output price. The reasoning effort of a model changes how many there are.",
+  },
+  "cost.reasoning_effort": {
+    name: "Reasoning effort",
+    text: "The reasoning effort of the model of the call. (not sent): the model has no reasoning, so the request had no effort. –: the definition set no effort, so the provider default applied.",
   },
   "trace.scope_decision": {
     name: "Scope decision",
