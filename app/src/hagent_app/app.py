@@ -163,6 +163,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # The backtest component records each decision answer, wraps the rule
     # stage (records and trials) and serves the rule routes.
     backtest = BacktestComponent(tools, providers, http.events)
+    backtest.script_limits = settings.rule_backtest_limits
     rules = RulesComponent(tools, backtest.decision_source())
     backtest.rules = rules
     backtest.turns = turns

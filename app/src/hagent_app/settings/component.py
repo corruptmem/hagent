@@ -31,7 +31,11 @@ from hagent_app.approvals.config import ApprovalsConfig
 from hagent_app.providers.config import ProvidersConfig
 from hagent_app.settings.api import SettingsApi
 from hagent_app.settings.keys import SettingsKeySource
-from hagent_app.settings.model import Approvals
+from hagent_app.settings.model import (
+    DEFAULT_RULE_BACKTEST_CASES,
+    DEFAULT_RULE_BACKTEST_SECONDS,
+    Approvals,
+)
 from hagent_app.settings.service import Listener, SettingsService
 
 if TYPE_CHECKING:
@@ -197,6 +201,21 @@ class SettingsComponent:
             return None
         value = self._service.stored("sandbox_min_free_disk_mb")
         return value if isinstance(value, int) else None
+
+    def rule_backtest_limits(self) -> tuple[int, int]:
+        """The case limit and the time budget of a python rule backtest.
+
+        The stored settings, else the built-in defaults (also before start).
+        """
+        cases, seconds = DEFAULT_RULE_BACKTEST_CASES, DEFAULT_RULE_BACKTEST_SECONDS
+        if self._service is not None:
+            stored = self._service.stored("rule_backtest_cases")
+            if isinstance(stored, int):
+                cases = stored
+            stored = self._service.stored("rule_backtest_seconds")
+            if isinstance(stored, int):
+                seconds = stored
+        return cases, seconds
 
     def providers_config(self, base: ProvidersConfig | None = None) -> ProvidersConfig:
         """``base`` (the option section) with the stored settings applied."""

@@ -33,6 +33,7 @@ two results have the same JSON form.
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -70,6 +71,7 @@ from hagent_app.rules.stage import (
     _question,
     answer_data,
     decision_values,
+    internal_error,
     visible_entities,
 )
 from hagent_app.rules.templates import (
@@ -86,6 +88,8 @@ from hagent_app.tools.base import ToolContext
 from hagent_app.tools.executor import ToolExecutor, needs_approval
 from hagent_app.tools.ha_tools import CallService, CallServiceArgs, scope_of
 from hagent_app.tools.scope import ScopeDeniedError, check_read
+
+_LOG = logging.getLogger(__name__)
 
 
 def fixed_clock(tz: tzinfo | None, at: datetime) -> TemplateClock:
@@ -444,7 +448,8 @@ class DryRunEvaluator:
             case.detail = f"{code}: {message}" if code else message
             return case
         except Exception as err:
-            case.detail = f"{type(err).__name__}: {err}"
+            _LOG.exception("backtest case %s failed", past.invocation_id)
+            case.detail = internal_error(err)
             return case
         case.rule_result = result
         return await self._compare(engine, spec, case, variables)

@@ -17,8 +17,19 @@ action for. A rule with a decision action has a default limit
 (``backtest.decision_cases``), because each such invocation can cost one
 decision request. Live decision requests count towards the budget of the
 agent. When the budget is spent, the backtest stops with the status
-``budget``. The cost of the backtest is the sum of its provider calls: the
-runner sets the backtest ID as the current invocation of its own task.
+``budget``.
+
+A rule with a python action starts one sandbox run for each matched
+invocation (design section 10.8). Its default limit is the
+``rule_backtest_cases`` setting (50), and the whole backtest has a time
+budget, the ``rule_backtest_seconds`` setting (120 s). At the budget the
+backtest stops the running case and ends with the status ``time_limit``.
+These runs do not count towards ``runs_per_turn`` of a turn that starts
+the backtest: they never touch the workspace, and the case limit and the
+time budget bound them instead.
+
+The cost of the backtest is the sum of its provider calls: the runner sets
+the backtest ID as the current invocation of its own task.
 """
 
 from __future__ import annotations
@@ -28,6 +39,7 @@ import json
 import logging
 import sqlite3
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -43,7 +55,11 @@ from hagent_app.providers.errors import BudgetExceededError
 from hagent_app.providers.meter import current_invocation
 from hagent_app.router import store as invocations
 from hagent_app.router.models import NO_RULE_SOURCES, InvocationRequest
-from hagent_app.rules.spec import DecisionAction, RuleSpec
+from hagent_app.rules.spec import DecisionAction, PythonAction, RuleSpec
+from hagent_app.settings.model import (
+    DEFAULT_RULE_BACKTEST_CASES,
+    DEFAULT_RULE_BACKTEST_SECONDS,
+)
 from hagent_app.storage import Database
 
 _LOG = logging.getLogger(__name__)
@@ -168,10 +184,17 @@ class Backtester:
         db: Database,
         evaluator: DryRunEvaluator,
         config: BacktestConfig | None = None,
+        *,
+        script_limits: Callable[[], tuple[int, int]] | None = None,
     ) -> None:
         self._db = db
         self._evaluator = evaluator
         self.config = config or BacktestConfig()
+        # The case limit and the time budget of a python rule backtest
+        # (the settings). Without it the built-in defaults apply.
+        self.script_limits = script_limits or (
+            lambda: (DEFAULT_RULE_BACKTEST_CASES, DEFAULT_RULE_BACKTEST_SECONDS)
+        )
         self._running: set[str] = set()
 
     async def run(
@@ -200,11 +223,14 @@ class Backtester:
             raise BacktestError("invalid_rule", msg) from err
         config = self.config
         days = min(max(options.days or config.default_days, 1), config.max_days)
-        default = (
-            config.decision_cases
-            if isinstance(spec.action, DecisionAction)
-            else config.max_cases
-        )
+        seconds: float | None = None
+        if isinstance(spec.action, DecisionAction):
+            default = config.decision_cases
+        elif isinstance(spec.action, PythonAction):
+            default, budget = self.script_limits()
+            seconds = float(budget)
+        else:
+            default = config.max_cases
         limit = min(max(options.limit or default, 1), config.max_cases)
         if rule_id in self._running:
             msg = "a backtest of this rule runs already"
@@ -222,6 +248,7 @@ class Backtester:
                     days=days,
                     limit=limit,
                     live=options.live,
+                    seconds=seconds,
                 )
             )
         finally:
@@ -237,6 +264,7 @@ class Backtester:
         days: int,
         limit: int,
         live: bool,
+        seconds: float | None = None,
     ) -> dict[str, Any]:
         backtest_id = uuid.uuid4().hex
         current_invocation.set(backtest_id)
@@ -268,14 +296,18 @@ class Backtester:
                     self.config.max_cases,
                 )
             )
-            for item in past:
-                case = await self._evaluator.evaluate(
-                    agent, spec, item, run_id=backtest_id, live_decisions=live
-                )
-                cases.append(case)
-                totals.add(case)
-                if totals.matched >= limit:
-                    break
+            async with asyncio.timeout(seconds):
+                for item in past:
+                    case = await self._evaluator.evaluate(
+                        agent, spec, item, run_id=backtest_id, live_decisions=live
+                    )
+                    cases.append(case)
+                    totals.add(case)
+                    if totals.matched >= limit:
+                        break
+        except TimeoutError:
+            status = "time_limit"
+            error = f"the backtest reached its time budget of {seconds:g} s"
         except asyncio.CancelledError:
             status, error = "cancelled", "the backtest was cancelled"
             await asyncio.shield(

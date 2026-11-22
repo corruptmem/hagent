@@ -23,7 +23,8 @@ import json
 import math
 from collections.abc import Mapping
 from dataclasses import replace
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
 from hagent_app.rules.spec import (
@@ -106,6 +107,24 @@ def rule_limits(base: EffectiveLimits, action: PythonAction) -> EffectiveLimits:
     )
 
 
+def _json_default(value: Any) -> Any:
+    """The JSON form of the few non-JSON types that rule values hold.
+
+    A time becomes ISO 8601 text and a decimal a number. Any other type
+    raises ``TypeError``, so no object turns into its ``str`` text.
+    """
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if isinstance(value, Decimal):
+        number = float(value)
+        if not math.isfinite(number):
+            msg = f"{value} is not a finite number"
+            raise ValueError(msg)
+        return number
+    msg = f"a value of type {type(value).__name__} has no JSON form"
+    raise TypeError(msg)
+
+
 def script_input(
     *,
     source: str,
@@ -127,8 +146,10 @@ def script_input(
         "now": now.isoformat(),
     }
     try:
-        text = json.dumps(document, allow_nan=False, ensure_ascii=False, default=str)
-    except (ValueError, RecursionError) as err:
+        text = json.dumps(
+            document, allow_nan=False, ensure_ascii=False, default=_json_default
+        )
+    except (ValueError, TypeError, RecursionError) as err:
         msg = f"the input document has no JSON form: {err}"
         raise ScriptDeclined(msg) from err
     encoded = text.encode()

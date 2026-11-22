@@ -85,6 +85,9 @@ def _invocation_brief(row: sqlite3.Row) -> dict[str, Any]:
     data = {k: row[k] for k in row.keys() if k != "cost_pusd"}  # noqa: SIM118
     data["dry_run"] = bool(row["dry_run"])
     data["cost_usd"] = _usd(row["cost_pusd"])
+    # The decline reason can hold the end of a rule script's stderr.
+    if data.get("rule_detail") is not None:
+        data["rule_detail"] = redact(data["rule_detail"])
     return data
 
 

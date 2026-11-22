@@ -327,7 +327,9 @@ class RuleEngine:
         except Exception as err:
             _LOG.exception("rule %s v%d failed", rule.id, rule.version)
             cost = await self._cost(request.invocation_id) - before
-            return await self._failed(rule, f"{type(err).__name__}: {err}", cost=cost)
+            # The detail stays in the log: the record and the statistics
+            # get a generic text.
+            return await self._failed(rule, internal_error(err), cost=cost)
         cost = await self._cost(request.invocation_id) - before
         await self._store.record(
             rule.id,
@@ -515,6 +517,11 @@ class RuleEngine:
         return {
             q.name: answer_data(result.answers.get(q.name)) for q in action.questions
         }
+
+
+def internal_error(err: BaseException) -> str:
+    """The generic text of an unexpected error. The log has the detail."""
+    return f"internal error ({type(err).__name__}); the app log has the detail"
 
 
 def _json_value(value: Any) -> Any:

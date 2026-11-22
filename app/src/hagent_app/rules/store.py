@@ -546,6 +546,19 @@ def _rule_data(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
+def _redacted(text: str | None) -> str | None:
+    """The text with approval action IDs and tags replaced.
+
+    A decline reason can hold the end of a rule script's stderr.
+    """
+    if text is None:
+        return None
+    # Imported here: the scheduler imports the approvals and the tools.
+    from hagent_app.scheduler.redact import redact_text  # noqa: PLC0415
+
+    return redact_text(text)
+
+
 def _stats_data(row: sqlite3.Row) -> dict[str, Any]:
     cost = row["cost_pusd"] or 0
     return {
@@ -556,6 +569,6 @@ def _stats_data(row: sqlite3.Row) -> dict[str, Any]:
         "last_used_at": row["last_used_at"],
         "last_error": row["last_error"],
         "last_error_at": row["last_error_at"],
-        "last_decline": row["last_decline"],
+        "last_decline": _redacted(row["last_decline"]),
         "last_decline_at": row["last_decline_at"],
     }

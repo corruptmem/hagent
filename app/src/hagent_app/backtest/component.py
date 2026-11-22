@@ -112,6 +112,8 @@ class BacktestComponent:
         self.rules: RulesComponent | None = None
         self.turns: TurnRunner | None = None
         self.config = BacktestConfig()
+        # The python rule backtest limits of the settings (``app.py``).
+        self.script_limits: Callable[[], tuple[int, int]] | None = None
         self._backtester: Backtester | None = None
         self._trials: TrialRunner | None = None
         self._reader: AgentReader | None = None
@@ -145,7 +147,9 @@ class BacktestComponent:
             clock=rules.clock,
             render_seconds=rules_config.render_seconds,
         )
-        self._backtester = Backtester(ctx.db, evaluator, self.config)
+        self._backtester = Backtester(
+            ctx.db, evaluator, self.config, script_limits=self.script_limits
+        )
         self._trials = TrialRunner(
             ctx.db,
             lambda: self.turns,
