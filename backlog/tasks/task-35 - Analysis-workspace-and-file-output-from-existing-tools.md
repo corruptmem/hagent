@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-22 03:28'
-updated_date: '2026-11-22 04:02'
+updated_date: '2026-11-22 04:24'
 labels:
   - feature
 dependencies: []
@@ -44,6 +44,8 @@ Tools to cover: ha.get_history, ha.get_statistics, memory.search, memory.read_tu
 8. Management API: list, delete a file, clear the workspace; change events; docs/api.md.
 9. UI: Workspace tab in the agent view with help text; screenshots at 390 px and 1280 px, light and dark.
 10. docs/design.md; config.yaml backup_exclude for workspaces; merge impl2; mise run check.
+
+Review fixes (branch task-35-fix): M1 hard links and other devices refused in reads; L1 save_to_store binds approved content; L2 stale temp files removed and not counted; L3 entry limit (setting) and folders only after the quota check; L4 no write after agent delete; L5 chunked copy and invocation-ID tool-call query; N2 redaction of full turns and exports; N3 bound on read offset.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -65,6 +67,19 @@ Implementation (branch task-35):
 - Quota limit: the sandbox (TASK-36) writes outside these methods. The quota check counts those files, but cannot stop a sandbox write. TASK-36 needs its own size limit (for example a tmpfs size or a check after each run).
 
 Validation: mise run check passes (exit 0): lint, mypy, app 1532 tests, integration 43 + 10, frontend 200 tests. New app/tests/test_workspace.py (48 tests: path rules, symlinked file and folder, symlinked workspace root, FIFO, quota and parallel quota, output file content and summary, dry run, definition quota, export query on a real database, save_to_store and approval refs, API routes, delete event). test_tool_executor.py WORKSPACE_CASES: 33 out-of-scope cases. The main test now also asserts that no workspace file appears, changes or goes, and that nothing outside the workspace changes. Screenshots of the Workspace tab at 390 px and 1280 px, light and dark (headless Chrome, Vite dev server, stub API), checked by eye: the table scrolls inside TableWrap at 390 px.
+
+Review fixes (branch task-35-fix, commits 6270c90, 71bf55b, 2335f97):
+- M1: a read (workspace.read, read_all, copy, save_to_store) refuses a file with st_nlink != 1 or with another st_dev than the workspace folder (workspace_path). check(readable=True) applies the same rule in authorize. A write over a hard link and a delete of it stay permitted. Design 13.5 and section 19 state the rule.
+- L1: save_to_store reads the file in authorize. The request holds content_sha256 and content_chars. run writes the carried text. Prepared.recheck compares the SHA-256 after an accept and gives approval_stale on a change.
+- L2: regular .hagent-tmp-* files do not count in usage or listing. The next write removes them under the lock. WorkspacesComponent.start runs Workspaces.sweep. check_path refuses the prefix on every part. A folder or FIFO with the prefix still counts.
+- L3: new setting workspace_max_entries (100 to 1,000,000, default 10,000; key/value store, no migration). The usage walk stops at the limit. A write opens the existing folders, checks entries and quota, and only then creates the missing folders. Error code workspace_entries.
+- L4: Workspaces.remove marks the ID as removed under the lock. Workspaces.get refuses a removed ID (WorkspaceError not_found). An AgentWorkspace that a turn still holds fails with not_found and never creates the folder. Reads no longer create the folder.
+- L5: copy moves data in 1 MiB parts (pread and write) and copies at most the size that the quota check saw. The export tool-call query reads only the selected invocation IDs, in batches of 500.
+- N2: memory.read_turn output files and memory.export_invocations pass scheduler.redact.redact and then ToolEnv.manage.redact (link secret, API keys) before encoding.
+- N3: workspace.read offset is at most MAX_QUOTA_BYTES (100,000 MiB).
+- Interface changes for task-36: AgentWorkspace and Workspaces take new keyword-only arguments (max_entries, is_removed) with defaults. Workspaces.get raises WorkspaceError(not_found) for a deleted agent. New codes workspace_entries; new methods sweep(); check() takes readable. The listing has max_entries.
+- Open notes (not fixed): N1 backup_exclude patterns need a check on a test install. N4 knowledge.read output_file accepts any extension: task-36 must never run a workspace file because of its name. N5 sandbox writes bypass the quota lock: task-36 needs its own size limit. A sandbox bind mount of a folder inside the workspace could still make rmtree (delete, clear) remove content of the mount source; the read rule covers reads only. task-36 should keep mounts out of the app mount namespace.
+Validation: mise run check passes (exit 0): app 1551 tests (19 new in test_workspace.py), integration 43 + 10, frontend 200.
 <!-- SECTION:NOTES:END -->
 
 ## Comments
