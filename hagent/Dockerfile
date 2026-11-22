@@ -24,7 +24,26 @@ RUN npm run build
 # --- Stage 2: uv ---------------------------------------------------------
 FROM ghcr.io/astral-sh/uv:0.13.0 AS uv
 
-# --- Stage 3: the app ----------------------------------------------------
+# --- Stage 3: the sandbox root file system ---------------------------------
+# A separate read-only tree for the code sandbox (design section 19.1):
+# Debian trixie with bash, coreutils, Python 3, pandas, numpy and scipy from
+# the Debian archive. The app copies it to /opt/sandbox-root. Sandboxed
+# code sees only this tree and its own workspace.
+FROM debian:trixie-slim AS sandbox-root
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        bash coreutils python3 python3-numpy python3-pandas python3-scipy \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /var/log/* \
+        /usr/share/doc /usr/share/man /usr/share/locale \
+    # Mount points for bwrap. The tree is read-only at run time, and the
+    # sandbox user cannot create them.
+    && mkdir -p /workspace /proc /dev /tmp \
+    # No account data from the image is needed in the sandbox.
+    && printf 'root:x:0:0::/:/usr/sbin/nologin\nsandbox:x:1000:1000::/tmp:/bin/bash\n' > /etc/passwd \
+    && printf 'root:x:0:\nsandbox:x:1000:\n' > /etc/group
+
+# --- Stage 4: the app ----------------------------------------------------
 FROM ${BUILD_FROM}
 
 ARG PYTHON_VERSION=3.14.8
@@ -40,6 +59,14 @@ ENV UV_PYTHON_INSTALL_DIR=/opt/python \
     PYTHONUNBUFFERED=1
 
 COPY --from=uv /uv /usr/local/bin/uv
+
+# The code sandbox: bwrap (bubblewrap) and util-linux (setpriv, prlimit,
+# choom) start each run. hagent/apparmor.txt lets only /usr/bin/bwrap make
+# a user namespace and mount.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends bubblewrap util-linux \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=sandbox-root / /opt/sandbox-root/
 
 RUN uv python install "${PYTHON_VERSION}"
 

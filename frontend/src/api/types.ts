@@ -88,6 +88,7 @@ export interface AgentDefinition {
     memory: boolean;
     manage: boolean;
     workspace: boolean;
+    sandbox: boolean;
     ha: { level: HaLevel; scope: HaScope; services: string[] };
   };
   knowledge: KnowledgeAttachment[];
@@ -118,6 +119,28 @@ export interface AgentDefinition {
     threshold_chars: number | null;
     retention_days: number | null;
   };
+  /** Each null: the sandbox_limits setting, else the built-in default. */
+  sandbox: SandboxLimits<number | null>;
+}
+
+/** The limits of the code sandbox (design section 19.1). */
+export interface SandboxLimits<T = number> {
+  cpu_seconds: T;
+  wall_seconds: T;
+  memory_mb: T;
+  processes: T;
+  output_kb: T;
+  runs_per_turn: T;
+}
+
+/** GET api/sandbox: the start-up probe and the default limits. */
+export interface SandboxStatus {
+  available: boolean;
+  reason: string | null;
+  checked_at: string | null;
+  mode: "isolated_uid" | "same_uid";
+  rootfs: string;
+  limits: SandboxLimits;
 }
 
 // The review prompt and the summary instructions (docs/api.md, "Prompts").
@@ -395,6 +418,7 @@ export interface SettingValues {
   tool_result_threshold_chars: number | null;
   tool_result_retention_days: number | null;
   workspace_max_entries: number | null;
+  sandbox_limits: SandboxLimits<number | null> | null;
 }
 
 /** One entry of an agent workspace (docs/api.md, "Workspaces"). */

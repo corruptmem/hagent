@@ -76,6 +76,29 @@ If HA shows no discovery, add the integration by hand: Settings > Devices
 The app options (Configuration tab) hold defaults only. `hagent/DOCS.md`
 lists them.
 
+### Code sandbox and its privileges
+
+Agents with the `sandbox` tool group run bash and Python code in a sandbox.
+A sandbox is a set of Linux namespaces with its own file system view. bwrap
+(bubblewrap) makes one for each run, inside the app container. The sandbox
+has no network and sees only the workspace of its agent and a read-only
+tree with bash, Python, pandas, numpy and scipy. Each workspace runs as its
+own Linux user. Design section 19.1 (`docs/design.md`) describes it.
+
+The app asks for no extra Supervisor privileges. `hagent/config.yaml` has
+no `privileged`, `full_access` or `apparmor: false` key. The app ships its
+own AppArmor profile, `hagent/apparmor.txt`. AppArmor is a Linux security
+module that limits what a process can do. The profile keeps the Docker
+default rules for the app. It lets only `/usr/bin/bwrap` create a user
+namespace and mount file systems inside it. With the profile, the security
+rating of the app goes from 7 to 8.
+
+The sandbox needs a kernel that allows unprivileged user namespaces. HA OS
+2026.11 allows them. At start, the app runs one test command in the
+sandbox. The Settings page shows the result. If the sandbox does not work,
+the page and the error of `sandbox.run` say why. Other parts of the app
+work without the sandbox.
+
 ### Backups
 
 HA backups include the data folder of the app (`/data`). It holds the

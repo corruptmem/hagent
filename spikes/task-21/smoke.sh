@@ -15,6 +15,13 @@
 #  7. Restart the app container and check that the data stays.
 #  8. Stop the app and check the clean exit.
 #
+# The code sandbox (task-36) needs the app AppArmor profile
+# (hagent/apparmor.txt), as on HA OS. On a host with AppArmor, the script
+# loads it with "sudo apparmor_parser" and removes it at the end. The app
+# container gets the security options of the Supervisor: seccomp=unconfined
+# and apparmor=hagent. The sandbox step runs "python -m hagent_app.sandbox"
+# in the app container: the probe, the isolation checks and one pandas run.
+#
 # Usage: spikes/task-21/smoke.sh   (needs Docker; no live HA, no API keys)
 # Set KEEP=1 to keep the containers and the volume for inspection.
 set -euo pipefail
@@ -27,12 +34,16 @@ volume="hagent-smoke-data"
 network="hagent-smoke-net"
 subnet="${SMOKE_SUBNET:-172.29.250.0/24}"
 work="$(mktemp -d)"
+profile_loaded=0
 
 cleanup() {
   if [[ "${KEEP:-0}" != "1" ]]; then
     docker rm -f "${app}" "${ha}" >/dev/null 2>&1 || true
     docker volume rm "${volume}" >/dev/null 2>&1 || true
     docker network rm "${network}" >/dev/null 2>&1 || true
+  fi
+  if [[ "${profile_loaded}" == "1" ]]; then
+    sudo apparmor_parser -R "${root}/hagent/apparmor.txt" >/dev/null 2>&1 || true
   fi
   rm -rf "${work}"
 }
@@ -83,6 +94,23 @@ docker run --rm -i -v "${volume}:/data" --entrypoint sh "${image}" \
  "ingress": {"allowed_addresses": ["${subnet}"]}}
 JSON
 
+step "AppArmor profile of the app"
+# The Supervisor runs every app with seccomp=unconfined, and with the app
+# profile when the app ships apparmor.txt.
+security=(--security-opt seccomp=unconfined)
+if [[ -d /sys/kernel/security/apparmor ]]; then
+  if ! sudo -n true 2>/dev/null; then
+    echo "FAIL the host has AppArmor: run 'sudo -v' first, so that the script can load hagent/apparmor.txt"
+    exit 1
+  fi
+  sudo apparmor_parser -r -W "${root}/hagent/apparmor.txt"
+  profile_loaded=1
+  security+=(--security-opt apparmor=hagent)
+  echo "PASS loaded the hagent profile"
+else
+  echo "PASS the host has no AppArmor; the sandbox runs without the profile"
+fi
+
 step "start the app (s6)"
 # SUPERVISOR_TOKEN is the token variable that the Supervisor sets. FakeHA
 # accepts "test-token". HAGENT_HA_URL replaces ws://supervisor/core/websocket.
@@ -90,6 +118,7 @@ docker run -d --name "${app}" --platform linux/amd64 --network "${network}" \
   -e SUPERVISOR_TOKEN=test-token \
   -e "HAGENT_HA_URL=ws://${ha}:8123/api/websocket" \
   -e TZ=UTC \
+  "${security[@]}" --tmpfs /dev/shm --oom-score-adj 200 \
   -v "${volume}:/data" "${image}" >/dev/null
 wait_log "connected to HA"
 wait_log "started"
@@ -138,6 +167,23 @@ if docker logs "${app}" 2>&1 | grep -q "sqlite-vec is not available"; then
   fail "the app did not load sqlite-vec"
 fi
 echo "PASS the app log has no sqlite-vec warning"
+
+step "code sandbox"
+# The image growth: the layer that copies the sandbox root file system.
+layer="$(docker history --no-trunc --format '{{.Size}} {{.CreatedBy}}' "${image}" \
+  | grep -m1 'sandbox-root' | cut -d' ' -f1)"
+root_size="$(docker exec "${app}" du -sm /opt/sandbox-root | cut -f1)"
+echo "sandbox root file system ${root_size} MiB (image layer ${layer})"
+wait_log "the code sandbox works"
+docker exec "${app}" python -m hagent_app.sandbox >"${work}/sandbox.json" \
+  || { cat "${work}/sandbox.json"; fail "sandbox checks"; }
+python3 - "${work}/sandbox.json" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1]))
+for name, check in data["checks"].items():
+    print(f"PASS {name}: {check['detail']}")
+print(f"PASS science: {data['science']['detail'].strip()} ({data['science']['seconds']} s)")
+PY
 
 step "UI, API and link"
 docker exec -e "PROBE_HOST=${app}" "${ha}" python /smoke/bin/probe.py || fail "probe"

@@ -86,6 +86,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         RouterComponent,
     )
     from hagent_app.rules import RulesComponent  # noqa: PLC0415 - import cycle
+    from hagent_app.sandbox import SandboxComponent  # noqa: PLC0415 - import cycle
     from hagent_app.scheduler import SchedulerComponent  # noqa: PLC0415 - import cycle
     from hagent_app.settings import SettingsComponent  # noqa: PLC0415 - import cycle
     from hagent_app.turns import TurnsComponent  # noqa: PLC0415 - import cycle
@@ -124,6 +125,11 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     )
     tools.workspaces = workspaces.handle
     http.add_routes(workspaces.routes())
+    # The code sandbox (task-36). It runs the probe at start. The sandbox
+    # tool group runs code in the workspace of the agent.
+    sandbox = SandboxComponent(settings_limits=settings.sandbox_limits)
+    tools.sandbox = sandbox.handle
+    http.add_routes(sandbox.routes())
     knowledge = KnowledgeComponent(
         http.events, providers=providers, registry=tools.registry_handle
     )
@@ -226,6 +232,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         agents,
         approvals,
         workspaces,
+        sandbox,
         tools,
         knowledge,
         builtin,

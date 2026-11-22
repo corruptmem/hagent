@@ -117,6 +117,7 @@ every default value.
 | `tools.memory` | true or false | `true` | |
 | `tools.manage` | true or false | `false` | Read and change the management data of the whole installation (design section 8): agents (also this one), rules, schedules and subscriptions of any agent, knowledge stores and files, and the settings except API keys. The `ha` level does not limit it. |
 | `tools.workspace` | true or false | `false` | The workspace tools and the `output_file` argument of the data tools (see "Workspaces"). |
+| `tools.sandbox` | true or false | `false` | `sandbox.run`: bash and Python code in the isolated sandbox (see "Code sandbox"). It needs `tools.workspace`. |
 | `tools.ha.level` | `none`, `read`, `control` or `admin` | `none` | |
 | `tools.ha.scope` | scope | empty | See "HA scope". |
 | `tools.ha.services` | list of service names | `[]` | Only for `control`. |
@@ -146,6 +147,12 @@ every default value.
 | `tool_results.summaries` | true or false | `true` | Automatic summaries of large tool results (see "Large tool results"). `false`: the model receives each result in full, up to the hard limit. |
 | `tool_results.threshold_chars` | integer or `null` | `null` | 500 to 1,000,000. A tool result larger than this many characters gets a summary and a result file. `null` uses `tool_result_threshold_chars` of the settings. The hard limit caps it. |
 | `tool_results.retention_days` | integer or `null` | `null` | 1 to 365. The app deletes result files of turns older than this. `null` uses `tool_result_retention_days` of the settings. |
+| `sandbox.cpu_seconds` | integer or `null` | `null` | 1 to 3600. The CPU time of one sandbox run. |
+| `sandbox.wall_seconds` | integer or `null` | `null` | 1 to 3600. The clock time of one sandbox run. |
+| `sandbox.memory_mb` | integer or `null` | `null` | 64 to 65,536. The address space of each sandbox process in MiB. |
+| `sandbox.processes` | integer or `null` | `null` | 1 to 1024. The processes of the workspace at one time. |
+| `sandbox.output_kb` | integer or `null` | `null` | 1 to 10,240. The output of stdout and of stderr that the app reads, in KiB. |
+| `sandbox.runs_per_turn` | integer or `null` | `null` | 1 to 100. The sandbox runs in one agent turn. Each `null` in `sandbox` uses `sandbox_limits` of the settings, or else the built-in default (see "Code sandbox"). |
 
 Formats:
 
@@ -996,6 +1003,101 @@ without the `workspace` tool group gets the file too, and the header says
 that it cannot read it. `output_file` (see above) is different: the agent
 chooses the path and the format, and the data never goes into the prompt.
 
+## Code sandbox
+
+Design section 19.1 describes the sandbox. Terms:
+
+- **Sandbox**: a set of Linux namespaces with its own file system view.
+  bwrap (bubblewrap) makes it for each run.
+- **Sandbox root file system**: the read-only tree at `/opt/sandbox-root`
+  in the app image. It holds bash, coreutils, Python 3, pandas, numpy and
+  scipy.
+- **Probe**: one tiny command that the app runs in the sandbox at start.
+  Its result tells whether the sandbox works on this system.
+
+### Sandbox status
+
+`GET api/sandbox` returns the result of the last probe and the default
+limits:
+
+```json
+{
+  "available": true,
+  "reason": null,
+  "checked_at": "2026-11-22T04:00:00+00:00",
+  "mode": "isolated_uid",
+  "rootfs": "/opt/sandbox-root",
+  "limits": {"cpu_seconds": 30, "wall_seconds": 60, "memory_mb": 1024,
+             "processes": 64, "output_kb": 32, "runs_per_turn": 10}
+}
+```
+
+`reason` says why the sandbox does not work, for example a missing program
+or a bwrap error. `mode` is `isolated_uid` when the app runs as root and
+each workspace has its own user, or `same_uid` in a development run
+without root. `limits` holds the `sandbox_limits` setting, with the
+built-in default for each value that the setting does not set.
+
+`POST api/sandbox/probe` runs the probe again and returns the same object.
+
+### `sandbox.run`
+
+The `sandbox` tool group has one tool. The scope is the workspace of the
+invocation agent.
+
+| Argument | Value | Notes |
+|---|---|---|
+| `language` | `bash` or `python` | |
+| `code` | text | 1 to 100,000 characters, not blank. |
+
+The tool writes (a test invocation runs no code) and the audit log records
+each permitted run with its code and limits. Approval rules for `sandbox`,
+`sandbox.*` and `sandbox.run` apply. The check, in order: the
+`workspace` tool group (`workspace_off`), the runs of the turn
+(`sandbox_run_limit`), the probe (`unavailable`, with the probe reason),
+and the quota (`workspace_quota`).
+
+The result:
+
+```json
+{
+  "exit_code": 0,
+  "stdout": "rows 3\n",
+  "stderr": "",
+  "stdout_bytes": 7,
+  "stderr_bytes": 0,
+  "stdout_truncated": false,
+  "stderr_truncated": false,
+  "seconds": 0.452,
+  "limit": null,
+  "changed": {"created": [{"path": "out/plot.png", "kind": "file",
+                           "size": 20811}],
+              "modified": [], "deleted": [], "truncated": false},
+  "used_bytes": 51234,
+  "quota_bytes": 104857600,
+  "notes": []
+}
+```
+
+`exit_code` is 128 plus the signal number when a signal stopped the code.
+`limit` names the limit that stopped the run, or is `null`:
+
+| `limit` | Cause |
+|---|---|
+| `cpu_time` | The CPU time limit. |
+| `wall_time` | The wall time limit. The app stops every process of the run. |
+| `output` | More output than the output limit. The app stops the run. |
+| `memory` | An allocation failed at the memory limit (from the error text). |
+| `processes` | A fork failed at the process limit (from the error text). |
+| `file_size` | A file reached the free quota (from the error text). |
+| `workspace_quota` | The workspace passed its quota during or after the run. |
+| `workspace_entries` | The workspace passed its entry limit during or after the run. |
+| `killed` | The kernel stopped the run, for example the OOM killer. |
+
+After a run that passes the quota or the entry limit, the files stay, and
+`notes` says so. New runs and tool writes then fail until the agent
+deletes files. The changed-file lists hold at most 200 entries each.
+
 ## HA catalogue
 
 `GET api/ha/catalog`
@@ -1363,7 +1465,8 @@ The app never writes a key to the log.
     "workspace_quota_mb": null,
     "tool_result_threshold_chars": null,
     "tool_result_retention_days": null,
-    "workspace_max_entries": null
+    "workspace_max_entries": null,
+    "sandbox_limits": null
   },
   "defaults": {
     "installation_daily_budget_usd": 5.0,
@@ -1380,7 +1483,10 @@ The app never writes a key to the log.
     "workspace_quota_mb": 100,
     "tool_result_threshold_chars": 4000,
     "tool_result_retention_days": 7,
-    "workspace_max_entries": 10000
+    "workspace_max_entries": 10000,
+    "sandbox_limits": {"cpu_seconds": 30, "wall_seconds": 60,
+                       "memory_mb": 1024, "processes": 64,
+                       "output_kb": 32, "runs_per_turn": 10}
   },
   "built_in_decision_models": [
     {"provider": "openai", "model": "gpt-6-luna"}
@@ -1414,6 +1520,7 @@ The settings:
 | `tool_result_retention_days` | The default retention of result files of large tool results in days, 1 to 365. It applies to an agent whose definition has `tool_results.retention_days` set to `null`. The default is 7. |
 | `tool_result_threshold_chars` | The default summary threshold of large tool results in characters, 500 to 1,000,000. It applies to an agent whose definition has `tool_results.threshold_chars` set to `null`. The hard limit caps it. The default is 4,000 (see "Large tool results"). |
 | `workspace_max_entries` | The most entries (files, folders and other entries) of one agent workspace, 100 to 1,000,000. The default is 10,000. |
+| `sandbox_limits` | The default limits of the code sandbox, as an object with `cpu_seconds`, `wall_seconds`, `memory_mb`, `processes`, `output_kb` and `runs_per_turn` (ranges as in the definition). A field that is `null` or missing uses the built-in default. A definition value wins (see "Code sandbox"). |
 
 A change takes effect for the next call. It needs no restart.
 

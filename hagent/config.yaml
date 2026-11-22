@@ -3,6 +3,11 @@
 # refuses them). Defaults that matter here:
 # - ingress_port: 8099, the port of the app HTTP server.
 # - startup: application, boot: auto.
+# - apparmor: true. The app ships apparmor.txt (task-36). The Supervisor
+#   loads it and starts the app with it. It keeps the Docker default rules
+#   and lets only /usr/bin/bwrap (the code sandbox) create a user namespace
+#   and mount. The sandbox needs no other privilege: no "privileged", no
+#   "full_access" (spikes/task-34/README.md, design section 19.1).
 name: hagent
 version: "0.2.0"
 slug: hagent

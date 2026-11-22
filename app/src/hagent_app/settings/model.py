@@ -28,6 +28,7 @@ from pydantic import (
     model_validator,
 )
 
+from hagent_app.agents.definition import SandboxLimits
 from hagent_app.agents.prompts import MAX_PROMPT_CHARS
 from hagent_app.providers.cache import CacheLifetime, RequestForm, entry_from_data
 
@@ -44,6 +45,16 @@ DEFAULT_TOOL_RESULT_THRESHOLD_CHARS = 4_000
 DEFAULT_TOOL_RESULT_RETENTION_DAYS = 7
 # The default limit of entries (files and folders) in one agent workspace.
 DEFAULT_WORKSPACE_MAX_ENTRIES = 10_000
+# The built-in limits of the code sandbox (design section 19.1). The
+# ``sandbox_limits`` setting and the agent definition replace each one.
+DEFAULT_SANDBOX_LIMITS: dict[str, int] = {
+    "cpu_seconds": 30,
+    "wall_seconds": 60,
+    "memory_mb": 1024,
+    "processes": 64,
+    "output_kb": 32,
+    "runs_per_turn": 10,
+}
 
 # The names of the settings in SettingsPatch, in display order.
 SETTING_NAMES = (
@@ -61,6 +72,7 @@ SETTING_NAMES = (
     "tool_result_threshold_chars",
     "tool_result_retention_days",
     "workspace_max_entries",
+    "sandbox_limits",
 )
 
 Usd = Annotated[float, Field(ge=0, le=10000, allow_inf_nan=False)]
@@ -189,6 +201,9 @@ class SettingsPatch(_Strict):
     )
     workspace_max_entries: Annotated[int, Field(ge=100, le=1_000_000)] | None = None
     tool_result_retention_days: Annotated[int, Field(ge=1, le=365)] | None = None
+    # The default limits of the code sandbox (design section 19.1). Each
+    # field of the object can be null: the built-in default applies.
+    sandbox_limits: SandboxLimits | None = None
 
     @model_validator(mode="after")
     def _check(self) -> SettingsPatch:

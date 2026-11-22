@@ -145,6 +145,7 @@ async def test_default_components_serve_the_api(
         "agents",
         "approvals",
         "workspaces",
+        "sandbox",
         "tools",
         "knowledge",
         "builtin",

@@ -661,6 +661,22 @@ WORKSPACE_CASES = [
     ),
 ]
 
+SB = {"tools__workspace": True, "tools__sandbox": True}
+RUN = {"language": "bash", "code": "cat /data/options.json"}
+# Task-36: sandbox.run. A denied call starts no sandbox (FakeSandbox records
+# every run in store_calls) and writes no workspace file.
+SANDBOX_CASES = [
+    Case("sandbox.run", RUN, "tool_off"),
+    Case("sandbox.run", RUN, "tool_off", WS),
+    Case("sandbox.run", {**RUN, "workspace": "/data"}, "invalid_arguments", SB),
+    Case("sandbox.run", {**RUN, "agent_id": "<other agent>"}, "invalid_arguments", SB),
+    Case("sandbox.run", {"language": "perl", "code": "1"}, "invalid_arguments", SB),
+    Case("sandbox.run", {"language": "bash", "code": "  "}, "invalid_arguments", SB),
+    Case("sandbox.run", RUN, "sandbox_run_limit", SB, setup="sandbox_runs_used"),
+    Case("sandbox.run", RUN, "unavailable", SB, setup="sandbox_unavailable"),
+    Case("sandbox.run", RUN, "workspace_quota", SB, setup="workspace_full"),
+]
+
 CASES = [
     # ha
     Case("ha.get_state", {"entity_id": "light.kitchen"}, "out_of_scope", READ_HALL),
@@ -899,6 +915,7 @@ CASES = [
     Case("ha.run_anything", {}, "unknown_tool"),
     *REVIEW_8_CASES,
     *WORKSPACE_CASES,
+    *SANDBOX_CASES,
 ]
 
 
@@ -1006,7 +1023,20 @@ async def _agent_for(h: Harness, case: Case) -> Agent:
         h.agent_state.owners["s1"] = agent.id
     if case.setup == "symlink":
         _plant_symlink(h, agent)
+    _sandbox_setup(h, case, agent)
     return agent
+
+
+def _sandbox_setup(h: Harness, case: Case, agent: Agent) -> None:
+    if case.setup == "sandbox_runs_used":
+        h.sandbox.counts["inv-1"] = 10
+    if case.setup == "sandbox_unavailable":
+        h.sandbox.available = False
+    if case.setup == "workspace_full":
+        assert h.workspaces is not None
+        root = h.workspaces.base / agent.id
+        root.mkdir(parents=True, exist_ok=True)
+        (root / "big.bin").write_bytes(b"x" * (1024 * 1024))
 
 
 def _resolve_args(agent: Agent, args: dict[str, Any]) -> dict[str, Any]:
@@ -1553,3 +1583,53 @@ async def test_check_failure_is_logged_and_audited(
     [entry] = await h.audit.entries(agent.id)
     assert entry.decision == "denied"
     assert entry.reason_code == "check_failed"
+
+
+# ------------------------------------------------------------ task-36
+
+
+async def test_sandbox_run_uses_the_invocation_agent_and_is_audited(
+    h: Harness,
+) -> None:
+    agent = await h.agent(**SB)
+    result = await h.call(agent, "sandbox.run", {"language": "python", "code": "1"})
+    assert result.ok, result.error
+    assert h.sandbox.calls == [("sandbox.run", agent.id, "python", "1")]
+    [entry] = await h.audit.entries(agent.id)
+    assert entry.tool == "sandbox.run"
+    assert entry.decision == "allowed"
+    assert entry.request is not None
+    assert entry.request["code"] == "1"
+    assert entry.request["limits"]["runs_per_turn"] == 10
+
+
+async def test_sandbox_run_in_a_test_invocation_runs_no_code(h: Harness) -> None:
+    agent = await h.agent(**SB)
+    result = await h.call(agent, "sandbox.run", RUN, dry_run=True)
+    assert result.ok
+    assert result.data["dry_run"] is True
+    assert h.sandbox.calls == []
+
+
+@pytest.mark.parametrize("ref", ["sandbox", "sandbox.run", "sandbox.*"])
+async def test_sandbox_run_follows_the_approval_rules(tmp_path: Path, ref: str) -> None:
+    gate = RecordingGate(answer=False)
+    async with harness(tmp_path, approval=gate) as h:
+        agent = await h.agent(**SB, approval__tools=[ref])
+        result = await h.call(agent, "sandbox.run", RUN)
+        assert result.error_code == "approval_rejected"
+        assert gate.requests == ["sandbox.run"]
+        assert h.sandbox.calls == []
+        gate.answer = True
+        result = await h.call(agent, "sandbox.run", RUN)
+        assert result.ok
+        assert len(h.sandbox.calls) == 1
+
+
+async def test_sandbox_run_counts_runs_per_turn(h: Harness) -> None:
+    agent = await h.agent(**SB, sandbox__runs_per_turn=2)
+    for _ in range(2):
+        assert (await h.call(agent, "sandbox.run", RUN)).ok
+    result = await h.call(agent, "sandbox.run", RUN)
+    assert result.error_code == "sandbox_run_limit"
+    assert len(h.sandbox.calls) == 2

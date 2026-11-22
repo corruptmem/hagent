@@ -2,6 +2,7 @@ import { appUrl } from "../base";
 import type {
   CacheLifetimeTable,
   WorkspaceListing,
+  SandboxStatus,
   Agent,
   AgentDefaults,
   AgentResetDefaults,
@@ -154,6 +155,8 @@ export interface StoreChange {
 }
 
 export const api = {
+  getSandbox: () => request<SandboxStatus>("GET", "api/sandbox"),
+  probeSandbox: () => request<SandboxStatus>("POST", "api/sandbox/probe"),
   getWorkspace: (id: string) =>
     request<WorkspaceListing>("GET", `${agentPath(id)}/workspace`),
   deleteWorkspaceFile: (id: string, path: string) =>

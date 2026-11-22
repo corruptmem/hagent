@@ -143,6 +143,7 @@ function settings(): SettingsResponse {
     tool_result_threshold_chars: null,
     tool_result_retention_days: null,
     workspace_max_entries: null,
+    sandbox_limits: null,
   };
   return {
     keys: {
@@ -185,6 +186,14 @@ function settings(): SettingsResponse {
       tool_result_threshold_chars: 4000,
       tool_result_retention_days: 7,
       workspace_max_entries: 10000,
+      sandbox_limits: {
+        cpu_seconds: 30,
+        wall_seconds: 60,
+        memory_mb: 1024,
+        processes: 64,
+        output_kb: 32,
+        runs_per_turn: 10,
+      },
     },
     built_in_decision_models: [{ provider: "openai", model: "gpt-6-luna" }],
   };

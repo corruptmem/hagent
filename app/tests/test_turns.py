@@ -1046,6 +1046,32 @@ async def test_out_of_scope_tool_call_never_reaches_ha(h: Harness) -> None:
     assert entry.invocation_id == result.turn_id
 
 
+async def test_sandbox_run_is_a_tool_call_in_the_trace(h: Harness) -> None:
+    # Task-36: a sandbox run counts as a tool call, is in the trace with its
+    # audit row, and the audit row names the turn.
+    agent = await make_agent(h, tools__workspace=True, tools__sandbox=True)
+    chat = Script(
+        replies=[
+            tool("sandbox.run", {"language": "bash", "code": "ls"}),
+            text("done"),
+        ]
+    )
+    h.reset()
+    result = await runner(h, Models(chat)).run_turn(agent, TurnInput("invoke"))
+    assert result.ok
+    assert h.sandbox.calls == [("sandbox.run", agent.id, "bash", "ls")]
+    assert h.sandbox.counts == {result.turn_id: 1}
+    record = await TurnHistory(h.db).get(result.turn_id)
+    assert record is not None
+    [call] = record.tool_call_records
+    assert call.tool == "sandbox.run"
+    assert call.ok
+    assert call.audit_id is not None
+    [entry] = await h.audit.entries(agent.id)
+    assert entry.tool == "sandbox.run"
+    assert entry.invocation_id == result.turn_id
+
+
 async def test_budget_failure_is_reported_to_the_router(h: Harness) -> None:
     agent = await make_agent(h)
 

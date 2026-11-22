@@ -636,6 +636,19 @@ class AgentWorkspace:
     # ------------------------------------------------------------ public
 
     @property
+    def lock(self) -> asyncio.Lock:
+        """The per-agent lock of the quota check and the writes.
+
+        The sandbox (task-36) holds it for a whole run, so that a tool
+        write and sandbox code never change the folder at the same time.
+        """
+        return self._lock
+
+    def changed(self) -> None:
+        """Tell the listeners that the folder changed (after a sandbox run)."""
+        self._changed()
+
+    @property
     def workspace(self) -> Workspace:
         """The folder as a ``pydantic_ai`` workspace (task-36, task-37).
 

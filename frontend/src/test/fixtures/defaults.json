@@ -39,7 +39,8 @@
         "services": []
       },
       "manage": false,
-      "workspace": false
+      "workspace": false,
+      "sandbox": false
     },
     "knowledge": [],
     "retrieval": {
@@ -88,6 +89,14 @@
       "summaries": true,
       "threshold_chars": null,
       "retention_days": null
+    },
+    "sandbox": {
+      "cpu_seconds": null,
+      "wall_seconds": null,
+      "memory_mb": null,
+      "processes": null,
+      "output_kb": null,
+      "runs_per_turn": null
     }
   },
   "prompts": {

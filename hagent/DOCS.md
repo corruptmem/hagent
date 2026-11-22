@@ -39,6 +39,30 @@ Settings page replaces the option. The options are defaults only.
 | `link.discovery` | Send the link address to the Supervisor, so that HA offers the integration set-up. |
 | `link.host` | Optional. The host name that the integration connects to. The default is the host name of the app container (`local-hagent` for a local app). |
 
+## Code sandbox
+
+Agents with the `sandbox` tool group run bash and Python code in an
+isolated sandbox. Turn the group on in the agent definition, with the
+`workspace` group. The sandbox:
+
+- has no network: no HA, no Supervisor and no internet;
+- sees only the workspace of its agent (read and write) and a read-only
+  tree with bash, coreutils, Python, pandas, numpy and scipy;
+- cannot see `/data`, other workspaces, the app files or the app
+  environment;
+- runs as a separate Linux user for each workspace, with no capabilities.
+
+Limits apply to each run: CPU time, wall time, memory, processes, output,
+and runs per agent turn. The Settings page sets the defaults, and an agent
+definition can set its own values. Files that the code writes count towards
+the workspace quota. A run that passes the quota keeps its files, and new
+runs and writes fail until the agent deletes files.
+
+The app ships an AppArmor profile (`apparmor.txt`). It lets only the
+sandbox program (bwrap) create a user namespace. The app needs no extra
+privileges. At start, the app checks that the sandbox works. The Settings
+page shows the result and the reason of a failure.
+
 ## Data and backups
 
 The app keeps all data in `/data`: the SQLite database `hagent.db`, the
