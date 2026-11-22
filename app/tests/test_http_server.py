@@ -152,8 +152,10 @@ async def test_default_components_serve_the_api(
         "router",
         "scheduler",
         "inspect",
+        "chat",
         "link",
         "ha_catalog",
+        "manage",
         "ui",
         "http",
     ]

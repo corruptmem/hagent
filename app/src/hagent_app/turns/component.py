@@ -9,6 +9,7 @@ from pydantic_ai.models import Model
 
 from hagent_app.agents.definition import ModelRef
 from hagent_app.agents.models import Agent
+from hagent_app.agents.prompts import PromptSettings
 from hagent_app.tools import StateView, ToolsComponent
 from hagent_app.turns.config import TurnsConfig
 from hagent_app.turns.epochs import EpochChange, ReviewQueue
@@ -62,6 +63,9 @@ class TurnsComponent:
         tools.history = self.history
         self.knowledge_context: KnowledgeContextSource | None = None
         self.review_queue: ReviewQueue | None = None
+        # The stored prompt texts of the settings (task-26). The epoch
+        # summary reads the summary instructions through it.
+        self.prompt_settings: PromptSettings | None = None
         self._runner: TurnRunner | None = None
 
     def _chat_model(
@@ -117,6 +121,7 @@ class TurnsComponent:
             config,
             self.knowledge_context,
         )
+        self._runner.epochs.prompt_settings = self.prompt_settings
 
     async def stop(self) -> None:
         """Stop the background work and release the database."""

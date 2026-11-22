@@ -4,11 +4,13 @@ import type {
   AgentDefinition,
   CacheLifetimeTable,
   Catalog,
+  Prompts,
   VersionSummary,
 } from "../api/types";
 import defaults from "./fixtures/defaults.json";
 
 export const DEFAULTS = defaults.definition as AgentDefinition;
+export const PROMPTS = defaults.prompts as Prompts;
 export const AGENT_ID = "a".repeat(32);
 export const STORE_ID = "b".repeat(32);
 
@@ -40,6 +42,7 @@ export function makeAgent(change: Partial<Agent> = {}): Agent {
         { store_id: STORE_ID, access: "read_write", inject_main: true },
       ],
     },
+    prompts: PROMPTS,
     ...change,
   };
 }
@@ -156,11 +159,16 @@ export function fakeApi(handler: Handler = () => undefined, base = "") {
           body: { agents: [{ ...agent, definition: undefined }] },
         };
       case "GET /api/agents/defaults":
-        return { status: 200, body: { definition: DEFAULTS } };
+        return { status: 200, body: defaults };
       case "GET /api/agents/cache-lifetimes":
         return { status: 200, body: CACHE_LIFETIMES };
       case `GET /api/agents/${AGENT_ID}`:
         return { status: 200, body: agent };
+      case `GET /api/agents/${AGENT_ID}/defaults`:
+        return {
+          status: 200,
+          body: { definition: agent.definition, builtin: false },
+        };
       case `GET /api/agents/${AGENT_ID}/versions`:
         return { status: 200, body: { versions: VERSIONS } };
       case "GET /api/ha/catalog":

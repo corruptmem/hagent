@@ -26,6 +26,12 @@ Rules (design section 8, task-4 findings):
   target, with the tag.
 - When the app starts, it expires every pending request. The agent turn
   that waited for it no longer exists.
+- A request of a turn that started in the chat screen (source ``chat``)
+  has the channel ``chat``. The app sends no notification for it. It
+  waits in the chat, and an approver answers there through the management
+  API. The same approver list, time limit, re-check after accept and
+  records apply. An answer from a notification action has no effect on a
+  chat request (``not_approver``).
 """
 
 from __future__ import annotations
@@ -72,6 +78,8 @@ MAX_LISTED = 10
 
 type Decision = Literal["accept", "reject"]
 type Via = Literal["notification", "api"]
+type Channel = Literal["notify", "chat"]
+CHAT_SOURCE = "chat"
 type AnswerOutcome = Literal[
     "applied", "late", "not_approver", "no_user", "app_user", "unknown"
 ]
@@ -79,7 +87,12 @@ type AnswerOutcome = Literal[
 _COLUMNS = (
     "id, created_at, expires_at, agent_id, agent_version, invocation_id, tool, "
     "summary, request, approvers, targets, problems, status, finished_at, "
-    "answered_by, answered_via, reason"
+    "answered_by, answered_via, reason, "
+    # The channel follows from the source of the invocation: a request of a
+    # chat turn goes to the chat. The invocation row never changes source.
+    "CASE WHEN EXISTS (SELECT 1 FROM invocations i WHERE"
+    " i.id = approval_requests.invocation_id AND i.source = 'chat')"
+    " THEN 'chat' ELSE 'notify' END AS channel"
 )
 
 
@@ -108,6 +121,7 @@ class ApprovalRecord:
     answered_by: str | None
     answered_via: str | None
     reason: str | None
+    channel: str = "notify"
 
     @classmethod
     def from_row(cls, row: Sequence[Any]) -> ApprovalRecord:
@@ -130,6 +144,7 @@ class ApprovalRecord:
             answered_by=row[14],
             answered_via=row[15],
             reason=row[16],
+            channel=row[17],
         )
 
     def to_json(self) -> dict[str, Any]:
@@ -152,6 +167,7 @@ class ApprovalRecord:
             "answered_by": self.answered_by,
             "answered_via": self.answered_via,
             "reason": self.reason,
+            "channel": self.channel,
         }
 
 
@@ -269,6 +285,8 @@ class ApprovalService:
         if refusal is not None:
             return refusal
         approvers = self.current_approvers()
+        # The source comes from the turn input, never from the model.
+        channel: Channel = "chat" if ctx.source == CHAT_SOURCE else "notify"
 
         request_id = secrets.token_hex(16)
         summary = summarize(ctx.agent.name, tool, prepared)
@@ -291,6 +309,11 @@ class ApprovalService:
         self._publish(request_id, "created", "pending")
         delivery = Delivery((), ())
         try:
+            if channel == "chat":
+                # The chat shows the request. No phone gets it, so the
+                # notifier never sends or clears anything for it.
+                status = await self._wait(request_id, waiter, expires)
+                return await self._outcome(ctx, request_id, status)
             delivery = await self._notifier.send(message, sorted(approvers))
             await self._set_delivery(request_id, delivery)
             if not delivery.targets:
@@ -306,13 +329,15 @@ class ApprovalService:
             await asyncio.shield(
                 self._finish(request_id, "cancelled", reason="the agent turn stopped")
             )
-            await asyncio.shield(self._notifier.clear(message, delivery.targets))
+            if channel != "chat":
+                await asyncio.shield(self._notifier.clear(message, delivery.targets))
             raise
         except Exception:
             # Fail closed, also if an answer already decided the row.
             _LOG.exception("approval request %s failed", request_id)
             await self._finish(request_id, "failed", reason="internal error")
-            await self._notifier.clear(message, delivery.targets)
+            if channel != "chat":
+                await self._notifier.clear(message, delivery.targets)
             return _unavailable("the approval request failed")
         finally:
             self._waiters.pop(request_id, None)
@@ -442,6 +467,9 @@ class ApprovalService:
         elif user_id == self._app_user():
             outcome = "app_user"
         elif user_id not in record.approvers or user_id not in self.current_approvers():
+            outcome = "not_approver"
+        elif record.channel == "chat" and via != "api":
+            # A chat request is answered only in the chat (management API).
             outcome = "not_approver"
         elif waiter is None or waiter.future.done():
             outcome = "late"

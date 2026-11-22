@@ -15,8 +15,10 @@ from hagent_app.agents.models import (
     AgentError,
     AgentVersion,
     FieldChange,
+    ResetKeep,
     StoreChoice,
 )
+from hagent_app.agents.prompts import PromptSettings, effective_prompts
 from hagent_app.agents.service import AgentService
 from hagent_app.agents.store import parse_definition
 from hagent_app.http.errors import ApiError, read_json
@@ -37,8 +39,12 @@ _VERSION = "{version:[0-9]{1,9}}"
 type Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
 
-def agent_json(agent: Agent) -> dict[str, Any]:
-    """The JSON form of an agent with its current definition."""
+def agent_json(agent: Agent, settings: PromptSettings | None = None) -> dict[str, Any]:
+    """The JSON form of an agent with its current definition.
+
+    ``prompts`` holds the effective review prompt and summary instructions
+    and the level that supplied each (``agents/prompts.py``).
+    """
     return {
         "id": agent.id,
         "name": agent.name,
@@ -52,12 +58,15 @@ def agent_json(agent: Agent) -> dict[str, Any]:
             else None
         ),
         "definition": agent.definition.to_data(),
+        "builtin": agent.builtin,
+        "prompts": effective_prompts(agent.definition, settings),
     }
 
 
 def _summary_json(agent: Agent) -> dict[str, Any]:
     data = agent_json(agent)
     del data["definition"]
+    del data["prompts"]
     return data
 
 
@@ -117,12 +126,17 @@ class AgentsApi:
         self,
         service: Callable[[], AgentService],
         default_budget: Callable[[], float | None] | None = None,
+        prompt_settings: PromptSettings | None = None,
         *,
         cache_lifetimes: Callable[[], dict[str, Any]] | None = None,
     ) -> None:
         self._service = service
         self._default_budget = default_budget
+        self._prompt_settings = prompt_settings
         self._cache_lifetimes = cache_lifetimes
+
+    def _agent_json(self, agent: Agent) -> dict[str, Any]:
+        return agent_json(agent, self._prompt_settings)
 
     def routes(self) -> list[web.RouteDef]:
         """The route table. ``HttpServer.add_routes`` takes it."""
@@ -142,6 +156,8 @@ class AgentsApi:
             web.get(f"/api/agents/{_ID}/versions/{_VERSION}", h(self.version)),
             web.post(f"/api/agents/{_ID}/versions/{_VERSION}/restore", h(self.restore)),
             web.get(f"/api/agents/{_ID}/diff", h(self.diff)),
+            web.get(f"/api/agents/{_ID}/defaults", h(self.agent_defaults)),
+            web.post(f"/api/agents/{_ID}/reset", h(self.reset)),
         ]
 
     @staticmethod
@@ -161,17 +177,86 @@ class AgentsApi:
             AgentDefinition.model_json_schema(by_alias=True, mode="validation")
         )
 
+    def _defaults(self) -> dict[str, Any]:
+        data = default_definition_data()
+        if self._default_budget is not None:
+            with contextlib.suppress(RuntimeError):
+                data["budget"]["daily_usd"] = self._default_budget()
+        return data
+
+    @staticmethod
+    def _reset_defaults() -> dict[str, Any]:
+        """The new-agent defaults for a reset.
+
+        ``budget.daily_usd`` stays ``None``, so that the agent follows the
+        default agent budget of the settings, also after a later change of
+        that setting.
+        """
+        return default_definition_data()
+
     async def defaults(self, _request: web.Request) -> web.Response:
         """GET /api/agents/defaults: a definition with every default value.
 
         ``budget.daily_usd`` is the current default agent budget of the
         settings. If the settings are not loaded, it stays ``None``.
+        ``prompts`` holds the review prompt and the summary instructions that
+        a new agent inherits, and their level (``settings`` or ``default``).
+        The definition fields stay ``null``, so that the agent follows later
+        changes of the settings.
         """
-        data = default_definition_data()
-        if self._default_budget is not None:
-            with contextlib.suppress(RuntimeError):
-                data["budget"]["daily_usd"] = self._default_budget()
-        return web.json_response({"definition": data})
+        return web.json_response(
+            {
+                "definition": self._defaults(),
+                "prompts": effective_prompts(None, self._prompt_settings),
+            }
+        )
+
+    async def agent_defaults(self, request: web.Request) -> web.Response:
+        """GET /api/agents/{id}/defaults: the default definition of one agent.
+
+        It is the definition that "Reset to default" saves with the default
+        choices. The UI marks the fields that differ from it.
+        """
+        agent, target, _ = await self._service().reset_target(
+            request.match_info["agent_id"], self._reset_defaults(), ResetKeep()
+        )
+        return web.json_response(
+            {"definition": target.to_data(), "builtin": agent.builtin}
+        )
+
+    async def reset(self, request: web.Request) -> web.Response:
+        """POST /api/agents/{id}/reset: return the agent to its default."""
+        body = _object(await read_json(request)) if request.can_read_body else {}
+        unknown = set(body) - {"keep", "preview", "base_version"}
+        if unknown:
+            raise ApiError(400, "invalid_body", f"unknown fields: {sorted(unknown)}")
+        keep_raw = body.get("keep", {})
+        if not isinstance(keep_raw, dict) or set(keep_raw) - {"name", "knowledge"}:
+            raise ApiError(400, "invalid_body", "keep takes only name and knowledge")
+        if not all(isinstance(v, bool) for v in keep_raw.values()):
+            raise ApiError(400, "invalid_body", "keep values must be true or false")
+        keep = ResetKeep(**keep_raw)
+        preview = body.get("preview", False)
+        if not isinstance(preview, bool):
+            raise ApiError(400, "invalid_body", "preview must be true or false")
+        agent_id = request.match_info["agent_id"]
+        if preview:
+            agent, target, changes = await self._service().reset_target(
+                agent_id, self._reset_defaults(), keep
+            )
+            return web.json_response(
+                {
+                    "preview": True,
+                    "builtin": agent.builtin,
+                    "version": agent.version,
+                    "definition": target.to_data(),
+                    "changes": [_change_json(c) for c in changes],
+                }
+            )
+        agent = await self._service().reset(
+            agent_id, self._reset_defaults(), keep, _optional_int(body, "base_version")
+        )
+        return web.json_response(agent_json(agent))
 
     async def cache_lifetimes(self, _request: web.Request) -> web.Response:
         """GET /api/agents/cache-lifetimes: the prompt cache lifetime table."""
@@ -194,12 +279,12 @@ class AgentsApi:
         """POST /api/agents."""
         body = _object(await read_json(request))
         agent = await self._service().create(_definition(body))
-        return web.json_response(agent_json(agent), status=201)
+        return web.json_response(self._agent_json(agent), status=201)
 
     async def get(self, request: web.Request) -> web.Response:
         """GET /api/agents/{id}."""
         agent = await self._service().get(request.match_info["agent_id"])
-        return web.json_response(agent_json(agent))
+        return web.json_response(self._agent_json(agent))
 
     async def update(self, request: web.Request) -> web.Response:
         """PUT /api/agents/{id}."""
@@ -209,7 +294,7 @@ class AgentsApi:
             _definition(body),
             _optional_int(body, "base_version"),
         )
-        return web.json_response(agent_json(agent))
+        return web.json_response(self._agent_json(agent))
 
     async def set_enabled(self, request: web.Request) -> web.Response:
         """PUT /api/agents/{id}/enabled."""
@@ -220,7 +305,7 @@ class AgentsApi:
         agent = await self._service().set_enabled(
             request.match_info["agent_id"], enabled
         )
-        return web.json_response(agent_json(agent))
+        return web.json_response(self._agent_json(agent))
 
     async def copy(self, request: web.Request) -> web.Response:
         """POST /api/agents/{id}/copy."""
@@ -229,7 +314,7 @@ class AgentsApi:
         if name is not None and not isinstance(name, str):
             raise ApiError(400, "invalid_body", "name must be a string")
         agent = await self._service().copy(request.match_info["agent_id"], name)
-        return web.json_response(agent_json(agent), status=201)
+        return web.json_response(self._agent_json(agent), status=201)
 
     async def delete(self, request: web.Request) -> web.Response:
         """DELETE /api/agents/{id}?private_store=keep|delete."""
@@ -269,7 +354,7 @@ class AgentsApi:
             int(request.match_info["version"]),
             _optional_int(body, "base_version"),
         )
-        return web.json_response(agent_json(agent))
+        return web.json_response(self._agent_json(agent))
 
 
 def store_choice(value: str | None) -> StoreChoice | None:

@@ -19,8 +19,16 @@ import re
 from dataclasses import dataclass, field
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    model_validator,
+)
 
+from hagent_app.agents.prompts import MAX_PROMPT_CHARS
 from hagent_app.providers.cache import CacheLifetime, RequestForm, entry_from_data
 
 USER_ID = re.compile(r"[0-9a-f]{32}")
@@ -38,11 +46,27 @@ SETTING_NAMES = (
     "approvals",
     "default_cache_lifetime",
     "cache_lifetime_overrides",
+    "review_prompt",
+    "summary_instructions",
 )
 
 Usd = Annotated[float, Field(ge=0, le=10000, allow_inf_nan=False)]
 Rate = Annotated[float, Field(ge=0, le=100000, allow_inf_nan=False)]
 Multiplier = Annotated[float, Field(ge=0, le=100, allow_inf_nan=False)]
+
+
+def _not_blank(value: str) -> str:
+    if not value.strip():
+        msg = "the text is blank; use null to clear it"
+        raise ValueError(msg)
+    return value
+
+
+PromptText = Annotated[
+    str,
+    Field(min_length=1, max_length=MAX_PROMPT_CHARS),
+    AfterValidator(_not_blank),
+]
 
 
 class _Strict(BaseModel):
@@ -143,6 +167,8 @@ class SettingsPatch(_Strict):
     approvals: ApprovalSettings | None = None
     default_cache_lifetime: CacheLifetime | None = None
     cache_lifetime_overrides: dict[str, CacheLifetimeEntry] | None = None
+    review_prompt: PromptText | None = None
+    summary_instructions: PromptText | None = None
 
     @model_validator(mode="after")
     def _check(self) -> SettingsPatch:
@@ -178,6 +204,42 @@ def validation_details(err: ValidationError) -> list[dict[str, Any]]:
         {"loc": list(e["loc"]), "msg": e["msg"], "type": e["type"]}
         for e in err.errors(include_url=False, include_input=False)
     ]
+
+
+type ActorKind = Literal["person", "agent", "app"]
+type HistoryAction = Literal["change", "reset", "restore", "key_set", "key_delete"]
+
+
+@dataclass(frozen=True, slots=True)
+class Actor:
+    """Who made a settings change.
+
+    ``kind`` is ``person`` (the management UI), ``agent`` or ``app``.
+    ``id`` is the HA user ID or the agent ID, or ``None`` when the app does
+    not know it.
+    """
+
+    kind: ActorKind
+    id: str | None = None
+
+
+APP_ACTOR = Actor("app")
+
+
+@dataclass(frozen=True, slots=True)
+class HistoryEntry:
+    """One recorded settings change. It never holds an API key value."""
+
+    id: int
+    changed_at: str
+    actor: Actor
+    action: HistoryAction
+    names: tuple[str, ...]
+    before: dict[str, Any]
+    after: dict[str, Any]
+    keys_before: dict[str, bool]
+    keys_after: dict[str, bool]
+    restored_from: int | None
 
 
 @dataclass(frozen=True, slots=True)

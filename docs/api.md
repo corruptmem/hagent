@@ -112,6 +112,7 @@ every default value.
 | `tools.self` | true or false | `false` | |
 | `tools.knowledge` | true or false | `true` | |
 | `tools.memory` | true or false | `true` | |
+| `tools.manage` | true or false | `false` | Read the management data of the whole installation (design section 8). The `ha` level does not limit it. |
 | `tools.ha.level` | `none`, `read`, `control` or `admin` | `none` | |
 | `tools.ha.scope` | scope | empty | See "HA scope". |
 | `tools.ha.services` | list of service names | `[]` | Only for `control`. |
@@ -135,6 +136,8 @@ every default value.
 | `scheduling.debounce_seconds` | number | 5 | 0 to 3600. The default for each subscription. |
 | `review.enabled` | true or false | `true` | |
 | `review.cron` | cron text | `0 4 * * *` | Five fields. The default is daily at 04:00. |
+| `review.prompt` | text or `null` | `null` | 1 to 20,000 characters, not blank. The request text of each review turn. `null` uses the review prompt of the settings, or else the built-in default (see "Prompts"). |
+| `summary.instructions` | text or `null` | `null` | 1 to 20,000 characters, not blank. The instructions of the summary model. `null` uses the summary instructions of the settings, or else the built-in default (see "Prompts"). |
 
 Formats:
 
@@ -189,7 +192,8 @@ The defaults are `read` and `false`.
 
 - `approval.tools` holds tool references: a group (`ha`), a tool
   (`ha.call_service`) or all tools of a group (`ha.*`). The groups are
-  `self`, `knowledge`, `memory` and `ha`. The group must be on in `tools`.
+  `self`, `knowledge`, `memory`, `ha` and `manage`. The group must be on in
+  `tools`.
 - `approval.services` and `approval.entities` need `tools.ha.level` set to
   `control` or `admin`, or at least one output.
 
@@ -206,15 +210,41 @@ The API returns an agent as this object:
   "created_at": "<time>",
   "updated_at": "<time>",
   "private_store": {"id": "<store ID>", "name": "heating_private"},
-  "definition": {"name": "Heating", "...": "..."}
+  "definition": {"name": "Heating", "...": "..."},
+  "builtin": false,
+  "prompts": {
+    "review_prompt": {"text": "<effective text>", "level": "default"},
+    "summary_instructions": {"text": "<effective text>", "level": "agent"}
+  }
 }
 ```
 
 - `version` is the current version.
 - `enabled` is not part of the definition. A change to it adds no version.
 - `private_store` is `null` only if the store is missing.
+- `builtin` is `true` when the agent has a **built-in definition**: a
+  default definition that the app supplies for an agent that it creates
+  itself (for example the admin agent). "Reset to default" returns such an
+  agent to its built-in definition.
 
-A list returns the same object without `definition`.
+- `prompts` holds the effective text of each prompt and the level that
+  supplied it (see "Prompts").
+
+A list returns the same object without `definition` and `prompts`.
+
+### Prompts
+
+The review prompt and the summary instructions each have three levels
+(design section 7.1). The first level that sets a text supplies the
+**effective text**. The `level` names that level:
+
+1. `agent`: `review.prompt` or `summary.instructions` of the definition.
+2. `settings`: `review_prompt` or `summary_instructions` of the settings.
+3. `default`: the built-in text of the app.
+
+`null` at a level means "not set". The next level then supplies the text.
+The runtime always adds the size limit of the summary and the rule that the
+history is data after the summary instructions, also after a custom text.
 
 ## Endpoints
 
@@ -346,9 +376,63 @@ current definition, the app adds no version. `base_version` works as in
 ### Definition schema and defaults
 
 - `GET api/agents/schema` returns the JSON schema of a definition.
-- `GET api/agents/defaults` returns `{"definition": <definition>}` with
-  every default value, for a new-agent form. `budget.daily_usd` is the
-  current default agent budget of the settings.
+- `GET api/agents/defaults` returns `{"definition": <definition>,
+  "prompts": <prompts>}` with every default value, for a new-agent form.
+  `budget.daily_usd` is the current default agent budget of the settings.
+  `review.prompt` and `summary.instructions` stay `null`. `prompts` holds
+  the texts that apply when a definition sets none: the settings text
+  (`level` `settings`) or the built-in default (`level` `default`).
+- `GET api/agents/{id}/defaults` returns
+  `{"definition": <definition>, "builtin": <boolean>}`: the **default
+  definition** of one agent. It is the definition that "Reset to default"
+  saves with the default choices. The UI marks each field that differs
+  from it.
+
+### Reset to default
+
+`POST api/agents/{id}/reset`
+
+Body (each field is optional):
+
+```json
+{"keep": {"name": true, "knowledge": true}, "preview": false,
+ "base_version": 4}
+```
+
+The reset target:
+
+- An agent with a built-in definition returns to its built-in definition.
+  The app ignores `keep`.
+- Another agent returns to the definition of `GET api/agents/defaults`,
+  but `budget.daily_usd` is `null`: the agent then follows the default
+  agent budget of the settings, also after a later change. `keep.name`
+  (default `true`) keeps the agent name. `keep.knowledge`
+  (default `true`) keeps every knowledge attachment. With `false`, only
+  the private store stays attached, with the default attachment settings.
+- The private store always stays attached. A reset never deletes a store
+  or its items, and never changes rules. The UI turns rules off through
+  "Turn a rule off or on" when the person selects that.
+
+With `"preview": true`, the app saves nothing and returns:
+
+```json
+{"preview": true, "builtin": false, "version": 4,
+ "definition": {"...": "..."},
+ "changes": [{"path": "retrieval.mode", "old": "all", "new": "off"}]}
+```
+
+`changes` has the format of "Compare two versions".
+
+Without `preview`, the app adds a normal new version (`change` is `edit`)
+and returns the agent. A restore of the previous version undoes the reset.
+`base_version` works as in "Edit an agent". If the target is equal to the
+current definition, the app adds no version.
+
+Errors: 400 `invalid_body` (an unknown field, or a `keep` or `preview`
+value that is not `true` or `false`), 404 `agent_not_found`, 409
+`name_conflict` (`keep.name` is `false` and another agent has the default
+name), 409 `version_conflict`, 422 `definition_invalid` (for example a
+built-in definition that attaches a store that is gone).
 
 ### Cache lifetimes
 
@@ -474,6 +558,217 @@ Response (status 200):
 
 Errors: `agent_not_found`, `definition_invalid`, `invalid_body`, and 503
 `not_ready` when the runtime is not running.
+
+### Chat
+
+A **chat conversation** is a series of chat messages from the management
+UI to one agent. Each message runs one real agent turn: the invocation
+has the source `chat` and the conversation ID (design section 9.1). The
+router runs the messages of one conversation in order, in the queue of the
+conversation, as for Assist (design section 9.6). The turn has the tools,
+scopes, approvals, budget, history and knowledge stores of the agent.
+Rules do not answer a chat message. The integration link refuses the
+source `chat`, so only these routes make chat turns.
+
+The app makes each conversation ID and records it for the agent ("Start a
+conversation"). A message is accepted only for such an ID, so a client
+cannot open a new conversation queue with an ID of its own. The list and
+the messages of a conversation come from its invocations. The turn of each
+message goes into the one history of the agent (design section 13.1), so a
+later epoch keeps the latest messages of the conversation in full.
+
+Each chat conversation has its own queue, outside the concurrency mode of
+the agent. The router option `router.chat_max_lanes` (default 3) caps the
+chat conversations of one agent that have queued or running messages at
+the same time.
+
+An approval request of a chat turn has the channel `chat` (see "Approval
+request object"). The app sends no notification for it. The chat shows it
+as a card, and an approver answers it with "Answer an approval request".
+That route takes the approver only from the `X-Remote-User-Id` header.
+The chat routes never take an approver.
+
+The chat, review and compaction actions refuse an agent that is turned
+off with 409 `agent_off`. The read routes also work for an agent that is
+turned off. An unknown agent gets 404 `agent_not_found`.
+
+#### List conversations
+
+`GET api/agents/{id}/chat/conversations?limit=<n>`
+
+Returns the recent conversations of the agent, newest first. `limit` is 1
+to 100. The default is 20.
+
+```json
+{"conversations": [
+  {"id": "<32 hex>", "title": "Is the <room> warm enough?",
+   "started_at": "2026-11-21T10:00:00+00:00",
+   "last_at": "2026-11-21T10:05:00+00:00", "messages": 3, "cost_usd": 0.004}
+]}
+```
+
+`title` is the first 80 characters of the first message.
+
+#### Start a conversation
+
+`POST api/agents/{id}/chat/conversations`
+
+Returns status 201 with a new conversation ID: `{"id": "<32 hex>",
+"messages": []}`. The app records the ID for the agent. The conversation
+shows in the list after its first message.
+
+#### Read a conversation
+
+`GET api/agents/{id}/chat/conversations/{conversation_id}`
+
+Returns the messages of the conversation, oldest first. An unknown
+conversation has no messages.
+
+```json
+{
+  "id": "<32 hex>",
+  "agent_id": "<agent ID>",
+  "agent_enabled": true,
+  "messages": [
+    {
+      "invocation_id": "<32 hex>",
+      "text": "Turn on the <room> light",
+      "created_at": "2026-11-21T10:00:00+00:00",
+      "finished_at": null,
+      "status": "waiting_approval",
+      "invocation_status": "running",
+      "path": null,
+      "fallback_reason": null,
+      "error": null,
+      "reply": null,
+      "turn_id": "<32 hex>",
+      "stop_reason": null,
+      "tool_calls": [
+        {"seq": 1, "tool": "ha.call_service", "arguments": {"...": "..."},
+         "ok": false, "error_code": null, "result": "...", "result_cut": false}
+      ],
+      "approvals": [
+        {"id": "<32 hex>", "status": "pending", "tool": "ha.call_service",
+         "summary": "Agent 'Lights' asks to run ha.call_service. ...",
+         "created_at": "...", "expires_at": "...", "finished_at": null,
+         "answered_by": null, "reason": null, "channel": "chat"}
+      ],
+      "cost_usd": 0.0011
+    }
+  ]
+}
+```
+
+| `status` | Meaning |
+|---|---|
+| `queued` | The message waits in the queue of the conversation. |
+| `running` | The agent turn runs. |
+| `waiting_approval` | The turn waits for an answer to an approval request of the message. |
+| `ok` | The agent answered. `reply` holds the result. |
+| `budget` | The budget blocked the turn. The fallback of the definition answered (`fallback_reason` is `budget`). |
+| `failed` | The turn failed. `fallback_reason` and `error` say why. |
+| `cancelled` | The invocation was cancelled. |
+
+- `reply` is the result of the invocation. Its type follows `result.type`
+  of the definition. A fallback result also shows here.
+- `tool_calls` lists the tool calls of the turn in order. `result` holds
+  at most 2000 characters. `result_cut` is then true. The trace holds the
+  full result.
+- `cost_usd` is the cost of the provider calls of the message. While the
+  turn runs, it is the cost so far.
+- `invocation_id` opens the trace ("Read an invocation trace").
+- The app replaces each API key and the link secret with `[redacted]`.
+
+#### Send a message
+
+`POST api/agents/{id}/chat/conversations/{conversation_id}/messages`
+
+```json
+{"text": "Is the <room> warm enough?"}
+```
+
+`text` is 1 to 8000 characters. The app submits the invocation and
+returns at once with status 202:
+
+```json
+{"invocation_id": "<32 hex>", "conversation_id": "<32 hex>"}
+```
+
+The turn runs in the background. The `invocations` change events and
+"Read a conversation" show its progress.
+
+Errors: 400 `invalid_body`; 404 `agent_not_found`; 404
+`conversation_not_found` when "Start a conversation" did not make this ID
+for this agent; 409 `agent_off`; 409 `conversation_not_chat` when another
+source (for example Assist) uses the conversation ID; 429 `queue_full`
+when the queue of the conversation is full, or when the message would
+make more than `router.chat_max_lanes` chat conversations of the agent
+busy; 503 `not_ready`.
+
+#### Run a review now
+
+`POST api/agents/{id}/chat/review`
+
+Submits one invocation with the source `review` (design section 14).
+Returns status 202 with `{"invocation_id": "<32 hex>"}`. The caller data
+holds `{"review": {"reason": "manual"}}`. The review waits as a follow-up
+(design section 13.1): it never cancels running work, a busy agent never
+refuses it, and the mode `restart` never cancels it. While a manual review
+of the agent is queued or running, a new request returns the ID of that
+review and queues no other one. "Read an invocation trace" shows its status and trace.
+
+#### Compact now
+
+`POST api/agents/{id}/chat/compact`
+
+Starts a new history epoch of the agent at once (design section 13.1). The
+summary model of the definition compacts the current epoch. The new epoch
+starts with the current base prompt, the summary and the latest messages
+of each recent conversation in full. The call waits for the summary
+model. The provider call counts against the budget of the agent.
+
+Response (status 200):
+
+```json
+{
+  "epoch": 4,
+  "previous_epoch": 3,
+  "reasons": ["manual"],
+  "summary": "<the summary that replaced the old entries>",
+  "model": "openai/<model>",
+  "summary_error": null,
+  "review_queued": false
+}
+```
+
+A manual epoch starts outside an agent turn. The first turn of the new
+epoch therefore records the epoch change and the summary in its trace (a
+compaction with kind `epoch`). "Read an epoch" names that turn.
+
+Errors: 404 `agent_not_found`; 409 `agent_off`; 409 `budget_exceeded`
+when the budget blocks the summary call; 502 `compaction_failed` when the
+summary model fails (the history does not change); 503 `not_ready`.
+
+#### Read an epoch
+
+`GET api/agents/{id}/chat/epochs/{epoch}`
+
+```json
+{
+  "epoch": 4,
+  "created_at": "2026-11-21T10:00:00+00:00",
+  "reasons": ["manual"],
+  "summary": "<summary>",
+  "model": "openai/<model>",
+  "summary_error": null,
+  "trace_turn_id": "<32 hex or null>",
+  "trace_invocation_id": "<32 hex or null>"
+}
+```
+
+`trace_invocation_id` is the invocation whose trace shows the start of a
+manual epoch. It is null until the first turn of the epoch starts.
+Errors: 404 `agent_not_found`, 404 `epoch_not_found`.
 
 ## HA catalogue
 
@@ -799,7 +1094,8 @@ Terms:
 - **Stored value**: a value that the user set. `null` means that the user
   set no value.
 - **Default**: the value from the app options. The app uses it when the
-  stored value is `null`.
+  stored value is `null`. For `review_prompt` and `summary_instructions`,
+  the default is the built-in text of the app.
 - **Hint**: the masked form of an API key: `…` and the last four
   characters. A key with fewer than 20 characters has no hint.
 
@@ -813,8 +1109,10 @@ The app never writes a key to the log.
 ```json
 {
   "keys": {
-    "openai": {"set": true, "hint": "…abcd", "source": "settings"},
-    "openrouter": {"set": false, "hint": null, "source": null}
+    "openai": {"set": true, "hint": "…abcd", "source": "settings",
+               "default_source": "environment"},
+    "openrouter": {"set": false, "hint": null, "source": null,
+                   "default_source": null}
   },
   "settings": {
     "installation_daily_budget_usd": 5.0,
@@ -823,6 +1121,8 @@ The app never writes a key to the log.
     "genai_prices_auto_update": null,
     "decision_models": null,
     "approvals": null,
+    "review_prompt": null,
+    "summary_instructions": null,
     "default_cache_lifetime": null,
     "cache_lifetime_overrides": null
   },
@@ -832,7 +1132,10 @@ The app never writes a key to the log.
     "price_overrides": {},
     "genai_prices_auto_update": false,
     "decision_models": [],
-    "approvals": null,
+    "approvals": {"approvers": [], "notify_services": {},
+                  "timeout_seconds": 300.0},
+    "review_prompt": "<built-in review prompt>",
+    "summary_instructions": "<built-in summary instructions>",
     "default_cache_lifetime": null,
     "cache_lifetime_overrides": {}
   },
@@ -846,6 +1149,9 @@ The app never writes a key to the log.
 `settings` (the UI), `environment` (`HAGENT_OPENAI_API_KEY` or
 `HAGENT_OPENROUTER_API_KEY`), `options` (the `providers` option section),
 or `null` (no key). A key in the settings wins over the other sources.
+`keys.<provider>.default_source` is the source that the app uses when the
+settings hold no key: `environment`, `options` or `null`. A key with
+`source` `settings` is therefore modified.
 
 The settings:
 
@@ -856,7 +1162,9 @@ The settings:
 | `price_overrides` | Prices in USD per million tokens, keyed by `"<price provider>:<model>"`, for example `"openai:gpt-6"`. Each value has `input`, and can have `output`, `cache_read`, `cache_write` and `cache_write_lifetimes`. `cache_write_lifetimes` maps a cache lifetime to its cache-write rate, for example `{"12h": 5.0}`. An override wins over the other price sources. |
 | `genai_prices_auto_update` | `true` lets genai-prices fetch its newest price data from GitHub once an hour. The default is `false`. |
 | `decision_models` | Extra decision models, as `{"provider": ..., "model": ...}` objects. They extend `built_in_decision_models`. |
-| `approvals` | The approval settings (see "Approval settings"). When it is `null`, the app uses the `approvals` option section. |
+| `approvals` | The approval settings (see "Approval settings"). When it is `null`, the app uses the `approvals` option section. Its default is that option section, without `dev_trust_user_header`. |
+| `review_prompt` | Text, 1 to 20,000 characters, not blank. It replaces the built-in review prompt for all agents. A definition with `review.prompt` replaces it for one agent (see "Prompts"). |
+| `summary_instructions` | Text, 1 to 20,000 characters, not blank. It replaces the built-in summary instructions for all agents. A definition with `summary.instructions` replaces it for one agent (see "Prompts"). |
 | `default_cache_lifetime` | The prompt cache lifetime for agents whose definition sets none. It applies only to models that support it. `null` uses the provider default. |
 | `cache_lifetime_overrides` | Entries of the lifetime table (see "Cache lifetimes"), keyed by `"<provider>:<model>"`. Each value is `{"form": ..., "lifetimes": {<lifetime>: <write multiplier>}, "default": <lifetime> or null}`. The form must suit the provider, and each lifetime and the default must suit the form. An entry adds a model or replaces a built-in entry. An entry with no lifetimes removes the choice for a model. |
 
@@ -875,6 +1183,82 @@ The response is the settings object.
 Errors: 400 `invalid_json`, 400 `invalid_body` (the body is not an
 object), 422 `settings_invalid` (`details` lists the errors in the format
 of `definition_invalid`; an unknown setting is an error too).
+
+`defaults` holds the default of each setting. A setting is **modified**
+when its stored value is not `null` and differs from its default.
+`review_prompt` and `summary_instructions` inherit the built-in text, so
+each of them is modified when its stored value is not `null`.
+
+To reset one setting or some settings, send `null` for each of them with
+`PATCH api/settings`, or use "Reset settings".
+
+### Reset settings
+
+`POST api/settings/reset`
+
+Body (each field is optional):
+
+```json
+{"settings": ["installation_daily_budget_usd"], "api_keys": false,
+ "preview": false}
+```
+
+- `settings` lists the settings to reset. Without it, the app resets every
+  setting.
+- `api_keys: true` also deletes the API keys that the settings hold. The
+  default is `false`: the keys stay. The app never deletes a key from the
+  environment or the app options.
+- `"preview": true` saves nothing and returns
+  `{"preview": true, "changes": [{"name": ..., "old": <stored value>,
+  "new": null, "default": <default>}], "api_keys": ["openai"]}`.
+  `api_keys` lists the providers whose key the reset deletes.
+
+Without `preview`, the app makes one settings change and returns the
+settings object. The settings history records it.
+
+Errors: 400 `invalid_body` (an unknown field or setting name, or a flag
+that is not `true` or `false`).
+
+### Settings history
+
+The app records each settings change: a change, a reset, a restore, and
+each change of an API key. A history entry holds the stored values before
+and after the change. It never holds the value of an API key: it holds
+only whether the settings held a key for each provider.
+
+`GET api/settings/history?limit=50&before=<entry ID>` returns the newest
+entries first. `limit` is 1 to 200. `before` returns older entries only.
+
+```json
+{"entries": [{
+  "id": 7,
+  "changed_at": "<time>",
+  "actor": {"kind": "person", "id": "<HA user ID or null>"},
+  "action": "reset",
+  "names": ["installation_daily_budget_usd"],
+  "before": {"installation_daily_budget_usd": 3.0, "...": null},
+  "after": {"installation_daily_budget_usd": null, "...": null},
+  "keys_before": {"openai": true, "openrouter": false},
+  "keys_after": {"openai": true, "openrouter": false},
+  "restored_from": null
+}]}
+```
+
+- `actor.kind` is `person` (a request through the management API),
+  `agent` or `app`. For a person, `actor.id` is the HA user ID from the
+  Ingress header, only when the Supervisor sent the request. Otherwise it
+  is `null`.
+- `action` is `change`, `reset`, `restore`, `key_set` or `key_delete`.
+- `names` lists the changed settings. A key change names
+  `api_key.<provider>`.
+
+`POST api/settings/history/{entry_id}/restore` with `{"to": "before"}` or
+`{"to": "after"}` (the default) returns the settings to the state before
+or after that entry. `before` undoes the change. The restore is a new
+settings change with `action` `restore` and `restored_from` set. A restore
+never changes an API key. It returns the settings object.
+
+Errors: 400 `invalid_body`, 404 `history_not_found`.
 
 ### Approval settings
 
@@ -1020,7 +1404,8 @@ Errors:
   "finished_at": null,
   "answered_by": null,
   "answered_via": null,
-  "reason": null
+  "reason": null,
+  "channel": "notify"
 }
 ```
 
@@ -1043,6 +1428,12 @@ Errors:
 - `targets` lists the notify services that received the notification.
 - `problems` lists why an approver or a device received no notification.
 - `answered_via` is `notification` or `api`.
+- `channel` is `notify` or `chat`. The app derives it from the source of
+  the invocation. A request of a chat turn (source `chat`) has `chat`: the
+  app sends no notification for it, `targets` stays empty, and only an
+  answer through this API decides it. A notification action for it has
+  the outcome `not_approver`. Expiry, the re-check after accept and the
+  answer records are the same as for `notify`.
 
 ### Approval options
 
@@ -1530,11 +1921,19 @@ Error: 404 `invocation_not_found`.
 
 ### Audit log
 
-`GET api/inspect/audit?agent_id=&decision=&tool=&before=&limit=`
+`GET api/inspect/audit?agent_id=&decision=&tool=&before=&limit=&view=`
 
-Returns `{"entries": [<audit entry>]}`, newest first. This is the "Changes
-to HA" log. `decision=allowed` lists the changes only, `decision=denied`
-the denied calls only. `before` is an audit row ID: only older rows.
+Returns `{"entries": [<audit entry>]}`, newest first. The full audit log
+holds each change to HA, each denied call and each `manage` tool call
+(level `manage`). `decision=allowed` lists the permitted rows, and
+`decision=denied` the denied calls only. `before` is an audit row ID: only
+older rows.
+
+`view` is `all` (the default) or `changes`. `view=changes` is the "Changes
+to HA" view of the UI: it leaves out each permitted call of a tool that
+does not change HA, for example a `manage` read. Denied calls stay in this
+view. The tools that change HA are `ha.call_service` and
+`ha.admin_change`.
 
 ```json
 {"id": 12, "created_at": "...", "finished_at": "...",

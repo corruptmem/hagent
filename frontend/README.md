@@ -74,6 +74,65 @@ To test the build with the app, run `npm run build`. The app serves
   replaces approval action IDs before it sends a trace.
 - Encode each part of an item path with `itemPath` in `src/api/client.ts`.
   Keep the `/` between parts.
+- The chat screen answers an approval card only through
+  `api/approvals/{id}/answer`, with the decision alone. The app takes the
+  approver from the Ingress header. The card enables Accept and Reject
+  only when `can_answer` of `api/approvals` is true.
+- The chat query keys are below `inspect`, so the `invocations` change
+  events update the chat. The `approvals` events update it too. While a
+  message is queued, running or waits for approval, the chat also polls
+  every 2 seconds.
+
+## Defaults and reset
+
+A field is **modified** when its value differs from its default. The
+settings screen and the agent definition form mark each modified field and
+offer reset actions. `src/components/defaults.tsx` and
+`src/components/defaultsContext.ts` hold the generic parts.
+
+### How a field gets the mark
+
+1. The form puts a `DefaultsProvider` around its fields. Its `source` has
+   the current `values`, the `defaults` with the same shape, and `apply`.
+2. Each `Field`, `Checkbox` and `FormSection` reads the value and the
+   default at its `path` (a dotted path, for example `retrieval.mode`).
+3. When they differ, `Field` and `Checkbox` show the "Modified" mark and a
+   reset button. The help text always ends with `Default: <value>.`
+4. `FormSection` replaces `<fieldset><legend>`. It takes the paths of the
+   section and shows "Reset section" when a field under them differs.
+5. Each reset opens a confirmation dialog that lists each changed value.
+   After the person confirms, `apply(paths, next)` receives the paths and
+   a copy of the values with the defaults in place.
+
+A new field therefore gets the mark and the reset when it uses `Field` or
+`Checkbox` with a `path` that the defaults hold. It needs no other code.
+Give `Field` a `name` when its `label` is empty, for the button label.
+`source.format` changes the text of a default, for example "3 users".
+
+### Where the defaults come from
+
+| Form                  | Defaults                                                                                                                       | `apply`                                                                                                                                                             |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| New agent             | `GET api/agents/defaults`                                                                                                      | Changes the form.                                                                                                                                                   |
+| Agent definition      | `GET api/agents/{id}/defaults`: the built-in definition, or the new-agent defaults with the name and the knowledge attachments | Changes the form. Save makes the new version.                                                                                                                       |
+| Installation settings | `defaults` of `GET api/settings`. The values are the stored values, or the default when a value is not stored.                 | `POST api/settings/reset` when each changed setting returns fully to its default, else `PATCH api/settings`. The settings history records it, and Undo restores it. |
+| Embedding model       | No model (keyword search only).                                                                                                | Turns off the embedding model.                                                                                                                                      |
+
+A field that inherits a text when it is `null` (the prompt fields of
+task-26) has the default `null`. It is therefore modified when its value
+is not `null`, and a reset returns it to the inherited text. The settings
+screen replaces the built-in texts with `null` in its mark defaults for
+this reason (`markDefaults`).
+
+An API key is not a form value, so it does not use the context. A key set
+in the settings shows the mark, and the help text names `default_source`
+(the environment key, the option key or no key). "Remove key" asks for a
+confirmation first.
+
+"Reset to default" of an agent (`AgentResetDialog`) and "Reset all
+settings" load a preview from the API and list each change before the
+person confirms. "Reset all settings" keeps the API keys and the embedding
+model unless the person selects them.
 
 ## Look and theme
 
@@ -167,23 +226,24 @@ fail the contrast rule. The UI cannot correct that.
 
 ## Screens
 
-| Path                           | Screen                      | Content                                                                                                                                                                                           |
-| ------------------------------ | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `agents`                       | `AgentsList`                | The agents. Create, copy, turn on or off, delete.                                                                                                                                                 |
-| `agents/<id>`                  | `AgentShell`                | The definition, the versions and the test panel of one agent, and its inspect tabs.                                                                                                               |
-| `agents/<id>/<tab>`            | inspect screens             | The inspect screens of one agent (see "Inspect tabs of an agent").                                                                                                                                |
-| `knowledge`                    | `KnowledgeList`             | The stores, their size and the agents that attach each store. Create a store.                                                                                                                     |
-| `knowledge/<id>`               | `StoreView`                 | One store: its settings, its agents and its items. Upload, replace and delete documents. Create, edit and delete files. See the history of a path, also of a deleted file, and restore a version. |
-| `inspect/invocations`          | `Invocations`               | The invocation list with filters by agent, source, path and result, and the history search. The `invocations` change events update it live.                                                       |
-| `inspect/invocations/<id>`     | `Trace`                     | One invocation: inputs, the rule spec or the agent turns with their model messages, each tool call with its scope decision, each compaction, the result and the cost.                             |
-| `inspect/rules`                | `Rules`                     | The rules of one agent, in router order.                                                                                                                                                          |
-| `inspect/rules/<agent>/<rule>` | `RuleView`                  | One rule: versions with statistics, backtests and trials. Turn off or on, delete, and roll back.                                                                                                  |
-| `inspect/schedules`            | `Schedules`                 | Schedules and subscriptions, their last run or event, and the last review of each agent.                                                                                                          |
-| `inspect/permissions`          | `Permissions`               | The effective scopes of one agent as entity IDs, its tools, and its denied calls.                                                                                                                 |
-| `inspect/changes`              | `Changes`                   | The audit log of changes to HA, with the previous version of each admin change.                                                                                                                   |
-| `inspect/cost`                 | `Cost`                      | Cost by agent, day, path and call type, with cached tokens and embedding cost.                                                                                                                    |
-| `inspect/approvals`            | `Approvals`, `ApprovalView` | Approval requests. An approver accepts or rejects a pending request.                                                                                                                              |
-| `settings`                     | `Settings`                  | API keys, the embedding model, budgets, approvers, price overrides, the genai-prices auto-update, decision models and the prompt cache lifetime settings.                                         |
+| Path                           | Screen                      | Content                                                                                                                                                                                                                     |
+| ------------------------------ | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agents`                       | `AgentsList`                | The agents. Create, copy, turn on or off, delete.                                                                                                                                                                           |
+| `agents/<id>`                  | `AgentShell`                | The definition, the versions and the test panel of one agent, and its inspect tabs.                                                                                                                                         |
+| `agents/<id>/chat`             | `Chat`                      | The chat with the agent. `?c=<id>` opens a conversation. Each message runs a real agent turn. Approval cards, "Run review now" and "Compact now".                                                                           |
+| `agents/<id>/<tab>`            | inspect screens             | The inspect screens of one agent (see "Inspect tabs of an agent").                                                                                                                                                          |
+| `knowledge`                    | `KnowledgeList`             | The stores, their size and the agents that attach each store. Create a store.                                                                                                                                               |
+| `knowledge/<id>`               | `StoreView`                 | One store: its settings, its agents and its items. Upload, replace and delete documents. Create, edit and delete files. See the history of a path, also of a deleted file, and restore a version.                           |
+| `inspect/invocations`          | `Invocations`               | The invocation list with filters by agent, source, path and result, and the history search. The `invocations` change events update it live.                                                                                 |
+| `inspect/invocations/<id>`     | `Trace`                     | One invocation: inputs, the rule spec or the agent turns with their model messages, each tool call with its scope decision, each compaction, the result and the cost.                                                       |
+| `inspect/rules`                | `Rules`                     | The rules of one agent, in router order.                                                                                                                                                                                    |
+| `inspect/rules/<agent>/<rule>` | `RuleView`                  | One rule: versions with statistics, backtests and trials. Turn off or on, delete, and roll back.                                                                                                                            |
+| `inspect/schedules`            | `Schedules`                 | Schedules and subscriptions, their last run or event, and the last review of each agent.                                                                                                                                    |
+| `inspect/permissions`          | `Permissions`               | The effective scopes of one agent as entity IDs, its tools, and its denied calls.                                                                                                                                           |
+| `inspect/changes`              | `Changes`                   | The audit log of changes to HA, with the previous version of each admin change.                                                                                                                                             |
+| `inspect/cost`                 | `Cost`                      | Cost by agent, day, path and call type, with cached tokens and embedding cost.                                                                                                                                              |
+| `inspect/approvals`            | `Approvals`, `ApprovalView` | Approval requests. An approver accepts or rejects a pending request.                                                                                                                                                        |
+| `settings`                     | `Settings`                  | API keys, the embedding model, budgets, approvers, price overrides, the genai-prices auto-update, decision models and the prompt cache lifetime settings. Modified marks, reset actions and the settings history with Undo. |
 
 ### Inspect tabs of an agent
 

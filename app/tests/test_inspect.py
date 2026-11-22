@@ -399,9 +399,44 @@ async def test_the_audit_log_keeps_previous_versions_and_filters(
     assert [e["id"] for e in body["entries"]] == [2]
     _, body = await _get(api, "/api/inspect/audit?tool=ha.get_state")
     assert [e["id"] for e in body["entries"]] == [3, 2]
-    for bad in ("decision=x", "before=x", "limit=501"):
+    for bad in ("decision=x", "before=x", "limit=501", "view=x"):
         status, body = await _get(api, f"/api/inspect/audit?{bad}")
         assert (status, body["error"]["code"]) == (400, "invalid_query")
+
+
+async def test_changes_view_lists_only_calls_that_change_ha(
+    env: Env, api: TestClient[Any, Any]
+) -> None:
+    """Manage reads stay in the full audit log, not in "Changes to HA"."""
+    agent = await env.h.agent(
+        tools__manage=True,
+        tools__ha={"level": "control", "scope": {"entities": ["light.hall"]}},
+    )
+    ctx = ToolContext(agent, invocation_id="i1")
+    executor = env.tools.executor()
+    change = await executor.execute(ctx, "ha.call_service", HALL_ON)
+    read = await executor.execute(ctx, "manage.list_agents", {})
+    denied = await executor.execute(ctx, "ha.get_state", {"entity_id": "lock.front"})
+    assert change.ok and not denied.ok
+    # The harness has no manage reader: the read fails, but its audit row
+    # is written before the run.
+    assert read.error_code == "unavailable"
+
+    _, body = await _get(api, "/api/inspect/audit")
+    assert {e["tool"] for e in body["entries"]} == {
+        "ha.call_service",
+        "manage.list_agents",
+        "ha.get_state",
+    }
+    _, body = await _get(api, "/api/inspect/audit?view=changes")
+    assert [e["tool"] for e in body["entries"]] == ["ha.get_state", "ha.call_service"]
+    _, body = await _get(api, "/api/inspect/audit?view=changes&decision=allowed")
+    assert [e["tool"] for e in body["entries"]] == ["ha.call_service"]
+    _, body = await _get(api, "/api/inspect/audit?decision=allowed")
+    assert [e["tool"] for e in body["entries"]] == [
+        "manage.list_agents",
+        "ha.call_service",
+    ]
 
 
 # ---------------------------------------------------------------- permissions

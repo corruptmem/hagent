@@ -7,6 +7,7 @@ failure leaves no partial change.
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 import uuid
@@ -24,6 +25,7 @@ from hagent_app.agents.models import (
     DefinitionInvalidError,
     FieldChange,
     NameConflictError,
+    ResetKeep,
     StoreChoice,
     StoreChoiceRequiredError,
     StoreInUseError,
@@ -35,6 +37,7 @@ from hagent_app.storage import transaction
 
 _AGENT_SELECT = """
 SELECT a.id, a.name, a.enabled, a.current_version, a.created_at, a.updated_at,
+       a.builtin_definition IS NOT NULL AS builtin,
        v.definition, s.id AS store_id, s.name AS store_name
 FROM agents a
 JOIN agent_versions v ON v.agent_id = a.id AND v.version = a.current_version
@@ -91,6 +94,7 @@ def _agent(row: sqlite3.Row) -> Agent:
         private_store=store,
         created_at=row["created_at"],
         updated_at=row["updated_at"],
+        builtin=bool(row["builtin"]),
     )
 
 
@@ -282,22 +286,35 @@ def _name_conflict(name: str) -> NameConflictError:
     return NameConflictError(f"another agent has the name {name!r}")
 
 
-def create_agent(
+def create_agent(  # noqa: PLR0913 - keyword-only options
     conn: sqlite3.Connection,
     definition: AgentDefinition,
     *,
     change: Change = "create",
     source: tuple[str, int] | None = None,
     replace_store: str | None = None,
+    builtin: AgentDefinition | None = None,
 ) -> Agent:
-    """Create an agent, its private store and version 1."""
+    """Create an agent, its private store and version 1.
+
+    ``builtin`` is the built-in default definition of an agent that the app
+    creates itself (for example the admin agent, task-31.3). "Reset to
+    default" returns the agent to it.
+    """
     agent_id, store_id, now = _new_id(), _new_id(), _now()
     with transaction(conn):
         try:
             conn.execute(
                 "INSERT INTO agents (id, name, enabled, current_version, "
-                "created_at, updated_at) VALUES (?, ?, 1, 1, ?, ?)",
-                (agent_id, definition.name, now, now),
+                "created_at, updated_at, builtin_definition) "
+                "VALUES (?, ?, 1, 1, ?, ?, ?)",
+                (
+                    agent_id,
+                    definition.name,
+                    now,
+                    now,
+                    builtin.to_json() if builtin is not None else None,
+                ),
             )
         except sqlite3.IntegrityError as err:
             raise _name_conflict(definition.name) from err
@@ -386,6 +403,70 @@ def restore_version(
         change="restore",
         source_version=version,
     )
+
+
+def builtin_definition(
+    conn: sqlite3.Connection, agent_id: str
+) -> AgentDefinition | None:
+    """The built-in default definition of an agent, or ``None``."""
+    row = conn.execute(
+        "SELECT builtin_definition FROM agents WHERE id = ?", (agent_id,)
+    ).fetchone()
+    if row is None or row[0] is None:
+        return None
+    return parse_definition(row[0])
+
+
+def set_builtin_definition(
+    conn: sqlite3.Connection, agent_id: str, definition: AgentDefinition | None
+) -> None:
+    """Store or clear the built-in default definition of a live agent.
+
+    It changes no version. The app calls it when a new app release brings
+    a new built-in definition.
+    """
+    with transaction(conn):
+        get_agent(conn, agent_id)
+        conn.execute(
+            "UPDATE agents SET builtin_definition = ? WHERE id = ?",
+            (definition.to_json() if definition is not None else None, agent_id),
+        )
+
+
+def reset_target(
+    conn: sqlite3.Connection,
+    agent_id: str,
+    defaults: dict[str, Any],
+    keep: ResetKeep,
+) -> tuple[Agent, AgentDefinition]:
+    """The live agent and the definition that "Reset to default" saves.
+
+    The target is the built-in definition when the agent has one. Otherwise
+    it is ``defaults`` (the new-agent defaults) with the name and the
+    knowledge attachments of the agent when ``keep`` says so. The private
+    store always stays attached.
+    """
+    agent = get_agent(conn, agent_id)
+    builtin = builtin_definition(conn, agent_id)
+    if builtin is not None:
+        target = builtin
+    else:
+        data = json.loads(json.dumps(defaults))
+        if keep.name:
+            data["name"] = agent.name
+        data["knowledge"] = (
+            [a.model_dump(mode="json") for a in agent.definition.knowledge]
+            if keep.knowledge
+            else []
+        )
+        try:
+            target = AgentDefinition.model_validate(data, strict=False, by_alias=True)
+        except ValidationError as err:
+            msg = "the agent definition is not valid"
+            raise DefinitionInvalidError(msg, validation_details(err)) from err
+    if agent.private_store is not None:
+        target = _with_private_store(target, agent.private_store.id)
+    return agent, target
 
 
 def _copy_name(conn: sqlite3.Connection, name: str) -> str:

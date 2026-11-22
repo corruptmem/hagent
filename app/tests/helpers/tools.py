@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from hagent_app.agents import Agent, AgentService
 from hagent_app.agents.definition import AgentDefinition
@@ -16,6 +16,7 @@ from hagent_app.http import ChangeEvents
 from hagent_app.storage import Database
 from hagent_app.tools import AuditLog, HARegistry, ToolContext, ToolExecutor, ToolResult
 from hagent_app.tools.base import Prepared, ToolEnv
+from hagent_app.tools.manage import ManageReader
 from hagent_app.tools.stores import StateKind
 
 from helpers.agents import definition
@@ -151,6 +152,28 @@ class FakeAgentState:
         return {"id": "b" * 32, "rule_id": rule_id, "cases": []}
 
 
+class FakeManage:
+    """A manage reader that records every read and returns empty data."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[Any, ...]] = []
+
+    def redact(self, data: Any) -> Any:
+        return data
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("_"):
+            raise AttributeError(name)
+
+        async def read(*args: Any) -> Any:
+            self.calls.append((f"manage.{name}", *args))
+            if name.startswith(("list_", "search_")) or name == "audit":
+                return []
+            return {}
+
+        return read
+
+
 class RecordingGate:
     """An approval gate that answers with a fixed value."""
 
@@ -178,6 +201,7 @@ class Harness:
     knowledge: FakeKnowledge = field(default_factory=FakeKnowledge)
     history: FakeHistory = field(default_factory=FakeHistory)
     agent_state: FakeAgentState = field(default_factory=FakeAgentState)
+    manage: FakeManage = field(default_factory=FakeManage)
 
     async def agent(self, **changes: Any) -> Agent:
         """Create an agent with a definition from ``helpers.agents``."""
@@ -199,7 +223,12 @@ class Harness:
 
     def store_calls(self) -> list[tuple[Any, ...]]:
         """Every call that reached a fake store."""
-        return self.knowledge.calls + self.history.calls + self.agent_state.calls
+        return (
+            self.knowledge.calls
+            + self.history.calls
+            + self.agent_state.calls
+            + self.manage.calls
+        )
 
     def reset(self) -> None:
         """Forget the recorded commands and store calls."""
@@ -207,6 +236,7 @@ class Harness:
         self.knowledge.calls.clear()
         self.history.calls.clear()
         self.agent_state.calls.clear()
+        self.manage.calls.clear()
 
 
 @asynccontextmanager
@@ -223,10 +253,11 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
         db = await Database.open(tmp_path / "hagent.db")
         try:
             await wait_until(lambda: states.ready and not registry.stale)
-            knowledge, history, agent_state = (
+            knowledge, history, agent_state, manage = (
                 FakeKnowledge(),
                 FakeHistory(),
                 FakeAgentState(),
+                FakeManage(),
             )
             env = ToolEnv(
                 ha=client,
@@ -235,6 +266,7 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
                 knowledge=knowledge,
                 history=history,
                 agent_state=agent_state,
+                manage=cast("ManageReader", manage),
             )
             audit = AuditLog(db)
             executor = ToolExecutor(env, audit, **executor_options)
@@ -250,6 +282,7 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
                 knowledge,
                 history,
                 agent_state,
+                manage,
             )
         finally:
             await registry.stop()

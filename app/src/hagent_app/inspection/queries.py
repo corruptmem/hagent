@@ -390,6 +390,9 @@ class AuditFilter:
     tool: str | None = None
     before: int | None = None
     limit: int = 100
+    # The "Changes to HA" view: a permitted row only if its tool is one of
+    # these. Denied rows stay. ``None`` means every row.
+    change_tools: frozenset[str] | None = None
 
 
 def list_audit(conn: sqlite3.Connection, filters: AuditFilter) -> list[dict[str, Any]]:
@@ -407,6 +410,11 @@ def list_audit(conn: sqlite3.Connection, filters: AuditFilter) -> list[dict[str,
     if filters.before is not None:
         where.append("id < ?")
         args.append(filters.before)
+    if filters.change_tools is not None:
+        tools = sorted(filters.change_tools)
+        marks = ", ".join("?" for _ in tools) or "NULL"
+        where.append(f"(decision = 'denied' OR tool IN ({marks}))")
+        args.extend(tools)
     sql = (
         f"SELECT * FROM tool_audit WHERE {' AND '.join(where)}"  # noqa: S608
         " ORDER BY id DESC LIMIT ?"

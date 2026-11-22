@@ -5,6 +5,7 @@ import type {
   ConcurrencyMode,
   FallbackMode,
   HaLevel,
+  Prompts,
   ResultType,
   RetrievalMode,
   StoreRef,
@@ -18,9 +19,11 @@ import {
   ModelField,
   NumberInput,
   OptionalNumberInput,
+  PromptField,
   Select,
   TextInput,
 } from "./fields";
+import { FormSection } from "./defaults";
 import { KnowledgeEditor } from "./KnowledgeEditor";
 import { Picker, type PickerOption } from "./Picker";
 import type { PickerOptions } from "./pickerOptions";
@@ -40,7 +43,7 @@ const FALLBACK: readonly FallbackMode[] = [
   "no_change",
   "error",
 ];
-const TOOL_GROUPS = ["self", "knowledge", "memory", "ha"] as const;
+const TOOL_GROUPS = ["self", "knowledge", "memory", "ha", "manage"] as const;
 const TOOL_REFS: PickerOption[] = TOOL_GROUPS.flatMap((g) => [
   { value: g, label: `${g} (group)` },
   { value: `${g}.*`, label: `${g}.* (all tools)` },
@@ -124,6 +127,8 @@ interface DefinitionFormProps {
   /** The cache lifetime table. Without it, the list shows only the default. */
   cacheLifetimes?: CacheLifetimeTable;
   onJsonValidity: (path: string, valid: boolean) => void;
+  /** The prompt texts that apply when the definition sets none. */
+  inheritedPrompts?: Prompts | undefined;
 }
 
 /** The form for every field of an agent definition (design section 7.1). */
@@ -136,6 +141,7 @@ export function DefinitionForm({
   stores,
   cacheLifetimes,
   onJsonValidity,
+  inheritedPrompts,
 }: DefinitionFormProps) {
   const set = (path: string) => (value: unknown) => {
     onChange(setPath(d, path, value));
@@ -148,7 +154,7 @@ export function DefinitionForm({
     opts: PickerOption[],
     disabled = false,
   ) => (
-    <Field path={path} label="" issues={is(path)}>
+    <Field path={path} label="" name={label} issues={is(path)}>
       <Picker
         path={path}
         label={label}
@@ -164,8 +170,7 @@ export function DefinitionForm({
 
   return (
     <div className="definition-form">
-      <fieldset>
-        <legend>General</legend>
+      <FormSection legend="General" paths={["name", "instructions"]}>
         <Field path="name" label="Name" issues={is("name")}>
           <TextInput path="name" value={d.name} onChange={set("name")} />
         </Field>
@@ -181,10 +186,9 @@ export function DefinitionForm({
             multiline
           />
         </Field>
-      </fieldset>
+      </FormSection>
 
-      <fieldset>
-        <legend>Models</legend>
+      <FormSection legend="Models" paths={["models"]}>
         <Field path="models.chat" label="Chat model" issues={is("models.chat")}>
           <ModelField
             path="models.chat"
@@ -244,10 +248,12 @@ export function DefinitionForm({
             onChange={set("models.cache_lifetime")}
           />
         </Field>
-      </fieldset>
+      </FormSection>
 
-      <fieldset>
-        <legend>Inputs and outputs</legend>
+      <FormSection
+        legend="Inputs and outputs"
+        paths={["inputs", "outputs", "result"]}
+      >
         {picker("inputs.entities", "Input entities", options.entities)}
         {picker("inputs.devices", "Input devices", options.devices)}
         {picker(
@@ -290,10 +296,9 @@ export function DefinitionForm({
             disabled={d.result.type !== "structured"}
           />
         </Field>
-      </fieldset>
+      </FormSection>
 
-      <fieldset>
-        <legend>Tools and scopes</legend>
+      <FormSection legend="Tools and scopes" paths={["tools"]}>
         <div className="row">
           <Checkbox
             path="tools.self"
@@ -314,6 +319,13 @@ export function DefinitionForm({
             onChange={set("tools.memory")}
           />
         </div>
+        <Checkbox
+          path="tools.manage"
+          label="Manage tools"
+          value={d.tools.manage}
+          onChange={set("tools.manage")}
+          help="Read the management data of the whole installation: every agent, its rules, history and cost, all knowledge stores, the audit log, approvals, the settings (API keys masked) and the HA catalogue. The HA access level does not limit these tools. Turn on only for an agent that manages other agents."
+        />
         <Field
           path="tools.ha.level"
           label="HA access level"
@@ -382,10 +394,9 @@ export function DefinitionForm({
           options.services,
           d.tools.ha.level !== "control",
         )}
-      </fieldset>
+      </FormSection>
 
-      <fieldset>
-        <legend>Knowledge</legend>
+      <FormSection legend="Knowledge" paths={["knowledge", "retrieval"]}>
         <Field
           path="knowledge"
           label="Attached stores"
@@ -439,10 +450,9 @@ export function DefinitionForm({
             />
           </Field>
         </div>
-      </fieldset>
+      </FormSection>
 
-      <fieldset>
-        <legend>Approval</legend>
+      <FormSection legend="Approval" paths={["approval"]}>
         {picker("approval.tools", "Tools that need approval", TOOL_REFS)}
         {picker(
           "approval.services",
@@ -454,10 +464,12 @@ export function DefinitionForm({
           "Entities that need approval",
           options.entities,
         )}
-      </fieldset>
+      </FormSection>
 
-      <fieldset>
-        <legend>Assist, budget and limits</legend>
+      <FormSection
+        legend="Assist, budget and limits"
+        paths={["assist", "budget", "concurrency", "fallback"]}
+      >
         <Checkbox
           path="assist.enabled"
           label="Expose to Assist"
@@ -568,10 +580,12 @@ export function DefinitionForm({
             disabled={d.fallback.mode !== "fixed"}
           />
         </Field>
-      </fieldset>
+      </FormSection>
 
-      <fieldset>
-        <legend>Scheduling and review</legend>
+      <FormSection
+        legend="Scheduling and review"
+        paths={["scheduling", "review.enabled", "review.cron"]}
+      >
         <div className="row">
           <Field
             path="scheduling.min_interval_seconds"
@@ -632,7 +646,39 @@ export function DefinitionForm({
             onChange={set("review.cron")}
           />
         </Field>
-      </fieldset>
+      </FormSection>
+
+      <FormSection
+        legend="Prompts"
+        paths={["review.prompt", "summary.instructions"]}
+      >
+        <Field
+          path="review.prompt"
+          label="Review prompt"
+          issues={is("review.prompt")}
+          help="The request text of each review turn. When not set, the agent uses the review prompt of the settings, or else the built-in default."
+        >
+          <PromptField
+            path="review.prompt"
+            value={d.review.prompt}
+            inherited={inheritedPrompts?.review_prompt}
+            onChange={set("review.prompt")}
+          />
+        </Field>
+        <Field
+          path="summary.instructions"
+          label="Summary instructions"
+          issues={is("summary.instructions")}
+          help="The instructions of the summary model when it compacts the history into a summary. The app always adds the size limit. When not set, the agent uses the summary instructions of the settings, or else the built-in default."
+        >
+          <PromptField
+            path="summary.instructions"
+            value={d.summary.instructions}
+            inherited={inheritedPrompts?.summary_instructions}
+            onChange={set("summary.instructions")}
+          />
+        </Field>
+      </FormSection>
     </div>
   );
 }

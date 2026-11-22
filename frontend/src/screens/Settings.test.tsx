@@ -26,6 +26,8 @@ function makeSettings(
     genai_prices_auto_update: null,
     decision_models: null,
     approvals: null,
+    review_prompt: null,
+    summary_instructions: null,
     default_cache_lifetime: null,
     cache_lifetime_overrides: null,
   };
@@ -42,6 +44,8 @@ function makeSettings(
       price_overrides: {},
       genai_prices_auto_update: false,
       decision_models: [],
+      review_prompt: "Built-in review prompt.",
+      summary_instructions: "Built-in summary instructions.",
     },
     built_in_decision_models: [{ provider: "openai", model: "gpt-6-luna" }],
     ...change,
@@ -160,6 +164,54 @@ describe("settings", () => {
             provider: "openrouter",
             model: "openai/text-embedding-3-small",
           },
+        },
+      });
+    });
+  });
+
+  it("shows the default prompts, sets one and clears the other", async () => {
+    const stored = makeSettings();
+    stored.settings = {
+      ...stored.settings,
+      summary_instructions: "Stored summary text.",
+    };
+    const api = settingsApi((call) => {
+      if (call.method === "GET" && call.path === "/api/settings")
+        return ok(stored);
+      return call.method === "PATCH" ? ok(makeSettings()) : undefined;
+    });
+    await openSettings();
+    const review = screen.getByLabelText<HTMLTextAreaElement>("Review prompt");
+    // Not set: the field shows the built-in default, read-only.
+    expect(review.value).toBe("Built-in review prompt.");
+    expect(review).toHaveAttribute("readonly");
+    const summary = screen.getByLabelText<HTMLTextAreaElement>(
+      "Summary instructions",
+    );
+    expect(summary.value).toBe("Stored summary text.");
+    expect(summary).not.toHaveAttribute("readonly");
+    await userEvent.click(
+      within(must(review.closest<HTMLElement>(".field"))).getByRole("button", {
+        name: "Write own text",
+      }),
+    );
+    expect(review.value).toBe("Built-in review prompt.");
+    await userEvent.clear(review);
+    await userEvent.type(review, "Check the rules.");
+    await userEvent.click(
+      within(must(summary.closest<HTMLElement>(".field"))).getByRole("button", {
+        name: "Use inherited text",
+      }),
+    );
+    expect(summary.value).toBe("Built-in summary instructions.");
+    await userEvent.click(screen.getByRole("button", { name: "Save prompts" }));
+    await waitFor(() => {
+      expect(api.calls).toContainEqual({
+        method: "PATCH",
+        path: "/api/settings",
+        body: {
+          review_prompt: "Check the rules.",
+          summary_instructions: null,
         },
       });
     });

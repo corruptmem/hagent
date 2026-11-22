@@ -3,6 +3,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { ApiError, api } from "../api/client";
 import {
+  agentDefaultsQuery,
   agentQuery,
   cacheLifetimesQuery,
   catalogQuery,
@@ -12,22 +13,34 @@ import {
 } from "../api/queries";
 import type { Agent, AgentDefinition } from "../api/types";
 import { DefinitionForm } from "../components/DefinitionForm";
+import { DefaultsProvider } from "../components/defaults";
 import { pickerOptions } from "../components/pickerOptions";
 import { ErrorMessage } from "../components/ErrorMessage";
 import { issuePath } from "../definition";
 import { Loading } from "../components/ui";
+import { AgentResetDialog } from "./AgentReset";
 
 /** The form for a new agent. */
 export function NewAgent() {
   const defaults = useQuery(defaultsQuery());
   if (defaults.error) return <ErrorMessage error={defaults.error} />;
   if (!defaults.data) return <Loading />;
-  return <Editor initial={defaults.data} agent={null} />;
+  return (
+    <Editor
+      initial={defaults.data.definition}
+      defaults={defaults.data.definition}
+      agent={null}
+    />
+  );
 }
 
 /** The form for an existing agent. */
 export function EditAgent({ agentId }: { agentId: string }) {
+  const client = useQueryClient();
   const agent = useQuery(agentQuery(agentId));
+  // The default definition of this agent, for the "modified" marks. The
+  // form works without it.
+  const defaults = useQuery(agentDefaultsQuery(agentId));
   const [reset, setReset] = useState(0);
   if (agent.error) return <ErrorMessage error={agent.error} />;
   if (!agent.data) return <Loading />;
@@ -35,9 +48,13 @@ export function EditAgent({ agentId }: { agentId: string }) {
     <Editor
       key={`${agentId}-${reset}`}
       initial={agent.data.definition}
+      defaults={defaults.data?.definition ?? null}
       agent={agent.data}
       onReload={async () => {
         await agent.refetch();
+        await client.invalidateQueries({
+          queryKey: keys.agentDefaults(agentId),
+        });
         setReset((n) => n + 1);
       }}
     />
@@ -46,11 +63,12 @@ export function EditAgent({ agentId }: { agentId: string }) {
 
 interface EditorProps {
   initial: AgentDefinition;
+  defaults: AgentDefinition | null;
   agent: Agent | null;
   onReload?: () => Promise<void>;
 }
 
-function Editor({ initial, agent, onReload }: EditorProps) {
+function Editor({ initial, defaults, agent, onReload }: EditorProps) {
   const client = useQueryClient();
   const navigate = useNavigate();
   const catalog = useQuery(catalogQuery());
@@ -58,6 +76,8 @@ function Editor({ initial, agent, onReload }: EditorProps) {
   // The store picker. If the list does not load, the knowledge editor
   // falls back to a store ID field.
   const storeList = useQuery(storesQuery());
+  // The prompt texts that apply when the definition sets none.
+  const newAgentDefaults = useQuery(defaultsQuery());
   const stores = storeList.isError
     ? undefined
     : (storeList.data ?? []).map((s) => ({
@@ -67,6 +87,10 @@ function Editor({ initial, agent, onReload }: EditorProps) {
   const [draft, setDraft] = useState(initial);
   const [baseVersion] = useState(agent?.version ?? 0);
   const [badJson, setBadJson] = useState<Set<string>>(new Set());
+  // A field reset remounts the form, so that each JSON field shows the
+  // new value.
+  const [formKey, setFormKey] = useState(0);
+  const [resetOpen, setResetOpen] = useState(false);
   const dirty = JSON.stringify(draft) !== JSON.stringify(initial);
 
   const save = useMutation({
@@ -113,6 +137,16 @@ function Editor({ initial, agent, onReload }: EditorProps) {
           {agent ? "Save" : "Create agent"}
         </button>
         {agent ? (
+          <button
+            type="button"
+            onClick={() => {
+              setResetOpen(true);
+            }}
+          >
+            Reset to default
+          </button>
+        ) : null}
+        {agent ? (
           <span className="muted">
             Version {agent.version}
             {dirty ? " · unsaved changes" : ""}
@@ -146,27 +180,71 @@ function Editor({ initial, agent, onReload }: EditorProps) {
       ) : (
         <ErrorMessage error={save.error} />
       )}
-      <DefinitionForm
-        definition={draft}
-        onChange={(next) => {
-          setDraft(next);
+      {resetOpen && agent ? (
+        <AgentResetDialog
+          agent={agent}
+          dirty={dirty}
+          onClose={() => {
+            setResetOpen(false);
+          }}
+          onDone={async () => {
+            setResetOpen(false);
+            await onReload?.();
+          }}
+        />
+      ) : null}
+      <DefaultsProvider
+        source={{
+          values: draft,
+          defaults,
+          apply: (_paths, next) => {
+            setBadJson(new Set());
+            setDraft(next as AgentDefinition);
+            setFormKey((n) => n + 1);
+          },
+          format: (path, value) => {
+            if (path === "budget.daily_usd" && value === null)
+              return "the settings default";
+            if (
+              (path === "review.prompt" || path === "summary.instructions") &&
+              value === null
+            )
+              return "the inherited text";
+            if (path === "knowledge" && Array.isArray(value))
+              return value.length === 1
+                ? "1 attached store"
+                : `${value.length} attached stores`;
+            return undefined;
+          },
+          note: agent
+            ? "The reset changes the form. Save it to make a new version. A restore of the earlier version undoes it."
+            : "The reset changes the form.",
         }}
-        issues={issues}
-        options={pickerOptions(catalog.data)}
-        privateStore={agent?.private_store ?? null}
-        {...(stores ? { stores } : {})}
-        {...(cacheLifetimes.data
-          ? { cacheLifetimes: cacheLifetimes.data }
-          : {})}
-        onJsonValidity={(path, valid) => {
-          setBadJson((current) => {
-            const next = new Set(current);
-            if (valid) next.delete(path);
-            else next.add(path);
-            return next;
-          });
-        }}
-      />
+      >
+        <DefinitionForm
+          key={formKey}
+          definition={draft}
+          onChange={(next) => {
+            setDraft(next);
+          }}
+          issues={issues}
+          options={pickerOptions(catalog.data)}
+          privateStore={agent?.private_store ?? null}
+          inheritedPrompts={newAgentDefaults.data?.prompts}
+          {...(stores ? { stores } : {})}
+          {...(cacheLifetimes.data
+            ? { cacheLifetimes: cacheLifetimes.data }
+            : {})}
+          onJsonValidity={(path, valid) => {
+            setBadJson((current) => {
+              const next = new Set(current);
+              if (valid) next.delete(path);
+              else next.add(path);
+              return next;
+            });
+          }}
+        />
+      </DefaultsProvider>
     </form>
   );
 }

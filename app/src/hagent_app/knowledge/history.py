@@ -152,17 +152,27 @@ class HistoryIndex:
         )
 
     async def search_history(
-        self, agent_id: str, query: str, filters: Mapping[str, Any], limit: int
+        self,
+        agent_id: str,
+        query: str,
+        filters: Mapping[str, Any],
+        limit: int,
+        *,
+        charge_agent_id: str | None = None,
     ) -> list[dict[str, Any]]:
         """Search the history of one agent (``memory.search``), all epochs.
 
         Each hit gets ``kind`` (turn, tool call, summary or update) and the
         ``turn_id`` (turn, tool call) or the ``epoch`` (summary, update).
+        The query embedding counts towards ``charge_agent_id``, or towards
+        ``agent_id`` if it is ``None``.
         """
         filters = dict(filters)
         if (kind := filters.pop("kind", None)) is not None:
             filters["record_types"] = [t for t, k in HIT_KINDS.items() if k == kind]
-        hits = await self.search(agent_id, query, filters, limit)
+        hits = await self.search(
+            agent_id, query, filters, limit, charge_agent_id=charge_agent_id
+        )
         for hit in hits:
             hit.update(record_ref(hit.get("record_type"), str(hit["record_id"])))
         return hits
@@ -187,7 +197,13 @@ class HistoryIndex:
         )
 
     async def search_records(
-        self, agent_id: str, query: str, filters: Mapping[str, Any], limit: int
+        self,
+        agent_id: str,
+        query: str,
+        filters: Mapping[str, Any],
+        limit: int,
+        *,
+        charge_agent_id: str | None = None,
     ) -> SearchResult:
         """Search the records of one agent, with exact filters."""
         record_types = filters.get("record_types")
@@ -202,13 +218,22 @@ class HistoryIndex:
             since=filters.get("since"),
             until=filters.get("until"),
         )
-        return await self._index.search(scope, query, limit, charge_agent_id=agent_id)
+        charge = agent_id if charge_agent_id is None else charge_agent_id
+        return await self._index.search(scope, query, limit, charge_agent_id=charge)
 
     async def search(
-        self, agent_id: str, query: str, filters: Mapping[str, Any], limit: int
+        self,
+        agent_id: str,
+        query: str,
+        filters: Mapping[str, Any],
+        limit: int,
+        *,
+        charge_agent_id: str | None = None,
     ) -> list[dict[str, Any]]:
         """The ``HistoryStore.search`` form: JSON hits."""
-        result = await self.search_records(agent_id, query, filters, limit)
+        result = await self.search_records(
+            agent_id, query, filters, limit, charge_agent_id=charge_agent_id
+        )
         hits = []
         for hit in result.hits:
             data = hit_json(hit)

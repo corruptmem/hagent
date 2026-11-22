@@ -9,6 +9,7 @@ from aiohttp import web
 
 from hagent_app.agents.api import AgentsApi
 from hagent_app.agents.definition import AgentDefinition
+from hagent_app.agents.prompts import PromptSettings
 from hagent_app.agents.service import AgentService
 from hagent_app.http.errors import ApiError
 from hagent_app.http.events import ChangeEvents
@@ -28,10 +29,14 @@ class AgentsComponent:
         events: ChangeEvents,
         *,
         default_budget: Callable[[], float | None] | None = None,
+        prompt_settings: PromptSettings | None = None,
         cache_table: CacheTable | None = None,
         default_cache_lifetime: Callable[[], str | None] | None = None,
     ) -> None:
         """``default_budget`` gives the settings default agent budget (task-20).
+
+        ``prompt_settings`` gives the stored prompt texts of the settings
+        (task-26).
 
         ``cache_table`` is the prompt cache lifetime table (task-29). A save
         refuses a chat-model cache lifetime that the table does not list for
@@ -43,6 +48,7 @@ class AgentsComponent:
         self._api = AgentsApi(
             self.service,
             default_budget,
+            prompt_settings,
             cache_lifetimes=self._cache_lifetimes if cache_table else None,
         )
         self._default_cache_lifetime = default_cache_lifetime

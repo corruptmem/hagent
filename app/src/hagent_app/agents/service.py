@@ -21,6 +21,7 @@ from hagent_app.agents.models import (
     AgentVersion,
     DefinitionInvalidError,
     FieldChange,
+    ResetKeep,
     StoreChoice,
 )
 from hagent_app.http.events import ChangeEvents
@@ -56,6 +57,23 @@ class AgentReader:
         History records name a version. Use this to read it.
         """
         return await self._db.run(lambda c: store.find_version(c, agent_id, version))
+
+    async def versions(self, agent_id: str) -> list[AgentVersion]:
+        """Every version of a live agent, newest first.
+
+        Raise ``AgentNotFoundError``.
+        """
+        return await self._db.run(lambda c: store.list_versions(c, agent_id))
+
+    async def version(self, agent_id: str, version: int) -> AgentVersion:
+        """One version of a live agent. Raise an ``AgentError``."""
+        return await self._db.run(lambda c: store.get_version(c, agent_id, version))
+
+    async def diff(self, agent_id: str, old: int, new: int) -> list[FieldChange]:
+        """The fields that differ between two versions of a live agent."""
+        a = await self.version(agent_id, old)
+        b = await self.version(agent_id, new)
+        return store.diff_definitions(a.definition, b.definition)
 
     async def check_draft(self, agent_id: str, definition: AgentDefinition) -> Agent:
         """Check a draft definition as an edit would, but save nothing.
@@ -149,17 +167,15 @@ class AgentService:
 
     async def versions(self, agent_id: str) -> list[AgentVersion]:
         """Every version of an agent, newest first."""
-        return await self._db.run(lambda c: store.list_versions(c, agent_id))
+        return await self.reader.versions(agent_id)
 
     async def version(self, agent_id: str, version: int) -> AgentVersion:
         """One version of an agent."""
-        return await self._db.run(lambda c: store.get_version(c, agent_id, version))
+        return await self.reader.version(agent_id, version)
 
     async def diff(self, agent_id: str, old: int, new: int) -> list[FieldChange]:
         """The fields that differ between two versions."""
-        a = await self.version(agent_id, old)
-        b = await self.version(agent_id, new)
-        return store.diff_definitions(a.definition, b.definition)
+        return await self.reader.diff(agent_id, old, new)
 
     async def restore(
         self, agent_id: str, version: int, base_version: int | None = None
@@ -171,6 +187,40 @@ class AgentService:
                 c, agent_id, version, base_version=base_version
             )
         )
+        if changed:
+            self._publish("updated", agent)
+        return agent
+
+    async def reset_target(
+        self, agent_id: str, defaults: dict[str, Any], keep: ResetKeep
+    ) -> tuple[Agent, AgentDefinition, list[FieldChange]]:
+        """The agent, its reset definition and the fields that would change.
+
+        It saves nothing. ``defaults`` is the new-agent definition data.
+        """
+        agent, target = await self._db.run(
+            lambda c: store.reset_target(c, agent_id, defaults, keep)
+        )
+        return agent, target, store.diff_definitions(agent.definition, target)
+
+    async def reset(
+        self,
+        agent_id: str,
+        defaults: dict[str, Any],
+        keep: ResetKeep,
+        base_version: int | None = None,
+    ) -> Agent:
+        """Save the reset definition as a normal new version (an edit).
+
+        A restore of the previous version undoes it.
+        """
+
+        def run(conn: Any) -> tuple[Agent, bool]:
+            _, target = store.reset_target(conn, agent_id, defaults, keep)
+            self.check(target)
+            return store.update_agent(conn, agent_id, target, base_version=base_version)
+
+        agent, changed = await self._db.run(run)
         if changed:
             self._publish("updated", agent)
         return agent

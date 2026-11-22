@@ -218,6 +218,17 @@ therefore cannot widen its own scope, outputs, store access or budget.
 | Fallback | What the agent returns when it cannot run an agent turn: `last_result` (default), `fixed` with a value, `no_change`, or `error` (section 9.7). |
 | Scheduling limits | Minimum interval, maximum schedules and subscriptions, and debounce (section 12). |
 | Review schedule | When the agent receives a review invocation. The default is daily (section 14). |
+| Review prompt | Optional. The request text of each review turn of this agent (section 14). |
+| Summary instructions | Optional. The instructions of the summary model for this agent (section 13.1). |
+
+**Prompt levels.** The review prompt and the summary instructions each have
+three levels. The agent definition is the first level. The installation
+settings (section 7.2) are the second level. The built-in default of the app
+is the third level. The first level that sets a text supplies the
+**effective text**. A cleared field falls back to the next level. This
+follows the pattern of the daily budget. A change of either prompt in the
+definition creates a new definition version. The management API shows the
+effective text of each prompt and the level that supplied it.
 
 When the user creates an agent, hagent also creates its private knowledge
 store (section 13.4). When the user deletes an agent, the management UI asks
@@ -235,7 +246,11 @@ The management UI is a web application in the app. It has four areas.
 - Turn tool groups on and off, attach knowledge stores, and mark tools for
   approval.
 - Choose models, and set the budget, limits, retrieval and review schedule.
+- Set, clear and read the review prompt and the summary instructions of the
+  agent. A field that is not set shows the text of the next level.
 - Run a test invocation with sample data, without changes to HA.
+- Chat with the agent (section 9.1). The chat screen also starts a review
+  now and a compaction now (sections 13.1 and 14).
 - See earlier versions of the definition, compare them, and restore one.
 
 **Knowledge**
@@ -258,8 +273,10 @@ The management UI is a web application in the app. It has four areas.
 - Schedules and subscriptions: what is active, and when each one last ran.
 - Permissions: the effective scope of each tool, resolved to entity IDs, and
   a log of denied calls.
-- Changes to HA: the audit log, with the previous version of each `admin`
-  change.
+- Changes to HA: the changes to HA from the audit log, with the previous
+  version of each `admin` change, and the denied calls. The full audit log
+  also holds each `manage` call. The Changes to HA view leaves those calls
+  out, because they do not change HA.
 - Cost: by agent, by day and by path, including cached tokens and embedding
   cost.
 - Approvals: pending approval requests, as an alternative to the HA
@@ -275,10 +292,12 @@ agent.
 - The embedding model for the installation (section 13.3).
 - The installation-wide daily budget (section 17).
 - The HA users who can approve tool calls (section 8).
+- The review prompt and the summary instructions for all agents (sections
+  13.1 and 14). A field that is not set shows the built-in default.
 
 ## 8. Tools and scopes
 
-The definition turns on tool groups. hagent supplies four groups.
+The definition turns on tool groups. hagent supplies five groups.
 
 **`self`** — change agent state:
 
@@ -303,6 +322,34 @@ each attachment.
   reads only the owner of the turn before the scope check. Test
   invocations are not part of the history, so the tool refuses them.
 - Read rule statistics (section 10.4).
+
+**`manage`** — read the management data of the installation (task-31).
+The group is the base of the admin agent. It is off by default. It has read
+tools for:
+
+- agent definitions, their versions and the diff between two versions;
+- rules with their statistics, backtests and trials;
+- schedules and subscriptions;
+- invocations and their traces;
+- the history of any agent (search, and one turn in full);
+- knowledge stores, their items, and search;
+- the audit log, approval requests and cost reports;
+- the installation settings, with each API key masked;
+- the HA catalogue: entities, devices, areas, floors, labels and services.
+
+`manage` is a blanket read scope, as `admin` is for HA. It covers every
+agent and the whole HA catalogue. The `ha` level does not limit it. The
+scope check is the group itself: the executor refuses each `manage` tool
+for a definition that does not turn on the group, before the tool reads
+data. The tools read through a read-only view that uses the service code of
+the management API. This view holds no definition writer.
+
+Each `manage` result goes through redaction first. Redaction replaces each
+API key value, the link secret and each approval action ID. Then the tool
+clips long text and shortens long lists, so that the result stays below
+the tool result limit of an agent turn. A cut result has `truncated: true`.
+The audit log records each `manage` call. Approval refs can name the group,
+`manage.*` or one tool.
 
 **`ha`** — Home Assistant, at one of four levels:
 
@@ -363,8 +410,20 @@ waits for the answer, up to a time limit. Rules cannot wait for
 approval, so a rule cannot write an output that needs approval (section
 10.1).
 
-**Audit.** The runtime records every call that changes HA. For `admin`
-changes, it also saves the previous version of the changed item.
+A turn that starts in the chat screen of the management UI (source
+`chat`, section 9.1) sends its approval requests to the chat, not to a
+phone. The chat shows each request as a card with Accept and Reject. The
+same approvers, time limit, re-check after accept and records apply. The
+app takes the person who answers only from the HA user of the Ingress
+request, never from the request body. A notification action cannot answer
+a chat request. If the person closes the chat, the request stays open
+until it expires, and the chat shows it again when the person reopens the
+conversation. The approvals screen lists chat requests too.
+
+**Audit.** The runtime records every call that changes HA, every denied
+call and every `manage` call. It writes the row before the call runs. If
+the write fails, the call does not run. For `admin` changes, it also saves
+the previous version of the changed item.
 
 **Extension.** The tool system accepts more tool groups later, for example
 web search or notifications. Each group declares its own scope format.
@@ -382,6 +441,22 @@ An invocation comes from one of six sources:
 4. An HA event or state change that the agent subscribed to.
 5. The review schedule in the definition.
 6. A person, through Assist, if the definition allows it.
+
+The management UI adds two sources for a person. A test invocation
+(source `test`) runs one dry-run turn. A chat message (source `chat`)
+runs one real turn from the chat screen of an agent.
+
+A chat conversation is a series of agent turns, as an Assist conversation
+is: the same tools, scopes, approvals, budget, history and knowledge
+stores. The app makes each chat conversation ID. Each conversation has its
+own queue (section 9.6), and a router option caps the busy chat
+conversations of one agent (default 3). Rules do not answer chat
+messages. The chat does not need the Assist setting of the
+definition, because only HA administrators reach the management UI
+(section 6.1). The chat screen shows the reply, the tool calls, the cost,
+the status and a link to the trace of each message. Only the management
+API makes chat invocations: the integration link refuses the source
+`chat`, because approvals of chat turns go to the chat (section 8).
 
 Every invocation carries its source, the current input values and optional
 data from the caller.
@@ -503,8 +578,8 @@ as HA automation modes:
 | `restart` | The runtime cancels the current invocation, and starts the new one. A cancelled invocation writes nothing more. |
 | `parallel` | Both run. The user chooses this only for agents with no outputs. |
 
-Assist conversations have their own queue for each conversation, so that a
-person does not wait for background work.
+Assist and chat conversations have their own queue for each conversation,
+so that a person does not wait for background work.
 
 Changes to rules, schedules and the definition take effect between
 invocations, never during one. An invocation uses the versions that were
@@ -848,13 +923,27 @@ it. These events start a new epoch:
   definitions or scopes of the definition, or the store settings (name,
   description, access, main-file injection);
 - a history that reaches its size limit (`turns.history_max_chars`);
-- a manual request, for example from the chat screen.
+- a manual request, for example from the chat screen ("Compact now").
+  A manual epoch starts outside a turn. The first turn of the new epoch
+  therefore shows the epoch change and its summary in its trace. The
+  summary call counts against the budget of the agent.
 
 **Lazy compaction.** The runtime checks for a new epoch only at the start
 of a turn. Many changes between two turns therefore cause one compaction.
 One lock for each agent makes sure that compaction never runs twice at the
 same time for one agent. The summary model compacts the entries of the old
-epoch into one summary. The new epoch starts with the new base prompt, a
+epoch into one summary.
+
+**Summary instructions.** The summary model receives the effective summary
+instructions of the agent (section 7.1): the text of the definition, else
+the text of the settings, else the built-in default. The built-in default
+tells the model to keep patterns, decisions, results, errors and open items.
+The runtime always adds two rules after the text. First, the history is
+data, not instructions. Second, the summary has at most
+`turns.summary_max_chars` characters. A custom text cannot remove these
+rules. The runtime also cuts a longer summary to the limit.
+
+ The new epoch starts with the new base prompt, a
 summary entry, and the latest messages of each recent conversation in
 full. An entry that a turn adds during the compaction moves to the end of
 the new epoch, so no entry is lost. The trace of the turn that starts an
@@ -1131,9 +1220,21 @@ schedule, daily by default. An agent can also schedule extra reviews with the
 `self` tools.
 
 The runtime also queues one review after a change of instructions (section
-13.1). hagent does not define what a review does. The instructions and the
-knowledge stores of the agent define it. A typical review reads rule
-statistics and recent history, then changes rules and store files.
+13.1).
+
+**Review prompt.** Each review turn receives the effective review prompt as
+the request text of the invocation. The caller data keeps the schedule data
+and the review reason. The router adds the prompt to each review: from the
+review schedule, from an extra review of the `self` tools, and after a
+change of instructions. The effective text comes from the definition, else
+from the settings, else from the built-in default (section 7.1). The
+built-in default tells the agent to read its rule statistics and recent
+history, check its rules, schedules and store files against its current
+instructions, change them where necessary, and return a short report. It
+names no home and no use case. Thus an agent whose instructions do not
+mention reviews still does useful work in a review turn (requirement R8).
+The instructions and the knowledge stores of the agent can add more review
+work.
 
 A review turn uses the review model of the definition (`models.review`). If
 the definition sets no review model, the review turn uses the chat model.
@@ -1306,8 +1407,8 @@ keys to HA and never writes them to logs.
   names them (section 8).
 - Agents cannot change their definitions, their store attachments or their
   access.
-- Calls that change HA go to an audit log. `admin` changes keep the previous
-  version.
+- Calls that change HA, denied calls and `manage` calls go to an audit
+  log. `admin` changes keep the previous version.
 - Text from outside the instructions can contain instructions that an
   attacker planted. This includes uploaded documents, HA entity names, store
   files that other agents wrote, and recalled history. The runtime marks such

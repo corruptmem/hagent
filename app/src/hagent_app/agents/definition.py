@@ -24,6 +24,7 @@ from pydantic import (
     model_validator,
 )
 
+from hagent_app.agents.prompts import MAX_PROMPT_CHARS
 from hagent_app.providers.cache import CacheLifetime
 
 # Patterns. HA object IDs use lower-case letters, digits and underscores.
@@ -35,7 +36,7 @@ _STORE_ID = re.compile(r"^[a-f0-9]{32}$")
 _TOOL_REF = re.compile(r"^(?P<group>[a-z_]+)(\.(?P<tool>[a-z_]+|\*))?$")
 _CRON_FIELD = re.compile(r"^[0-9*/,-]+$")
 
-TOOL_GROUPS = ("self", "knowledge", "memory", "ha")
+TOOL_GROUPS = ("self", "knowledge", "memory", "ha", "manage")
 
 # Services that run other actions. A ``read`` or ``control`` scope permits
 # one only when it names the service (design section 8). A wildcard such as
@@ -93,6 +94,13 @@ def _cron(value: str) -> str:
     parts = value.split()
     if len(parts) != 5 or not all(_CRON_FIELD.fullmatch(p) for p in parts):  # noqa: PLR2004
         msg = f"not a 5-field cron expression: {value!r}"
+        raise ValueError(msg)
+    return value
+
+
+def _not_blank(value: str) -> str:
+    if not value.strip():
+        msg = "the text is blank; use null to clear it"
         raise ValueError(msg)
     return value
 
@@ -277,12 +285,17 @@ class HATools(_Model):
 
 
 class Tools(_Model):
-    """The tool groups that the agent can use (design section 8)."""
+    """The tool groups that the agent can use (design section 8).
+
+    ``manage`` reads the management data of the whole installation: every
+    agent, the settings and the HA catalogue. It is off by default.
+    """
 
     self_: bool = Field(default=False, alias="self")
     knowledge: bool = True
     memory: bool = True
     ha: HATools = HATools()
+    manage: bool = False
 
     model_config = ConfigDict(
         extra="forbid", frozen=True, strict=True, populate_by_name=True
@@ -372,11 +385,33 @@ class Scheduling(_Model):
     debounce_seconds: float = Field(default=5.0, ge=0, le=3600)
 
 
+PromptText = Annotated[
+    str,
+    StringConstraints(min_length=1, max_length=MAX_PROMPT_CHARS),
+    AfterValidator(_not_blank),
+]
+
+
 class Review(_Model):
-    """The review schedule (design section 14). Daily by default."""
+    """The review schedule and prompt (design section 14). Daily by default.
+
+    ``prompt`` replaces the review prompt of the settings and the built-in
+    default for this agent. ``None`` uses them (``agents/prompts.py``).
+    """
 
     enabled: bool = True
     cron: Cron = "0 4 * * *"
+    prompt: PromptText | None = None
+
+
+class Summary(_Model):
+    """The epoch summary (design section 13.1).
+
+    ``instructions`` replaces the summary instructions of the settings and
+    the built-in default for this agent. ``None`` uses them.
+    """
+
+    instructions: PromptText | None = None
 
 
 Name = Annotated[
@@ -404,6 +439,7 @@ class AgentDefinition(_Model):
     fallback: Fallback = Fallback()
     scheduling: Scheduling = Scheduling()
     review: Review = Review()
+    summary: Summary = Summary()
 
     @model_validator(mode="after")
     def _check(self) -> Self:

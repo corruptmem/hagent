@@ -53,6 +53,10 @@ export function useChangeEvents(): EventsStatus {
           void client.invalidateQueries({ queryKey: keys.knowledge });
         } else if (event.topic === "settings") {
           void client.invalidateQueries({ queryKey: keys.settings });
+          // The inherited prompts and the default budget of an agent follow
+          // the settings.
+          void client.invalidateQueries({ queryKey: keys.defaults });
+          void client.invalidateQueries({ queryKey: keys.agents });
         } else if (event.topic === "invocations") {
           // New and finished invocations change the lists, the traces and
           // the cost.
@@ -61,6 +65,8 @@ export function useChangeEvents(): EventsStatus {
           void client.invalidateQueries({ queryKey: keys.rules });
         } else if (event.topic === "approvals") {
           void client.invalidateQueries({ queryKey: keys.approvals });
+          // The chat shows the approval cards of its turns.
+          void client.invalidateQueries({ queryKey: keys.chat });
         } else if (event.topic === "tools") {
           void client.invalidateQueries({ queryKey: keys.inspect });
         }

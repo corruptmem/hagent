@@ -2,7 +2,14 @@ import { appUrl } from "../base";
 import type {
   CacheLifetimeTable,
   Agent,
+  AgentDefaults,
+  AgentResetDefaults,
+  AgentResetPreview,
   ApprovalRequest,
+  ChatConversation,
+  ChatConversationDetail,
+  CompactResult,
+  EpochTrace,
   AuditEntry,
   Backtest,
   CostReport,
@@ -27,7 +34,11 @@ import type {
   ItemVersion,
   KnowledgeStatus,
   Provider,
+  ResetKeep,
+  SettingName,
   SettingValues,
+  SettingsHistoryEntry,
+  SettingsResetPreview,
   SettingsResponse,
   Store,
   TestRequest,
@@ -148,10 +159,7 @@ export const api = {
       (r) => r.agents,
     ),
   getAgent: (id: string) => request<Agent>("GET", agentPath(id)),
-  defaults: () =>
-    request<{ definition: AgentDefinition }>("GET", "api/agents/defaults").then(
-      (r) => r.definition,
-    ),
+  defaults: () => request<AgentDefaults>("GET", "api/agents/defaults"),
   cacheLifetimes: () =>
     request<CacheLifetimeTable>("GET", "api/agents/cache-lifetimes"),
   createAgent: (definition: AgentDefinition) =>
@@ -181,6 +189,18 @@ export const api = {
     request<Diff>("GET", `${agentPath(id)}/diff?from=${from}&to=${to}`),
   restore: (id: string, version: number, baseVersion: number) =>
     request<Agent>("POST", `${agentPath(id)}/versions/${version}/restore`, {
+      base_version: baseVersion,
+    }),
+  agentDefaults: (id: string) =>
+    request<AgentResetDefaults>("GET", `${agentPath(id)}/defaults`),
+  previewAgentReset: (id: string, keep: ResetKeep) =>
+    request<AgentResetPreview>("POST", `${agentPath(id)}/reset`, {
+      keep,
+      preview: true,
+    }),
+  resetAgent: (id: string, keep: ResetKeep, baseVersion: number) =>
+    request<Agent>("POST", `${agentPath(id)}/reset`, {
+      keep,
       base_version: baseVersion,
     }),
   testInvocation: (id: string, body: TestRequest) =>
@@ -274,6 +294,28 @@ export const api = {
   settings: () => request<SettingsResponse>("GET", "api/settings"),
   patchSettings: (changes: Partial<SettingValues>) =>
     request<SettingsResponse>("PATCH", "api/settings", changes),
+  /** Reset the named settings, or every setting when `settings` is absent. */
+  resetSettings: (body: { settings?: SettingName[]; api_keys?: boolean }) =>
+    request<SettingsResponse>("POST", "api/settings/reset", body),
+  previewSettingsReset: (body: {
+    settings?: SettingName[];
+    api_keys?: boolean;
+  }) =>
+    request<SettingsResetPreview>("POST", "api/settings/reset", {
+      ...body,
+      preview: true,
+    }),
+  settingsHistory: (limit = 20) =>
+    request<{ entries: SettingsHistoryEntry[] }>(
+      "GET",
+      `api/settings/history?limit=${limit}`,
+    ).then((r) => r.entries),
+  restoreSettings: (entryId: number, to: "before" | "after") =>
+    request<SettingsResponse>(
+      "POST",
+      `api/settings/history/${entryId}/restore`,
+      { to },
+    ),
   setKey: (provider: Provider, key: string) =>
     request<SettingsResponse>("PUT", `api/settings/keys/${provider}`, { key }),
   deleteKey: (provider: Provider) =>
@@ -287,7 +329,7 @@ export const api = {
     ).then((r) => r.invocations),
   trace: (id: string) =>
     request<Trace>("GET", `api/inspect/invocations/${encodeURIComponent(id)}`),
-  audit: (filters: { agent_id?: string; decision?: string }) =>
+  audit: (filters: { agent_id?: string; decision?: string; view?: string }) =>
     request<{ entries: AuditEntry[] }>(
       "GET",
       `api/inspect/audit${query({ ...filters })}`,
@@ -363,6 +405,38 @@ export const api = {
       "POST",
       `api/approvals/${encodeURIComponent(id)}/answer`,
       { decision },
+    ),
+
+  // Chat
+  chatConversations: (agentId: string) =>
+    request<{ conversations: ChatConversation[] }>(
+      "GET",
+      `${agentPath(agentId)}/chat/conversations`,
+    ).then((r) => r.conversations),
+  newChatConversation: (agentId: string) =>
+    request<{ id: string }>("POST", `${agentPath(agentId)}/chat/conversations`),
+  chatConversation: (agentId: string, conversationId: string) =>
+    request<ChatConversationDetail>(
+      "GET",
+      `${agentPath(agentId)}/chat/conversations/${encodeURIComponent(conversationId)}`,
+    ),
+  sendChatMessage: (agentId: string, conversationId: string, text: string) =>
+    request<{ invocation_id: string; conversation_id: string }>(
+      "POST",
+      `${agentPath(agentId)}/chat/conversations/${encodeURIComponent(conversationId)}/messages`,
+      { text },
+    ),
+  chatReview: (agentId: string) =>
+    request<{ invocation_id: string }>(
+      "POST",
+      `${agentPath(agentId)}/chat/review`,
+    ),
+  chatCompact: (agentId: string) =>
+    request<CompactResult>("POST", `${agentPath(agentId)}/chat/compact`),
+  chatEpoch: (agentId: string, epoch: number) =>
+    request<EpochTrace>(
+      "GET",
+      `${agentPath(agentId)}/chat/epochs/${String(epoch)}`,
     ),
 };
 

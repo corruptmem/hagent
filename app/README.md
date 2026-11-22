@@ -742,8 +742,13 @@ error codes are stable: `agent_not_found`, `agent_off`, `busy`,
      then starts the new one. They get `cancelled`.
    - `parallel`: the invocation starts at once. At most `queue_size` run
      at the same time. One more gets `queue_full`.
-   An Assist invocation uses the lane of its conversation in `queued` mode,
-   with `assist_queue_size`. It never waits for background work.
+   An Assist or chat invocation uses the lane of its conversation in
+   `queued` mode, with `assist_queue_size`. It never waits for background
+   work. A chat lane runs outside the concurrency mode of the agent, so
+   `chat_max_lanes` (default 3) caps the chat conversations of one agent
+   that have queued or running messages. A message that would open one
+   more busy chat lane gets `queue_full`. A message to a busy chat lane
+   only queues.
 3. When the invocation starts, the router reads the agent again. The
    invocation keeps this snapshot to the end. A change to the definition
    therefore takes effect only between invocations. A turned-off agent
@@ -751,7 +756,7 @@ error codes are stable: `agent_not_found`, `agent_off`, `busy`,
 4. The router collects the input values from the state cache (entities,
    and the entities of the input devices). After an app start, it waits
    up to `state_wait_seconds` for the first state load.
-5. The rule stage answers, or says why not. Review, Assist and test
+5. The rule stage answers, or says why not. Review, Assist, chat and test
    invocations skip it.
 6. The router runs an agent turn. If the turn returns no result, or cannot
    start, the router applies the fallback of the definition.

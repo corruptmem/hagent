@@ -174,6 +174,7 @@ class TurnRunner:
             agent,
             invocation_id=turn.invocation_id or state.turn_id,
             dry_run=turn.dry_run,
+            source=turn.source,
         )
         now = turn.now or datetime.now().astimezone()
         builder = PromptBuilder(executor, self.config, self._knowledge_context)
@@ -202,14 +203,7 @@ class TurnRunner:
             epoch=view.epoch,
             history_seq=view.last_seq,
         )
-        if view.change is not None and view.change.previous_epoch is not None:
-            # The trace shows each epoch change. The first epoch is no change.
-            await self._history.add_compaction(
-                state.turn_id,
-                "epoch",
-                view.change.detail(),
-                summary=view.change.summary,
-            )
+        await self._trace_epoch(agent.id, turn, view, state.turn_id)
         for request in prompt.main_file_requests:
             await self._history.add_compaction(
                 state.turn_id,
@@ -281,6 +275,45 @@ class TurnRunner:
         if not turn.dry_run:
             result = await self._review_follow_ups(agent, turn, view, result)
         return result
+
+    async def _trace_epoch(
+        self, agent_id: str, turn: TurnInput, view: EpochView, turn_id: str
+    ) -> None:
+        """Record the epoch change in the trace of the turn, if it has one."""
+        if view.change is not None and view.change.previous_epoch is not None:
+            # The trace shows each epoch change. The first epoch is no change.
+            await self._history.add_compaction(
+                turn_id, "epoch", view.change.detail(), summary=view.change.summary
+            )
+        elif view.epoch is not None and not turn.dry_run:
+            await self._trace_manual_epoch(agent_id, view.epoch, turn_id)
+
+    async def _trace_manual_epoch(
+        self, agent_id: str, epoch: int, turn_id: str
+    ) -> None:
+        """Record a manual epoch in the trace of its first turn.
+
+        A manual epoch (``start_epoch``) starts outside a turn, so no trace
+        shows it at first. The first turn of the epoch records it, with the
+        summary that replaced the old entries.
+        """
+        record = await self._history.claim_epoch_trace(agent_id, epoch, turn_id)
+        if record is None:
+            return
+        detail = {
+            "epoch": record.epoch,
+            "previous_epoch": record.epoch - 1 if record.epoch > 1 else None,
+            "reasons": list(record.reasons),
+            "model": record.summary_model,
+            "summary_error": record.summary_error,
+            "agent_version": record.agent_version,
+            "previous_version": record.previous_version,
+            "review_queued": record.review is not None,
+            "started_at": record.created_at,
+        }
+        await self._history.add_compaction(
+            turn_id, "epoch", detail, summary=record.summary
+        )
 
     async def _review_follow_ups(
         self, agent: Agent, turn: TurnInput, view: EpochView, result: TurnResult

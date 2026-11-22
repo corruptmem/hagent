@@ -649,6 +649,7 @@ textarea.json {
 }
 
 .field > label,
+.field-label > label,
 .picker-label {
   font-weight: var(--hg-font-weight-medium);
 }
@@ -665,6 +666,61 @@ textarea.json {
 .field.invalid textarea,
 .field.invalid select {
   border-color: var(--hg-color-error-text);
+}
+
+/* The "modified" mark and the reset actions (components/defaults.tsx). */
+.field-label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hg-space-1) var(--hg-space-2);
+}
+
+.modified {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hg-space-2);
+}
+
+.field.is-modified,
+.checkbox-field.is-modified {
+  padding-left: var(--hg-space-2);
+  border-left: 3px solid var(--hg-color-primary-fill);
+}
+
+.checkbox-field {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--hg-space-2);
+  margin-bottom: var(--hg-space-3);
+}
+
+.checkbox-field > .checkbox {
+  margin-bottom: 0;
+}
+
+.checkbox-field > .help {
+  flex-basis: 100%;
+}
+
+button.reset-field {
+  min-height: 32px;
+  padding: 0 var(--hg-space-2);
+  font-size: var(--hg-font-size-s);
+}
+
+.section-reset {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: var(--hg-space-2);
+}
+
+.change-list {
+  max-height: 40vh;
+  overflow: auto;
+  padding-left: var(--hg-space-4);
+  overflow-wrap: anywhere;
 }
 
 .field.key p {
@@ -738,6 +794,7 @@ form.inline,
 
 .help {
   font-size: var(--hg-font-size-s);
+  overflow-wrap: anywhere;
 }
 
 p.help {
@@ -1141,4 +1198,140 @@ summary {
 
 .knowledge .table-wrap {
   margin-bottom: var(--hg-space-2);
+}
+
+/* ------------------------------------------------------------ Chat */
+
+.chat-layout {
+  display: grid;
+  grid-template-columns: minmax(200px, 260px) minmax(0, 1fr);
+  gap: var(--hg-space-4);
+  align-items: start;
+}
+
+.chat-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hg-space-2);
+  min-width: 0;
+}
+
+.chat-list ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chat-list li button.link {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: 100%;
+  padding: var(--hg-space-2);
+  border-radius: var(--hg-radius-m);
+}
+
+.chat-list li button.link.active {
+  background: var(--hg-color-primary-tint);
+}
+
+.chat-list-title {
+  overflow-wrap: anywhere;
+}
+
+.chat-list .muted {
+  font-size: var(--hg-font-size-s);
+}
+
+.chat-thread {
+  min-width: 0;
+}
+
+.chat-messages {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hg-space-4);
+  margin: 0 0 var(--hg-space-4);
+  padding: 0;
+  list-style: none;
+}
+
+.chat-message {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hg-space-2);
+}
+
+.chat-bubble {
+  max-width: min(100%, 720px);
+  padding: var(--hg-space-3);
+  border-radius: var(--hg-radius-card);
+  overflow-wrap: anywhere;
+}
+
+.chat-bubble.user {
+  align-self: flex-end;
+  background: var(--hg-color-primary-tint);
+  white-space: pre-wrap;
+}
+
+.chat-bubble.agent {
+  align-self: flex-start;
+  width: min(100%, 720px);
+  border: var(--hg-card-border);
+  background: var(--hg-color-surface);
+  box-shadow: var(--hg-elevation-card);
+}
+
+.chat-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hg-space-2);
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+  white-space: normal;
+}
+
+.chat-bubble.agent .chat-meta {
+  margin-bottom: var(--hg-space-2);
+}
+
+.chat-reply {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.chat-tools {
+  margin-top: var(--hg-space-2);
+}
+
+.chat-tools ol {
+  margin: var(--hg-space-2) 0 0;
+  padding-left: var(--hg-space-5);
+}
+
+.chat-approval {
+  margin: var(--hg-space-2) 0;
+  border-color: var(--hg-color-warning-text);
+  box-shadow: none;
+}
+
+.chat-composer textarea {
+  width: 100%;
+}
+
+.chat-actions .toolbar {
+  margin-bottom: 0;
+}
+
+@media (max-width: 720px) {
+  .chat-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .chat-list ul {
+    max-height: 200px;
+    overflow-y: auto;
+  }
 }

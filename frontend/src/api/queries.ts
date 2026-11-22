@@ -11,6 +11,7 @@ export const keys = {
   diff: (id: string, from: number, to: number) =>
     ["agents", id, "diff", from, to] as const,
   defaults: ["defaults"] as const,
+  agentDefaults: (id: string) => ["agents", id, "defaults"] as const,
   catalog: ["catalog"] as const,
   haUsers: ["ha", "users"] as const,
   knowledge: ["knowledge"] as const,
@@ -24,6 +25,7 @@ export const keys = {
   knowledgeStatus: ["knowledge", "status"] as const,
   knowledgeSettings: ["knowledge", "settings"] as const,
   settings: ["settings"] as const,
+  settingsHistory: ["settings", "history"] as const,
   // Below "settings", so that a settings change event refreshes it.
   cacheLifetimes: ["settings", "cache-lifetimes"] as const,
   inspect: ["inspect"] as const,
@@ -44,6 +46,14 @@ export const keys = {
   approvalList: (status: string, agentId = "") =>
     ["approvals", "list", status, agentId] as const,
   approval: (id: string) => ["approvals", id] as const,
+  // Under "inspect", so that the invocations events update the chat.
+  chat: ["inspect", "chat"] as const,
+  chatConversations: (agentId: string) =>
+    ["inspect", "chat", agentId, "list"] as const,
+  chatConversation: (agentId: string, conversationId: string) =>
+    ["inspect", "chat", agentId, "conversation", conversationId] as const,
+  chatEpoch: (agentId: string, epoch: number) =>
+    ["inspect", "chat", agentId, "epoch", epoch] as const,
 };
 
 export const agentsQuery = () =>
@@ -126,6 +136,18 @@ export const knowledgeSettingsQuery = () =>
     queryFn: api.knowledgeSettings,
   });
 
+export const agentDefaultsQuery = (id: string) =>
+  queryOptions({
+    queryKey: keys.agentDefaults(id),
+    queryFn: () => api.agentDefaults(id),
+  });
+
+export const settingsHistoryQuery = () =>
+  queryOptions({
+    queryKey: keys.settingsHistory,
+    queryFn: () => api.settingsHistory(),
+  });
+
 export const settingsQuery = () =>
   queryOptions({ queryKey: keys.settings, queryFn: api.settings });
 
@@ -145,7 +167,11 @@ export const invocationsQuery = (filters: InvocationFilters) =>
 export const traceQuery = (id: string) =>
   queryOptions({ queryKey: keys.trace(id), queryFn: () => api.trace(id) });
 
-export const auditQuery = (filters: { agent_id?: string; decision?: string }) =>
+export const auditQuery = (filters: {
+  agent_id?: string;
+  decision?: string;
+  view?: string;
+}) =>
   queryOptions({
     queryKey: keys.audit(filters),
     queryFn: () => api.audit(filters),
@@ -203,4 +229,37 @@ export const approvalQuery = (id: string) =>
   queryOptions({
     queryKey: keys.approval(id),
     queryFn: () => api.approval(id),
+  });
+
+export const chatConversationsQuery = (agentId: string) =>
+  queryOptions({
+    queryKey: keys.chatConversations(agentId),
+    queryFn: () => api.chatConversations(agentId),
+  });
+
+/** Statuses of a chat message that can still change. */
+const OPEN_CHAT = new Set(["queued", "running", "waiting_approval"]);
+
+export const chatConversationQuery = (
+  agentId: string,
+  conversationId: string,
+) =>
+  queryOptions({
+    queryKey: keys.chatConversation(agentId, conversationId),
+    queryFn: () => api.chatConversation(agentId, conversationId),
+    // The change events update the chat. A poll every 2 s while a turn
+    // runs also shows tool calls as they arrive.
+    refetchInterval: (query) =>
+      query.state.data?.messages.some((m) => OPEN_CHAT.has(m.status))
+        ? 2000
+        : false,
+  });
+
+export const chatEpochQuery = (agentId: string, epoch: number) =>
+  queryOptions({
+    queryKey: keys.chatEpoch(agentId, epoch),
+    queryFn: () => api.chatEpoch(agentId, epoch),
+    // Poll until the first turn of the epoch records it in its trace.
+    refetchInterval: (query) =>
+      query.state.data && !query.state.data.trace_invocation_id ? 3000 : false,
   });

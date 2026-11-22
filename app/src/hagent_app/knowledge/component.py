@@ -373,8 +373,14 @@ class _TurnIndex:
         )
 
     async def search_history(
-        self, agent_id: str, query: str, filters: Mapping[str, Any], limit: int
+        self,
+        agent_id: str,
+        query: str,
+        filters: Mapping[str, Any],
+        limit: int,
+        *,
+        charge_agent_id: str | None = None,
     ) -> list[dict[str, Any]]:
         return await _history(self._component).search_history(
-            agent_id, query, filters, limit
+            agent_id, query, filters, limit, charge_agent_id=charge_agent_id
         )

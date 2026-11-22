@@ -1,9 +1,11 @@
 """The tool audit log (design section 8, "Audit").
 
-The executor writes one row for each tool call that changes HA, and one row
-for each denied call of any tool. For a change, it writes the row with
-status ``pending`` before it calls HA, and it sets the final status after
-the call. If the first write fails, the executor does not call HA.
+The executor writes one row for each tool call that changes HA, one row
+for each call of an ``audited`` tool (the ``manage`` tools, task-31), and
+one row for each denied call of any tool. For a change or an audited call,
+it writes the row with status ``pending`` before the call, and it sets the
+final status after the call. If the first write fails, the call does not
+run.
 """
 
 from __future__ import annotations

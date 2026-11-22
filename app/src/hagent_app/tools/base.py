@@ -24,6 +24,7 @@ from hagent_app.agents.models import Agent
 if TYPE_CHECKING:
     from hagent_app.agents.definition import AgentDefinition
     from hagent_app.ha import HAClient, State
+    from hagent_app.tools.manage import ManageReader
     from hagent_app.tools.registry import HARegistry
     from hagent_app.tools.stores import (
         AgentStateStore,
@@ -47,12 +48,15 @@ class ToolContext:
     start to end (design section 9.6). The executor takes the agent ID from
     here, never from the model arguments. With ``dry_run``, the executor
     checks and records a change but does not make it (a test invocation,
-    design section 7.2).
+    design section 7.2). ``source`` is the invocation source of the turn
+    (design section 9.1), from ``TurnInput.source`` only. The approval
+    gate sends a request of a ``chat`` turn to the chat, not to a phone.
     """
 
     agent: Agent
     invocation_id: str | None = None
     dry_run: bool = False
+    source: str | None = None
 
     @property
     def definition(self) -> AgentDefinition:
@@ -102,7 +106,11 @@ class ServiceCallObserver(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class ToolEnv:
-    """The services that tools can use. It holds no definition writer."""
+    """The services that tools can use. It holds no definition writer.
+
+    ``manage`` is the read-only view of the management data for the
+    ``manage`` tools (task-31).
+    """
 
     ha: HAClient
     states: StateView
@@ -112,6 +120,7 @@ class ToolEnv:
     agent_state: AgentStateStore | None = None
     entities: EntitySearch | None = None
     calls: ServiceCallObserver | None = None
+    manage: ManageReader | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,6 +175,9 @@ class Tool(ABC):
     changes_ha: ClassVar[bool] = False
     # True if the tool changes HA or a store. A dry run skips ``run``.
     writes: ClassVar[bool] = False
+    # True if the audit log records each permitted call, also a read. The
+    # executor then writes the audit row before ``run``, as for a change.
+    audited: ClassVar[bool] = False
 
     def available(self, definition: AgentDefinition) -> bool:
         """True if the definition turns on this tool."""

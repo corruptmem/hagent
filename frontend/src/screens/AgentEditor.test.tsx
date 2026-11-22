@@ -307,6 +307,25 @@ describe("agent editor", () => {
     });
   });
 
+  it("turns on the manage tools, with help text", async () => {
+    const api = fakeApi((call) =>
+      call.method === "PUT"
+        ? { status: 200, body: makeAgent({ version: 3 }) }
+        : undefined,
+    );
+    renderApp(`/agents/${AGENT_ID}`);
+    const box = await screen.findByLabelText("Manage tools");
+    expect(box).not.toBeChecked();
+    expect(
+      screen.getByText(/Read the management data of the whole installation/),
+    ).toBeInTheDocument();
+    await userEvent.click(box);
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(putBody(api.calls)?.definition.tools.manage).toBe(true);
+    });
+  });
+
   it("lists only the cache lifetimes of the chat model, with the price effect", async () => {
     const api = fakeApi((call) =>
       call.method === "PUT"
@@ -441,5 +460,72 @@ describe("agent editor", () => {
     renderApp(`/agents/${AGENT_ID}`);
     const toggle = await screen.findByLabelText("models.review: set");
     expect(toggle).not.toBeChecked();
+  });
+
+  it("shows the inherited prompts, sets one and clears the other", async () => {
+    const own = makeAgent();
+    own.definition = {
+      ...own.definition,
+      summary: { instructions: "Own summary text." },
+    };
+    const api = fakeApi((call) => {
+      if (call.method === "GET" && call.path === "/api/agents/defaults")
+        return {
+          status: 200,
+          body: {
+            definition: DEFAULTS,
+            prompts: {
+              review_prompt: { text: "Settings review.", level: "settings" },
+              summary_instructions: {
+                text: "Built-in summary.",
+                level: "default",
+              },
+            },
+          },
+        };
+      if (call.method === "GET" && call.path === `/api/agents/${AGENT_ID}`)
+        return { status: 200, body: own };
+      return call.method === "PUT"
+        ? { status: 200, body: makeAgent({ version: 3 }) }
+        : undefined;
+    });
+    renderApp(`/agents/${AGENT_ID}`);
+    const review =
+      await screen.findByLabelText<HTMLTextAreaElement>("Review prompt");
+    await waitFor(() => {
+      expect(review.value).toBe("Settings review.");
+    });
+    expect(review).toHaveAttribute("readonly");
+    expect(
+      screen.getByText(
+        "Not set: the text comes from the installation settings.",
+      ),
+    ).toBeInTheDocument();
+    const summary = screen.getByLabelText<HTMLTextAreaElement>(
+      "Summary instructions",
+    );
+    expect(summary.value).toBe("Own summary text.");
+    const field = (el: HTMLElement) => {
+      const found = el.closest<HTMLElement>(".field");
+      if (!found) throw new Error("no field");
+      return within(found);
+    };
+    await userEvent.click(
+      field(review).getByRole("button", { name: "Write own text" }),
+    );
+    await userEvent.type(review, " Also check the schedules.");
+    await userEvent.click(
+      field(summary).getByRole("button", { name: "Use inherited text" }),
+    );
+    expect(summary.value).toBe("Built-in summary.");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(putBody(api.calls)).toBeDefined();
+    });
+    const body = putBody(api.calls);
+    expect(body?.definition.review.prompt).toBe(
+      "Settings review. Also check the schedules.",
+    );
+    expect(body?.definition.summary.instructions).toBeNull();
   });
 });
