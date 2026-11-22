@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-22 14:21'
-updated_date: '2026-11-22 14:49'
+updated_date: '2026-11-22 14:58'
 labels:
   - feature
   - frontend
@@ -51,7 +51,21 @@ Decision: the log query key (invocation-log) is not below 'inspect', so a change
 Side panel: ?trace=<id> on both invocations routes (deep link, Escape and Close). Trace with compact: tool calls, large results, model messages and provider call tables open on request (LazyDetails). At 720 px or less the panel fills the screen and the list hides. The full trace page is unchanged.
 Evidence: vitest src/screens/inspect/Invocations.test.tsx (11 tests, one with 5000 rows: at most 30 rows in the DOM, 51 page calls, a change event loads no page again), AgentTabs tests updated; contrast test adds the chart bar colours (3:1 on card, light and dark). Headless Chrome screenshots of a local Vite preview with fake data at 1400 px and 390 px, light and dark, checked by eye. mise run check passes.
 Known limit: the default search parser of TanStack Router reads an all-digit trace ID in a hand-typed URL as a number; links that the app makes quote it.
+
+Update: the stale-row limit is fixed. While the log shows only its first page at the top, each change event loads that page again from now, so a running row shows its end (test: 'shows the end of a running invocation without a person's action'). The list key leaves out the end time, so a live reload keeps the list element and the focus. 'Show N new invocations' scrolls to the top. Escape closes an open explanation or dialog before the panel (test added).
+AC #5 evidence detail: the theme check used the HA default light and dark tokens through prefers-color-scheme (contrast tests and screenshots). It was not tested inside a live HA parent theme.
+Proposals for the lead: (1) an index on invocations(created_at): the all-agents summary scans the table; it needs a migration number from the lead. (2) Take the bucket time zone from HA (get_config, as the rules component does) instead of TZ or the system offset; the Cost view has the same gap. (3) The router reads an all-digit trace ID in a hand-typed URL as a number; links from the app are not affected.
 <!-- SECTION:NOTES:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+author: @claude
+created: 2026-11-22 14:58
+---
+Ready for review. Proposed follow-ups: an index on invocations(created_at) for the all-agents summary (needs a migration number), the HA time zone for summary and cost buckets, and a custom search parser for all-digit trace IDs in hand-typed URLs.
+---
+<!-- COMMENTS:END -->
 
 ## Final Summary
 
