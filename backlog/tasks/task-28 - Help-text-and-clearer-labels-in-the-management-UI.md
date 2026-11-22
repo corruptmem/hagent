@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-21 21:08'
-updated_date: '2026-11-22 00:49'
+updated_date: '2026-11-22 00:59'
 labels:
   - frontend
 dependencies:
@@ -86,10 +86,20 @@ Differences between the docs and the code (not changed in this task):
 Open: task-31.2 (manage change tools and the approval text for manage.update_agent) is not in impl2 yet. git log task-28..impl2 is empty. When it lands, merge impl2; help.test.tsx then flags each new field without help text.
 
 Evidence: mise run check passes (frontend 180 tests, app 1363, integration 43 + 10). Headless Chrome screenshots of the agent form, the settings and an open explanation at 390 and 1280 px, with a fake API. scrollWidth equals the viewport width in each case.
+
+Review follow-up and merge (supersedes the 'Open' item above):
+- Merged impl2 with task-31.2. Its help texts for tools.manage and approval.tools are now in src/help.ts. approval.tools says that approval for manage.update_agent (or manage.*) protects the approval list itself. The example names manage.update_agent, which the picker offers. Correction: help.test.tsx flags only new fields. It cannot check that an existing text states a fact, so a person must review such text.
+- decision_models: the app adds the models to its decision model list. Nothing checks models.decision against the list, and the help now says so. genai_prices_auto_update off: the app keeps its packaged genai-prices data. The daily OpenRouter price list (refresh_openrouter_prices, on by default) and the overrides apply in both cases.
+- The epoch sentence is on each field that feeds the epoch signature (prompt.py hashes(): instructions, _scopes, tool definitions, memory, store settings): tool groups, HA level, scope, services, outputs, inputs, result type, manage, and the store attachments.
+- Approvers: a request from the Chat tab goes to the chat, not to the phones.
+- Moved the remaining notes into NOTES in src/help.ts: chat composer and actions, the reset dialog notes, the settings undo and embedding notes, the notify placeholder and the PromptField source lines. Deliberate exclusions: error messages, the questions of confirmation dialogs, state messages (for example 'The agent is turned off'), and short input hints (placeholders such as 'Model name' or 'Search…').
+- Sentence length: a scan of src/help.ts found 13 sentences over 20 words. I split the long prose sentences. The ones that remain over 20 words are lists after a colon (tools.manage, the trace introduction, the permissions introduction).
+- help.test.tsx also covers the store settings and the new store form, and checks the full stop and the entity ID rule on every text group of the module.
+- mise run check passes after the merge: frontend 186 tests, app 1430, integration 43 + 10.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Added one help text module (frontend/src/help.ts) for the agent definition form, the settings, the knowledge store forms and the test panel, with examples for JSON, cron, entity and scope fields. Each screen and tab has an introduction; inspect tabs use other text in the agent view. Table columns and status values have toggletip explanations that open in place. Jargon labels changed to plain labels; API field names did not change. Controls name their help with aria-describedby. src/help.test.tsx fails for a definition field or a setting without help text (a new settings-names fixture is kept equal to SettingsPatch by a Python test). Verified with mise run check and headless screenshots at 390 and 1280 px. Open: merge impl2 when task-31.2 lands.
+Added one help text module (frontend/src/help.ts) for the agent definition form, the settings, the knowledge store forms and the test panel, with examples for JSON, cron, entity and scope fields. Each screen and tab has an introduction; inspect tabs use other text in the agent view. Table columns and status values have toggletip explanations that open in place. Jargon labels changed to plain labels; API field names did not change. Controls name their help with aria-describedby. src/help.test.tsx fails for a definition field or a setting without help text (a new settings-names fixture is kept equal to SettingsPatch by a Python test). impl2 with task-31.2 is merged, and its manage and approval texts are in the module. Verified with mise run check and headless screenshots at 390 and 1280 px.
 <!-- SECTION:FINAL_SUMMARY:END -->
