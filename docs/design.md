@@ -492,7 +492,7 @@ code, and approval rules apply. A test invocation runs no code.
 | Level | Permitted |
 |---|---|
 | `none` | Nothing. The agent receives only its inputs. |
-| `read` | Read states, history and statistics, and find entities by description (`ha.find_entities`). The scope limits this to listed entities, devices, areas, labels or domains, or allows all. |
+| `read` | Read states, history and statistics, and find entities by description (`ha.find_entities`). Call response-only services on entities in the scope (see the rules below). The scope limits this to listed entities, devices, areas, labels or domains, or allows all. |
 | `control` | `read`, plus service calls on permitted targets. The scope can also list permitted services. |
 | `admin` | Full access to HA: all entities, all services, and changes to HA configuration, including automations, scripts, helpers, scenes and dashboards. `admin` has no narrower form. |
 
@@ -527,6 +527,20 @@ A narrowed `admin` would therefore be a false limit.
 - **Other domains.** A service can act on an entity of another domain, for
   example a recorder service on a light. The scope must name such a service
   exactly. An output never permits it.
+- **Response-only services.** A response-only service only returns data
+  and changes nothing. HA declares it in the service metadata with
+  `"response": {"optional": false}`, for example `weather.get_forecasts`,
+  `calendar.get_events` or `todo.get_items`. At `read` and `control`,
+  `ha.call_service` permits such a service on entities in the read scope.
+  The read scope is the `read` or `control` scope, plus the inputs and the
+  outputs. The call must set `return_response`. It must name at least one
+  target entity, and each target entity must have the service domain. Each
+  entity that the call names, also in the service data and as a group
+  member, must be in the read scope. The service must not be indirect. A
+  `control` services list limits these calls too. The declared target and
+  field checks and the template check apply. A service with an optional
+  response or no response fails at `read`. Without metadata, or with stale
+  registry data, the call fails.
 - **Scope changes.** A scope that uses areas, labels or devices changes when
   the user moves an entity. The runtime resolves each scope again when the HA
   registries change. If a scope grows, the runtime sends an HA notification
@@ -897,7 +911,7 @@ decision request.
 | Context item | Content |
 |---|---|
 | `history` | Statistics for entities in scope over a time window, for example hourly mean, minimum and maximum for 24 hours. |
-| `action_response` | The response of an HA action that only returns data, for example `weather.get_forecasts`. The action and its target must be in the agent's `ha` scope. |
+| `action_response` | The response of an HA action that only returns data (a response-only service), for example `weather.get_forecasts`. The call passes the same check as `ha.call_service`, so the target must be in the agent's read scope (section 8). |
 | `store_file` | The content of a file in an attached knowledge store, for example the main file. |
 | `invocation_history` | The agent's recent invocations from all sources. Each item names its source and conversation (section 13.1). |
 

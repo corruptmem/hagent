@@ -651,6 +651,54 @@ async def test_action_response_context_calls_a_data_action(env: Env) -> None:
     assert len(calls) == 1
 
 
+async def test_action_response_context_works_at_the_read_level(env: Env) -> None:
+    calls: list[dict[str, Any]] = []
+
+    def forecast(_ha: Any, msg: dict[str, Any]) -> dict[str, Any]:
+        calls.append(msg)
+        return {
+            "context": {"id": "c1"},
+            "response": {"weather.home": {"forecast": [{"temperature": 7}]}},
+        }
+
+    env.h.ha.handlers["call_service"] = forecast
+    agent = await env.agent(
+        tools__ha={"level": "read", "scope": {"entities": ["weather.home"]}}
+    )
+    item = {
+        "type": "action_response",
+        "name": "forecast",
+        "service": "weather.get_forecasts",
+        "target": {"entity_id": "weather.home"},
+        "data": {"type": "hourly"},
+    }
+    await env.rule(
+        agent,
+        context=[item],
+        action={
+            "type": "template",
+            "template": (
+                "{{ context.forecast['weather.home'].forecast[0].temperature }}"
+            ),
+        },
+    )
+    assert (await env.invoke(agent)).result == 7
+    [call] = calls
+    assert call["return_response"] is True
+    assert call["target"] == {"entity_id": ["weather.home"]}
+    # The read scope shrinks: the next run never calls HA.
+    agent = await env.edit(
+        agent,
+        tools={
+            "self": True,
+            "ha": {"level": "read", "scope": {"entities": ["light.hall"]}},
+        },
+    )
+    outcome = await env.invoke(agent)
+    assert outcome.reason == "rule_error"
+    assert len(calls) == 1
+
+
 async def test_store_file_context_needs_an_attached_store(env: Env) -> None:
     agent = await env.agent()
     assert agent.private_store is not None

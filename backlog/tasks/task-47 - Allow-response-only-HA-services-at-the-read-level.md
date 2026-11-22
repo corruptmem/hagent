@@ -1,9 +1,11 @@
 ---
 id: TASK-47
 title: Allow response-only HA services at the read level
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-11-22 20:36'
+updated_date: '2026-11-22 20:38'
 labels:
   - feature
   - security
@@ -26,3 +28,15 @@ An agent with ha level read cannot call any HA service except on its outputs. Se
 - [ ] #4 Tests with a fake HA prove that an out-of-scope target or a non-response-only service at read level never reaches HA, and that weather.get_forecasts on an in-scope weather entity does
 - [ ] #5 docs/design.md (scopes) and docs/api.md (HA scope, tools) describe the rule; the ha.call_service tool description mentions it
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. scope.py: add a 'read' path to check_service_call. It applies at level read or control when no control or outputs path applies, return_response is set, HA metadata declares the response as required, the call names at least one target entity, no all/none, the service is not indirect, every entity (target, data, group members) is in the read scope, and each target entity has the service domain. Then the existing declared target and field checks run. can_call_services includes level read.
+2. Clear denial codes at read level: service_metadata (no metadata), not_response_only, return_response_required. Keep every existing refusal.
+3. ha_tools.CallService: available at level read; level() returns 'read'; the description states the rule.
+4. Rule context action_response: it already calls check_service_call through _prepared and the executor; confirm a read-level rule can fetch a forecast.
+5. Tests: pure scope tests for each AC1/AC2 case; executor and rule tests with the fake HA that prove refused calls never reach HA and an in-scope weather.get_forecasts does.
+6. docs/design.md (ha levels, rules) and docs/api.md (HA scope) describe the rule.
+7. git merge impl2; mise run check.
+<!-- SECTION:PLAN:END -->

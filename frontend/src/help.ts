@@ -189,7 +189,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "tools.ha.level": {
     label: "Home Assistant access",
-    help: "none: no HA tools. The agent sees only its inputs, and can set its outputs. read: read the states, history and statistics of the entities in the scope, and find entities by description. control: read, and call services on the entities in the scope. admin: full access to all of HA, also changes to automations, scripts, helpers, scenes and dashboards. admin has no scope, because an automation runs with full rights. A change starts a new history epoch.",
+    help: "none: no HA tools. The agent sees only its inputs, and can set its outputs. read: read the states, history and statistics of the entities in the scope, find entities by description, and call services that only return data (for example weather.get_forecasts) on them. control: read, and call services on the entities in the scope. admin: full access to all of HA, also changes to automations, scripts, helpers, scenes and dashboards. admin has no scope, because an automation runs with full rights. A change starts a new history epoch.",
   },
   "tools.ha.scope.all": {
     label: "All of Home Assistant",

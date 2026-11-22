@@ -50,6 +50,14 @@ class Case:
 READ_HALL = {"tools__ha": {"level": "read", "scope": {"entities": ["light.hall"]}}}
 CONTROL_KITCHEN = {"tools__ha": {"level": "control", "scope": {"areas": ["kitchen"]}}}
 SELF_READ_HALL = {"tools__self": True, **READ_HALL}
+READ_WEATHER = {"tools__ha": {"level": "read", "scope": {"entities": ["weather.home"]}}}
+FORECAST: dict[str, Any] = {
+    "domain": "weather",
+    "service": "get_forecasts",
+    "target": {"entity_id": "weather.home"},
+    "data": {"type": "hourly"},
+    "return_response": True,
+}
 
 ADMIN_LOCK_APPROVAL = {
     "tools__ha": {"level": "admin"},
@@ -353,7 +361,33 @@ RULE_CASES = [
     Case(
         "self.create",
         _rule(writes=[{"service": "light.turn_on", "entity_id": "light.hall"}]),
-        "level",
+        "not_response_only",
+        SELF_READ_HALL,
+    ),
+    # A write of a response-only service: a write never sets return_response.
+    Case(
+        "self.create",
+        _rule(
+            writes=[{"service": "weather.get_forecasts", "entity_id": "weather.home"}]
+        ),
+        "return_response_required",
+        {"tools__self": True, **READ_WEATHER},
+    ),
+    # A data action at read level on an entity outside the read scope.
+    Case(
+        "self.create",
+        _rule(
+            context=[
+                {
+                    "type": "action_response",
+                    "name": "a",
+                    "service": "weather.get_forecasts",
+                    "target": {"entity_id": "weather.home"},
+                    "data": {"type": "hourly"},
+                }
+            ]
+        ),
+        "out_of_scope",
         SELF_READ_HALL,
     ),
     # A write that needs approval: rules cannot wait for approval.
@@ -809,16 +843,32 @@ CASES = [
         "no_target",
         {"tools__ha": {"level": "control", "scope": {"all": True}}},
     ),
+    # The read level permits only response-only services (task-47).
     Case(
         "ha.call_service",
         {
             "domain": "light",
             "service": "turn_on",
             "target": {"entity_id": "light.hall"},
+            "return_response": True,
         },
-        "tool_off",
+        "not_response_only",
         READ_HALL,
     ),
+    Case("ha.call_service", FORECAST, "out_of_scope", READ_HALL),
+    Case(
+        "ha.call_service",
+        {**FORECAST, "return_response": False},
+        "return_response_required",
+        READ_WEATHER,
+    ),
+    Case(
+        "ha.call_service",
+        {**FORECAST, "data": {"type": "lock.front"}},
+        "out_of_scope",
+        READ_WEATHER,
+    ),
+    Case("ha.call_service", FORECAST, "tool_off"),
     Case(
         "ha.admin_read",
         {"command": {"type": "config/entity_registry/list"}},
@@ -1157,6 +1207,29 @@ async def test_permitted_service_call_sends_explicit_entities(h: Harness) -> Non
     assert entry.status == "ok"
     assert entry.context_id == result.data["context_id"]
     assert entry.request["target"] == {"entity_id": ["light.kitchen"]}
+
+
+async def test_read_level_calls_a_response_only_service(h: Harness) -> None:
+    calls: list[dict[str, Any]] = []
+
+    def forecast(_ha: Any, msg: dict[str, Any]) -> dict[str, Any]:
+        calls.append(msg)
+        return {"context": {"id": "c1"}, "response": {"weather.home": {"f": [1]}}}
+
+    h.ha.handlers["call_service"] = forecast
+    agent = await h.agent(**READ_WEATHER)
+    h.reset()
+    result = await h.call(agent, "ha.call_service", FORECAST)
+    assert result.ok, result.error
+    assert result.data["response"] == {"weather.home": {"f": [1]}}
+    [call] = calls
+    assert call["domain"] == "weather"
+    assert call["service"] == "get_forecasts"
+    assert call["return_response"] is True
+    assert call["target"] == {"entity_id": ["weather.home"]}
+    entry = (await h.audit.entries(agent.id))[0]
+    assert entry.decision == "allowed"
+    assert entry.level == "read"
 
 
 async def test_output_entity_can_be_set_without_control(h: Harness) -> None:

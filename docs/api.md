@@ -237,6 +237,19 @@ receives the brief in `data.review.brief` (with `written_by`), the reason in
   `zha`, `matter`, `knx`, `mqtt`, `group`, `logger`, `system_log`, `backup`
   and `hagent`.
 
+`ha.call_service` is available at `read`, `control` and `admin`, and to an
+agent with outputs. At `read`, it permits only response-only services: HA
+declares the response as required (`"response": {"optional": false}`), for
+example `weather.get_forecasts`. The call must set `return_response` to
+true, and each entity that it names must be in the read scope (the scope,
+the inputs and the outputs). At `control`, the same rule applies to
+entities in the read scope but outside the control scope. The denial codes
+are `not_response_only` (the service can change HA),
+`return_response_required` and `service_metadata` (HA declares no
+metadata). For an agent at `read`, the audit log records the level `read`,
+or `outputs` when the agent has outputs. The rule context item `action_response` uses the
+same check (design section 8).
+
 The app does not check that HA entities, devices, areas or labels exist. HA
 can be offline, and entities change. The tool executor resolves the scope
 at run time.
