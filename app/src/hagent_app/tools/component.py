@@ -8,7 +8,12 @@ from typing import TYPE_CHECKING
 from hagent_app.agents import AgentReader
 from hagent_app.http.events import ChangeEvents
 from hagent_app.tools.audit import AuditLog
-from hagent_app.tools.base import ServiceCallObserver, ToolEnv, WorkspaceSource
+from hagent_app.tools.base import (
+    SandboxSource,
+    ServiceCallObserver,
+    ToolEnv,
+    WorkspaceSource,
+)
 from hagent_app.tools.executor import ApprovalGate, ToolExecutor
 from hagent_app.tools.manage import ManageReader
 from hagent_app.tools.manage_change import ManageWriter
@@ -40,6 +45,7 @@ class ToolsComponent:
     Task-31 sets ``manage``, the read view of the ``manage`` tools, and
     ``manage_writer``, the write path of the ``manage`` change tools.
     Task-35 sets ``workspaces``, the analysis workspace of each agent.
+    Task-36 sets ``sandbox``, the code sandbox.
     """
 
     name = "tools"
@@ -55,6 +61,7 @@ class ToolsComponent:
         self.manage: ManageReader | None = None
         self.manage_writer: ManageWriter | None = None
         self.workspaces: WorkspaceSource | None = None
+        self.sandbox: SandboxSource | None = None
         self.registry: HARegistry | None = None
         # The narrow view of the registry for other components.
         self.registry_handle = RegistryHandle()
@@ -94,6 +101,7 @@ class ToolsComponent:
             manage=self.manage,
             manage_writer=self.manage_writer,
             workspaces=self.workspaces,
+            sandbox=self.sandbox,
         )
         self._executor = ToolExecutor(env, self.audit, approval=self.approval)
         await self.registry.start()

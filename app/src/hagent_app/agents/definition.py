@@ -36,7 +36,7 @@ _STORE_ID = re.compile(r"^[a-f0-9]{32}$")
 _TOOL_REF = re.compile(r"^(?P<group>[a-z_]+)(\.(?P<tool>[a-z_]+|\*))?$")
 _CRON_FIELD = re.compile(r"^[0-9*/,-]+$")
 
-TOOL_GROUPS = ("self", "knowledge", "memory", "ha", "manage", "workspace")
+TOOL_GROUPS = ("self", "knowledge", "memory", "ha", "manage", "workspace", "sandbox")
 
 # Services that run other actions. A ``read`` or ``control`` scope permits
 # one only when it names the service (design section 8). A wildcard such as
@@ -292,6 +292,10 @@ class Tools(_Model):
 
     ``workspace`` turns on the workspace tools and the ``output_file``
     argument of the data tools (design section 13.5). It is off by default.
+
+    ``sandbox`` turns on ``sandbox.run``: bash and Python code in an
+    isolated sandbox on the workspace files (design section 19.1). It
+    needs ``workspace``. It is off by default.
     """
 
     self_: bool = Field(default=False, alias="self")
@@ -300,10 +304,21 @@ class Tools(_Model):
     ha: HATools = HATools()
     manage: bool = False
     workspace: bool = False
+    sandbox: bool = False
 
     model_config = ConfigDict(
         extra="forbid", frozen=True, strict=True, populate_by_name=True
     )
+
+    @model_validator(mode="after")
+    def _check_sandbox(self) -> Self:
+        if self.sandbox and not self.workspace:
+            msg = (
+                "the sandbox tool group needs the workspace tool group: the "
+                "workspace is the only folder that sandbox code can write"
+            )
+            raise ValueError(msg)
+        return self
 
     def enabled(self, group: str) -> bool:
         """True if the tool group is on."""
@@ -346,6 +361,21 @@ class WorkspaceConfig(_Model):
     """
 
     quota_mb: int | None = Field(default=None, ge=1, le=100_000)
+
+
+class SandboxLimits(_Model):
+    """Limits of the code sandbox (design section 19.1).
+
+    Each ``None`` uses the ``sandbox_limits`` setting, or else the built-in
+    default (``sandbox/limits.py``). The settings use the same model.
+    """
+
+    cpu_seconds: int | None = Field(default=None, ge=1, le=3600)
+    wall_seconds: int | None = Field(default=None, ge=1, le=3600)
+    memory_mb: int | None = Field(default=None, ge=64, le=65_536)
+    processes: int | None = Field(default=None, ge=1, le=1024)
+    output_kb: int | None = Field(default=None, ge=1, le=10_240)
+    runs_per_turn: int | None = Field(default=None, ge=1, le=100)
 
 
 class Assist(_Model):
@@ -455,6 +485,7 @@ class AgentDefinition(_Model):
     review: Review = Review()
     summary: Summary = Summary()
     workspace: WorkspaceConfig = WorkspaceConfig()
+    sandbox: SandboxLimits = SandboxLimits()
 
     @model_validator(mode="after")
     def _check(self) -> Self:

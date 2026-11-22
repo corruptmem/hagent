@@ -151,6 +151,17 @@ class SettingsComponent:
         value = self._service.stored("workspace_quota_mb")
         return value if isinstance(value, int) else None
 
+    def sandbox_limits(self) -> dict[str, Any]:
+        """The stored ``sandbox_limits`` setting, or an empty object.
+
+        It returns an empty object before start, so that the built-in
+        defaults apply.
+        """
+        if self._service is None:
+            return {}
+        value = self._service.stored("sandbox_limits")
+        return dict(value) if isinstance(value, dict) else {}
+
     def providers_config(self, base: ProvidersConfig | None = None) -> ProvidersConfig:
         """``base`` (the option section) with the stored settings applied."""
         base = base or self.base

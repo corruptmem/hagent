@@ -24,6 +24,7 @@ from hagent_app.agents.models import Agent
 if TYPE_CHECKING:
     from hagent_app.agents.definition import AgentDefinition
     from hagent_app.ha import HAClient, State
+    from hagent_app.sandbox.service import EffectiveLimits, Sandbox
     from hagent_app.tools.manage import ManageReader
     from hagent_app.tools.manage_change import ManageWriter
     from hagent_app.tools.registry import HARegistry
@@ -114,6 +115,18 @@ class WorkspaceSource(Protocol):
         ...
 
 
+class SandboxSource(Protocol):
+    """Gives the code sandbox and the limits of a run (design section 19.1)."""
+
+    def service(self) -> Sandbox:
+        """The running sandbox service. Raise ``ToolUnavailableError``."""
+        ...
+
+    def limits_for(self, definition: AgentDefinition) -> EffectiveLimits:
+        """The limits of a run for this definition."""
+        ...
+
+
 @dataclass(frozen=True, slots=True)
 class ToolEnv:
     """The services that tools can use.
@@ -127,7 +140,8 @@ class ToolEnv:
     ``manage_writer`` (a test checks the source), and the executor refuses
     each of them with ``tool_off`` when the definition does not turn on the
     ``manage`` group. ``workspaces`` gives the analysis workspace of the
-    invocation agent (design section 13.5).
+    invocation agent (design section 13.5). ``sandbox`` runs code for the
+    ``sandbox`` tool group (design section 19.1).
     """
 
     ha: HAClient
@@ -141,6 +155,7 @@ class ToolEnv:
     manage: ManageReader | None = None
     manage_writer: ManageWriter | None = None
     workspaces: WorkspaceSource | None = None
+    sandbox: SandboxSource | None = None
 
 
 @dataclass(frozen=True, slots=True)

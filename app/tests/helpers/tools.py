@@ -13,6 +13,12 @@ from hagent_app.agents import Agent, AgentService
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.ha import HAClient, StateCache
 from hagent_app.http import ChangeEvents
+from hagent_app.sandbox.service import (
+    EffectiveLimits,
+    Sandbox,
+    SandboxUnavailableError,
+    effective_limits,
+)
 from hagent_app.storage import Database
 from hagent_app.tools import AuditLog, HARegistry, ToolContext, ToolExecutor, ToolResult
 from hagent_app.tools.base import Prepared, ToolEnv
@@ -204,6 +210,46 @@ class FakeManage:
         return read
 
 
+class FakeSandbox:
+    """A sandbox source that records every run and starts no process.
+
+    ``available`` False makes ``require_available`` raise, as after a
+    failed probe.
+    """
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[Any, ...]] = []
+        self.available = True
+        self.counts: dict[str | None, int] = {}
+
+    def service(self) -> Sandbox:
+        return cast("Sandbox", self)
+
+    def limits_for(self, definition: AgentDefinition) -> EffectiveLimits:
+        return effective_limits(definition, {})
+
+    def runs_in(self, invocation_id: str | None) -> int:
+        return self.counts.get(invocation_id, 0)
+
+    def require_available(self) -> None:
+        if not self.available:
+            msg = "the sandbox does not work on this system: test"
+            raise SandboxUnavailableError(msg)
+
+    async def run(
+        self,
+        workspace: Any,
+        limits: EffectiveLimits,
+        language: str,
+        code: str,
+        *,
+        invocation_id: str | None = None,
+    ) -> dict[str, Any]:
+        self.calls.append(("sandbox.run", workspace.agent_id, language, code))
+        self.counts[invocation_id] = self.counts.get(invocation_id, 0) + 1
+        return {"exit_code": 0, "stdout": "", "stderr": ""}
+
+
 class RecordingGate:
     """An approval gate that answers with a fixed value."""
 
@@ -233,6 +279,7 @@ class Harness:
     agent_state: FakeAgentState = field(default_factory=FakeAgentState)
     manage: FakeManage = field(default_factory=FakeManage)
     workspaces: Workspaces | None = None
+    sandbox: FakeSandbox = field(default_factory=FakeSandbox)
 
     def workspace_files(self) -> list[str]:
         """Every file and link below the workspaces folder (all agents)."""
@@ -270,6 +317,7 @@ class Harness:
             + self.history.calls
             + self.agent_state.calls
             + self.manage.calls
+            + self.sandbox.calls
         )
 
     def reset(self) -> None:
@@ -279,6 +327,7 @@ class Harness:
         self.history.calls.clear()
         self.agent_state.calls.clear()
         self.manage.calls.clear()
+        self.sandbox.calls.clear()
 
 
 @asynccontextmanager
@@ -295,11 +344,12 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
         db = await Database.open(tmp_path / "hagent.db")
         try:
             await wait_until(lambda: states.ready and not registry.stale)
-            knowledge, history, agent_state, manage = (
+            knowledge, history, agent_state, manage, sandbox = (
                 FakeKnowledge(),
                 FakeHistory(),
                 FakeAgentState(),
                 FakeManage(),
+                FakeSandbox(),
             )
             # A 1 MiB default quota, so that a test can pass it.
             workspaces = Workspaces(tmp_path / "workspaces", lambda: 1)
@@ -312,6 +362,7 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
                 agent_state=agent_state,
                 manage=cast("ManageReader", manage),
                 workspaces=workspaces,
+                sandbox=sandbox,
             )
             audit = AuditLog(db)
             executor = ToolExecutor(env, audit, **executor_options)
@@ -329,6 +380,7 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
                 agent_state,
                 manage,
                 workspaces,
+                sandbox,
             )
         finally:
             await registry.stop()

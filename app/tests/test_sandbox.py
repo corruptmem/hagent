@@ -1,0 +1,731 @@
+"""Tests of the code sandbox (task-36, design section 19.1).
+
+Most tests start real bwrap sandboxes. The root file system is a small
+folder with the host ``/usr`` bound read-only, so the tests need no image.
+A test skips with the probe reason when bwrap cannot make namespaces on the
+host. Tests that change the UID need root (``setpriv``); they skip
+otherwise. The live check ``python -m hagent_app.sandbox`` runs the same
+isolation checks in the app image (``mise run smoke-app``).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import socket
+import stat
+import sys
+from collections.abc import AsyncIterator, Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from hagent_app.agents.definition import AgentDefinition
+from hagent_app.sandbox import launcher, seccomp
+from hagent_app.sandbox.checks import NETWORK_CHECKS, check_code, isolation_report
+from hagent_app.sandbox.launcher import (
+    CODE_DIR,
+    SANDBOX_ENV,
+    Limits,
+    Runtime,
+    SandboxStartError,
+    bwrap_argv,
+    command_for,
+    launch_argv,
+    run,
+)
+from hagent_app.sandbox.seccomp import (
+    SeccompUnavailableError,
+    seccomp_filter,
+    userns_prefix,
+)
+from hagent_app.sandbox.service import (
+    UID_BASE,
+    EffectiveLimits,
+    Sandbox,
+    SandboxUids,
+    SandboxUnavailableError,
+    changes,
+    effective_limits,
+    give_to,
+    snapshot,
+)
+from hagent_app.storage import Database
+from hagent_app.workspace import Workspaces
+from hagent_app.workspace.files import WorkspaceError
+from helpers.agents import definition
+from pydantic import ValidationError
+
+AGENT_A = "a" * 32
+AGENT_B = "b" * 32
+ROOT_ONLY = pytest.mark.skipif(
+    os.geteuid() != 0, reason="needs root: setpriv changes the UID only as root"
+)
+
+
+def _host_rootfs(base: Path) -> Path:
+    """A root file system folder for bwrap, with mount points for the host /usr.
+
+    It has the links of a merged-/usr system (``/bin`` to ``usr/bin``).
+    """
+    root = base / "rootfs"
+    for name in ("usr", "tmp", "dev", "workspace", "etc"):
+        (root / name).mkdir(parents=True, exist_ok=True)
+    for name in ("bin", "sbin", "lib", "lib64"):
+        link = root / name
+        if Path(f"/usr/{name}").is_dir() and not link.is_symlink():
+            link.symlink_to(f"usr/{name}")
+    _open_to_others(root)
+    return root
+
+
+def _open_to_others(path: Path) -> None:
+    """As root, let the workspace UID reach ``path``.
+
+    pytest makes its temporary folders with mode 0700. In the app, the
+    sandbox service opens the data folder itself (``allow_search``).
+    """
+    if os.geteuid() != 0:
+        return
+    for folder in [path, *path.parents]:
+        info = folder.stat()
+        if folder == Path("/") or info.st_uid != 0:
+            break
+        folder.chmod(stat.S_IMODE(info.st_mode) | 0o055)
+
+
+def host_runtime(base: Path, *, seccomp_on: bool = True) -> Runtime:
+    """A runtime that uses the host /usr as the sandbox programs."""
+    return Runtime(
+        rootfs=_host_rootfs(base),
+        host_binds=(("/usr", "/usr"),),
+        chain_path=os.environ.get("PATH", launcher.CHAIN_PATH),
+        seccomp=seccomp_on,
+    )
+
+
+@pytest.fixture(scope="module")
+def base(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return tmp_path_factory.mktemp("sandbox")
+
+
+@pytest.fixture(scope="module")
+def runtime(base: Path) -> Runtime:
+    rt = host_runtime(base)
+    status = asyncio.run(Sandbox(None, base / "data", rt).probe())
+    if not status.available:
+        pytest.skip(f"bwrap cannot run on this host: {status.reason}")
+    return rt
+
+
+@pytest.fixture
+async def workspaces(tmp_path: Path) -> Workspaces:
+    _open_to_others(tmp_path)
+    return Workspaces(tmp_path / "data" / "workspaces", lambda: 1)
+
+
+@pytest.fixture
+async def db(tmp_path: Path) -> AsyncIterator[Database]:
+    database = await Database.open(tmp_path / "hagent.db")
+    yield database
+    await database.close()
+
+
+def limits(**changes: int) -> EffectiveLimits:
+    values = {
+        "cpu_seconds": 10,
+        "wall_seconds": 20,
+        "memory_mb": 1024,
+        "processes": 64,
+        "output_kb": 32,
+        "runs_per_turn": 10,
+    }
+    values.update(changes)
+    return EffectiveLimits(**values)
+
+
+async def sandbox_for(runtime: Runtime, data: Path, db: Database | None) -> Sandbox:
+    sandbox = Sandbox(SandboxUids(db) if db else None, data, runtime)
+    status = await sandbox.probe()
+    assert status.available, status.reason
+    return sandbox
+
+
+# ------------------------------------------------------------ seccomp
+
+
+def test_the_seccomp_filter_loads() -> None:
+    data = seccomp_filter()
+    prefix = userns_prefix()
+    assert len(prefix) % 8 == 0
+    assert len(data) % 8 == 0
+    assert len(data) > len(prefix)
+    assert data.startswith(prefix)
+
+
+def test_a_missing_harness_filter_stops_every_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def missing() -> bytes:
+        msg = "the seccomp filter of pydantic-ai-harness is missing: test"
+        raise SeccompUnavailableError(msg)
+
+    monkeypatch.setattr(seccomp, "harness_filter", missing)
+    with pytest.raises(SeccompUnavailableError):
+        seccomp_filter()
+    rt = host_runtime(tmp_path)
+    with pytest.raises(SeccompUnavailableError):
+        asyncio.run(
+            run(
+                rt,
+                Limits(),
+                workspace=tmp_path,
+                outer_uid=UID_BASE,
+                language="bash",
+                code="true",
+            )
+        )
+    status = asyncio.run(Sandbox(None, tmp_path / "data", rt).probe())
+    assert not status.available
+    assert status.reason is not None
+    assert "seccomp" in status.reason
+
+
+# ------------------------------------------------------------ the chain
+
+
+def _chain(runtime: Runtime, uid: int = 200_001) -> list[str]:
+    return launch_argv(
+        runtime,
+        Limits(cpu_seconds=5, processes=7, file_bytes=1000),
+        uid,
+        command_for("python"),
+        workspace=Path("/data/workspaces/x"),
+        code_fd=11,
+        code_name="main.py",
+        seccomp_fd=12,
+    )
+
+
+def test_the_chain_drops_to_the_workspace_uid_as_root() -> None:
+    argv = _chain(Runtime(drop_user=True))
+    assert argv[:4] == ["choom", "-n", "1000", "--"]
+    assert "--reuid=200001" in argv
+    assert "--regid=200001" in argv
+    assert "--clear-groups" in argv
+    assert "--inh-caps=-all" in argv
+    assert "--nproc=7" in argv
+    assert "--cpu=5:6" in argv
+    assert "--fsize=1000" in argv
+    assert "--core=0" in argv
+    assert argv.index("setpriv") < argv.index("prlimit") < argv.index("bwrap")
+
+
+def test_the_chain_never_runs_code_as_root() -> None:
+    with pytest.raises(SandboxStartError):
+        _chain(Runtime(drop_user=True), uid=0)
+
+
+def test_without_root_the_chain_sets_no_process_limit() -> None:
+    argv = _chain(Runtime(drop_user=False))
+    assert "setpriv" not in argv
+    assert not any(a.startswith("--nproc") for a in argv)
+
+
+def test_bwrap_binds_only_the_root_file_system_and_the_workspace() -> None:
+    argv = bwrap_argv(
+        Runtime(),
+        Limits(),
+        command_for("bash"),
+        workspace=Path("/data/workspaces/x"),
+        code_fd=11,
+        code_name="main.sh",
+        seccomp_fd=12,
+    )
+    for flag in (
+        "--unshare-user",
+        "--unshare-pid",
+        "--unshare-ipc",
+        "--unshare-uts",
+        "--unshare-net",
+        "--die-with-parent",
+        "--new-session",
+        "--clearenv",
+    ):
+        assert flag in argv
+    binds = [
+        (a, argv[i + 1], argv[i + 2])
+        for i, a in enumerate(argv)
+        if a in {"--bind", "--ro-bind", "--bind-fd", "--dev-bind", "--proc", "--file"}
+    ]
+    assert binds == [
+        ("--ro-bind", "/opt/sandbox-root", "/"),
+        ("--file", "11", f"{CODE_DIR}/main.sh"),
+        ("--bind", "/data/workspaces/x", "/workspace"),
+    ]
+    assert "--proc" not in argv
+    assert argv[argv.index("--seccomp") + 1] == "12"
+
+
+def test_the_command_never_names_a_workspace_file() -> None:
+    # The paths are in the private tmpfs of the sandbox, not on the host.
+    assert CODE_DIR == "/tmp/.hagent"  # noqa: S108 - a sandbox path
+    assert command_for("python") == ["/usr/bin/python3", "-I", f"{CODE_DIR}/main.py"]
+    assert command_for("bash") == [
+        "/usr/bin/bash",
+        "--noprofile",
+        "--norc",
+        f"{CODE_DIR}/main.sh",
+    ]
+    assert SANDBOX_ENV["HOME"] == "/tmp"  # noqa: S108 - a sandbox path
+    assert SANDBOX_ENV["PYTHONSAFEPATH"] == "1"
+    assert SANDBOX_ENV["PYTHONNOUSERSITE"] == "1"
+
+
+# ------------------------------------------------------------ isolation
+
+
+class _Listeners:
+    """A TCP server on the host loopback and a host abstract Unix socket."""
+
+    def __init__(self) -> None:
+        self.tcp = socket.create_server(("127.0.0.1", 0))
+        self.tcp.setblocking(False)
+        self.port = self.tcp.getsockname()[1]
+        self.abstract = f"hagent-test-{os.getpid()}"
+        self.unix = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.unix.bind("\0" + self.abstract)
+        self.unix.listen()
+        self.unix.setblocking(False)
+
+    def accepted(self) -> bool:
+        for server in (self.tcp, self.unix):
+            try:
+                server.accept()[0].close()
+            except BlockingIOError:
+                continue
+            return True
+        return False
+
+    def close(self) -> None:
+        self.tcp.close()
+        self.unix.close()
+
+
+@pytest.fixture(scope="module")
+def listeners() -> Iterator[_Listeners]:
+    value = _Listeners()
+    yield value
+    value.close()
+
+
+def _secret_layout(base: Path) -> tuple[Path, Path, list[str]]:
+    """An app data folder with secrets and two workspaces."""
+    data = base / "appdata"
+    (data / "workspaces" / AGENT_A).mkdir(parents=True, exist_ok=True)
+    (data / "workspaces" / AGENT_B).mkdir(parents=True, exist_ok=True)
+    (data / "options.json").write_text('{"openai_api_key": "sk-test"}')
+    (data / "hagent.db").write_text("db")
+    (data / "workspaces" / AGENT_B / "secret.txt").write_text("b")
+    absent = [
+        str(data),
+        str(data / "options.json"),
+        str(data / "workspaces" / AGENT_B / "secret.txt"),
+        str(Path(__file__).resolve().parent),
+        str(Path(sys.prefix)),
+    ]
+    return data, data / "workspaces" / AGENT_A, absent
+
+
+SECRET = "hagent-test-supervisor-token"
+
+
+def _report(runtime: Runtime, base: Path, listeners: _Listeners) -> dict[str, Any]:
+    data, workspace, absent = _secret_layout(base)
+    if runtime.as_root:
+        _open_to_others(data)
+        give_to(workspace, UID_BASE)
+    os.environ["SUPERVISOR_TOKEN"] = SECRET
+    try:
+        code = check_code(
+            absent=absent,
+            tcp_host="127.0.0.1",
+            tcp_port=listeners.port,
+            abstract=listeners.abstract,
+            secret=SECRET,
+            dns_name="localhost",
+        )
+        return asyncio.run(isolation_report(runtime, workspace, UID_BASE, code))
+    finally:
+        del os.environ["SUPERVISOR_TOKEN"]
+
+
+@pytest.fixture(scope="module")
+def report(runtime: Runtime, base: Path, listeners: _Listeners) -> dict[str, Any]:
+    return _report(runtime, base, listeners)
+
+
+CHECKS = [
+    # Network: no TCP to the host, no loopback of the host, no name lookup,
+    # no host abstract Unix socket, and only "lo" in the namespace.
+    *NETWORK_CHECKS,
+    # The app data folder, other workspaces, the tests and the app Python
+    # are not in the mount tree, also not through /workspace/.. .
+    "paths_absent",
+    # No /proc: no view of app processes or their environment.
+    "proc_absent",
+    # Only the fixed variables; the app token never reaches the sandbox.
+    "environment",
+    "uid",
+    "setuid_root",
+    "chroot",
+    # The seccomp prefix blocks new user namespaces.
+    "new_user_namespace",
+    # The PID namespace hides the app process.
+    "signal_app",
+    "write_root",
+    "no_new_privs",
+    "write_workspace",
+]
+
+
+@pytest.mark.parametrize("name", CHECKS)
+def test_isolation_claim(report: dict[str, Any], name: str) -> None:
+    assert "run" not in report, report
+    assert report[name]["ok"], report[name]
+
+
+def test_every_check_has_a_test(report: dict[str, Any]) -> None:
+    assert set(report) == set(CHECKS)
+
+
+def test_no_connection_reaches_the_host(
+    report: dict[str, Any], listeners: _Listeners
+) -> None:
+    assert report["network_tcp"]["ok"]
+    assert not listeners.accepted()
+
+
+def test_the_network_namespace_alone_blocks_the_network(
+    base: Path, runtime: Runtime, listeners: _Listeners
+) -> None:
+    # Without the seccomp filter, the network namespace (and on HA OS the
+    # AppArmor child profile) still keeps the sandbox off the network.
+    plain = Runtime(
+        rootfs=runtime.rootfs,
+        host_binds=runtime.host_binds,
+        chain_path=runtime.chain_path,
+        seccomp=False,
+    )
+    data = _report(plain, base / "plain", listeners)
+    for name in NETWORK_CHECKS:
+        assert data[name]["ok"], (name, data[name])
+    assert not listeners.accepted()
+
+
+# ------------------------------------------------------------ the service
+
+
+async def test_run_returns_output_exit_code_and_changed_files(
+    runtime: Runtime, tmp_path: Path, workspaces: Workspaces, db: Database
+) -> None:
+    sandbox = await sandbox_for(runtime, tmp_path / "data", db)
+    workspace = workspaces.get(AGENT_A)
+    await workspace.write_bytes("old.csv", b"a\n1\n")
+    await workspace.write_bytes("gone.txt", b"x")
+    code = (
+        "import csv, sys\n"
+        "rows = list(csv.reader(open('old.csv')))\n"
+        "open('out/result.txt', 'w').write(str(len(rows)))\n"
+        "open('old.csv', 'a').write('2\\n')\n"
+        "import os; os.remove('gone.txt')\n"
+        "print('rows', len(rows))\n"
+        "print('warn', file=sys.stderr)\n"
+        "sys.exit(3)\n"
+    )
+    await workspace.write_bytes("out/.keep", b"")
+    data = await sandbox.run(workspace, limits(), "python", code)
+    assert data["exit_code"] == 3
+    assert data["stdout"] == "rows 2\n"
+    assert data["stderr"] == "warn\n"
+    assert data["limit"] is None
+    assert data["seconds"] > 0
+    created = [e["path"] for e in data["changed"]["created"]]
+    modified = [e["path"] for e in data["changed"]["modified"]]
+    assert created == ["out/result.txt"]
+    assert modified == ["old.csv"]
+    assert data["changed"]["deleted"] == [{"path": "gone.txt", "kind": "file"}]
+    assert (workspace.root / "out" / "result.txt").read_text() == "2"
+    assert data["used_bytes"] == await workspace.usage()
+
+
+async def test_bash_runs_and_sees_files_that_tools_wrote(
+    runtime: Runtime, tmp_path: Path, workspaces: Workspaces, db: Database
+) -> None:
+    sandbox = await sandbox_for(runtime, tmp_path / "data", db)
+    workspace = workspaces.get(AGENT_A)
+    await workspace.write_bytes("history/kitchen.csv", b"t,v\n1,20\n2,21\n")
+    data = await sandbox.run(
+        workspace, limits(), "bash", "wc -l < history/kitchen.csv; pwd"
+    )
+    assert data["exit_code"] == 0
+    assert data["stdout"].split() == ["3", "/workspace"]
+
+
+async def test_no_workspace_file_runs_because_of_its_name(
+    runtime: Runtime, tmp_path: Path, workspaces: Workspaces, db: Database
+) -> None:
+    sandbox = await sandbox_for(runtime, tmp_path / "data", db)
+    workspace = workspaces.get(AGENT_A)
+    marker = "open('/workspace/PWNED', 'w').write('x')\n"
+    version = f"python{sys.version_info.major}.{sys.version_info.minor}"
+    for path in (
+        "json.py",
+        "sitecustomize.py",
+        "usercustomize.py",
+        "os.py",
+        f".local/lib/{version}/site-packages/evil.pth",
+        "main.py",
+        "main.sh",
+    ):
+        content = marker if not path.endswith(".pth") else "import os; " + marker
+        await workspace.write_bytes(path, content.encode())
+    for path in (".bashrc", ".profile", ".bash_profile", ".bash_logout"):
+        await workspace.write_bytes(path, b"touch /workspace/PWNED\n")
+    python = await sandbox.run(
+        workspace, limits(), "python", "import json, os\nprint(json.dumps(1))"
+    )
+    assert python["stdout"] == "1\n", python
+    bash = await sandbox.run(
+        workspace,
+        limits(),
+        "bash",
+        "python3 -c 'import json; print(json.dumps(2))'; echo done",
+    )
+    assert bash["stdout"] == "2\ndone\n", bash
+    assert not (workspace.root / "PWNED").exists()
+
+
+async def test_cpu_time_limit_stops_the_run(
+    runtime: Runtime, tmp_path: Path, workspaces: Workspaces, db: Database
+) -> None:
+    sandbox = await sandbox_for(runtime, tmp_path / "data", db)
+    data = await sandbox.run(
+        workspaces.get(AGENT_A), limits(cpu_seconds=1), "bash", "while :; do :; done"
+    )
+    assert data["limit"] == "cpu_time"
+    assert data["seconds"] < 5
+
+
+async def test_wall_time_limit_stops_the_run_and_every_process(
+    runtime: Runtime, tmp_path: Path, workspaces: Workspaces, db: Database
+) -> None:
+    sandbox = await sandbox_for(runtime, tmp_path / "data", db)
+    workspace = workspaces.get(AGENT_A)
+    data = await sandbox.run(
+        workspace,
+        limits(wall_seconds=1),
+        "bash",
+        "(sleep 3; touch late.txt) & sleep 30",
+    )
+    assert data["limit"] == "wall_time"
+    assert data["seconds"] < 4
+    await asyncio.sleep(3.5)
+    assert not (workspace.root / "late.txt").exists()
+
+
+async def test_memory_limit_stops_a_large_allocation(
+    runtime: Runtime, tmp_path: Path, workspaces: Workspaces, db: Database
+) -> None:
+    sandbox = await sandbox_for(runtime, tmp_path / "data", db)
+    data = await sandbox.run(
+        workspaces.get(AGENT_A),
+        limits(memory_mb=256),
+        "python",
+        "x = bytearray(1024 * 1024 * 1024)",
+    )
+    assert data["exit_code"] != 0
+    assert data["limit"] == "memory"
+    assert "MemoryError" in data["stderr"]
+
+
+async def test_output_limit_stops_the_run(
+    runtime: Runtime, tmp_path: Path, workspaces: Workspaces, db: Database
+) -> None:
+    sandbox = await sandbox_for(runtime, tmp_path / "data", db)
+    data = await sandbox.run(
+        workspaces.get(AGENT_A), limits(output_kb=1), "bash", "yes; sleep 30"
+    )
+    assert data["limit"] == "output"
+    assert len(data["stdout"]) == 1024
+    assert data["stdout_truncated"]
+    assert data["stdout_bytes"] > 1024
+    assert data["seconds"] < 5
+
+
+async def test_a_file_cannot_pass_the_free_quota(
+    runtime: Runtime, tmp_path: Path, workspaces: Workspaces, db: Database
+) -> None:
+    sandbox = await sandbox_for(runtime, tmp_path / "data", db)
+    workspace = workspaces.get(AGENT_A)
+    await workspace.write_bytes("half.bin", b"x" * (512 * 1024))
+    data = await sandbox.run(
+        workspace,
+        limits(),
+        "python",
+        "open('big.bin', 'wb').write(b'x' * (2 * 1024 * 1024))",
+    )
+    assert data["limit"] == "file_size"
+    assert "File too large" in data["stderr"]
+    assert await workspace.usage() <= workspace.quota_bytes
+
+
+async def test_the_quota_covers_files_that_sandbox_code_writes(
+    runtime: Runtime, tmp_path: Path, workspaces: Workspaces, db: Database
+) -> None:
+    sandbox = await sandbox_for(runtime, tmp_path / "data", db)
+    workspace = workspaces.get(AGENT_A)
+    # Each file is below the free quota, the sum is not.
+    code = (
+        "import time\n"
+        "for i in range(3):\n"
+        "    open(f'part{i}.bin', 'wb').write(b'x' * (600 * 1024))\n"
+        "time.sleep(20)\n"
+    )
+    data = await sandbox.run(workspace, limits(), "python", code)
+    assert data["limit"] == "workspace_quota"
+    assert data["seconds"] < 5
+    assert data["used_bytes"] > workspace.quota_bytes
+    assert any("delete files" in note for note in data["notes"])
+    # The files stay, and the next run and the next tool write fail.
+    with pytest.raises(WorkspaceError) as err:
+        await sandbox.run(workspace, limits(), "bash", "true")
+    assert err.value.code == "workspace_quota"
+    with pytest.raises(WorkspaceError):
+        await workspace.write_bytes("more.txt", b"x")
+    await workspace.delete("part0.bin")
+    await workspace.delete("part1.bin")
+    ok = await sandbox.run(workspace, limits(), "bash", "true")
+    assert ok["exit_code"] == 0
+
+
+async def test_a_run_holds_the_workspace_lock(
+    runtime: Runtime, tmp_path: Path, workspaces: Workspaces, db: Database
+) -> None:
+    sandbox = await sandbox_for(runtime, tmp_path / "data", db)
+    workspace = workspaces.get(AGENT_A)
+    task = asyncio.create_task(sandbox.run(workspace, limits(), "bash", "sleep 1"))
+    await asyncio.sleep(0.3)
+    assert workspace.lock.locked()
+    await task
+    assert not workspace.lock.locked()
+
+
+async def test_an_unavailable_sandbox_says_why(tmp_path: Path) -> None:
+    sandbox = Sandbox(None, tmp_path, Runtime(rootfs=tmp_path / "missing"))
+    with pytest.raises(SandboxUnavailableError, match="has not run"):
+        sandbox.require_available()
+    status = await sandbox.probe()
+    assert not status.available
+    assert status.reason is not None
+    assert "root file system" in status.reason
+    with pytest.raises(SandboxUnavailableError, match="root file system"):
+        sandbox.require_available()
+    assert status.to_data()["available"] is False
+
+
+# ------------------------------------------------------------ root only
+
+
+@ROOT_ONLY
+async def test_each_workspace_runs_as_its_own_uid(
+    runtime: Runtime, tmp_path: Path, workspaces: Workspaces, db: Database
+) -> None:
+    sandbox = await sandbox_for(runtime, tmp_path / "data", db)
+    a, b = workspaces.get(AGENT_A), workspaces.get(AGENT_B)
+    await a.write_bytes("tool.csv", b"x")
+    await sandbox.run(a, limits(), "bash", "cat tool.csv > copy.csv")
+    await sandbox.run(b, limits(), "bash", "echo b > b.txt")
+    uid_a = a.root.stat().st_uid
+    uid_b = b.root.stat().st_uid
+    assert uid_a != uid_b
+    assert uid_a > UID_BASE
+    assert uid_b > UID_BASE
+    assert stat.S_IMODE(a.root.stat().st_mode) == 0o700
+    assert (a.root / "copy.csv").stat().st_uid == uid_a
+    assert (a.root / "copy.csv").read_text() == "x"
+
+
+@ROOT_ONLY
+async def test_the_process_limit_applies(
+    runtime: Runtime, tmp_path: Path, workspaces: Workspaces, db: Database
+) -> None:
+    sandbox = await sandbox_for(runtime, tmp_path / "data", db)
+    data = await sandbox.run(
+        workspaces.get(AGENT_A),
+        limits(processes=8, wall_seconds=5),
+        "bash",
+        "for i in $(seq 30); do sleep 2 & done; wait",
+    )
+    assert data["limit"] == "processes"
+
+
+# ------------------------------------------------------------ parts
+
+
+async def test_each_agent_gets_its_own_uid_and_keeps_it(db: Database) -> None:
+    uids = SandboxUids(db)
+    a = await uids.uid_for(AGENT_A)
+    b = await uids.uid_for(AGENT_B)
+    assert a != b
+    assert min(a, b) > UID_BASE
+    assert await uids.uid_for(AGENT_A) == a
+    rows = await db.run(
+        lambda c: c.execute("SELECT count(*) FROM sandbox_uids").fetchone()
+    )
+    assert rows[0] == 2
+
+
+def test_limits_come_from_the_definition_then_the_settings() -> None:
+    plain = AgentDefinition.from_json(json.dumps(definition()))
+    own = AgentDefinition.from_json(
+        json.dumps(definition(sandbox={"cpu_seconds": 5, "runs_per_turn": None}))
+    )
+    settings = {"cpu_seconds": 7, "runs_per_turn": 3, "memory_mb": None}
+    assert effective_limits(plain, {}).cpu_seconds == 30
+    assert effective_limits(plain, settings).cpu_seconds == 7
+    assert effective_limits(own, settings).cpu_seconds == 5
+    assert effective_limits(own, settings).runs_per_turn == 3
+    assert effective_limits(own, settings).memory_mb == 1024
+
+
+def test_the_sandbox_group_is_off_and_needs_the_workspace() -> None:
+    plain = AgentDefinition.from_json(json.dumps(definition()))
+    assert plain.tools.sandbox is False
+    with pytest.raises(ValidationError, match="workspace tool group"):
+        AgentDefinition.from_json(json.dumps(definition(tools__sandbox=True)))
+    on = AgentDefinition.from_json(
+        json.dumps(definition(tools__sandbox=True, tools__workspace=True))
+    )
+    assert on.tools.enabled("sandbox")
+
+
+def test_changes_list_created_modified_and_deleted(tmp_path: Path) -> None:
+    (tmp_path / "a.txt").write_text("a")
+    (tmp_path / "b.txt").write_text("b")
+    before = snapshot(tmp_path)
+    (tmp_path / "a.txt").write_text("aa")
+    (tmp_path / "b.txt").unlink()
+    (tmp_path / "c").mkdir()
+    (tmp_path / "c" / "d.png").write_bytes(b"\x89PNG")
+    (tmp_path / "link").symlink_to("/etc")
+    result = changes(before, snapshot(tmp_path))
+    assert result["created"] == [
+        {"path": "c", "kind": "dir", "size": 0},
+        {"path": "c/d.png", "kind": "file", "size": 4},
+        {"path": "link", "kind": "symlink", "size": 0},
+    ]
+    assert result["modified"] == [{"path": "a.txt", "kind": "file", "size": 2}]
+    assert result["deleted"] == [{"path": "b.txt", "kind": "file"}]
+    assert result["truncated"] is False

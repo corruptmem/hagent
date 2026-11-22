@@ -28,6 +28,7 @@ from pydantic import (
     model_validator,
 )
 
+from hagent_app.agents.definition import SandboxLimits
 from hagent_app.agents.prompts import MAX_PROMPT_CHARS
 from hagent_app.providers.cache import CacheLifetime, RequestForm, entry_from_data
 
@@ -37,6 +38,16 @@ PRICE_KEY = re.compile(r"[a-z0-9_-]+:\S+")
 MAX_APPROVAL_TIMEOUT = 3600.0
 # The default quota of an agent workspace in MiB (design section 13.5).
 DEFAULT_WORKSPACE_QUOTA_MB = 100
+# The built-in limits of the code sandbox (design section 19.1). The
+# ``sandbox_limits`` setting and the agent definition replace each one.
+DEFAULT_SANDBOX_LIMITS: dict[str, int] = {
+    "cpu_seconds": 30,
+    "wall_seconds": 60,
+    "memory_mb": 1024,
+    "processes": 64,
+    "output_kb": 32,
+    "runs_per_turn": 10,
+}
 
 # The names of the settings in SettingsPatch, in display order.
 SETTING_NAMES = (
@@ -51,6 +62,7 @@ SETTING_NAMES = (
     "review_prompt",
     "summary_instructions",
     "workspace_quota_mb",
+    "sandbox_limits",
 )
 
 Usd = Annotated[float, Field(ge=0, le=10000, allow_inf_nan=False)]
@@ -174,6 +186,9 @@ class SettingsPatch(_Strict):
     review_prompt: PromptText | None = None
     summary_instructions: PromptText | None = None
     workspace_quota_mb: Annotated[int, Field(ge=1, le=100_000)] | None = None
+    # The default limits of the code sandbox (design section 19.1). Each
+    # field of the object can be null: the built-in default applies.
+    sandbox_limits: SandboxLimits | None = None
 
     @model_validator(mode="after")
     def _check(self) -> SettingsPatch:
