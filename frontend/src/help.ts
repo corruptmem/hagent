@@ -800,7 +800,7 @@ export const TERMS = {
   },
   "workspace.entries": {
     name: "Entries",
-    text: "The number of files and folders in the whole workspace. A write that would pass the entry limit of the settings fails and writes nothing.",
+    text: "The number of files and folders in the whole workspace. With eviction lru (the default), a write that would pass the entry limit of the settings first deletes the least recently used files that are not pinned. With eviction off, the write fails and writes nothing.",
   },
   "workspace.turns": {
     name: "Tool results",
