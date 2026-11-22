@@ -69,6 +69,7 @@ class TurnsComponent:
         self.prompt_settings: PromptSettings | None = None
         # The ``tool_result_threshold_chars`` setting (task-37).
         self.tool_result_threshold: Callable[[], int | None] | None = None
+        self.tool_result_retention: Callable[[], int | None] | None = None
         self._runner: TurnRunner | None = None
 
     def _chat_model(
@@ -126,6 +127,7 @@ class TurnsComponent:
         )
         self._runner.epochs.prompt_settings = self.prompt_settings
         self._runner.tool_result_threshold = self.tool_result_threshold
+        self._runner.tool_result_retention = self.tool_result_retention
 
     async def stop(self) -> None:
         """Stop the background work and release the database."""

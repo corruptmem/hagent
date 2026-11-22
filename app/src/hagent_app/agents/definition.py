@@ -357,10 +357,13 @@ class ToolResults(_Model):
     receives each result in full, up to the hard limit of the app options.
     ``threshold_chars`` is the threshold in characters. ``None`` uses the
     ``tool_result_threshold_chars`` setting. The hard limit caps it.
+    ``retention_days``: the runtime deletes result files of turns older than
+    this. ``None`` uses the ``tool_result_retention_days`` setting.
     """
 
     summaries: bool = True
     threshold_chars: int | None = Field(default=None, ge=500, le=1_000_000)
+    retention_days: int | None = Field(default=None, ge=1, le=365)
 
 
 class Assist(_Model):
