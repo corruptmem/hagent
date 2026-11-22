@@ -3,9 +3,11 @@ id: TASK-42
 title: >-
   Rule simulation for agents: coverage, match explanations, template tests and a
   shadow state
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-11-22 14:09'
+updated_date: '2026-11-22 14:15'
 labels:
   - feature
 dependencies: []
@@ -28,3 +30,15 @@ Agents write rules with the self tools, but they cannot test a rule well before 
 - [ ] #5 memory.rule_stats (and the Inspect view) shows rule coverage over a period: the share of scheduled invocations answered by rules, so an agent can measure whether its rules help
 - [ ] #6 Tool descriptions, docs/design.md section 10 and docs/api.md describe the simulation loop (draft, backtest with coverage, template test, shadow, active); tests with fake HA and fake providers cover each part, including that shadow and simulation never write to HA
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Migration 1150: rebuild rules with the state shadow (copy rule_versions and rule_stats out and back with column lists, as 1131 did); add rule_shadow_runs; add rule_backtests.answered and rule_backtest_cases.seen. Migration test with foreign_key_check.
+2. Backtest coverage: Case.answered and Totals.answered; coverage = matched/candidates in backtest_json; for no_match cases record 'seen' (inputs, data, context, and the scoped states of the entity IDs that the match template names, read from the AST). Summary of self.backtest_rule adds coverage and up to 5 unmatched samples.
+3. Template test tool self.test_template: template text or rule_id+part, kind sets the variables; current state (scoped view, current inputs) or one recorded past invocation of the agent (overlay, fixed clock, recorded context of the rule). No executor calls, bounded length, output and time. Owner check in authorize.
+4. Shadow state: RuleStore.shadow_rules; BacktestComponent.try_rules keeps a scoped snapshot when no active rule answered; router calls start_shadow after an ok agent turn (not dry run); ShadowRunner runs DryRunEvaluator with the snapshot and the turn result, records rule_shadow_runs, budget check for decision and python, one run per rule, cancel on stop. Shadow rules never enter the active search.
+5. Self tool self.set_rule_state (active, shadow, off); API state route accepts shadow; shadow figures in version_extras; memory.rule_stats without rule_id returns coverage over 'days'; API coverage route; Inspect Rules UI shows shadow figures and coverage.
+6. Docs: design 10.1, 10.4, 10.7, new 10.9 simulation loop; api.md; tool descriptions. Tests for each part, incl. no HA writes from shadow and simulation.
+7. git merge impl2, mise run check.
+<!-- SECTION:PLAN:END -->
