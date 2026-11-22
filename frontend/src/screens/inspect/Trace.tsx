@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { AskAdmin } from "../../components/AskAdmin";
 import { ExplainedHeader } from "../../components/Explain";
 import { Intro } from "../../components/helpText";
 import { api } from "../../api/client";
@@ -159,6 +160,9 @@ export function Trace({ invocationId }: { invocationId: string }) {
         {agentName(inv.agent_id)} · {inv.source} · {inv.path ?? "not run"} ·{" "}
         {inv.status}
       </h2>
+      <div className="actions">
+        <AskAdmin about={{ kind: "invocation", invocationId: inv.id }} />
+      </div>
       <Intro id="trace" />
       <p className="muted">
         Created {when(inv.created_at)}, finished {when(inv.finished_at)}.

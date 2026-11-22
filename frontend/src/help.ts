@@ -750,3 +750,32 @@ export const NOTES = {
   },
   promptNextLevel: "the next level",
 } as const;
+
+// ------------------------------------------------------------ admin agent
+
+/**
+ * The built-in admin agent and the built-in reference store (task-31.3).
+ * The admin agent is a normal agent that the app creates with a built-in
+ * default definition.
+ */
+export const ADMIN = {
+  builtinMark: "Built-in",
+  builtinTitle:
+    "The app created this agent with a built-in default definition. Edit it as any other agent. Reset to default returns it to the built-in definition.",
+  create: "Create the admin agent",
+  createHelp:
+    "The admin agent helps you build and maintain the other agents. It reads definitions, rules, history and costs, and it changes them only after your approval. The app creates it again from its built-in default definition.",
+  ask: "Ask the admin agent",
+  askTitle:
+    "Open a chat with the admin agent. The message starts with this item, so that the admin agent can read it.",
+  builtinStore:
+    "The app writes this store on each start, from the documents of the installed app version. Agents can read and search it. Nobody can change it.",
+  context: {
+    agent: (agentId: string, name?: string) =>
+      `About the agent ${name ? `"${name}" ` : ""}(ID ${agentId}):\n\n`,
+    rule: (agentId: string, ruleId: string) =>
+      `About the rule ${ruleId} of the agent ${agentId}:\n\n`,
+    invocation: (invocationId: string) =>
+      `About the invocation ${invocationId}:\n\n`,
+  },
+} as const;

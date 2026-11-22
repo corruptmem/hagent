@@ -15,13 +15,16 @@ import { ApiError, api } from "../api/client";
 import { agentsQuery, keys } from "../api/queries";
 import type { AgentSummary, DeleteChoice } from "../api/types";
 import { ErrorMessage } from "../components/ErrorMessage";
+import { findAdmin } from "../components/about";
 import {
   Dialog,
   EmptyState,
   Loading,
   PageHeader,
+  StatusChip,
   TableWrap,
 } from "../components/ui";
+import { ADMIN } from "../help";
 
 const features = tableFeatures({
   rowSortingFeature,
@@ -62,6 +65,19 @@ export function AgentsList() {
     },
     onError,
   });
+  const createAdmin = useMutation({
+    mutationFn: () => api.createAdminAgent(),
+    onSuccess: async (agent) => {
+      await refresh();
+      await navigate({
+        to: "/agents/$agentId/chat",
+        params: { agentId: agent.id },
+        search: {},
+      });
+    },
+    onError,
+  });
+  const admin = findAdmin(agents.data);
   const remove = useMutation({
     mutationFn: ({
       agent,
@@ -85,12 +101,22 @@ export function AgentsList() {
           header: "Name",
           sortFn: "alphanumeric",
           cell: (info) => (
-            <Link
-              to="/agents/$agentId"
-              params={{ agentId: info.row.original.id }}
-            >
-              {info.getValue()}
-            </Link>
+            <>
+              <Link
+                to="/agents/$agentId"
+                params={{ agentId: info.row.original.id }}
+              >
+                {info.getValue()}
+              </Link>
+              {info.row.original.builtin ? (
+                <>
+                  {" "}
+                  <StatusChip tone="info" title={ADMIN.builtinTitle}>
+                    {ADMIN.builtinMark}
+                  </StatusChip>
+                </>
+              ) : null}
+            </>
           ),
         }),
         column.accessor("enabled", {
@@ -155,6 +181,30 @@ export function AgentsList() {
   return (
     <section>
       <PageHeader title="Agents">
+        {admin ? (
+          <Link
+            to="/agents/$agentId/chat"
+            params={{ agentId: admin.id }}
+            search={{}}
+            className="button"
+            title={ADMIN.askTitle}
+          >
+            {ADMIN.ask}
+          </Link>
+        ) : agents.isSuccess ? (
+          <button
+            type="button"
+            title={ADMIN.createHelp}
+            disabled={createAdmin.isPending}
+            aria-busy={createAdmin.isPending}
+            onClick={() => {
+              setActionError(null);
+              createAdmin.mutate();
+            }}
+          >
+            {ADMIN.create}
+          </button>
+        ) : null}
         <Link to="/agents/new" className="button primary">
           New agent
         </Link>

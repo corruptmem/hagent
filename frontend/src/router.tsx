@@ -12,6 +12,7 @@ import { AgentsList } from "./screens/AgentsList";
 import { EditAgent, NewAgent } from "./screens/AgentEditor";
 import { TestPanel } from "./screens/TestPanel";
 import { Chat } from "./screens/Chat";
+import { parseAbout } from "./components/about";
 import { Versions } from "./screens/Versions";
 import { Settings } from "./screens/Settings";
 import { KnowledgeList } from "./screens/knowledge/KnowledgeList";
@@ -94,18 +95,29 @@ const agentTestRoute = createRoute({
   },
 });
 
-// The chat with the agent. `c` selects a conversation.
+// The chat with the agent. `c` selects a conversation. `about` names an
+// item for a new message ("Ask the admin agent", task-31.3).
 const agentChatRoute = createRoute({
   getParentRoute: () => agentRoute,
   path: "/chat",
-  validateSearch: (search: Record<string, unknown>): { c?: string } =>
-    typeof search.c === "string" && /^[a-f0-9]{32}$/.test(search.c)
-      ? { c: search.c }
-      : {},
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { c?: string; about?: string } => {
+    const result: { c?: string; about?: string } = {};
+    if (typeof search.c === "string" && /^[a-f0-9]{32}$/.test(search.c)) {
+      result.c = search.c;
+    }
+    const about = parseAbout(search.about);
+    if (about) result.about = about;
+    return result;
+  },
   component: function AgentChatPage() {
     const { agentId } = agentChatRoute.useParams();
-    const { c } = agentChatRoute.useSearch();
-    return <Chat agentId={agentId} conversationId={c} />;
+    const { c, about } = agentChatRoute.useSearch();
+    // The root route passes unknown search values through, so check again.
+    return (
+      <Chat agentId={agentId} conversationId={c} about={parseAbout(about)} />
+    );
   },
 });
 

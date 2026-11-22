@@ -12,7 +12,7 @@ write publishes a change event on the ``agents`` topic.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from hagent_app.agents import store
@@ -22,6 +22,7 @@ from hagent_app.agents.models import (
     AgentVersion,
     DefinitionInvalidError,
     FieldChange,
+    NameConflictError,
     ResetKeep,
     StoreChoice,
 )
@@ -169,6 +170,33 @@ class AgentService:
         """Create an agent with its private store."""
         self.check(definition)
         agent = await self._db.run(lambda c: store.create_agent(c, definition))
+        self._publish("created", agent)
+        return agent
+
+    async def create_builtin(
+        self, definition: AgentDefinition, key: str, names: Sequence[str]
+    ) -> Agent:
+        """Create a built-in agent with ``definition`` as its default.
+
+        ``names`` lists the names to try in order; the first free name
+        wins. Raise ``BuiltinExistsError`` if a live agent has ``key``, and
+        ``NameConflictError`` if no name is free (task-31.3).
+        """
+        self.check(definition)
+        for name in names[:-1]:
+            try:
+                return await self._create_builtin(definition, key, name)
+            except NameConflictError:
+                continue
+        return await self._create_builtin(definition, key, names[-1])
+
+    async def _create_builtin(
+        self, definition: AgentDefinition, key: str, name: str
+    ) -> Agent:
+        named = definition.model_copy(update={"name": name})
+        agent = await self._db.run(
+            lambda c: store.create_agent(c, named, builtin=named, builtin_key=key)
+        )
         self._publish("created", agent)
         return agent
 

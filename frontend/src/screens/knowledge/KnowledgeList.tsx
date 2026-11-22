@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ADMIN } from "../../help";
 import { HelpText, Intro } from "../../components/helpText";
 import { helpId } from "../../components/helpProps";
 import { STORE_FIELDS } from "../../help";
@@ -92,6 +93,11 @@ export function KnowledgeList() {
                     >
                       {store.name}
                     </Link>
+                    {store.builtin ? (
+                      <StatusChip tone="info" title={ADMIN.builtinStore}>
+                        {ADMIN.builtinMark}
+                      </StatusChip>
+                    ) : null}
                     {store.private ? (
                       <StatusChip tone="info">private</StatusChip>
                     ) : null}

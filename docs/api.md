@@ -70,6 +70,8 @@ Each error response has this body:
 | 409 | `name_conflict` | Another live agent has the same name. Names are not case-sensitive. |
 | 409 | `version_conflict` | The `base_version` is not the current version. `details.current_version` gives the current version. |
 | 409 | `private_store_in_use` | Other agents attach the private store, so the app cannot delete it. `details.agent_ids` lists them. |
+| 409 | `builtin_exists` | A live agent already has this built-in key ("Create the admin agent again"). |
+| 409 | `builtin_store` | The store is a built-in store. The app writes it, and nobody can change it. |
 | 422 | `definition_invalid` | The definition is not valid. `details` lists the errors. |
 | 503 | `not_ready` | The app is starting or stopping. Try again later. |
 
@@ -83,7 +85,8 @@ For `definition_invalid`, each item of `details` has these fields:
 
 The app checks the knowledge stores of a definition against its database.
 These checks use the `type` values `store_not_found`,
-`private_store_missing` and `private_store_access`.
+`private_store_missing`, `private_store_access` and
+`builtin_store_access`.
 
 ## Agent definition
 
@@ -184,6 +187,7 @@ The defaults are `read` and `false`.
 - A store can be attached only once.
 - The private store of the agent must stay attached, with `read_write`
   access.
+- A built-in store (see "Store object") takes `read` access only.
 - On create, the app adds the private store as the first attachment, with
   `read_write` access and `inject_main` set to true. The request does not
   need to name it.
@@ -222,6 +226,7 @@ The API returns an agent as this object:
   "private_store": {"id": "<store ID>", "name": "heating_private"},
   "definition": {"name": "Heating", "...": "..."},
   "builtin": false,
+  "builtin_key": null,
   "prompts": {
     "review_prompt": {"text": "<effective text>", "level": "default"},
     "summary_instructions": {"text": "<effective text>", "level": "agent"}
@@ -236,6 +241,10 @@ The API returns an agent as this object:
   default definition that the app supplies for an agent that it creates
   itself (for example the admin agent). "Reset to default" returns such an
   agent to its built-in definition.
+- `builtin_key` names an agent that the app creates itself. The admin agent
+  has the key `admin`. It is `null` for an agent that a person creates. A
+  copy of a built-in agent is a normal agent: it has no key and no
+  built-in definition.
 
 - `prompts` holds the effective text of each prompt and the level that
   supplied it (see "Prompts").
@@ -382,6 +391,19 @@ does not remove the versions after it. The app validates the old definition
 again, because a store can be gone. If the old definition is equal to the
 current definition, the app adds no version. `base_version` works as in
 "Edit an agent". Returns the agent.
+
+### Create the admin agent again
+
+`POST api/agents/builtin/admin` creates the **admin agent** from its
+built-in definition (design section 7.3). The body is empty or `{}`. The
+response is 201 with the agent object.
+
+- The app creates the admin agent itself on the first start of an
+  installation. It does not create it again after a person deletes it.
+  This route is how the person gets it back.
+- The new agent gets the name `Admin agent`. If a live agent has that
+  name, it gets `Admin agent 2`, and so on.
+- Errors: 409 `builtin_exists` when a live admin agent exists.
 
 ### Definition schema and defaults
 
@@ -891,7 +913,7 @@ Errors of all knowledge routes: 404 `not_found`, 503 `not_ready`.
 {
   "id": "<store ID>", "name": "heating",
   "description": "Facts about the heating system.",
-  "private": false, "owner_agent_id": null,
+  "private": false, "builtin": false, "owner_agent_id": null,
   "size_limit": 1000000, "size": 5120, "files": 3, "documents": 1,
   "created_at": "<time>", "updated_at": "<time>",
   "attached": [
@@ -904,6 +926,15 @@ Errors of all knowledge routes: 404 `not_found`, 503 `not_ready`.
 `attached` lists each live agent whose current definition attaches the
 store. A store with `private` true is the private store of
 `owner_agent_id`.
+
+A store with `builtin` true is a **built-in store**: the app writes its
+content itself on each start. The reference store of the admin agent
+(`hagent-reference`) is the only built-in store. It holds documents with
+reference text from the documents of the installed app version (design
+section 7.3). People and agents can read and search it. Each change fails
+with 409 `builtin_store`: a file write, an upload, a delete of an item or
+of the store, a restore, and a change of the name, description or size
+limit. The `manage` change tools refuse it too, before an approval.
 
 ### List stores
 

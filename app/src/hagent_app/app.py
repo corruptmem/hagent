@@ -71,6 +71,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     serves the UI files on every path that does not start with ``api/``.
     """
     from hagent_app.backtest import BacktestComponent  # noqa: PLC0415 - import cycle
+    from hagent_app.builtin import BuiltinComponent  # noqa: PLC0415 - import cycle
     from hagent_app.chat import ChatComponent  # noqa: PLC0415 - import cycle
     from hagent_app.inspection import InspectComponent  # noqa: PLC0415 - import cycle
     from hagent_app.knowledge import KnowledgeComponent  # noqa: PLC0415 - import cycle
@@ -117,6 +118,10 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     tools.knowledge = knowledge.tools_store
     tools.entities = knowledge.entity_search
     http.add_routes(knowledge.routes())
+    # The reference store and the admin agent (task-31.3). It starts after
+    # the agents and knowledge components, and before the router.
+    builtin = BuiltinComponent(agents, knowledge)
+    http.add_routes(builtin.routes())
     # Chat models retry a failed request with backoff (design section 18).
     models = RetryingChatModels(
         lambda ref, agent_id, cache_lifetime: providers.chat_model(
@@ -207,6 +212,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         approvals,
         tools,
         knowledge,
+        builtin,
         turns,
         rules,
         backtest,

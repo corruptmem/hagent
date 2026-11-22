@@ -1,7 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, Outlet, useParams } from "@tanstack/react-router";
 import { agentQuery } from "../api/queries";
+import { AskAdmin } from "../components/AskAdmin";
 import { PageHeader, StatusChip, Tabs } from "../components/ui";
+import { ADMIN } from "../help";
 import { useChangeEvents } from "../events";
 import { InspectAgentScope } from "./inspect/common";
 import type { InspectTab } from "./inspect/scope";
@@ -66,9 +68,16 @@ export function AgentShell() {
             {agent.data && !agent.data.enabled ? (
               <StatusChip>off</StatusChip>
             ) : null}
+            {agent.data?.builtin ? (
+              <StatusChip tone="info" title={ADMIN.builtinTitle}>
+                {ADMIN.builtinMark}
+              </StatusChip>
+            ) : null}
           </>
         }
-      />
+      >
+        <AskAdmin about={{ kind: "agent", agentId }} />
+      </PageHeader>
       <Tabs label="Agent">
         <Link
           to="/agents/$agentId"
