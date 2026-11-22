@@ -35,6 +35,7 @@ from hagent_app.rules.python import (
     script_input,
 )
 from hagent_app.rules.spec import PythonAction, RuleSpec
+from hagent_app.sandbox import service as sandbox_service
 from hagent_app.sandbox.component import SandboxComponent
 from hagent_app.sandbox.service import SCRATCH_MAX_AGE_SECONDS, EffectiveLimits, Sandbox
 from hagent_app.settings import SettingsComponent
@@ -634,3 +635,25 @@ def test_m1_the_backtest_limits_are_settings_with_bounds() -> None:
             SettingsPatch.model_validate(bad)
     # Before start, the built-in defaults apply.
     assert SettingsComponent().rule_backtest_limits() == (50, 120)
+
+
+def test_new1_unlock_does_not_follow_a_symlink(tmp_path: Path) -> None:
+    """review-38 NEW-1: the unlock changes no mode through a symlink."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside.chmod(0o500)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    (scratch / "link").symlink_to(outside)
+    locked = scratch / "locked"
+    locked.mkdir()
+    locked.chmod(0)
+    fd = os.open(scratch, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        sandbox_service._unlock_entry(fd, "link", 0)
+        sandbox_service._unlock_entry(fd, "locked", 0)
+    finally:
+        os.close(fd)
+    assert outside.stat().st_mode & 0o777 == 0o500
+    assert locked.stat().st_mode & 0o700 == 0o700
+    outside.chmod(0o700)

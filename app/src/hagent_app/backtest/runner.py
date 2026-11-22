@@ -306,6 +306,10 @@ class Backtester:
                     if totals.matched >= limit:
                         break
         except TimeoutError:
+            # Only the budget of a script backtest raises it here; evaluate()
+            # catches every other error (review-38 NEW-2).
+            if seconds is None:
+                raise
             status = "time_limit"
             error = f"the backtest reached its time budget of {seconds:g} s"
         except asyncio.CancelledError:

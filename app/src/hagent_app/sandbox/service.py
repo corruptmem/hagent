@@ -414,14 +414,27 @@ def _unlock(parent: Path, name: str) -> None:
 def _unlock_entry(dir_fd: int, name: str, depth: int) -> None:
     if depth > _UNLOCK_DEPTH:
         return
+    # O_PATH with O_DIRECTORY and O_NOFOLLOW pins the folder itself (a
+    # symlink gives ENOTDIR) and needs no read permission. The chmod and the
+    # second open go through the descriptor, so a swap after the check
+    # cannot redirect them (review-38 NEW-1).
     try:
-        info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
-        if not stat.S_ISDIR(info.st_mode):
-            return
-        os.chmod(name, stat.S_IMODE(info.st_mode) | 0o700, dir_fd=dir_fd)
-        sub = os.open(name, _DIR_FLAGS, dir_fd=dir_fd)
+        pin = os.open(
+            name,
+            os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+            dir_fd=dir_fd,
+        )
     except OSError:
         return
+    try:
+        here = f"/proc/self/fd/{pin}"
+        info = os.fstat(pin)
+        os.chmod(here, stat.S_IMODE(info.st_mode) | 0o700)  # noqa: PTH101 - a /proc fd path
+        sub = os.open(here, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except OSError:
+        return
+    finally:
+        os.close(pin)
     try:
         for entry in os.listdir(sub):  # noqa: PTH208 - a descriptor
             _unlock_entry(sub, entry, depth + 1)
