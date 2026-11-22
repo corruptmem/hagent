@@ -265,10 +265,15 @@ class ManageWriterComponent:
     # ----------------------------------------------------------- agents
 
     def _parse(self, data: Any) -> Any:
+        """Parse and check a definition as a save of the agents API does:
+        the schema, then the checks against outside data (the cache
+        lifetime table)."""
         try:
-            return parse_definition(_text(data))
+            definition = parse_definition(_text(data))
+            self._service().check(definition)
         except AgentError as err:
             raise _store_error(err) from err
+        return definition
 
     async def plan_create_agent(self, patch: Mapping[str, Any]) -> ChangePlan:
         """A new agent from the new-agent defaults and the merge patch."""

@@ -111,7 +111,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     http.add_routes(approvals.routes())
     tools = ToolsComponent(http.events)
     tools.approval = approvals.gate
-    knowledge = KnowledgeComponent(http.events, providers=providers, tools=tools)
+    knowledge = KnowledgeComponent(
+        http.events, providers=providers, registry=tools.registry_handle
+    )
     tools.knowledge = knowledge.tools_store
     tools.entities = knowledge.entity_search
     http.add_routes(knowledge.routes())
@@ -138,7 +140,8 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     turns.history.rules = rules.store
     router = RouterComponent(turns, tools=tools, rules=backtest, models=models)
     router.prompt_settings = settings.prompt_text
-    router.definition_check = agents.check_definition
+    # The checker holds only the cache table, not the agents component.
+    router.definition_check = agents.definition_check
     http.add_routes(router.routes())
     turns.review_queue = review_queue(router)
     # The scheduler holds the agent state of the self tools and sees each
@@ -174,7 +177,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     http.add_routes(catalog.routes())
     # The read view of the manage tools (task-31). It uses the service code
     # of the management API, and it redacts the same secrets as Inspect. It
-    # must not hold the link component, which holds a definition writer.
+    # must not hold the link component, which can turn agents on and off.
     manage = ManageComponent(
         settings=settings,
         catalog=catalog,

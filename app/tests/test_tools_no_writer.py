@@ -23,6 +23,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import concurrent.futures
+import dataclasses
 import gc
 import threading
 import types
@@ -120,8 +121,10 @@ def _referents(obj: object) -> list[object]:
     return list(gc.get_referents(obj))
 
 
-def _path_to(root: object, cls: type) -> list[str]:
-    """The reference chain from ``root`` to an instance of ``cls``, or []."""
+def _path_to(root: object, cls: type, stop: tuple[type, ...] = ()) -> list[str]:
+    """The reference chain from ``root`` to an instance of ``cls``, or [].
+
+    The walk does not pass an instance of a ``stop`` type."""
     parents: dict[int, tuple[object, int | None]] = {}
     stack: list[tuple[object, int | None]] = [(root, None)]
     while stack:
@@ -136,7 +139,7 @@ def _path_to(root: object, cls: type) -> list[str]:
                 item, key = parents[key]
                 chain.append(type(item).__qualname__)
             return chain[::-1]
-        if isinstance(obj, _STOP_TYPES):
+        if isinstance(obj, _STOP_TYPES + stop):
             continue
         stack.extend((ref, id(obj)) for ref in _referents(obj))
     return []
@@ -167,22 +170,41 @@ async def test_walk_finds_a_planted_writer(h: Harness) -> None:
     assert _path_to(types.SimpleNamespace(fn=h.agents.update), AgentService) != []
 
 
-async def test_running_component_reaches_no_agent_service(
+async def test_wired_tools_reach_a_writer_only_through_the_manage_writer(
     fake_ha: FakeHA, tmp_path: Path
 ) -> None:
-    tools = ToolsComponent()
+    """The walk covers the tools component that the app wires (review N1).
+
+    Each field of the wired tool env, and the scope monitor, reaches no
+    ``AgentService`` unless the path passes ``ManageWriterComponent``: the
+    one allowed path, which only the manage change tools use.
+    """
+    from hagent_app.app import default_components  # noqa: PLC0415
+    from hagent_app.manage import ManageWriterComponent  # noqa: PLC0415
+
     config = Config(
         ha_url=fake_ha.url, ha_token=fake_ha.token, data_dir=tmp_path, port=0
     )
-    from hagent_app.app import default_components  # noqa: PLC0415
-
     components = default_components()
-    components.insert(-1, tools)
     app = App(config, components)
     await app.start()
     try:
-        assert _path_to(tools.executor(), AgentService) == []
+        tools = next(c for c in components if isinstance(c, ToolsComponent))
+        env = tools.executor().env
+        allowed = (ManageWriterComponent,)
+        for item in dataclasses.fields(env):
+            if item.name == "manage_writer":
+                continue
+            value = getattr(env, item.name)
+            path = _path_to(value, AgentService, allowed)
+            assert path == [], (item.name, " > ".join(path))
         assert tools.monitor is not None
-        assert _path_to(tools.monitor, AgentService) == []
+        assert _path_to(tools.monitor, AgentService, allowed) == []
+        assert _path_to(tools.executor(), AgentService, allowed) == []
+        # A control: the allowed path exists, through the manage writer.
+        assert isinstance(env.manage_writer, ManageWriterComponent)
+        path = _path_to(env.manage_writer, AgentService)
+        assert path[0] == "ManageWriterComponent"
+        assert path[-1] == "AgentService"
     finally:
         await app.stop()

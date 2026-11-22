@@ -36,13 +36,12 @@ from hagent_app.knowledge.service import KnowledgeService
 from hagent_app.providers.embeddings import EmbeddingClient
 from hagent_app.storage import Database, transaction
 from hagent_app.tools.base import ToolUnavailableError
-from hagent_app.tools.registry import RegistrySnapshot
+from hagent_app.tools.registry import RegistryHandle, RegistrySnapshot
 from hagent_app.tools.stores import WriteMode
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
     from hagent_app.providers import ProvidersComponent
-    from hagent_app.tools import ToolsComponent
 
 _LOG = logging.getLogger(__name__)
 _SETTING = "embedding_model"
@@ -58,12 +57,13 @@ class KnowledgeComponent:
         events: ChangeEvents | None = None,
         *,
         providers: ProvidersComponent | None = None,
-        tools: ToolsComponent | None = None,
+        registry: RegistryHandle | None = None,
         embedding_client: EmbeddingClient | None = None,
     ) -> None:
         self._events = events
         self._providers = providers
-        self._tools = tools
+        # Only the registry, never the tools component (review N1).
+        self._registry = registry
         self._client_override = embedding_client
         self._db: Database | None = None
         self._service: KnowledgeService | None = None
@@ -130,7 +130,7 @@ class KnowledgeComponent:
             on_change=embedder.wake,
             default_size_limit=config.default_size_limit,
         )
-        registry = self._tools.registry if self._tools is not None else None
+        registry = self._registry.registry if self._registry is not None else None
         if registry is not None:
             registry.add_reload_listener(self._on_reload)
             last = registry.last()

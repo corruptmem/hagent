@@ -166,7 +166,7 @@ async def knowledge_env(
         events.subscribe(seen.append)
         fake = FakeEmbeddings()
         component = KnowledgeComponent(
-            events, tools=cast(Any, FakeTools(h)), embedding_client=fake
+            events, registry=cast(Any, FakeTools(h)), embedding_client=fake
         )
         config = Config(
             ha_url=h.ha.url,

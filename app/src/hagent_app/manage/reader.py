@@ -21,7 +21,7 @@ and each approval action ID and tag in a result, at every depth. The tools
 call it before they clip the result, so that a clip cannot leave part of a
 secret. The component reads the link secret from its file on start, with
 the function of the link component. It does not hold the link component,
-because that component holds a definition writer.
+because that component can turn agents on and off (``AgentSwitch``).
 
 A handle is resolved when a tool runs. A service that is not running gives
 ``ToolUnavailableError``. An item that does not exist gives ``StoreError``.

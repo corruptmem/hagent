@@ -19,6 +19,30 @@ if TYPE_CHECKING:
     from hagent_app.app import AppContext
 
 
+class DefinitionChecker:
+    """The checks of a definition against outside data: the prompt cache
+    lifetime table (task-29).
+
+    It holds only the table. The router gets this object, not the agents
+    component, so that it leads to no definition writer (task-31.2 review
+    N1).
+    """
+
+    __slots__ = ("_table",)
+
+    def __init__(self, table: CacheTable | None) -> None:
+        self._table = table
+
+    def __call__(self, definition: AgentDefinition) -> list[dict[str, Any]]:
+        """The errors of the checks, or an empty list."""
+        if self._table is None:
+            return []
+        chat = definition.models.chat
+        return cache_lifetime_errors(
+            self._table, chat.provider, chat.model, definition.models.cache_lifetime
+        )
+
+
 class AgentsComponent:
     """Agent definitions, versions and their management API routes."""
 
@@ -45,6 +69,7 @@ class AgentsComponent:
         self._events = events
         self._service: AgentService | None = None
         self._cache_table = cache_table
+        self.definition_check = DefinitionChecker(cache_table)
         self._api = AgentsApi(
             self.service,
             default_budget,
@@ -69,20 +94,12 @@ class AgentsComponent:
 
     async def start(self, ctx: AppContext) -> None:
         """Bind the service to the database."""
-        self._service = AgentService(ctx.db, self._events, self.check_definition)
+        self._service = AgentService(ctx.db, self._events, self.definition_check)
 
     def check_definition(self, definition: AgentDefinition) -> list[dict[str, Any]]:
         """The errors of the checks against outside data (the cache lifetime
         table). A save and a test invocation with a draft run them."""
-        if self._cache_table is None:
-            return []
-        chat = definition.models.chat
-        return cache_lifetime_errors(
-            self._cache_table,
-            chat.provider,
-            chat.model,
-            definition.models.cache_lifetime,
-        )
+        return self.definition_check(definition)
 
     def _cache_lifetimes(self) -> dict[str, Any]:
         assert self._cache_table is not None  # noqa: S101 - set by the caller

@@ -86,6 +86,48 @@ class AgentReader:
         return await self._db.run(lambda c: store.check_draft(c, agent_id, definition))
 
 
+class AgentSwitch:
+    """Turn agents on or off, and nothing else.
+
+    The integration link uses it for the switch entity of each agent. It
+    cannot change a definition. The link component holds this object, not
+    ``AgentService``, so the router listeners of the link lead to no
+    definition writer (task-31.2 review N1).
+    """
+
+    __slots__ = ("_db", "_events")
+
+    def __init__(self, db: Database, events: ChangeEvents) -> None:
+        self._db = db
+        self._events = events
+
+    async def set_enabled(
+        self,
+        agent_id: str,
+        enabled: bool,
+        *,
+        base_version: int | None = None,
+        expect_enabled: bool | None = None,
+    ) -> Agent:
+        """Turn an agent on or off. The base checks run in the write."""
+        agent = await self._db.run(
+            lambda c: store.set_enabled(
+                c,
+                agent_id,
+                enabled,
+                base_version=base_version,
+                expect_enabled=expect_enabled,
+            )
+        )
+        self._events.publish(
+            TOPIC,
+            "updated",
+            agent.id,
+            {"version": agent.version, "enabled": agent.enabled},
+        )
+        return agent
+
+
 class AgentService:
     """Create, change and delete agents. For the management API only."""
 
@@ -166,17 +208,12 @@ class AgentService:
         expect_enabled: bool | None = None,
     ) -> Agent:
         """Turn an agent on or off. The base checks run in the write."""
-        agent = await self._db.run(
-            lambda c: store.set_enabled(
-                c,
-                agent_id,
-                enabled,
-                base_version=base_version,
-                expect_enabled=expect_enabled,
-            )
+        return await AgentSwitch(self._db, self._events).set_enabled(
+            agent_id,
+            enabled,
+            base_version=base_version,
+            expect_enabled=expect_enabled,
         )
-        self._publish("updated", agent)
-        return agent
 
     async def delete(
         self,

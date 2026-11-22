@@ -13,7 +13,7 @@ from hagent_app.tools.executor import ApprovalGate, ToolExecutor
 from hagent_app.tools.manage import ManageReader
 from hagent_app.tools.manage_change import ManageWriter
 from hagent_app.tools.monitor import ScopeMonitor
-from hagent_app.tools.registry import HARegistry
+from hagent_app.tools.registry import HARegistry, RegistryHandle
 from hagent_app.tools.stores import (
     AgentStateStore,
     EntitySearch,
@@ -54,6 +54,8 @@ class ToolsComponent:
         self.manage: ManageReader | None = None
         self.manage_writer: ManageWriter | None = None
         self.registry: HARegistry | None = None
+        # The narrow view of the registry for other components.
+        self.registry_handle = RegistryHandle()
         self.audit: AuditLog | None = None
         self.monitor: ScopeMonitor | None = None
         self._executor: ToolExecutor | None = None
@@ -68,6 +70,7 @@ class ToolsComponent:
     async def start(self, ctx: AppContext) -> None:
         """Start the registry and the monitor, and build the executor."""
         self.registry = HARegistry(ctx.ha)
+        self.registry_handle.registry = self.registry
         self.audit = AuditLog(ctx.db)
         self.monitor = ScopeMonitor(
             ctx.db,
