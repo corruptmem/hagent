@@ -187,6 +187,14 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Keep result files (days)",
     help: "The app deletes the result files of large tool results (tool-results/ in the workspace) after this many days. It also deletes the oldest result files when they would use more than a quarter of the workspace quota. Your own workspace files are never deleted. Empty: the default of the settings. 1 to 365.",
   },
+  "tool_results.collapse": {
+    label: "Collapse earlier tool results",
+    help: "On: inside one turn, each tool result goes in full to the next model request. After that, later requests carry a short fixed form of it: the tool name, the arguments in short, ok or the error code, the summary or the start of the result, and the workspace file of a large result. The agent can read that file again. The short form never changes again, so the provider prompt cache keeps working and each request costs fewer tokens. The trace keeps the full results. Off: each request carries every earlier result in full.",
+  },
+  "tool_results.keep_full": {
+    label: "Tool results kept in full",
+    help: "How many of the newest tool results stay in full when collapse is on, 1 to 50. The results of the newest step always stay in full for one request. 1 keeps the cache best: each later request starts with the same text as the request before it. A larger value keeps more detail but sends more tokens.",
+  },
   "tools.ha.level": {
     label: "Home Assistant access",
     help: "none: no HA tools. The agent sees only its inputs, and can set its outputs. read: read the states, history and statistics of the entities in the scope, and find entities by description. control: read, and call services on the entities in the scope. admin: full access to all of HA, also changes to automations, scripts, helpers, scenes and dashboards. admin has no scope, because an automation runs with full rights. A change starts a new history epoch.",

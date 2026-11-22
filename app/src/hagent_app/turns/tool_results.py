@@ -79,12 +79,14 @@ __all__ = [
     "RESULT_MODE_ARG",
     "SUMMARY_PURPOSE",
     "TOOL_SUMMARY_RULES",
+    "ReducedResult",
     "ResultPolicy",
     "ResultReducer",
     "SummaryOutcome",
     "ToolResultLimits",
     "model_summary",
     "plain_object_schema",
+    "result_status",
     "structural_summary",
     "structure",
     "with_result_mode",
@@ -101,6 +103,8 @@ RESULT_DIR = "tool-results"
 SUMMARY_PURPOSE = "tool_summary"
 READ_TOOL = "workspace__read"
 _FILE_PREVIEW_CHARS = 600
+# The start of a full result that the reducer keeps for the early collapse.
+_HEAD_CHARS = 2_000
 _ITEM_CHARS = 400
 _KEY_CHARS = 40
 _MAX_KEYS = 20
@@ -360,6 +364,12 @@ def _structural(parsed: _Parsed, text: str) -> str:
     return "\n".join(lines)
 
 
+def result_status(text: str) -> tuple[bool, str | None]:
+    """Whether a tool result reports a failure, and its error code."""
+    parsed = _analyse(text)
+    return parsed.failed, parsed.error_code
+
+
 def structure(text: str) -> str:
     """A one-line description of the shape of a result: keys, rows, lines."""
     return _structure(_analyse(text), text)
@@ -488,6 +498,26 @@ async def model_summary(  # noqa: PLR0913
 # --------------------------------------------------------------- reducer
 
 
+@dataclass(frozen=True, slots=True)
+class ReducedResult:
+    """What the reducer gave the model for one large result.
+
+    ``text`` is the text that the model received. ``path`` is the result
+    file, or ``None``. ``summary`` is the summary block with its marker
+    lines, or ``None``. ``head`` is the start of the full result. The
+    early collapse (``collapse.py``) builds its compact form from these
+    values, so it needs no new random marker.
+    """
+
+    text: str
+    chars: int
+    path: str | None
+    summary: str | None
+    head: str
+    error_code: str | None
+    failed: bool
+
+
 @dataclass(slots=True)
 class _Call:
     """The tool call that the capability reduces now."""
@@ -534,6 +564,8 @@ class ResultReducer:
         self.record = record
         self.names = dict(names or {})
         self.dry_run = dry_run
+        # The reduced results of the turn, by tool call ID.
+        self.reduced: dict[str, ReducedResult] = {}
 
     def path_for(self, call: _Call) -> str:
         """The workspace path of the result file of a call.
@@ -560,6 +592,10 @@ class ResultReducer:
     @property
     def _can_read(self) -> bool:
         return self.agent.definition.tools.workspace
+
+    def read_hint(self, path: str) -> str:
+        """How the agent reads the result file at ``path``."""
+        return self._read_hint(path)
 
     def _read_hint(self, path: str) -> str:
         if self._can_read:
@@ -732,6 +768,7 @@ class ResultReducer:
             else ""
         )
         summary: str | None = None
+        block: str | None = None
         if path is None and not self.dry_run:
             note = (
                 f"\n[The runtime could not keep the full result in a workspace "
@@ -766,6 +803,7 @@ class ResultReducer:
                 )
                 room = max(0, hard - len(header) - len(lead) - len(marker) - 2)
                 body = lead + _clip(summary, room) + "\n" + marker
+                block = body
             elif action == "file":
                 body = "Preview:\n" + _head_tail(text, _FILE_PREVIEW_CHARS)
             else:
@@ -775,6 +813,16 @@ class ResultReducer:
             detail["action"] = action
         out = _clip(out, hard)
         detail["kept_chars"] = len(out)
+        if call.tool_call_id is not None:
+            self.reduced[call.tool_call_id] = ReducedResult(
+                text=out,
+                chars=len(text),
+                path=path,
+                summary=block,
+                head=text[:_HEAD_CHARS],
+                error_code=parsed.error_code,
+                failed=parsed.failed,
+            )
         call.recorded = True
         await self.record(detail, summary)
         return out

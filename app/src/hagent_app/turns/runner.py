@@ -15,8 +15,10 @@ router (task-12). It runs these steps:
    model receives at most ``tool_result_max_chars``.
 4. Run the Pydantic AI agent with the per-turn limits of the definition:
    maximum tool calls and maximum tokens. ``Caching`` adds provider cache
-   markers. ``TieredCompaction`` clears old tool results inside the turn
-   when the context is larger than ``compaction_target_tokens``.
+   markers. ``ToolResultCollapse`` (``collapse.py``) replaces each tool
+   result once with a fixed compact form, when it is no longer one of the
+   newest results. ``TieredCompaction`` clears old tool results inside the
+   turn when the context is larger than ``compaction_target_tokens``.
 5. Validate a structured result against its JSON schema. On a failure, the
    model gets one correction attempt.
 6. Record the result, the messages, the usage and each compaction. Add the
@@ -73,6 +75,7 @@ from hagent_app.settings.model import (
 )
 from hagent_app.tools import StateView, ToolContext, ToolExecutor
 from hagent_app.tools.base import ToolSpec, ToolUnavailableError
+from hagent_app.turns.collapse import CollapseLedger, ToolResultCollapse
 from hagent_app.turns.config import TurnsConfig
 from hagent_app.turns.entries import turn_entry
 from hagent_app.turns.epochs import (
@@ -140,6 +143,7 @@ class _TurnState:
     turn_id: str
     tool_calls: int = 0
     invalid_result: bool = False
+    collapse: CollapseLedger | None = None
 
 
 class TurnRunner:
@@ -427,6 +431,16 @@ class TurnRunner:
         reducer.dry_run = turn.dry_run
         reducer.names = {model_tool_name(spec.name): spec.name for spec in specs}
         limits = ToolResultLimits(reducer=reducer)
+        early: list[AbstractCapability[None]] = []
+        if definition.tool_results.collapse:
+            state.collapse = CollapseLedger()
+            early.append(
+                ToolResultCollapse(
+                    reducer=reducer,
+                    ledger=state.collapse,
+                    keep_full=definition.tool_results.keep_full,
+                )
+            )
         model_agent: ModelAgent[None, Any] = ModelAgent(
             self._model_for(
                 turn_model_ref(agent, turn),
@@ -438,7 +452,9 @@ class TurnRunner:
             output_type=output_type,
             # One correction attempt for a result that fails validation.
             retries={"tools": 1, "output": 1},
-            capabilities=[*self._capabilities(), limits],
+            # The collapse runs before TieredCompaction, so that the
+            # compaction measures the compacted context.
+            capabilities=[*early, *self._capabilities(), limits],
         )
         if validator is not None:
             check = validator
@@ -626,15 +642,38 @@ class TurnRunner:
             await self._history.add_compaction(
                 state.turn_id,
                 "in_turn",
-                {"cleared_tool_results": len(cleared), "tools": cleared},
+                {
+                    "strategy": "clear",
+                    "cleared_tool_results": len(cleared),
+                    "tools": cleared,
+                },
             )
+        recorded = messages
+        if state.collapse is not None:
+            collapsed = state.collapse.collapsed
+            if collapsed:
+                await self._history.add_compaction(
+                    state.turn_id,
+                    # Kind ``in_turn``: the database allows no new kind
+                    # without a migration. ``strategy`` tells them apart.
+                    "in_turn",
+                    {
+                        "strategy": "collapse",
+                        "collapsed_tool_results": len(collapsed),
+                        "tools": [entry.tool for entry in collapsed],
+                        "chars": sum(len(entry.original) for entry in collapsed),
+                        "kept_chars": sum(len(entry.compact) for entry in collapsed),
+                    },
+                )
+            # The trace keeps the full results.
+            recorded = state.collapse.restore(messages)
         await self._history.finish(
             state.turn_id,
             status=status,
             stop_reason=stop_reason,
             error=error,
             result=output,
-            messages_json=ModelMessagesTypeAdapter.dump_json(messages).decode(),
+            messages_json=ModelMessagesTypeAdapter.dump_json(recorded).decode(),
             usage=usage,
         )
         return TurnResult(

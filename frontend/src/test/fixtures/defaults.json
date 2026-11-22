@@ -93,7 +93,9 @@
     "tool_results": {
       "summaries": true,
       "threshold_chars": null,
-      "retention_days": null
+      "retention_days": null,
+      "collapse": true,
+      "keep_full": 1
     },
     "sandbox": {
       "cpu_seconds": null,

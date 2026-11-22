@@ -394,11 +394,18 @@ class ToolResults(_Model):
     ``tool_result_threshold_chars`` setting. The hard limit caps it.
     ``retention_days``: the runtime deletes result files of turns older than
     this. ``None`` uses the ``tool_result_retention_days`` setting.
+    ``collapse`` turns on the early collapse of tool results inside a turn
+    (``turns/collapse.py``). Each tool result goes in full to the next
+    model request. When it is no longer one of the ``keep_full`` newest
+    results, later requests carry a fixed compact form instead. Off: each
+    request carries every earlier result as the model first received it.
     """
 
     summaries: bool = True
     threshold_chars: int | None = Field(default=None, ge=500, le=1_000_000)
     retention_days: int | None = Field(default=None, ge=1, le=365)
+    collapse: bool = True
+    keep_full: int = Field(default=1, ge=1, le=50)
 
 
 class SandboxLimits(_Model):

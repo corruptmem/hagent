@@ -526,6 +526,27 @@ export function DefinitionForm({
             />
           </Field>
         </div>
+        <div className="row">
+          <Checkbox
+            path="tool_results.collapse"
+            {...c("tool_results.collapse")}
+            value={d.tool_results.collapse}
+            onChange={set("tool_results.collapse")}
+          />
+          <Field
+            path="tool_results.keep_full"
+            {...t("tool_results.keep_full")}
+            issues={is("tool_results.keep_full")}
+          >
+            <NumberInput
+              path="tool_results.keep_full"
+              value={d.tool_results.keep_full}
+              min={1}
+              max={50}
+              onChange={set("tool_results.keep_full")}
+            />
+          </Field>
+        </div>
         <Checkbox
           path="tools.sandbox"
           {...c("tools.sandbox")}
