@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-22 20:38'
-updated_date: '2026-11-22 21:02'
+updated_date: '2026-11-22 21:13'
 labels:
   - feature
   - frontend
@@ -47,6 +47,8 @@ Knowledge: /knowledge/$storeId takes ?path=&file=. StoreView shows the explorer 
 Tests: Knowledge.test.tsx 24 tests, incl. 3400-item fake with server-side sort and paging (Load more, tree of 400 folders with the more-folders note), Markdown safety, section/page/part navigation, no edit on a section, upload into a folder, delete from the table, conflict, restore by path and by ?file=.
 AC5 evidence: local app (fake HA URL 127.0.0.1:9, no provider keys, temp data dir, removed afterwards) with 1507 items; headless Chrome screenshots at 390 px wide in light and dark (prefers-color-scheme) and at 1400 px. Layout stacks to one column, table scrolls inside TableWrap, no page overflow, tokens follow both schemes. The HA theme bridge itself was not exercised (no HA parent frame); it uses the same tokens as every other screen.
 Checks: mise run check passed after git merge impl2 (pytest 1864 passed, vitest 329 passed, ruff, mypy, integration).
+
+Review round 1: (1) The whole-item read has no placeholder data. Edit requires a server response with no section, page or part, one part, and no placeholder; the save sends the version and text captured when Edit started. Test: section, then whole item with a held read: no Edit until the whole text arrives, PUT sends the whole text. (5) The item body is keyed by section only, so a new version keeps the editor and the draft; a note names the new version and the save fails with version_conflict (test with a change event). (3) sort=updated_by groups user changes before agent changes, then by name (backend test, docs/api.md, help text). (4) The route drops empty path parts in ?path= and ?file=. (7) Tree open state, highlight and row selection use lower-case keys in the store view. (6) Outline headings read through the new heading query parameter, which never reads a part or a page (backend and vitest tests). (2) The per-request subtree scan is documented in docs/design.md 13.4, docs/api.md and service.py. mise run check passed after git merge impl2 (pytest 1865 passed, vitest 333 passed).
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
