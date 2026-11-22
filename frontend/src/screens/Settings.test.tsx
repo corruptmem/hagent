@@ -35,6 +35,7 @@ function makeSettings(
     tool_result_retention_days: null,
     workspace_max_entries: null,
     sandbox_limits: null,
+    sandbox_min_free_disk_mb: null,
   };
   return {
     keys: {
@@ -486,7 +487,8 @@ describe("code sandbox settings", () => {
     cpu_seconds: 30,
     wall_seconds: 60,
     memory_mb: 1024,
-    processes: 64,
+    processes: 8,
+    run_memory_mb: 4096,
     output_kb: 32,
     runs_per_turn: 10,
   };
@@ -555,7 +557,10 @@ describe("code sandbox settings", () => {
       expect(api.calls).toContainEqual({
         method: "PATCH",
         path: "/api/settings",
-        body: { sandbox_limits: { ...limits, cpu_seconds: 5 } },
+        body: {
+          sandbox_limits: { ...limits, cpu_seconds: 5 },
+          sandbox_min_free_disk_mb: null,
+        },
       });
     });
   });

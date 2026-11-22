@@ -60,11 +60,12 @@ ENV UV_PYTHON_INSTALL_DIR=/opt/python \
 
 COPY --from=uv /uv /usr/local/bin/uv
 
-# The code sandbox: bwrap (bubblewrap) and util-linux (setpriv, prlimit,
-# choom) start each run. hagent/apparmor.txt lets only /usr/bin/bwrap make
-# a user namespace and mount.
+# The code sandbox: bwrap (bubblewrap), util-linux (setpriv, prlimit,
+# choom, chrt) and keyutils (keyctl: a new session keyring for each run)
+# start each run. hagent/apparmor.txt lets only /usr/bin/bwrap make a user
+# namespace and mount.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends bubblewrap util-linux \
+    && apt-get install -y --no-install-recommends bubblewrap util-linux keyutils \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=sandbox-root / /opt/sandbox-root/
 

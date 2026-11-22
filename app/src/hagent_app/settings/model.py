@@ -51,10 +51,14 @@ DEFAULT_SANDBOX_LIMITS: dict[str, int] = {
     "cpu_seconds": 30,
     "wall_seconds": 60,
     "memory_mb": 1024,
-    "processes": 64,
+    "processes": 8,
+    "run_memory_mb": 4096,
     "output_kb": 32,
     "runs_per_turn": 10,
 }
+# The least free space of the data folder (MiB) that a sandbox run leaves.
+# A run does not start, and a running one stops, below it.
+DEFAULT_SANDBOX_MIN_FREE_DISK_MB = 1024
 
 # The names of the settings in SettingsPatch, in display order.
 SETTING_NAMES = (
@@ -73,6 +77,7 @@ SETTING_NAMES = (
     "tool_result_retention_days",
     "workspace_max_entries",
     "sandbox_limits",
+    "sandbox_min_free_disk_mb",
 )
 
 Usd = Annotated[float, Field(ge=0, le=10000, allow_inf_nan=False)]
@@ -204,6 +209,7 @@ class SettingsPatch(_Strict):
     # The default limits of the code sandbox (design section 19.1). Each
     # field of the object can be null: the built-in default applies.
     sandbox_limits: SandboxLimits | None = None
+    sandbox_min_free_disk_mb: Annotated[int, Field(ge=100, le=1_000_000)] | None = None
 
     @model_validator(mode="after")
     def _check(self) -> SettingsPatch:

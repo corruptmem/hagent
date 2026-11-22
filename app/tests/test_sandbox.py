@@ -11,8 +11,10 @@ isolation checks in the app image (``mise run smoke-app``).
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
+import shutil
 import socket
 import stat
 import sys
@@ -48,6 +50,7 @@ from hagent_app.sandbox.service import (
     SandboxUnavailableError,
     changes,
     effective_limits,
+    free_disk,
     give_to,
     snapshot,
 )
@@ -102,6 +105,8 @@ def host_runtime(base: Path, *, seccomp_on: bool = True) -> Runtime:
         host_binds=(("/usr", "/usr"),),
         chain_path=os.environ.get("PATH", launcher.CHAIN_PATH),
         seccomp=seccomp_on,
+        # The app image has keyutils; a test host may not.
+        new_keyring=shutil.which("keyctl") is not None,
     )
 
 
@@ -113,7 +118,7 @@ def base(tmp_path_factory: pytest.TempPathFactory) -> Path:
 @pytest.fixture(scope="module")
 def runtime(base: Path) -> Runtime:
     rt = host_runtime(base)
-    status = asyncio.run(Sandbox(None, base / "data", rt).probe())
+    status = asyncio.run(Sandbox(None, base / "data", rt, allow_same_uid=True).probe())
     if not status.available:
         pytest.skip(f"bwrap cannot run on this host: {status.reason}")
     return rt
@@ -138,6 +143,7 @@ def limits(**changes: int) -> EffectiveLimits:
         "wall_seconds": 20,
         "memory_mb": 1024,
         "processes": 64,
+        "run_memory_mb": 65536,
         "output_kb": 32,
         "runs_per_turn": 10,
     }
@@ -146,7 +152,9 @@ def limits(**changes: int) -> EffectiveLimits:
 
 
 async def sandbox_for(runtime: Runtime, data: Path, db: Database | None) -> Sandbox:
-    sandbox = Sandbox(SandboxUids(db) if db else None, data, runtime)
+    sandbox = Sandbox(
+        SandboxUids(db) if db else None, data, runtime, allow_same_uid=True
+    )
     status = await sandbox.probe()
     assert status.available, status.reason
     return sandbox
@@ -186,7 +194,9 @@ def test_a_missing_harness_filter_stops_every_run(
                 code="true",
             )
         )
-    status = asyncio.run(Sandbox(None, tmp_path / "data", rt).probe())
+    status = asyncio.run(
+        Sandbox(None, tmp_path / "data", rt, allow_same_uid=True).probe()
+    )
     assert not status.available
     assert status.reason is not None
     assert "seccomp" in status.reason
@@ -219,7 +229,12 @@ def test_the_chain_drops_to_the_workspace_uid_as_root() -> None:
     assert "--cpu=5:6" in argv
     assert "--fsize=1000" in argv
     assert "--core=0" in argv
+    assert "--nofile=64" in argv
     assert argv.index("setpriv") < argv.index("prlimit") < argv.index("bwrap")
+    # The lowest CPU priority and a new session keyring before the UID drop.
+    assert argv[4:12] == ["nice", "-n", "19", "--", "chrt", "--idle", "0", "keyctl"]
+    assert argv[12:14] == ["session", "-"]
+    assert argv.index("keyctl") < argv.index("setpriv")
 
 
 def test_the_chain_never_runs_code_as_root() -> None:
@@ -386,6 +401,10 @@ CHECKS = [
     "signal_app",
     "write_root",
     "no_new_privs",
+    # The seccomp prefix blocks the keyring calls: runs share no keys.
+    "keyring",
+    # The seccomp prefix blocks fallocate with a mode (hidden disk blocks).
+    "fallocate_keep_size",
     "write_workspace",
 ]
 
@@ -417,6 +436,7 @@ def test_the_network_namespace_alone_blocks_the_network(
         host_binds=runtime.host_binds,
         chain_path=runtime.chain_path,
         seccomp=False,
+        new_keyring=runtime.new_keyring,
     )
     data = _report(plain, base / "plain", listeners)
     for name in NETWORK_CHECKS:
@@ -546,7 +566,9 @@ async def test_memory_limit_stops_a_large_allocation(
         "x = bytearray(1024 * 1024 * 1024)",
     )
     assert data["exit_code"] != 0
-    assert data["limit"] == "memory"
+    # The allocation fails; nothing stops the run, so it is a hint.
+    assert data["limit"] is None
+    assert data["limit_hint"] == "memory"
     assert "MemoryError" in data["stderr"]
 
 
@@ -576,7 +598,7 @@ async def test_a_file_cannot_pass_the_free_quota(
         "python",
         "open('big.bin', 'wb').write(b'x' * (2 * 1024 * 1024))",
     )
-    assert data["limit"] == "file_size"
+    assert data["limit_hint"] == "file_size"
     assert "File too large" in data["stderr"]
     assert await workspace.usage() <= workspace.quota_bytes
 
@@ -663,6 +685,116 @@ def test_runs_without_an_invocation_id_share_one_count(tmp_path: Path) -> None:
     assert sandbox.runs_in("inv") == 0
 
 
+async def test_kept_disk_blocks_count_for_the_quota(
+    runtime: Runtime, tmp_path: Path, workspaces: Workspaces, db: Database
+) -> None:
+    # Review-36 H1: fallocate(FALLOC_FL_KEEP_SIZE) leaves the size at 0.
+    # Without the seccomp rule, the block count still catches it.
+    plain = Runtime(
+        rootfs=runtime.rootfs,
+        host_binds=runtime.host_binds,
+        chain_path=runtime.chain_path,
+        seccomp=False,
+        new_keyring=runtime.new_keyring,
+    )
+    sandbox = await sandbox_for(plain, tmp_path / "data", db)
+    workspace = workspaces.get(AGENT_A)
+    code = (
+        "import ctypes, os, time\n"
+        "libc = ctypes.CDLL(None, use_errno=True)\n"
+        "for i in range(4):\n"
+        "    fd = os.open(f'f{i}', os.O_CREAT | os.O_WRONLY, 0o600)\n"
+        "    libc.fallocate(fd, 1, ctypes.c_long(0), ctypes.c_long(600 * 1024))\n"
+        "    os.close(fd)\n"
+        "time.sleep(20)\n"
+    )
+    data = await sandbox.run(workspace, limits(), "python", code)
+    assert data["limit"] == "workspace_quota", data
+    assert data["seconds"] < 5
+    assert await workspace.usage() > workspace.quota_bytes
+    with pytest.raises(WorkspaceError):
+        await workspace.write_bytes("more.txt", b"x")
+
+
+async def test_the_disk_guard_refuses_a_run_on_a_full_disk(
+    runtime: Runtime, tmp_path: Path, workspaces: Workspaces, db: Database
+) -> None:
+    sandbox = Sandbox(
+        SandboxUids(db),
+        tmp_path / "data",
+        runtime,
+        allow_same_uid=True,
+        min_free_disk_mb=lambda: 1_000_000_000,
+    )
+    await sandbox.probe()
+    with pytest.raises(WorkspaceError) as err:
+        await sandbox.run(workspaces.get(AGENT_A), limits(), "bash", "true")
+    assert err.value.code == "disk_space"
+
+
+async def test_the_disk_guard_stops_a_run_that_fills_the_disk(
+    runtime: Runtime, tmp_path: Path, workspaces: Workspaces, db: Database
+) -> None:
+    # Review-36 H1: an unlinked open file uses blocks that no walk sees.
+    workspace = workspaces.get(AGENT_A)
+    workspace.workspace  # noqa: B018 - creates the folder
+    free_mb = free_disk(workspace.root) // (1024 * 1024)
+    sandbox = Sandbox(
+        SandboxUids(db),
+        tmp_path / "data",
+        runtime,
+        allow_same_uid=True,
+        min_free_disk_mb=lambda: free_mb - 40,
+    )
+    await sandbox.probe()
+    code = (
+        # RLIMIT_FSIZE caps each file at the free quota (1 MiB here), so
+        # the code holds many unlinked files open.
+        "import os, time\n"
+        "fds = []\n"
+        "for i in range(55):\n"
+        "    fd = os.open(f'h{i}', os.O_CREAT | os.O_RDWR, 0o600)\n"
+        "    os.unlink(f'h{i}')\n"
+        "    os.write(fd, b'x' * (1024 * 1024 - 8192))\n"
+        "    os.fsync(fd)\n"
+        "    fds.append(fd)\n"
+        "time.sleep(20)\n"
+    )
+    data = await sandbox.run(workspace, limits(), "python", code)
+    assert data["limit"] == "disk_space", data
+    assert data["seconds"] < 10
+
+
+async def test_a_name_that_is_not_utf8_gives_a_valid_result(
+    runtime: Runtime, tmp_path: Path, workspaces: Workspaces, db: Database
+) -> None:
+    # Review-36 L1: JSON and SQLite refuse surrogate escapes.
+    sandbox = await sandbox_for(runtime, tmp_path / "data", db)
+    workspace = workspaces.get(AGENT_A)
+    data = await sandbox.run(
+        workspace, limits(), "python", "open(b'bad\\xff.txt', 'w').write('x')"
+    )
+    assert data["exit_code"] == 0, data
+    json.dumps(data, ensure_ascii=False).encode("utf-8")
+    [entry] = data["changed"]["created"]
+    assert entry["path"] == "bad\\xff.txt"
+    listing = await workspace.listing()
+    json.dumps(listing, ensure_ascii=False).encode("utf-8")
+    assert [f["path"] for f in listing["files"]] == ["bad\\xff.txt"]
+
+
+async def test_limit_text_from_the_code_is_only_a_hint(
+    runtime: Runtime, tmp_path: Path, workspaces: Workspaces, db: Database
+) -> None:
+    # Review-36 N5: the code can print any text.
+    sandbox = await sandbox_for(runtime, tmp_path / "data", db)
+    data = await sandbox.run(
+        workspaces.get(AGENT_A), limits(), "bash", "echo MemoryError >&2; exit 1"
+    )
+    assert data["limit"] is None
+    assert data["limit_hint"] == "memory"
+
+
 async def test_a_run_holds_the_workspace_lock(
     runtime: Runtime, tmp_path: Path, workspaces: Workspaces, db: Database
 ) -> None:
@@ -676,7 +808,9 @@ async def test_a_run_holds_the_workspace_lock(
 
 
 async def test_an_unavailable_sandbox_says_why(tmp_path: Path) -> None:
-    sandbox = Sandbox(None, tmp_path, Runtime(rootfs=tmp_path / "missing"))
+    sandbox = Sandbox(
+        None, tmp_path, Runtime(rootfs=tmp_path / "missing"), allow_same_uid=True
+    )
     with pytest.raises(SandboxUnavailableError, match="has not run"):
         sandbox.require_available()
     status = await sandbox.probe()
@@ -733,6 +867,24 @@ async def test_the_app_reads_sandbox_files_and_the_sandbox_reads_app_files(
 
 
 @ROOT_ONLY
+async def test_mode_bits_that_the_code_sets_do_not_stay(
+    runtime: Runtime, tmp_path: Path, workspaces: Workspaces, db: Database
+) -> None:
+    # Review-36 N6: no setuid, setgid, sticky, group or other bits at rest.
+    sandbox = await sandbox_for(runtime, tmp_path / "data", db)
+    workspace = workspaces.get(AGENT_A)
+    await sandbox.run(
+        workspace,
+        limits(),
+        "bash",
+        "mkdir d; touch f d/g; chmod 4777 f; chmod 2777 d; chmod 1777 d/g",
+    )
+    for path in ("f", "d", "d/g"):
+        mode = stat.S_IMODE((workspace.root / path).lstat().st_mode)
+        assert mode & ~0o700 == 0, (path, oct(mode))
+
+
+@ROOT_ONLY
 async def test_the_process_limit_applies(
     runtime: Runtime, tmp_path: Path, workspaces: Workspaces, db: Database
 ) -> None:
@@ -748,7 +900,7 @@ async def test_the_process_limit_applies(
         "        time.sleep(3)\n"
         "        os._exit(0)\n",
     )
-    assert data["limit"] == "processes", data
+    assert data["limit_hint"] == "processes", data
     assert "BlockingIOError" in data["stderr"]
 
 
@@ -781,6 +933,31 @@ def test_limits_come_from_the_definition_then_the_settings() -> None:
     assert effective_limits(own, settings).memory_mb == 1024
 
 
+def test_the_settings_value_is_a_ceiling_for_the_definition() -> None:
+    # Review-36 L5: a definition (for example one that a manage agent
+    # wrote) can lower a limit, never raise it.
+    high = AgentDefinition.from_json(
+        json.dumps(definition(sandbox={"cpu_seconds": 600, "wall_seconds": 10}))
+    )
+    limits = effective_limits(high, {"cpu_seconds": 20})
+    assert limits.cpu_seconds == 20
+    assert limits.wall_seconds == 10
+    with pytest.raises(ValidationError):
+        AgentDefinition.from_json(json.dumps(definition(sandbox={"processes": 1024})))
+
+
+def test_memory_times_processes_fits_the_run_memory() -> None:
+    # Review-36 M1: memory_mb is per process; run_memory_mb bounds a run.
+    plain = AgentDefinition.from_json(json.dumps(definition()))
+    limits = effective_limits(plain, {})
+    assert limits.memory_mb * limits.processes <= limits.run_memory_mb
+    assert (limits.memory_mb, limits.processes, limits.run_memory_mb) == (1024, 4, 4096)
+    big = effective_limits(plain, {"memory_mb": 4096, "run_memory_mb": 4096})
+    assert big.processes == 1
+    small = effective_limits(plain, {"memory_mb": 512})
+    assert small.processes == 8
+
+
 def test_the_sandbox_group_is_off_and_needs_the_workspace() -> None:
     plain = AgentDefinition.from_json(json.dumps(definition()))
     assert plain.tools.sandbox is False
@@ -790,6 +967,22 @@ def test_the_sandbox_group_is_off_and_needs_the_workspace() -> None:
         json.dumps(definition(tools__sandbox=True, tools__workspace=True))
     )
     assert on.tools.enabled("sandbox")
+
+
+def test_the_filter_has_the_reviewed_content() -> None:
+    # Review-36 N2: a harness update that changes the filter, or a change
+    # of the prefix, needs a new review of this hash.
+    digest = hashlib.sha256(seccomp_filter()).hexdigest()
+    assert digest == "c7f5ce8d279d14e2a9f29c322ae4efd77199d2aaaa88429f23a246d935fcdc94"
+
+
+def test_without_root_the_sandbox_needs_an_opt_in(tmp_path: Path) -> None:
+    # Review-36 L3: without root every workspace shares the app user.
+    sandbox = Sandbox(None, tmp_path, Runtime(drop_user=False), allow_same_uid=False)
+    status = asyncio.run(sandbox.probe())
+    assert not status.available
+    assert status.reason is not None
+    assert "HAGENT_SANDBOX_SAME_UID" in status.reason
 
 
 def test_changes_list_created_modified_and_deleted(tmp_path: Path) -> None:

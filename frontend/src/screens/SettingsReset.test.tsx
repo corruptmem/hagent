@@ -28,6 +28,7 @@ const EMPTY: SettingValues = {
   tool_result_retention_days: null,
   workspace_max_entries: null,
   sandbox_limits: null,
+  sandbox_min_free_disk_mb: null,
 };
 
 const DEFAULTS: SettingValues = {
@@ -49,10 +50,12 @@ const DEFAULTS: SettingValues = {
     cpu_seconds: 30,
     wall_seconds: 60,
     memory_mb: 1024,
-    processes: 64,
+    processes: 8,
+    run_memory_mb: 4096,
     output_kb: 32,
     runs_per_turn: 10,
   },
+  sandbox_min_free_disk_mb: 1024,
 };
 
 function makeSettings(

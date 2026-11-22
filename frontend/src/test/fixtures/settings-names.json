@@ -9,6 +9,7 @@
   "price_overrides",
   "review_prompt",
   "sandbox_limits",
+  "sandbox_min_free_disk_mb",
   "summary_instructions",
   "tool_result_retention_days",
   "tool_result_threshold_chars",

@@ -147,12 +147,13 @@ every default value.
 | `tool_results.summaries` | true or false | `true` | Automatic summaries of large tool results (see "Large tool results"). `false`: the model receives each result in full, up to the hard limit. |
 | `tool_results.threshold_chars` | integer or `null` | `null` | 500 to 1,000,000. A tool result larger than this many characters gets a summary and a result file. `null` uses `tool_result_threshold_chars` of the settings. The hard limit caps it. |
 | `tool_results.retention_days` | integer or `null` | `null` | 1 to 365. The app deletes result files of turns older than this. `null` uses `tool_result_retention_days` of the settings. |
-| `sandbox.cpu_seconds` | integer or `null` | `null` | 1 to 3600. The CPU time of one sandbox run. |
-| `sandbox.wall_seconds` | integer or `null` | `null` | 1 to 3600. The clock time of one sandbox run. |
-| `sandbox.memory_mb` | integer or `null` | `null` | 64 to 65,536. The address space of each sandbox process in MiB. |
-| `sandbox.processes` | integer or `null` | `null` | 1 to 1024. The processes of the workspace at one time. |
-| `sandbox.output_kb` | integer or `null` | `null` | 1 to 10,240. The output of stdout and of stderr that the app reads, in KiB. |
-| `sandbox.runs_per_turn` | integer or `null` | `null` | 1 to 100. The sandbox runs in one agent turn. Each `null` in `sandbox` uses `sandbox_limits` of the settings, or else the built-in default (see "Code sandbox"). |
+| `sandbox.cpu_seconds` | integer or `null` | `null` | 1 to 600. The CPU time of each sandbox process. |
+| `sandbox.wall_seconds` | integer or `null` | `null` | 1 to 600. The clock time of one sandbox run. |
+| `sandbox.memory_mb` | integer or `null` | `null` | 256 to 8192. The address space of each sandbox process in MiB. |
+| `sandbox.processes` | integer or `null` | `null` | 1 to 64. The processes of the workspace at one time. |
+| `sandbox.run_memory_mb` | integer or `null` | `null` | 256 to 32,768. The memory of all processes of one run in MiB. The app lowers the process limit until `memory_mb` times processes fits. |
+| `sandbox.output_kb` | integer or `null` | `null` | 1 to 1024. The output of stdout and of stderr that the app reads, in KiB. |
+| `sandbox.runs_per_turn` | integer or `null` | `null` | 1 to 20. The sandbox runs in one agent turn. The `sandbox_limits` setting, or else the built-in default, is a ceiling for each `sandbox` value: a definition value can only lower it. `null` uses the ceiling (see "Code sandbox"). |
 
 Formats:
 
@@ -950,6 +951,7 @@ the invocation agent. No tool takes an agent ID.
 | `workspace.read` | no | At most `max_bytes` bytes (default 20,000, at most 100,000) from `offset` (at most 104,857,600,000, the highest quota). A clipped read ends at a line break and gives `next_offset`. |
 | `workspace.delete` | yes | Delete a file, a symlink or a folder with its content. |
 | `workspace.copy` | yes | Copy a file to another workspace path, in parts of 1 MiB. The quota and the entry limit apply. |
+| `workspace.clear` | yes | Delete every entry of the workspace. For example after a sandbox run that passed the quota or the entry limit. |
 | `workspace.save_to_store` | yes | Save a UTF-8 text file of at most 200,000 characters to a knowledge store, as `knowledge.write` with mode `create` or `append`. It needs a `read_write` attachment and the `knowledge` tool group. Approval rules for `knowledge` and `knowledge.write` also apply to it. The check reads the file. The request holds `content_sha256` and `content_chars` of the text, and the call writes that text. If the file changes during an approval, the call fails with `approval_stale`. |
 
 ### Large tool results
@@ -1028,15 +1030,20 @@ limits:
   "mode": "isolated_uid",
   "rootfs": "/opt/sandbox-root",
   "limits": {"cpu_seconds": 30, "wall_seconds": 60, "memory_mb": 1024,
-             "processes": 64, "output_kb": 32, "runs_per_turn": 10}
+             "processes": 8, "run_memory_mb": 4096, "output_kb": 32,
+             "runs_per_turn": 10},
+  "min_free_disk_mb": 1024
 }
 ```
 
 `reason` says why the sandbox does not work, for example a missing program
 or a bwrap error. `mode` is `isolated_uid` when the app runs as root and
 each workspace has its own user, or `same_uid` in a development run
-without root. `limits` holds the `sandbox_limits` setting, with the
-built-in default for each value that the setting does not set.
+without root. Without root the sandbox is available only when the
+environment variable `HAGENT_SANDBOX_SAME_UID` is `1` (development only).
+`limits` holds the `sandbox_limits` setting, with the built-in default for
+each value that the setting does not set. `min_free_disk_mb` is the
+`sandbox_min_free_disk_mb` setting or its default.
 
 `POST api/sandbox/probe` runs the probe again and returns the same object.
 
@@ -1055,7 +1062,9 @@ each permitted run with its code and limits. Approval rules for `sandbox`,
 `sandbox.*` and `sandbox.run` apply. The check, in order: the
 `workspace` tool group (`workspace_off`), the runs of the turn
 (`sandbox_run_limit`), the probe (`unavailable`, with the probe reason),
-and the quota (`workspace_quota`).
+and the quota (`workspace_quota`). When the run starts, the entry limit
+(`workspace_entries`) and the free space of the data folder
+(`disk_space`) apply too.
 
 The result:
 
@@ -1070,6 +1079,7 @@ The result:
   "stderr_truncated": false,
   "seconds": 0.452,
   "limit": null,
+  "limit_hint": null,
   "changed": {"created": [{"path": "out/plot.png", "kind": "file",
                            "size": 20811}],
               "modified": [], "deleted": [], "truncated": false},
@@ -1080,23 +1090,38 @@ The result:
 ```
 
 `exit_code` is 128 plus the signal number when a signal stopped the code.
-`limit` names the limit that stopped the run, or is `null`:
+`limit` names the limit that stopped the run, or is `null`. Only a kernel
+signal or the app sets it:
 
 | `limit` | Cause |
 |---|---|
-| `cpu_time` | The CPU time limit. |
+| `cpu_time` | The CPU time limit of a process (SIGXCPU). |
+| `file_size` | A file reached the file size limit (SIGXFSZ). Python ignores this signal and gets an error instead (see `limit_hint`). |
 | `wall_time` | The wall time limit. The app stops every process of the run. |
 | `output` | More output than the output limit. The app stops the run. |
-| `memory` | An allocation failed at the memory limit (from the error text). |
-| `processes` | A fork failed at the process limit (from the error text). |
-| `file_size` | A file reached the free quota (from the error text). |
 | `workspace_quota` | The workspace passed its quota during or after the run. |
 | `workspace_entries` | The workspace passed its entry limit during or after the run. |
-| `killed` | The kernel stopped the run, for example the OOM killer. |
+| `disk_space` | The data folder had less free space than `sandbox_min_free_disk_mb`. |
+| `killed` | SIGKILL: the CPU hard limit or the kernel OOM killer. |
+
+`limit_hint` is `memory`, `processes` or `file_size` when a failed run has
+the matching error text (for example `MemoryError`). These limits make a
+system call fail; they do not stop the run. The code can write any text,
+so `limit_hint` is only a hint.
 
 After a run that passes the quota or the entry limit, the files stay, and
 `notes` says so. New runs and tool writes then fail until the agent
-deletes files. The changed-file lists hold at most 200 entries each.
+deletes files (`workspace.delete` or `workspace.clear`). The changed-file
+lists hold at most 200 entries each. A name that is not UTF-8 shows its
+bytes as `\xNN` escapes.
+
+Disk use: a file counts for the quota with its size or its disk blocks,
+whichever is larger. The seccomp filter refuses `fallocate` with a mode
+other than 0. A file that the code deletes while it holds it open takes
+space that no count sees. Its bound is the file size limit (the free
+quota, at most 64 MiB) times 64 open files times the processes. The disk
+guard checks the free space of the data folder about every 0.5 s and stops
+the run below `sandbox_min_free_disk_mb`.
 
 ## HA catalogue
 
@@ -1466,7 +1491,8 @@ The app never writes a key to the log.
     "tool_result_threshold_chars": null,
     "tool_result_retention_days": null,
     "workspace_max_entries": null,
-    "sandbox_limits": null
+    "sandbox_limits": null,
+    "sandbox_min_free_disk_mb": null
   },
   "defaults": {
     "installation_daily_budget_usd": 5.0,
@@ -1484,8 +1510,10 @@ The app never writes a key to the log.
     "tool_result_threshold_chars": 4000,
     "tool_result_retention_days": 7,
     "workspace_max_entries": 10000,
+    "sandbox_min_free_disk_mb": 1024,
     "sandbox_limits": {"cpu_seconds": 30, "wall_seconds": 60,
-                       "memory_mb": 1024, "processes": 64,
+                       "memory_mb": 1024, "processes": 8,
+                       "run_memory_mb": 4096,
                        "output_kb": 32, "runs_per_turn": 10}
   },
   "built_in_decision_models": [
@@ -1520,7 +1548,8 @@ The settings:
 | `tool_result_retention_days` | The default retention of result files of large tool results in days, 1 to 365. It applies to an agent whose definition has `tool_results.retention_days` set to `null`. The default is 7. |
 | `tool_result_threshold_chars` | The default summary threshold of large tool results in characters, 500 to 1,000,000. It applies to an agent whose definition has `tool_results.threshold_chars` set to `null`. The hard limit caps it. The default is 4,000 (see "Large tool results"). |
 | `workspace_max_entries` | The most entries (files, folders and other entries) of one agent workspace, 100 to 1,000,000. The default is 10,000. |
-| `sandbox_limits` | The default limits of the code sandbox, as an object with `cpu_seconds`, `wall_seconds`, `memory_mb`, `processes`, `output_kb` and `runs_per_turn` (ranges as in the definition). A field that is `null` or missing uses the built-in default. A definition value wins (see "Code sandbox"). |
+| `sandbox_limits` | The limits of the code sandbox, as an object with `cpu_seconds`, `wall_seconds`, `memory_mb`, `processes`, `run_memory_mb`, `output_kb` and `runs_per_turn` (ranges as in the definition). A field that is `null` or missing uses the built-in default. Each value is a ceiling: a definition value can only lower it (see "Code sandbox"). |
+| `sandbox_min_free_disk_mb` | The least free space of the data folder in MiB, 100 to 1,000,000. A sandbox run does not start, and a running one stops, below it. The default is 1024. |
 
 A change takes effect for the next call. It needs no restart.
 

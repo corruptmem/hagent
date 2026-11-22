@@ -9,11 +9,16 @@ around the launcher:
   each run, the service gives every entry of the workspace to the outer
   UID. It follows no symlink.
 - **Quota**: the workspace quota (design section 13.5) also covers files
-  that sandbox code writes. The file size rlimit is the free quota at the
-  start. While the code runs, the service counts the workspace about every
-  0.5 s and stops the run at the quota. If the workspace is still over the
-  quota after the run, the files stay, the result says so, and new runs
-  and tool writes fail until the agent deletes files.
+  that sandbox code writes. A file counts with its apparent size or its
+  disk blocks, whichever is larger. The file size rlimit is the free quota
+  at the start, at most 64 MiB. While the code runs, the service counts the
+  workspace about every 0.5 s and stops the run at the quota. If the
+  workspace is still over the quota after the run, the files stay, the
+  result says so, and new runs and tool writes fail until the agent deletes
+  files.
+- **Disk guard**: a file that the code unlinks while it holds it open uses
+  disk blocks that no walk sees. So the watch also checks the free space of
+  the data folder, and stops the run below ``sandbox_min_free_disk_mb``.
 - **Lock**: the workspace lock is held for the whole run. So a tool write
   and a run never overlap, and two runs of one workspace never overlap.
 - **Probe**: at start, the service runs one tiny command. The result tells
@@ -30,7 +35,7 @@ import platform
 import shutil
 import stat
 from collections import OrderedDict
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -48,16 +53,30 @@ from hagent_app.sandbox.launcher import (
     run,
 )
 from hagent_app.sandbox.seccomp import SeccompUnavailableError
-from hagent_app.settings.model import DEFAULT_SANDBOX_LIMITS
+from hagent_app.settings.model import (
+    DEFAULT_SANDBOX_LIMITS,
+    DEFAULT_SANDBOX_MIN_FREE_DISK_MB,
+)
 from hagent_app.storage import Database
 from hagent_app.tools.base import ToolUnavailableError
-from hagent_app.workspace.files import AgentWorkspace, WorkspaceError
+from hagent_app.workspace.files import (
+    AgentWorkspace,
+    WorkspaceError,
+    disk_size,
+    safe_text,
+)
 
 _LOG = logging.getLogger(__name__)
 
 # Outer UIDs. The probe uses the first one. Workspaces get the next ones.
+# The range must not hold users of other processes on the host, because
+# RLIMIT_NPROC counts every process of a UID (DOCS.md names the range).
 UID_BASE = 200_000
-UID_MAX = 1_000_000_000
+UID_MAX = 299_999
+# Set this environment variable to 1 to use the sandbox when the app does
+# not run as root (development only): every workspace then shares the app
+# user, and the chain sets no process limit.
+SAME_UID_ENV = "HAGENT_SANDBOX_SAME_UID"
 PROBE_DIR = "sandbox-probe"
 PROBE_TEXT = "hagent-sandbox-ok"
 # The most entries in each list of changed files.
@@ -66,7 +85,13 @@ MAX_CHANGED = 200
 _MAX_COUNTED = 1000
 _TEMP_PREFIX = ".hagent-tmp-"
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-_FILE_LIMIT = 1024 * MIB
+# The largest file that one run can write (RLIMIT_FSIZE), also with free
+# quota. With OPEN_FILES and the process limit it bounds the blocks of
+# unlinked files between two checks of the disk guard.
+_FILE_LIMIT = 64 * MIB
+# The least address space of one process: Python with numpy, pandas and
+# scipy needs about 200 MiB.
+MIN_PROCESS_MEMORY_MB = 256
 
 
 class SandboxUnavailableError(ToolUnavailableError):
@@ -105,6 +130,7 @@ class EffectiveLimits:
     wall_seconds: int
     memory_mb: int
     processes: int
+    run_memory_mb: int
     output_kb: int
     runs_per_turn: int
 
@@ -115,6 +141,7 @@ class EffectiveLimits:
             "wall_seconds": self.wall_seconds,
             "memory_mb": self.memory_mb,
             "processes": self.processes,
+            "run_memory_mb": self.run_memory_mb,
             "output_kb": self.output_kb,
             "runs_per_turn": self.runs_per_turn,
         }
@@ -123,14 +150,26 @@ class EffectiveLimits:
 def effective_limits(
     definition: AgentDefinition, settings: Mapping[str, Any]
 ) -> EffectiveLimits:
-    """The definition value, else the setting, else the built-in default."""
+    """The limits of a run for a definition.
+
+    The ``sandbox_limits`` setting, or else the built-in default, is a
+    ceiling. A definition value can only lower it. Then the process limit
+    goes down until memory times processes fits in ``run_memory_mb``.
+    """
     own = definition.sandbox.model_dump()
     values: dict[str, int] = {}
     for name, default in DEFAULT_SANDBOX_LIMITS.items():
+        ceiling = settings.get(name)
+        if not isinstance(ceiling, int):
+            ceiling = default
         value = own.get(name)
-        if value is None:
-            value = settings.get(name)
-        values[name] = value if isinstance(value, int) else default
+        values[name] = min(value, ceiling) if isinstance(value, int) else ceiling
+    memory = max(values["memory_mb"], MIN_PROCESS_MEMORY_MB)
+    values["memory_mb"] = memory
+    values["run_memory_mb"] = max(values["run_memory_mb"], memory)
+    values["processes"] = max(
+        1, min(values["processes"], values["run_memory_mb"] // memory)
+    )
     return EffectiveLimits(**values)
 
 
@@ -143,6 +182,8 @@ class _Entry:
     size: int
     mtime_ns: int
     inode: int
+    # The quota size (``disk_size``): blocks count too.
+    quota: int = 0
 
 
 def _kind(mode: int) -> str:
@@ -156,25 +197,39 @@ def _kind(mode: int) -> str:
 
 
 def _walk(root: Path) -> Iterator[tuple[str, int, str, os.stat_result]]:
-    """Each entry below ``root``: path, folder descriptor, name, lstat data.
+    """Each entry below ``root``: path text, folder descriptor, raw name, lstat.
 
-    It follows no symlink. The folder descriptor is valid only during the
-    step.
+    It follows no symlink: each folder opens by name relative to its parent
+    descriptor, with ``O_NOFOLLOW``. The folder descriptor is valid only
+    during the step. The path text is safe UTF-8 (``safe_text``).
     """
-    root_fd = os.open(root, _DIR_FLAGS)
+    pending: list[tuple[str, int]] = [("", os.open(root, _DIR_FLAGS))]
     try:
-        for folder, dirs, files, dir_fd in os.fwalk(
-            ".", dir_fd=root_fd, follow_symlinks=False
-        ):
-            prefix = "" if folder == "." else folder.removeprefix("./") + "/"
-            for name in dirs + files:
-                try:
-                    info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
-                except FileNotFoundError:
-                    continue
-                yield prefix + name, dir_fd, name, info
+        while pending:
+            prefix, fd = pending.pop()
+            try:
+                with os.scandir(fd) as entries:
+                    for entry in entries:
+                        name = entry.name
+                        try:
+                            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                        except FileNotFoundError:
+                            continue
+                        path = prefix + safe_text(name)
+                        yield path, fd, name, info
+                        if stat.S_ISDIR(info.st_mode):
+                            try:
+                                sub = os.open(
+                                    name, _DIR_FLAGS | os.O_NONBLOCK, dir_fd=fd
+                                )
+                            except OSError:
+                                continue
+                            pending.append((path + "/", sub))
+            finally:
+                os.close(fd)
     finally:
-        os.close(root_fd)
+        for _, fd in pending:
+            os.close(fd)
 
 
 def snapshot(root: Path, limit: int) -> tuple[dict[str, _Entry], bool]:
@@ -189,8 +244,14 @@ def snapshot(root: Path, limit: int) -> tuple[dict[str, _Entry], bool]:
     for path, _, _, info in _walk(root):
         if len(entries) >= limit:
             return entries, False
+        kind = _kind(info.st_mode)
+        file = kind == "file"
         entries[path] = _Entry(
-            _kind(info.st_mode), info.st_size, info.st_mtime_ns, info.st_ino
+            kind,
+            info.st_size if file else 0,
+            info.st_mtime_ns,
+            info.st_ino,
+            disk_size(info) if file else 0,
         )
     return entries, True
 
@@ -204,17 +265,26 @@ def usage(root: Path, limit: int) -> tuple[int, int]:
     for *_, info in _walk(root):
         count += 1
         if stat.S_ISREG(info.st_mode):
-            size += info.st_size
+            size += disk_size(info)
         if count > limit:
             break
     return size, count
+
+
+def free_disk(path: Path) -> int:
+    """The free bytes of the file system of ``path`` for unprivileged users."""
+    info = os.statvfs(path)
+    return info.f_bavail * info.f_frsize
 
 
 def give_to(root: Path, uid: int) -> None:
     """Give the workspace and every entry in it to ``uid``. Follow no symlink.
 
     The app writes files as root with mode 0600. The sandbox user must own
-    them to read them. The root folder gets mode 0700.
+    them to read them. The root folder gets mode 0700. Each file and folder
+    loses its setuid, setgid and sticky bits and its group and other bits
+    (review-36 N6); the app never runs a workspace file, but a file at rest
+    then gives nothing to another user.
     """
     root_fd = os.open(root, _DIR_FLAGS)
     try:
@@ -223,9 +293,14 @@ def give_to(root: Path, uid: int) -> None:
     finally:
         os.close(root_fd)
     for _, dir_fd, name, info in _walk(root):
-        if info.st_uid != uid or info.st_gid != uid:
-            with contextlib.suppress(FileNotFoundError):
+        with contextlib.suppress(FileNotFoundError):
+            if info.st_uid != uid or info.st_gid != uid:
                 os.chown(name, uid, uid, dir_fd=dir_fd, follow_symlinks=False)
+            mode = stat.S_IMODE(info.st_mode)
+            if not stat.S_ISLNK(info.st_mode) and mode & ~0o700:
+                # Not a symlink, and no sandbox code runs now: the entry
+                # cannot change between the stat and the chmod.
+                os.chmod(name, mode & 0o700, dir_fd=dir_fd)
 
 
 def allow_search(start: Path, stop: Path) -> None:
@@ -335,10 +410,17 @@ class Sandbox:
         uids: SandboxUids | None,
         data_dir: Path,
         runtime: Runtime | None = None,
+        *,
+        min_free_disk_mb: Callable[[], int | None] | None = None,
+        allow_same_uid: bool | None = None,
     ) -> None:
         self._uids = uids
         self._data_dir = data_dir
         self.runtime = runtime or Runtime()
+        self._min_free_disk_mb = min_free_disk_mb
+        if allow_same_uid is None:
+            allow_same_uid = os.environ.get(SAME_UID_ENV) == "1"
+        self._allow_same_uid = allow_same_uid
         self._status = SandboxStatus(
             False,
             "the probe has not run yet",
@@ -356,6 +438,13 @@ class Sandbox:
         """The result of the last probe."""
         return self._status
 
+    def min_free_disk_bytes(self) -> int:
+        """The ``sandbox_min_free_disk_mb`` setting in bytes."""
+        value = self._min_free_disk_mb() if self._min_free_disk_mb else None
+        if value is None:
+            value = DEFAULT_SANDBOX_MIN_FREE_DISK_MB
+        return value * MIB
+
     def require_available(self) -> None:
         """Raise ``SandboxUnavailableError`` with the probe reason."""
         if not self._status.available:
@@ -369,11 +458,18 @@ class Sandbox:
         """Why the sandbox cannot work, before a run, or ``None``."""
         if platform.system() != "Linux":
             return "the sandbox needs Linux"
+        if not self.runtime.as_root and not self._allow_same_uid:
+            return (
+                "the app does not run as root, so each workspace cannot have "
+                f"its own user; set {SAME_UID_ENV}=1 only for development"
+            )
         if not self.runtime.rootfs.is_dir():
             return f"the sandbox root file system {self.runtime.rootfs} is missing"
-        names = ["bwrap", "prlimit", "choom"]
+        names = ["bwrap", "prlimit", "choom", "nice", "chrt"]
         if self.runtime.as_root:
             names.append("setpriv")
+        if self.runtime.new_keyring:
+            names.append("keyctl")
         for name in names:
             if shutil.which(name, path=self.runtime.chain_path) is None:
                 return f"the program {name} is missing"
@@ -470,11 +566,28 @@ class Sandbox:
                     "folders, so the sandbox cannot start. Delete files with "
                     "workspace.delete.",
                 )
-            used = sum(e.size for e in before.values() if e.kind == "file")
+            used = sum(e.quota for e in before.values())
             free = workspace.quota_bytes - used
             if free <= 0:
                 return self._over_quota(workspace, used)
+            min_free = self.min_free_disk_bytes()
+            disk = await asyncio.to_thread(free_disk, root)
+            if disk < min_free:
+                raise WorkspaceError(
+                    "disk_space",
+                    f"the data folder has {disk // MIB} MiB free; the sandbox "
+                    f"needs at least {min_free // MIB} MiB free to start",
+                )
             if self.runtime.as_root:
+                owner = (await asyncio.to_thread(os.lstat, root)).st_uid
+                if UID_BASE <= owner <= UID_MAX and owner != uid:
+                    _LOG.warning(
+                        "the workspace of agent %s belonged to sandbox user %d; "
+                        "it now belongs to %d",
+                        workspace.agent_id,
+                        owner,
+                        uid,
+                    )
                 # The walk above bounds this walk: no sandbox code runs now.
                 await asyncio.to_thread(allow_search, root.parent, self._data_dir)
                 await asyncio.to_thread(give_to, root, uid)
@@ -488,6 +601,8 @@ class Sandbox:
             )
 
             async def watch() -> LimitName | None:
+                if await asyncio.to_thread(free_disk, root) < min_free:
+                    return "disk_space"
                 total, count = await asyncio.to_thread(usage, root, max_entries)
                 if count > max_entries:
                     return "workspace_entries"
@@ -505,6 +620,9 @@ class Sandbox:
             after, complete = await asyncio.to_thread(
                 snapshot, root, 2 * max_entries + 1
             )
+            if self.runtime.as_root and complete:
+                # Clear the mode bits that the code set (bounded walk).
+                await asyncio.to_thread(give_to, root, uid)
         workspace.changed()
         return self._result(workspace, result, before, after, complete=complete)
 
@@ -525,7 +643,7 @@ class Sandbox:
         *,
         complete: bool,
     ) -> dict[str, Any]:
-        used = sum(e.size for e in after.values() if e.kind == "file")
+        used = sum(e.quota for e in after.values())
         over = used > workspace.quota_bytes
         too_many = not complete or len(after) > workspace.max_entries
         limit = result.limit
@@ -534,6 +652,12 @@ class Sandbox:
         if over and limit is None:
             limit = "workspace_quota"
         notes = list(result.notes)
+        if limit == "disk_space":
+            notes.append(
+                "the data folder ran low on free space, so the run stopped. "
+                "Files that the code deleted while it held them open used "
+                "the space; it is free again now."
+            )
         if too_many:
             notes.append(
                 f"the workspace holds more than {workspace.max_entries} files "
@@ -563,6 +687,7 @@ class Sandbox:
             "stderr_truncated": result.stderr_bytes > len(result.stderr),
             "seconds": round(result.seconds, 3),
             "limit": limit,
+            "limit_hint": result.limit_hint,
             "changed": changes(before, after, complete=complete),
             "used_bytes": used,
             "quota_bytes": workspace.quota_bytes,

@@ -17,7 +17,7 @@ from aiohttp import web
 
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.http.errors import ApiError
-from hagent_app.sandbox.launcher import Runtime
+from hagent_app.sandbox.launcher import MIB, Runtime
 from hagent_app.sandbox.service import (
     EffectiveLimits,
     Sandbox,
@@ -62,15 +62,22 @@ class SandboxComponent:
         self,
         *,
         settings_limits: Callable[[], Mapping[str, Any]] | None = None,
+        min_free_disk_mb: Callable[[], int | None] | None = None,
         runtime: Runtime | None = None,
     ) -> None:
         self._runtime = runtime
         self._settings_limits = settings_limits
+        self._min_free_disk_mb = min_free_disk_mb
         self.handle = SandboxHandle(settings_limits)
 
     async def start(self, ctx: AppContext) -> None:
         """Build the service and run the probe once."""
-        sandbox = Sandbox(SandboxUids(ctx.db), ctx.config.data_dir, self._runtime)
+        sandbox = Sandbox(
+            SandboxUids(ctx.db),
+            ctx.config.data_dir,
+            self._runtime,
+            min_free_disk_mb=self._min_free_disk_mb,
+        )
         self.handle.sandbox = sandbox
         await sandbox.probe()
 
@@ -98,6 +105,7 @@ class SandboxComponent:
                 name: settings.get(name) or default
                 for name, default in DEFAULT_SANDBOX_LIMITS.items()
             },
+            "min_free_disk_mb": sandbox.min_free_disk_bytes() // MIB,
         }
 
     async def _status(self, request: web.Request) -> web.Response:

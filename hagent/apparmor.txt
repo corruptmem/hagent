@@ -90,5 +90,12 @@ profile hagent flags=(attach_disconnected,mediate_deleted) {
     deny @{PROC}/sysrq-trigger rwklx,
     deny @{PROC}/kcore rwklx,
     deny /sys/** wklx,
+    # The app data files (review-36 M2). bwrap and the sandbox reach only
+    # the workspace folders. These rules hold even if a bug lets code see
+    # the container mount tree. The Supervisor writes options.json.
+    deny /data/*.db* rwklx,
+    deny /data/*.sqlite* rwklx,
+    deny /data/options.json rwklx,
+    deny /data/link_secret rwklx,
   }
 }

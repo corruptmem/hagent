@@ -175,6 +175,20 @@ layer="$(docker history --no-trunc --format '{{.Size}} {{.CreatedBy}}' "${image}
 root_size="$(docker exec "${app}" du -sm /opt/sandbox-root | cut -f1)"
 echo "sandbox root file system ${root_size} MiB (image layer ${layer})"
 wait_log "the code sandbox works"
+# Package versions (review-36 N3): the image build does not pin them.
+docker exec "${app}" sh -c 'dpkg-query -W bubblewrap util-linux keyutils; \
+  chroot /opt/sandbox-root dpkg-query -W python3 python3-numpy python3-pandas python3-scipy' \
+  | sed 's/^/INFO /'
+# Modes of the data folder (review-36 M2): others may pass through /data
+# and read nothing in it.
+docker exec "${app}" sh -c 'stat -c "%a %n" /data /data/hagent.db* /data/link_secret /data/scheduler.sqlite* 2>/dev/null' \
+  >"${work}/modes.txt"
+cat "${work}/modes.txt"
+grep -q '^711 /data$' "${work}/modes.txt" || fail "/data is not 0711"
+if grep -v ' /data$' "${work}/modes.txt" | grep -qv '^600 '; then
+  fail "a data file is readable by other users"
+fi
+echo "PASS /data is 0711 and every data file is 0600"
 docker exec "${app}" python -m hagent_app.sandbox >"${work}/sandbox.json" \
   || { cat "${work}/sandbox.json"; fail "sandbox checks"; }
 python3 - "${work}/sandbox.json" <<'PY'
