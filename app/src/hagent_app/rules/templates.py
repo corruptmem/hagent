@@ -1319,6 +1319,85 @@ def check_template(source: str, variables: Iterable[str] = VARIABLES) -> None:
         raise TemplateError(msg)
 
 
+_STATE_FUNCS = frozenset(
+    {"states", "is_state", "state_attr", "is_state_attr", "has_value"}
+)
+_ENTITY_ID = re.compile(r"^[a-z_]+\.[a-z0-9_]+$")
+MAX_REFERENCED = 40
+
+
+def referenced_entities(source: str) -> tuple[list[str], list[str]]:
+    """The entity IDs that a template names as constants.
+
+    The first list holds the IDs that a state function reads by name
+    (``states('x.y')``, ``is_state('x.y', ...)``, ``states.x.y`` and the
+    other state functions). The second list holds other constant texts in
+    the form of an entity ID, for example the items of a list. Each list
+    has at most ``MAX_REFERENCED`` items. A template that does not parse
+    gives two empty lists.
+    """
+    if len(source) > MAX_TEMPLATE:
+        return [], []
+    try:
+        tree = _ENV.parse(source)
+    except TemplateSyntaxError:
+        return [], []
+    direct: dict[str, None] = {}
+    for call in tree.find_all(nodes.Call):
+        if (
+            isinstance(call.node, nodes.Name)
+            and call.node.name in _STATE_FUNCS
+            and call.args
+            and isinstance(call.args[0], nodes.Const)
+            and isinstance(call.args[0].value, str)
+        ):
+            direct[call.args[0].value.lower()] = None
+    for attr in tree.find_all(nodes.Getattr):
+        inner = attr.node
+        if (
+            isinstance(inner, nodes.Getattr)
+            and isinstance(inner.node, nodes.Name)
+            and inner.node.name == "states"
+        ):
+            direct[f"{inner.attr}.{attr.attr}".lower()] = None
+    other: dict[str, None] = {}
+    for const in tree.find_all(nodes.Const):
+        value = const.value
+        if isinstance(value, str) and _ENTITY_ID.match(value.lower()):
+            key = value.lower()
+            if key not in direct:
+                other[key] = None
+    return list(direct)[:MAX_REFERENCED], list(other)[:MAX_REFERENCED]
+
+
+def seen_states(view: ScopedStates, source: str) -> dict[str, Any]:
+    """The states of the entities that a template names, from ``view``.
+
+    Only the scoped view is read, so an entity outside the scope shows as
+    ``None``, as ``states()`` sees it. A constant text that is not a
+    visible entity is left out.
+    """
+    direct, other = referenced_entities(source)
+    found: dict[str, Any] = {}
+    for entity_id in direct:
+        found[entity_id] = _seen(view.get(entity_id))
+    for entity_id in other:
+        state = view.get(entity_id)
+        if state is not None:
+            found[entity_id] = _seen(state)
+    return found
+
+
+def _seen(state: TemplateState | None) -> dict[str, Any] | None:
+    if state is None:
+        return None
+    return {
+        "state": state.state,
+        "attributes": plain_data(state.attributes),
+        "last_changed": state.last_changed.isoformat(),
+    }
+
+
 # ---------------------------------------------------------------- render
 
 

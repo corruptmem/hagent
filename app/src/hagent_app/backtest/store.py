@@ -1,4 +1,4 @@
-"""SQLite access for backtests and trials (migration ``0750``).
+"""SQLite access for backtests, trials and shadow runs (``0750``, ``1150``).
 
 Each function takes a connection. Callers run them through ``Database.run``.
 Every read for an agent filters by the agent ID.
@@ -19,6 +19,7 @@ from hagent_app.storage import transaction
 COUNTERS = (
     "candidates",
     "matched",
+    "answered",
     "no_match",
     "compared",
     "agreed",
@@ -53,12 +54,17 @@ class Case:
     decision action, else ``None``. ``writes`` lists the service calls that
     the rule would make. The backtest records them, and never sends them.
     ``matched`` is true when the match template rendered true.
+    ``answered`` is true when the rule gave a result (it did not decline or
+    fail). ``seen`` holds, for a case with no match, the values that the
+    match template saw (``evaluate.match_explanation``).
     """
 
     invocation_id: str
     invocation_at: str
     outcome: str
     matched: bool = False
+    answered: bool = False
+    seen: dict[str, Any] | None = None
     decision: str | None = None
     rule_result: Any = None
     agent_result: Any = None
@@ -72,6 +78,7 @@ class Totals:
 
     candidates: int = 0
     matched: int = 0
+    answered: int = 0
     no_match: int = 0
     compared: int = 0
     agreed: int = 0
@@ -87,6 +94,8 @@ class Totals:
         self.candidates += 1
         if case.matched:
             self.matched += 1
+        if case.answered:
+            self.answered += 1
         counter = {
             "no_match": "no_match",
             "agreed": "agreed",
@@ -155,7 +164,7 @@ def finish_backtest(  # noqa: PLR0913
         conn.executemany(
             "INSERT INTO rule_backtest_cases (backtest_id, seq, invocation_id,"
             " invocation_at, outcome, decision, rule_result, agent_result,"
-            " writes, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " writes, detail, seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [
                 (
                     backtest_id,
@@ -168,6 +177,7 @@ def finish_backtest(  # noqa: PLR0913
                     _dump(c.agent_result),
                     _dump(c.writes) if c.writes else None,
                     None if c.detail is None else c.detail[:2000],
+                    _dump(c.seen),
                 )
                 for seq, c in enumerate(cases, start=1)
             ],
@@ -190,6 +200,7 @@ def finish_backtest(  # noqa: PLR0913
 def backtest_json(row: Mapping[str, Any]) -> dict[str, Any]:
     """The JSON form of one backtest row."""
     compared = int(row["compared"])
+    candidates = int(row["candidates"])
     return {
         "id": row["id"],
         "rule_id": row["rule_id"],
@@ -202,6 +213,7 @@ def backtest_json(row: Mapping[str, Any]) -> dict[str, Any]:
         "until": row["until"],
         "max_cases": row["max_cases"],
         **{name: row[name] for name in COUNTERS},
+        "coverage": None if candidates == 0 else row["matched"] / candidates,
         "agreement_rate": None if compared == 0 else row["agreed"] / compared,
         "cost_usd": float(from_pusd(int(row["cost_pusd"]))),
         "error": row["error"],
@@ -220,6 +232,7 @@ def case_json(row: Mapping[str, Any]) -> dict[str, Any]:
         "agent_result": _load(row["agent_result"]),
         "writes": _load(row["writes"]) or [],
         "detail": row["detail"],
+        "seen": _load(row["seen"]),
     }
 
 
@@ -340,6 +353,78 @@ def list_trials(
     return [trial_json(r) for r in rows]
 
 
+# ------------------------------------------------------------ shadow runs
+
+
+def insert_shadow_run(  # noqa: PLR0913
+    conn: sqlite3.Connection,
+    shadow_id: str,
+    *,
+    agent_id: str,
+    rule_id: str,
+    version: int,
+    invocation_id: str,
+    turn_id: str | None,
+    case: Case,
+    cost_pusd: int,
+) -> None:
+    """Write one finished shadow run (design 10.9)."""
+    at = now()
+    conn.execute(
+        "INSERT INTO rule_shadow_runs (id, agent_id, rule_id, version,"
+        " invocation_id, turn_id, created_at, finished_at, status, rule_result,"
+        " agent_result, writes, detail, cost_pusd)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            shadow_id,
+            agent_id,
+            rule_id,
+            version,
+            invocation_id,
+            turn_id,
+            case.invocation_at,
+            at,
+            case.outcome,
+            _dump(case.rule_result),
+            _dump(case.agent_result),
+            _dump(case.writes) if case.writes else None,
+            None if case.detail is None else case.detail[:2000],
+            cost_pusd,
+        ),
+    )
+
+
+def shadow_json(row: Mapping[str, Any]) -> dict[str, Any]:
+    """The JSON form of one shadow run row."""
+    return {
+        "id": row["id"],
+        "rule_id": row["rule_id"],
+        "version": row["version"],
+        "invocation_id": row["invocation_id"],
+        "turn_id": row["turn_id"],
+        "created_at": row["created_at"],
+        "finished_at": row["finished_at"],
+        "status": row["status"],
+        "rule_result": _load(row["rule_result"]),
+        "agent_result": _load(row["agent_result"]),
+        "writes": _load(row["writes"]) or [],
+        "detail": row["detail"],
+        "cost_usd": float(from_pusd(int(row["cost_pusd"]))),
+    }
+
+
+def list_shadow_runs(
+    conn: sqlite3.Connection, agent_id: str, rule_id: str, limit: int = 50
+) -> list[dict[str, Any]]:
+    """The shadow runs of one rule of the agent, newest first."""
+    rows = conn.execute(
+        "SELECT * FROM rule_shadow_runs WHERE agent_id = ? AND rule_id = ?"
+        " ORDER BY created_at DESC, rowid DESC LIMIT ?",
+        (agent_id, rule_id, limit),
+    ).fetchall()
+    return [shadow_json(r) for r in rows]
+
+
 def close_running(conn: sqlite3.Connection) -> None:
     """Mark backtests and trials of an earlier app run as cancelled."""
     with transaction(conn):
@@ -389,6 +474,15 @@ def version_stats(conn: sqlite3.Connection, rule_id: str) -> dict[int, dict[str,
         entry = found.setdefault(int(version), _empty())
         entry["trials"][status] = entry["trials"].get(status, 0) + int(count)
         entry["trial_cost_pusd"] += int(cost or 0)
+    shadows = conn.execute(
+        "SELECT version, status, COUNT(*), SUM(cost_pusd) FROM rule_shadow_runs"
+        " WHERE rule_id = ? GROUP BY version, status",
+        (rule_id,),
+    ).fetchall()
+    for version, status, count, cost in shadows:
+        entry = found.setdefault(int(version), _empty())
+        entry["shadows"][status] = entry["shadows"].get(status, 0) + int(count)
+        entry["shadow_cost_pusd"] += int(cost or 0)
     return {v: _finish(e) for v, e in found.items()}
 
 
@@ -399,6 +493,8 @@ def _empty() -> dict[str, Any]:
         "last_backtest": None,
         "trials": {},
         "trial_cost_pusd": 0,
+        "shadows": {},
+        "shadow_cost_pusd": 0,
     }
 
 
@@ -423,6 +519,29 @@ def _finish(entry: dict[str, Any]) -> dict[str, Any]:
             "agreement_rate": None if compared == 0 else agreed / compared,
             "cost_usd": float(from_pusd(entry["trial_cost_pusd"])),
         },
+        "shadow": _shadow_figures(entry["shadows"], entry["shadow_cost_pusd"]),
+    }
+
+
+def _shadow_figures(counts: Mapping[str, int], cost_pusd: int) -> dict[str, Any]:
+    """The shadow figures of one version (design 10.9).
+
+    ``matches`` counts every recorded run: a run with no match is not
+    recorded. ``agreement_rate`` is agreed / (agreed + disagreed).
+    """
+    agreed = counts.get("agreed", 0)
+    disagreed = counts.get("disagreed", 0)
+    compared = agreed + disagreed
+    return {
+        "matches": sum(counts.values()),
+        "agreed": agreed,
+        "disagreed": disagreed,
+        "declined": counts.get("declined", 0),
+        "errors": counts.get("error", 0),
+        "skipped": counts.get("skipped", 0),
+        "budget": counts.get("budget", 0),
+        "agreement_rate": None if compared == 0 else agreed / compared,
+        "cost_usd": float(from_pusd(cost_pusd)),
     }
 
 

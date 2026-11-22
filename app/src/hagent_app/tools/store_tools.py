@@ -476,33 +476,49 @@ class MemoryReadTurn(Tool):
 class RuleStatsArgs(Args):
     """Arguments of ``memory.rule_stats``."""
 
-    rule_id: ItemId
+    rule_id: ItemId | None = None
+    days: Annotated[int, Field(ge=1, le=30)] = 7
     output_file: OutputFile = None
 
 
 class RuleStats(Tool):
-    """Read the statistics of one of the agent's rules."""
+    """Read the statistics of one of the agent's rules, or the coverage.
+
+    Without ``rule_id`` the tool returns the rule coverage of the agent
+    over ``days`` days (design section 10.9): the share of the invocations
+    that a rule can answer that rules answered, by source and by rule.
+    """
 
     name = "memory.rule_stats"
     group = "memory"
     description = (
-        "Read the statistics of one of your rules. Give output_file (.json) "
-        "to write them to a workspace file."
+        "Read the statistics of one of your rules: live counters, backtests, "
+        "trials and shadow runs (matches, agreement rate, cost) for each "
+        "version. Without rule_id, read your rule coverage over the last "
+        "'days' days (default 7): the share of your invocations that rules "
+        "answered, by source (for example schedule) and by rule. Give "
+        "output_file (.json) to write the result to a workspace file."
     )
     args_model = RuleStatsArgs
 
     async def authorize(
         self, ctx: ToolContext, env: ToolEnv, args: RuleStatsArgs
     ) -> Prepared:
-        owner = await _history(env).rule_owner(args.rule_id)
-        if owner != ctx.agent.id:
-            raise ScopeDeniedError("not_owner", "the rule does not belong to the agent")
+        if args.rule_id is not None:
+            owner = await _history(env).rule_owner(args.rule_id)
+            if owner != ctx.agent.id:
+                raise ScopeDeniedError(
+                    "not_owner", "the rule does not belong to the agent"
+                )
         await _output(ctx, env, args.output_file, ("json",))
-        return Prepared(args.model_dump(), (args.rule_id, args.output_file))
+        return Prepared(args.model_dump(), (args.rule_id, args.days, args.output_file))
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
-        rule_id, output_file = prepared.payload
-        stats = await _history(env).rule_stats(ctx.agent.id, rule_id)
+        rule_id, days, output_file = prepared.payload
+        if rule_id is None:
+            stats = await _history(env).rule_coverage(ctx.agent.id, days)
+        else:
+            stats = await _history(env).rule_stats(ctx.agent.id, rule_id)
         if output_file is None:
             return stats
         return await write_output(ctx, env, output_file, encode_document(stats))
@@ -1023,7 +1039,10 @@ class SelfBacktestRule(Tool):
         "current one) against your past invocations of the last 'days' "
         "days (default 7), without writes, and compare each rule result "
         "with your past result through the rule's agreement template. "
-        "Returns the agreement rate, the cost and the cases. A decision "
+        "Returns the agreement rate, the cost, the coverage (cases "
+        "considered, matched, answered, declined, and matched/considered), "
+        "notable cases, and up to 5 unmatched_samples with the values the "
+        "match template saw. A decision "
         "rule can cost one decision request per matched invocation; set "
         "'limit' to cap them, or live=false to replay recorded answers only."
     )
@@ -1046,15 +1065,174 @@ class SelfBacktestRule(Tool):
         return _backtest_summary(result)
 
 
+class SetRuleStateArgs(Args):
+    """Arguments of ``self.set_rule_state``."""
+
+    rule_id: ItemId
+    state: Literal["active", "shadow", "off"]
+
+
+class SelfSetRuleState(Tool):
+    """Set the state of one of the agent's rules (design section 10.9).
+
+    ``shadow`` runs the rule on live invocations next to the agent turn,
+    with no effect: it never answers and never writes. ``active`` promotes
+    the rule: it answers invocations. ``off`` stops it.
+    """
+
+    name = "self.set_rule_state"
+    group = "self"
+    description = (
+        "Set the state of one of your rules. 'shadow': the rule runs on "
+        "each live invocation that an agent turn answers, but never answers "
+        "and never writes; the runtime compares its result with your turn "
+        "result through the agreement template (read the figures with "
+        "memory.rule_stats). Decision and python shadow runs count towards "
+        "your budget; template runs cost nothing. 'active': the rule "
+        "answers invocations (promote a shadow rule when it agrees). "
+        "'off': the rule stops."
+    )
+    args_model = SetRuleStateArgs
+    writes = True
+
+    async def authorize(
+        self, ctx: ToolContext, env: ToolEnv, args: SetRuleStateArgs
+    ) -> Prepared:
+        await _check_owner(ctx, env, "rule", args.rule_id)
+        return Prepared(args.model_dump(), args)
+
+    async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
+        args: SetRuleStateArgs = prepared.payload
+        return await _agent_state(env).set_rule_state(
+            ctx.agent.id, args.rule_id, args.state
+        )
+
+
+TemplateKind = Literal["match", "action", "result", "agreement"]
+# The length limit of a rule template (``rules.templates.MAX_TEMPLATE``).
+TemplateText = Annotated[str, StringConstraints(min_length=1, max_length=10_000)]
+_TEMPLATE_VARIABLES = frozenset(
+    {"source", "inputs", "data", "context", "output", "answers", "result"}
+    | {"rule_result", "agent_result"}
+)
+
+
+def _known_variables(value: dict[str, JsonValue] | None) -> dict[str, JsonValue] | None:
+    if value is None:
+        return None
+    unknown = sorted(set(value) - _TEMPLATE_VARIABLES)
+    if unknown:
+        msg = f"unknown variables: {', '.join(unknown)}"
+        raise ValueError(msg)
+    return value
+
+
+class TestTemplateArgs(Args):
+    """Arguments of ``self.test_template``."""
+
+    kind: TemplateKind = "match"
+    template: TemplateText | None = None
+    rule_id: ItemId | None = None
+    version: Annotated[int, Field(ge=1)] | None = None
+    invocation_id: ItemId | None = None
+    variables: Annotated[
+        dict[str, JsonValue] | None, AfterValidator(_known_variables)
+    ] = None
+
+    @model_validator(mode="after")
+    def _check_source(self) -> TestTemplateArgs:
+        if self.template is None and self.rule_id is None:
+            msg = "give a template, or a rule_id to test one of its templates"
+            raise ValueError(msg)
+        return self
+
+
+class SelfTestTemplate(Tool):
+    """Render one rule template in the rule template sandbox (design 10.9).
+
+    It writes nothing and calls no other tool. It reads states through the
+    agent's scope, as a live rule does, and is bounded in size and time.
+    """
+
+    __test__ = False  # not a pytest test class
+
+    name = "self.test_template"
+    group = "self"
+    description = (
+        "Test a rule template (kind: match, action, result or agreement) in "
+        "the rule template sandbox, without any effect. Give 'template', or "
+        "'rule_id' (and 'version') to test that part of one of your rules. "
+        "By default it renders against the current states and input values; "
+        "give 'invocation_id' to render against one of your past invocations "
+        "as a backtest replays it (recorded inputs, data, context and "
+        "agent_result, now() at that time). 'variables' sets or replaces "
+        "variables such as output or rule_result. Returns the rendered text "
+        "and value (or the error), the variables used and the states of the "
+        "entities that the template names."
+    )
+    args_model = TestTemplateArgs
+
+    async def authorize(
+        self, ctx: ToolContext, env: ToolEnv, args: TestTemplateArgs
+    ) -> Prepared:
+        state = _agent_state(env)
+        if args.rule_id is not None:
+            await _check_owner(ctx, env, "rule", args.rule_id)
+        if args.invocation_id is not None:
+            owner = await state.invocation_owner(args.invocation_id)
+            if owner != ctx.agent.id:
+                raise ScopeDeniedError(
+                    "not_owner", "the invocation does not belong to the agent"
+                )
+        return Prepared(args.model_dump(), args)
+
+    async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
+        args: TestTemplateArgs = prepared.payload
+        return await _agent_state(env).test_template(
+            ctx.agent, args.model_dump(exclude_none=True)
+        )
+
+
 def _backtest_summary(result: Mapping[str, Any]) -> dict[str, Any]:
-    """The backtest for the model: the totals and at most 20 notable cases."""
+    """The backtest for the model: totals, coverage and notable cases.
+
+    - ``coverage``: the cases considered, matched, answered and declined,
+      and ``rate`` (matched / considered).
+    - ``notable_cases``: at most 20 disagreed, error and skipped cases.
+    - ``unmatched_samples``: at most 5 cases with no match, with the values
+      that the match template saw (``seen``: source, inputs, data, context
+      and the states of the entities that the template names).
+    """
     summary = {k: v for k, v in result.items() if k != "cases"}
+    all_cases = result.get("cases") or []
+    summary["coverage"] = {
+        "considered": result.get("candidates", 0),
+        "matched": result.get("matched", 0),
+        "answered": result.get("answered", 0),
+        "declined": result.get("declined", 0),
+        "rate": result.get("coverage"),
+    }
     cases = [
-        c
-        for c in result.get("cases") or []
+        {k: v for k, v in c.items() if k != "seen"}
+        for c in all_cases
         if c.get("outcome") in {"disagreed", "error", "skipped"}
     ]
     summary["notable_cases"] = cases[:20]
+    unmatched = [
+        {
+            "invocation_id": c.get("invocation_id"),
+            "invocation_at": c.get("invocation_at"),
+            "seen": c.get("seen"),
+        }
+        for c in all_cases
+        if c.get("outcome") == "no_match" and c.get("seen") is not None
+    ]
+    summary["unmatched_samples"] = unmatched[:5]
+    if result.get("candidates") and not result.get("matched"):
+        summary["note"] = (
+            "the match template matched no case; read unmatched_samples to "
+            "see the values it saw, and test it with self.test_template"
+        )
     return summary
 
 
@@ -1076,4 +1254,6 @@ STORE_TOOLS: tuple[Tool, ...] = (
     SelfReorderRules(),
     SelfRollbackRule(),
     SelfBacktestRule(),
+    SelfSetRuleState(),
+    SelfTestTemplate(),
 )

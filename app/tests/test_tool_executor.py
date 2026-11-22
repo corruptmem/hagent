@@ -480,6 +480,31 @@ RULE_CASES = [
         setup="other_owner",
     ),
     Case("self.backtest_rule", {"rule_id": "r1"}, "tool_off"),
+    # Task-42: the rule state and the template test of another agent's rule
+    # or invocation never reach the store.
+    Case(
+        "self.set_rule_state",
+        {"rule_id": "r1", "state": "shadow"},
+        "not_owner",
+        {"tools__self": True},
+        setup="other_owner",
+    ),
+    Case("self.set_rule_state", {"rule_id": "r1", "state": "active"}, "tool_off"),
+    Case(
+        "self.test_template",
+        {"rule_id": "r1", "kind": "match"},
+        "not_owner",
+        {"tools__self": True},
+        setup="other_owner",
+    ),
+    Case(
+        "self.test_template",
+        {"template": "{{ true }}", "invocation_id": "i1"},
+        "not_owner",
+        {"tools__self": True},
+        setup="other_owner",
+    ),
+    Case("self.test_template", {"template": "{{ true }}"}, "tool_off"),
 ]
 
 WS = {"tools__workspace": True}
@@ -1022,6 +1047,7 @@ async def _agent_for(h: Harness, case: Case) -> Agent:
         h.history.owners["r1"] = "another-agent"
         h.history.owners[OTHER_TURN] = "another-agent"
         h.agent_state.owners["r1"] = "another-agent"
+        h.agent_state.owners["i1"] = "another-agent"
     if case.setup == "own_item":
         h.agent_state.owners["s1"] = agent.id
     if case.setup == "symlink":

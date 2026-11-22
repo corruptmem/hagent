@@ -82,6 +82,7 @@ from hagent_app.rules.templates import (
     TemplateError,
     is_true,
     parse_result,
+    seen_states,
 )
 from hagent_app.storage import Database
 from hagent_app.tools.base import ToolContext
@@ -379,7 +380,7 @@ class DryRunEvaluator:
         self._render_seconds = render_seconds
         self.context = HistoryContext(db)
 
-    async def evaluate(  # noqa: PLR0911
+    async def evaluate(  # noqa: PLR0911, PLR0913
         self,
         agent: Agent,
         spec: RuleSpec,
@@ -387,8 +388,15 @@ class DryRunEvaluator:
         *,
         run_id: str,
         live_decisions: bool,
+        explain: bool = False,
+        view: ScopedStates | None = None,
     ) -> Case:
         """Run the rule for ``past`` and compare it with the agent result.
+
+        ``explain``: for a case that does not match, record in ``seen`` the
+        values that the match template saw. ``view``: the scoped states to
+        use instead of the recorded input states over the current states.
+        A shadow run gives the snapshot of the live invocation.
 
         Raise ``BudgetExceededError`` when a live decision request finds the
         budget spent. The caller stops the backtest.
@@ -397,8 +405,11 @@ class DryRunEvaluator:
         case.agent_result = past.agent_result
         executor = self._executor().without_approval()
         env = executor.env
-        overlay = StateOverlay(env.states, past_states(past))
-        view = ScopedStates.build(overlay, visible_entities(agent, env.registry.last()))
+        if view is None:
+            overlay = StateOverlay(env.states, past_states(past))
+            view = ScopedStates.build(
+                overlay, visible_entities(agent, env.registry.last())
+            )
         engine = TemplateEngine(
             view,
             fixed_clock(self._clock().tz, past.at),
@@ -418,6 +429,8 @@ class DryRunEvaluator:
             return case
         if not matched:
             case.outcome = "no_match"
+            if explain:
+                case.seen = match_explanation(view, spec.match, variables)
             return case
         case.matched = True
         ctx = ToolContext(agent, invocation_id=run_id, dry_run=True)
@@ -452,6 +465,7 @@ class DryRunEvaluator:
             case.detail = internal_error(err)
             return case
         case.rule_result = result
+        case.answered = True
         return await self._compare(engine, spec, case, variables)
 
     async def _result(  # noqa: PLR0913
@@ -579,6 +593,39 @@ class DryRunEvaluator:
             return case
         case.outcome = "agreed" if agreed else "disagreed"
         return case
+
+
+MAX_SEEN_CHARS = 4000
+
+
+def match_explanation(
+    view: ScopedStates, match: str, variables: Mapping[str, Any]
+) -> dict[str, Any]:
+    """What the match template saw: the variables and the named states.
+
+    The states come from the scoped view only. The JSON form has at most
+    ``MAX_SEEN_CHARS`` characters: the attributes go first, then the
+    values are cut.
+    """
+    seen: dict[str, Any] = {
+        "source": variables.get("source"),
+        "inputs": _json_value(variables.get("inputs") or {}),
+        "data": _json_value(variables.get("data") or {}),
+        "context": _json_value(variables.get("context") or {}),
+        "states": _json_value(seen_states(view, match)),
+    }
+    if len(json.dumps(seen, default=str)) <= MAX_SEEN_CHARS:
+        return seen
+    for state in seen["states"].values():
+        if isinstance(state, dict):
+            state.pop("attributes", None)
+    if len(json.dumps(seen, default=str)) <= MAX_SEEN_CHARS:
+        return seen
+    for key in ("data", "inputs", "states"):
+        text = json.dumps(seen[key], default=str)
+        if len(text) > MAX_SEEN_CHARS // 4:
+            seen[key] = {"truncated": text[: MAX_SEEN_CHARS // 4]}
+    return seen
 
 
 def _same_value(a: Any, b: Any) -> bool:

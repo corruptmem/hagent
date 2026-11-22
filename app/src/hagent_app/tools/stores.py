@@ -149,6 +149,10 @@ class HistoryStore(Protocol):
         """The statistics of one rule."""
         ...
 
+    async def rule_coverage(self, agent_id: str, days: int) -> dict[str, Any]:
+        """The share of the agent's invocations that rules answered."""
+        ...
+
 
 class AgentStateStore(Protocol):
     """Rules, schedules and subscriptions: the agent state (design section 7)."""
@@ -224,5 +228,26 @@ class AgentStateStore(Protocol):
 
         ``agent`` is the snapshot of the invocation, for the scope checks.
         ``options`` holds ``version``, ``days``, ``limit`` and ``live``.
+        """
+        ...
+
+    async def set_rule_state(
+        self, agent_id: str, rule_id: str, state: Any
+    ) -> dict[str, Any]:
+        """Set the state of the agent's rule: active, shadow or off."""
+        ...
+
+    async def invocation_owner(self, invocation_id: str) -> str | None:
+        """The ID of the agent of an invocation, or ``None``."""
+        ...
+
+    async def test_template(
+        self, agent: Any, options: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """Render one rule template for the agent (design section 10.9).
+
+        It writes nothing and calls no tool. ``options`` holds ``kind``,
+        ``template``, ``rule_id``, ``version``, ``invocation_id`` and
+        ``variables``.
         """
         ...

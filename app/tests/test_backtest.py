@@ -277,6 +277,10 @@ async def _start(tmp_path: Path, sandbox: Any = None) -> AsyncIterator[Env]:
         turns = FakeTurns(tools)
         backtest.turns = turns
         tools.agent_state = rules.agent_state
+        # memory.rule_stats reads the rule store through the history.
+        history = TurnHistory(h.db)
+        history.rules = rules.store
+        tools.history = history
         router = RouterComponent(turns, tools=tools, rules=backtest)
         await tools.start(ctx)
         await rules.start(ctx)

@@ -117,6 +117,10 @@ class FakeHistory:
         self.calls.append(("rule_stats", agent_id, rule_id))
         return {"fires": 0}
 
+    async def rule_coverage(self, agent_id: str, days: int) -> dict[str, Any]:
+        self.calls.append(("rule_coverage", agent_id, days))
+        return {"days": days, "invocations": 0}
+
 
 class FakeAgentState:
     """A store for rules, schedules and subscriptions that records calls."""
@@ -188,6 +192,21 @@ class FakeAgentState:
     ) -> dict[str, Any]:
         self.calls.append(("backtest_rule", agent.id, rule_id))
         return {"id": "b" * 32, "rule_id": rule_id, "cases": []}
+
+    async def set_rule_state(
+        self, agent_id: str, rule_id: str, state: Any
+    ) -> dict[str, Any]:
+        self.calls.append(("set_rule_state", agent_id, rule_id, state))
+        return {"id": rule_id, "state": state}
+
+    async def invocation_owner(self, invocation_id: str) -> str | None:
+        return self.owners.get(invocation_id)
+
+    async def test_template(
+        self, agent: Any, options: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        self.calls.append(("test_template", agent.id, dict(options)))
+        return {"text": "", "value": None}
 
 
 class FakeManage:
