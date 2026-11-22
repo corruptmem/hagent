@@ -13,11 +13,15 @@ import { renderApp } from "../test/render";
 
 const CURSOR = "17";
 
-/** The top-level entries of the timeline, oldest first. */
+/** The rendered rows of the timeline, oldest first. */
 function timelineItems(): HTMLElement[] {
-  const thread = screen.getByRole("region", { name: "Chat" });
-  const list = thread.querySelector("ol.chat-messages");
-  return Array.from(list?.children ?? []) as HTMLElement[];
+  const list = screen.getByRole("list", { name: "Chat history" });
+  return within(list)
+    .getAllByRole("listitem")
+    .filter((row) => row.classList.contains("chat-row"))
+    .sort(
+      (a, b) => Number(a.dataset.index ?? 0) - Number(b.dataset.index ?? 0),
+    );
 }
 
 /** One item of a list. Fails the test when it is missing. */
@@ -166,8 +170,20 @@ describe("Chat", () => {
     expect(within(thread).getByText("Is the lamp on?")).toBeInTheDocument();
     expect(within(thread).getByText("Done")).toBeInTheDocument();
     expect(within(thread).getByText("$0.0012")).toBeInTheDocument();
-    expect(within(thread).getByText("1 tool call")).toBeInTheDocument();
-    expect(within(thread).getByText("ha.get_state")).toBeInTheDocument();
+    // Each tool call is one closed line with its name and its status.
+    const tools = within(thread).getByRole("list", { name: "Tool calls" });
+    expect(within(tools).getByText("ha.get_state")).toBeInTheDocument();
+    expect(within(tools).getByText("ok")).toBeInTheDocument();
+    expect(
+      within(tools).queryByText(/light.test_lamp/),
+    ).not.toBeInTheDocument();
+    await userEvent.click(within(tools).getByText("ha.get_state"));
+    expect(within(tools).getByLabelText("Arguments")).toHaveTextContent(
+      "light.test_lamp",
+    );
+    expect(within(tools).getByLabelText("Result")).toHaveTextContent(
+      '{"state": "off"}',
+    );
     const trace = within(thread).getByRole("link", { name: "Trace" });
     expect(trace).toHaveAttribute(
       "href",
@@ -200,12 +216,18 @@ describe("Chat", () => {
     expect(at(items, 0)).toHaveTextContent("Compact now");
     expect(at(items, 1)).toHaveTextContent("invoke");
     expect(at(items, -1)).toHaveTextContent("Newest question");
-    // The automation entry is collapsed: its reply is not visible.
+    // The automation entry is one closed line: source, status, no reply.
     const autoEntry = at(items, 1);
     const details = autoEntry.querySelector("details");
     expect(details).not.toHaveAttribute("open");
-    expect(within(autoEntry).getByText(/brightness/)).not.toBeVisible();
+    expect(within(autoEntry).queryByText(/brightness/)).not.toBeInTheDocument();
     expect(within(autoEntry).getByText("Done")).toBeInTheDocument();
+    expect(
+      within(autoEntry).queryByRole("link", { name: "Trace" }),
+    ).not.toBeInTheDocument();
+    // It opens to its result, its cost and its trace link.
+    await userEvent.click(within(autoEntry).getByText("invoke"));
+    expect(within(autoEntry).getByText(/brightness/)).toBeVisible();
     expect(within(autoEntry).getByText("$0.0020")).toBeInTheDocument();
     expect(
       within(autoEntry).getByRole("link", { name: "Trace" }),
@@ -220,7 +242,7 @@ describe("Chat", () => {
     ).toBeVisible();
   });
 
-  it("loads older entries with the cursor", async () => {
+  it("loads older entries at once when the list does not fill the view", async () => {
     const { calls } = chatApi({
       older: [
         message({
@@ -233,22 +255,124 @@ describe("Chat", () => {
     });
     renderApp(`/agents/${AGENT_ID}/chat`);
     expect(await screen.findByText("The lamp is off.")).toBeInTheDocument();
-    expect(screen.queryByText("Old reply")).not.toBeInTheDocument();
-    await userEvent.click(
-      screen.getByRole("button", { name: "Load older entries" }),
-    );
     expect(await screen.findByText("Old reply")).toBeInTheDocument();
     expect(
       calls.some((c) => c.path === `${CHAT}/timeline?before=${CURSOR}`),
     ).toBe(true);
-    // The oldest page has no cursor, so the button goes.
-    await waitFor(() => {
-      expect(
-        screen.queryByRole("button", { name: "Load older entries" }),
-      ).not.toBeInTheDocument();
-    });
+    // The oldest page has no cursor, so the history starts here.
+    expect(
+      await screen.findByText("This is the start of the history."),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Load older entries" }),
+    ).not.toBeInTheDocument();
     const items = timelineItems();
     expect(at(items, 0)).toHaveTextContent("Old question");
+  });
+
+  it("loads older entries with the button", async () => {
+    const newest = Array.from({ length: 10 }, (_, n) =>
+      message({
+        invocation_id: String(n).repeat(32),
+        text: `Question ${String(n)}`,
+        reply: `Reply ${String(n)}`,
+      }),
+    );
+    const { calls } = chatApi({
+      messages: newest,
+      older: [
+        message({
+          invocation_id: "b".repeat(32),
+          text: "Old question",
+          reply: "Old reply",
+        }),
+      ],
+    });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    expect(await screen.findByText("Reply 0")).toBeInTheDocument();
+    const button = screen.getByRole("button", { name: "Load older entries" });
+    expect(button).toHaveAccessibleDescription(/loads older entries/);
+    // The view starts at the bottom, so nothing older loads yet.
+    expect(calls.some((c) => c.path.includes("before="))).toBe(false);
+    await userEvent.click(button);
+    await waitFor(() => {
+      expect(
+        calls.some((c) => c.path === `${CHAT}/timeline?before=${CURSOR}`),
+      ).toBe(true);
+    });
+    expect(
+      await screen.findByText("This is the start of the history."),
+    ).toBeInTheDocument();
+  });
+
+  it("shows the first tool calls of a turn and the rest on request", async () => {
+    const call = (seq: number, tool: string, ok = true) => ({
+      seq,
+      tool,
+      arguments: {},
+      ok,
+      error_code: ok ? null : "out_of_scope",
+      result: "{}",
+      result_cut: false,
+    });
+    chatApi({
+      messages: [
+        message({
+          tool_calls: [
+            call(1, "ha.get_state"),
+            call(2, "ha.search"),
+            call(3, "ha.call_service", false),
+            call(4, "knowledge.read"),
+            call(5, "workspace.write"),
+          ],
+        }),
+      ],
+    });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const tools = await screen.findByRole("list", { name: "Tool calls" });
+    expect(within(tools).getAllByRole("listitem")).toHaveLength(3);
+    expect(within(tools).getByText("out_of_scope")).toBeInTheDocument();
+    const more = screen.getByRole("button", { name: "Show 2 more tool calls" });
+    expect(more).toHaveAccessibleDescription(/more tool calls/);
+    await userEvent.click(more);
+    expect(within(tools).getAllByRole("listitem")).toHaveLength(5);
+    expect(within(tools).getByText("workspace.write")).toBeInTheDocument();
+  });
+
+  it("cuts a long reply and shows all of it on request", async () => {
+    const lines = Array.from(
+      { length: 80 },
+      (_, n) => `Line ${String(n)} of the reply.`,
+    );
+    chatApi({ messages: [message({ reply: lines.join("\n") })] });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    expect(await screen.findByText(/Line 0 of the reply/)).toBeInTheDocument();
+    expect(screen.queryByText(/Line 79 of the reply/)).not.toBeInTheDocument();
+    const more = screen.getByRole("button", { name: "Show more" });
+    expect(more).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(more);
+    expect(screen.getByText(/Line 79 of the reply/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Show less" }));
+    expect(screen.queryByText(/Line 79 of the reply/)).not.toBeInTheDocument();
+  });
+
+  it("renders a Markdown reply without raw HTML", async () => {
+    chatApi({
+      messages: [
+        message({
+          reply:
+            "The **lamp** is off.\n\n- one\n- two\n\n<img src=x onerror=alert(1)> [bad](javascript:alert(1))",
+        }),
+      ],
+    });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const strong = await screen.findByText("lamp");
+    expect(strong.tagName).toBe("STRONG");
+    const thread = screen.getByRole("region", { name: "Chat" });
+    expect(within(thread).getByText("one").closest("li")).not.toBeNull();
+    expect(thread.querySelector("img")).toBeNull();
+    expect(within(thread).getByText(/<img src=x/)).toBeInTheDocument();
+    expect(within(thread).queryByRole("link", { name: "bad" })).toBeNull();
   });
 
   it("sends a message to the one chat", async () => {

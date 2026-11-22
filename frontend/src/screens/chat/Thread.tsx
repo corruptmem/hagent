@@ -1,0 +1,503 @@
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import {
+  useLayoutEffect,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+  type SyntheticEvent,
+} from "react";
+import { api } from "../../api/client";
+import {
+  agentsQuery,
+  chatHeadQuery,
+  chatOlderQuery,
+  keys,
+} from "../../api/queries";
+import type { ChatEntry, ChatMessage } from "../../api/types";
+import { aboutText } from "../../components/about";
+import { ErrorMessage } from "../../components/ErrorMessage";
+import { EmptyState, Loading } from "../../components/ui";
+import { useScrollFocus } from "../../components/ui/useScrollFocus";
+import { NOTES } from "../../help";
+import { EntryView } from "./Entries";
+import { OPEN, STATUS, entryKey } from "./entryInfo";
+
+/** The view counts as "at the bottom" within this distance (px). */
+export const END_SLACK = 48;
+/** Older entries load when the view is this close to the top (px). */
+export const LOAD_AT = 240;
+/** The height of the row above the oldest entry (px). */
+const OLDER_ROW = 48;
+
+/** One row of the virtual list. */
+type Row =
+  | { kind: "entry"; key: string; entry: ChatEntry }
+  | { kind: "pending"; key: string; text: string };
+
+function estimate(row: Row | undefined): number {
+  if (!row || row.kind === "pending") return 120;
+  const entry = row.entry;
+  if (entry.type === "epoch") return 72;
+  return entry.source === "chat" ? 180 : 48;
+}
+
+/**
+ * The newest entries (the head page) and the older pages, merged into
+ * one list, oldest first, with no entry twice.
+ *
+ * The head page is the newest page of the timeline. The change events
+ * and the poll update it. The older pages load once, from the cursor of
+ * the head page at the time of the first scroll up. `bridge` is the head
+ * page at that time: new entries push its oldest entries out of the head
+ * page, and the bridge keeps them.
+ */
+function merge(
+  head: ChatEntry[],
+  bridge: ChatEntry[],
+  older: ChatEntry[],
+): ChatEntry[] {
+  const seen = new Set<string>();
+  const out: ChatEntry[] = [];
+  for (const entry of [...head, ...bridge, ...older]) {
+    const key = entryKey(entry);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(entry);
+  }
+  return out.reverse();
+}
+
+/** The newest chat message of a list, oldest first. */
+function lastChat(entries: ChatEntry[]): ChatMessage | undefined {
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const e = entries[i];
+    if (e?.type === "turn" && e.source === "chat") return e;
+  }
+  return undefined;
+}
+
+/**
+ * The height that lets the chat panel fill the window below its top. On
+ * a small screen, the panel takes most of the window and the page
+ * scrolls to show it.
+ */
+function useFillHeight(ref: RefObject<HTMLElement | null>): number | null {
+  const [height, setHeight] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const update = () => {
+      const top = el.getBoundingClientRect().top + window.scrollY;
+      const fill = Math.floor(window.innerHeight - top - 16);
+      setHeight(
+        fill >= 360
+          ? fill
+          : Math.max(320, Math.floor(window.innerHeight * 0.85)),
+      );
+    };
+    update();
+    window.addEventListener("resize", update);
+    return () => {
+      window.removeEventListener("resize", update);
+    };
+  }, [ref]);
+  return height;
+}
+
+/**
+ * The conversation: a scrolling, virtual list with the newest entry at
+ * the bottom, and the message box under it (task-44).
+ */
+export function Thread({
+  agentId,
+  about,
+  disabled,
+}: {
+  agentId: string;
+  about?: string | undefined;
+  disabled: boolean;
+}) {
+  const client = useQueryClient();
+  const navigate = useNavigate();
+  const panelRef = useRef<HTMLElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const boxRef = useRef<HTMLTextAreaElement>(null);
+  const height = useFillHeight(panelRef);
+  useScrollFocus(scrollRef);
+
+  // The message box. An `about` item fills it (task-31.3).
+  const agents = useQuery({ ...agentsQuery(), enabled: Boolean(about) });
+  const aboutName = about?.startsWith("agent:")
+    ? agents.data?.find((a) => a.id === about.split(":")[1])?.name
+    : undefined;
+  const [text, setText] = useState(about ? aboutText(about) : "");
+  const [named, setNamed] = useState(false);
+  // Add the agent name to the untouched start text when the list arrives.
+  if (about && aboutName && !named) {
+    setNamed(true);
+    if (text === aboutText(about)) setText(aboutText(about, aboutName));
+  }
+
+  // The data: the head page, the bridge and the older pages.
+  const head = useQuery(chatHeadQuery(agentId));
+  const [older, setOlder] = useState<{
+    start: string;
+    bridge: ChatEntry[];
+  } | null>(null);
+  const history = useInfiniteQuery({
+    ...chatOlderQuery(agentId, older?.start ?? ""),
+    enabled: older != null,
+  });
+  // More new entries than one page arrived after the first scroll up, so
+  // the head page and the bridge do not meet. Start the older pages again
+  // from the new head page.
+  if (
+    older &&
+    head.data?.next_cursor &&
+    head.data.entries.length > 0 &&
+    !head.data.entries.some((e) =>
+      older.bridge.some((b) => entryKey(b) === entryKey(e)),
+    )
+  ) {
+    setOlder(null);
+  }
+  const entries = useMemo(
+    () =>
+      merge(
+        head.data?.entries ?? [],
+        older?.bridge ?? [],
+        history.data?.pages.flatMap((p) => p.entries) ?? [],
+      ),
+    [head.data, older, history.data],
+  );
+  const hasOlder = older
+    ? history.hasNextPage
+    : Boolean(head.data?.next_cursor);
+  const fetchingOlder =
+    older != null && (history.isPending || history.isFetchingNextPage);
+  const loadOlder = () => {
+    if (fetchingOlder || !head.data) return;
+    if (!older) {
+      if (head.data.next_cursor) {
+        setOlder({ start: head.data.next_cursor, bridge: head.data.entries });
+      }
+    } else if (history.hasNextPage) {
+      void history.fetchNextPage();
+    }
+  };
+
+  // Send a message. The message shows as a pending bubble until the
+  // timeline holds its turn.
+  const [sent, setSent] = useState<{ id: string; text: string } | null>(null);
+  const stick = useRef(false);
+  const send = useMutation({
+    mutationFn: (message: string) => api.sendChatMessage(agentId, message),
+    onError: () => {
+      stick.current = false;
+    },
+    onSuccess: (result, message) => {
+      setText("");
+      setSent({ id: result.invocation_id, text: message });
+      void client.invalidateQueries({ queryKey: keys.chat });
+      // The item is sent, so a reload must not fill the box again.
+      if (about) {
+        void navigate({
+          to: "/agents/$agentId/chat",
+          params: { agentId },
+          search: {},
+          replace: true,
+        });
+      }
+    },
+  });
+  const present = sent
+    ? entries.some((e) => e.type === "turn" && e.invocation_id === sent.id)
+    : false;
+  if (sent && present) setSent(null);
+  const pendingText = send.isPending ? send.variables : sent?.text;
+  const rows = useMemo<Row[]>(() => {
+    const list: Row[] = entries.map((entry) => ({
+      kind: "entry",
+      key: entryKey(entry),
+      entry,
+    }));
+    if (pendingText != null) {
+      list.push({ kind: "pending", key: "pending", text: pendingText });
+    }
+    return list;
+  }, [entries, pendingText]);
+
+  // The virtualizer returns new values on each render, so the React
+  // Compiler does not memoize this component. That is correct here.
+  // eslint-disable-next-line react-hooks/incompatible-library
+  const virtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: (i) => estimate(rows[i]),
+    getItemKey: (i) => rows[i]?.key ?? i,
+    overscan: 6,
+    paddingStart: OLDER_ROW,
+    paddingEnd: 8,
+    // Keep the view still when older pages arrive above it, and keep it
+    // at the bottom when new entries arrive below it.
+    anchorTo: "end",
+    followOnAppend: true,
+    scrollEndThreshold: END_SLACK,
+    useFlushSync: false,
+  });
+
+  // Pinning: the view starts at the bottom, and a send goes there.
+  const [atEnd, setAtEnd] = useState(true);
+  const started = useRef(false);
+  const ready = rows.length > 0;
+  useLayoutEffect(() => {
+    if (ready && !started.current) {
+      started.current = true;
+      virtualizer.scrollToEnd();
+    }
+  }, [ready, virtualizer]);
+  // A send goes to the bottom when its row (the pending message or its
+  // turn) arrives.
+  const lastKey = rows.at(-1)?.key ?? "";
+  useLayoutEffect(() => {
+    if (stick.current) {
+      stick.current = false;
+      virtualizer.scrollToEnd();
+    }
+  }, [lastKey, virtualizer]);
+
+  // New entries below the view while the person reads older ones.
+  const [seenKey, setSeenKey] = useState(lastKey);
+  if (atEnd && seenKey !== lastKey) setSeenKey(lastKey);
+  const unseen = !atEnd && seenKey !== lastKey;
+
+  const onScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const end = el.scrollHeight - el.scrollTop - el.clientHeight <= END_SLACK;
+    setAtEnd(end);
+    if (el.scrollTop < LOAD_AT) loadOlder();
+  };
+  // Load more when the list does not fill the view, or when an older
+  // page left the view near the top.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !head.data || fetchingOlder || !hasOlder) return;
+    if (el.scrollTop < LOAD_AT || el.scrollHeight <= el.clientHeight + 1) {
+      loadOlder();
+    }
+  });
+
+  // One status message for the newest chat turn, so that a screen reader
+  // does not read old replies again when they scroll into view.
+  const last = lastChat(entries);
+  const [seenTurn, setSeenTurn] = useState<string | null>(null);
+  const [announce, setAnnounce] = useState("");
+  const turnState = last ? `${last.invocation_id}:${last.status}` : null;
+  if (turnState !== seenTurn) {
+    if (last && seenTurn?.startsWith(last.invocation_id)) {
+      setAnnounce(
+        last.status === "waiting_approval"
+          ? "The agent waits for an approval."
+          : OPEN.has(last.status)
+            ? ""
+            : `The agent turn ended: ${STATUS[last.status][0]}.`,
+      );
+    }
+    setSeenTurn(turnState);
+  }
+
+  const submit = (e: SyntheticEvent) => {
+    e.preventDefault();
+    if (!text.trim() || send.isPending || disabled) return;
+    // A send always goes to the bottom, where the pending message shows.
+    stick.current = true;
+    send.mutate(text);
+  };
+  const empty =
+    head.data && !hasOlder && !entries.some((e) => e.type === "turn");
+  const items = virtualizer.getVirtualItems();
+  return (
+    <section
+      ref={panelRef}
+      className="chat-thread"
+      aria-label="Chat"
+      style={height ? { height } : undefined}
+    >
+      {head.isPending ? <Loading /> : null}
+      <ErrorMessage error={head.error ?? history.error} />
+      {empty ? (
+        <EmptyState>
+          Write a message to start. Each message runs a real agent turn, with
+          its tools, approvals and budget. The turns of the other sources also
+          show here.
+        </EmptyState>
+      ) : null}
+      <div className="chat-scroll" ref={scrollRef} onScroll={onScroll}>
+        <div
+          className="chat-list"
+          role="list"
+          aria-label="Chat history"
+          aria-busy={fetchingOlder}
+          style={{ height: virtualizer.getTotalSize() }}
+        >
+          <div className="chat-older" style={{ height: OLDER_ROW }}>
+            {fetchingOlder ? (
+              <Loading inline text="Loading older entries…" />
+            ) : hasOlder ? (
+              <button
+                type="button"
+                className="link"
+                title={NOTES.chatOlder}
+                onClick={loadOlder}
+              >
+                Load older entries
+              </button>
+            ) : head.data && entries.length > 0 ? (
+              <span className="muted">This is the start of the history.</span>
+            ) : null}
+          </div>
+          {items.map((item) => {
+            const row = rows[item.index];
+            if (!row) return null;
+            return (
+              <div
+                key={item.key}
+                data-index={item.index}
+                ref={virtualizer.measureElement}
+                role="listitem"
+                className="chat-row"
+                style={{ transform: `translateY(${String(item.start)}px)` }}
+              >
+                {row.kind === "pending" ? (
+                  <PendingRow text={row.text} />
+                ) : (
+                  <EntryView agentId={agentId} entry={row.entry} />
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+      <div className="chat-jump-wrap">
+        {atEnd ? null : (
+          <button
+            type="button"
+            className="chat-jump"
+            title={NOTES.chatJump}
+            onClick={() => {
+              setAtEnd(true);
+              virtualizer.scrollToEnd();
+              boxRef.current?.focus({ preventScroll: true });
+            }}
+          >
+            {unseen ? "New entries: jump to latest" : "Jump to latest"}
+          </button>
+        )}
+      </div>
+      <p className="visually-hidden" role="status">
+        {announce}
+      </p>
+      <Composer
+        boxRef={boxRef}
+        text={text}
+        setText={setText}
+        disabled={disabled}
+        pending={send.isPending}
+        error={send.error}
+        onSubmit={submit}
+      />
+    </section>
+  );
+}
+
+/** A sent message before the timeline holds its turn. */
+function PendingRow({ text }: { text: string }) {
+  return (
+    <div className="chat-message chat-pending">
+      <div className="chat-bubble user pending">
+        <span className="visually-hidden">You: </span>
+        <span className="chat-user-text">{text}</span>
+        <div className="chat-meta">
+          <span className="spinner" aria-hidden="true" />
+          Sending…
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** The message box: several lines, Ctrl+Enter sends. */
+function Composer({
+  boxRef,
+  text,
+  setText,
+  disabled,
+  pending,
+  error,
+  onSubmit,
+}: {
+  boxRef: RefObject<HTMLTextAreaElement | null>;
+  text: string;
+  setText: (text: string) => void;
+  disabled: boolean;
+  pending: boolean;
+  error: Error | null;
+  onSubmit: (e: SyntheticEvent) => void;
+}) {
+  // Grow with the text, up to the maximum height of the style.
+  useLayoutEffect(() => {
+    const box = boxRef.current;
+    if (!box) return;
+    box.style.height = "";
+    if (box.scrollHeight > box.clientHeight) {
+      box.style.height = `${String(box.scrollHeight + 2)}px`;
+    }
+  }, [boxRef, text]);
+  return (
+    <form className="chat-composer" onSubmit={onSubmit}>
+      <ErrorMessage error={error} />
+      <div className="chat-composer-row">
+        <label htmlFor="chat-text" className="visually-hidden">
+          Message
+        </label>
+        <textarea
+          ref={boxRef}
+          id="chat-text"
+          rows={2}
+          value={text}
+          maxLength={8000}
+          disabled={disabled}
+          placeholder="Write a message"
+          aria-describedby="chat-text-help"
+          onChange={(e) => {
+            setText(e.target.value);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) onSubmit(e);
+          }}
+        />
+        <button
+          type="submit"
+          className="primary"
+          disabled={disabled || !text.trim() || pending}
+          aria-busy={pending}
+        >
+          Send
+        </button>
+      </div>
+      <small className="help" id="chat-text-help">
+        {NOTES.chatComposer}
+      </small>
+    </form>
+  );
+}
