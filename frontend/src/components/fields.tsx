@@ -10,6 +10,11 @@ import { ModifiedMark } from "./defaults";
 import { useDefault } from "./defaultsContext";
 import { helpId } from "./helpProps";
 
+/** "Default: <value>." with one full stop, also when the value ends with one. */
+function defaultSentence(text: string): string {
+  return `Default: ${text}${text.endsWith(".") ? "" : "."}`;
+}
+
 interface FieldProps {
   path: string;
   label: string;
@@ -51,7 +56,7 @@ export function Field({
         <small className="help" id={helpId(path)}>
           {help}
           {help && state ? " " : null}
-          {state ? `Default: ${state.defaultText}.` : null}
+          {state ? defaultSentence(state.defaultText) : null}
         </small>
       ) : null}
       {issues.map((issue, i) => (
@@ -263,7 +268,7 @@ export function Checkbox({
       <small className="help" id={helpId(path)}>
         {help}
         {help && state ? " " : null}
-        {state ? <>Default: {state.defaultText}.</> : null}
+        {state ? defaultSentence(state.defaultText) : null}
       </small>
     </div>
   );

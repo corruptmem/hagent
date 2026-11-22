@@ -57,6 +57,21 @@ To test the build with the app, run `npm run build`. The app serves
   checks this for each field of `src/test/fixtures/defaults.json`. A
   Python test keeps that fixture equal to `GET api/agents/defaults`,
   except `budget.daily_usd`, which the app takes from the settings.
+- All help text comes from `src/help.ts`: the labels, help texts and
+  examples of the definition form, the settings and the store forms, the
+  introduction of each screen and tab (`Intro`), and the explanations of
+  columns and status values (`Explain`, `ExplainedHeader`). Do not write
+  help text in a component. Write it in ASD-STE100 style and check it
+  against `docs/design.md`, `docs/api.md` and the code.
+- `src/help.test.tsx` fails when a definition field (`defaults.json`) or a
+  setting (`settings-names.json`) has no help text, or when its control
+  does not name the help text in `aria-describedby`. A Python test keeps
+  both fixtures equal to the app. A new field or setting therefore needs
+  an entry in `src/help.ts`. Use `fieldProps` for a `Field`, and `HelpText`
+  with `helpId` for a plain control.
+- An explanation (`Explain`) is a toggletip: a button named "About
+  <term>" and a status region. It opens below the button with a fixed
+  position, so a scroll container does not cut it.
 - The knowledge editor (`KnowledgeEditor`) takes a `stores` list.
   `Editor` in `src/screens/AgentEditor.tsx` loads it from
   `api/knowledge/stores`. If that request fails, the editor asks for a

@@ -14,7 +14,7 @@ export function helpContent(text: FieldText): ReactNode {
       {text.example ? (
         <>
           {" "}
-          Example: <code>{text.example}</code>
+          Example: <code>{text.example}</code>.
         </>
       ) : null}
     </>
