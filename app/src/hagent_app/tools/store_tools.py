@@ -18,6 +18,8 @@ Scope rules:
   notifications. Schedule specs are a timer or a cron schedule; the
   scheduler store also checks the definition limits (task-15). Rule specs
   have a strict model and scope checks (``rules/checks.py``, task-13).
+  The review tools read and move the agent's own next review only
+  (task-43).
 """
 
 from __future__ import annotations
@@ -54,6 +56,7 @@ from hagent_app.tools.stores import (
     AgentStateStore,
     HistoryStore,
     KnowledgeStore,
+    ReviewStore,
     StateKind,
 )
 from hagent_app.workspace.files import check_path
@@ -1046,6 +1049,116 @@ class SelfBacktestRule(Tool):
         return _backtest_summary(result)
 
 
+# ------------------------------------------------------------- next review
+
+
+def _reviews(env: ToolEnv) -> ReviewStore:
+    if env.reviews is None:
+        msg = "the review schedule is not available yet"
+        raise ToolUnavailableError(msg)
+    return env.reviews
+
+
+class GetNextReviewArgs(Args):
+    """Arguments of ``self.get_next_review``: none."""
+
+
+class SelfGetNextReview(Tool):
+    """Read the agent's review schedule and its next review."""
+
+    name = "self.get_next_review"
+    group = "self"
+    description = (
+        "Read your review schedule: the mode (cron or flexible), the next "
+        "review time, and in flexible mode the interval bounds, the reason "
+        "of the next review (default or agent) and its brief."
+    )
+    args_model = GetNextReviewArgs
+
+    async def authorize(
+        self, ctx: ToolContext, env: ToolEnv, args: GetNextReviewArgs
+    ) -> Prepared:
+        return Prepared({}, None)
+
+    async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
+        return await _reviews(env).next_review(ctx.agent.id)
+
+
+class SetNextReviewArgs(Args):
+    """Arguments of ``self.set_next_review``.
+
+    Set exactly one of ``delay_seconds`` and ``at``. ``note`` and ``data``
+    are the review brief: the next review receives them as caller data.
+    """
+
+    delay_seconds: Annotated[int, Field(ge=1, le=MAX_TIMER_DELAY)] | None = None
+    at: AwareTime | None = None
+    note: Note | None = None
+    data: dict[str, JsonValue] | None = None
+    out_of_bounds: Literal["clamp", "refuse"] = "clamp"
+
+    @model_validator(mode="after")
+    def _check(self) -> SetNextReviewArgs:
+        if (self.delay_seconds is None) == (self.at is None):
+            msg = "set exactly one of delay_seconds and at"
+            raise ValueError(msg)
+        if self.data is not None:
+            size = len(json.dumps(self.data, ensure_ascii=False))
+            if size > MAX_SCHEDULE_DATA_CHARS:
+                msg = f"data must be at most {MAX_SCHEDULE_DATA_CHARS} characters"
+                raise ValueError(msg)
+        return self
+
+
+class SelfSetNextReview(Tool):
+    """Move the agent's next review, with a brief for it (design section 14).
+
+    The scope is the agent's own review schedule: the agent ID comes from
+    the invocation. The tool needs review mode ``flexible``: ``authorize``
+    refuses it in mode ``cron`` and with reviews off, before any store
+    call. The store counts the bounds from now, and clamps or refuses a
+    time outside them.
+    """
+
+    name = "self.set_next_review"
+    group = "self"
+    description = (
+        "Set your next review (flexible review mode only): a delay in "
+        "seconds or a time 'at'. It replaces the pending next review. The "
+        "time must be within your min and max review interval from now; "
+        "out_of_bounds 'clamp' (default) moves it to the nearest bound, "
+        "'refuse' fails. The result says if it was clamped. 'note' and "
+        "'data' are the brief that the next review receives. After each "
+        "review the next one is due after the default interval again."
+    )
+    args_model = SetNextReviewArgs
+    writes = True
+
+    async def authorize(
+        self, ctx: ToolContext, env: ToolEnv, args: SetNextReviewArgs
+    ) -> Prepared:
+        review = ctx.definition.review
+        if not review.enabled:
+            raise ScopeDeniedError("reviews_off", "the definition turns reviews off")
+        if review.mode != "flexible":
+            raise ScopeDeniedError(
+                "not_flexible",
+                "the review mode is cron; use self.create with a review timer",
+            )
+        return Prepared(args.model_dump(exclude_none=True), args)
+
+    async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
+        args: SetNextReviewArgs = prepared.payload
+        return await _reviews(env).set_next_review(
+            ctx.agent.id,
+            delay_seconds=args.delay_seconds,
+            at=args.at,
+            note=args.note,
+            data=args.data,
+            out_of_bounds=args.out_of_bounds,
+        )
+
+
 def _backtest_summary(result: Mapping[str, Any]) -> dict[str, Any]:
     """The backtest for the model: the totals and at most 20 notable cases."""
     summary = {k: v for k, v in result.items() if k != "cases"}
@@ -1076,4 +1189,6 @@ STORE_TOOLS: tuple[Tool, ...] = (
     SelfReorderRules(),
     SelfRollbackRule(),
     SelfBacktestRule(),
+    SelfGetNextReview(),
+    SelfSetNextReview(),
 )

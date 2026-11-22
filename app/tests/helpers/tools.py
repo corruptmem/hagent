@@ -190,6 +190,30 @@ class FakeAgentState:
         return {"id": "b" * 32, "rule_id": rule_id, "cases": []}
 
 
+class FakeReviews:
+    """A review store that records every call (task-43)."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[Any, ...]] = []
+
+    async def next_review(self, agent_id: str) -> dict[str, Any]:
+        self.calls.append(("next_review", agent_id))
+        return {"agent_id": agent_id, "mode": "flexible"}
+
+    async def set_next_review(  # noqa: PLR0913
+        self,
+        agent_id: str,
+        *,
+        delay_seconds: int | None,
+        at: str | None,
+        note: str | None,
+        data: Mapping[str, Any] | None,
+        out_of_bounds: str,
+    ) -> dict[str, Any]:
+        self.calls.append(("set_next_review", agent_id, delay_seconds, at))
+        return {"next_review_at": at, "clamped": None}
+
+
 class FakeManage:
     """A manage reader that records every read and returns empty data."""
 
@@ -302,6 +326,7 @@ class Harness:
     manage: FakeManage = field(default_factory=FakeManage)
     workspaces: Workspaces | None = None
     sandbox: FakeSandbox = field(default_factory=FakeSandbox)
+    reviews: FakeReviews = field(default_factory=FakeReviews)
 
     def workspace_files(self) -> list[str]:
         """Every file and link below the workspaces folder (all agents)."""
@@ -340,6 +365,7 @@ class Harness:
             + self.agent_state.calls
             + self.manage.calls
             + self.sandbox.calls
+            + self.reviews.calls
         )
 
     def reset(self) -> None:
@@ -350,6 +376,7 @@ class Harness:
         self.agent_state.calls.clear()
         self.manage.calls.clear()
         self.sandbox.calls.clear()
+        self.reviews.calls.clear()
 
 
 @asynccontextmanager
@@ -366,12 +393,13 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
         db = await Database.open(tmp_path / "hagent.db")
         try:
             await wait_until(lambda: states.ready and not registry.stale)
-            knowledge, history, agent_state, manage, sandbox = (
+            knowledge, history, agent_state, manage, sandbox, reviews = (
                 FakeKnowledge(),
                 FakeHistory(),
                 FakeAgentState(),
                 FakeManage(),
                 FakeSandbox(),
+                FakeReviews(),
             )
             # A 1 MiB default quota, so that a test can pass it.
             workspaces = Workspaces(tmp_path / "workspaces", lambda: 1)
@@ -382,6 +410,7 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
                 knowledge=knowledge,
                 history=history,
                 agent_state=agent_state,
+                reviews=reviews,
                 manage=cast("ManageReader", manage),
                 workspaces=workspaces,
                 sandbox=sandbox,
@@ -403,6 +432,7 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
                 manage,
                 workspaces,
                 sandbox,
+                reviews,
             )
         finally:
             await registry.stop()

@@ -226,3 +226,28 @@ class AgentStateStore(Protocol):
         ``options`` holds ``version``, ``days``, ``limit`` and ``live``.
         """
         ...
+
+
+class ReviewStore(Protocol):
+    """The review schedule of an agent (design section 14, task-43)."""
+
+    async def next_review(self, agent_id: str) -> dict[str, Any]:
+        """The review schedule and the next review of the agent."""
+        ...
+
+    async def set_next_review(  # noqa: PLR0913
+        self,
+        agent_id: str,
+        *,
+        delay_seconds: int | None,
+        at: str | None,
+        note: str | None,
+        data: Mapping[str, Any] | None,
+        out_of_bounds: str,
+    ) -> dict[str, Any]:
+        """Set the next review of an agent in review mode ``flexible``.
+
+        Raise ``StoreError`` when the mode is not ``flexible``, or when the
+        time is outside the bounds and ``out_of_bounds`` is ``refuse``.
+        """
+        ...

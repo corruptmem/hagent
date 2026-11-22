@@ -481,16 +481,50 @@ PromptText = Annotated[
 ]
 
 
+MIN_REVIEW_INTERVAL = 300
+MAX_REVIEW_INTERVAL = 30 * 86_400
+ReviewInterval = Annotated[int, Field(ge=MIN_REVIEW_INTERVAL, le=MAX_REVIEW_INTERVAL)]
+
+
 class Review(_Model):
     """The review schedule and prompt (design section 14). Daily by default.
+
+    ``mode`` is ``cron`` or ``flexible``. In mode ``cron``, the review runs
+    on ``cron``. In mode ``flexible``, the next review is due
+    ``default_interval_seconds`` after the last review, and the agent can
+    move it to a time between ``min_interval_seconds`` and
+    ``max_interval_seconds`` from now (``self.set_next_review``). The
+    validator always checks min <= default <= max.
 
     ``prompt`` replaces the review prompt of the settings and the built-in
     default for this agent. ``None`` uses them (``agents/prompts.py``).
     """
 
     enabled: bool = True
+    mode: Literal["cron", "flexible"] = "cron"
     cron: Cron = "0 4 * * *"
+    default_interval_seconds: ReviewInterval = 86_400
+    min_interval_seconds: ReviewInterval = 3600
+    max_interval_seconds: ReviewInterval = 3 * 86_400
     prompt: PromptText | None = None
+
+    @model_validator(mode="after")
+    def _check_intervals(self) -> Self:
+        low = self.min_interval_seconds
+        mid = self.default_interval_seconds
+        high = self.max_interval_seconds
+        if not low <= mid <= high:
+            msg = (
+                "review intervals: min_interval_seconds <= "
+                "default_interval_seconds <= max_interval_seconds"
+            )
+            raise ValueError(msg)
+        return self
+
+    @property
+    def flexible(self) -> bool:
+        """True if the review is on and runs in mode ``flexible``."""
+        return self.enabled and self.mode == "flexible"
 
 
 class Summary(_Model):

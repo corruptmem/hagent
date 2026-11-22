@@ -1,4 +1,4 @@
-"""SQL for the scheduler tables (migration 0800).
+"""SQL for the scheduler tables (migrations 0800 and 1160).
 
 Each function takes a ``sqlite3.Connection`` and runs inside ``db.run``.
 """
@@ -295,3 +295,70 @@ def prune(conn: sqlite3.Connection, before: datetime) -> None:
     cutoff = before.isoformat()
     conn.execute("DELETE FROM scheduler_runs WHERE at < ?", (cutoff,))
     conn.execute("DELETE FROM scheduler_events WHERE received_at < ?", (cutoff,))
+
+
+# ------------------------------------------------------------ next review
+
+
+@dataclass(frozen=True, slots=True)
+class NextReview:
+    """The pending next review of an agent in review mode ``flexible``."""
+
+    agent_id: str
+    due_at: str
+    reason: Literal["default", "agent"]
+    note: str | None
+    data: dict[str, Any] | None
+    base_at: str
+    updated_at: str
+
+    def brief(self) -> dict[str, Any] | None:
+        """The review brief (note and data), or ``None``."""
+        brief: dict[str, Any] = {}
+        if self.note is not None:
+            brief["note"] = self.note
+        if self.data is not None:
+            brief["data"] = self.data
+        return brief or None
+
+
+def get_next_review(conn: sqlite3.Connection, agent_id: str) -> NextReview | None:
+    """The pending next review of an agent, or ``None``."""
+    row = conn.execute(
+        "SELECT agent_id, due_at, reason, note, data, base_at, updated_at "
+        "FROM review_next WHERE agent_id = ?",
+        (agent_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    return NextReview(
+        agent_id=row[0],
+        due_at=row[1],
+        reason=row[2],
+        note=row[3],
+        data=None if row[4] is None else json.loads(row[4]),
+        base_at=row[5],
+        updated_at=row[6],
+    )
+
+
+def put_next_review(conn: sqlite3.Connection, review: NextReview) -> None:
+    """Insert or replace the pending next review of an agent."""
+    conn.execute(
+        "INSERT OR REPLACE INTO review_next (agent_id, due_at, reason, note, "
+        "data, base_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (
+            review.agent_id,
+            review.due_at,
+            review.reason,
+            review.note,
+            None if review.data is None else _json(review.data),
+            review.base_at,
+            review.updated_at,
+        ),
+    )
+
+
+def delete_next_review(conn: sqlite3.Connection, agent_id: str) -> None:
+    """Delete the pending next review of an agent."""
+    conn.execute("DELETE FROM review_next WHERE agent_id = ?", (agent_id,))

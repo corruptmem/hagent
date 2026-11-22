@@ -5,8 +5,15 @@ Design sections 12 and 14. Terms:
 - **Schedule**: a timer (one invocation at a time) or a cron schedule that
   an agent creates with the ``self`` tools. It invokes the agent with the
   source ``schedule``, or ``review`` if the spec sets ``review``.
-- **Review schedule**: the ``review`` cron of the definition. It invokes the
-  agent with the source ``review``.
+- **Review schedule**: the ``review`` section of the definition. It invokes
+  the agent with the source ``review``. In mode ``cron`` it is a cron
+  schedule. In mode ``flexible`` it is one date job at the time of the
+  pending next review (table ``review_next``, task-43).
+- **Pending next review**: the next review of an agent in mode
+  ``flexible``, with its due time, its reason (``default`` or ``agent``)
+  and the review brief (a note and data from the agent). Each review that
+  starts or fires consumes it: the brief goes to that review, and the next
+  review is due after the default interval.
 - **Subscription**: a filter on HA events or state changes that an agent
   creates with the ``self`` tools. A match invokes the agent with the source
   ``event``.
@@ -29,7 +36,7 @@ import contextlib
 import logging
 import time
 from collections.abc import Callable, Coroutine, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta, tzinfo
 from typing import TYPE_CHECKING, Any, Protocol
 from zoneinfo import ZoneInfo
@@ -44,6 +51,7 @@ from apscheduler.triggers.base import BaseTrigger
 from apscheduler.triggers.date import DateTrigger
 
 from hagent_app.agents import Agent, AgentReader
+from hagent_app.agents.definition import Review
 from hagent_app.http.events import ChangeEvent, ChangeEvents
 from hagent_app.own_writes import Classified, OwnWriteTracker
 from hagent_app.router.models import InvocationRequest, InvocationResult
@@ -304,6 +312,7 @@ class SchedulerComponent:
         self._key = ""
         self._scheduler: AsyncIOScheduler | None = None
         self._agents: dict[str, Agent] = {}
+        self._next: dict[str, store.NextReview] = {}
         self._subs: dict[str, _Sub] = {}
         self._by_entity: dict[str, set[str]] = {}
         self._ha_subs: dict[str, Subscription] = {}
@@ -348,6 +357,7 @@ class SchedulerComponent:
         await self._prune()
         agents = await self._reader.list_agents()
         self._agents = {a.id: a for a in agents}
+        await self._load_next_reviews()
         await self._reconcile()
         await self._catch_up()
         self._scheduler.resume()
@@ -429,9 +439,27 @@ class SchedulerComponent:
             return DateTrigger(run_date=_parse(item.run_at)), f"timer {item.run_at}"
         return cron_trigger(spec["cron"], self._tz), f"cron {spec['cron']} {self._tz}"
 
-    def _review_trigger(self, agent: Agent) -> tuple[BaseTrigger, str]:
-        cron = agent.definition.review.cron
+    def _review_trigger(self, agent: Agent) -> tuple[BaseTrigger, str] | None:
+        """The trigger of the review job, or ``None`` for no job."""
+        review = agent.definition.review
+        if not review.enabled:
+            return None
+        if review.mode == "flexible":
+            pending = self._next.get(agent.id)
+            if pending is None:
+                return None
+            due = pending.due_at
+            return DateTrigger(run_date=_parse(due)), f"review flexible {due}"
+        cron = review.cron
         return cron_trigger(cron, self._tz), f"review {cron} {self._tz}"
+
+    def _sync_review_job(self, agent: Agent) -> None:
+        """Make the review job of the agent match its definition."""
+        trigger = self._review_trigger(agent)
+        if trigger is None:
+            self._drop_job(f"review:{agent.id}")
+        else:
+            self._put_job(f"review:{agent.id}", *trigger)
 
     def _wanted(self, items: list[store.Item]) -> dict[str, tuple[BaseTrigger, str]]:
         wanted: dict[str, tuple[BaseTrigger, str]] = {}
@@ -439,8 +467,9 @@ class SchedulerComponent:
             if item.enabled:
                 wanted[f"item:{item.id}"] = self._trigger(item)
         for agent in self._agents.values():
-            if agent.definition.review.enabled:
-                wanted[f"review:{agent.id}"] = self._review_trigger(agent)
+            trigger = self._review_trigger(agent)
+            if trigger is not None:
+                wanted[f"review:{agent.id}"] = trigger
         return wanted
 
     def _put_job(self, job_id: str, trigger: BaseTrigger, signature: str) -> None:
@@ -492,6 +521,13 @@ class SchedulerComponent:
                 await self.fire(job.id, due=latest, missed_count=count)
             else:
                 await self._skip_missed(job.id, latest, count)
+            flexible = self._flexible_agent(job.id)
+            if flexible is not None:
+                # The fire or the skip set the next pending review and its
+                # job. The date trigger has no later time of its own.
+                if late >= grace:
+                    await self._after_skip(flexible)
+                continue
             current = self._jobs.get_job(job.id)
             if current is None:
                 continue
@@ -563,6 +599,10 @@ class SchedulerComponent:
 
     async def _missed_at_runtime(self, job_id: str, due: datetime) -> None:
         await self._skip_missed(job_id, due, 1)
+        flexible = self._flexible_agent(job_id)
+        if flexible is not None:
+            await self._after_skip(flexible)
+            return
         if self._scheduler is not None and self._scheduler.get_job(job_id) is None:
             await self._timer_done(job_id)
 
@@ -581,6 +621,9 @@ class SchedulerComponent:
         agent = await self._reader.get(agent_id)
         if agent is None or not agent.definition.review.enabled:
             self._drop_job(f"review:{agent_id}")
+            return
+        if agent.definition.review.mode == "flexible":
+            await self._fire_flexible(agent, due, count)
             return
         request = InvocationRequest(
             agent_id,
@@ -702,6 +745,245 @@ class SchedulerComponent:
             )
         )
 
+    # ---------------------------------------------------- flexible review
+
+    def _flexible_agent(self, job_id: str) -> Agent | None:
+        """The agent of a review job in mode ``flexible``, or ``None``."""
+        kind, _, ident = job_id.partition(":")
+        agent = self._agents.get(ident) if kind == "review" else None
+        if agent is None or not agent.definition.review.flexible:
+            return None
+        return agent
+
+    async def _load_next_reviews(self) -> None:
+        """Make ``review_next`` match the definitions on start.
+
+        A due time in the past stays: the catch-up applies the missed-run
+        policy to it.
+        """
+        self._next = {}
+        for agent in self._agents.values():
+            await self._sync_next_review(agent, floor=None)
+
+    async def _sync_next_review(self, agent: Agent, *, floor: datetime | None) -> None:
+        """Keep the pending next review of the agent within its definition.
+
+        Not mode ``flexible`` (or reviews off): delete the row. No row:
+        the next review is due now plus the default interval. A row with
+        the reason ``default`` is due at its base time plus the default
+        interval. A row with the reason ``agent`` stays within the bounds,
+        counted from its base time. Both rules give the same time again
+        when the definition did not change the intervals, so a save of
+        another field moves nothing. ``floor`` is the earliest due time:
+        a change at runtime never sets a time in the past.
+        """
+        review = agent.definition.review
+        now = self._clock()
+        if not review.flexible:
+            self._next.pop(agent.id, None)
+            await self._db.run(lambda c: store.delete_next_review(c, agent.id))
+            return
+
+        def sync(conn: Any) -> store.NextReview:
+            with transaction(conn):
+                current = store.get_next_review(conn, agent.id)
+                wanted = _normalised(current, review, agent.id, now, floor)
+                if wanted != current:
+                    store.put_next_review(conn, wanted)
+                return wanted
+
+        self._next[agent.id] = await self._db.run(sync)
+
+    async def _consume_review(
+        self, agent: Agent, *, keep_brief: bool = False
+    ) -> tuple[store.NextReview | None, store.NextReview]:
+        """Consume the pending next review: the next one is due now plus the
+        default interval. Return the old and the new pending review.
+
+        ``keep_brief`` keeps the brief for the next review (a skipped
+        review did not deliver it).
+        """
+        now = self._clock()
+        default = agent.definition.review.default_interval_seconds
+
+        def consume(conn: Any) -> tuple[store.NextReview | None, store.NextReview]:
+            with transaction(conn):
+                old = store.get_next_review(conn, agent.id)
+                keep = keep_brief and old is not None
+                new = store.NextReview(
+                    agent_id=agent.id,
+                    due_at=_iso(now + timedelta(seconds=default)),
+                    reason="default",
+                    note=old.note if keep and old is not None else None,
+                    data=old.data if keep and old is not None else None,
+                    base_at=_iso(now),
+                    updated_at=_iso(now),
+                )
+                store.put_next_review(conn, new)
+                return old, new
+
+        old, new = await self._db.run(consume)
+        self._next[agent.id] = new
+        self._sync_review_job(agent)
+        return old, new
+
+    async def _after_skip(self, agent: Agent) -> None:
+        """A missed review was skipped: the next one is due after the default
+        interval, and the brief waits for it."""
+        await self._consume_review(agent, keep_brief=True)
+
+    async def _fire_flexible(self, agent: Agent, due: datetime, count: int) -> None:
+        old, new = await self._consume_review(agent)
+        reason = (
+            "agent_set" if old is not None and old.reason == "agent" else "scheduled"
+        )
+        review: dict[str, Any] = {
+            "schedule": "flexible",
+            "reason": reason,
+            "due_at": _iso(due),
+            "missed_count": count,
+            "next_review_at": new.due_at,
+        }
+        brief = None if old is None else old.brief()
+        if brief is not None:
+            review["brief"] = brief
+        request = InvocationRequest(
+            agent.id, "review", data={"review": review}, caller={"review": reason}
+        )
+        await self._submit(request, None, "review", due, count)
+
+    async def review_started(
+        self, agent: Agent, data: Mapping[str, Any]
+    ) -> dict[str, Any] | None:
+        """The router calls this before each review turn (not a test).
+
+        In mode ``flexible``, the review consumes the pending next review:
+        the next one is due now plus the default interval, and the brief
+        goes to this review. Return the new ``review`` value of the turn
+        data, or ``None`` for no change. A review that the flexible
+        schedule fired consumed it already.
+        """
+        if not agent.definition.review.flexible or self._ctx is None:
+            return None
+        current = data.get("review")
+        review = dict(current) if isinstance(current, Mapping) else {}
+        if review.get("schedule") == "flexible":
+            return None
+        old, new = await self._consume_review(agent)
+        if "reason" not in review:
+            review["reason"] = "extra_review" if "schedule" in data else "other"
+        review["next_review_at"] = new.due_at
+        brief = None if old is None else old.brief()
+        if brief is not None:
+            review["brief"] = brief
+        return {"review": review}
+
+    def _review_view(self, agent: Agent) -> dict[str, Any]:
+        """The review schedule of the agent and its next review."""
+        review = agent.definition.review
+        view: dict[str, Any] = {
+            "agent_id": agent.id,
+            "enabled": review.enabled,
+            "mode": review.mode,
+            "next_review_at": None,
+        }
+        if review.mode == "cron":
+            view["cron"] = review.cron
+        else:
+            view["default_interval_seconds"] = review.default_interval_seconds
+            view["min_interval_seconds"] = review.min_interval_seconds
+            view["max_interval_seconds"] = review.max_interval_seconds
+        job = (
+            None
+            if self._scheduler is None
+            else self._scheduler.get_job(f"review:{agent.id}")
+        )
+        if job is not None and job.next_run_time is not None:
+            view["next_review_at"] = _iso(job.next_run_time)
+        pending = self._next.get(agent.id) if review.flexible else None
+        if pending is not None:
+            view["next_review_at"] = pending.due_at
+            view["reason"] = pending.reason
+            view["set_at"] = pending.updated_at
+            view["brief"] = pending.brief()
+        return view
+
+    async def next_review(self, agent_id: str) -> dict[str, Any]:
+        """The review schedule and the next review of the agent.
+
+        ``self.get_next_review`` and the inspect API use it.
+        """
+        agent = await self._agent(agent_id)
+        return self._review_view(agent)
+
+    async def review_schedules(self, agent_id: str | None) -> list[dict[str, Any]]:
+        """The review schedule of each live agent, or of one agent."""
+        agents = await self._reader.list_agents()
+        return [self._review_view(a) for a in agents if agent_id in (None, a.id)]
+
+    async def set_next_review(  # noqa: PLR0913
+        self,
+        agent_id: str,
+        *,
+        delay_seconds: int | None,
+        at: str | None,
+        note: str | None,
+        data: Mapping[str, Any] | None,
+        out_of_bounds: str,
+    ) -> dict[str, Any]:
+        """Set the next review of an agent in mode ``flexible``.
+
+        The bounds count from now. Outside them, ``out_of_bounds`` is
+        ``clamp`` (move the time to the nearest bound) or ``refuse``.
+        """
+        agent = await self._agent(agent_id)
+        review = agent.definition.review
+        if not review.flexible:
+            raise StoreError(
+                "not_flexible",
+                "the review mode is not flexible; use self.create with a review timer",
+            )
+        now = self._clock()
+        if delay_seconds is not None:
+            requested = now + timedelta(seconds=delay_seconds)
+        else:
+            requested = _parse(str(at))
+        earliest = now + timedelta(seconds=review.min_interval_seconds)
+        latest = now + timedelta(seconds=review.max_interval_seconds)
+        clamped: str | None = None
+        due = requested
+        if requested < earliest:
+            clamped, due = "min", earliest
+        elif requested > latest:
+            clamped, due = "max", latest
+        if clamped is not None and out_of_bounds == "refuse":
+            raise StoreError(
+                "out_of_bounds",
+                f"the next review must be {review.min_interval_seconds} to "
+                f"{review.max_interval_seconds} seconds from now "
+                f"({_iso(earliest)} to {_iso(latest)})",
+            )
+        pending = store.NextReview(
+            agent_id=agent.id,
+            due_at=_iso(due),
+            reason="agent",
+            note=note,
+            data=None if data is None else dict(data),
+            base_at=_iso(now),
+            updated_at=_iso(now),
+        )
+        await self._db.run(lambda c: store.put_next_review(c, pending))
+        self._next[agent.id] = pending
+        self._sync_review_job(agent)
+        return {
+            "next_review_at": pending.due_at,
+            "requested_at": _iso(requested),
+            "clamped": clamped,
+            "earliest": _iso(earliest),
+            "latest": _iso(latest),
+            "brief": pending.brief(),
+        }
+
     # ---------------------------------------------------- agent changes
 
     def _on_change(self, event: ChangeEvent) -> None:
@@ -713,6 +995,8 @@ class SchedulerComponent:
         if agent is None:
             self._agents.pop(agent_id, None)
             self._drop_job(f"review:{agent_id}")
+            self._next.pop(agent_id, None)
+            await self._db.run(lambda c: store.delete_next_review(c, agent_id))
             ids = await self._db.run(lambda c: store.delete_agent_items(c, agent_id))
             for item_id in ids:
                 self._drop_job(f"item:{item_id}")
@@ -720,10 +1004,8 @@ class SchedulerComponent:
             await self._sync_ha()
             return
         self._agents[agent_id] = agent
-        if agent.definition.review.enabled:
-            self._put_job(f"review:{agent_id}", *self._review_trigger(agent))
-        else:
-            self._drop_job(f"review:{agent_id}")
+        await self._sync_next_review(agent, floor=self._clock())
+        self._sync_review_job(agent)
 
     # ------------------------------------------------------ the store
 
@@ -1160,6 +1442,39 @@ class SchedulerComponent:
             "count": len(changes),
             "changes" if sub.event_type == "state_changed" else "events": items,
         }
+
+
+def _normalised(
+    current: store.NextReview | None,
+    review: Review,
+    agent_id: str,
+    now: datetime,
+    floor: datetime | None,
+) -> store.NextReview:
+    """The pending next review within the intervals of the definition."""
+    if current is None:
+        due = now + timedelta(seconds=review.default_interval_seconds)
+        return store.NextReview(
+            agent_id=agent_id,
+            due_at=_iso(due),
+            reason="default",
+            note=None,
+            data=None,
+            base_at=_iso(now),
+            updated_at=_iso(now),
+        )
+    base = _parse(current.base_at)
+    if current.reason == "default":
+        due = base + timedelta(seconds=review.default_interval_seconds)
+    else:
+        earliest = base + timedelta(seconds=review.min_interval_seconds)
+        latest = base + timedelta(seconds=review.max_interval_seconds)
+        due = min(max(_parse(current.due_at), earliest), latest)
+    if floor is not None and due < floor:
+        due = floor
+    if due == _parse(current.due_at):
+        return current
+    return replace(current, due_at=_iso(due), updated_at=_iso(now))
 
 
 def _describe(item: store.Item) -> str:
