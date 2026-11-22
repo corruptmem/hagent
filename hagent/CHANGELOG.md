@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1
+
+- Fix: HA OS could not load the app AppArmor profile. HA OS ships AppArmor
+  parser 3.1.7, which has no abi 4.0. The profile now uses abi 3.0 and has
+  no "userns" rule. The code sandbox needs a kernel that does not restrict
+  unprivileged user namespaces. HA OS does not restrict them.
+
 ## 0.3.0
 
 - One chat for each agent. The chat screen shows the whole history of the

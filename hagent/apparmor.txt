@@ -11,7 +11,11 @@
 # "profile" and replaces it with the app slug (supervisor/utils/apparmor.py).
 # The child profile is indented, so that the Supervisor does not count it.
 # The rules use @{profile_name}, so they stay correct after that change.
-abi <abi/4.0>,
+# HA OS ships AppArmor parser 3.x, which has no abi/4.0 and no "userns"
+# rule. The profile therefore uses abi 3.0. The kernel then does not apply
+# AppArmor user namespace rules to the app. HA OS does not restrict
+# unprivileged user namespaces, so bwrap can make its namespaces.
+abi <abi/3.0>,
 include <tunables/global>
 
 profile hagent flags=(attach_disconnected,mediate_deleted) {
@@ -56,7 +60,6 @@ profile hagent flags=(attach_disconnected,mediate_deleted) {
 
   profile bwrap flags=(attach_disconnected,mediate_deleted) {
     # bwrap needs these inside its own user namespace only.
-    userns,
     capability sys_admin,
     capability setuid,
     capability setgid,
