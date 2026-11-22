@@ -35,3 +35,13 @@ configuration:
         description: >-
           Optional. The host name that the integration connects to. The
           default is the host name of the app container.
+  states:
+    name: Entity states
+    description: How the app reads entity states from HA.
+    fields:
+      report_refresh_seconds:
+        name: last_reported refresh (seconds)
+        description: >-
+          Optional. How often the app reads last_reported of every entity
+          again from HA. 0 turns the refresh off. Otherwise use at least
+          10. The default is 300 (5 minutes). A short interval loads HA.

@@ -107,6 +107,12 @@ def clip(text: str, limit: int) -> str:
     return text[:limit] + f" [cut: {len(text) - limit} more characters]"
 
 
+# The note after the input times (review of task-41).
+REPORTED_LATE = (
+    "last_reported can be up to one refresh interval late, 5 minutes by default"
+)
+
+
 @dataclass(frozen=True, slots=True)
 class MainFileRequest:
     """A main file at or above the warning part of its size limit."""
@@ -441,7 +447,9 @@ def _invocation(input_data: Mapping[str, Any], requests: list[MainFileRequest]) 
         lines.append(f"Conversation: {input_data['conversation_id']}")
     lines.append("Inputs: " + dumps(input_data["inputs"]))
     if input_data.get("input_times"):
-        lines.append("Input times: " + dumps(input_data["input_times"]))
+        lines.append(
+            "Input times: " + dumps(input_data["input_times"]) + f" ({REPORTED_LATE})"
+        )
     data = dict(input_data["data"])
     text = data.pop("text", None)
     if isinstance(text, str):

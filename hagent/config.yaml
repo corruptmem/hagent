@@ -44,6 +44,7 @@ options:
     genai_prices_auto_update: false
   link:
     discovery: true
+  states: {}
 schema:
   log_level: list(debug|info|warning|error|critical)
   providers:
@@ -55,3 +56,5 @@ schema:
   link:
     discovery: bool
     host: str?
+  states:
+    report_refresh_seconds: float(0,)?

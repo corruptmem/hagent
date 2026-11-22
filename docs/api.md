@@ -947,7 +947,12 @@ The `states` option section sets the interval:
 
 | Option | Default | Meaning |
 |---|---|---|
-| `report_refresh_seconds` | 60 | The interval of the `last_reported` refresh, in seconds. 0 turns the refresh off. |
+| `report_refresh_seconds` | 300 | The interval of the `last_reported` refresh, in seconds. 0 turns the refresh off. Any other value must be at least 10: each refresh reads every state from HA. A value that is not a number, or that is between 0 and 10, stops the app at start with a configuration error. |
+
+`states.report_refresh_seconds` is an app option (`hagent/config.yaml`), not
+a setting of the Settings page. A refresh that fails logs a warning the
+first time, then again after 2, 4, 8 and more failures in a row. The first
+refresh that works after failures logs one line.
 
 ### Output files of the data tools
 

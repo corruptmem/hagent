@@ -1,11 +1,16 @@
 import asyncio
+import contextlib
+import logging
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
+from hagent_app.config import Config, ConfigError
 from hagent_app.ha import HAClient, StateCache
 from hagent_app.ha.client import HAError
+from hagent_app.ha.state_cache import StatesConfig
 from helpers.fake_ha import FakeCommandError, FakeHA, make_context
 from helpers.wait import wait_until
 
@@ -351,3 +356,71 @@ async def test_the_refresh_runs_on_its_interval(fake_ha: FakeHA) -> None:
     finally:
         await cache.stop()
         await client.stop()
+
+
+# --------------------------------------------- the refresh option (review)
+
+
+def test_the_refresh_option_default_is_five_minutes() -> None:
+    assert StatesConfig().report_refresh_seconds == 300
+    assert StatesConfig(0).report_refresh_seconds == 0
+    assert StatesConfig(10).report_refresh_seconds == 10
+
+
+@pytest.mark.parametrize(
+    "value", ["60", True, False, None, 0.01, 9.9, -1, float("nan"), float("inf")]
+)
+def test_the_refresh_option_refuses_bad_values(value: Any) -> None:
+    with pytest.raises(ConfigError, match="report_refresh_seconds"):
+        StatesConfig(value)
+
+
+def test_a_bad_refresh_option_is_a_config_error_at_section() -> None:
+    config = Config(
+        ha_url="ws://unused.invalid/api/websocket",
+        ha_token="unused",  # noqa: S106 - not a secret
+        data_dir=Path("/unused"),
+        options={"states": {"report_refresh_seconds": "fast"}},
+    )
+    with pytest.raises(ConfigError, match="report_refresh_seconds"):
+        config.section("states", StatesConfig)
+
+
+class _FailingClient:
+    connected = True
+
+    def __init__(self, failures: int) -> None:
+        self.failures = failures
+        self.calls = 0
+
+    async def get_states(self) -> list[dict[str, Any]]:
+        self.calls += 1
+        if self.calls <= self.failures:
+            msg = "HA is busy"
+            raise HAError(msg)
+        return []
+
+
+async def test_refresh_failures_log_a_warning_then_rate_limit(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    client = _FailingClient(failures=9)
+    cache = StateCache(client, report_refresh_seconds=0)  # type: ignore[arg-type]
+    cache._synced = True
+    cache._refresh_seconds = 0.001
+    caplog.set_level(logging.INFO, logger="hagent_app.ha.state_cache")
+    task = asyncio.create_task(cache._refresh_loop())
+    try:
+        await wait_until(lambda: client.calls >= 11, 2)
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+    records = [r for r in caplog.records if "refresh" in r.getMessage()]
+    warnings = [r.getMessage() for r in records if r.levelno == logging.WARNING]
+    # Failures 1, 2, 4 and 8 of 9 are logged.
+    assert len(warnings) == 4
+    assert warnings[0] == "last_reported refresh failed: HA is busy"
+    assert "failed 8 times" in warnings[-1]
+    recovered = [r.getMessage() for r in records if r.levelno == logging.INFO]
+    assert recovered == ["last_reported refresh works again after 9 failures"]

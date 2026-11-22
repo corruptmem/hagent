@@ -1254,8 +1254,9 @@ hagent uses four caches:
   a value has stayed the same, and `last_reported` to tell a live sensor
   with a steady value from a dead sensor. HA Core refuses a WebSocket
   subscription to `state_reported` events, so the cache reads
-  `last_reported` again from `get_states` on an interval (`docs/api.md`,
-  "HA state times"). A report is not a change: it never starts a
+  `last_reported` again from `get_states` on an interval, 5 minutes by
+  default (`docs/api.md`, "HA state times"). So `last_reported` can be up
+  to one interval late. A report is not a change: it never starts a
   subscription delivery.
 - **Query cache.** Within one agent turn, the runtime keeps the results of
   history and statistics queries, so that a repeated query does not go to HA

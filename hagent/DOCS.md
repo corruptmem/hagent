@@ -38,6 +38,7 @@ Settings page replaces the option. The options are defaults only.
 | `providers.genai_prices_auto_update` | Fetch new model prices from GitHub each day. Off by default. |
 | `link.discovery` | Send the link address to the Supervisor, so that HA offers the integration set-up. |
 | `link.host` | Optional. The host name that the integration connects to. The default is the host name of the app container (`local-hagent` for a local app). |
+| `states.report_refresh_seconds` | Optional. How often the app reads `last_reported` of every entity again from HA, in seconds. The default is 300 (5 minutes). 0 turns the refresh off. Any other value must be at least 10. |
 
 ## Code sandbox
 

@@ -199,6 +199,8 @@ async def test_the_prompt_shows_the_input_times(env: Env) -> None:
         }
     }
     assert "Input times: " + json.dumps(times, separators=(",", ":")) in invocation
+    # The line says that last_reported can be one refresh interval late.
+    assert "last_reported can be up to one refresh interval late" in invocation
 
 
 async def test_test_invocation_of_a_draft_definition(env: Env) -> None:

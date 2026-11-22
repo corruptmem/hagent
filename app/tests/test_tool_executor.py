@@ -1163,6 +1163,9 @@ async def test_read_tools_return_last_reported(h: Harness) -> None:
     after = h.states.get("light.hall")
     assert after is not None
     assert after.last_reported > before.last_reported
+    # The description says that the value can be one refresh interval late.
+    [get_state] = [t for t in ALL_TOOLS if t.name == "ha.get_state"]
+    assert "up to one refresh interval late" in get_state.description
     result = await h.call(agent, "ha.get_state", {"entity_id": "light.hall"})
     assert result.ok, result.error
     assert result.data["last_reported"] == after.last_reported.isoformat()

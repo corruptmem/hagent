@@ -27,6 +27,7 @@ import jsonschema
 import pytest
 import yaml
 from hagent_app.config import DEFAULT_PORT, LOG_LEVELS, Config, load_config
+from hagent_app.ha.state_cache import StatesConfig
 from hagent_app.link.config import LinkConfig
 from hagent_app.providers.config import ProvidersConfig
 from jsonschema import Draft7Validator, ValidationError, validators
@@ -36,7 +37,11 @@ APP_DIR = ROOT / "hagent"
 LINTER_SCHEMA = Path(__file__).parent / "fixtures" / "app_linter" / "config.schema.json"
 
 # The option sections in config.yaml and the dataclass that reads each one.
-SECTIONS: dict[str, type[Any]] = {"providers": ProvidersConfig, "link": LinkConfig}
+SECTIONS: dict[str, type[Any]] = {
+    "providers": ProvidersConfig,
+    "link": LinkConfig,
+    "states": StatesConfig,
+}
 # The top-level keys that Config reads itself.
 CORE_KEYS = {"log_level"}
 
@@ -63,7 +68,8 @@ SAMPLES: dict[str, Any] = {
     "str": "app-host",
     "password": "sk-test-0000000000000000",
     "int": 1,
-    "float": 1.5,
+    # At least 10: the minimum of states.report_refresh_seconds.
+    "float": 30.5,
 }
 
 

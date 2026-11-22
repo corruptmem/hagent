@@ -111,7 +111,9 @@ class GetState(_ReadTool):
         "last_changed: the last change of the value. last_updated: the last "
         "change of the value or an attribute. last_reported: the last report, "
         "also with the same value. An old last_changed with a recent "
-        "last_reported means a live sensor with a steady value."
+        "last_reported means a live sensor with a steady value. last_reported "
+        "can be up to one refresh interval late (the states option "
+        "report_refresh_seconds, 5 minutes by default)."
     )
     args_model = GetStateArgs
 

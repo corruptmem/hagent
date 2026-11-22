@@ -37,12 +37,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
 from types import MappingProxyType
 from typing import Any
 
+from hagent_app.config import ConfigError
 from hagent_app.ha.client import Event, HAClient, Subscription
 
 _LOG = logging.getLogger(__name__)
@@ -88,23 +90,47 @@ def _parse_time(value: Any, default: datetime | None = None) -> datetime:
     raise ValueError(msg)
 
 
+# The refresh reads every state from HA, so a short interval loads HA and
+# the event loop. 0 turns the refresh off.
+MIN_REFRESH_SECONDS = 10.0
+DEFAULT_REFRESH_SECONDS = 300.0
+
+
 @dataclass(frozen=True, slots=True)
 class StatesConfig:
     """The ``states`` section of the app options.
 
     ``report_refresh_seconds`` is the interval of the ``last_reported``
-    refresh. 0 turns the refresh off.
+    refresh: 0 (off) or at least ``MIN_REFRESH_SECONDS``.
     """
 
-    report_refresh_seconds: float = 60.0
+    report_refresh_seconds: float = DEFAULT_REFRESH_SECONDS
+
+    def __post_init__(self) -> None:
+        value: object = self.report_refresh_seconds
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            msg = "states.report_refresh_seconds must be a number"
+            raise ConfigError(msg)
+        if not math.isfinite(value) or value < 0 or 0 < value < MIN_REFRESH_SECONDS:
+            msg = (
+                "states.report_refresh_seconds must be 0 (off) or at least "
+                f"{MIN_REFRESH_SECONDS:g}"
+            )
+            raise ConfigError(msg)
 
 
 class StateCache:
     """A current copy of all HA entity states."""
 
-    def __init__(self, client: HAClient, report_refresh_seconds: float = 60.0) -> None:
+    def __init__(
+        self,
+        client: HAClient,
+        report_refresh_seconds: float = DEFAULT_REFRESH_SECONDS,
+    ) -> None:
         self._client = client
         self._refresh_seconds = report_refresh_seconds
+        # Consecutive failed refreshes, for the log rate limit.
+        self._refresh_failures = 0
         self._refresh_task: asyncio.Task[None] | None = None
         self._states: dict[str, State] = {}
         self._held: list[Event] | None = None
@@ -294,4 +320,21 @@ class StateCache:
             except asyncio.CancelledError:
                 raise
             except Exception as err:
-                _LOG.info("last_reported refresh failed: %s", err)
+                self._refresh_failed(err)
+            else:
+                if self._refresh_failures:
+                    _LOG.info(
+                        "last_reported refresh works again after %d failures",
+                        self._refresh_failures,
+                    )
+                    self._refresh_failures = 0
+
+    def _refresh_failed(self, err: Exception) -> None:
+        """Log a failed refresh: a warning on the first failure, then one
+        line for each power-of-two count (2, 4, 8, ...)."""
+        self._refresh_failures += 1
+        count = self._refresh_failures
+        if count == 1:
+            _LOG.warning("last_reported refresh failed: %s", err)
+        elif count & (count - 1) == 0:
+            _LOG.warning("last_reported refresh failed %d times: %s", count, err)
