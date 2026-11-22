@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.2
+
+- Python rules: a rule action can now be a Python script. The app runs it
+  in the code sandbox, in a new empty folder for each run. The script reads
+  one JSON document on stdin and prints one JSON document on stdout. The
+  result template and the writes of the rule use that output. Any failure
+  makes the rule decline, with the reason in the rule statistics and the
+  trace. A python rule needs a working sandbox and the sandbox tool group.
+  New settings `rule_backtest_cases` and `rule_backtest_seconds` limit the
+  backtests of python rules.
+- The management UI has a refresh button in the sidebar. It loads the data
+  of the current page again. After a browser refresh, the UI opens the last
+  page again.
+
 ## 0.3.1
 
 - Fix: HA OS could not load the app AppArmor profile. HA OS ships AppArmor
