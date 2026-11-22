@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-22 03:28'
-updated_date: '2026-11-22 03:59'
+updated_date: '2026-11-22 04:02'
 labels:
   - feature
 dependencies: []
@@ -66,6 +66,16 @@ Implementation (branch task-35):
 
 Validation: mise run check passes (exit 0): lint, mypy, app 1532 tests, integration 43 + 10, frontend 200 tests. New app/tests/test_workspace.py (48 tests: path rules, symlinked file and folder, symlinked workspace root, FIFO, quota and parallel quota, output file content and summary, dry run, definition quota, export query on a real database, save_to_store and approval refs, API routes, delete event). test_tool_executor.py WORKSPACE_CASES: 33 out-of-scope cases. The main test now also asserts that no workspace file appears, changes or goes, and that nothing outside the workspace changes. Screenshots of the Workspace tab at 390 px and 1280 px, light and dark (headless Chrome, Vite dev server, stub API), checked by eye: the table scrolls inside TableWrap at 390 px.
 <!-- SECTION:NOTES:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+author: @claude
+created: 2026-11-22 04:02
+---
+Proposed follow-ups (not created): 1. Confirm the Supervisor backup_exclude pattern rules on a test installation ('*/workspaces', '*/workspaces/*' in hagent/config.yaml). 2. TASK-36 needs its own size limit for sandbox writes: the quota check counts files on disk but cannot stop a sandbox write. 3. Parquet output if pyarrow is acceptable in size (only CSV and JSON now). 4. hagent/CHANGELOG.md entry at the next release.
+---
+<!-- COMMENTS:END -->
 
 ## Final Summary
 
