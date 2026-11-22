@@ -964,7 +964,10 @@ arguments. No hagent tool uses this name for its own argument.
 | `full` | The result as it is, up to the hard limit. A larger result goes to the result file, and the model gets the start and the end up to the hard limit. |
 | `file` | Always the result file, the header and a short preview. No summary. |
 
-An agent reads a result file with `workspace.read`. A `workspace.read`
+A test invocation (dry run) writes no result file: the model gets the
+summary or the preview without a path. An agent reads a result file with
+`workspace.read`. The header gives a `max_bytes` value that keeps each page
+inside the hard limit. A `workspace.read`
 result never gets a summary: the app cuts it at the hard limit. An agent
 without the `workspace` tool group gets the file too, and the header says
 that it cannot read it. `output_file` (see above) is different: the agent

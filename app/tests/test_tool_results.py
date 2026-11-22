@@ -19,7 +19,7 @@ import pytest
 from hagent_app.agents import Agent
 from hagent_app.agents.definition import ModelRef
 from hagent_app.providers.errors import BudgetExceededError, ProviderError
-from hagent_app.providers.meter import current_purpose
+from hagent_app.providers.meter import current_invocation, current_purpose
 from hagent_app.tools import ToolExecutor
 from hagent_app.turns import (
     TurnHistory,
@@ -40,7 +40,7 @@ from hagent_app.turns.tool_results import (
 )
 from helpers.providers_env import ProvidersEnv
 from helpers.tools import Harness, harness
-from pydantic_ai.messages import ModelResponse, TextPart, ToolReturnPart
+from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.models import Model
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from test_turns import NOW, TWO_MODELS, Call, Models, Reply, Script, text, tool
@@ -687,9 +687,15 @@ async def test_summary_call_goes_through_the_meter_with_its_purpose(
         return await run.run_turn(agent, TurnInput("invoke", now=NOW)), chat
 
     env = await providers_env()
-    result, _ = await run_turn(env)
+    # The router sets the invocation; the trace joins provider calls by it.
+    token = current_invocation.set("inv-37")
+    try:
+        result, _ = await run_turn(env)
+    finally:
+        current_invocation.reset(token)
     assert result.ok, result.error
     [row] = await env.calls()
+    assert row["invocation_id"] == "inv-37"
     assert row["purpose"] == SUMMARY_PURPOSE
     assert (row["provider"], row["model"]) == ("openai", "gpt-4o-mini")
     assert row["agent_id"] == agent.id
@@ -707,3 +713,118 @@ async def test_summary_call_goes_through_the_meter_with_its_purpose(
     entry = cuts(await record_of(h, result.turn_id))[-1]
     assert entry.detail["summary_source"] == "structural"
     assert "BudgetExceededError" in entry.detail["summary_error"]
+
+
+# ------------------------------------------- dry run, paging, parallel calls
+
+
+async def test_test_invocation_writes_no_result_file(h: Harness) -> None:
+    agent = await make_agent(h)
+    serve(h, {"rows": ROWS})
+    summary = Script(default=text("560 rows."))
+    chat = Script(replies=[read_call(agent), text("done")])
+    result = await make_runner(h, Models(chat, summary)).run_turn(
+        agent, TurnInput("invoke", now=NOW, dry_run=True)
+    )
+    assert result.ok, result.error
+    assert result_files(h, agent) == []
+    [seen_text] = returns(chat.calls[1])
+    assert "This is a test invocation, so the runtime keeps no file." in seen_text
+    assert "560 rows." in seen_text
+    assert "workspace__read" not in seen_text
+    assert len(seen_text) <= 8_000
+    record = await record_of(h, result.turn_id)
+    [entry] = cuts(record)
+    assert entry.detail["file"] is None
+    assert entry.detail["error"] == "a test invocation keeps no file"
+
+
+async def test_paging_with_the_hinted_size_loses_no_data(h: Harness) -> None:
+    agent = await make_agent(h)
+    serve(h, {"rows": ROWS})
+    reads: list[tuple[str, int]] = []
+
+    def first_read(call: Call) -> ModelResponse:
+        [seen_text] = returns(call)
+        [(path, size)] = re.findall(
+            r'workspace__read\(path="([^"]+)", offset=0, max_bytes=(\d+)\)', seen_text
+        )
+        reads.append((path, int(size)))
+        args = {"path": path, "offset": 0, "max_bytes": int(size)}
+        return tool("workspace.read", args, "c2")(call)
+
+    def second_read(call: Call) -> ModelResponse:
+        back = json.loads(returns(call)[-1])
+        path, size = reads[0]
+        args = {"path": path, "offset": back["data"]["next_offset"], "max_bytes": size}
+        return tool("workspace.read", args, "c3")(call)
+
+    chat = Script(replies=[read_call(agent), first_read, second_read, text("done")])
+    summary = Script(default=text("S"))
+    result = await make_runner(h, Models(chat, summary)).run_turn(
+        agent, TurnInput("invoke", now=NOW)
+    )
+    assert result.ok, result.error
+    record = await record_of(h, result.turn_id)
+    _, one, two = record.tool_call_records
+    # Neither read is cut, so the pages join without a gap.
+    assert not one.cut and not two.cut
+    assert one.result_chars <= 8_000 and two.result_chars <= 8_000
+    first, second = one.result["data"], two.result["data"]
+    assert first["truncated"] and first["next_offset"] == second["offset"]
+    whole = file_text(h, agent, reads[0][0])
+    assert whole.startswith(first["content"] + second["content"])
+
+
+async def test_parallel_calls_get_their_own_file_and_summary(h: Harness) -> None:
+    agent = await make_agent(h)
+    assert agent.private_store is not None
+    store_id = agent.private_store.id
+
+    async def read(
+        store_id: str, path: str, section: str | None, *, full: bool = False
+    ) -> Any:
+        return {"name": path.removesuffix(".md"), "rows": ROWS}
+
+    h.knowledge.read = read  # type: ignore[method-assign]
+
+    def both(_call: Call) -> ModelResponse:
+        return ModelResponse(
+            parts=[
+                ToolCallPart(
+                    "knowledge__read",
+                    {"store_id": store_id, "path": f"{name}.md"},
+                    tool_call_id=call_id,
+                )
+                for name, call_id in (("alpha", "ca"), ("beta", "cb"))
+            ]
+        )
+
+    def echo(call: Call) -> ModelResponse:
+        name = "alpha" if '"name": "alpha"' in call.user_prompt else "beta"
+        return ModelResponse(parts=[TextPart(f"summary of {name}")])
+
+    chat = Script(replies=[both, text("done")])
+    summary = Script(default=echo)
+    result = await make_runner(h, Models(chat, summary)).run_turn(
+        agent, TurnInput("invoke", now=NOW)
+    )
+    assert result.ok, result.error
+    assert len(summary.calls) == 2
+    parts = {
+        p.tool_call_id: str(p.content)
+        for m in chat.calls[1].messages
+        for p in m.parts
+        if isinstance(p, ToolReturnPart)
+    }
+    assert "summary of alpha" in parts["ca"] and "-ca.json" in parts["ca"]
+    assert "summary of beta" in parts["cb"] and "-cb.json" in parts["cb"]
+    record = await record_of(h, result.turn_id)
+    entries = {c.detail["tool_call_id"]: c for c in cuts(record)}
+    assert entries["ca"].summary == "summary of alpha"
+    assert entries["cb"].summary == "summary of beta"
+    assert entries["ca"].detail["file"].endswith("-ca.json")
+    assert entries["cb"].detail["file"].endswith("-cb.json")
+    for call_id, name in (("ca", "alpha"), ("cb", "beta")):
+        stored = json.loads(file_text(h, agent, entries[call_id].detail["file"]))
+        assert stored["data"]["name"] == name

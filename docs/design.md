@@ -1457,8 +1457,12 @@ result as a file and gives the model a summary.
    itself: the file path, the size and the structure (keys, rows, columns).
    The summary model cannot change the header.
 
+A test invocation (dry run) writes no result file. The model then gets the
+summary or the preview, and the header says that no file exists.
+
 The model reads the file later with `workspace.read`, or the sandbox reads
-it. An agent without the workspace tool group cannot read it. The header
+it. The header gives a `max_bytes` value for `workspace.read` that keeps
+each page inside the hard limit, so a page is never cut. An agent without the workspace tool group cannot read it. The header
 says so, and a person can open the file in the Workspace tab.
 
 **Summary rules.** The summary model gets fixed rules as its instructions:

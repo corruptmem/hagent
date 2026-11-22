@@ -419,6 +419,7 @@ class TurnRunner:
         specs = executor.tools_for(definition)
         tools = [self._model_tool(spec, ctx, executor, state, policy) for spec in specs]
         reducer = self._reducer(agent, executor, state, policy)
+        reducer.dry_run = turn.dry_run
         reducer.names = {model_tool_name(spec.name): spec.name for spec in specs}
         limits = ToolResultLimits(reducer=reducer)
         model_agent: ModelAgent[None, Any] = ModelAgent(

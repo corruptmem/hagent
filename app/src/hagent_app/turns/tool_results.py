@@ -382,7 +382,9 @@ class ResultReducer:
     workspaces component is not running). The reducer then gives the cut
     result. ``summarize`` asks the summary model; ``record`` adds a trace
     entry to the turn. ``names`` maps the model tool names to the hagent
-    tool names (``ha__get_state`` to ``ha.get_state``).
+    tool names (``ha__get_state`` to ``ha.get_state``). A test invocation
+    (``dry_run``) writes no file: the model gets the summary or the
+    preview without a path.
     """
 
     def __init__(  # noqa: PLR0913
@@ -395,6 +397,7 @@ class ResultReducer:
         summarize: Summarizer,
         record: Recorder,
         names: Mapping[str, str] | None = None,
+        dry_run: bool = False,
     ) -> None:
         self.agent = agent
         self.turn_id = turn_id
@@ -403,6 +406,7 @@ class ResultReducer:
         self._summarize = summarize
         self.record = record
         self.names = dict(names or {})
+        self.dry_run = dry_run
 
     def path_for(self, call: _Call) -> str:
         """The workspace path of the result file of a call."""
@@ -411,11 +415,20 @@ class ResultReducer:
         name = f"{tool}-{call_id or secrets.token_hex(6)}.json"
         return f"{RESULT_DIR}/{self.turn_id}/{name}"
 
+    @property
+    def read_bytes(self) -> int:
+        """The ``max_bytes`` of a ``workspace.read`` that stays in the hard limit.
+
+        The JSON form of the read result escapes each quote and line break
+        of the file, so it can be twice as long as the content.
+        """
+        return max(200, (self.policy.hard_limit - 500) // 2)
+
     def _read_hint(self, path: str) -> str:
         if self.agent.definition.tools.workspace:
             return (
                 f"Read it with {READ_TOOL}(path={json.dumps(path)}, offset=0, "
-                f"max_bytes={max(1000, self.policy.hard_limit - 1000)})."
+                f"max_bytes={self.read_bytes}), then continue from next_offset."
             )
         return (
             "This agent cannot read it, because the definition does not turn "
@@ -427,6 +440,8 @@ class ResultReducer:
         self, call: _Call, text: str
     ) -> tuple[str | None, int, str | None]:
         """Write the result file. Return the path, the bytes and an error."""
+        if self.dry_run:
+            return None, 0, "a test invocation keeps no file"
         if self.workspace is None:
             return None, 0, "the workspace is not available"
         parsed, value = _parse(text)
@@ -490,7 +505,7 @@ class ResultReducer:
             "error": error,
         }
         summary: str | None = None
-        if path is None:
+        if path is None and not self.dry_run:
             note = (
                 f"\n[The runtime could not keep the full result in a workspace "
                 f"file ({error}). You see a cut result: {len(text)} characters "
@@ -499,10 +514,15 @@ class ResultReducer:
             out = _head_tail(text, max(0, hard - len(note))) + note
             detail["action"] = "cut"
         else:
+            where = (
+                f"The runtime saved it in the workspace file {json.dumps(path)}. "
+                + self._read_hint(path)
+                if path is not None
+                else "This is a test invocation, so the runtime keeps no file."
+            )
             header = (
                 f"[Large tool result. The full result has {len(text)} characters: "
-                f"{structure(text)}. The runtime saved it in the workspace file "
-                f"{json.dumps(path)}. {self._read_hint(path)}]"
+                f"{structure(text)}. {where}]"
             )
             if action == "summary":
                 summary, extra = await self._summary(call, text)
