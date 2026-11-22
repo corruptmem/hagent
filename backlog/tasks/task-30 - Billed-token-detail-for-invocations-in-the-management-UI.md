@@ -1,11 +1,11 @@
 ---
 id: TASK-30
 title: Billed token detail for invocations in the management UI
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-21 21:17'
-updated_date: '2026-11-21 23:05'
+updated_date: '2026-11-22 00:19'
 labels:
   - frontend
   - app
@@ -33,7 +33,7 @@ The meter already stores input, cache-read, cache-write and output tokens, the c
 <!-- AC:BEGIN -->
 - [x] #1 The invocations list shows, for each invocation, the billed input tokens (uncached), cache-read tokens, cache-write tokens, output tokens and the cost; a person can hide the token columns
 - [x] #2 The trace shows, for each provider call and in total: uncached input, cache-read, cache-write and output tokens, the rate used for each, the cost of each, and the total
-- [ ] #3 The trace shows the cache hit ratio of each call (cache-read tokens as a share of input tokens), and the cache lifetime of the call when TASK-29 is done
+- [x] #3 The trace shows the cache hit ratio of each call (cache-read tokens as a share of input tokens), and the cache lifetime of the call when TASK-29 is done
 - [x] #4 Each cost shows its source: reported by the provider, or computed from the price table (and the price table entry used)
 - [x] #5 The meter records reasoning tokens when the provider returns them, and the trace shows them as part of the output tokens
 - [x] #6 Decision, embedding and summary calls of an invocation show the same detail as chat calls
@@ -73,6 +73,8 @@ Notes for review:
 - The cost screen groups by purpose. It has no purpose filter.
 
 Validation: mise run check passes (app 1165 tests, integration 43 + 10, frontend 128 tests, ruff, mypy, eslint, prettier, tsc).
+
+Lead: AC 3 closed after task-29 filled the cache lifetime cell (vitest 'shows the cache lifetime of each provider call', pytest test_a_trace_shows_the_cache_lifetime_of_each_call).
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

@@ -1,11 +1,11 @@
 ---
 id: TASK-29
 title: Prompt cache lifetime setting and cache-write pricing
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-21 21:17'
-updated_date: '2026-11-22 00:18'
+updated_date: '2026-11-22 00:19'
 labels:
   - app
   - frontend
