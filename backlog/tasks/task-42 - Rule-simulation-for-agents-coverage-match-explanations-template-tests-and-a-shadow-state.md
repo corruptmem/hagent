@@ -65,6 +65,16 @@ Validation: mise run check passed after git merge impl2 (lint ok, 1803 app tests
 - AC6: design 10.1, 10.4, 10.7 and new 10.9; docs/api.md (state route, backtest fields, shadow-runs and coverage routes; test_api_doc passes); tool descriptions; app/README.md. No-HA-write checks: commands_of('call_service') == [] in the shadow, python shadow, template test and foreign-invocation tests; migration test test_1150_keeps_rules_versions_and_stats_and_allows_shadow.
 <!-- SECTION:NOTES:END -->
 
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+author: @claude
+created: 2026-11-22 14:44
+---
+Proposed follow-ups (not created): (1) retention for rule_shadow_runs: the purge loop does not touch it, and it gets one row for each matched invocation; (2) mention the shadow step in the default review prompt if it describes backtest then set_enabled; (3) a router-level test for a dry-run invocation with a shadow rule (the current test calls the hook directly); (4) let the manage tools set the shadow state; (5) confirm the reading of 'scheduled invocations' for coverage (now: every rule-eligible source, with by_source).
+---
+<!-- COMMENTS:END -->
+
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
