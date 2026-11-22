@@ -3,7 +3,7 @@ id: TASK-46
 title: >-
   Invocations screen: activity log with summaries, filters and a side-panel
   trace
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-22 14:21'
@@ -70,6 +70,8 @@ Review fixes (lead review of task-46):
 Merged impl2 (TASK-42 and the workspace changes); conflicts in styles.css, help.ts and api/queries.ts were additive. mise run check passes.
 
 Second merge of impl2 (task-43 and release 0.3.4): conflicts in inspection/api.py, inspection/component.py (reviews and time_zone options side by side) and styles.css were resolved by keeping both sides. One full check run failed once in app/tests/test_approvals.py::test_cancelled_turn_clears_and_ignores_later_accept (no notify call yet). That test does not touch task-46 code; it passed 3 times alone, and a second full mise run check passed.
+
+Lead: independent review (review-44-46) found 0 high, 1 medium, 4 low, 5 notes; M2, L3, L6-L9, N5, N8 fixed (97e9bc9, 02d6bfc). N6 (rolling first bucket loses its pressed state) and N7 (chip counts ignore the bucket filter and other chips) left as known limits; N9 later. Lead merged into impl2 with task-44 and ran the 0.3.5 release checks.
 <!-- SECTION:NOTES:END -->
 
 ## Comments
