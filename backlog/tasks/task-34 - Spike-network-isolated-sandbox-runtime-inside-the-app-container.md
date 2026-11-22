@@ -1,11 +1,11 @@
 ---
 id: TASK-34
 title: 'Spike: network-isolated sandbox runtime inside the app container'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-22 03:28'
-updated_date: '2026-11-22 04:07'
+updated_date: '2026-11-22 04:08'
 labels:
   - spike
 dependencies: []
@@ -59,6 +59,8 @@ Result: spikes/task-34/README.md and result.json (run.sh, Linux 7.0, Docker 29.1
 - Live checks for the lead are listed in the README (userns in the HA OS kernel, parser support for abi 4.0 and userns rule, restrict sysctl, labels on HA OS, Docker masks, feature flags).
 - docs/design.md: section 19.1 and a row in section 22.
 - Checks: mise run check passed after git merge impl2 (1532 app tests, integration 43+10, frontend 200).
+
+Lead review: merged into impl2. Live read-only checks on the HA OS host (2026-11-22, through the SSH app): kernel 6.18.37-haos, CONFIG_USER_NS=y, /proc/sys/user/max_user_namespaces = 22871 (live check 1 passes), /proc/sys/kernel/apparmor_restrict_unprivileged_userns does not exist (live check 3 passes). AppArmor features are not visible from the SSH app (securityfs not mounted), so live checks 2, 4, 5, 6 and 7 stay open until a build with the profile runs on the live HA.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
