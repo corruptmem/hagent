@@ -533,7 +533,7 @@ A narrowed `admin` would therefore be a false limit.
   `calendar.get_events` or `todo.get_items`. HA does not promise that such
   a service changes nothing. Some integration services set lock
   credentials and are response-only. The rules for indirect services and
-  stop those. At `read` and `control`,
+  other domains stop those. At `read` and `control`,
   `ha.call_service` permits such a service on entities in the read scope.
   The read scope is the `read` or `control` scope, plus the inputs and the
   outputs. The call must set `return_response`. It must name at least one
