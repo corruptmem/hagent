@@ -6,6 +6,7 @@ JSON body. No test calls a provider API.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Awaitable, Callable
 from decimal import Decimal
 from typing import Any
@@ -22,7 +23,8 @@ from hagent_app.providers.meter import CallSpec
 from hagent_app.providers.prices import PriceTable, TokenUsage, to_pusd
 from helpers.fake_providers import Reply, fixture, route
 from helpers.providers_env import ProvidersEnv
-from pydantic_ai import Agent
+from pydantic_ai import Agent, CachePoint
+from pydantic_ai.capabilities import Caching
 
 StartEnv = Callable[..., Awaitable[ProvidersEnv]]
 
@@ -196,7 +198,7 @@ async def test_openai_gpt_5_6_sends_prompt_cache_options(
 ) -> None:
     env = await providers_env()
     body = await _send(env, "openai", "gpt-6-luna", "12h")
-    assert body["prompt_cache_options"] == {"ttl": "12h"}
+    assert body["prompt_cache_options"] == {"mode": "implicit", "ttl": "12h"}
     assert "prompt_cache_retention" not in body
 
 
@@ -216,7 +218,7 @@ async def test_openrouter_openai_sends_prompt_cache_options(
 ) -> None:
     env = await providers_env()
     body = await _send(env, "openrouter", "openai/gpt-5.6-sol", "30m")
-    assert body["prompt_cache_options"] == {"ttl": "30m"}
+    assert body["prompt_cache_options"] == {"mode": "implicit", "ttl": "30m"}
     assert "prompt_cache_retention" not in body
 
 
@@ -259,10 +261,10 @@ async def test_settings_default_applies_where_supported(
 ) -> None:
     env = await providers_env(default_cache_lifetime="12h")
     body = await _send(env, "openai", "gpt-6-luna", None)
-    assert body["prompt_cache_options"] == {"ttl": "12h"}
+    assert body["prompt_cache_options"] == {"mode": "implicit", "ttl": "12h"}
     # The definition value wins over the default.
     body = await _send(env, "openai", "gpt-6-luna", "30m")
-    assert body["prompt_cache_options"] == {"ttl": "30m"}
+    assert body["prompt_cache_options"] == {"mode": "implicit", "ttl": "30m"}
     # A model without 12h gets nothing.
     body = await _send(env, "openai", "gpt-5-mini", None)
     assert _cache_fields(body) == {}
@@ -279,7 +281,7 @@ async def test_overrides_reach_the_request(providers_env: StartEnv) -> None:
         },
     )
     body = await _send(env, "openai", "gpt-6.9-test", "12h")
-    assert body["prompt_cache_options"] == {"ttl": "12h"}
+    assert body["prompt_cache_options"] == {"mode": "implicit", "ttl": "12h"}
 
 
 # ------------------------------------------------------------ prices
@@ -427,3 +429,89 @@ def test_call_spec_carries_the_lifetime() -> None:
     use = CacheUse("12h", True, Decimal("2.5"))
     spec = CallSpec("a1", "openai", "chat", "gpt-6-luna", "openai", cache=use)
     assert spec.cache == use
+
+
+# ------------------------------------------------- with the Caching capability
+
+
+def _breakpoints(body: dict[str, Any]) -> int:
+    text = json.dumps(body)
+    return text.count("prompt_cache_breakpoint") + text.count("cache_control")
+
+
+def _two_tools() -> list[Any]:
+    def first(x: int) -> int:
+        """A tool."""
+        return x
+
+    def second(x: int) -> int:
+        """Another tool."""
+        return x
+
+    return [first, second]
+
+
+async def _send_turn_like(
+    env: ProvidersEnv, provider: str, model: str, lifetime: str | None
+) -> dict[str, Any]:
+    """A request as an agent turn sends it: the Caching capability, tools and
+    a cache point after the history (``turns/runner.py``)."""
+    if provider == "openai":
+        env.fake.reply(route("openai", "/responses"), Reply("chat-openai"))
+    else:
+        env.fake.reply(
+            route("openrouter", "/chat/completions"),
+            Reply(json_body=_openrouter_body()),
+        )
+    metered = env.component.chat_model(
+        provider,  # type: ignore[arg-type]
+        model,
+        agent_id="a1",
+        cache_lifetime=lifetime,
+    )
+    agent = Agent(
+        metered,
+        instructions="Answer in one word.",
+        tools=_two_tools(),
+        capabilities=[Caching()],
+    )
+    await agent.run(["history entry", CachePoint(), "now"])
+    body = env.fake.seen[-1].body
+    assert isinstance(body, dict)
+    return body
+
+
+@pytest.mark.parametrize(
+    ("provider", "model", "lifetime", "default"),
+    [
+        ("openai", "gpt-6-luna", "12h", "30m"),
+        ("openrouter", "openai/gpt-5.6-sol", "30m", None),
+        ("openrouter", "anthropic/claude-sonnet-4.6", "1h", "5m"),
+        ("openai", "gpt-5-mini", "24h", None),
+    ],
+)
+async def test_lifetime_keeps_the_breakpoints_of_the_caching_capability(
+    providers_env: StartEnv,
+    provider: str,
+    model: str,
+    lifetime: str,
+    default: str | None,
+) -> None:
+    """A provider-specific cache setting turns off the unified ``cache``
+    setting of the Caching capability. The lifetime must change only the
+    lifetime, not the breakpoints."""
+    env = await providers_env()
+    base = await _send_turn_like(env, provider, model, None)
+    sent = await _send_turn_like(env, provider, model, lifetime)
+    assert _breakpoints(sent) == _breakpoints(base)
+    if provider == "openai" and model == "gpt-5-mini":
+        assert sent["prompt_cache_retention"] == lifetime
+        assert "prompt_cache_retention" not in base
+    elif "anthropic" in model:
+        # Without a lifetime, the capability sends its own default (5m).
+        assert set(_ttls(base)) == {default}
+        assert set(_ttls(sent)) == {lifetime}
+    else:
+        assert sent["prompt_cache_options"] == {"mode": "implicit", "ttl": lifetime}
+        if default is not None:
+            assert base["prompt_cache_options"]["ttl"] == default

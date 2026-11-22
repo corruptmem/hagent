@@ -1336,12 +1336,17 @@ the chat model. At run time, a lifetime that a later table change made
 unsupported is not sent: the call uses the provider default.
 
 The chat adapter sends the lifetime through the provider-specific Pydantic
-AI model settings: `openai_prompt_cache_options` (with
-`openai_cache_instructions`, so the instruction breakpoint stays),
+AI model settings: `openai_prompt_cache_options`,
 `openai_prompt_cache_retention`, or the three `openrouter_cache_*`
 settings. It does not use the unified `cache` setting, because that setting
-moves an unsupported value to a near lifetime. With no lifetime, the
-adapter sends nothing.
+moves an unsupported value to a near lifetime. A provider-specific setting
+turns off the unified setting of the `Caching` capability for the request.
+On OpenAI, the adapter therefore also sets `openai_cache_instructions`, so
+the instruction breakpoint stays. Through OpenRouter, the capability adds
+no breakpoint for OpenAI models, so the adapter sends only
+`prompt_cache_options`. With no lifetime, the adapter adds nothing. The
+`Caching` capability of an agent turn still asks for the provider default
+(30m on GPT-5.6 and later, 5m on Anthropic models).
 
 The meter records the lifetime of each call: the lifetime that the request
 named, or the provider default of the table. The price table holds one

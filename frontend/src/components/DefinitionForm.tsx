@@ -74,7 +74,10 @@ function CacheLifetimeSelect({
   const settingsDefault = table?.default_cache_lifetime ?? null;
   const usesSettings =
     settingsDefault !== null && supported.some((l) => l.id === settingsDefault);
-  const unsupported = value !== null && !supported.some((l) => l.id === value);
+  // Keep a value that the list does not hold, so the select shows it. Warn
+  // only when the table has loaded: before that, the list is empty.
+  const unlisted = value !== null && !supported.some((l) => l.id === value);
+  const unsupported = unlisted && table !== undefined;
   return (
     <>
       <select
@@ -95,9 +98,11 @@ function CacheLifetimeSelect({
             {l.effect}
           </option>
         ))}
-        {unsupported ? (
+        {unlisted ? (
           <option value={value}>
-            {label(value)} (not supported by the chat model)
+            {unsupported
+              ? `${label(value)} (not supported by the chat model)`
+              : label(value)}
           </option>
         ) : null}
       </select>

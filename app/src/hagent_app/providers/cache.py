@@ -210,20 +210,26 @@ def price_effect(lifetime: str, multiplier: Decimal) -> str:
     return f"{label}: cache writes cost {multiplier.normalize():f}x input"
 
 
-def request_settings(entry: CacheEntry, lifetime: str) -> dict[str, Any]:
+def request_settings(entry: CacheEntry, lifetime: str, provider: str) -> dict[str, Any]:
     """The Pydantic AI model settings that send ``lifetime``.
 
     The settings are provider-specific on purpose: the unified ``cache``
-    setting moves an unsupported value to a near lifetime. A
+    setting moves an unsupported value to a near lifetime. On OpenAI, a
     provider-specific setting turns off the unified ``cache`` setting of the
     ``Caching`` capability for the request, so the settings also ask for the
-    breakpoints that the capability adds.
+    instruction breakpoint that the capability adds. Through OpenRouter, the
+    capability adds no breakpoint for OpenAI models, and no source confirms
+    that OpenRouter takes one, so only ``prompt_cache_options`` is sent.
     """
     if entry.form == "openai_ttl":
-        return {
-            "openai_prompt_cache_options": {"ttl": lifetime},
-            "openai_cache_instructions": True,
+        # mode "implicit" is the OpenAI default and what the Caching
+        # capability sends: OpenAI may also place its own breakpoint.
+        settings: dict[str, Any] = {
+            "openai_prompt_cache_options": {"mode": "implicit", "ttl": lifetime}
         }
+        if provider == "openai":
+            settings["openai_cache_instructions"] = True
+        return settings
     if entry.form == "openai_retention":
         return {"openai_prompt_cache_retention": lifetime}
     # anthropic_cache_control: a breakpoint after the tools, after the
@@ -308,7 +314,7 @@ class CacheTable:
         entry = self.entry(provider, model)
         if use is None or not use.sent or entry is None:
             return {}
-        return request_settings(entry, use.lifetime)
+        return request_settings(entry, use.lifetime, provider)
 
     def to_data(self) -> dict[str, Any]:
         """The JSON form of the effective table, for the management API.
