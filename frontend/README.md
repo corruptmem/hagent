@@ -101,8 +101,12 @@ To test the build with the app, run `npm run build`. The app serves
   `chat-history`. A change event does not refetch them: a refetch of an
   infinite query fetches every loaded page again, which a long history
   cannot afford. The screen merges the head page and the older pages by
-  entry key. When more new entries than one page arrive after the first
-  scroll up, the older pages start again from the new head page.
+  entry key. Each new read of the head page goes into a bridge list, so
+  entries that leave the head page stay. When more new entries than one
+  page arrive between two reads, the screen loads the pages below the
+  new head page until they meet the bridge. A failed older page does not
+  load again on its own: the top row offers "Try again". The `approvals`
+  events also refetch the older pages, for the approval cards on them.
 
 ### Chat screen
 
@@ -133,6 +137,10 @@ conventional chat (task-44).
 - `src/components/Markdown.tsx` renders agent replies. It builds React
   elements only, so raw HTML shows as text. A link opens only an
   `http:`, `https:` or `mailto:` address.
+  Each inline token looks at most 500 characters ahead on one line,
+  quotes and lists nest at most 12 levels, and a text over 64 KiB shows
+  as plain text. The parse is memoised, and an error boundary shows
+  plain text when a render fails.
 - One status region announces the end of the newest turn. The rows have
   no live region, because the virtual list mounts rows again on scroll.
 - jsdom has no layout. `src/test/layout.ts` gives the chat scroll box
