@@ -22,6 +22,7 @@ from hagent_app.agents.models import (
     Agent,
     AgentNotFoundError,
     AgentVersion,
+    BuiltinExistsError,
     Change,
     DefinitionInvalidError,
     FieldChange,
@@ -38,7 +39,7 @@ from hagent_app.storage import transaction
 
 _AGENT_SELECT = """
 SELECT a.id, a.name, a.enabled, a.current_version, a.created_at, a.updated_at,
-       a.builtin_definition IS NOT NULL AS builtin,
+       a.builtin_definition IS NOT NULL AS builtin, a.builtin_key,
        v.definition, s.id AS store_id, s.name AS store_name
 FROM agents a
 JOIN agent_versions v ON v.agent_id = a.id AND v.version = a.current_version
@@ -96,6 +97,7 @@ def _agent(row: sqlite3.Row) -> Agent:
         created_at=row["created_at"],
         updated_at=row["updated_at"],
         builtin=bool(row["builtin"]),
+        builtin_key=row["builtin_key"],
     )
 
 
@@ -191,7 +193,8 @@ def _check_stores(
     errors: list[dict[str, Any]] = []
     for i, attachment in enumerate(definition.knowledge):
         row = conn.execute(
-            "SELECT 1 FROM knowledge_stores WHERE id = ?", (attachment.store_id,)
+            "SELECT builtin FROM knowledge_stores WHERE id = ?",
+            (attachment.store_id,),
         ).fetchone()
         if row is None:
             errors.append(
@@ -199,6 +202,14 @@ def _check_stores(
                     "loc": ["knowledge", i, "store_id"],
                     "msg": f"no knowledge store with ID {attachment.store_id!r}",
                     "type": "store_not_found",
+                }
+            )
+        elif row["builtin"] and attachment.access != "read":
+            errors.append(
+                {
+                    "loc": ["knowledge", i, "access"],
+                    "msg": "a built-in store takes read access only",
+                    "type": "builtin_store_access",
                 }
             )
         elif attachment.store_id == private_store_id and (
@@ -295,29 +306,36 @@ def create_agent(  # noqa: PLR0913 - keyword-only options
     source: tuple[str, int] | None = None,
     replace_store: str | None = None,
     builtin: AgentDefinition | None = None,
+    builtin_key: str | None = None,
 ) -> Agent:
     """Create an agent, its private store and version 1.
 
     ``builtin`` is the built-in default definition of an agent that the app
     creates itself (for example the admin agent, task-31.3). "Reset to
-    default" returns the agent to it.
+    default" returns the agent to it. ``builtin_key`` names such an agent
+    (for example ``admin``). A live agent with the same key raises
+    ``BuiltinExistsError``.
     """
     agent_id, store_id, now = _new_id(), _new_id(), _now()
     with transaction(conn):
         try:
             conn.execute(
                 "INSERT INTO agents (id, name, enabled, current_version, "
-                "created_at, updated_at, builtin_definition) "
-                "VALUES (?, ?, 1, 1, ?, ?, ?)",
+                "created_at, updated_at, builtin_definition, builtin_key) "
+                "VALUES (?, ?, 1, 1, ?, ?, ?, ?)",
                 (
                     agent_id,
                     definition.name,
                     now,
                     now,
                     builtin.to_json() if builtin is not None else None,
+                    builtin_key,
                 ),
             )
         except sqlite3.IntegrityError as err:
+            if builtin_key is not None and "builtin_key" in str(err):
+                msg = f"a live agent has the built-in key {builtin_key!r}"
+                raise BuiltinExistsError(msg) from err
             raise _name_conflict(definition.name) from err
         conn.execute(
             "INSERT INTO knowledge_stores (id, name, description, owner_agent_id, "
@@ -404,6 +422,16 @@ def restore_version(
         change="restore",
         source_version=version,
     )
+
+
+def builtin_agent(conn: sqlite3.Connection, key: str) -> tuple[bool, str | None]:
+    """Whether an agent with the built-in ``key`` ever existed, and the ID
+    of the live one, or ``None`` (task-31.3)."""
+    rows = conn.execute(
+        "SELECT id, deleted_at FROM agents WHERE builtin_key = ?", (key,)
+    ).fetchall()
+    live = next((r["id"] for r in rows if r["deleted_at"] is None), None)
+    return bool(rows), live
 
 
 def builtin_definition(

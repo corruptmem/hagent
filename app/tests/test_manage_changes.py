@@ -219,6 +219,7 @@ async def test_agent_without_the_group_never_changes_data(
     assert other.private_store is not None
     agent = await running.agent(name="Probe", tools__self=True)
     before_agents = await running.agents.list_agents()
+    before_stores = await running.knowledge.service().stores()
     before_settings = running.settings.service().stored_values()
     args = _valid_args(other, other.private_store.id)
     assert set(args) == {t.name for t in MANAGE_CHANGE_TOOLS}
@@ -230,9 +231,7 @@ async def test_agent_without_the_group_never_changes_data(
     assert running.settings.service().stored_values() == before_settings
     assert await running.changes() == []
     stores = await running.knowledge.service().stores()
-    assert {s["name"] for s in stores} == {
-        s.name for s in (other.private_store, agent.private_store) if s
-    }
+    assert stores == before_stores
     entries = await running.tools.audit.entries(agent.id, limit=200)  # type: ignore[union-attr]
     assert {e.tool for e in entries} == set(args)
     assert {e.decision for e in entries} == {"denied"}
@@ -363,7 +362,8 @@ async def test_create_agent_returns_the_definition_errors(running: Running) -> N
     )
     assert result.error_code == "definition_invalid"
     assert "concurrency.mode" in (result.error or "")
-    assert len(await running.agents.list_agents()) == 1
+    # The test admin and the built-in admin agent (task-31.3).
+    assert len(await running.agents.list_agents()) == 2
 
 
 async def test_create_agent_name_conflict(running: Running) -> None:

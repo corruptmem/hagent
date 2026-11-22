@@ -146,6 +146,7 @@ async def test_default_components_serve_the_api(
         "approvals",
         "tools",
         "knowledge",
+        "builtin",
         "turns",
         "rules",
         "backtest",
@@ -179,7 +180,9 @@ async def test_default_components_serve_the_api(
             session.get(f"http://127.0.0.1:{http.port}/api/agents") as resp,
         ):
             assert resp.status == 200
-            assert await resp.json() == {"agents": []}
+            # A new installation has only the built-in admin agent.
+            agents = (await resp.json())["agents"]
+            assert [a["builtin_key"] for a in agents] == ["admin"]
     finally:
         await app.stop()
 

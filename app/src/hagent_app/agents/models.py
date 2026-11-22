@@ -37,6 +37,7 @@ class Agent:
     created_at: str
     updated_at: str
     builtin: bool = False
+    builtin_key: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,6 +80,12 @@ class NameConflictError(AgentError):
     """Another live agent has the same name."""
 
     code = "name_conflict"
+
+
+class BuiltinExistsError(AgentError):
+    """A live agent already has the built-in key (task-31.3)."""
+
+    code = "builtin_exists"
 
 
 class VersionConflictError(AgentError):

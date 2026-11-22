@@ -117,6 +117,7 @@ class StoreInfo:
     documents: int
     created_at: str
     updated_at: str | None
+    builtin: bool = False
 
     def to_data(self) -> dict[str, Any]:
         """The JSON form."""
@@ -125,6 +126,7 @@ class StoreInfo:
             "name": self.name,
             "description": self.description,
             "private": self.private,
+            "builtin": self.builtin,
             "owner_agent_id": self.owner_agent_id,
             "size_limit": self.size_limit,
             "size": self.size,
@@ -137,7 +139,7 @@ class StoreInfo:
 
 _STORE_SQL = (
     "SELECT s.id, s.name, s.description, s.private, s.owner_agent_id, "
-    "s.size_limit, s.created_at, s.updated_at, "
+    "s.size_limit, s.created_at, s.updated_at, s.builtin, "
     "COALESCE(SUM(i.size), 0) AS size, "
     "COUNT(CASE WHEN i.kind = 'file' THEN 1 END) AS files, "
     "COUNT(CASE WHEN i.kind = 'document' THEN 1 END) AS documents "
@@ -158,7 +160,22 @@ def _store(row: sqlite3.Row) -> StoreInfo:
         documents=int(row["documents"]),
         created_at=row["created_at"],
         updated_at=row["updated_at"],
+        builtin=bool(row["builtin"]),
     )
+
+
+def check_not_builtin(store: StoreInfo) -> None:
+    """Refuse a change of a built-in store (task-31.3).
+
+    The app writes a built-in store itself on each start. People and agents
+    can read it, but not change it.
+    """
+    if store.builtin:
+        raise _error(
+            409,
+            "builtin_store",
+            "the app writes this built-in store; it cannot be changed",
+        )
 
 
 def get_store(conn: sqlite3.Connection, store_id: str) -> StoreInfo:
@@ -310,7 +327,7 @@ def put_text(  # noqa: PLR0912, PLR0913
     if given. ``author`` ``None`` means the user.
     """
     with transaction(conn):
-        get_store(conn, store_id)
+        check_not_builtin(get_store(conn, store_id))
         row = _item(conn, store_id, path)
         if row is not None and row["kind"] == "document":
             raise _error(
@@ -392,9 +409,16 @@ def delete_item(  # noqa: PLR0913
     base_version: int | None,
     author: str | None,
     allow_document: bool,
+    builtin_ok: bool = False,
 ) -> dict[str, Any]:
-    """Delete a file or a document. Record a tombstone version."""
+    """Delete a file or a document. Record a tombstone version.
+
+    ``builtin_ok`` lets the app change a built-in store (task-31.3).
+    """
     with transaction(conn):
+        store = get_store(conn, store_id)
+        if not builtin_ok:
+            check_not_builtin(store)
         row = _item(conn, store_id, path)
         if row is None:
             raise _not_found("the item")  # noqa: TRY003
@@ -421,17 +445,20 @@ def delete_item(  # noqa: PLR0913
     return {"store_id": store_id, "path": row["path"], "version": version}
 
 
-def _save_document(
+def _save_document(  # noqa: PLR0913
     conn: sqlite3.Connection,
     store_id: str,
     path: str,
     extracted: Extracted,
     *,
     replace: bool,
+    builtin_ok: bool = False,
 ) -> dict[str, Any]:
     text = extracted.text
     with transaction(conn):
-        get_store(conn, store_id)
+        store = get_store(conn, store_id)
+        if not builtin_ok:
+            check_not_builtin(store)
         row = _item(conn, store_id, path)
         if row is not None and row["kind"] == "file":
             raise _error(409, "path_in_use", "a file uses this path")
@@ -658,6 +685,7 @@ class KnowledgeService:
         def update(conn: sqlite3.Connection) -> None:
             with transaction(conn):
                 store = get_store(conn, store_id)
+                check_not_builtin(store)
                 current = store.to_data()
                 for key, value in (expected or {}).items():
                     if current.get(key) != value:
@@ -713,6 +741,7 @@ class KnowledgeService:
     async def delete_store(self, store_id: str) -> None:
         """Delete a store that no live agent attaches."""
         store = await self._db.run(lambda c: get_store(c, store_id))
+        check_not_builtin(store)
         attached = (await self._attachments()).get(store_id, [])
         if store.private or attached:
             raise _error(
@@ -1003,6 +1032,42 @@ class KnowledgeService:
         self._changed("document_changed", store_id, {"path": result["path"]})
         return result
 
+    async def sync_builtin_store(
+        self,
+        store_id: str,
+        name: str,
+        description: str,
+        documents: Mapping[str, str],
+    ) -> dict[str, list[str]]:
+        """Make a built-in store hold exactly ``documents`` (task-31.3).
+
+        ``documents`` maps each path to its Markdown text. The app calls this
+        on each start. It creates the store if it does not exist, replaces
+        only the documents whose text changed, and deletes the items that
+        ``documents`` does not name. An unchanged document is not indexed
+        again, so a start with no change makes no embedding calls. The result
+        lists the added, replaced and deleted paths.
+        """
+        extracted = {
+            path: extract(text.encode("utf-8"), "text/markdown")
+            for path, text in documents.items()
+        }
+        total = sum(_size(e.text) for e in extracted.values())
+        limit = max(self._default_size_limit, 2 * total)
+        result = await self._db.run(
+            lambda c: _sync_builtin(
+                c,
+                store_id,
+                name=name,
+                description=description,
+                documents=extracted,
+                size_limit=limit,
+            )
+        )
+        if any(result.values()):
+            self._changed("document_changed", store_id, {"builtin": True})
+        return result
+
     async def items_for_index(self, store_ids: Sequence[str]) -> dict[str, list[str]]:
         """The item paths of each store, sorted by name (for the turn index)."""
 
@@ -1066,6 +1131,82 @@ class KnowledgeService:
             }
 
         return await self._db.run(rows)
+
+
+def _free_name(conn: sqlite3.Connection, name: str, store_id: str) -> str:
+    """``name``, or ``name`` with a number when another store uses it."""
+    candidate, n = name, 1
+    while conn.execute(
+        "SELECT 1 FROM knowledge_stores WHERE name = ? COLLATE NOCASE AND id != ?",
+        (candidate, store_id),
+    ).fetchone():
+        n += 1
+        candidate = f"{name}-{n}"
+    return candidate
+
+
+def _sync_builtin(  # noqa: PLR0913
+    conn: sqlite3.Connection,
+    store_id: str,
+    *,
+    name: str,
+    description: str,
+    documents: Mapping[str, Extracted],
+    size_limit: int,
+) -> dict[str, list[str]]:
+    now = _now()
+    with transaction(conn):
+        row = conn.execute(
+            "SELECT id FROM knowledge_stores WHERE id = ?", (store_id,)
+        ).fetchone()
+        if row is None:
+            conn.execute(
+                "INSERT INTO knowledge_stores (id, name, description, private, "
+                "builtin, size_limit, created_at, updated_at) "
+                "VALUES (?, ?, ?, 0, 1, ?, ?, ?)",
+                (
+                    store_id,
+                    _free_name(conn, name, store_id),
+                    description,
+                    size_limit,
+                    now,
+                    now,
+                ),
+            )
+        else:
+            conn.execute(
+                "UPDATE knowledge_stores SET description = ?, builtin = 1, "
+                "size_limit = MAX(size_limit, ?) WHERE id = ?",
+                (description, size_limit, store_id),
+            )
+    current = {
+        str(r["path"]): r
+        for r in conn.execute(
+            "SELECT path, kind, content FROM knowledge_items WHERE store_id = ?",
+            (store_id,),
+        ).fetchall()
+    }
+    result: dict[str, list[str]] = {"added": [], "replaced": [], "deleted": []}
+    for path, row in current.items():
+        if path not in documents or row["kind"] != "document":
+            delete_item(
+                conn,
+                store_id,
+                path,
+                base_version=None,
+                author=None,
+                allow_document=True,
+                builtin_ok=True,
+            )
+            result["deleted"].append(path)
+    for path, extracted in sorted(documents.items()):
+        row = current.get(path)
+        exists = row is not None and path not in result["deleted"]
+        if row is not None and exists and str(row["content"]) == extracted.text:
+            continue
+        _save_document(conn, store_id, path, extracted, replace=exists, builtin_ok=True)
+        result["replaced" if exists else "added"].append(path)
+    return result
 
 
 def _check_name(name: str) -> None:

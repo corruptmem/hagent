@@ -199,6 +199,18 @@ def _stale(message: str) -> StoreError:
     return StoreError("stale", message)
 
 
+def _refuse_builtin_store(store: Mapping[str, Any]) -> None:
+    """Refuse a change of a built-in store before the approval (task-31.3).
+
+    The knowledge service refuses the write too. This check gives the agent
+    the error before a person sees an approval request.
+    """
+    if store.get("builtin"):
+        raise StoreError(
+            "builtin_store", "the app writes this built-in store; it cannot be changed"
+        )
+
+
 class ManageWriterComponent:
     """The ``ManageWriter`` of the app. Register it as a component."""
 
@@ -655,6 +667,7 @@ class ManageWriterComponent:
         service = self._knowledge_service()
         service.check_store_fields(name, size_limit)
         current = await service.store(store_id)
+        _refuse_builtin_store(current)
         new = {
             "name": current["name"] if name is None else name,
             "description": (
@@ -683,6 +696,7 @@ class ManageWriterComponent:
         """The whole new text of a file, against the version that was read."""
         service = self._knowledge_service()
         store = await service.store(store_id)
+        _refuse_builtin_store(store)
         current = await service.file_state(store_id, path)
         if current is not None and current["kind"] != "file":
             raise StoreError(

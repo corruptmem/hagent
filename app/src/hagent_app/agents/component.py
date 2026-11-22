@@ -9,6 +9,7 @@ from aiohttp import web
 
 from hagent_app.agents.api import AgentsApi
 from hagent_app.agents.definition import AgentDefinition
+from hagent_app.agents.models import Agent
 from hagent_app.agents.prompts import PromptSettings
 from hagent_app.agents.service import AgentService
 from hagent_app.http.errors import ApiError
@@ -87,6 +88,10 @@ class AgentsComponent:
     def new_agent_defaults(self) -> dict[str, Any]:
         """The definition data of a new agent, as ``GET api/agents/defaults``."""
         return self._api.new_agent_defaults()
+
+    def agent_json(self, agent: Agent) -> dict[str, Any]:
+        """The JSON form of an agent, as ``GET api/agents/{id}``."""
+        return self._api.agent_json(agent)
 
     def routes(self) -> list[web.RouteDef]:
         """The routes for ``HttpServer.add_routes``."""

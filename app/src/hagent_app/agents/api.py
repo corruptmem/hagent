@@ -27,6 +27,7 @@ _STATUS = {
     "agent_not_found": 404,
     "version_not_found": 404,
     "name_conflict": 409,
+    "builtin_exists": 409,
     "version_conflict": 409,
     "private_store_in_use": 409,
     "definition_invalid": 422,
@@ -59,6 +60,7 @@ def agent_json(agent: Agent, settings: PromptSettings | None = None) -> dict[str
         ),
         "definition": agent.definition.to_data(),
         "builtin": agent.builtin,
+        "builtin_key": agent.builtin_key,
         "prompts": effective_prompts(agent.definition, settings),
     }
 
@@ -135,7 +137,8 @@ class AgentsApi:
         self._prompt_settings = prompt_settings
         self._cache_lifetimes = cache_lifetimes
 
-    def _agent_json(self, agent: Agent) -> dict[str, Any]:
+    def agent_json(self, agent: Agent) -> dict[str, Any]:
+        """The JSON form of an agent with the prompt levels of the settings."""
         return agent_json(agent, self._prompt_settings)
 
     def routes(self) -> list[web.RouteDef]:
@@ -282,12 +285,12 @@ class AgentsApi:
         """POST /api/agents."""
         body = _object(await read_json(request))
         agent = await self._service().create(_definition(body))
-        return web.json_response(self._agent_json(agent), status=201)
+        return web.json_response(self.agent_json(agent), status=201)
 
     async def get(self, request: web.Request) -> web.Response:
         """GET /api/agents/{id}."""
         agent = await self._service().get(request.match_info["agent_id"])
-        return web.json_response(self._agent_json(agent))
+        return web.json_response(self.agent_json(agent))
 
     async def update(self, request: web.Request) -> web.Response:
         """PUT /api/agents/{id}."""
@@ -297,7 +300,7 @@ class AgentsApi:
             _definition(body),
             _optional_int(body, "base_version"),
         )
-        return web.json_response(self._agent_json(agent))
+        return web.json_response(self.agent_json(agent))
 
     async def set_enabled(self, request: web.Request) -> web.Response:
         """PUT /api/agents/{id}/enabled."""
@@ -308,7 +311,7 @@ class AgentsApi:
         agent = await self._service().set_enabled(
             request.match_info["agent_id"], enabled
         )
-        return web.json_response(self._agent_json(agent))
+        return web.json_response(self.agent_json(agent))
 
     async def copy(self, request: web.Request) -> web.Response:
         """POST /api/agents/{id}/copy."""
@@ -317,7 +320,7 @@ class AgentsApi:
         if name is not None and not isinstance(name, str):
             raise ApiError(400, "invalid_body", "name must be a string")
         agent = await self._service().copy(request.match_info["agent_id"], name)
-        return web.json_response(self._agent_json(agent), status=201)
+        return web.json_response(self.agent_json(agent), status=201)
 
     async def delete(self, request: web.Request) -> web.Response:
         """DELETE /api/agents/{id}?private_store=keep|delete."""
@@ -357,7 +360,7 @@ class AgentsApi:
             int(request.match_info["version"]),
             _optional_int(body, "base_version"),
         )
-        return web.json_response(self._agent_json(agent))
+        return web.json_response(self.agent_json(agent))
 
 
 def store_choice(value: str | None) -> StoreChoice | None:
