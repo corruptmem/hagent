@@ -76,22 +76,22 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "inputs.entities": {
     label: "Input entities",
-    help: "Entities whose current states go into every invocation of the agent. Rule templates can read them too, also when the agent has no HA access. Type a name or an entity ID, then select it.",
+    help: "Entities whose current states go into every invocation of the agent. Rule templates can read them too, also when the agent has no HA access. Type a name or an entity ID, then select it. A change starts a new history epoch.",
     example: "sensor.<room>_temperature, binary_sensor.<room>_window",
   },
   "inputs.devices": {
     label: "Input devices",
-    help: "Devices whose entities go into every invocation of the agent, as input entities do. Type a device name, then select it.",
+    help: "Devices whose entities go into every invocation of the agent, as input entities do. Type a device name, then select it. A change starts a new history epoch.",
     example: "<device name>",
   },
   outputs: {
     label: "Output entities (the agent can set them)",
-    help: "Entities that the agent can set, with a tool call in a turn or with the writes of a rule. This works at every HA access level, also at none. Each call must use a service of the same domain as the entity, for example light.turn_on for a light. Indirect services such as script services are not permitted. An agent with outputs cannot use the parallel mode.",
+    help: "Entities that the agent can set, with a tool call in a turn or with the writes of a rule. This works at every HA access level, also at none. Each call must use a service of the same domain as the entity, for example light.turn_on for a light. Indirect services such as script services are not permitted. An agent with outputs cannot use the parallel mode. A change starts a new history epoch.",
     example: "light.<room>, climate.<room>",
   },
   "result.type": {
     label: "Result type",
-    help: "What the agent returns to the caller. none: no result. text: plain text. structured: a JSON object that matches the result schema.",
+    help: "What the agent returns to the caller. none: no result. text: plain text. structured: a JSON object that matches the result schema. A change starts a new history epoch.",
   },
   "result.schema": {
     label: "Result schema (JSON)",
@@ -113,7 +113,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "tools.manage": {
     label: "Let the agent read all hagent data",
-    help: "On: the agent can read the management data of the whole installation: every agent, its rules, history and cost, all knowledge stores, the audit log, approvals, the settings (with the API keys masked) and the HA catalogue. The HA access level does not limit these tools. Turn it on only for an agent that manages other agents.",
+    help: "On: the agent can read the management data of the whole installation: every agent, its rules, history and cost, all knowledge stores, the audit log, approvals, the settings (with the API keys masked) and the HA catalogue. The HA access level does not limit these tools. Turn it on only for an agent that manages other agents. A change starts a new history epoch.",
   },
   "tools.ha.level": {
     label: "Home Assistant access",
@@ -121,46 +121,46 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "tools.ha.scope.all": {
     label: "All of Home Assistant",
-    help: "Only for read and control. On: the scope holds every entity. Off: the scope holds only the entities, devices, areas, floors, labels and domains below. The read and control levels need this box or at least one item in the lists. The app checks each tool call against the scope before it acts.",
+    help: "Only for read and control. On: the scope holds every entity. Off: the scope holds only the entities, devices, areas, floors, labels and domains below. The read and control levels need this box or at least one item in the lists. The app checks each tool call against the scope before it acts. A change starts a new history epoch.",
   },
   "tools.ha.scope.entities": {
     label: "Allowed entities",
-    help: "Entities in the scope. Only for read and control.",
+    help: "Entities in the scope. Only for read and control. A change starts a new history epoch.",
     example: "light.<room>, sensor.<room>_temperature",
   },
   "tools.ha.scope.devices": {
     label: "Allowed devices",
-    help: "Devices in the scope: each entity of each device. Only for read and control. Type a device name, then select it.",
+    help: "Devices in the scope: each entity of each device. Only for read and control. Type a device name, then select it. A change starts a new history epoch.",
     example: "<device name>",
   },
   "tools.ha.scope.areas": {
     label: "Allowed areas",
-    help: "Areas in the scope: each entity in each area. Only for read and control. When you move an entity to another area, the scope changes too. HA then gets a notification if the scope grows.",
+    help: "Areas in the scope: each entity in each area. Only for read and control. When you move an entity to another area, the scope changes too. HA then gets a notification if the scope grows. A change starts a new history epoch.",
     example: "kitchen, living_room",
   },
   "tools.ha.scope.floors": {
     label: "Allowed floors",
-    help: "Floors in the scope: each entity on each floor. Only for read and control.",
+    help: "Floors in the scope: each entity on each floor. Only for read and control. A change starts a new history epoch.",
     example: "ground_floor",
   },
   "tools.ha.scope.labels": {
     label: "Allowed labels",
-    help: "HA labels in the scope: each entity with the label. Only for read and control. A label is a quick way to give an agent a set of entities.",
+    help: "HA labels in the scope: each entity with the label. Only for read and control. A label is a quick way to give an agent a set of entities. A change starts a new history epoch.",
     example: "<label>, climate_control",
   },
   "tools.ha.scope.domains": {
     label: "Allowed domains",
-    help: "Domains in the scope: each entity of the domain. Only for read and control.",
+    help: "Domains in the scope: each entity of the domain. Only for read and control. A change starts a new history epoch.",
     example: "light, sensor",
   },
   "tools.ha.services": {
     label: "Allowed services (control access only)",
-    help: "The services that the agent can call. Only for control. Empty: each service that a target in the scope accepts, except the indirect services. Indirect services can run other actions, for example script and automation services. Name each one exactly: a wildcard such as script.* does not permit them.",
+    help: "The services that the agent can call. Only for control. Empty: each service that a target in the scope accepts, except the indirect services. Indirect services can run other actions, for example script and automation services. Name each one exactly: a wildcard such as script.* does not permit them. A change starts a new history epoch.",
     example: "light.turn_on, climate.set_temperature, script.<name>",
   },
   knowledge: {
     label: "Attached stores",
-    help: 'The knowledge stores that the agent can use, with the access and the MAIN.md setting of each. The private store of the agent stays attached with read_write access. A change of access or of "Include MAIN.md in every turn" starts a new history epoch.',
+    help: 'The knowledge stores that the agent can use, with the access and the MAIN.md setting of each. The private store of the agent stays attached with read_write access. When you attach or remove a store, or change its access or "Include MAIN.md in every turn", a new history epoch starts.',
   },
   "retrieval.mode": {
     label: "Automatic search before a turn",
@@ -319,7 +319,7 @@ export const KNOWLEDGE_EDITOR = {
 export const SETTINGS_FIELDS: Record<string, FieldText> = {
   installation_daily_budget_usd: {
     label: "Installation budget (USD per day)",
-    help: "The maximum cost of all agents together in one day, also of costs that belong to no agent, for example document embeddings. When it is spent, agent turns stop and return their fallback result until the next day. Rules continue. Empty: the value of the app options.",
+    help: "The maximum cost of all agents together in one day. It also counts costs that belong to no agent, for example document embeddings. When it is spent, agent turns stop and return their fallback result until the next day. Rules continue. Empty: the value of the app options.",
   },
   agent_daily_budget_usd: {
     label: "Default agent budget (USD per day)",
@@ -328,7 +328,7 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   "approvals.approvers": {
     label: "",
     name: "Approvers",
-    help: "Select the HA users who can accept or reject a tool call that needs approval. Each approver gets a notification on their phones, with Accept and Reject actions.",
+    help: "Select the HA users who can accept or reject a tool call that needs approval. Each approver gets a phone notification with Accept and Reject actions. A request from the Chat tab goes to the chat, not to the phones.",
   },
   "approvals.other": {
     label: "Other user IDs",
@@ -354,12 +354,12 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   },
   genai_prices_auto_update: {
     label: "Update the genai-prices data from GitHub once an hour",
-    help: "On: the app downloads new prices from the genai-prices project each hour. Off: the app uses the prices that came with it, and the OpenRouter price list.",
+    help: "On: the app downloads the newest price data of the genai-prices project from GitHub each hour. Off: the app uses the genai-prices data that came with it. In both cases, the daily OpenRouter price list and your overrides also apply.",
   },
   decision_models: {
     label: "",
     name: "Decision models",
-    help: "Decision models that the providers offer and the built-in list does not hold. The decision model list of the agent form shows them.",
+    help: "Decision models that the providers offer and the built-in list does not hold. The app adds them to its list of decision models. The agent form does not check the decision model of an agent against this list.",
     example: "openrouter · typesafe/jev-1.14",
   },
   review_prompt: {
@@ -661,7 +661,7 @@ export const TERMS = {
   },
   "rule.trial_agreement": {
     name: "Trial agreement",
-    text: "In a trial, the app also runs an agent turn on a sample of live matches, and compares its result with the rule result. The trial agent turn writes nothing. The agreement is the part of the compared results that agreed.",
+    text: "In a trial, the app also runs an agent turn on a sample of live matches. It compares that result with the rule result. The trial agent turn writes nothing. The agreement is the part of the compared results that agreed.",
   },
   "backtest.status": {
     name: "Status",
@@ -685,7 +685,7 @@ export const TERMS = {
   },
   "change.previous": {
     name: "Previous version",
-    text: "For an admin change, the app saves the item before the change, so that you can restore it in HA.",
+    text: "For an admin change, the app saves the item before the change. Use it to restore the item in HA.",
   },
   "schedule.kind": {
     name: "Kind",
@@ -693,7 +693,7 @@ export const TERMS = {
   },
   "permissions.reason": {
     name: "Reason",
-    text: "Why the scope check denied the call, for example an entity outside the scope or a service that the scope does not permit.",
+    text: "Why the scope check denied the call. Examples: an entity outside the scope, or a service that the scope does not permit.",
   },
   "knowledge.access": {
     name: "Access",
@@ -701,7 +701,7 @@ export const TERMS = {
   },
   "knowledge.inject_main": {
     name: "Include MAIN.md in every turn",
-    text: "On: MAIN.md of the store goes into the base prompt when a history epoch starts, so each turn of the epoch has it. A later edit reaches the agent as a short update entry until the next epoch. On by default for the private store, off for shared stores.",
+    text: "On: MAIN.md of the store goes into the base prompt when a history epoch starts. Each turn of the epoch has it. A later edit reaches the agent as a short update entry until the next epoch. On by default for the private store, off for shared stores.",
   },
   "store.kind": {
     name: "Kind",
@@ -714,3 +714,39 @@ export const TERMS = {
 } satisfies Record<string, TermText>;
 
 export type TermId = keyof typeof TERMS;
+
+// ------------------------------------------------------------------ notes
+
+/**
+ * Other explanations in the screens: notes below actions, and the parts of
+ * a text that name a value. Error messages and the questions of
+ * confirmation dialogs stay in their components.
+ */
+export const NOTES = {
+  chatComposer:
+    "The agent answers with its own tools and scopes. A call that needs approval waits here for an approver. Ctrl+Enter sends.",
+  chatActions:
+    "A review runs the review prompt of the agent now. A compaction starts a new history epoch: the summary model replaces the history with a summary, and keeps the latest conversation messages in full. Both count against the budget of the agent.",
+  resetKeep:
+    "The private store always stays attached. The reset never deletes a store or its items.",
+  resetRules:
+    "The reset keeps the rules unless you select this. A version restore does not turn rules on again. Turn them on in Inspect, Rules.",
+  settingsUndo:
+    "The reset is a settings change. Undo it with the Undo action in the settings history below.",
+  embeddingReset:
+    "Search then uses keywords only. Choose the model again to undo it.",
+  embeddingSends: (provider: string) =>
+    `With this model, the app sends text to ${provider}: the text of documents and files in all stores, the agent history and the names of HA entities. The provider charges for it.`,
+  embeddingReindex:
+    "A change of model starts a full re-index in the background. Search uses keywords for texts that wait for a new vector.",
+  notifyPlaceholder: "Empty: the phones of the person of this user",
+  promptOwn: "Own text.",
+  promptInherited: (source: string) =>
+    `Not set: the text comes from ${source}.`,
+  promptLevels: {
+    agent: "the agent definition",
+    settings: "the installation settings",
+    default: "the built-in default",
+  },
+  promptNextLevel: "the next level",
+} as const;

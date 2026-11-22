@@ -40,7 +40,7 @@ import {
 import { Checkbox, Field, PromptField } from "../components/fields";
 import { fieldProps, helpContent, helpId } from "../components/helpProps";
 import { HelpText, Intro } from "../components/helpText";
-import { SETTINGS_FIELDS, SETTINGS_SECTIONS as SECTION } from "../help";
+import { NOTES, SETTINGS_FIELDS, SETTINGS_SECTIONS as SECTION } from "../help";
 import {
   Card,
   Dialog,
@@ -216,8 +216,7 @@ function formatSetting(path: string, value: unknown): string | undefined {
   return undefined;
 }
 
-const UNDO_NOTE =
-  "The reset is a settings change. Undo it with the Undo action in the settings history below.";
+const UNDO_NOTE = NOTES.settingsUndo;
 
 /**
  * The defaults context of the settings screen. A field reset sends `null`
@@ -528,7 +527,7 @@ function EmbeddingForm({
           await save.mutateAsync(null);
         },
         format: formatSetting,
-        note: "Search then uses keywords only. Choose the model again to undo it.",
+        note: NOTES.embeddingReset,
         busy: save.isPending,
       }}
     >
@@ -618,15 +617,8 @@ function EmbeddingForm({
         </div>
         {changed ? (
           <div className="warning-box" role="note">
-            <p>
-              With this model, the app sends text to {PROVIDER_NAMES[provider]}:
-              the text of documents and files in all stores, the agent history
-              and the names of HA entities. The provider charges for it.
-            </p>
-            <p>
-              A change of model starts a full re-index in the background. Search
-              uses keywords for texts that wait for a new vector.
-            </p>
+            <p>{NOTES.embeddingSends(PROVIDER_NAMES[provider])}</p>
+            <p>{NOTES.embeddingReindex}</p>
           </div>
         ) : null}
         <ErrorMessage error={save.error} />
@@ -877,7 +869,7 @@ function Approvals({ data }: { data: SettingsResponse }) {
               id={`notify-${id}`}
               data-path="approvals.notify_services"
               aria-describedby={helpId("approvals.notify_services")}
-              placeholder="Empty: the phones of the person of this user"
+              placeholder={NOTES.notifyPlaceholder}
               value={services[id] ?? ""}
               onChange={(e) => {
                 setServices({ ...services, [id]: e.target.value });

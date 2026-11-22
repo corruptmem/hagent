@@ -9,6 +9,7 @@ import { PROVIDERS } from "../api/types";
 import { ModifiedMark } from "./defaults";
 import { useDefault } from "./defaultsContext";
 import { helpId } from "./helpProps";
+import { NOTES } from "../help";
 
 /** "Default: <value>." with one full stop, also when the value ends with one. */
 function defaultSentence(text: string): string {
@@ -394,11 +395,7 @@ export function ModelField({
   );
 }
 
-const LEVEL_NAMES: Record<PromptLevel, string> = {
-  agent: "the agent definition",
-  settings: "the installation settings",
-  default: "the built-in default",
-};
+const LEVEL_NAMES: Record<PromptLevel, string> = NOTES.promptLevels;
 
 /**
  * A prompt text that replaces an inherited text (task-26). `null` means
@@ -414,7 +411,9 @@ export function PromptField({
   disabled = false,
 }: Common<string | null> & { inherited: EffectivePrompt | undefined }) {
   const own = value !== null;
-  const source = inherited ? LEVEL_NAMES[inherited.level] : "the next level";
+  const source = inherited
+    ? LEVEL_NAMES[inherited.level]
+    : NOTES.promptNextLevel;
   return (
     <>
       <textarea
@@ -431,7 +430,7 @@ export function PromptField({
       />
       <div className="row">
         <small id={`${path}-source`} className="muted">
-          {own ? "Own text." : `Not set: the text comes from ${source}.`}
+          {own ? NOTES.promptOwn : NOTES.promptInherited(source)}
         </small>
         {own ? (
           <button
