@@ -422,6 +422,21 @@ export function DefinitionForm({
               onChange={set("tool_results.threshold_chars")}
             />
           </Field>
+          <Field
+            path="tool_results.retention_days"
+            {...t("tool_results.retention_days")}
+            issues={is("tool_results.retention_days")}
+          >
+            <OptionalNumberInput
+              path="tool_results.retention_days"
+              value={d.tool_results.retention_days}
+              step={1}
+              min={1}
+              max={365}
+              placeholder="Settings default"
+              onChange={set("tool_results.retention_days")}
+            />
+          </Field>
         </div>
         <Field
           path="tools.ha.level"

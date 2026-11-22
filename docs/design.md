@@ -1488,13 +1488,21 @@ result as a file and gives the model a summary.
 
 **Flow.** When a tool result is larger than the threshold, the runtime:
 
-1. Writes the full result as indented JSON to the result file. The workspace
-   quota and the path rules of section 13.5 apply.
+1. Applies the retention rule (see below), then writes the full result as
+   indented JSON to the result file. The file is ASCII only: JSON escapes
+   each control and non-ASCII character. The workspace quota and the path
+   rules of section 13.5 apply.
 2. Asks the summary model of the definition (`models.summary`, else
    `models.chat`) for a summary.
 3. Gives the model a header and the summary. The runtime writes the header
    itself: the file path, the size and the structure (keys, rows, columns).
-   The summary model cannot change the header.
+   Each key from the data is quoted with JSON rules and clipped to 40
+   characters, so a key cannot add a line or a fake runtime note to the
+   header. The summary goes between two lines with a random marker, which
+   the header names. The summary model cannot change the header.
+
+A failed tool call (`ok: false`) gets no summary call. The header keeps its
+error code, and the model gets the start and the end of the result.
 
 A test invocation (dry run) writes no result file. The model then gets the
 summary or the preview, and the header says that no file exists.
@@ -1513,8 +1521,26 @@ The summary model reads at most `tool_summary_input_chars` of the result
 `tool_summary_max_chars` (default 2,000). The model gets no tools.
 
 **Cost.** The summary call goes through the meter. It counts against the
-budget of the agent. The provider call record has the purpose
-`tool_summary`, so the trace and the cost screens show it.
+daily budget of the agent. The provider call record has the purpose
+`tool_summary`, so the trace and the cost screens show it. The summary run
+also adds its tokens to the usage of the turn, so it counts toward
+`budget.max_tokens`. Before the call, the runtime estimates the tokens of
+the call. If the turn has no room for them, it writes the structural
+summary instead. The `max_tokens` model setting caps the output of the
+summary model (`tool_summary_max_chars` / 3 + 200 tokens).
+
+**Data flow.** The summary model can use another provider than the chat
+model. Each large tool result then goes to that provider too.
+
+**Retention.** Before each write, the runtime deletes the result folders of
+other turns that are older than `tool_results.retention_days` of the
+definition, else the `tool_result_retention_days` setting (default 7). It
+then deletes the oldest result folders until the result files and the new
+file fit in `tool_result_quota_share` of the workspace quota (an app
+option, default 0.25). A result file larger than that share is not written:
+the model gets the cut result with the reason `result_share`. The rule
+never deletes other workspace files, so the result files cannot fill the
+space that the agent needs for its own files.
 
 **Fallbacks.**
 
@@ -1531,8 +1557,12 @@ threshold. `null` uses the `tool_result_threshold_chars` setting (default
 4,000). The hard limit caps the threshold. With summaries off, each call
 works as with the result mode `full`.
 
-**Result mode.** Each model tool has the optional argument `result_mode`.
-The runtime removes it before the tool executor gets the call. The values:
+**Result mode.** Each model tool with a plain object schema has the
+optional argument `result_mode`. A tool schema with `oneOf`, `anyOf` or a
+similar combiner does not get it, because an added property could
+contradict its branches. The runtime removes the argument before the tool
+executor gets the call. The tool call record stores the arguments that the
+executor received, and the compaction record holds the mode. The values:
 
 - `auto` (default): follow the definition.
 - `full`: the result as it is, up to the hard limit. A larger result goes

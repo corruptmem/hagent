@@ -131,6 +131,10 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Summary threshold (characters)",
     help: "A tool result larger than this many characters gets a summary and a workspace file. Empty: the default threshold of the settings. The hard limit of the app options (8,000 characters by default) caps it. 500 to 1,000,000.",
   },
+  "tool_results.retention_days": {
+    label: "Keep result files (days)",
+    help: "The app deletes the result files of large tool results (tool-results/ in the workspace) after this many days. It also deletes the oldest result files when they would use more than a quarter of the workspace quota. Your own workspace files are never deleted. Empty: the default of the settings. 1 to 365.",
+  },
   "tools.ha.level": {
     label: "Home Assistant access",
     help: "none: no HA tools. The agent sees only its inputs, and can set its outputs. read: read the states, history and statistics of the entities in the scope, and find entities by description. control: read, and call services on the entities in the scope. admin: full access to all of HA, also changes to automations, scripts, helpers, scenes and dashboards. admin has no scope, because an automation runs with full rights. A change starts a new history epoch.",
@@ -344,6 +348,10 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   tool_result_threshold_chars: {
     label: "Default summary threshold (characters)",
     help: "The summary threshold of each agent whose definition sets none. A tool result larger than this gets a summary, and the full result goes to a file in the workspace of the agent. The hard limit of the app options caps it. Empty: 4,000 characters.",
+  },
+  tool_result_retention_days: {
+    label: "Default retention of result files (days)",
+    help: "The app deletes the result files of large tool results after this many days, for each agent whose definition sets no value. The result files of an agent also never use more than a quarter of its workspace quota. Empty: 7 days.",
   },
   workspace_max_entries: {
     label: "Workspace entry limit",
