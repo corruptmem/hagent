@@ -2,11 +2,13 @@ import { useQuery } from "@tanstack/react-query";
 import { ExplainedHeader } from "../../components/Explain";
 import { Intro } from "../../components/helpText";
 import { schedulesQuery } from "../../api/queries";
-import type { ReviewSchedule, ScheduleItem } from "../../api/types";
+import type { ScheduleItem } from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { AgentLink, AgentSelect, Json } from "./common";
 import { useAgentFilter } from "./scope";
 import { useAgentNames, when } from "./format";
+import { ReviewBrief } from "./reviews";
+import { nextReview, reviewSchedule } from "./reviewText";
 import { EmptyState, Loading, TableWrap } from "../../components/ui";
 
 function lastActivity(item: ScheduleItem): string {
@@ -18,37 +20,6 @@ function lastActivity(item: ScheduleItem): string {
   return event
     ? `${when(event.received_at)}: ${event.outcome} (${event.entity_id ?? event.event_type})`
     : "never";
-}
-
-/** A duration in seconds as hours or days, for the review intervals. */
-function duration(seconds: number | undefined): string {
-  if (seconds === undefined) return "?";
-  if (seconds % 86400 === 0) return `${seconds / 86400} d`;
-  if (seconds % 3600 === 0) return `${seconds / 3600} h`;
-  return `${Math.round(seconds / 60)} min`;
-}
-
-/** The review schedule of an agent as a short text. */
-function reviewSchedule(r: ReviewSchedule): string {
-  if (!r.enabled) return "off";
-  if (r.mode === "cron") return `cron ${r.cron ?? ""}`;
-  return (
-    `flexible: every ${duration(r.default_interval_seconds)}` +
-    ` (agent can set ${duration(r.min_interval_seconds)} to ` +
-    `${duration(r.max_interval_seconds)})`
-  );
-}
-
-/** The next review time, with the reason in mode flexible. */
-function nextReview(r: ReviewSchedule): string {
-  if (!r.next_review_at) return "none";
-  const reason =
-    r.reason === "agent"
-      ? " (set by the agent)"
-      : r.reason === "default"
-        ? " (default interval)"
-        : "";
-  return `${when(r.next_review_at)}${reason}`;
 }
 
 /** The schedules and subscriptions, and when each one last ran. */
@@ -119,16 +90,7 @@ export function Schedules() {
                     <td>{reviewSchedule(r)}</td>
                     <td>{nextReview(r)}</td>
                     <td>
-                      {r.brief ? (
-                        <>
-                          {r.brief.note ? <div>{r.brief.note}</div> : null}
-                          {r.brief.data !== undefined ? (
-                            <Json value={r.brief.data} />
-                          ) : null}
-                        </>
-                      ) : (
-                        "none"
-                      )}
+                      <ReviewBrief review={r} />
                     </td>
                   </tr>
                 ))}

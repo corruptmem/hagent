@@ -12,6 +12,7 @@ import type {
   ResultType,
   RetrievalMode,
   ReviewMode,
+  ReviewSchedule,
   StoreRef,
   ValidationIssue,
 } from "../api/types";
@@ -28,6 +29,8 @@ import {
   TextInput,
 } from "./fields";
 import { FormSection } from "./defaults";
+import { ReviewBrief } from "../screens/inspect/reviews";
+import { nextReview, reviewSchedule } from "../screens/inspect/reviewText";
 import { fieldProps, helpId } from "./helpProps";
 import {
   DEFINITION_FIELDS,
@@ -223,6 +226,8 @@ interface DefinitionFormProps {
   onJsonValidity: (path: string, valid: boolean) => void;
   /** The prompt texts that apply when the definition sets none. */
   inheritedPrompts?: Prompts | undefined;
+  /** The saved review schedule and next review of the agent (task-43). */
+  nextReview?: ReviewSchedule | undefined;
 }
 
 /** The help module entry of a definition field. */
@@ -243,6 +248,7 @@ export function DefinitionForm({
   cacheLifetimes,
   onJsonValidity,
   inheritedPrompts,
+  nextReview: saved,
 }: DefinitionFormProps) {
   const set = (path: string) => (value: unknown) => {
     onChange(setPath(d, path, value));
@@ -969,6 +975,22 @@ export function DefinitionForm({
             </Field>
           ))}
         </div>
+        {saved ? (
+          <dl className="review-status" aria-label="Saved review schedule">
+            <dt>Saved schedule</dt>
+            <dd>{reviewSchedule(saved)}</dd>
+            <dt>Next review</dt>
+            <dd>{nextReview(saved)}</dd>
+            {saved.mode === "flexible" ? (
+              <>
+                <dt>Brief</dt>
+                <dd>
+                  <ReviewBrief review={saved} />
+                </dd>
+              </>
+            ) : null}
+          </dl>
+        ) : null}
       </FormSection>
 
       <FormSection

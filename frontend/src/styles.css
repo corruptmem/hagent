@@ -1402,3 +1402,19 @@ summary {
 .chat-source-body {
   margin-top: var(--hg-space-2);
 }
+
+/* The saved review schedule in the definition editor (task-43). */
+dl.review-status {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.25rem 1rem;
+  margin: 0.5rem 0 0;
+}
+
+dl.review-status dt {
+  font-weight: 600;
+}
+
+dl.review-status dd {
+  margin: 0;
+}
