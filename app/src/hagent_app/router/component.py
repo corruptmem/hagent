@@ -726,6 +726,7 @@ class RouterComponent:
             raise
         except Exception as err:
             _LOG.exception("cannot run an agent turn for invocation %s", job.id)
+            self._turn_finished(job, None)
             return await self._fallback(
                 job,
                 "runtime_unavailable",
@@ -735,6 +736,7 @@ class RouterComponent:
                 rule_detail=rule_detail,
             )
         job.turn = turn
+        self._turn_finished(job, turn)
         if turn.ok:
             return await self._finish(
                 self._result(
@@ -758,6 +760,27 @@ class RouterComponent:
             rule_version=rule_version,
             rule_detail=rule_detail,
         )
+
+    def _turn_finished(self, job: _Job, turn: TurnResult | None) -> None:
+        """Tell the rule stage that the agent turn ended (design 10.9).
+
+        A stage with shadow rules starts them in its own tasks, so the
+        delivery of the result never waits. A dry run and a failed turn
+        start no shadow run.
+        """
+        hook = getattr(self.rules, "turn_finished", None)
+        if hook is None:
+            return
+        ok = turn is not None and turn.ok and not job.dry_run
+        try:
+            hook(
+                job.id,
+                ok=ok,
+                result=None if turn is None else turn.result,
+                turn_id=None if turn is None else turn.turn_id,
+            )
+        except Exception:
+            _LOG.exception("the rule stage failed after the turn of %s", job.id)
 
     def _turn_data(self, agent: Agent, request: InvocationRequest) -> dict[str, Any]:
         """The caller data of the turn.

@@ -163,3 +163,66 @@ def test_1140_adds_the_reasoning_effort_to_old_calls(tmp_path: Path) -> None:
         "SELECT reasoning_effort, reasoning_effort_sent FROM provider_calls"
     ).fetchone()
     assert tuple(row) == (None, 0)
+
+
+def test_1150_keeps_rules_versions_and_stats_and_allows_shadow(
+    tmp_path: Path,
+) -> None:
+    """Task-42: the rebuild of rules keeps every row and every reference."""
+    early = tmp_path / "early"
+    early.mkdir()
+    for item in default_source().iterdir():
+        if item.name.endswith(".sql") and int(item.name[:4]) < 1150:
+            _write(early, item.name, item.read_text())
+    conn = connect(tmp_path / "db.sqlite")
+    migrate(conn, early)
+    conn.execute(
+        "INSERT INTO agents (id, name, current_version, created_at, updated_at)"
+        " VALUES ('a', 'A', 1, 't', 't')"
+    )
+    for n, state in enumerate(("draft", "active", "off")):
+        rule = f"r{n}"
+        conn.execute(
+            "INSERT INTO rules (id, agent_id, position, state, current_version,"
+            " latest_version, created_at, updated_at) VALUES (?, 'a', ?, ?, 1, 1,"
+            " 't', 't')",
+            (rule, n, state),
+        )
+        conn.execute(
+            "INSERT INTO rule_versions (rule_id, version, spec, created_at)"
+            " VALUES (?, 1, '{}', 't')",
+            (rule,),
+        )
+        conn.execute(
+            "INSERT INTO rule_stats (rule_id, version, matched, last_decline)"
+            " VALUES (?, 1, ?, 'why')",
+            (rule, n + 1),
+        )
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute("UPDATE rules SET state = 'shadow' WHERE id = 'r0'")
+    assert migrate(conn)[0] == 1150
+    states = dict(conn.execute("SELECT id, state FROM rules").fetchall())
+    assert states == {"r0": "draft", "r1": "active", "r2": "off"}
+    stats = conn.execute(
+        "SELECT rule_id, matched, last_decline FROM rule_stats ORDER BY rule_id"
+    ).fetchall()
+    assert [tuple(r) for r in stats] == [
+        ("r0", 1, "why"),
+        ("r1", 2, "why"),
+        ("r2", 3, "why"),
+    ]
+    assert conn.execute("SELECT COUNT(*) FROM rule_versions").fetchone()[0] == 3
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    conn.execute("UPDATE rules SET state = 'shadow' WHERE id = 'r0'")
+    # The references still hold after the rebuild.
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute(
+            "INSERT INTO rule_versions (rule_id, version, spec, created_at)"
+            " VALUES ('missing', 1, '{}', 't')"
+        )
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute("INSERT INTO rule_stats (rule_id, version) VALUES ('r0', 9)")
+    columns = {r[1] for r in conn.execute("PRAGMA table_info(rule_backtests)")}
+    assert "answered" in columns
+    columns = {r[1] for r in conn.execute("PRAGMA table_info(rule_backtest_cases)")}
+    assert "seen" in columns

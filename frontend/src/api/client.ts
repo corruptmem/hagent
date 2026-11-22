@@ -17,10 +17,12 @@ import type {
   InvocationFilters,
   InvocationListItem,
   Permissions,
+  RuleCoverage,
   RuleDetail,
   RuleState,
   RuleSummary,
   Schedules,
+  ShadowRun,
   Trace,
   Trial,
   AgentDefinition,
@@ -409,6 +411,16 @@ export const api = {
       "GET",
       `${rulesPath(agentId, ruleId)}/trials`,
     ).then((r) => r.trials),
+  listShadowRuns: (agentId: string, ruleId: string) =>
+    request<{ shadow_runs: ShadowRun[] }>(
+      "GET",
+      `${rulesPath(agentId, ruleId)}/shadow-runs`,
+    ).then((r) => r.shadow_runs),
+  getRuleCoverage: (agentId: string, days = 7) =>
+    request<RuleCoverage>(
+      "GET",
+      `${rulesPath(agentId)}/coverage?days=${String(days)}`,
+    ),
 
   // Approvals
   approvals: (status?: string, agentId?: string) =>

@@ -16,7 +16,8 @@ Versions (design section 10.6):
 
 - ``create`` writes version 1. ``update`` writes the next version. A new
   version starts in the state ``draft`` and becomes the current version.
-- ``set_enabled`` sets ``active`` or ``off``. It does not add a version.
+- ``set_enabled`` sets ``active`` or ``off``. ``set_state`` also sets
+  ``shadow`` (design 10.9). Neither adds a version.
 - ``rollback`` makes an older version the current version. Its statistics
   continue. The state does not change.
 """
@@ -28,8 +29,8 @@ import sqlite3
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
-from typing import Any
+from datetime import UTC, datetime, timedelta
+from typing import Any, Literal
 
 from hagent_app.providers.prices import from_pusd
 from hagent_app.storage import Database, transaction
@@ -37,6 +38,11 @@ from hagent_app.tools.base import ToolUnavailableError
 from hagent_app.tools.stores import Guard, StateKind, StoreError
 
 _COUNTERS = ("matched", "answered", "declined", "cache_hits", "errors")
+
+type RuleState = Literal["active", "shadow", "off"]
+RULE_STATES: tuple[RuleState, ...] = ("active", "shadow", "off")
+# The most rules in the state shadow for one agent (design 10.9).
+MAX_SHADOW_RULES = 10
 
 
 def _now() -> str:
@@ -206,6 +212,49 @@ class RuleStore:
 
         await self._database().run(run)
 
+    async def set_state(
+        self,
+        agent_id: str,
+        rule_id: str,
+        state: RuleState,
+        *,
+        guard: Guard | None = None,
+    ) -> dict[str, Any]:
+        """Set the state ``active``, ``shadow`` or ``off`` (design 10.9)."""
+        if state not in RULE_STATES:
+            raise StoreError("invalid_state", "state is active, shadow or off")
+
+        def run(conn: sqlite3.Connection) -> dict[str, Any]:
+            with transaction(conn):
+                if guard is not None:
+                    guard(conn)
+                row = _own(conn, agent_id, rule_id)
+                if state == "shadow" and row["state"] != "shadow":
+                    count = conn.execute(
+                        "SELECT COUNT(*) FROM rules WHERE agent_id = ?"
+                        " AND deleted_at IS NULL AND state = 'shadow'",
+                        (agent_id,),
+                    ).fetchone()[0]
+                    if count >= MAX_SHADOW_RULES:
+                        raise StoreError(
+                            "too_many_shadow_rules",
+                            f"an agent can have at most {MAX_SHADOW_RULES}"
+                            " shadow rules; set one to off or active first",
+                        )
+                conn.execute(
+                    "UPDATE rules SET state = ?, updated_at = ?"
+                    " WHERE id = ? AND agent_id = ?",
+                    (state, _now(), rule_id, agent_id),
+                )
+            return {
+                "id": rule_id,
+                "version": row["current_version"],
+                "state": state,
+                "previous_state": row["state"],
+            }
+
+        return await self._database().run(run)
+
     async def delete(
         self,
         agent_id: str,
@@ -344,19 +393,93 @@ class RuleStore:
 
     async def active_rules(self, agent_id: str) -> list[ActiveRule]:
         """The active rules of the agent, in order, with the current spec."""
+        return await self._rules_in(agent_id, "active")
 
+    async def shadow_rules(self, agent_id: str) -> list[ActiveRule]:
+        """The shadow rules of the agent, in order (design 10.9).
+
+        The rule stage never reads them: they never answer.
+        """
+        return await self._rules_in(agent_id, "shadow")
+
+    async def _rules_in(self, agent_id: str, state: str) -> list[ActiveRule]:
         def run(conn: sqlite3.Connection) -> list[ActiveRule]:
             rows = conn.execute(
                 "SELECT r.id, r.current_version, r.position, v.spec FROM rules r"
                 " JOIN rule_versions v"
                 " ON v.rule_id = r.id AND v.version = r.current_version"
                 " WHERE r.agent_id = ? AND r.deleted_at IS NULL"
-                " AND r.state = 'active' ORDER BY r.position",
-                (agent_id,),
+                " AND r.state = ? ORDER BY r.position",
+                (agent_id, state),
             ).fetchall()
             return [
                 ActiveRule(r[0], int(r[1]), int(r[2]), json.loads(r[3])) for r in rows
             ]
+
+        return await self._database().run(run)
+
+    async def coverage(self, agent_id: str, days: int) -> dict[str, Any]:
+        """The share of the agent's invocations that rules answered.
+
+        The count includes the invocations of the last ``days`` days that
+        ran (``path`` is set), that are not dry runs, and whose source a
+        rule can answer (not review, Assist, chat or test). ``by_source``
+        splits the count by source, so that the scheduled invocations
+        (source ``schedule``) show on their own. ``rules`` lists each rule
+        that answered or declined an invocation in the period.
+        """
+        since = (datetime.now(UTC) - timedelta(days=days)).isoformat()
+        # Imported here: the router imports the rules package.
+        from hagent_app.router.models import NO_RULE_SOURCES  # noqa: PLC0415
+
+        skip = json.dumps(sorted(NO_RULE_SOURCES))
+
+        def run(conn: sqlite3.Connection) -> dict[str, Any]:
+            where = (
+                " FROM invocations WHERE agent_id = ? AND dry_run = 0"
+                " AND created_at >= ? AND path IS NOT NULL"
+                " AND source NOT IN (SELECT value FROM json_each(?))"
+            )
+            args = (agent_id, since, skip)
+            by_source = conn.execute(
+                "SELECT source, COUNT(*), SUM(path = 'rule')"
+                + where
+                + " GROUP BY source ORDER BY source",
+                args,
+            ).fetchall()
+            per_rule = conn.execute(
+                "SELECT rule_id, SUM(path = 'rule'), SUM(path != 'rule')"
+                + where
+                + " AND rule_id IS NOT NULL GROUP BY rule_id ORDER BY rule_id",
+                args,
+            ).fetchall()
+            total = sum(int(r[1]) for r in by_source)
+            answered = sum(int(r[2] or 0) for r in by_source)
+            return {
+                "days": days,
+                "since": since,
+                "invocations": total,
+                "answered_by_rules": answered,
+                "share": None if total == 0 else answered / total,
+                "by_source": [
+                    {
+                        "source": r[0],
+                        "invocations": int(r[1]),
+                        "answered_by_rules": int(r[2] or 0),
+                        "share": int(r[2] or 0) / int(r[1]),
+                    }
+                    for r in by_source
+                ],
+                "rules": [
+                    {
+                        "rule_id": r[0],
+                        "answered": int(r[1] or 0),
+                        "not_answered": int(r[2] or 0),
+                        "share": None if total == 0 else int(r[1] or 0) / total,
+                    }
+                    for r in per_rule
+                ],
+            }
 
         return await self._database().run(run)
 
@@ -508,6 +631,49 @@ class AgentStateStores:
         result: dict[str, Any] = await self.backtests.backtest_rule(
             agent, rule_id, options
         )
+        return result
+
+    async def set_rule_state(
+        self,
+        agent_id: str,
+        rule_id: str,
+        state: RuleState,
+        *,
+        guard: Guard | None = None,
+    ) -> dict[str, Any]:
+        """Set the state of one of the agent's rules (design 10.9).
+
+        It sends the ``rules`` change event ``updated``, as the rules API
+        does (task-42 review L5).
+        """
+        result: dict[str, Any] = await self._store("rule").set_state(
+            agent_id, rule_id, state, guard=guard
+        )
+        publish = getattr(self.backtests, "publish", None)
+        if publish is not None:
+            publish(
+                "updated",
+                rule_id,
+                {"agent_id": agent_id, "version": result.get("version")},
+            )
+        return result
+
+    async def invocation_owner(self, invocation_id: str) -> str | None:
+        """The agent of an invocation, or ``None``."""
+        if self.backtests is None:
+            msg = "template tests are not available yet"
+            raise ToolUnavailableError(msg)
+        owner: str | None = await self.backtests.invocation_owner(invocation_id)
+        return owner
+
+    async def test_template(
+        self, agent: Any, options: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """Render one rule template for the agent. It writes nothing."""
+        if self.backtests is None:
+            msg = "template tests are not available yet"
+            raise ToolUnavailableError(msg)
+        result: dict[str, Any] = await self.backtests.test_template(agent, options)
         return result
 
 
