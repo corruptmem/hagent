@@ -1827,34 +1827,69 @@ data that the agent writes for its next review.
   plus the default interval. The reason is `default`, and the brief is
   empty.
 - The agent can move its next review with `self.set_next_review`. It gives
-  a delay or a time, and an optional note and data. The minimum and the
-  maximum count from now. Outside them, the tool moves the time to the
-  nearest bound (`clamp`, the default) or fails (`refuse`). The result
-  says which bound applied. The reason is then `agent`.
+  a delay or a time, and an optional note and data. The earliest time is
+  now plus the minimum. The latest time is now plus the maximum, and never
+  later than the last review plus the maximum. Outside the bounds, the
+  tool moves the time to the nearest bound (`clamp`, the default) or fails
+  (`refuse`). The result says which bound applied. The reason is then
+  `agent`.
 - `self.get_next_review` returns the review schedule, the next review time,
-  its reason and its brief.
+  its reason, its brief, the last review time and the latest time.
 
-Each review consumes the pending next review: the scheduled review, a
-review after a change of instructions, a manual review from the chat
-screen, and an extra review of the `self` tools. The router calls a
-scheduler hook before each review turn and waits for it. The hook gives
-the brief to the review turn and sets the next review to now plus the
+**Guarantee.** The last review time is the time of the last review that
+fired, started, or was skipped as missed. A new pending next review counts
+it from its creation. The agent cannot move its next review past the last
+review plus the maximum interval. Thus the runtime fires a review at least
+once in each maximum interval while the app runs. If the app is stopped,
+the missed-run policy below applies.
+
+The scheduled review fires at its due time. The fire sets the next review
+to now plus the default interval at once, so a review that the router
+refuses (for example, the agent is off) still sets the next review. The
+brief stays in the pending next review until a review turn starts.
+
+The router calls a scheduler hook before each review turn and waits for
+it: the scheduled review, a review after a change of instructions, a
+manual review from the chat screen, and an extra review of the `self`
+tools. The hook gives the brief to the review turn and clears it. For a
+review that the schedule fired, the due time stays as the fire set it. For
+each other review, the hook also sets the next review to now plus the
 default interval. Thus a `self.set_next_review` call in the same turn
-always comes after the reset, and it stays. A test invocation does not
-consume the pending next review. The scheduled review consumes it when it
-fires, so a review that the router refuses (for example, the agent is off)
-still sets the next review.
+always comes after the hook, and it stays. A test invocation does not run
+the hook. A refused or cancelled review does not run the hook, so its
+brief waits for the next review turn.
+
+The pending next review keeps the invocation ID of the turn that took the
+brief. The hook does nothing for the same invocation again, so a replay of
+the invocation after a restart takes nothing twice. The router writes the
+review data of the hook into the request of the invocation record, so
+Inspect shows the reason, the brief and the next review time of each
+review turn.
+
+**Extra reviews in mode flexible.** An extra review timer of the `self`
+tools (`review: true`) runs only if the last review is at least the
+minimum review interval ago. Otherwise the scheduler records
+`skipped_min_interval`. Thus extra reviews cannot get around the minimum.
+
+**Parallel reviews.** In concurrency mode `parallel`, two review turns can
+run at the same time. The hook of the second review then clears a
+`self.set_next_review` call that the first review made before. The other
+concurrency modes run one review at a time.
 
 The caller data of a review shows why the review runs. `review.reason` is
 `scheduled` (the default interval), `agent_set` (the agent set the time),
 `instructions_changed`, `manual` or `extra_review`. `review.brief` holds the
-brief, and `review.next_review_at` holds the new next review time.
+brief, with `written_by` to show that the agent itself wrote it.
+`review.next_review_at` holds the next review time.
 
 The table `review_next` (migration 1160) keeps the pending next review, so
 a restart keeps its time, reason and brief. A change of another definition
 field does not move it. A change of the intervals keeps an agent-set time
 inside the new bounds, and moves a default time to its base time plus the
-new default. A change to mode `cron`, or reviews off, deletes it.
+new default. A change never moves a due time that is already past: the
+fire or the missed-run policy handles it. A change to mode `cron`, or
+reviews off, deletes it. On start, the scheduler deletes the rows of
+agents that are not live.
 
 **Missed flexible reviews.** The missed-run policy of section 12 applies.
 If the app was stopped when the next review was due, the review runs once

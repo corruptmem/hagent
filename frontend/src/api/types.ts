@@ -776,6 +776,10 @@ export interface ReviewSchedule {
   /** default: the last review plus the default; agent: the agent set it. */
   reason?: "default" | "agent";
   set_at?: string;
+  /** The last review that fired, started or was skipped. */
+  last_review_at?: string;
+  /** The last review plus the maximum interval: no next review is later. */
+  latest_at?: string;
   brief?: { note?: string; data?: unknown } | null;
 }
 

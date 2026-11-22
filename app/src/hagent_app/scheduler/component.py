@@ -667,7 +667,9 @@ class SchedulerComponent:
         try:
             if agent is None:
                 return
-            if await self._too_soon(agent):
+            if await self._too_soon(agent) or (
+                source == "review" and self._review_too_soon(agent)
+            ):
                 await self._db.run(
                     lambda c: store.insert_run(
                         c,
@@ -701,6 +703,16 @@ class SchedulerComponent:
             if spec.get("type") == "timer":
                 self._drop_job(f"item:{item.id}")
                 await self._db.run(lambda c: store.delete_item(c, item.id))
+
+    def _review_too_soon(self, agent: Agent) -> bool:
+        """True if an extra review of a flexible agent comes less than the
+        minimum review interval after its last review of any source."""
+        review = agent.definition.review
+        pending = self._next.get(agent.id)
+        if not review.flexible or pending is None:
+            return False
+        gap = (self._clock() - _parse(pending.last_review_at)).total_seconds()
+        return gap < review.min_interval_seconds
 
     async def _too_soon(self, agent: Agent) -> bool:
         """True if the agent had a schedule run less than the minimum ago."""
@@ -774,30 +786,41 @@ class SchedulerComponent:
     async def _load_next_reviews(self) -> None:
         """Make ``review_next`` match the definitions on start.
 
-        A due time in the past stays: the catch-up applies the missed-run
-        policy to it.
+        A row of an agent that is not live goes. A due time in the past
+        stays: the catch-up applies the missed-run policy to it.
         """
-        self._next = {}
+        rows = await self._db.run(store.list_next_reviews)
+        self._next = {r.agent_id: r for r in rows if r.agent_id in self._agents}
+        gone = [r.agent_id for r in rows if r.agent_id not in self._agents]
+
+        def delete(conn: Any) -> None:
+            for agent_id in gone:
+                store.delete_next_review(conn, agent_id)
+
+        if gone:
+            await self._db.run(delete)
         for agent in self._agents.values():
             await self._sync_next_review(agent, floor=None)
 
     async def _sync_next_review(self, agent: Agent, *, floor: datetime | None) -> None:
         """Keep the pending next review of the agent within its definition.
 
-        Not mode ``flexible`` (or reviews off): delete the row. No row:
-        the next review is due now plus the default interval. A row with
-        the reason ``default`` is due at its base time plus the default
-        interval. A row with the reason ``agent`` stays within the bounds,
-        counted from its base time. Both rules give the same time again
-        when the definition did not change the intervals, so a save of
-        another field moves nothing. ``floor`` is the earliest due time:
-        a change at runtime never sets a time in the past.
+        Not mode ``flexible`` (or reviews off): delete the row, if there is
+        one. No row: the next review is due now plus the default interval.
+        A row with the reason ``default`` is due at its base time plus the
+        default interval. A row with the reason ``agent`` stays within the
+        bounds: from its base time plus the minimum, to its last review
+        plus the maximum. Both rules give the same time again when the
+        definition did not change the intervals, so a save of another
+        field moves nothing. ``floor`` is the earliest due time: a change
+        at runtime never sets a time in the past. A due time that is
+        already past stays, for the missed-run policy.
         """
         review = agent.definition.review
         now = self._clock()
         if not review.flexible:
-            self._next.pop(agent.id, None)
-            await self._db.run(lambda c: store.delete_next_review(c, agent.id))
+            if self._next.pop(agent.id, None) is not None:
+                await self._db.run(lambda c: store.delete_next_review(c, agent.id))
             return
 
         def sync(conn: Any) -> store.NextReview:
@@ -810,19 +833,20 @@ class SchedulerComponent:
 
         self._next[agent.id] = await self._db.run(sync)
 
-    async def _consume_review(
-        self, agent: Agent, *, keep_brief: bool = False
+    async def _reset_review(
+        self, agent: Agent, *, keep_brief: bool, consumed_by: str | None = None
     ) -> tuple[store.NextReview | None, store.NextReview]:
-        """Consume the pending next review: the next one is due now plus the
-        default interval. Return the old and the new pending review.
+        """A review fired, started or was skipped: the next one is due now
+        plus the default interval, and the last review time is now. Return
+        the old and the new pending review.
 
-        ``keep_brief`` keeps the brief for the next review (a skipped
-        review did not deliver it).
+        ``keep_brief`` keeps the brief for the review turn (a fired review
+        that has not started) or for the next review (a skipped review).
         """
         now = self._clock()
         default = agent.definition.review.default_interval_seconds
 
-        def consume(conn: Any) -> tuple[store.NextReview | None, store.NextReview]:
+        def reset(conn: Any) -> tuple[store.NextReview | None, store.NextReview]:
             with transaction(conn):
                 old = store.get_next_review(conn, agent.id)
                 keep = keep_brief and old is not None
@@ -834,11 +858,13 @@ class SchedulerComponent:
                     data=old.data if keep and old is not None else None,
                     base_at=_iso(now),
                     updated_at=_iso(now),
+                    last_review_at=_iso(now),
+                    consumed_by=consumed_by,
                 )
                 store.put_next_review(conn, new)
                 return old, new
 
-        old, new = await self._db.run(consume)
+        old, new = await self._db.run(reset)
         self._next[agent.id] = new
         self._sync_review_job(agent)
         return old, new
@@ -846,10 +872,14 @@ class SchedulerComponent:
     async def _after_skip(self, agent: Agent) -> None:
         """A missed review was skipped: the next one is due after the default
         interval, and the brief waits for it."""
-        await self._consume_review(agent, keep_brief=True)
+        await self._reset_review(agent, keep_brief=True)
 
     async def _fire_flexible(self, agent: Agent, due: datetime, count: int) -> None:
-        old, new = await self._consume_review(agent)
+        """Fire the flexible review. The next review is due after the default
+        at once, so a refused review still sets it. The brief stays in the
+        row: the review turn takes it when it starts (``review_started``),
+        so a refused or cancelled review keeps it for the next review."""
+        old, new = await self._reset_review(agent, keep_brief=True)
         reason = (
             "agent_set" if old is not None and old.reason == "agent" else "scheduled"
         )
@@ -860,38 +890,49 @@ class SchedulerComponent:
             "missed_count": count,
             "next_review_at": new.due_at,
         }
-        brief = None if old is None else old.brief()
-        if brief is not None:
-            review["brief"] = brief
         request = InvocationRequest(
             agent.id, "review", data={"review": review}, caller={"review": reason}
         )
         await self._submit(request, None, "review", due, count)
 
     async def review_started(
-        self, agent: Agent, data: Mapping[str, Any]
+        self, agent: Agent, data: Mapping[str, Any], invocation_id: str
     ) -> dict[str, Any] | None:
         """The router calls this before each review turn (not a test).
 
-        In mode ``flexible``, the review consumes the pending next review:
-        the next one is due now plus the default interval, and the brief
-        goes to this review. Return the new ``review`` value of the turn
-        data, or ``None`` for no change. A review that the flexible
-        schedule fired consumed it already.
+        In mode ``flexible``, the review turn takes the brief of the pending
+        next review. A review that the flexible schedule fired keeps the
+        due time that the fire set. Any other review also sets the next
+        review to now plus the default interval. Return the new ``review``
+        value of the turn data, or ``None`` for no change. The row keeps
+        ``invocation_id``: a replay of the same invocation changes nothing.
         """
         if not agent.definition.review.flexible or self._ctx is None:
             return None
         current = data.get("review")
         review = dict(current) if isinstance(current, Mapping) else {}
-        if review.get("schedule") == "flexible":
+        fired = review.get("schedule") == "flexible"
+        pending = await self._db.run(lambda c: store.get_next_review(c, agent.id))
+        if pending is not None and pending.consumed_by == invocation_id:
             return None
-        old, new = await self._consume_review(agent)
-        if "reason" not in review:
-            review["reason"] = "extra_review" if "schedule" in data else "other"
-        review["next_review_at"] = new.due_at
+        old: store.NextReview | None
+        if fired:
+            if pending is None:
+                return None
+            old = pending
+            taken = replace(old, note=None, data=None, consumed_by=invocation_id)
+            await self._db.run(lambda c: store.put_next_review(c, taken))
+            self._next[agent.id] = taken
+        else:
+            old, new = await self._reset_review(
+                agent, keep_brief=False, consumed_by=invocation_id
+            )
+            if "reason" not in review:
+                review["reason"] = "extra_review" if "schedule" in data else "other"
+            review["next_review_at"] = new.due_at
         brief = None if old is None else old.brief()
         if brief is not None:
-            review["brief"] = brief
+            review["brief"] = {"written_by": "you, with self.set_next_review", **brief}
         return {"review": review}
 
     def _review_view(self, agent: Agent) -> dict[str, Any]:
@@ -921,6 +962,11 @@ class SchedulerComponent:
             view["next_review_at"] = pending.due_at
             view["reason"] = pending.reason
             view["set_at"] = pending.updated_at
+            view["last_review_at"] = pending.last_review_at
+            view["latest_at"] = _iso(
+                _parse(pending.last_review_at)
+                + timedelta(seconds=review.max_interval_seconds)
+            )
             view["brief"] = pending.brief()
         return view
 
@@ -949,7 +995,10 @@ class SchedulerComponent:
     ) -> dict[str, Any]:
         """Set the next review of an agent in mode ``flexible``.
 
-        The bounds count from now. Outside them, ``out_of_bounds`` is
+        The earliest time is now plus the minimum interval. The latest time
+        is now plus the maximum interval, and never later than the last
+        review plus the maximum interval: so the agent cannot put its
+        reviews off for ever. Outside the bounds, ``out_of_bounds`` is
         ``clamp`` (move the time to the nearest bound) or ``refuse``.
         """
         agent = await self._agent(agent_id)
@@ -963,9 +1012,15 @@ class SchedulerComponent:
         if delay_seconds is not None:
             requested = now + timedelta(seconds=delay_seconds)
         else:
-            requested = _parse(str(at))
-        earliest = now + timedelta(seconds=review.min_interval_seconds)
-        latest = now + timedelta(seconds=review.max_interval_seconds)
+            try:
+                requested = _parse(str(at))
+            except OverflowError, ValueError:
+                raise StoreError("invalid_time", "at is out of range") from None
+        current = self._next.get(agent.id)
+        last = _parse(current.last_review_at) if current is not None else now
+        maximum = timedelta(seconds=review.max_interval_seconds)
+        latest = max(min(now + maximum, last + maximum), now)
+        earliest = min(now + timedelta(seconds=review.min_interval_seconds), latest)
         clamped: str | None = None
         due = requested
         if requested < earliest:
@@ -975,9 +1030,9 @@ class SchedulerComponent:
         if clamped is not None and out_of_bounds == "refuse":
             raise StoreError(
                 "out_of_bounds",
-                f"the next review must be {review.min_interval_seconds} to "
-                f"{review.max_interval_seconds} seconds from now "
-                f"({_iso(earliest)} to {_iso(latest)})",
+                f"the next review must be from {_iso(earliest)} to "
+                f"{_iso(latest)} (the minimum interval from now, and the "
+                "maximum interval from now and from the last review)",
             )
         pending = store.NextReview(
             agent_id=agent.id,
@@ -987,6 +1042,8 @@ class SchedulerComponent:
             data=None if data is None else dict(data),
             base_at=_iso(now),
             updated_at=_iso(now),
+            last_review_at=_iso(last),
+            consumed_by=None,
         )
         await self._db.run(lambda c: store.put_next_review(c, pending))
         self._next[agent.id] = pending
@@ -1478,17 +1535,22 @@ def _normalised(
             data=None,
             base_at=_iso(now),
             updated_at=_iso(now),
+            last_review_at=_iso(now),
         )
+    old_due = _parse(current.due_at)
+    if floor is not None and old_due < floor:
+        return current  # The fire or the missed-run policy handles it.
     base = _parse(current.base_at)
+    last = _parse(current.last_review_at)
     if current.reason == "default":
         due = base + timedelta(seconds=review.default_interval_seconds)
     else:
-        earliest = base + timedelta(seconds=review.min_interval_seconds)
-        latest = base + timedelta(seconds=review.max_interval_seconds)
-        due = min(max(_parse(current.due_at), earliest), latest)
+        latest = last + timedelta(seconds=review.max_interval_seconds)
+        earliest = min(base + timedelta(seconds=review.min_interval_seconds), latest)
+        due = min(max(old_due, earliest), latest)
     if floor is not None and due < floor:
         due = floor
-    if due == _parse(current.due_at):
+    if due == old_due:
         return current
     return replace(current, due_at=_iso(due), updated_at=_iso(now))
 

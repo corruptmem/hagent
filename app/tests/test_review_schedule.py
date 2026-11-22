@@ -24,6 +24,7 @@ from hagent_app.agents import Agent, AgentDefinition
 from hagent_app.app import AppContext
 from hagent_app.config import Config
 from hagent_app.router import InvocationRequest, RouterComponent
+from hagent_app.router import store as router_store
 from hagent_app.scheduler import SchedulerComponent
 from hagent_app.scheduler import store as sched_store
 from hagent_app.tools import ToolEnv
@@ -154,13 +155,18 @@ async def test_each_review_turn_resets_the_next_review_and_takes_the_brief(
         changed = await env.scheduler.review_started(
             current,
             {"review": {"reason": "instructions_changed", "epoch": 2}},
+            "inv-a",
         )
         assert changed == {
             "review": {
                 "reason": "instructions_changed",
                 "epoch": 2,
                 "next_review_at": _at(clock, DAY),
-                "brief": {"note": "watch", "data": {"n": 1}},
+                "brief": {
+                    "written_by": "you, with self.set_next_review",
+                    "note": "watch",
+                    "data": {"n": 1},
+                },
             }
         }
         pending = await _pending(env, agent)
@@ -175,28 +181,68 @@ async def test_each_review_turn_resets_the_next_review_and_takes_the_brief(
         )
         # An extra review timer of the self tools also resets it.
         extra = await env.scheduler.review_started(
-            current, {"schedule": {"id": "x", "type": "timer"}}
+            current, {"schedule": {"id": "x", "type": "timer"}}, "inv-b"
         )
         assert extra is not None
         assert extra["review"]["reason"] == "extra_review"
-        # A review that the flexible schedule fired consumed it already.
-        fired = {"review": {"schedule": "flexible", "reason": "scheduled"}}
-        assert await env.scheduler.review_started(current, fired) is None
         # Mode cron: the hook changes nothing.
         cron_agent = await env.agent(tools__self=True)
-        assert await env.scheduler.review_started(cron_agent, {}) is None
+        assert await env.scheduler.review_started(cron_agent, {}, "inv-c") is None
+
+
+async def test_a_fired_review_keeps_the_brief_until_its_turn_starts(
+    home: FakeHA, tmp_path: Path
+) -> None:
+    """Review M2: the fire moves the due time; the turn takes the brief."""
+    clock = _fixed_clock()
+    async with scheduler_env(home, tmp_path, clock=clock) as env:
+        agent = await env.agent(**FLEX)
+        await _set(env, agent, delay_seconds=2 * HOUR, note="watch")
+        # The router refuses the review (for example, the agent is off).
+        env.router.refuse = "agent_off"
+        await env.scheduler.fire(f"review:{agent.id}")
+        [request] = env.router.of("review")
+        assert "brief" not in request.data["review"]
+        pending = await _pending(env, agent)
+        assert pending is not None
+        assert pending.due_at == _at(clock, DAY)
+        assert pending.brief() == {"note": "watch"}
+        # The next fired review that starts takes the brief, and keeps the
+        # due time that its fire set.
+        env.router.refuse = None
+        assert clock.fixed is not None
+        clock.fixed += timedelta(days=1)
+        await env.scheduler.fire(f"review:{agent.id}")
+        current = await env.agents.get(agent.id)
+        assert current is not None
+        data = dict(env.router.of("review")[-1].data)
+        taken = await env.scheduler.review_started(current, data, "inv-1")
+        assert taken is not None
+        assert taken["review"]["brief"]["note"] == "watch"
+        # The first fire reset the reason to the default interval.
+        assert taken["review"]["reason"] == "scheduled"
+        pending = await _pending(env, agent)
+        assert pending is not None
+        assert pending.due_at == _at(clock, DAY)
+        assert pending.brief() is None
+        # Review L2: a replay of the same invocation changes nothing.
+        assert await env.scheduler.review_started(current, data, "inv-1") is None
+        assert await _pending(env, agent) == pending
 
 
 async def test_an_extra_review_timer_still_works_in_flexible_mode(
     home: FakeHA, tmp_path: Path
 ) -> None:
-    async with scheduler_env(home, tmp_path) as env:
+    clock = Clock()
+    async with scheduler_env(home, tmp_path, clock=clock) as env:
         agent = await env.agent(scheduling__min_interval_seconds=1, **FLEX)
         await env.create(
             agent,
             "schedule",
             {"type": "timer", "delay_seconds": 1, "review": True, "note": "n"},
         )
+        # The last review is more than the minimum review interval ago.
+        clock.offset = timedelta(hours=2)
         await wait_until(lambda: len(env.router.requests) == 1, 5.0)
         request = env.router.requests[0]
         assert request.source == "review"
@@ -254,6 +300,84 @@ async def test_set_next_review_clamps_or_refuses_outside_the_bounds(
                 data=None,
                 out_of_bounds="clamp",
             )
+        # Review N4: a time that cannot be converted fails cleanly.
+        odd = await env.call(
+            agent, "self.set_next_review", {"at": "0001-01-01T00:00:00+05:00"}
+        )
+        assert odd.error_code == "invalid_time", odd.error
+
+
+async def test_the_agent_cannot_put_its_reviews_off_for_ever(
+    home: FakeHA, tmp_path: Path
+) -> None:
+    """Review M1: the latest time also counts from the last review."""
+    clock = _fixed_clock()
+    async with scheduler_env(home, tmp_path, clock=clock) as env:
+        agent = await env.agent(**FLEX)
+        start = _at(clock, 0)
+        await _set(env, agent, delay_seconds=3 * DAY)
+        assert clock.fixed is not None
+        clock.fixed += timedelta(days=2)
+        # Now plus the maximum is 5 days after the last review: too late.
+        later = await _set(env, agent, delay_seconds=3 * DAY)
+        assert later["clamped"] == "max"
+        assert later["latest"] == _at(clock, DAY)
+        assert later["next_review_at"] == _at(clock, DAY)
+        refused = await env.call(
+            agent,
+            "self.set_next_review",
+            {"delay_seconds": 2 * DAY, "out_of_bounds": "refuse"},
+        )
+        assert refused.error_code == "out_of_bounds"
+        read = await env.call(agent, "self.get_next_review", {})
+        assert read.data["last_review_at"] == start
+        assert read.data["latest_at"] == _at(clock, DAY)
+        # A smaller maximum also moves an agent time to last review + max.
+        agent = await env.update(agent, review__max_interval_seconds=2 * DAY)
+
+        async def moved() -> bool:
+            pending = await _pending(env, agent)
+            return pending is not None and pending.due_at == _at(clock, 0)
+
+        await _eventually(moved)
+
+
+async def test_an_extra_review_respects_the_minimum_review_interval(
+    home: FakeHA, tmp_path: Path
+) -> None:
+    """Review L1: in mode flexible, a review timer that comes less than
+    review.min_interval_seconds after the last review is skipped."""
+    async with scheduler_env(home, tmp_path) as env:
+        agent = await env.agent(scheduling__min_interval_seconds=60, **FLEX)
+        timer = await env.create(
+            agent, "schedule", {"type": "timer", "delay_seconds": 120, "review": True}
+        )
+        await env.scheduler.fire(f"item:{timer}")
+        assert env.router.requests == []
+        runs = await env.runs(agent)
+        assert [(r["status"], r["source"]) for r in runs] == [
+            ("skipped_min_interval", "review")
+        ]
+        # A plain schedule timer of the same agent is not a review: it runs.
+        plain = await env.create(
+            agent, "schedule", {"type": "timer", "delay_seconds": 120}
+        )
+        await env.scheduler.fire(f"item:{plain}")
+        assert [r.source for r in env.router.requests] == ["schedule"]
+
+
+async def test_rows_of_agents_that_are_not_live_go_on_start(
+    home: FakeHA, tmp_path: Path
+) -> None:
+    """Review N3."""
+    async with scheduler_env(home, tmp_path) as env:
+        agent = await env.agent(**FLEX)
+        await wait_until(lambda: env.job(f"review:{agent.id}") is not None)
+        await env.scheduler.stop()
+        await env.agents.delete(agent.id, "delete")
+        assert await _pending(env, agent) is not None
+    async with scheduler_env(home, tmp_path) as env:
+        assert await _pending(env, agent) is None
 
 
 # ------------------------------------------------------------------ AC 4
@@ -278,6 +402,8 @@ async def test_the_agent_reads_its_next_review_and_brief(
             "next_review_at": _at(clock, 5 * HOUR),
             "reason": "agent",
             "set_at": _at(clock, 0),
+            "last_review_at": _at(clock, 0),
+            "latest_at": _at(clock, 3 * DAY),
             "brief": {"note": "n", "data": {"a": [1]}},
         }
         cron_agent = await env.agent(tools__self=True, review__cron="30 3 * * *")
@@ -290,7 +416,11 @@ async def test_the_agent_reads_its_next_review_and_brief(
         await env.scheduler.fire(f"review:{agent.id}")
         review = env.router.of("review")[-1].data["review"]
         assert review["reason"] == "agent_set"
-        assert review["brief"] == {"note": "n", "data": {"a": [1]}}
+        # The brief waits in the row until the review turn starts.
+        assert "brief" not in review
+        pending = await _pending(env, agent)
+        assert pending is not None
+        assert pending.brief() == {"note": "n", "data": {"a": [1]}}
 
 
 # ----------------------------------------------- restart and missed runs
@@ -342,9 +472,9 @@ async def test_a_missed_flexible_review_follows_the_missed_run_policy(
         if fires:
             [request] = env.router.of("review")
             assert request.data["review"]["due_at"] == due
-            assert request.data["review"]["brief"] == {"note": "late"}
             assert [r["status"] for r in runs] == ["submitted"]
-            assert pending.brief() is None
+            # The fake router runs no turn, so the brief still waits.
+            assert pending.brief() == {"note": "late"}
         else:
             assert env.router.requests == []
             assert [(r["status"], r["due_at"]) for r in runs] == [
@@ -489,6 +619,8 @@ async def test_the_brief_reaches_the_prompt_and_a_set_in_the_review_stays(
     await wait_until(lambda: len(e2e.chat.calls) == 2, 5.0)
     prompt = e2e.chat.calls[0].user_prompt
     assert "watch the boiler" in prompt
+    # Review N6: the prompt marks the brief as written by the agent itself.
+    assert "you, with self.set_next_review" in prompt
     assert '"limit":21' in prompt
     assert '"reason":"agent_set"' in prompt
 
@@ -497,6 +629,15 @@ async def test_the_brief_reaches_the_prompt_and_a_set_in_the_review_stays(
         return bool(view.get("brief") == {"note": "after"})
 
     await _eventually(agent_set)
+    # Review L2: the invocation row keeps the review data of the hook, so
+    # Inspect shows it and a replay of the job does not take the brief again.
+    runs = await e2e.h.db.run(lambda c: sched_store.list_runs(c, agent.id))
+    invocation_id = runs[-1]["invocation_id"]
+    row = await e2e.h.db.run(lambda c: router_store.get(c, invocation_id))
+    assert row is not None
+    stored = row["request"]["data"]["review"]
+    assert stored["brief"]["note"] == "watch the boiler"
+    assert stored["reason"] == "agent_set"
     view = await e2e.scheduler.next_review(agent.id)
     assert view["reason"] == "agent"
     due = datetime.fromisoformat(view["next_review_at"])

@@ -117,10 +117,11 @@ def _agent_refusal(agent: Agent, request: InvocationRequest) -> tuple[str, str] 
 type Mode = Literal["queued", "single", "restart", "parallel"]
 type ResultListener = Callable[[InvocationResult], None]
 type ActivityListener = Callable[[str, int], None]
-# The hook before each review turn (task-43): it takes the agent and the
-# turn data, and returns the changed keys of the turn data, or None.
+# The hook before each review turn (task-43): it takes the agent, the
+# turn data and the invocation ID, and returns the changed keys of the turn
+# data, or None.
 type ReviewHook = Callable[
-    [Agent, Mapping[str, Any]], Awaitable[Mapping[str, Any] | None]
+    [Agent, Mapping[str, Any], str], Awaitable[Mapping[str, Any] | None]
 ]
 
 # Stop reasons of an agent turn -> fallback reasons (design section 9.7).
@@ -705,7 +706,7 @@ class RouterComponent:
         rule_detail = outcome.detail if outcome else None
         data = self._turn_data(agent, request)
         if request.source == "review" and not job.dry_run:
-            data.update(await self._review_started(agent, data))
+            data.update(await self._review_started(job, agent, data))
         try:
             turn = await self._turns.run_turn(
                 agent,
@@ -799,21 +800,29 @@ class RouterComponent:
         return data
 
     async def _review_started(
-        self, agent: Agent, data: Mapping[str, Any]
+        self, job: _Job, agent: Agent, data: Mapping[str, Any]
     ) -> Mapping[str, Any]:
         """Run the review hook before a review turn (design section 14).
 
         The hook runs before the turn and the router waits for it, so a
         ``self.set_next_review`` call of this turn always comes after it.
-        A failed hook does not stop the review.
+        The changed data also goes into the request of the invocation row,
+        so that Inspect shows it and a replay of the job keeps it. A failed
+        hook does not stop the review.
         """
         if self.review_hook is None:
             return {}
         try:
-            return await self.review_hook(agent, data) or {}
+            extra = await self.review_hook(agent, data, job.id) or {}
         except Exception:
             _LOG.exception("the review hook failed for agent %s", agent.id)
             return {}
+        if extra:
+            # The job keeps its request: the router compares it to find a
+            # copy of a queued follow-up.
+            request = replace(job.request, data={**job.request.data, **extra})
+            await self._db().run(lambda c: store.set_request(c, job.id, request))
+        return extra
 
     async def _inputs(
         self, agent: Agent, samples: Mapping[str, State]

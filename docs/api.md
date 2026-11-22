@@ -196,16 +196,26 @@ Two `self` tools work with it:
 - `self.get_next_review` takes no arguments. It returns the review
   schedule of the agent: `enabled`, `mode`, `next_review_at`, and `cron` or
   the three intervals. In mode `flexible` it also returns `reason`
-  (`default` or `agent`), `set_at` and `brief` (`{"note", "data"}` or
-  `null`).
+  (`default` or `agent`), `set_at`, `last_review_at`, `latest_at` (the
+  last review plus the maximum interval) and `brief` (`{"note", "data"}`
+  or `null`).
 - `self.set_next_review` takes `delay_seconds` or `at` (exactly one),
   `note` (at most 500 characters), `data` (a JSON object, at most 4000
   characters) and `out_of_bounds` (`clamp`, the default, or `refuse`). It
   returns `next_review_at`, `requested_at`, `clamped` (`min`, `max` or
-  `null`), `earliest`, `latest` and `brief`. Errors: `not_flexible` (mode
-  `cron`), `reviews_off`, and `out_of_bounds` (with `refuse`).
+  `null`), `earliest`, `latest` and `brief`. `latest` is now plus the
+  maximum interval, and never later than the last review plus the maximum
+  interval. Errors: `not_flexible` (mode `cron`), `reviews_off`,
+  `invalid_time` (an `at` that the app cannot convert), and
+  `out_of_bounds` (with `refuse`).
 
-Each review turn receives the brief in `data.review.brief`, the reason in
+In mode `flexible`, an extra review timer (`review: true`) that comes less
+than `review.min_interval_seconds` after the last review is skipped with
+`skipped_min_interval`.
+
+The router writes the review data into the `request` of the invocation
+record, so `GET api/inspect/invocations/{invocation_id}` shows it. Each review turn
+receives the brief in `data.review.brief` (with `written_by`), the reason in
 `data.review.reason` (`scheduled`, `agent_set`, `instructions_changed`,
 `manual` or `extra_review`) and the new next review time in
 `data.review.next_review_at`.

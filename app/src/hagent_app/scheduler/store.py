@@ -311,6 +311,8 @@ class NextReview:
     data: dict[str, Any] | None
     base_at: str
     updated_at: str
+    last_review_at: str = ""
+    consumed_by: str | None = None
 
     def brief(self) -> dict[str, Any] | None:
         """The review brief (note and data), or ``None``."""
@@ -325,12 +327,25 @@ class NextReview:
 def get_next_review(conn: sqlite3.Connection, agent_id: str) -> NextReview | None:
     """The pending next review of an agent, or ``None``."""
     row = conn.execute(
-        "SELECT agent_id, due_at, reason, note, data, base_at, updated_at "
-        "FROM review_next WHERE agent_id = ?",
+        f"SELECT {_NEXT_COLUMNS} FROM review_next WHERE agent_id = ?",  # noqa: S608
         (agent_id,),
     ).fetchone()
-    if row is None:
-        return None
+    return None if row is None else _next_review(row)
+
+
+def list_next_reviews(conn: sqlite3.Connection) -> list[NextReview]:
+    """Every pending next review."""
+    rows = conn.execute(f"SELECT {_NEXT_COLUMNS} FROM review_next")  # noqa: S608
+    return [_next_review(row) for row in rows]
+
+
+_NEXT_COLUMNS = (
+    "agent_id, due_at, reason, note, data, base_at, updated_at, "
+    "last_review_at, consumed_by"
+)
+
+
+def _next_review(row: sqlite3.Row | tuple[Any, ...]) -> NextReview:
     return NextReview(
         agent_id=row[0],
         due_at=row[1],
@@ -339,14 +354,16 @@ def get_next_review(conn: sqlite3.Connection, agent_id: str) -> NextReview | Non
         data=None if row[4] is None else json.loads(row[4]),
         base_at=row[5],
         updated_at=row[6],
+        last_review_at=row[7],
+        consumed_by=row[8],
     )
 
 
 def put_next_review(conn: sqlite3.Connection, review: NextReview) -> None:
     """Insert or replace the pending next review of an agent."""
     conn.execute(
-        "INSERT OR REPLACE INTO review_next (agent_id, due_at, reason, note, "
-        "data, base_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        f"INSERT OR REPLACE INTO review_next ({_NEXT_COLUMNS}) "  # noqa: S608
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             review.agent_id,
             review.due_at,
@@ -355,6 +372,8 @@ def put_next_review(conn: sqlite3.Connection, review: NextReview) -> None:
             None if review.data is None else _json(review.data),
             review.base_at,
             review.updated_at,
+            review.last_review_at or review.base_at,
+            review.consumed_by,
         ),
     )
 

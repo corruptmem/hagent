@@ -326,12 +326,12 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "review.min_interval_seconds": {
     label: "Minimum review interval (seconds)",
-    help: "Mode flexible only. The earliest time from now to which the agent can move its next review. A shorter request moves to this bound, or fails if the agent asks for that. 300 to 2,592,000.",
+    help: "Mode flexible only. The earliest time from now to which the agent can move its next review. A shorter request moves to this bound, or fails if the agent asks for that. An extra review timer of the agent runs only if the last review is at least this long ago. 300 to 2,592,000.",
     example: "3600  (one hour)",
   },
   "review.max_interval_seconds": {
     label: "Maximum review interval (seconds)",
-    help: "Mode flexible only. The latest time from now to which the agent can move its next review. A longer request moves to this bound, or fails if the agent asks for that. 300 to 2,592,000.",
+    help: "Mode flexible only. The latest time from now to which the agent can move its next review, and never later than this long after the last review. So a review runs at least once in each maximum interval while the app runs. A longer request moves to this bound, or fails if the agent asks for that. 300 to 2,592,000.",
     example: "259200  (three days)",
   },
   "review.prompt": {

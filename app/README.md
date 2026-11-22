@@ -1240,12 +1240,23 @@ that APScheduler misses at runtime gets the same treatment.
 
 ### Flexible review
 
+- The flexible review job fires: the next review is due now plus the
+  default interval, and `last_review_at` is now. The brief stays in the
+  row.
 - `SchedulerComponent.review_started` is `RouterComponent.review_hook`. The
-  router awaits it before each review turn that is not a test. In mode
-  `flexible`, it consumes the pending next review: the next review is due
-  now plus the default interval, and the brief goes to the turn in
-  `data.review.brief`. A review that the flexible job fired consumed it at
-  fire time, so the hook skips it (`data.review.schedule` is `flexible`).
+  router awaits it before each review turn that is not a test, with the
+  invocation ID. In mode `flexible`, it moves the brief to the turn
+  (`data.review.brief`) and stores the invocation ID in `consumed_by`: the
+  same invocation never takes it twice. For a review that the flexible job
+  fired (`data.review.schedule` is `flexible`) the due time stays. For any
+  other review, the next review is due now plus the default interval. The
+  router writes the hook output into the request of the invocation row.
+- `self.set_next_review` bounds the time by now plus the minimum, and by
+  the earlier of now plus the maximum and `last_review_at` plus the
+  maximum.
+- In mode `flexible`, `_fire_item` skips an extra review timer that comes
+  less than `review.min_interval_seconds` after `last_review_at`
+  (`skipped_min_interval`).
 - `SchedulerComponent` is `ToolsComponent.reviews` (`ReviewStore`), for
   `self.get_next_review` and `self.set_next_review`. The tool refuses a
   move in mode `cron` or with reviews off before the store. The store
