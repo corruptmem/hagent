@@ -7,6 +7,8 @@ import { ErrorMessage } from "../../components/ErrorMessage";
 import { AgentLink, AgentSelect, Json } from "./common";
 import { useAgentFilter } from "./scope";
 import { useAgentNames, when } from "./format";
+import { ReviewBrief } from "./reviews";
+import { nextReview, reviewSchedule } from "./reviewText";
 import { EmptyState, Loading, TableWrap } from "../../components/ui";
 
 function lastActivity(item: ScheduleItem): string {
@@ -66,6 +68,37 @@ export function Schedules() {
           </table>
         </TableWrap>
       )}
+      {data.data && (data.data.review_schedules ?? []).length > 0 ? (
+        <>
+          <h3>Review schedule</h3>
+          <TableWrap>
+            <table className="data" aria-label="Review schedule">
+              <thead>
+                <tr>
+                  <th>Agent</th>
+                  <th>Schedule</th>
+                  <ExplainedHeader label="Next review" term="review.next" />
+                  <th>Brief</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(data.data.review_schedules ?? []).map((r) => (
+                  <tr key={r.agent_id}>
+                    <td>
+                      <AgentLink agentId={r.agent_id} tab="schedules" />
+                    </td>
+                    <td>{reviewSchedule(r)}</td>
+                    <td>{nextReview(r)}</td>
+                    <td>
+                      <ReviewBrief review={r} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </TableWrap>
+        </>
+      ) : null}
       {data.data && data.data.reviews.length > 0 ? (
         <>
           <h3>Reviews</h3>

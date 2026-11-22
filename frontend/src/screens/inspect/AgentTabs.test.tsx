@@ -79,7 +79,23 @@ function inspectReply(
     case `${RULES}/${RULE_ID}/trials`:
       return ok({ trials: [] });
     case "/api/inspect/schedules":
-      return ok({ items: [], reviews: [] });
+      return ok({
+        items: [],
+        reviews: [],
+        review_schedules: [
+          {
+            agent_id: AGENT_ID,
+            enabled: true,
+            mode: "flexible",
+            default_interval_seconds: 86400,
+            min_interval_seconds: 3600,
+            max_interval_seconds: 259200,
+            next_review_at: "2026-11-23T10:00:00+00:00",
+            reason: "default",
+            brief: null,
+          },
+        ],
+      });
     case `/api/inspect/agents/${AGENT_ID}/permissions`:
       return ok(PERMISSIONS);
     case "/api/inspect/audit":
@@ -177,6 +193,15 @@ describe("inspect tabs on the agent view", () => {
       ).toBeInTheDocument();
     },
   );
+
+  it("the schedules tab shows the review schedule of the agent", async () => {
+    const api = fakeApi(inspectReply);
+    renderApp(`/agents/${AGENT_ID}/schedules`);
+    const table = await screen.findByRole("table", { name: "Review schedule" });
+    expect(table).toHaveTextContent("flexible: every 1 d");
+    expect(table).toHaveTextContent("default interval");
+    expect(hasAgentFilter(api.calls, "/api/inspect/schedules")).toBe(true);
+  });
 
   it("shows all twelve tabs, each with its own URL", async () => {
     fakeApi(inspectReply);

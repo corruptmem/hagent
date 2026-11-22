@@ -140,7 +140,11 @@ every default value.
 | `scheduling.max_schedules` | integer | 20 | 0 to 1000. Schedules and subscriptions together. |
 | `scheduling.debounce_seconds` | number | 5 | 0 to 3600. The default for each subscription. |
 | `review.enabled` | true or false | `true` | |
-| `review.cron` | cron text | `0 4 * * *` | Five fields. The default is daily at 04:00. |
+| `review.mode` | `cron` or `flexible` | `cron` | See "Flexible review". |
+| `review.cron` | cron text | `0 4 * * *` | Five fields. The default is daily at 04:00. Mode `cron` only. |
+| `review.default_interval_seconds` | integer | 86,400 | 300 to 2,592,000. Mode `flexible` only: the time from one review to the next. |
+| `review.min_interval_seconds` | integer | 3600 | 300 to 2,592,000. Mode `flexible` only: the earliest next review that the agent can set, from now. |
+| `review.max_interval_seconds` | integer | 259,200 | 300 to 2,592,000. Mode `flexible` only: the latest next review that the agent can set, from now. The app requires `min_interval_seconds` <= `default_interval_seconds` <= `max_interval_seconds` in both modes. |
 | `review.prompt` | text or `null` | `null` | 1 to 20,000 characters, not blank. The request text of each review turn. `null` uses the review prompt of the settings, or else the built-in default (see "Prompts"). |
 | `summary.instructions` | text or `null` | `null` | 1 to 20,000 characters, not blank. The instructions of the summary model. `null` uses the summary instructions of the settings, or else the built-in default (see "Prompts"). |
 | `workspace.quota_mb` | integer or `null` | `null` | 1 to 100,000. The quota of the agent workspace in MiB. `null` uses `workspace_quota_mb` of the settings (see "Workspaces"). |
@@ -178,6 +182,43 @@ Formats:
 
 The design gives no default for `budget.max_tokens` and
 `scheduling.debounce_seconds`. Task-7 chose the defaults above.
+
+### Flexible review
+
+In review mode `flexible` (design section 14), the app keeps one pending
+next review for each agent. After each review, the next review is due
+after `review.default_interval_seconds`. A definition from before this
+mode loads in mode `cron` with the default intervals, and a save of it
+adds no version.
+
+Two `self` tools work with it:
+
+- `self.get_next_review` takes no arguments. It returns the review
+  schedule of the agent: `enabled`, `mode`, `next_review_at`, and `cron` or
+  the three intervals. In mode `flexible` it also returns `reason`
+  (`default` or `agent`), `set_at`, `last_review_at`, `latest_at` (the
+  last review plus the maximum interval) and `brief` (`{"note", "data"}`
+  or `null`).
+- `self.set_next_review` takes `delay_seconds` or `at` (exactly one),
+  `note` (at most 500 characters), `data` (a JSON object, at most 4000
+  characters) and `out_of_bounds` (`clamp`, the default, or `refuse`). It
+  returns `next_review_at`, `requested_at`, `clamped` (`min`, `max` or
+  `null`), `earliest`, `latest` and `brief`. `latest` is now plus the
+  maximum interval, and never later than the last review plus the maximum
+  interval. Errors: `not_flexible` (mode `cron`), `reviews_off`,
+  `invalid_time` (an `at` that the app cannot convert), and
+  `out_of_bounds` (with `refuse`).
+
+In mode `flexible`, an extra review timer (`review: true`) that comes less
+than `review.min_interval_seconds` after the last review is skipped with
+`skipped_min_interval`.
+
+The router writes the review data into the `request` of the invocation
+record, so `GET api/inspect/invocations/{invocation_id}` shows it. Each review turn
+receives the brief in `data.review.brief` (with `written_by`), the reason in
+`data.review.reason` (`scheduled`, `agent_set`, `instructions_changed`,
+`manual` or `extra_review`) and the new next review time in
+`data.review.next_review_at`.
 
 ### HA scope
 
@@ -2762,12 +2803,21 @@ Error: 404 `agent_not_found`.
    "last_event": null}],
  "reviews": [{"agent_id": "<32 hex>", "at": "...", "due_at": "...",
               "status": "submitted", "invocation_id": "<32 hex>"}],
+ "review_schedules": [{"agent_id": "<32 hex>", "enabled": true,
+   "mode": "flexible", "next_review_at": "...",
+   "default_interval_seconds": 86400, "min_interval_seconds": 3600,
+   "max_interval_seconds": 259200, "reason": "agent", "set_at": "...",
+   "brief": {"note": "...", "data": {}}}],
  "runs": [], "events": []}
 ```
 
 - `kind` is `schedule` or `subscription`. `last_run` is for a schedule,
   `last_event` for a subscription.
 - `reviews` gives the last run of the review schedule of each agent.
+- `review_schedules` gives the review schedule of each live agent (or of
+  `agent_id`) and its next review time. Mode `cron` has `cron` instead of
+  the intervals, and no `reason`, `set_at` or `brief`. The app redacts the
+  brief as it redacts a schedule spec (task-43).
 - `runs` and `events` list the newest 50 schedule runs and subscription
   events (design section 12).
 

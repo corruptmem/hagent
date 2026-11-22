@@ -16,7 +16,7 @@ that the UI lists update live.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from typing import TYPE_CHECKING, Any
 
 from hagent_app.agents import AgentReader
@@ -38,6 +38,9 @@ if TYPE_CHECKING:
 
 
 _MIN_SECRET = 8
+
+# The review schedule of each agent, or of one agent (task-43).
+type ReviewSchedules = Callable[[str | None], Awaitable[list[dict[str, Any]]]]
 
 
 def _scope_view(scope: ResolvedScope, known: list[str]) -> dict[str, Any]:
@@ -62,10 +65,13 @@ class InspectComponent:
         tools: ToolsComponent | None = None,
         router: RouterComponent | None = None,
         secrets: Callable[[], Iterable[str]] | None = None,
+        reviews: ReviewSchedules | None = None,
     ) -> None:
         self._events = events
         self._tools = tools
         self._secrets = secrets
+        # The review schedule of each agent, from the scheduler (task-43).
+        self.reviews = reviews
         self._ctx: AppContext | None = None
         self._agents: AgentReader | None = None
         if router is not None:

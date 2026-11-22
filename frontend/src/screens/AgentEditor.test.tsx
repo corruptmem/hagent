@@ -199,6 +199,11 @@ describe("agent editor", () => {
     );
     const { router } = renderApp("/agents/new");
     const name = await screen.findByDisplayValue(DEFAULTS.name);
+    // A new agent has no saved review schedule to read.
+    expect(screen.queryByLabelText("Saved review schedule")).toBeNull();
+    expect(
+      api.calls.some((c) => c.path.startsWith("/api/inspect/schedules")),
+    ).toBe(false);
     await userEvent.clear(name);
     await userEvent.type(name, "Heating");
     await userEvent.click(screen.getByRole("button", { name: "Create agent" }));
@@ -278,6 +283,64 @@ describe("agent editor", () => {
     await waitFor(() => {
       expect(putBody(api.calls)?.definition.budget.daily_usd).toBe(1.5);
     });
+  });
+
+  it("sets the flexible review mode and its intervals", async () => {
+    const api = fakeApi((call) =>
+      call.method === "PUT"
+        ? { status: 200, body: makeAgent({ version: 3 }) }
+        : undefined,
+    );
+    renderApp(`/agents/${AGENT_ID}`);
+    const mode = await screen.findByLabelText("Review mode");
+    const low = screen.getByLabelText("Minimum review interval (seconds)");
+    expect(low).toBeDisabled();
+    expect(screen.getByLabelText("Review schedule (cron)")).toBeEnabled();
+    await userEvent.selectOptions(mode, "flexible");
+    expect(low).toBeEnabled();
+    expect(screen.getByLabelText("Review schedule (cron)")).toBeDisabled();
+    await userEvent.clear(low);
+    await userEvent.type(low, "1800");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(putBody(api.calls)).toBeDefined();
+    });
+    const review = putBody(api.calls)?.definition.review;
+    expect(review?.mode).toBe("flexible");
+    expect(review?.min_interval_seconds).toBe(1800);
+    expect(review?.default_interval_seconds).toBe(86400);
+  });
+
+  it("shows the saved next review and its brief", async () => {
+    fakeApi((call) =>
+      call.path.startsWith("/api/inspect/schedules")
+        ? {
+            status: 200,
+            body: {
+              items: [],
+              reviews: [],
+              review_schedules: [
+                {
+                  agent_id: AGENT_ID,
+                  enabled: true,
+                  mode: "flexible",
+                  default_interval_seconds: 86400,
+                  min_interval_seconds: 3600,
+                  max_interval_seconds: 259200,
+                  next_review_at: "2026-11-23T10:00:00+00:00",
+                  reason: "agent",
+                  brief: { note: "watch the boiler" },
+                },
+              ],
+            },
+          }
+        : undefined,
+    );
+    renderApp(`/agents/${AGENT_ID}`);
+    const status = await screen.findByLabelText("Saved review schedule");
+    expect(status).toHaveTextContent("flexible: every 1 d");
+    expect(status).toHaveTextContent("set by the agent");
+    expect(status).toHaveTextContent("watch the boiler");
   });
 
   it("sets the review model", async () => {

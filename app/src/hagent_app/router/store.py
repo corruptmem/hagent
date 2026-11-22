@@ -65,6 +65,16 @@ def insert(
     )
 
 
+def set_request(
+    conn: sqlite3.Connection, invocation_id: str, request: InvocationRequest
+) -> None:
+    """Replace the request of an invocation (the review data, task-43)."""
+    conn.execute(
+        "UPDATE invocations SET request = ? WHERE id = ?",
+        (request.to_json(), invocation_id),
+    )
+
+
 def mark_running(
     conn: sqlite3.Connection, invocation_id: str, agent_version: int
 ) -> None:
