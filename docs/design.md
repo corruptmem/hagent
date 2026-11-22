@@ -334,9 +334,13 @@ does not change the live definition. The default definition:
 | Budget | Not set: the agent uses the default agent budget of the settings. |
 | Knowledge | The private store, and the reference store with `read` access. |
 
-With `self`, review and Assist off, a chat (section 9.1) is the only
-invocation source of the agent. The user can edit the admin agent as any
-other agent. The agents list marks it as built-in.
+With `self`, review and Assist off, no automatic source starts the agent.
+The user talks to it in a chat (section 9.1). The definition has no source
+filter, so an HA automation can still call the agent through
+`hagent.invoke` (section 9.2) or its AI Task entity (section 9.3). An
+approval request of such a call goes to the approvers as a notification,
+not to the chat. The user can edit the admin agent as any other agent. The
+agents list marks it as built-in.
 
 **Reference store.** A **built-in store** is a knowledge store that the app
 writes itself. The reference store `hagent-reference` is the only one. It

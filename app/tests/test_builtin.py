@@ -39,6 +39,7 @@ from hagent_app.knowledge import KnowledgeComponent
 from hagent_app.tools import ToolContext, ToolsComponent
 from hagent_app.tools.manage import MANAGE_TOOLS
 from hagent_app.tools.manage_change import MANAGE_CHANGE_TOOLS
+from hagent_app.tools.stores import StoreError
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
 from helpers.home import populate
@@ -428,3 +429,23 @@ async def test_a_definition_cannot_attach_the_reference_store_for_writing(
     status, body = await install.call("POST", "/api/agents", {"definition": data})
     assert status == 422, body
     assert any(e["type"] == "builtin_store_access" for e in body["error"]["details"])
+
+
+async def test_a_failed_reference_sync_does_not_stop_the_start(
+    fake_ha: FakeHA, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def broken(_self: BuiltinComponent) -> dict[str, list[str]]:
+        raise StoreError("disk", "the store write failed")
+
+    monkeypatch.setattr(BuiltinComponent, "sync_reference", broken)
+    populate(fake_ha)
+    inst = Install(fake_ha, tmp_path / "data")
+    await inst.start()
+    try:
+        # The admin definition attaches the missing store, so the app does
+        # not create the agent, and it runs.
+        status, _ = await inst.call("GET", "/api/agents")
+        assert status == 200
+        assert await inst.admins() == []
+    finally:
+        await inst.stop()

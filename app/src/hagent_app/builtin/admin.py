@@ -9,8 +9,10 @@ The default definition:
 - turns on the ``manage`` tool group, and the knowledge and memory tools;
 - sets the HA level ``none``: the agent reads the HA catalogue through
   ``manage.ha_catalog``, and it needs no HA service access;
-- turns off the ``self`` tools, the review schedule and Assist, so that a
-  chat is its only invocation source;
+- turns off the ``self`` tools, the review schedule and Assist, so that no
+  automatic source starts it and a person uses it in a chat. The definition
+  has no source filter: ``hagent.invoke`` and its AI Task entity can still
+  call it;
 - requires approval for every ``manage`` change tool and for no read tool;
 - leaves the daily budget unset, so that the agent follows the default
   agent budget of the settings;

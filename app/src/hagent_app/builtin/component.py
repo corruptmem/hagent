@@ -33,6 +33,8 @@ from hagent_app.builtin.reference import (
     reference_documents,
 )
 from hagent_app.http.errors import ApiError
+from hagent_app.knowledge.text import ExtractError
+from hagent_app.tools.stores import StoreError
 
 if TYPE_CHECKING:
     from hagent_app.agents.component import AgentsComponent
@@ -71,7 +73,11 @@ class BuiltinComponent:
     async def start(self, ctx: AppContext) -> None:
         """Write the reference store, then make sure of the admin agent."""
         self._db = ctx.db
-        await self.sync_reference()
+        try:
+            await self.sync_reference()
+        except StoreError, ExtractError:
+            # A start must not fail because of the reference text.
+            _LOG.exception("cannot write the reference store")
         try:
             await self.ensure_admin()
         except AgentError:
