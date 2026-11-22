@@ -527,10 +527,13 @@ A narrowed `admin` would therefore be a false limit.
 - **Other domains.** A service can act on an entity of another domain, for
   example a recorder service on a light. The scope must name such a service
   exactly. An output never permits it.
-- **Response-only services.** A response-only service only returns data
-  and changes nothing. HA declares it in the service metadata with
+- **Response-only services.** A response-only service always returns
+  data. HA declares it in the service metadata with
   `"response": {"optional": false}`, for example `weather.get_forecasts`,
-  `calendar.get_events` or `todo.get_items`. At `read` and `control`,
+  `calendar.get_events` or `todo.get_items`. HA does not promise that such
+  a service changes nothing. Some integration services set lock
+  credentials and are response-only. The rules for indirect services and
+  stop those. At `read` and `control`,
   `ha.call_service` permits such a service on entities in the read scope.
   The read scope is the `read` or `control` scope, plus the inputs and the
   outputs. The call must set `return_response`. It must name at least one

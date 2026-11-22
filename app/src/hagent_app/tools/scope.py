@@ -49,8 +49,10 @@ An output is a short form of ``control`` for one entity. A call whose
 entities are all outputs passes without a ``control`` level, unless the
 service is indirect or its domain differs from the domain of an output.
 
-A **response-only service** only returns data. HA declares it with
+A **response-only service** always returns data. HA declares it with
 ``"response": {"optional": false}``, for example ``weather.get_forecasts``.
+HA does not promise that it changes nothing: ``matter.set_lock_credential``
+is response-only. The indirect and domain rules below stop such services.
 At the ``read`` and ``control`` levels, the read scope permits such a call
 (the read path) when no control or outputs path applies and:
 
@@ -623,6 +625,17 @@ def check_service_call(  # noqa: PLR0912, PLR0913, PLR0915
     elif in_control:
         raise ScopeDeniedError(
             "service_not_permitted", f"the scope does not permit {domain}.{service}"
+        )
+    elif scope.level == "read" and indirect_service:
+        raise ScopeDeniedError(
+            "indirect_service",
+            f"{domain}.{service} runs other actions; the read scope does not permit it",
+        )
+    elif scope.level == "read" and not entities:
+        raise ScopeDeniedError(
+            "no_target",
+            f"{domain}.{service} names no target entity; the read scope permits "
+            "only response-only services on target entities",
         )
     else:
         named_outside = sorted(

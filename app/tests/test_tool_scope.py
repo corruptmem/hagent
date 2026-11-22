@@ -812,13 +812,13 @@ def test_control_level_uses_the_read_scope_for_response_only_services() -> None:
         # HA declares no metadata: no guessing.
         ("weather.no_metadata", {"target": WEATHER}, "service_metadata"),
         # No target entity.
-        ("weather.no_target", {"data": {"type": "x"}}, "out_of_scope"),
-        ("weather.get_forecasts", {}, "out_of_scope"),
+        ("weather.no_target", {"data": {"type": "x"}}, "no_target"),
+        ("weather.get_forecasts", {}, "no_target"),
         # An indirect service.
         (
             "script.get_data",
             {"target": {"entity_id": "script.morning"}},
-            "out_of_scope",
+            "indirect_service",
         ),
         # A target entity outside the read scope.
         (
