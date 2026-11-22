@@ -21,7 +21,10 @@ from aiohttp import web
 from hagent_app.agents import Agent, AgentReader
 from hagent_app.http.errors import ApiError
 from hagent_app.http.events import ChangeEvent, ChangeEvents
-from hagent_app.settings.model import DEFAULT_WORKSPACE_QUOTA_MB
+from hagent_app.settings.model import (
+    DEFAULT_WORKSPACE_MAX_ENTRIES,
+    DEFAULT_WORKSPACE_QUOTA_MB,
+)
 from hagent_app.tools.base import ToolUnavailableError
 from hagent_app.workspace.files import (
     MIB,
@@ -39,6 +42,7 @@ _LOG = logging.getLogger(__name__)
 
 TOPIC = "workspaces"
 DEFAULT_QUOTA_MB = DEFAULT_WORKSPACE_QUOTA_MB
+DEFAULT_MAX_ENTRIES = DEFAULT_WORKSPACE_MAX_ENTRIES
 _ID = "{agent_id:[a-f0-9]{32}}"
 _ERROR_STATUS = {"not_found": 404, "workspace_path": 400, "not_a_file": 400}
 
@@ -67,9 +71,11 @@ class WorkspacesComponent:
         events: ChangeEvents | None = None,
         *,
         default_quota_mb: Callable[[], int | None] | None = None,
+        max_entries: Callable[[], int | None] | None = None,
     ) -> None:
         self._events = events
         self._default_quota_mb = default_quota_mb
+        self._max_entries = max_entries
         self.handle = WorkspacesHandle()
         self._reader: AgentReader | None = None
         self._unsubscribe: Callable[[], None] | None = None
@@ -79,6 +85,11 @@ class WorkspacesComponent:
         """The ``workspace_quota_mb`` setting, or the built-in default."""
         value = self._default_quota_mb() if self._default_quota_mb else None
         return value if value is not None else DEFAULT_QUOTA_MB
+
+    def max_entries(self) -> int:
+        """The ``workspace_max_entries`` setting, or the built-in default."""
+        value = self._max_entries() if self._max_entries else None
+        return value if value is not None else DEFAULT_MAX_ENTRIES
 
     @property
     def workspaces(self) -> Workspaces:
@@ -93,6 +104,7 @@ class WorkspacesComponent:
             ctx.config.data_dir / WORKSPACES_DIR,
             self.default_quota_mb,
             on_change=self._publish,
+            max_entries=self.max_entries,
         )
         self._reader = AgentReader(ctx.db)
         self.handle.workspaces = workspaces
@@ -102,6 +114,11 @@ class WorkspacesComponent:
         removed = await workspaces.remove_orphans(live)
         if removed:
             _LOG.info("removed %d workspaces of deleted agents", len(removed))
+        # No write runs yet, so each temporary file is left over from a
+        # write that the app could not finish.
+        swept = await workspaces.sweep()
+        if swept:
+            _LOG.info("removed %d left-over temporary workspace files", swept)
 
     async def stop(self) -> None:
         """Stop listening for agent changes."""

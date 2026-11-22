@@ -38,6 +38,7 @@ class FakeKnowledge:
     def __init__(self) -> None:
         self.calls: list[tuple[Any, ...]] = []
         self.contents: dict[tuple[str, str], dict[str, Any]] = {}
+        self.written: dict[tuple[str, str], str] = {}
 
     async def describe(self, store_ids: Sequence[str]) -> list[dict[str, Any]]:
         self.calls.append(("describe", tuple(store_ids)))
@@ -71,6 +72,7 @@ class FakeKnowledge:
         actor_agent_id: str,
     ) -> dict[str, Any]:
         self.calls.append(("write", store_id, path, actor_agent_id))
+        self.written[store_id, path] = content
         return {"version": 1}
 
     async def delete_file(

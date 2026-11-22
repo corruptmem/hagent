@@ -610,6 +610,32 @@ async def test_the_quota_covers_files_that_sandbox_code_writes(
     assert ok["exit_code"] == 0
 
 
+async def test_the_entry_limit_covers_entries_that_sandbox_code_makes(
+    runtime: Runtime, tmp_path: Path, db: Database
+) -> None:
+    _open_to_others(tmp_path)
+    small = Workspaces(
+        tmp_path / "data" / "workspaces", lambda: 1, max_entries=lambda: 100
+    )
+    sandbox = await sandbox_for(runtime, tmp_path / "data", db)
+    workspace = small.get(AGENT_A)
+    # Empty files take no quota, so only the entry limit stops them.
+    data = await sandbox.run(
+        workspace,
+        limits(),
+        "bash",
+        "for i in $(seq 300); do : > f$i; done; sleep 20",
+    )
+    assert data["limit"] == "workspace_entries"
+    assert data["seconds"] < 5
+    assert data["changed"]["truncated"]
+    with pytest.raises(WorkspaceError) as err:
+        await sandbox.run(workspace, limits(), "bash", "true")
+    assert err.value.code == "workspace_entries"
+    await workspace.clear()
+    assert (await sandbox.run(workspace, limits(), "bash", "true"))["exit_code"] == 0
+
+
 async def test_a_run_holds_the_workspace_lock(
     runtime: Runtime, tmp_path: Path, workspaces: Workspaces, db: Database
 ) -> None:
@@ -714,13 +740,15 @@ def test_the_sandbox_group_is_off_and_needs_the_workspace() -> None:
 def test_changes_list_created_modified_and_deleted(tmp_path: Path) -> None:
     (tmp_path / "a.txt").write_text("a")
     (tmp_path / "b.txt").write_text("b")
-    before = snapshot(tmp_path)
+    before, _ = snapshot(tmp_path, 100)
     (tmp_path / "a.txt").write_text("aa")
     (tmp_path / "b.txt").unlink()
     (tmp_path / "c").mkdir()
     (tmp_path / "c" / "d.png").write_bytes(b"\x89PNG")
     (tmp_path / "link").symlink_to("/etc")
-    result = changes(before, snapshot(tmp_path))
+    after, complete = snapshot(tmp_path, 100)
+    assert complete
+    result = changes(before, after)
     assert result["created"] == [
         {"path": "c", "kind": "dir", "size": 0},
         {"path": "c/d.png", "kind": "file", "size": 4},

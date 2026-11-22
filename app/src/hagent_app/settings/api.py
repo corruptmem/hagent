@@ -21,6 +21,7 @@ from hagent_app.providers.decisions import DEFAULT_DECISION_MODELS
 from hagent_app.settings.keys import KeyFormatError, check_key, hint
 from hagent_app.settings.model import (
     DEFAULT_SANDBOX_LIMITS,
+    DEFAULT_WORKSPACE_MAX_ENTRIES,
     DEFAULT_WORKSPACE_QUOTA_MB,
     SETTING_NAMES,
     USER_ID,
@@ -112,6 +113,7 @@ def settings_view(component: SettingsComponent) -> dict[str, Any]:
             "review_prompt": DEFAULTS["review_prompt"],
             "summary_instructions": DEFAULTS["summary_instructions"],
             "workspace_quota_mb": DEFAULT_WORKSPACE_QUOTA_MB,
+            "workspace_max_entries": DEFAULT_WORKSPACE_MAX_ENTRIES,
             "sandbox_limits": dict(DEFAULT_SANDBOX_LIMITS),
             "default_cache_lifetime": base.default_cache_lifetime,
             "cache_lifetime_overrides": dict(base.cache_lifetime_overrides),

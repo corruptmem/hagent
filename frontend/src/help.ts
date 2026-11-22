@@ -333,6 +333,10 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     label: "Default workspace quota (MiB)",
     help: "The quota of each agent workspace whose definition sets no quota. A write that would pass the quota fails and writes nothing. Empty: 100 MiB.",
   },
+  workspace_max_entries: {
+    label: "Workspace entry limit",
+    help: "The maximum number of files and folders in one agent workspace, 100 to 1,000,000. A write that would pass the limit fails and writes nothing. The limit also keeps the size check of each write fast. Empty: 10,000.",
+  },
   agent_daily_budget_usd: {
     label: "Default agent budget (USD per day)",
     help: "The daily budget of each agent whose definition sets no budget. Empty: the value of the app options.",

@@ -385,6 +385,7 @@ export interface SettingValues {
   default_cache_lifetime: CacheLifetime | null;
   cache_lifetime_overrides: Record<string, CacheLifetimeEntry> | null;
   workspace_quota_mb: number | null;
+  workspace_max_entries: number | null;
 }
 
 /** One entry of an agent workspace (docs/api.md, "Workspaces"). */
@@ -401,6 +402,7 @@ export interface WorkspaceListing {
   truncated: boolean;
   used_bytes: number;
   quota_bytes: number;
+  max_entries: number;
   quota_mb: number;
   quota_source: "definition" | "settings";
 }

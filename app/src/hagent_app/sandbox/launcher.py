@@ -58,6 +58,7 @@ type LimitName = Literal[
     "file_size",
     "output",
     "workspace_quota",
+    "workspace_entries",
     "killed",
 ]
 

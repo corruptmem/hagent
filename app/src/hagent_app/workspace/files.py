@@ -22,9 +22,19 @@ hostile:
    the path fails the call. No path text is ever given to the kernel as a
    whole.
 3. A read opens the file with ``O_NOFOLLOW`` and refuses a file that is
-   not a regular file.
+   not a regular file, a file with more than one hard link, and a file on
+   another file system than the workspace folder (a bind mount). A hard
+   link to a file outside the workspace passes ``O_NOFOLLOW``, so the link
+   count is the only sign of it.
 4. A write goes to a new temporary file in the target folder, then
    ``os.replace`` moves it into place. The replace never follows a symlink.
+   A temporary file that a killed write left behind does not count towards
+   the quota. The next write removes it under the lock, and the app removes
+   all of them at start.
+5. The workspace holds at most ``max_entries`` entries (files, folders and
+   other entries). This bounds the walk that each write makes. A write
+   makes its folders only after the quota and entry checks pass.
+6. After the agent is deleted, no call creates the folder again.
 """
 
 from __future__ import annotations
@@ -32,12 +42,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import errno
+import logging
 import os
 import re
 import secrets
 import shutil
 import stat
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -47,6 +58,8 @@ from pydantic_ai.workspaces import LocalWorkspaceBackend, Workspace
 
 from hagent_app.tools.stores import StoreError
 
+_LOG = logging.getLogger(__name__)
+
 WORKSPACES_DIR = "workspaces"
 MAX_PATH_CHARS = 255
 MAX_DEPTH = 8
@@ -54,6 +67,12 @@ MAX_READ_BYTES = 100_000
 DEFAULT_READ_BYTES = 20_000
 MAX_LIST_ENTRIES = 5000
 MIB = 1024 * 1024
+# The highest quota of a definition or the settings (100 000 MiB).
+MAX_QUOTA_BYTES = 100_000 * MIB
+# The default of the ``workspace_max_entries`` setting.
+DEFAULT_MAX_ENTRIES = 10_000
+# A copy moves the data in parts of this size, never as a whole.
+COPY_CHUNK_BYTES = MIB
 _AGENT_ID = re.compile(r"[a-f0-9]{32}")
 _PATH_CHARS = re.compile(r"[A-Za-z0-9_\-./ ]{1,255}")
 _TEMP_PREFIX = ".hagent-tmp-"
@@ -64,8 +83,11 @@ class WorkspaceError(StoreError):
     """A workspace call failed. The executor returns the code to the model.
 
     Codes: ``workspace_path`` (the path is not permitted or leaves the
-    workspace), ``workspace_quota`` (the write would pass the quota),
-    ``not_found``, ``not_a_file`` and ``exists``.
+    workspace, or the file has other hard links or is on another file
+    system), ``workspace_quota`` (the write would pass the quota),
+    ``workspace_entries`` (the write would pass the entry limit),
+    ``not_found`` (also after the agent was deleted), ``not_a_file`` and
+    ``exists``.
     """
 
 
@@ -74,7 +96,8 @@ def check_path(value: str) -> str:
 
     The check refuses an absolute path, ``.`` and ``..`` parts, empty
     parts, more than ``MAX_DEPTH`` parts and other characters than letters,
-    digits, ``_``, ``-``, ``.``, space and ``/``.
+    digits, ``_``, ``-``, ``.``, space and ``/``. No part can start with
+    the prefix of the temporary files.
     """
     if value.startswith("/"):
         msg = "a workspace path must be relative, not absolute"
@@ -89,7 +112,7 @@ def check_path(value: str) -> str:
     if len(parts) > MAX_DEPTH:
         msg = f"a workspace path has at most {MAX_DEPTH} parts"
         raise ValueError(msg)
-    if parts[-1].startswith(_TEMP_PREFIX):
+    if any(part.startswith(_TEMP_PREFIX) for part in parts):
         msg = "the name is reserved for temporary files"
         raise ValueError(msg)
     return value
@@ -100,6 +123,34 @@ def _parts(path: str) -> list[str]:
         return check_path(path).split("/")
     except ValueError as err:
         raise WorkspaceError("workspace_path", str(err)) from err
+
+
+def _is_temp(name: str, mode: int) -> bool:
+    """True for a temporary file of a write. A folder or a FIFO with the
+    prefix is not one, so it still counts."""
+    return name.startswith(_TEMP_PREFIX) and stat.S_ISREG(mode)
+
+
+def _write_all(fd: int, data: bytes) -> int:
+    view = memoryview(data)
+    while view:
+        view = view[os.write(fd, view) :]
+    return len(data)
+
+
+def _copy_range(source: int, target: int, size: int) -> int:
+    """Copy at most ``size`` bytes in parts. Return the count copied.
+
+    The limit is the size that the quota check saw, so a source that grows
+    during the copy cannot pass the quota.
+    """
+    done = 0
+    while done < size:
+        chunk = os.pread(source, min(COPY_CHUNK_BYTES, size - done), done)
+        if not chunk:
+            break
+        done += _write_all(target, chunk)
+    return done
 
 
 def _path_error(path: str, err: OSError) -> WorkspaceError:
@@ -159,15 +210,22 @@ class AgentWorkspace:
     for the sandbox (task-36) and for spilled tool results (task-37). That
     object does not confine paths. Model tools must use the methods of
     this class, through the tool executor.
+
+    Only a write creates the folder. A read of a missing folder finds no
+    file. ``is_removed`` tells if the agent was deleted: then every call
+    fails with ``not_found`` and nothing creates the folder again.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - keyword-only options
         self,
         agent_id: str,
         root: Path,
         quota_bytes: int,
         lock: asyncio.Lock,
         on_change: Callable[[str], None] | None = None,
+        *,
+        max_entries: int = DEFAULT_MAX_ENTRIES,
+        is_removed: Callable[[], bool] | None = None,
     ) -> None:
         if not _AGENT_ID.fullmatch(agent_id):
             msg = f"not an agent ID: {agent_id!r}"
@@ -175,66 +233,151 @@ class AgentWorkspace:
         self.agent_id = agent_id
         self.root = root
         self.quota_bytes = quota_bytes
+        self.max_entries = max_entries
         self._lock = lock
         self._on_change = on_change
+        self._is_removed = is_removed
 
     # ------------------------------------------------------------ helpers
 
-    def _ensure_root(self) -> None:
-        self.root.parent.mkdir(parents=True, exist_ok=True)
-        with contextlib.suppress(FileExistsError):
-            self.root.mkdir(mode=0o700)
+    def _refuse_removed(self) -> None:
+        if self._is_removed is not None and self._is_removed():
+            raise WorkspaceError(
+                "not_found", "the agent was deleted, so its workspace is gone"
+            )
+
+    def _check_root(self) -> None:
         info = os.lstat(self.root)
         if not stat.S_ISDIR(info.st_mode):
             raise WorkspaceError(
                 "workspace_path", "the workspace folder is not a folder"
             )
 
-    def _open_root(self) -> int:
-        self._ensure_root()
+    def _ensure_root(self) -> None:
+        """Create the folder for a write. Refuse after the agent was deleted."""
+        self._refuse_removed()
+        self.root.parent.mkdir(parents=True, exist_ok=True)
+        with contextlib.suppress(FileExistsError):
+            self.root.mkdir(mode=0o700)
+        self._check_root()
+
+    def _open_root(self, *, create: bool = False) -> int:
+        """Open the workspace folder. Without ``create``, a missing folder
+        raises ``FileNotFoundError``."""
+        if create:
+            self._ensure_root()
+        else:
+            self._refuse_removed()
+            self._check_root()
         return os.open(self.root, _DIR_FLAGS)
 
-    def _open_parent(self, path: str, *, create: bool) -> tuple[int, str]:
-        """Open the folder that holds ``path``. Return its descriptor and the name.
+    def _open_parent(self, path: str) -> tuple[int, str, int]:
+        """Open the existing folder that holds ``path``.
 
-        Each folder opens with ``O_NOFOLLOW``, so a symlink fails the call.
+        Return its descriptor, the name, and the device of the workspace
+        folder. Each folder opens with ``O_NOFOLLOW``, so a symlink fails
+        the call.
         """
         *folders, name = _parts(path)
-        fd = self._open_root()
         try:
+            fd = self._open_root()
+        except FileNotFoundError as err:
+            raise _path_error(path, err) from err
+        try:
+            root_dev = os.fstat(fd).st_dev
             for folder in folders:
-                try:
-                    next_fd = os.open(folder, _DIR_FLAGS, dir_fd=fd)
-                except FileNotFoundError:
-                    if not create:
-                        raise
-                    with contextlib.suppress(FileExistsError):
-                        os.mkdir(folder, 0o700, dir_fd=fd)
-                    next_fd = os.open(folder, _DIR_FLAGS, dir_fd=fd)
+                next_fd = os.open(folder, _DIR_FLAGS, dir_fd=fd)
                 os.close(fd)
                 fd = next_fd
         except OSError as err:
             os.close(fd)
             raise _path_error(path, err) from err
-        return fd, name
+        return fd, name, root_dev
 
-    def _check_sync(self, path: str, *, must_exist: bool) -> None:
-        """Check each existing part of ``path``. Create and change nothing."""
+    def _open_existing(self, path: str) -> tuple[int, str, list[str]]:
+        """For a write: open the deepest existing folder of ``path``.
+
+        Return its descriptor, the name, and the folders that do not exist
+        yet. The write creates them only after its checks pass.
+        """
+        *folders, name = _parts(path)
+        fd = self._open_root(create=True)
+        try:
+            for index, folder in enumerate(folders):
+                try:
+                    next_fd = os.open(folder, _DIR_FLAGS, dir_fd=fd)
+                except FileNotFoundError:
+                    return fd, name, folders[index:]
+                os.close(fd)
+                fd = next_fd
+        except OSError as err:
+            os.close(fd)
+            raise _path_error(path, err) from err
+        return fd, name, []
+
+    def _foreign_device(self, info: os.stat_result, root_dev: int) -> bool:
+        """True if the file is on another file system than the workspace."""
+        return info.st_dev != root_dev
+
+    def _check_file(self, path: str, info: os.stat_result, root_dev: int) -> None:
+        """Refuse a file that a read must not open (design section 13.5)."""
+        if not stat.S_ISREG(info.st_mode):
+            raise WorkspaceError("not_a_file", f"{path!r} is not a regular file")
+        if info.st_nlink != 1:
+            raise WorkspaceError(
+                "workspace_path",
+                f"{path!r} has other hard links; the workspace refuses it",
+            )
+        if self._foreign_device(info, root_dev):
+            raise WorkspaceError(
+                "workspace_path",
+                f"{path!r} is on another file system; the workspace refuses it",
+            )
+
+    def _open_file(self, path: str) -> tuple[int, os.stat_result]:
+        """Open a file for a read, after every check. Return the descriptor.
+
+        ``O_NONBLOCK`` stops a FIFO from blocking the open.
+        """
+        dir_fd, name, root_dev = self._open_parent(path)
+        try:
+            try:
+                fd = os.open(
+                    name,
+                    os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                    dir_fd=dir_fd,
+                )
+            except OSError as err:
+                raise _path_error(path, err) from err
+        finally:
+            os.close(dir_fd)
+        try:
+            info = os.fstat(fd)
+            self._check_file(path, info, root_dev)
+        except BaseException:
+            os.close(fd)
+            raise
+        return fd, info
+
+    def _check_sync(
+        self, path: str, *, must_exist: bool, readable: bool = False
+    ) -> None:
+        """Check each existing part of ``path``. Create and change nothing.
+
+        With ``readable``, the last part must also pass the read checks of
+        ``_check_file`` (a regular file, one hard link, the same device).
+        """
         parts = _parts(path)
         try:
-            info = os.lstat(self.root)
+            fd = self._open_root()
         except FileNotFoundError:
             if must_exist:
                 raise WorkspaceError(
                     "not_found", f"{path!r} does not exist in the workspace"
                 ) from None
             return
-        if not stat.S_ISDIR(info.st_mode):
-            raise WorkspaceError(
-                "workspace_path", "the workspace folder is not a folder"
-            )
-        fd = os.open(self.root, _DIR_FLAGS)
         try:
+            root_dev = os.fstat(fd).st_dev
             for index, part in enumerate(parts):
                 try:
                     info = os.stat(part, dir_fd=fd, follow_symlinks=False)
@@ -250,6 +393,8 @@ class AgentWorkspace:
                         f"{path!r} passes through a symlink; the workspace refuses it",
                     )
                 if index == len(parts) - 1:
+                    if readable:
+                        self._check_file(path, info, root_dev)
                     return
                 if not stat.S_ISDIR(info.st_mode):
                     raise WorkspaceError(
@@ -264,9 +409,21 @@ class AgentWorkspace:
         finally:
             os.close(fd)
 
-    def _walk(self) -> Iterator[tuple[str, os.stat_result]]:
-        """Each entry below the root with its ``lstat`` data. It follows no symlink."""
-        root_fd = self._open_root()
+    def _walk(
+        self, *, clean: bool = False, removed: list[str] | None = None
+    ) -> Generator[tuple[str, os.stat_result]]:
+        """Each entry below the root with its ``lstat`` data.
+
+        It follows no symlink and leaves out the temporary files. With
+        ``clean``, it also removes them: only under the lock, where no
+        write of the app runs, so each one is left over from a killed
+        write. ``removed`` receives the path of each removed file. A
+        missing folder has no entries.
+        """
+        try:
+            root_fd = self._open_root()
+        except FileNotFoundError:
+            return
         try:
             for folder, dirs, files, dir_fd in os.fwalk(
                 ".", dir_fd=root_fd, follow_symlinks=False
@@ -277,20 +434,50 @@ class AgentWorkspace:
                         info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
                     except FileNotFoundError:
                         continue
+                    if _is_temp(name, info.st_mode):
+                        if clean:
+                            try:
+                                os.unlink(name, dir_fd=dir_fd)
+                            except OSError:
+                                continue
+                            if removed is not None:
+                                removed.append(prefix + name)
+                        continue
                     yield prefix + name, info
         finally:
             os.close(root_fd)
 
-    def _usage(self) -> int:
-        return sum(
-            info.st_size for _, info in self._walk() if stat.S_ISREG(info.st_mode)
-        )
+    def _scan(
+        self, *, clean: bool = False, stop_after: int | None = None
+    ) -> tuple[int, int]:
+        """The bytes of the regular files and the count of entries.
 
-    def _existing_size(self, dir_fd: int, name: str) -> int:
+        The walk stops when the count passes ``stop_after``, so that its
+        cost has a limit.
+        """
+        used = 0
+        entries = 0
+        walk = self._walk(clean=clean)
+        try:
+            for _, info in walk:
+                entries += 1
+                if stat.S_ISREG(info.st_mode):
+                    used += info.st_size
+                if stop_after is not None and entries > stop_after:
+                    break
+        finally:
+            walk.close()
+        return used, entries
+
+    def _usage(self) -> int:
+        return self._scan()[0]
+
+    def _existing_size(self, dir_fd: int, name: str) -> int | None:
+        """The size of the entry that a write replaces, or ``None`` if none."""
         try:
             info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
         except FileNotFoundError:
-            return 0
+            return None
         if stat.S_ISDIR(info.st_mode):
             raise WorkspaceError("not_a_file", f"{name!r} is a folder")
         return info.st_size if stat.S_ISREG(info.st_mode) else 0
@@ -301,20 +488,46 @@ class AgentWorkspace:
 
     # ---------------------------------------------------------- sync core
 
-    def _write_sync(self, path: str, data: bytes) -> dict[str, Any]:
-        dir_fd, name = self._open_parent(path, create=True)
+    def _store_sync(
+        self, path: str, size: int, fill: Callable[[int], int]
+    ) -> dict[str, Any]:
+        """Write ``size`` bytes to ``path``. ``fill`` writes them to a descriptor.
+
+        The order: open the existing folders, walk the workspace (and remove
+        left-over temporary files), check the entry limit and the quota,
+        then create the missing folders and write. A refused write changes
+        nothing.
+        """
+        dir_fd, name, missing = self._open_existing(path)
         try:
-            old = self._existing_size(dir_fd, name)
-            used = self._usage()
-            after = used - old + len(data)
+            old = None if missing else self._existing_size(dir_fd, name)
+            used, entries = self._scan(clean=True, stop_after=self.max_entries)
+            new_entries = len(missing) + (1 if old is None else 0)
+            if entries + new_entries > self.max_entries:
+                raise WorkspaceError(
+                    "workspace_entries",
+                    f"the workspace holds at most {self.max_entries} files and "
+                    "folders. Delete files with workspace.delete, or ask a "
+                    "person to raise the limit. Nothing was written.",
+                )
+            after = used - (old or 0) + size
             if after > self.quota_bytes:
                 raise WorkspaceError(
                     "workspace_quota",
-                    f"the write needs {len(data)} bytes; the workspace uses "
+                    f"the write needs {size} bytes; the workspace uses "
                     f"{used} of {self.quota_bytes} bytes. Delete files with "
                     "workspace.delete, or ask a person to raise the quota. "
                     "Nothing was written.",
                 )
+            for folder in missing:
+                try:
+                    with contextlib.suppress(FileExistsError):
+                        os.mkdir(folder, 0o700, dir_fd=dir_fd)
+                    next_fd = os.open(folder, _DIR_FLAGS, dir_fd=dir_fd)
+                except OSError as err:
+                    raise _path_error(path, err) from err
+                os.close(dir_fd)
+                dir_fd = next_fd
             temp = _TEMP_PREFIX + secrets.token_hex(8)
             fd = os.open(
                 temp,
@@ -323,8 +536,10 @@ class AgentWorkspace:
                 dir_fd=dir_fd,
             )
             try:
-                with os.fdopen(fd, "wb", closefd=True) as handle:
-                    handle.write(data)
+                try:
+                    written = fill(fd)
+                finally:
+                    os.close(fd)
                 os.replace(temp, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
             except BaseException:
                 with contextlib.suppress(OSError):
@@ -332,31 +547,30 @@ class AgentWorkspace:
                 raise
         finally:
             os.close(dir_fd)
-        return {"path": path, "bytes": len(data), "used_bytes": after}
+        return {"path": path, "bytes": written, "used_bytes": after - size + written}
+
+    def _write_sync(self, path: str, data: bytes) -> dict[str, Any]:
+        return self._store_sync(path, len(data), lambda fd: _write_all(fd, data))
+
+    def _copy_sync(self, source: str, destination: str) -> dict[str, Any]:
+        src_fd, info = self._open_file(source)
+        try:
+            size = info.st_size
+            return self._store_sync(
+                destination, size, lambda fd: _copy_range(src_fd, fd, size)
+            )
+        finally:
+            os.close(src_fd)
 
     def _read_sync(self, path: str, offset: int, limit: int) -> tuple[bytes, int]:
-        dir_fd, name = self._open_parent(path, create=False)
+        fd, info = self._open_file(path)
         try:
-            try:
-                fd = os.open(
-                    name,
-                    os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
-                    dir_fd=dir_fd,
-                )
-            except OSError as err:
-                raise _path_error(path, err) from err
-        finally:
-            os.close(dir_fd)
-        try:
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode):
-                raise WorkspaceError("not_a_file", f"{path!r} is not a regular file")
             return os.pread(fd, limit, offset), info.st_size
         finally:
             os.close(fd)
 
     def _delete_sync(self, path: str) -> str:
-        dir_fd, name = self._open_parent(path, create=False)
+        dir_fd, name, _ = self._open_parent(path)
         try:
             try:
                 info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
@@ -373,7 +587,10 @@ class AgentWorkspace:
 
     def _clear_sync(self) -> int:
         count = 0
-        root_fd = self._open_root()
+        try:
+            root_fd = self._open_root()
+        except FileNotFoundError:
+            return 0
         try:
             # A descriptor, not a path: Path.iterdir cannot list it.
             for name in os.listdir(root_fd):  # noqa: PTH208
@@ -394,8 +611,6 @@ class AgentWorkspace:
         for path, info in self._walk():
             if stat.S_ISREG(info.st_mode):
                 used += info.st_size
-            if path.rsplit("/", 1)[-1].startswith(_TEMP_PREFIX):
-                continue
             total += 1
             if len(entries) < MAX_LIST_ENTRIES:
                 kind = _kind(info.st_mode)
@@ -408,7 +623,15 @@ class AgentWorkspace:
             "truncated": total > len(entries),
             "used_bytes": used,
             "quota_bytes": self.quota_bytes,
+            "max_entries": self.max_entries,
         }
+
+    def _sweep_sync(self) -> int:
+        """Remove every left-over temporary file. Return the count removed."""
+        removed: list[str] = []
+        for _ in self._walk(clean=True, removed=removed):
+            pass
+        return len(removed)
 
     # ------------------------------------------------------------ public
 
@@ -435,17 +658,23 @@ class AgentWorkspace:
         self._ensure_root()
         return Workspace(LocalWorkspaceBackend(self.root))
 
-    async def check(self, path: str, *, must_exist: bool = False) -> None:
+    async def check(
+        self, path: str, *, must_exist: bool = False, readable: bool = False
+    ) -> None:
         """Check a path before a call: no symlink and no file on the way.
 
         The tools run it in ``authorize``. It changes nothing. Each file
         operation checks the path again, because the folder can change.
+        ``readable`` also applies the read checks to the file (one hard
+        link, the same file system).
         """
-        await asyncio.to_thread(self._check_sync, path, must_exist=must_exist)
+        await asyncio.to_thread(
+            self._check_sync, path, must_exist=must_exist, readable=readable
+        )
 
     async def write_bytes(self, path: str, data: bytes) -> dict[str, Any]:
-        """Write a file. Fail with ``workspace_quota`` and write nothing if
-        the total size would pass the quota."""
+        """Write a file. Fail with ``workspace_quota`` or ``workspace_entries``
+        and write nothing if the write would pass a limit."""
         async with self._lock:
             result = await asyncio.to_thread(self._write_sync, path, data)
         self._changed()
@@ -460,6 +689,7 @@ class AgentWorkspace:
         one, so that ``next_offset`` starts a new line.
         """
         limit = max(1, min(limit, MAX_READ_BYTES))
+        offset = max(0, min(offset, MAX_QUOTA_BYTES))
         chunk, size = await asyncio.to_thread(self._read_sync, path, offset, limit)
         end = offset + len(chunk)
         if end < size:
@@ -479,19 +709,16 @@ class AgentWorkspace:
     async def read_all(self, path: str, max_bytes: int) -> bytes:
         """Read a whole file. Fail if it is larger than ``max_bytes``."""
         data, size = await asyncio.to_thread(self._read_sync, path, 0, max_bytes + 1)
-        if size > max_bytes:
+        if size > max_bytes or len(data) > max_bytes:
             raise WorkspaceError(
                 "too_large", f"{path!r} has {size} bytes; the limit is {max_bytes}"
             )
         return data
 
     async def copy(self, source: str, destination: str) -> dict[str, Any]:
-        """Copy a file inside the workspace. The quota applies."""
+        """Copy a file inside the workspace, in parts. The quota applies."""
         async with self._lock:
-            data, _ = await asyncio.to_thread(
-                self._read_sync, source, 0, self.quota_bytes + 1
-            )
-            result = await asyncio.to_thread(self._write_sync, destination, data)
+            result = await asyncio.to_thread(self._copy_sync, source, destination)
         self._changed()
         return result
 
@@ -510,20 +737,30 @@ class AgentWorkspace:
         return count
 
     async def listing(self) -> dict[str, Any]:
-        """The entries, the used bytes and the quota."""
+        """The entries, the used bytes, the quota and the entry limit."""
         return await asyncio.to_thread(self._list_sync)
 
     async def usage(self) -> int:
         """The total size of the regular files in bytes."""
         return await asyncio.to_thread(self._usage)
 
+    async def sweep(self) -> int:
+        """Remove left-over temporary files under the lock. Return the count."""
+        async with self._lock:
+            return await asyncio.to_thread(self._sweep_sync)
+
 
 class Workspaces:
     """The workspaces of every agent, under ``<data folder>/workspaces``.
 
     ``default_quota_mb`` gives the quota of an agent whose definition sets
-    none (the ``workspace_quota_mb`` setting). ``on_change`` receives the
-    agent ID after each change of a workspace.
+    none (the ``workspace_quota_mb`` setting). ``max_entries`` gives the
+    entry limit (the ``workspace_max_entries`` setting). ``on_change``
+    receives the agent ID after each change of a workspace.
+
+    After ``remove``, ``get`` refuses the agent ID with ``not_found``, and
+    a workspace object that a running turn still holds can no longer create
+    the folder.
     """
 
     def __init__(
@@ -531,21 +768,33 @@ class Workspaces:
         base: Path,
         default_quota_mb: Callable[[], int],
         on_change: Callable[[str], None] | None = None,
+        *,
+        max_entries: Callable[[], int] | None = None,
     ) -> None:
         self.base = base
         self._default_quota_mb = default_quota_mb
+        self._max_entries = max_entries
         self._on_change = on_change
         self._locks: dict[str, asyncio.Lock] = {}
+        self._removed: set[str] = set()
 
     def quota_mb(self, quota_mb: int | None) -> int:
         """The effective quota in MiB for a definition value."""
         return quota_mb if quota_mb is not None else self._default_quota_mb()
+
+    def max_entries(self) -> int:
+        """The effective entry limit."""
+        return self._max_entries() if self._max_entries else DEFAULT_MAX_ENTRIES
 
     def get(self, agent_id: str, quota_mb: int | None = None) -> AgentWorkspace:
         """The workspace of one agent. ``quota_mb`` is the definition value."""
         if not _AGENT_ID.fullmatch(agent_id):
             msg = f"not an agent ID: {agent_id!r}"
             raise ValueError(msg)
+        if agent_id in self._removed:
+            raise WorkspaceError(
+                "not_found", "the agent was deleted, so its workspace is gone"
+            )
         lock = self._locks.setdefault(agent_id, asyncio.Lock())
         return AgentWorkspace(
             agent_id,
@@ -553,6 +802,8 @@ class Workspaces:
             self.quota_mb(quota_mb) * MIB,
             lock,
             self._on_change,
+            max_entries=self.max_entries(),
+            is_removed=lambda: agent_id in self._removed,
         )
 
     def for_agent(self, agent: Any) -> AgentWorkspace:
@@ -572,29 +823,50 @@ class Workspaces:
         return True
 
     async def remove(self, agent_id: str) -> bool:
-        """Remove the folder of a deleted agent. Return True if it existed."""
+        """Remove the folder of a deleted agent. Return True if it existed.
+
+        The agent is marked as removed under its lock, so a write that
+        waits for the lock finds the mark and creates nothing.
+        """
         if not _AGENT_ID.fullmatch(agent_id):
             return False
         lock = self._locks.setdefault(agent_id, asyncio.Lock())
         async with lock:
+            self._removed.add(agent_id)
             removed = await asyncio.to_thread(self._remove_sync, agent_id)
         self._locks.pop(agent_id, None)
         if removed and self._on_change is not None:
             self._on_change(agent_id)
         return removed
 
-    async def remove_orphans(self, live_ids: set[str]) -> list[str]:
-        """Remove the folders of agents that no longer exist."""
-
+    async def _names(self) -> list[str]:
         def names() -> list[str]:
             try:
                 return sorted(p.name for p in self.base.iterdir())
             except FileNotFoundError:
                 return []
 
+        return [n for n in await asyncio.to_thread(names) if _AGENT_ID.fullmatch(n)]
+
+    async def remove_orphans(self, live_ids: set[str]) -> list[str]:
+        """Remove the folders of agents that no longer exist."""
         removed = []
-        for name in await asyncio.to_thread(names):
-            if _AGENT_ID.fullmatch(name) and name not in live_ids:
+        for name in await self._names():
+            if name not in live_ids:
                 await self.remove(name)
                 removed.append(name)
         return removed
+
+    async def sweep(self) -> int:
+        """Remove the temporary files that killed writes left behind.
+
+        The app runs it at start. An error in one workspace does not stop
+        the others. Return the count removed.
+        """
+        count = 0
+        for name in await self._names():
+            try:
+                count += await self.get(name).sweep()
+            except OSError, WorkspaceError:
+                _LOG.warning("cannot clean the workspace of agent %s", name)
+        return count

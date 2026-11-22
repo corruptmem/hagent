@@ -177,18 +177,37 @@ def _walk(root: Path) -> Iterator[tuple[str, int, str, os.stat_result]]:
         os.close(root_fd)
 
 
-def snapshot(root: Path) -> dict[str, _Entry]:
-    """Every entry of the workspace with its type, size and time."""
-    return {
-        path: _Entry(_kind(info.st_mode), info.st_size, info.st_mtime_ns, info.st_ino)
-        for path, _, name, info in _walk(root)
-        if not name.startswith(_TEMP_PREFIX)
-    }
+def snapshot(root: Path, limit: int) -> tuple[dict[str, _Entry], bool]:
+    """The entries of the workspace with type, size and time, at most ``limit``.
+
+    The second value is False if the walk stopped at the limit. Sandbox
+    code can make many empty files, so no walk is unbounded.
+    """
+    entries: dict[str, _Entry] = {}
+    for path, _, name, info in _walk(root):
+        if name.startswith(_TEMP_PREFIX):
+            continue
+        if len(entries) >= limit:
+            return entries, False
+        entries[path] = _Entry(
+            _kind(info.st_mode), info.st_size, info.st_mtime_ns, info.st_ino
+        )
+    return entries, True
 
 
-def usage(root: Path) -> int:
-    """The total size of the regular files in bytes."""
-    return sum(info.st_size for *_, info in _walk(root) if stat.S_ISREG(info.st_mode))
+def usage(root: Path, limit: int) -> tuple[int, int]:
+    """The size of the regular files and the count of entries.
+
+    The walk stops after ``limit`` + 1 entries.
+    """
+    size = count = 0
+    for *_, info in _walk(root):
+        count += 1
+        if stat.S_ISREG(info.st_mode):
+            size += info.st_size
+        if count > limit:
+            break
+    return size, count
 
 
 def give_to(root: Path, uid: int) -> None:
@@ -230,11 +249,14 @@ def allow_search(start: Path, stop: Path) -> None:
 
 
 def changes(
-    before: Mapping[str, _Entry], after: Mapping[str, _Entry]
+    before: Mapping[str, _Entry],
+    after: Mapping[str, _Entry],
+    *,
+    complete: bool = True,
 ) -> dict[str, Any]:
     """The created, modified and deleted entries, at most ``MAX_CHANGED`` each."""
     created = sorted(p for p in after if p not in before)
-    deleted = sorted(p for p in before if p not in after)
+    deleted = sorted(p for p in before if p not in after) if complete else []
     modified = sorted(
         p
         for p in after
@@ -255,7 +277,8 @@ def changes(
         "created": items(created, after),
         "modified": items(modified, after),
         "deleted": [{"path": p, "kind": before[p].kind} for p in deleted[:MAX_CHANGED]],
-        "truncated": max(len(created), len(modified), len(deleted)) > MAX_CHANGED,
+        "truncated": not complete
+        or max(len(created), len(modified), len(deleted)) > MAX_CHANGED,
     }
 
 
@@ -437,13 +460,23 @@ class Sandbox:
                     msg = "the sandbox user IDs are not available"
                     raise SandboxUnavailableError(msg)
                 uid = await self._uids.uid_for(workspace.agent_id)
-                await asyncio.to_thread(allow_search, root.parent, self._data_dir)
-                await asyncio.to_thread(give_to, root, uid)
-            before = await asyncio.to_thread(snapshot, root)
+            max_entries = workspace.max_entries
+            before, complete = await asyncio.to_thread(snapshot, root, max_entries + 1)
+            if not complete or len(before) > max_entries:
+                raise WorkspaceError(
+                    "workspace_entries",
+                    f"the workspace holds more than {max_entries} files and "
+                    "folders, so the sandbox cannot start. Delete files with "
+                    "workspace.delete.",
+                )
             used = sum(e.size for e in before.values() if e.kind == "file")
             free = workspace.quota_bytes - used
             if free <= 0:
                 return self._over_quota(workspace, used)
+            if self.runtime.as_root:
+                # The walk above bounds this walk: no sandbox code runs now.
+                await asyncio.to_thread(allow_search, root.parent, self._data_dir)
+                await asyncio.to_thread(give_to, root, uid)
             launch = Limits(
                 cpu_seconds=limits.cpu_seconds,
                 wall_seconds=float(limits.wall_seconds),
@@ -454,7 +487,9 @@ class Sandbox:
             )
 
             async def watch() -> LimitName | None:
-                total = await asyncio.to_thread(usage, root)
+                total, count = await asyncio.to_thread(usage, root, max_entries)
+                if count > max_entries:
+                    return "workspace_entries"
                 return "workspace_quota" if total > workspace.quota_bytes else None
 
             result = await run(
@@ -466,9 +501,11 @@ class Sandbox:
                 code=code,
                 watch=watch,
             )
-            after = await asyncio.to_thread(snapshot, root)
+            after, complete = await asyncio.to_thread(
+                snapshot, root, 2 * max_entries + 1
+            )
         workspace.changed()
-        return self._result(workspace, result, before, after)
+        return self._result(workspace, result, before, after, complete=complete)
 
     def _over_quota(self, workspace: AgentWorkspace, used: int) -> dict[str, Any]:
         raise WorkspaceError(
@@ -484,13 +521,24 @@ class Sandbox:
         result: RunResult,
         before: Mapping[str, _Entry],
         after: Mapping[str, _Entry],
+        *,
+        complete: bool,
     ) -> dict[str, Any]:
         used = sum(e.size for e in after.values() if e.kind == "file")
         over = used > workspace.quota_bytes
+        too_many = not complete or len(after) > workspace.max_entries
         limit = result.limit
+        if too_many and limit is None:
+            limit = "workspace_entries"
         if over and limit is None:
             limit = "workspace_quota"
         notes = list(result.notes)
+        if too_many:
+            notes.append(
+                f"the workspace holds more than {workspace.max_entries} files "
+                "and folders. New runs and tool writes fail until you delete "
+                "files with workspace.delete."
+            )
         if over:
             notes.append(
                 f"the workspace uses {used} of {workspace.quota_bytes} bytes. "
@@ -514,7 +562,7 @@ class Sandbox:
             "stderr_truncated": result.stderr_bytes > len(result.stderr),
             "seconds": round(result.seconds, 3),
             "limit": limit,
-            "changed": changes(before, after),
+            "changed": changes(before, after, complete=complete),
             "used_bytes": used,
             "quota_bytes": workspace.quota_bytes,
             "notes": notes,
