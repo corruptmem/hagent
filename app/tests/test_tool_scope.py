@@ -723,6 +723,18 @@ def _read_reg() -> Any:
         }
     )
     services["script"]["get_data"] = _desc("script", {"optional": False})
+    for name in (
+        "calendar.get_events",
+        "todo.get_items",
+        "schedule.get_schedule",
+        "media_player.browse_media",
+        "media_player.search_media",
+        "assist_satellite.ask_question",
+        "ai_task.generate_image",
+        "custom_x.get_data",
+    ):
+        domain, service = name.split(".")
+        services.setdefault(domain, {})[service] = _desc(domain, {"optional": False})
     return parse_snapshot(
         entities=[{"entity_id": e["entity_id"]} for e in ENTITIES],
         devices=[],
@@ -742,8 +754,11 @@ def _read_scope(**changes: Any) -> AgentScope:
     return agent_scope(AgentDefinition.from_json(json.dumps(data)), READ_REG)
 
 
-def _read(entities: list[str]) -> AgentScope:
-    return _read_scope(tools__ha={"level": "read", "scope": {"entities": entities}})
+def _read(entities: list[str], services: list[str] | None = None) -> AgentScope:
+    ha: dict[str, Any] = {"level": "read", "scope": {"entities": entities}}
+    if services:
+        ha["services"] = services
+    return _read_scope(tools__ha=ha)
 
 
 def _read_call(scope: AgentScope, name: str, **kwargs: Any) -> Any:
@@ -863,8 +878,55 @@ def test_control_level_uses_the_read_scope_for_response_only_services() -> None:
 def test_read_level_refuses_other_calls(
     service: str, kwargs: dict[str, Any], code: str
 ) -> None:
-    scope = _read(["weather.home", "light.hall", "script.morning"])
+    # The services list names weather.any_target, so that the later checks
+    # run for it.
+    scope = _read(
+        ["weather.home", "light.hall", "script.morning"], ["weather.any_target"]
+    )
     assert _read_denied(scope, service, **kwargs) == code
+
+
+@pytest.mark.parametrize(
+    "service",
+    [
+        "weather.get_forecasts",
+        "calendar.get_events",
+        "todo.get_items",
+        "schedule.get_schedule",
+    ],
+)
+def test_read_allowlist_services_pass(service: str) -> None:
+    domain = service.split(".", 1)[0]
+    target = {"entity_id": f"{domain}.main"}
+    call = _read_call(_read([f"{domain}.main"]), service, target=target)
+    assert call.path == "read"
+
+
+@pytest.mark.parametrize(
+    "service",
+    [
+        "media_player.browse_media",
+        "media_player.search_media",
+        "assist_satellite.ask_question",
+        "ai_task.generate_image",
+        "custom_x.get_data",
+    ],
+)
+def test_response_only_services_off_the_allowlist_are_refused(service: str) -> None:
+    domain = service.split(".", 1)[0]
+    entity = f"{domain}.main"
+    assert _read_denied(_read([entity]), service, target={"entity_id": entity}) == (
+        "not_allowlisted"
+    )
+    # The services list adds the service. The other checks still apply.
+    scope = _read([entity], [service])
+    assert _read_call(scope, service, target={"entity_id": entity}).path == "read"
+    code = _read_denied(scope, service, target={"entity_id": f"{domain}.other"})
+    assert code == "out_of_scope"
+    code = _read_denied(
+        scope, service, target={"entity_id": entity}, return_response=False
+    )
+    assert code == "return_response_required"
 
 
 def test_read_path_needs_a_current_registry() -> None:

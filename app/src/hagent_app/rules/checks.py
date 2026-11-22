@@ -160,6 +160,7 @@ def _prepared(  # noqa: PLR0913 - mirrors check_service_call
         services=frozenset({call.service_name}),
         entities=entities,
         approval_required=approval_required,
+        read_only=call.path == "read",
     )
 
 

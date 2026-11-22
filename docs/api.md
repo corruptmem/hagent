@@ -230,6 +230,9 @@ receives the brief in `data.review.brief` (with `written_by`), the reason in
 - A scope with `all` set to true must have empty lists.
 - For `none` and `admin`, the scope must be empty, and `services` must be
   empty. `admin` has no narrower form (design section 8).
+- For `read`, `services` names response-only services that the read path
+  permits in addition to the built-in allowlist. Each entry must be an
+  exact name. A wildcard such as `custom_x.*` fails.
 - Indirect services must be named one by one. A wildcard such as `script.*`
   is not permitted. The indirect domains are `script`, `automation`,
   `scene`, `homeassistant`, `shell_command`, `rest_command`,
@@ -240,14 +243,18 @@ receives the brief in `data.review.brief` (with `written_by`), the reason in
 `ha.call_service` is available at `read`, `control` and `admin`, and to an
 agent with outputs. At `read`, it permits only response-only services: HA
 declares the response as required (`"response": {"optional": false}`), for
-example `weather.get_forecasts`. The call must set `return_response` to
+example `weather.get_forecasts`. The service must also be on the built-in
+allowlist (`weather.get_forecasts`, `calendar.get_events`,
+`todo.get_items` and `schedule.get_schedule`), or `services` must name it
+exactly. The call must set `return_response` to
 true, and each entity that it names must be in the read scope (the scope,
 the inputs and the outputs). At `control`, the same rule applies to
 entities in the read scope but outside the control scope. The denial codes
-are `not_response_only` (the service can change HA),
+are `not_response_only` (the service can change HA), `not_allowlisted`
+(response-only, but not on the allowlist and not named in `services`),
 `return_response_required` and `service_metadata` (HA declares no
-metadata). For an agent at `read`, the audit log records the level `read`,
-or `outputs` when the agent has outputs. The rule context item `action_response` uses the
+metadata). A permitted call on this path is a read. The audit log does not
+record it as a change, and a dry run performs it. The rule context item `action_response` uses the
 same check (design section 8).
 
 The app does not check that HA entities, devices, areas or labels exist. HA

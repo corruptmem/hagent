@@ -7,6 +7,8 @@
 3. ``authorize``: the scope check. It returns a prepared request.
 4. A dry run of a call that writes or needs approval stops here. It records
    the call and returns the prepared request, with no approval request.
+   A call that ``Prepared.read_only`` marks as a read is not a write here
+   and in steps 5 and 6.
 5. The approval check. If the definition marks the call for approval, the
    approval gate must accept it. With no gate, the executor denies the call
    (task-16 supplies the gate). After an accept, ``Prepared.recheck`` runs:
@@ -47,6 +49,8 @@ from hagent_app.tools.base import (
     ToolResult,
     ToolSpec,
     ToolUnavailableError,
+    call_changes_ha,
+    call_writes,
 )
 from hagent_app.tools.ha_tools import HA_TOOLS
 from hagent_app.tools.manage import MANAGE_TOOLS
@@ -132,7 +136,7 @@ def needs_approval(definition: AgentDefinition, tool: Tool, prepared: Prepared) 
         refs |= {ref, f"{ref}.*"} if "." not in ref else {ref}
     if refs & set(approval.tools):
         return True
-    if not tool.writes:
+    if not call_writes(tool, prepared):
         # Service and entity approval applies to changes only.
         return False
     if prepared.approval_required:
@@ -271,7 +275,7 @@ class ToolExecutor:
         # A dry run stops here for a call that writes or needs approval. It
         # sends no approval request, because a test invocation must not
         # reach approvers.
-        if ctx.dry_run and (tool.writes or approval_needed):
+        if ctx.dry_run and (call_writes(tool, prepared) or approval_needed):
             return await self._dry_run(call, tool, prepared, approval_needed)
 
         # The approval hook.
@@ -291,7 +295,7 @@ class ToolExecutor:
             )
 
         audit_id = None
-        if tool.changes_ha or tool.audited:
+        if call_changes_ha(tool, prepared) or tool.audited:
             # No HA change, and no audited call, without its audit row.
             try:
                 audit_id = await self._audit.begin(
@@ -379,7 +383,7 @@ class ToolExecutor:
         self, call: AuditCall, tool: Tool, prepared: Prepared, approval_needed: bool
     ) -> ToolResult:
         audit_id = None
-        if tool.changes_ha or tool.audited:
+        if call_changes_ha(tool, prepared) or tool.audited:
             try:
                 audit_id = await self._audit.begin(
                     call,

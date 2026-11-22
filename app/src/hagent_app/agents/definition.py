@@ -289,12 +289,14 @@ class HATools(_Model):
         if self.scope.empty:
             msg = "the scope must set all=true or list at least one target"
             raise ValueError(msg)
-        if self.services and self.level != "control":
-            msg = "only level 'control' takes services"
-            raise ValueError(msg)
         for name in self.services:
             match = _SERVICE.fullmatch(name)
             assert match is not None  # noqa: S101 - checked by ServiceName
+            if self.level == "read" and match["service"] == "*":
+                # At read, the list only names response-only services that
+                # the read path permits beyond the built-in allowlist.
+                msg = f"{name!r}: at level 'read', name each service exactly"
+                raise ValueError(msg)
             if match["domain"] in INDIRECT_DOMAINS and match["service"] == "*":
                 msg = (
                     f"{name!r}: name each {match['domain']} service; "

@@ -177,6 +177,11 @@ class Prepared:
     runs it after an accept: a reason denies the call with
     ``approval_stale``. The executor sets ``approval_id`` and
     ``approved_by`` after an accept. They do not change ``payload``.
+
+    ``read_only`` marks one call of a tool that ``writes`` as a read, for
+    example a response-only service on the read path of
+    ``ha.call_service``. The executor then handles it as a read: no audit
+    row as a change, no service or entity approval, and a dry run runs it.
     """
 
     request: Mapping[str, Any]
@@ -190,6 +195,17 @@ class Prepared:
     recheck: Callable[[], Awaitable[str | None]] | None = None
     approval_id: str | None = None
     approved_by: str | None = None
+    read_only: bool = False
+
+
+def call_writes(tool: Tool, prepared: Prepared) -> bool:
+    """True if this call changes HA or a store (``Tool.writes``)."""
+    return tool.writes and not prepared.read_only
+
+
+def call_changes_ha(tool: Tool, prepared: Prepared) -> bool:
+    """True if this call changes HA (``Tool.changes_ha``)."""
+    return tool.changes_ha and not prepared.read_only
 
 
 @dataclass(frozen=True, slots=True)

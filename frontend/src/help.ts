@@ -189,7 +189,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "tools.ha.level": {
     label: "Home Assistant access",
-    help: "none: no HA tools. The agent sees only its inputs, and can set its outputs. read: read the states, history and statistics of the entities in the scope, find entities by description, and call services that only return data (for example weather.get_forecasts) on them. control: read, and call services on the entities in the scope. admin: full access to all of HA, also changes to automations, scripts, helpers, scenes and dashboards. admin has no scope, because an automation runs with full rights. A change starts a new history epoch.",
+    help: "none: no HA tools. The agent sees only its inputs, and can set its outputs. read: read the states, history and statistics of the entities in the scope, find entities by description, and call a short list of data-only services (for example weather.get_forecasts) on them. control: read, and call services on the entities in the scope. admin: full access to all of HA, also changes to automations, scripts, helpers, scenes and dashboards. admin has no scope, because an automation runs with full rights. A change starts a new history epoch.",
   },
   "tools.ha.scope.all": {
     label: "All of Home Assistant",
@@ -226,8 +226,8 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     example: "light, sensor",
   },
   "tools.ha.services": {
-    label: "Allowed services (control access only)",
-    help: "The services that the agent can call. Only for control. Empty: each service that a target in the scope accepts, except the indirect services. Indirect services can run other actions, for example script and automation services. Name each one exactly: a wildcard such as script.* does not permit them. A change starts a new history epoch.",
+    label: "Allowed services (read and control access)",
+    help: "The services that the agent can call. For control: empty permits each service that a target in the scope accepts, except the indirect services. Indirect services can run other actions, for example script and automation services. Name each one exactly: a wildcard such as script.* does not permit them. For read: the agent can call weather.get_forecasts, calendar.get_events, todo.get_items and schedule.get_schedule. Name each other response-only service here, exactly, to permit it. Only name a service that only reads data. A change starts a new history epoch.",
     example: "light.turn_on, climate.set_temperature, script.<name>",
   },
   knowledge: {

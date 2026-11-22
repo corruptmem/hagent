@@ -411,9 +411,10 @@ class CallService(Tool):
     description = (
         "Call a Home Assistant service. Name the target entities. The call "
         "must stay inside your scope and outputs. With read access, you can "
-        "call only services that HA declares as response-only (they only "
-        "return data, for example weather.get_forecasts). Set return_response "
-        "to true and name target entities in your read scope."
+        "call only data-only services: weather.get_forecasts, "
+        "calendar.get_events, todo.get_items, schedule.get_schedule, and the "
+        "response-only services that your definition names. Set "
+        "return_response to true and name target entities in your read scope."
     )
     args_model = CallServiceArgs
     changes_ha = True
@@ -473,6 +474,7 @@ class CallService(Tool):
             previous=previous,
             previous_note=note,
             approval_required=approval_required,
+            read_only=call.path == "read",
         )
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:

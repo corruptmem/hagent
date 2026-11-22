@@ -539,11 +539,19 @@ A narrowed `admin` would therefore be a false limit.
   outputs. The call must set `return_response`. It must name at least one
   target entity, and each target entity must have the service domain. Each
   entity that the call names, also in the service data and as a group
-  member, must be in the read scope. The service must not be indirect. A
+  member, must be in the read scope. The service must not be indirect. The
+  service must be on the built-in allowlist of data-only services:
+  `weather.get_forecasts`, `calendar.get_events`, `todo.get_items` and
+  `schedule.get_schedule`. A definition adds another response-only service
+  when `tools.ha.services` names it exactly. The allowlist exists because
+  response-only does not mean free of side effects, and
+  `media_player.browse_media` can list entities outside the scope. A
   `control` services list limits these calls too. The declared target and
   field checks and the template check apply. A service with an optional
   response or no response fails at `read`. Without metadata, or with stale
-  registry data, the call fails.
+  registry data, the call fails. Such a call is a read: the audit log does
+  not record it as a change to HA, and a test invocation performs it, as
+  for the other read tools.
 - **Scope changes.** A scope that uses areas, labels or devices changes when
   the user moves an entity. The runtime resolves each scope again when the HA
   registries change. If a scope grows, the runtime sends an HA notification
