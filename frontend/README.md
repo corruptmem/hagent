@@ -134,11 +134,13 @@ conventional chat (task-44).
   and tool results show their start and "Show more".
 - A closed row renders only its summary line, so a long history stays
   fast.
-- `src/components/Markdown.tsx` renders agent replies. It builds React
+- `src/components/Markdown.tsx` is the one Markdown renderer. It renders
+  agent replies and the workspace preview (with `softBreaks`, which joins
+  the lines of a paragraph). It builds React
   elements only, so raw HTML shows as text. A link opens only an
   `http:`, `https:` or `mailto:` address.
   Each inline token looks at most 500 characters ahead on one line,
-  quotes and lists nest at most 12 levels, and a text over 64 KiB shows
+  quotes and lists nest at most 10 levels, and a text over 64 KiB shows
   as plain text. The parse is memoised, and an error boundary shows
   plain text when a render fails.
 - One status region announces the end of the newest turn. The rows have

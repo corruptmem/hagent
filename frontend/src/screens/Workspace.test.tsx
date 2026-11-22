@@ -483,7 +483,7 @@ describe("workspace explorer: preview", () => {
       {
         path: "notes.md",
         content:
-          "# Report\n\nSome **bold** and `code`.\n\n- one\n- two\n\n<script>alert(1)</script>\n\n[site](https://example.org) [bad](javascript:alert(1))\n\n| a | b |\n|---|---|\n| 1 | 2 |",
+          "# Report\n\nSome **bold** and `code`.\nSame paragraph.\n\n- one\n- two\n\n<script>alert(1)</script>\n\n[site](https://example.org) [bad](javascript:alert(1))\n\n| a | b |\n|---|---|\n| 1 | 2 |",
       },
     ]);
     renderApp(`/agents/${AGENT_ID}/workspace?file=notes.md`);
@@ -494,6 +494,10 @@ describe("workspace explorer: preview", () => {
       await within(region).findByRole("heading", { name: "Report" }),
     ).toBeInTheDocument();
     expect(within(region).getByText("bold").tagName).toBe("STRONG");
+    // The preview joins the lines of a paragraph, as Markdown does.
+    expect(within(region).getByText("bold").closest("p")?.textContent).toBe(
+      "Some bold and code. Same paragraph.",
+    );
     expect(within(region).getAllByRole("listitem")).toHaveLength(2);
     expect(region.querySelector("script")).toBeNull();
     expect(

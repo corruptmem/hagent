@@ -1626,6 +1626,13 @@ summary {
   white-space: pre;
 }
 
+.markdown .md-plain {
+  margin: 0 0 var(--hg-space-2);
+  font-family: inherit;
+  font-size: inherit;
+  white-space: pre-wrap;
+}
+
 .markdown blockquote {
   padding-left: var(--hg-space-3);
   border-left: 3px solid var(--hg-color-divider);
@@ -1890,7 +1897,6 @@ summary {
 }
 
 .ws pre.ws-text,
-.ws .ws-md-code,
 .ws .ws-json,
 .ws .ws-csv,
 .ws .ws-md {
@@ -1898,8 +1904,7 @@ summary {
   overflow: auto;
 }
 
-.ws pre.ws-text,
-.ws .ws-md-code {
+.ws pre.ws-text {
   margin: var(--hg-space-2) 0;
   padding: var(--hg-space-2) var(--hg-space-3);
   border-radius: var(--hg-radius-m);
@@ -1911,20 +1916,12 @@ summary {
   overflow-wrap: anywhere;
 }
 
-.ws .ws-md blockquote {
-  margin: var(--hg-space-2) 0;
-  padding-left: var(--hg-space-3);
-  border-left: 3px solid var(--hg-color-divider);
-  color: var(--hg-color-text-muted);
-}
-
-.ws .ws-md-table,
 .ws .ws-csv {
   overflow-x: auto;
 }
 
 .ws .ws-csv table.data td,
-.ws .ws-md-table table.data td {
+.ws .ws-md .md-table td {
   white-space: nowrap;
 }
 

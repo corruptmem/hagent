@@ -8,7 +8,8 @@ import {
 import { FENCE, safeUrl } from "./markdownText";
 
 /**
- * A safe Markdown renderer for agent replies (task-44).
+ * The safe Markdown renderer of the UI (task-44): agent replies in the
+ * chat and the Markdown preview of the workspace.
  *
  * It turns a subset of Markdown into React elements: paragraphs, line
  * breaks, headings, lists, block quotes, code blocks, tables, rules,
@@ -23,34 +24,57 @@ import { FENCE, safeUrl } from "./markdownText";
  * longer than `MAX_MARKDOWN` shows as plain text. The parse runs once
  * for each text. A render error shows the text as plain text.
  */
-export function Markdown({ text }: { text: string }) {
+export function Markdown({
+  text,
+  softBreaks = false,
+  className,
+}: {
+  text: string;
+  /**
+   * Join the lines of a paragraph with a space, as standard Markdown
+   * does (the workspace preview). By default each line break stays, as
+   * a chat reply expects.
+   */
+  softBreaks?: boolean;
+  /** An extra class name on the root element. */
+  className?: string;
+}) {
+  const root = className ? `markdown ${className}` : "markdown";
   return (
-    <MarkdownBoundary text={text}>
-      <Rendered text={text} />
+    <MarkdownBoundary text={text} className={root}>
+      <Rendered text={text} softBreaks={softBreaks} className={root} />
     </MarkdownBoundary>
   );
 }
 
-function Rendered({ text }: { text: string }) {
+function Rendered({
+  text,
+  softBreaks,
+  className,
+}: {
+  text: string;
+  softBreaks: boolean;
+  className: string;
+}) {
   const content = useMemo(
     () =>
       text.length > MAX_MARKDOWN ? (
         <PlainText text={text} />
       ) : (
-        blocks(splitLines(text), "b", 0)
+        blocks(splitLines(text), "b", 0, softBreaks)
       ),
-    [text],
+    [text, softBreaks],
   );
-  return <div className="markdown">{content}</div>;
+  return <div className={className}>{content}</div>;
 }
 
 function PlainText({ text }: { text: string }) {
-  return <p className="md-plain">{text}</p>;
+  return <pre className="md-plain">{text}</pre>;
 }
 
 /** Shows the text as plain text when the Markdown render fails. */
 export class MarkdownBoundary extends Component<
-  { text: string; children: ReactNode },
+  { text: string; className?: string; children: ReactNode },
   { failed: string | null }
 > {
   state: { failed: string | null } = { failed: null };
@@ -76,7 +100,7 @@ export class MarkdownBoundary extends Component<
   render() {
     if (this.state.failed != null) {
       return (
-        <div className="markdown">
+        <div className={this.props.className ?? "markdown"}>
           <PlainText text={this.props.text} />
         </div>
       );
@@ -86,7 +110,7 @@ export class MarkdownBoundary extends Component<
 }
 
 /** The deepest nesting of block quotes and lists that is formatted. */
-export const MAX_DEPTH = 12;
+export const MAX_DEPTH = 10;
 /** A longer text (64 KiB) shows as plain text. */
 export const MAX_MARKDOWN = 64 * 1024;
 /** The longest inline token (emphasis, code span, link label). */
@@ -156,7 +180,12 @@ function startsBlock(lines: string[], i: number): boolean {
   );
 }
 
-function blocks(lines: string[], prefix: string, depth: number): ReactNode[] {
+function blocks(
+  lines: string[],
+  prefix: string,
+  depth: number,
+  soft: boolean,
+): ReactNode[] {
   const out: ReactNode[] = [];
   let i = 0;
   while (i < lines.length) {
@@ -228,7 +257,7 @@ function blocks(lines: string[], prefix: string, depth: number): ReactNode[] {
       out.push(
         <blockquote key={key}>
           {depth + 1 < MAX_DEPTH ? (
-            blocks(body, `${key}q`, depth + 1)
+            blocks(body, `${key}q`, depth + 1, soft)
           ) : (
             <PlainText text={body.join("\n")} />
           )}
@@ -237,7 +266,7 @@ function blocks(lines: string[], prefix: string, depth: number): ReactNode[] {
       continue;
     }
     if (ITEM.test(line)) {
-      const [node, next] = list(lines, i, key, depth);
+      const [node, next] = list(lines, i, key, depth, soft);
       out.push(node);
       i = next;
       continue;
@@ -255,16 +284,16 @@ function blocks(lines: string[], prefix: string, depth: number): ReactNode[] {
       para.push(l.trim());
       i += 1;
     }
-    out.push(<p key={key}>{withBreaks(para, key)}</p>);
+    out.push(<p key={key}>{withBreaks(para, key, soft)}</p>);
   }
   return out;
 }
 
-/** The lines of a paragraph, with a line break between them. */
-function withBreaks(lines: string[], key: string): ReactNode[] {
+/** The lines of a paragraph, with a line break (or a space) between. */
+function withBreaks(lines: string[], key: string, soft: boolean): ReactNode[] {
   const out: ReactNode[] = [];
   lines.forEach((l, n) => {
-    if (n > 0) out.push(<br key={`${key}br${String(n)}`} />);
+    if (n > 0) out.push(soft ? " " : <br key={`${key}br${String(n)}`} />);
     out.push(...inline(l, `${key}l${String(n)}`));
   });
   return out;
@@ -275,6 +304,7 @@ function list(
   start: number,
   key: string,
   depth: number,
+  soft: boolean,
 ): [ReactNode, number] {
   const first = ITEM.exec(lines[start] ?? "");
   const indent = (first?.[1] ?? "").length;
@@ -322,7 +352,7 @@ function list(
     const itemKey = `${key}i${String(n)}`;
     const content =
       depth + 1 < MAX_DEPTH
-        ? blocks(body, itemKey, depth + 1)
+        ? blocks(body, itemKey, depth + 1, soft)
         : [<PlainText key="t" text={body.join("\n")} />];
     // A tight item shows its text without a paragraph.
     const shown = loose

@@ -245,3 +245,15 @@ describe("Markdown hardening", () => {
     );
   });
 });
+
+describe("Markdown options", () => {
+  it("joins paragraph lines with a space when softBreaks is set", () => {
+    const { container } = render(
+      <Markdown text={"one\ntwo"} softBreaks className="ws-md" />,
+    );
+    const root = container.querySelector(".markdown.ws-md");
+    expect(root?.querySelector("br")).toBeNull();
+    expect(root?.querySelector("p")?.textContent).toBe("one two");
+    expect(md("one\ntwo").querySelector("br")).not.toBeNull();
+  });
+});
