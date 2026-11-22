@@ -13,6 +13,9 @@ Modes:
 - quick: one sandbox run of `true`, and one run of the harness
   BubblewrapWorkspace. For containers where bwrap is expected to fail.
 - full: all checks.
+- rename: quick, plus the AppArmor labels of sandbox processes. For the
+  profile with the name that the Supervisor gives it.
+- oom: eight sandbox processes that fill a container with a memory limit.
 """
 
 from __future__ import annotations
@@ -490,6 +493,51 @@ def timing(ws: Path) -> dict[str, Any]:
     }
 
 
+OOM_HOG = r"""
+import json, os, time
+pids = []
+for i in range(8):
+    pid = os.fork()
+    if pid == 0:
+        block = bytearray(400 * 1024 * 1024)
+        for j in range(0, len(block), 4096):
+            block[j] = 1
+        print(f"child {i} holds 400 MiB", flush=True)
+        time.sleep(3)
+        os._exit(0)
+    pids.append(pid)
+statuses = [os.waitpid(pid, 0)[1] for pid in pids]
+print(json.dumps({"child_wait_statuses": statuses}))
+"""
+
+
+def memory_events() -> dict[str, int]:
+    text = Path("/sys/fs/cgroup/memory.events").read_text()
+    return {k: int(v) for k, v in (line.split() for line in text.splitlines())}
+
+
+def oom_check(ws: Path) -> dict[str, Any]:
+    """Eight sandbox processes of 400 MiB each, in a container with 1 GiB.
+
+    The container memory limit exists only in this test variant. It puts the
+    kernel under memory pressure, so that the OOM killer must choose.
+    """
+    before = memory_events()
+    limits = sandbox.Limits(wall_seconds=20)
+    with Heartbeat() as hb:
+        r = sandbox.run(ws, UID_A, ["python3", "-c", OOM_HOG], limits)
+    return {
+        "limits": limits.__dict__,
+        "result": result_dict(r, keep=1500),
+        "heartbeat": hb.report(),
+        "memory_events_before": before,
+        "memory_events_after": memory_events(),
+        "app_alive_after": True,
+        "sandbox_after_exit_code": sandbox.run(ws, UID_A, ["true"]).exit_code,
+        **left_over(),
+    }
+
+
 def main() -> None:
     mode = sys.argv[1] if len(sys.argv) > 1 else "full"
     ws = setup_fixtures()
@@ -504,6 +552,10 @@ def main() -> None:
     ]
     report["sandbox_true"] = result_dict(sandbox.run(ws["a"], UID_A, ["true"]))
     report["harness_bubblewrap_workspace"] = harness_check(ws["a"])
+    if mode == "rename":
+        report["outside_view"] = outside_view(ws["a"])
+    if mode == "oom":
+        report["oom"] = oom_check(ws["a"])
     if mode == "full":
         report["isolation"] = isolation_checks(ws)
         report["outside_view"] = outside_view(ws["a"])

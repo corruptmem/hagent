@@ -27,7 +27,7 @@ Terms:
 - `sandbox.py`: the proposed launcher (standard library only).
 - `probe.py`: the checks. It runs inside the container as the app.
 - `run.sh`: builds the image, starts a fake Supervisor and a fake HA Core,
-  loads the profile, runs the probe in three containers, and writes
+  loads the profile, runs the probe in five containers, and writes
   `result.json`.
 - `result.json`: the report from one run (Linux 7.0, Docker 29.1.3,
   2026-11-22).
@@ -50,7 +50,7 @@ spikes/task-34/run.sh
 - Root file system: a separate read-only Debian trixie tree in the image,
   with bash, Python 3.13, pandas, numpy and scipy. It adds 353 MiB to the
   image, 108 MiB compressed.
-- Start-up time: 7.8 ms median for `true`. 449 ms median for a run that
+- Start-up time: 8.2 ms median for `true`. 448 ms median for a run that
   imports pandas, numpy and scipy.
 
 ## Supervisor defaults for an app container
@@ -88,8 +88,18 @@ namespaces. That gives 7.
 variant, the default capabilities, `/dev/shm` tmpfs, `oom_score_adj=200`,
 the HA base image with its `/init`, the network 172.30.32.0/23 with the
 `supervisor` and `hassio` host names at 172.30.32.2, and HA Core on the
-gateway 172.30.32.1:8123. A third variant drops the four capabilities of the
-Supervisor feature flags.
+gateway 172.30.32.1:8123 (`DOCKER_IPV4_NETWORK_MASK` in
+`supervisor/const.py:69`, addresses in `supervisor/docker/network.py:183-190`).
+The probe starts through `/command/with-contenv`, as the app service does
+(`hagent/rootfs/etc/s6-overlay/s6-rc.d/hagent/run`).
+
+| Variant | Purpose |
+|---|---|
+| `docker_default_apparmor` | No `apparmor.txt` |
+| `app_apparmor_profile` | The proposed profile, all checks |
+| `app_apparmor_profile_reduced_caps` | Also drops the four capabilities of the Supervisor feature flags |
+| `app_apparmor_profile_memory_limit_test_only` | A 1 GiB container memory limit, only to force memory pressure. The Supervisor sets no memory limit. |
+| `renamed_profile_local_hagent` | The profile after the Supervisor rename to the local slug |
 
 ## What blocks bwrap, and why
 
@@ -129,7 +139,10 @@ namespace needs none.
 - The sandboxed command runs in the child profile too. The probe reads the
   label `hagent//bwrap (enforce)` for each sandbox process.
 - The child profile is indented, so the Supervisor sees one profile. Rules
-  use `@{profile_name}`, so the rename to the slug does not break them.
+  use `@{profile_name}`, so the rename to the slug does not break them. The
+  variant `renamed_profile_local_hagent` loads the profile as
+  `local_hagent`. The sandbox runs, and its processes have the label
+  `local_hagent//bwrap (enforce)`.
 
 The kernel logs one denial per run: `capable sys_ptrace` for bwrap. bwrap
 works without it, so the profile does not allow it.
@@ -167,11 +180,10 @@ pydantic-ai-harness 0.68 `BubblewrapWorkspace` is not a boundary in this
 container. The probe ran it in each variant (`harness_bubblewrap_workspace`
 in `result.json`).
 
-- It fails before bwrap starts. The s6 environment of an app has no `HOME`,
-  and the harness needs it for its SSH login-file guard.
-- With `HOME=/root`, it fails on `deny mount` under `docker-default`.
-  Under the app profile it fails later: bwrap runs as root without
-  capabilities and cannot enter a workspace folder of mode 0700.
+- Under `docker-default` it fails on `deny mount`. Under the app profile it
+  fails later: bwrap runs as root without capabilities and cannot enter a
+  workspace folder of mode 0700. With the reduced capabilities it fails
+  earlier: a map for root in a new user namespace needs `CAP_SETFCAP`.
 - Its argument list starts with `--ro-bind / /`. That exposes `/data` (the
   options file, the database, the link secret) and `/opt/hagent`.
   `bwrap_args` come later and can only hide paths one by one.
@@ -185,15 +197,20 @@ in `result.json`).
 
 A subclass that overrides the private `_sandbox()` could fix most of this.
 The harness is on 0.x, and a private method can change in any release. The
-launcher is about 150 lines. It reuses the public parts that matter: the
-seccomp filter, and the `Workspace` protocol for a later adapter. A hagent
+launcher is about 150 lines. It reuses two parts of the harness: the seccomp
+filter and the `Workspace` protocol for a later adapter. The filter is in a
+private module too (`bubblewrap_sandbox._seccomp`, not exported from the
+package). The launcher imports it with no fallback, so a missing filter stops
+every run (fail closed). The app must pin the harness version, or copy the
+filter builder (about 120 lines), and test that the filter loads. A hagent
 `WorkspaceBackend` can wrap `sandbox.run`, so that the harness `Shell` and
 `FileSystem` capabilities work on top of it.
 
 ## Results
 
 All results are from `result.json`, variant `app_apparmor_profile`. The
-variant with the reduced capabilities gave the same results.
+variant with the reduced capabilities gave the same results. Its timings were
+higher in this run (14.8 ms and 668 ms), from load on the host.
 
 ### Isolation
 
@@ -226,27 +243,34 @@ has only `lo`. Without the filter, `unshare(CLONE_NEWUSER)` works and a
 
 | Limit | Setting | Result | App heartbeat, largest gap |
 |---|---|---|---|
-| CPU time | 2 s | killed at 2.0 s (exit 137) | 10.5 ms |
-| Memory (Python) | 512 MiB address space | `MemoryError` at 448 MiB | 10.3 ms |
-| Memory (numpy) | 512 MiB | `MemoryError` for a 2.98 GiB array | 12.0 ms |
-| File size | 16 MiB | `EFBIG` at 16 MiB | 10.4 ms |
+| CPU time | 2 s | killed at 2.0 s (exit 137) | 12.3 ms |
+| Memory (Python) | 512 MiB address space | `MemoryError` at 448 MiB | 10.2 ms |
+| Memory (numpy) | 512 MiB | `MemoryError` for a 2.98 GiB array | 10.3 ms |
+| File size | 16 MiB | `EFBIG` at 16 MiB | 10.2 ms |
 | `/tmp` | 64 MiB tmpfs | `ENOSPC` at 64 MiB | 10.2 ms |
-| Wall time | 2 s | killed at 2.0 s | 10.2 ms |
-| Fork bomb | 64 processes, 5 s wall | at most 64 processes, killed at 5.0 s | 10.9 ms |
+| Wall time | 2 s | killed at 2.0 s | 10.5 ms |
+| Fork bomb | 64 processes, 5 s wall | at most 64 processes, killed at 5.0 s | 11.5 ms |
 
 The heartbeat thread in the app ticks every 10 ms. After each case, the
-probe looked for processes of `U` at once and 0.5 s later. It found none.
-One earlier run found one process at once, while the PID namespace was in
-teardown. A check for left-over processes must wait for that teardown. A sandbox started right after the fork bomb
-worked. Every sandbox process has `oom_score_adj` 1000, so the kernel OOM
-killer stops sandbox processes before the app (200).
+probe looked for processes of `U` at once and 0.5 s later. After 0.5 s it
+found none in every case. In one case (`tmp_size`, reduced capabilities) it
+found one process at once, while the PID namespace was in teardown. A check for left-over processes must wait for that teardown. A
+sandbox started right after the fork bomb worked.
+
+Every sandbox process has `oom_score_adj` 1000. The app has 200. The variant
+`app_apparmor_profile_memory_limit_test_only` tests the order under memory
+pressure. The container has a 1 GiB memory limit. One sandbox run starts 8
+processes, and each one writes to 400 MiB. The kernel killed 6 of the 8 sandbox
+processes (`oom_kill` 6 in `memory.events`). The other 2 ended normally. The
+app lived on, its heartbeat gap stayed at 13.4 ms, and the next sandbox run
+worked. Without a container limit, the bound for one run is the process
+limit times the memory limit (64 x 1 GiB with the defaults). The app must
+choose these values for the memory of the host.
 
 cgroup v2 delegation is not available: Docker mounts `/sys/fs/cgroup`
 read-only in the container (`cgroup_fs` in `result.json`). rlimits are the
 answer. RLIMIT_NPROC counts all processes of `U`, so one UID per workspace
-also limits concurrent runs of one workspace together. RLIMIT_AS is per
-process, so the worst case is the process limit times the memory limit. The
-app must choose both values with that in mind.
+also limits concurrent runs of one workspace together.
 
 ### Function
 
@@ -263,8 +287,8 @@ default.
 | Root file system, uncompressed | 353 MiB |
 | Root file system image, gzip | 108 MiB (Debian trixie slim alone: 29 MiB) |
 | bubblewrap package | 142 KiB |
-| One run of `true`, median of 20 | 7.8 ms (largest 9.3 ms) |
-| One run that imports pandas, numpy, scipy, median of 10 | 449 ms (largest 526 ms) |
+| One run of `true`, median of 20 | 8.2 ms (largest 9.2 ms) |
+| One run that imports pandas, numpy, scipy, median of 10 | 448 ms (largest 514 ms) |
 
 A tree from PyPI wheels (Debian Python, numpy 2.5, pandas 3.1, scipy 1.18)
 measured 336 MiB. That is no real gain, and the Debian tree gets security
@@ -302,3 +326,8 @@ answer them.
   or bound read-only, never the store folder itself.
 - The rootfs Python (3.13) is not the app Python (3.14). The sandbox shares
   no code with the app.
+- Pin pydantic-ai-harness, or copy its seccomp filter builder. Add a test
+  that the filter loads and that a run without it does not start.
+- Code in the sandbox cannot use the `forkserver` start method. Python 3.14
+  uses it by default. If the rootfs Python changes to 3.14, set the start
+  method to `fork` in the sandbox environment or document it.

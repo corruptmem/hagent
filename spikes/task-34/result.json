@@ -10,17 +10,13 @@
       ],
       "sandbox_true": {
         "exit_code": 1,
-        "seconds": 0.006,
+        "seconds": 0.005,
         "timed_out": false,
         "stdout": "",
         "stderr": "bwrap: Failed to make / slave: Permission denied\n"
       },
       "harness_bubblewrap_workspace": {
         "as_started": {
-          "HOME": null,
-          "error": "WorkspaceUnavailableError: bubblewrap could not read the host account's home directory, so it cannot keep its login files out of the writable sandbox"
-        },
-        "with_home_root": {
           "HOME": "/root",
           "argv": [
             "bwrap",
@@ -63,17 +59,13 @@
       ],
       "sandbox_true": {
         "exit_code": 0,
-        "seconds": 0.009,
+        "seconds": 0.011,
         "timed_out": false,
         "stdout": "",
         "stderr": ""
       },
       "harness_bubblewrap_workspace": {
         "as_started": {
-          "HOME": null,
-          "error": "WorkspaceUnavailableError: bubblewrap could not read the host account's home directory, so it cannot keep its login files out of the writable sandbox"
-        },
-        "with_home_root": {
           "HOME": "/root",
           "argv": [
             "bwrap",
@@ -111,7 +103,7 @@
         "controls": {
           "app_reaches_supervisor": 200,
           "app_reaches_ha": true,
-          "app_has_supervisor_token": false,
+          "app_has_supervisor_token": true,
           "app_reads_options": true,
           "app_reads_ws_b": "workspace-b-secret",
           "s6_env_file_exists": true,
@@ -397,7 +389,7 @@
             "Name": "bwrap",
             "Uid": "200001\t200001\t200001\t200001",
             "Gid": "200001\t200001\t200001\t200001",
-            "NSpid": "140",
+            "NSpid": "139",
             "CapEff": "0000000000000000",
             "CapBnd": "00000000a80425fb",
             "NoNewPrivs": "1",
@@ -409,7 +401,7 @@
             "Name": "bwrap",
             "Uid": "200001\t200001\t200001\t200001",
             "Gid": "200001\t200001\t200001\t200001",
-            "NSpid": "141\t1",
+            "NSpid": "140\t1",
             "CapEff": "0000000000000000",
             "CapBnd": "0000000000000000",
             "NoNewPrivs": "1",
@@ -421,7 +413,7 @@
             "Name": "sleep",
             "Uid": "200001\t200001\t200001\t200001",
             "Gid": "200001\t200001\t200001\t200001",
-            "NSpid": "142\t2",
+            "NSpid": "141\t2",
             "CapEff": "0000000000000000",
             "CapBnd": "0000000000000000",
             "NoNewPrivs": "1",
@@ -430,7 +422,7 @@
             "apparmor": "hagent//bwrap (enforce)"
           }
         ],
-        "ps_after": "    PID USER     COMMAND\n      1 root     /package/admin/s6/command/s6-svscan -d4 -- /run/service\n     17 root     /bin/sh -e /run/s6/basedir/scripts/rc.init top python /probe/probe.py full\n     18 root     s6-supervise s6-linux-init-shutdownd\n     20 root     /package/admin/s6-linux-init/command/s6-linux-init-shutdownd -d3 -c /run/s6/basedir -g 3000 -C -B\n     31 root     s6-supervise s6rc-oneshot-runner\n     32 root     s6-supervise s6rc-fdholder\n     40 root     /package/admin/s6/command/s6-ipcserverd -1 -- /package/admin/s6/command/s6-ipcserver-access -v0 -E -l0 -i data/rules -- /package/admin/s6/command/s6-sudod -t 30000 -- /package/admin/s6-rc/command/s6-rc-oneshot-run -l ../.. --\n     82 root     python /probe/probe.py full\n    143 root     ps -eo pid,user,args\n"
+        "ps_after": "    PID USER     COMMAND\n      1 root     /package/admin/s6/command/s6-svscan -d4 -- /run/service\n     17 root     /bin/sh -e /run/s6/basedir/scripts/rc.init top /command/with-contenv python /probe/probe.py full\n     18 root     s6-supervise s6-linux-init-shutdownd\n     19 root     /package/admin/s6-linux-init/command/s6-linux-init-shutdownd -d3 -c /run/s6/basedir -g 3000 -C -B\n     31 root     s6-supervise s6rc-oneshot-runner\n     32 root     s6-supervise s6rc-fdholder\n     40 root     /package/admin/s6/command/s6-ipcserverd -1 -- /package/admin/s6/command/s6-ipcserver-access -v0 -E -l0 -i data/rules -- /package/admin/s6/command/s6-sudod -t 30000 -- /package/admin/s6-rc/command/s6-rc-oneshot-run -l ../.. --\n     82 root     python /probe/probe.py full\n    142 root     ps -eo pid,user,args\n"
       },
       "limits": {
         "cpu_time": {
@@ -445,14 +437,14 @@
           },
           "result": {
             "exit_code": 137,
-            "seconds": 2.008,
+            "seconds": 2.01,
             "timed_out": false,
             "stdout": "",
             "stderr": ""
           },
           "heartbeat": {
             "ticks": 199,
-            "max_gap_ms": 10.5
+            "max_gap_ms": 12.3
           },
           "left_over_at_once": [],
           "left_over_after_500ms": []
@@ -469,14 +461,14 @@
           },
           "result": {
             "exit_code": 0,
-            "seconds": 0.285,
+            "seconds": 0.3,
             "timed_out": false,
             "stdout": "{\"memory_error_after_mib\": 448}\n",
             "stderr": ""
           },
           "heartbeat": {
-            "ticks": 29,
-            "max_gap_ms": 10.3
+            "ticks": 30,
+            "max_gap_ms": 10.2
           },
           "left_over_at_once": [],
           "left_over_after_500ms": []
@@ -493,14 +485,14 @@
           },
           "result": {
             "exit_code": 0,
-            "seconds": 0.088,
+            "seconds": 0.083,
             "timed_out": false,
             "stdout": "{\"memory_error\": \"Unable to allocate 2.98 GiB for an array with shape (400000000,) and data type float64\"}\n",
             "stderr": ""
           },
           "heartbeat": {
             "ticks": 9,
-            "max_gap_ms": 12.0
+            "max_gap_ms": 10.3
           },
           "left_over_at_once": [],
           "left_over_after_500ms": []
@@ -517,14 +509,14 @@
           },
           "result": {
             "exit_code": 0,
-            "seconds": 0.033,
+            "seconds": 0.034,
             "timed_out": false,
             "stdout": "{\"stopped_after_mib\": 16, \"error\": \"[Errno 27] File too large\"}\n",
             "stderr": ""
           },
           "heartbeat": {
             "ticks": 4,
-            "max_gap_ms": 10.4
+            "max_gap_ms": 10.2
           },
           "left_over_at_once": [],
           "left_over_after_500ms": []
@@ -541,7 +533,7 @@
           },
           "result": {
             "exit_code": 0,
-            "seconds": 0.069,
+            "seconds": 0.061,
             "timed_out": false,
             "stdout": "{\"stopped_after_mib\": 64, \"error\": \"[Errno 28] No space left on device\"}\n",
             "stderr": ""
@@ -565,14 +557,14 @@
           },
           "result": {
             "exit_code": -9,
-            "seconds": 2.004,
+            "seconds": 2.003,
             "timed_out": true,
             "stdout": "",
             "stderr": ""
           },
           "heartbeat": {
             "ticks": 199,
-            "max_gap_ms": 10.2
+            "max_gap_ms": 10.5
           },
           "left_over_at_once": [],
           "left_over_after_500ms": []
@@ -589,15 +581,15 @@
           },
           "result": {
             "exit_code": -9,
-            "seconds": 5.006,
+            "seconds": 5.008,
             "timed_out": true,
             "stdout": "",
             "stderr": "able\nenvironment: fork: retry: Resource temporarily unavailable\nenvironment: fork: retry: Resource temporarily unavailable\nenvironment: fork: retry: Resource temporarily unavailable\nenvironment: fork: retry: Resource temporarily unavailable\nenvironment: fork: retry: Resource temporarily unavailable\n"
           },
           "peak_processes_seen_by_app": 64,
           "heartbeat": {
-            "ticks": 501,
-            "max_gap_ms": 10.9
+            "ticks": 502,
+            "max_gap_ms": 11.5
           },
           "left_over_at_once": [],
           "left_over_after_500ms": [],
@@ -640,13 +632,13 @@
       "timing": {
         "true": {
           "runs": 20,
-          "median_ms": 7.8,
-          "max_ms": 9.3
+          "median_ms": 8.2,
+          "max_ms": 9.2
         },
         "python_import_pandas_numpy_scipy": {
           "runs": 10,
-          "median_ms": 449.2,
-          "max_ms": 526.0
+          "median_ms": 447.8,
+          "max_ms": 513.9
         }
       }
     },
@@ -658,17 +650,13 @@
       ],
       "sandbox_true": {
         "exit_code": 0,
-        "seconds": 0.009,
+        "seconds": 0.011,
         "timed_out": false,
         "stdout": "",
         "stderr": ""
       },
       "harness_bubblewrap_workspace": {
         "as_started": {
-          "HOME": null,
-          "error": "WorkspaceUnavailableError: bubblewrap could not read the host account's home directory, so it cannot keep its login files out of the writable sandbox"
-        },
-        "with_home_root": {
           "HOME": "/root",
           "argv": [
             "bwrap",
@@ -706,7 +694,7 @@
         "controls": {
           "app_reaches_supervisor": 200,
           "app_reaches_ha": true,
-          "app_has_supervisor_token": false,
+          "app_has_supervisor_token": true,
           "app_reads_options": true,
           "app_reads_ws_b": "workspace-b-secret",
           "s6_env_file_exists": true,
@@ -992,7 +980,7 @@
             "Name": "bwrap",
             "Uid": "200001\t200001\t200001\t200001",
             "Gid": "200001\t200001\t200001\t200001",
-            "NSpid": "140",
+            "NSpid": "139",
             "CapEff": "0000000000000000",
             "CapBnd": "00000000000405fb",
             "NoNewPrivs": "1",
@@ -1004,7 +992,7 @@
             "Name": "bwrap",
             "Uid": "200001\t200001\t200001\t200001",
             "Gid": "200001\t200001\t200001\t200001",
-            "NSpid": "141\t1",
+            "NSpid": "140\t1",
             "CapEff": "0000000000000000",
             "CapBnd": "0000000000000000",
             "NoNewPrivs": "1",
@@ -1016,7 +1004,7 @@
             "Name": "sleep",
             "Uid": "200001\t200001\t200001\t200001",
             "Gid": "200001\t200001\t200001\t200001",
-            "NSpid": "142\t2",
+            "NSpid": "141\t2",
             "CapEff": "0000000000000000",
             "CapBnd": "0000000000000000",
             "NoNewPrivs": "1",
@@ -1025,7 +1013,7 @@
             "apparmor": "hagent//bwrap (enforce)"
           }
         ],
-        "ps_after": "    PID USER     COMMAND\n      1 root     /package/admin/s6/command/s6-svscan -d4 -- /run/service\n     17 root     /bin/sh -e /run/s6/basedir/scripts/rc.init top python /probe/probe.py full\n     18 root     s6-supervise s6-linux-init-shutdownd\n     19 root     /package/admin/s6-linux-init/command/s6-linux-init-shutdownd -d3 -c /run/s6/basedir -g 3000 -C -B\n     31 root     s6-supervise s6rc-oneshot-runner\n     32 root     s6-supervise s6rc-fdholder\n     40 root     /package/admin/s6/command/s6-ipcserverd -1 -- /package/admin/s6/command/s6-ipcserver-access -v0 -E -l0 -i data/rules -- /package/admin/s6/command/s6-sudod -t 30000 -- /package/admin/s6-rc/command/s6-rc-oneshot-run -l ../.. --\n     82 root     python /probe/probe.py full\n    143 root     ps -eo pid,user,args\n"
+        "ps_after": "    PID USER     COMMAND\n      1 root     /package/admin/s6/command/s6-svscan -d4 -- /run/service\n     17 root     /bin/sh -e /run/s6/basedir/scripts/rc.init top /command/with-contenv python /probe/probe.py full\n     18 root     s6-supervise s6-linux-init-shutdownd\n     19 root     /package/admin/s6-linux-init/command/s6-linux-init-shutdownd -d3 -c /run/s6/basedir -g 3000 -C -B\n     31 root     s6-supervise s6rc-oneshot-runner\n     32 root     s6-supervise s6rc-fdholder\n     40 root     /package/admin/s6/command/s6-ipcserverd -1 -- /package/admin/s6/command/s6-ipcserver-access -v0 -E -l0 -i data/rules -- /package/admin/s6/command/s6-sudod -t 30000 -- /package/admin/s6-rc/command/s6-rc-oneshot-run -l ../.. --\n     82 root     python /probe/probe.py full\n    142 root     ps -eo pid,user,args\n"
       },
       "limits": {
         "cpu_time": {
@@ -1040,14 +1028,14 @@
           },
           "result": {
             "exit_code": 137,
-            "seconds": 2.008,
+            "seconds": 2.013,
             "timed_out": false,
             "stdout": "",
             "stderr": ""
           },
           "heartbeat": {
             "ticks": 199,
-            "max_gap_ms": 11.0
+            "max_gap_ms": 12.5
           },
           "left_over_at_once": [],
           "left_over_after_500ms": []
@@ -1064,14 +1052,14 @@
           },
           "result": {
             "exit_code": 0,
-            "seconds": 0.285,
+            "seconds": 0.304,
             "timed_out": false,
             "stdout": "{\"memory_error_after_mib\": 448}\n",
             "stderr": ""
           },
           "heartbeat": {
-            "ticks": 29,
-            "max_gap_ms": 10.2
+            "ticks": 31,
+            "max_gap_ms": 11.2
           },
           "left_over_at_once": [],
           "left_over_after_500ms": []
@@ -1088,14 +1076,14 @@
           },
           "result": {
             "exit_code": 0,
-            "seconds": 0.074,
+            "seconds": 0.088,
             "timed_out": false,
             "stdout": "{\"memory_error\": \"Unable to allocate 2.98 GiB for an array with shape (400000000,) and data type float64\"}\n",
             "stderr": ""
           },
           "heartbeat": {
-            "ticks": 8,
-            "max_gap_ms": 10.3
+            "ticks": 9,
+            "max_gap_ms": 10.7
           },
           "left_over_at_once": [],
           "left_over_after_500ms": []
@@ -1112,14 +1100,14 @@
           },
           "result": {
             "exit_code": 0,
-            "seconds": 0.031,
+            "seconds": 0.037,
             "timed_out": false,
             "stdout": "{\"stopped_after_mib\": 16, \"error\": \"[Errno 27] File too large\"}\n",
             "stderr": ""
           },
           "heartbeat": {
             "ticks": 4,
-            "max_gap_ms": 10.2
+            "max_gap_ms": 10.3
           },
           "left_over_at_once": [],
           "left_over_after_500ms": []
@@ -1136,16 +1124,18 @@
           },
           "result": {
             "exit_code": 0,
-            "seconds": 0.068,
+            "seconds": 0.059,
             "timed_out": false,
             "stdout": "{\"stopped_after_mib\": 64, \"error\": \"[Errno 28] No space left on device\"}\n",
             "stderr": ""
           },
           "heartbeat": {
-            "ticks": 7,
+            "ticks": 6,
             "max_gap_ms": 10.4
           },
-          "left_over_at_once": [],
+          "left_over_at_once": [
+            161
+          ],
           "left_over_after_500ms": []
         },
         "wall_time": {
@@ -1166,8 +1156,8 @@
             "stderr": ""
           },
           "heartbeat": {
-            "ticks": 198,
-            "max_gap_ms": 10.9
+            "ticks": 199,
+            "max_gap_ms": 11.8
           },
           "left_over_at_once": [],
           "left_over_after_500ms": []
@@ -1184,15 +1174,15 @@
           },
           "result": {
             "exit_code": -9,
-            "seconds": 5.007,
+            "seconds": 5.009,
             "timed_out": true,
             "stdout": "",
             "stderr": "able\nenvironment: fork: retry: Resource temporarily unavailable\nenvironment: fork: retry: Resource temporarily unavailable\nenvironment: fork: retry: Resource temporarily unavailable\nenvironment: fork: retry: Resource temporarily unavailable\nenvironment: fork: retry: Resource temporarily unavailable\n"
           },
           "peak_processes_seen_by_app": 64,
           "heartbeat": {
-            "ticks": 498,
-            "max_gap_ms": 10.8
+            "ticks": 500,
+            "max_gap_ms": 12.8
           },
           "left_over_at_once": [],
           "left_over_after_500ms": [],
@@ -1235,20 +1225,203 @@
       "timing": {
         "true": {
           "runs": 20,
-          "median_ms": 7.6,
-          "max_ms": 8.3
+          "median_ms": 14.8,
+          "max_ms": 19.9
         },
         "python_import_pandas_numpy_scipy": {
           "runs": 10,
-          "median_ms": 439.7,
-          "max_ms": 694.9
+          "median_ms": 668.0,
+          "max_ms": 724.1
         }
+      }
+    },
+    "app_apparmor_profile_memory_limit_test_only": {
+      "mode": "oom",
+      "apparmor_label_of_app": "hagent (enforce)",
+      "cgroup_fs": [
+        "8657 8656 0:31 / /sys/fs/cgroup ro,nosuid,nodev,noexec,relatime - cgroup2 cgroup rw,nsdelegate,memory_recursiveprot,memory_hugetlb_accounting"
+      ],
+      "sandbox_true": {
+        "exit_code": 0,
+        "seconds": 0.009,
+        "timed_out": false,
+        "stdout": "",
+        "stderr": ""
+      },
+      "harness_bubblewrap_workspace": {
+        "as_started": {
+          "HOME": "/root",
+          "argv": [
+            "bwrap",
+            "--die-with-parent",
+            "--unshare-user",
+            "--unshare-ipc",
+            "--unshare-uts",
+            "--unshare-cgroup-try",
+            "--unshare-net",
+            "--seccomp",
+            "3",
+            "--cap-drop",
+            "ALL",
+            "--ro-bind",
+            "/",
+            "/",
+            "--dev",
+            "/dev",
+            "--proc",
+            "/proc",
+            "--tmpfs",
+            "/tmp",
+            "--tmpfs",
+            "/run",
+            "--bind",
+            "/data/sandbox/ws-a",
+            "/data/sandbox/ws-a",
+            "--chdir",
+            "/data/sandbox/ws-a"
+          ],
+          "error": "WorkspaceUnavailableError: bubblewrap could not start a sandbox; install `bwrap` on the host that runs the commands and allow it to create user namespaces: bwrap: Can't chdir to /data/sandbox/ws-a: Permission denied"
+        }
+      },
+      "oom": {
+        "limits": {
+          "cpu_seconds": 10,
+          "memory_bytes": 1073741824,
+          "processes": 64,
+          "file_bytes": 67108864,
+          "open_files": 256,
+          "tmp_bytes": 67108864,
+          "wall_seconds": 20
+        },
+        "result": {
+          "exit_code": 0,
+          "seconds": 3.427,
+          "timed_out": false,
+          "stdout": "child 6 holds 400 MiB\nchild 5 holds 400 MiB\n{\"child_wait_statuses\": [9, 9, 9, 9, 9, 0, 0, 9]}\n",
+          "stderr": ""
+        },
+        "heartbeat": {
+          "ticks": 339,
+          "max_gap_ms": 13.4
+        },
+        "memory_events_before": {
+          "low": 0,
+          "high": 0,
+          "max": 0,
+          "oom": 0,
+          "oom_kill": 0,
+          "oom_group_kill": 0,
+          "sock_throttled": 0
+        },
+        "memory_events_after": {
+          "low": 0,
+          "high": 0,
+          "max": 1178,
+          "oom": 23,
+          "oom_kill": 6,
+          "oom_group_kill": 0,
+          "sock_throttled": 0
+        },
+        "app_alive_after": true,
+        "sandbox_after_exit_code": 0,
+        "left_over_at_once": [],
+        "left_over_after_500ms": []
+      }
+    },
+    "renamed_profile_local_hagent": {
+      "mode": "rename",
+      "apparmor_label_of_app": "local_hagent (enforce)",
+      "cgroup_fs": [
+        "8657 8656 0:31 / /sys/fs/cgroup ro,nosuid,nodev,noexec,relatime - cgroup2 cgroup rw,nsdelegate,memory_recursiveprot,memory_hugetlb_accounting"
+      ],
+      "sandbox_true": {
+        "exit_code": 0,
+        "seconds": 0.009,
+        "timed_out": false,
+        "stdout": "",
+        "stderr": ""
+      },
+      "harness_bubblewrap_workspace": {
+        "as_started": {
+          "HOME": "/root",
+          "argv": [
+            "bwrap",
+            "--die-with-parent",
+            "--unshare-user",
+            "--unshare-ipc",
+            "--unshare-uts",
+            "--unshare-cgroup-try",
+            "--unshare-net",
+            "--seccomp",
+            "3",
+            "--cap-drop",
+            "ALL",
+            "--ro-bind",
+            "/",
+            "/",
+            "--dev",
+            "/dev",
+            "--proc",
+            "/proc",
+            "--tmpfs",
+            "/tmp",
+            "--tmpfs",
+            "/run",
+            "--bind",
+            "/data/sandbox/ws-a",
+            "/data/sandbox/ws-a",
+            "--chdir",
+            "/data/sandbox/ws-a"
+          ],
+          "error": "WorkspaceUnavailableError: bubblewrap could not start a sandbox; install `bwrap` on the host that runs the commands and allow it to create user namespaces: bwrap: Can't chdir to /data/sandbox/ws-a: Permission denied"
+        }
+      },
+      "outside_view": {
+        "sandbox_processes": [
+          {
+            "Name": "bwrap",
+            "Uid": "200001\t200001\t200001\t200001",
+            "Gid": "200001\t200001\t200001\t200001",
+            "NSpid": "133",
+            "CapEff": "0000000000000000",
+            "CapBnd": "00000000a80425fb",
+            "NoNewPrivs": "1",
+            "Seccomp": "0",
+            "oom_score_adj": "1000",
+            "apparmor": "local_hagent//bwrap (enforce)"
+          },
+          {
+            "Name": "bwrap",
+            "Uid": "200001\t200001\t200001\t200001",
+            "Gid": "200001\t200001\t200001\t200001",
+            "NSpid": "134\t1",
+            "CapEff": "0000000000000000",
+            "CapBnd": "0000000000000000",
+            "NoNewPrivs": "1",
+            "Seccomp": "2",
+            "oom_score_adj": "1000",
+            "apparmor": "local_hagent//bwrap (enforce)"
+          },
+          {
+            "Name": "sleep",
+            "Uid": "200001\t200001\t200001\t200001",
+            "Gid": "200001\t200001\t200001\t200001",
+            "NSpid": "135\t2",
+            "CapEff": "0000000000000000",
+            "CapBnd": "0000000000000000",
+            "NoNewPrivs": "1",
+            "Seccomp": "2",
+            "oom_score_adj": "1000",
+            "apparmor": "local_hagent//bwrap (enforce)"
+          }
+        ],
+        "ps_after": "    PID USER     COMMAND\n      1 root     /package/admin/s6/command/s6-svscan -d4 -- /run/service\n     17 root     /bin/sh -e /run/s6/basedir/scripts/rc.init top /command/with-contenv python /probe/probe.py rename\n     18 root     s6-supervise s6-linux-init-shutdownd\n     19 root     /package/admin/s6-linux-init/command/s6-linux-init-shutdownd -d3 -c /run/s6/basedir -g 3000 -C -B\n     31 root     s6-supervise s6rc-oneshot-runner\n     32 root     s6-supervise s6rc-fdholder\n     40 root     /package/admin/s6/command/s6-ipcserverd -1 -- /package/admin/s6/command/s6-ipcserver-access -v0 -E -l0 -i data/rules -- /package/admin/s6/command/s6-sudod -t 30000 -- /package/admin/s6-rc/command/s6-rc-oneshot-run -l ../.. --\n     82 root     python /probe/probe.py rename\n    136 root     ps -eo pid,user,args\n"
       }
     }
   },
   "size": {
     "rootfs_uncompressed_mib": 353,
-    "rootfs_image_gzip_bytes": 112804108,
+    "rootfs_image_gzip_bytes": 112803785,
     "debian_trixie_slim_gzip_bytes": 29950207,
     "bubblewrap_installed_kib": 142
   }

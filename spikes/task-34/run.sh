@@ -11,8 +11,10 @@
 #   Docker applies its docker-default profile.
 # - no extra capabilities (config.yaml has no "privileged" key).
 # - tmpfs on /dev/shm, oom_score_adj=200, init false (the image /init runs).
-# - the hassio network 172.30.32.0/23, with "supervisor" and "hassio" host
-#   names for 172.30.32.2. HA Core listens on the gateway, 172.30.32.1:8123.
+# - the hassio network 172.30.32.0/23 (DOCKER_IPV4_NETWORK_MASK in
+#   supervisor/const.py), with "supervisor" and "hassio" host names for
+#   172.30.32.2 (docker/network.py). HA Core listens on the gateway,
+#   172.30.32.1:8123. These are Supervisor defaults.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -62,7 +64,10 @@ run_probe() {
         -e SUPERVISOR_TOKEN=fake-supervisor-token
         -v /data)
     [ -n "$apparmor" ] && opts+=(--security-opt "apparmor=$apparmor")
-    docker run "${opts[@]}" "$@" "$image" python /probe/probe.py "$mode" 2>/dev/null \
+    # with-contenv, as the app service run script does
+    # (hagent/rootfs/etc/s6-overlay/s6-rc.d/hagent/run).
+    docker run "${opts[@]}" "$@" "$image" \
+        /command/with-contenv python /probe/probe.py "$mode" 2>/dev/null \
         | sed -n '/^PROBE-RESULT$/{n;p;}'
 }
 
@@ -74,6 +79,17 @@ echo "variant: app AppArmor profile, Supervisor reduced capabilities" >&2
 run_probe "$profile" full \
     --cap-drop NET_RAW --cap-drop AUDIT_WRITE --cap-drop MKNOD --cap-drop SETFCAP \
     >"$tmp/reduced.json"
+
+echo "variant: app AppArmor profile, 1 GiB container memory (test only)" >&2
+run_probe "$profile" oom --memory 1g --memory-swap 1g >"$tmp/oom.json"
+
+# The Supervisor renames the profile to the app slug (adjust_profile in
+# supervisor/utils/apparmor.py). A local app has the slug local_hagent.
+sed 's/^profile hagent /profile local_hagent /' "$here/apparmor.txt" >"$tmp/renamed.txt"
+sudo apparmor_parser -r -W "$tmp/renamed.txt"
+echo "variant: renamed profile local_hagent" >&2
+run_probe local_hagent rename >"$tmp/renamed.json"
+sudo apparmor_parser -R "$tmp/renamed.txt"
 
 rootfs_mib=$(docker run --rm --entrypoint du hagent-spike-rootfs -sxm / | cut -f1)
 rootfs_gzip=$(docker save hagent-spike-rootfs | gzip -c | wc -c)
@@ -92,6 +108,8 @@ out = {
         "docker_default_apparmor": j("default.json"),
         "app_apparmor_profile": j("custom.json"),
         "app_apparmor_profile_reduced_caps": j("reduced.json"),
+        "app_apparmor_profile_memory_limit_test_only": j("oom.json"),
+        "renamed_profile_local_hagent": j("renamed.json"),
     },
     "size": {
         "rootfs_uncompressed_mib": int("$rootfs_mib"),

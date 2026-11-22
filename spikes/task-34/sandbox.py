@@ -32,12 +32,10 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-try:
-    from pydantic_ai_harness.bubblewrap_sandbox._seccomp import (
-        NETWORK_FILTER_BASE64,
-    )
-except ImportError:  # pragma: no cover - the probe image installs it
-    NETWORK_FILTER_BASE64 = ""
+# A private module of pydantic-ai-harness 0.68. No fallback: without the
+# filter the launcher must not start a sandbox (fail closed). The app must
+# pin the harness version or copy the filter builder, with a test.
+from pydantic_ai_harness.bubblewrap_sandbox._seccomp import NETWORK_FILTER_BASE64
 
 # A classic BPF prefix that runs before the harness filter. It blocks new
 # user namespaces, which bwrap --disable-userns cannot do in a container:
@@ -241,7 +239,8 @@ def run(
     """Run `command` in the sandbox and wait for it, at most the wall time."""
     limits = limits or Limits()
     read_fd: int | None = None
-    if seccomp and NETWORK_FILTER_BASE64:
+    # seccomp=False exists only for the probe, to show the other layers.
+    if seccomp:
         read_fd, write_fd = os.pipe()
         os.write(write_fd, seccomp_filter())
         os.close(write_fd)
