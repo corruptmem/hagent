@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.3
+
+- Reasoning effort: the chat, summary and review models of an agent can
+  each set a reasoning effort (minimal, low, medium or high). Unset keeps
+  the provider default. The trace shows the requested effort of each
+  provider call, and the Cost view shows reasoning tokens.
+- Agents see when each HA entity last reported (`last_reported`), also when
+  its value did not change. The app refreshes it from HA every 5 minutes
+  (new option `states.report_refresh_seconds`, 0 turns it off). HA read
+  tools, the input times in the prompt and rule templates show it.
+
 ## 0.3.2
 
 - Python rules: a rule action can now be a Python script. The app runs it
