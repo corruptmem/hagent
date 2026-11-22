@@ -599,26 +599,27 @@ Errors: `agent_not_found`, `definition_invalid`, `invalid_body`, and 503
 
 ### Chat
 
-A **chat conversation** is a series of chat messages from the management
-UI to one agent. Each message runs one real agent turn: the invocation
-has the source `chat` and the conversation ID (design section 9.1). The
-router runs the messages of one conversation in order, in the queue of the
-conversation, as for Assist (design section 9.6). The turn has the tools,
-scopes, approvals, budget, history and knowledge stores of the agent.
-Rules do not answer a chat message. The integration link refuses the
-source `chat`, so only these routes make chat turns.
+Each agent has one **chat**: the chat messages from the management UI to
+the agent. Each message runs one real agent turn. The invocation has the
+source `chat` and the fixed conversation ID `chat` (design section 9.1).
+The turn has the tools, scopes, approvals, budget, history and knowledge
+stores of the agent. Rules do not answer a chat message. The integration
+link refuses the source `chat`, so only these routes make chat turns.
 
-The app makes each conversation ID and records it for the agent ("Start a
-conversation"). A message is accepted only for such an ID, so a client
-cannot open a new conversation queue with an ID of its own. The list and
-the messages of a conversation come from its invocations. The turn of each
-message goes into the one history of the agent (design section 13.1), so a
-later epoch keeps the latest messages of the conversation in full.
+The chat messages of one agent run one at a time in one **chat queue**.
+The chat queue is outside the concurrency mode of the agent, so a chat
+message does not wait for an invocation from another source (design
+section 9.6). The queue holds at most `router.assist_queue_size` messages.
 
-Each chat conversation has its own queue, outside the concurrency mode of
-the agent. The router option `router.chat_max_lanes` (default 3) caps the
-chat conversations of one agent that have queued or running messages at
-the same time.
+The turn of each message goes into the one history of the agent (design
+section 13.1). In the history, the chat counts as one conversation, so a
+new epoch keeps the latest chat messages in full.
+
+The **timeline** of an agent is the list that the chat screen shows: the
+invocations of the agent from all sources, newest first, and a marker at
+the start of each history epoch. Chat messages from an earlier version
+can have other conversation IDs. The timeline shows them as chat messages
+too.
 
 An approval request of a chat turn has the channel `chat` (see "Approval
 request object"). The app sends no notification for it. The chat shows it
@@ -630,46 +631,26 @@ The chat, review and compaction actions refuse an agent that is turned
 off with 409 `agent_off`. The read routes also work for an agent that is
 turned off. An unknown agent gets 404 `agent_not_found`.
 
-#### List conversations
+#### Read the timeline
 
-`GET api/agents/{id}/chat/conversations?limit=<n>`
+`GET api/agents/{id}/chat/timeline?limit=<n>&before=<cursor>`
 
-Returns the recent conversations of the agent, newest first. `limit` is 1
-to 100. The default is 20.
-
-```json
-{"conversations": [
-  {"id": "<32 hex>", "title": "Is the <room> warm enough?",
-   "started_at": "2026-11-21T10:00:00+00:00",
-   "last_at": "2026-11-21T10:05:00+00:00", "messages": 3, "cost_usd": 0.004}
-]}
-```
-
-`title` is the first 80 characters of the first message.
-
-#### Start a conversation
-
-`POST api/agents/{id}/chat/conversations`
-
-Returns status 201 with a new conversation ID: `{"id": "<32 hex>",
-"messages": []}`. The app records the ID for the agent. The conversation
-shows in the list after its first message.
-
-#### Read a conversation
-
-`GET api/agents/{id}/chat/conversations/{conversation_id}`
-
-Returns the messages of the conversation, oldest first. An unknown
-conversation has no messages.
+Returns one page of the timeline, newest first. `limit` is the most
+invocations on the page, 1 to 100. The default is 30. Without `before`,
+the page starts at the newest invocation. With `before`, the page starts
+after that cursor. `next_cursor` is the cursor of the next (older) page,
+or null on the oldest page.
 
 ```json
 {
-  "id": "<32 hex>",
   "agent_id": "<agent ID>",
   "agent_enabled": true,
-  "messages": [
+  "next_cursor": "<cursor or null>",
+  "entries": [
     {
+      "type": "turn",
       "invocation_id": "<32 hex>",
+      "source": "chat",
       "text": "Turn on the <room> light",
       "created_at": "2026-11-21T10:00:00+00:00",
       "finished_at": null,
@@ -693,56 +674,82 @@ conversation has no messages.
          "channel": "chat"}
       ],
       "cost_usd": 0.0011
+    },
+    {
+      "type": "epoch",
+      "epoch": 2,
+      "created_at": "2026-11-21T09:00:00+00:00",
+      "anchor": "2026-11-21T09:00:00+00:00",
+      "reasons": ["manual"],
+      "summary": "<summary>",
+      "model": "openai/<model>",
+      "summary_error": null,
+      "trace_invocation_id": "<32 hex or null>"
     }
   ]
 }
 ```
 
+An entry with `type` `turn` is one invocation of any source. An entry
+with `type` `epoch` marks the start of a history epoch.
+
 | `status` | Meaning |
 |---|---|
-| `queued` | The message waits in the queue of the conversation. |
-| `running` | The agent turn runs. |
-| `waiting_approval` | The turn waits for an answer to an approval request of the message. |
-| `ok` | The agent answered. `reply` holds the result. |
+| `queued` | The invocation waits in its queue. |
+| `running` | The invocation runs. |
+| `waiting_approval` | The turn waits for an answer to an approval request of the chat message. |
+| `ok` | The invocation ended with a result. `reply` holds it. |
 | `budget` | The budget blocked the turn. The fallback of the definition answered (`fallback_reason` is `budget`). |
-| `failed` | The turn failed. `fallback_reason` and `error` say why. |
+| `failed` | The invocation failed. `fallback_reason` and `error` say why. |
 | `cancelled` | The invocation was cancelled. |
 
+- `text` is the text of the request, or null if the request has no text
+  (for example an automation).
 - `reply` is the result of the invocation. Its type follows `result.type`
   of the definition. A fallback result also shows here.
 - `tool_calls` lists the tool calls of the turn in order. `result` holds
   at most 2000 characters. `result_cut` is then true. The trace holds the
   full result.
-- `cost_usd` is the cost of the provider calls of the message. While the
-  turn runs, it is the cost so far.
+- `approvals` lists the approval requests of a chat message. It is empty
+  for the other sources: their requests go to the phones.
+- `cost_usd` is the cost of the provider calls of the invocation. While
+  the invocation runs, it is the cost so far.
 - `invocation_id` opens the trace ("Read an invocation trace").
+- The timeline leaves out an invocation of another source that the router
+  refused at once (for example `busy`). That invocation never reached the
+  history. A refused chat message shows.
+- `anchor` is the place of an epoch marker. It is the time of the oldest
+  invocation whose turn wrote into the epoch, or `created_at` if that is
+  earlier. A turn can start an epoch, so `created_at` can be later than
+  that invocation. The marker stays before the turn. The marker shows on
+  the page whose invocations span its anchor.
+- `trace_invocation_id` is the invocation whose trace shows the start of a
+  manual epoch, as in "Read an epoch".
 - The app replaces each API key and the link secret with `[redacted]`.
+
+Errors: 400 `invalid_query` when `limit` or `before` is not valid, or
+when the cursor names no invocation of the agent; 404 `agent_not_found`.
 
 #### Send a message
 
-`POST api/agents/{id}/chat/conversations/{conversation_id}/messages`
+`POST api/agents/{id}/chat/messages`
 
 ```json
 {"text": "Is the <room> warm enough?"}
 ```
 
-`text` is 1 to 8000 characters. The app submits the invocation and
-returns at once with status 202:
+`text` is 1 to 8000 characters. The app ignores other fields. The app
+submits the invocation and returns at once with status 202:
 
 ```json
-{"invocation_id": "<32 hex>", "conversation_id": "<32 hex>"}
+{"invocation_id": "<32 hex>"}
 ```
 
 The turn runs in the background. The `invocations` change events and
-"Read a conversation" show its progress.
+"Read the timeline" show its progress.
 
-Errors: 400 `invalid_body`; 404 `agent_not_found`; 404
-`conversation_not_found` when "Start a conversation" did not make this ID
-for this agent; 409 `agent_off`; 409 `conversation_not_chat` when another
-source (for example Assist) uses the conversation ID; 429 `queue_full`
-when the queue of the conversation is full, or when the message would
-make more than `router.chat_max_lanes` chat conversations of the agent
-busy; 503 `not_ready`.
+Errors: 400 `invalid_body`; 404 `agent_not_found`; 409 `agent_off`; 429
+`queue_full` when the chat queue of the agent is full; 503 `not_ready`.
 
 #### Run a review now
 

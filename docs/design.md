@@ -355,8 +355,8 @@ the store. Nobody can change it. A definition can attach it with `read`
 access only.
 
 **Ask the admin agent.** An agent, a rule and an invocation each have an
-"Ask the admin agent" action. It opens a new chat with the admin agent. The
-first message starts with the kind and the ID of the item. The admin agent
+"Ask the admin agent" action. It opens the chat with the admin agent. The
+message box then starts with the kind and the ID of the item. The admin agent
 reads the item with its `manage` read tools.
 
 ## 8. Tools and scopes
@@ -536,7 +536,7 @@ app takes the person who answers only from the HA user of the Ingress
 request, never from the request body. A notification action cannot answer
 a chat request. If the person closes the chat, the request stays open
 until it expires, and the chat shows it again when the person reopens the
-conversation. The approvals screen lists chat requests too.
+chat. The approvals screen lists chat requests too.
 
 **Audit.** The runtime records every call that changes HA, every denied
 call and every `manage` call, also each change. It writes the row before
@@ -564,17 +564,24 @@ The management UI adds two sources for a person. A test invocation
 (source `test`) runs one dry-run turn. A chat message (source `chat`)
 runs one real turn from the chat screen of an agent.
 
-A chat conversation is a series of agent turns, as an Assist conversation
-is: the same tools, scopes, approvals, budget, history and knowledge
-stores. The app makes each chat conversation ID. Each conversation has its
-own queue (section 9.6), and a router option caps the busy chat
-conversations of one agent (default 3). Rules do not answer chat
-messages. The chat does not need the Assist setting of the
-definition, because only HA administrators reach the management UI
-(section 6.1). The chat screen shows the reply, the tool calls, the cost,
-the status and a link to the trace of each message. Only the management
-API makes chat invocations: the integration link refuses the source
-`chat`, because approvals of chat turns go to the chat (section 8).
+Each agent has one chat. A chat turn has the same tools, scopes,
+approvals, budget, history and knowledge stores as an Assist turn. The
+agent has one history (section 13.1), so the chat does not split into
+conversations. All chat messages of an agent have the conversation ID
+`chat`, and run one at a time in one chat queue (section 9.6). Rules do
+not answer chat messages. The chat does not need the Assist setting of
+the definition, because only HA administrators reach the management UI
+(section 6.1).
+
+The chat screen shows the **timeline** of the agent: its invocations from
+all sources, newest first, page by page. A chat message shows in full:
+the text, the reply, the tool calls, the cost, the status and a link to
+the trace. An invocation from another source (an automation, a schedule,
+an event, a review, an AI Task or Assist) shows as a collapsed entry with
+its source, time, status and a trace link. A marker shows the start of
+each history epoch, with its summary. Only the management API makes chat
+invocations: the integration link refuses the source `chat`, because
+approvals of chat turns go to the chat (section 8).
 
 Every invocation carries its source, the current input values and optional
 data from the caller.
@@ -696,8 +703,12 @@ as HA automation modes:
 | `restart` | The runtime cancels the current invocation, and starts the new one. A cancelled invocation writes nothing more. |
 | `parallel` | Both run. The user chooses this only for agents with no outputs. |
 
-Assist and chat conversations have their own queue for each conversation,
-so that a person does not wait for background work.
+Each Assist conversation has its own queue, so that a person does not
+wait for background work. Each agent has one chat queue for the same
+reason. The chat messages of the agent run one at a time in it, so two
+chat turns never run on the same history at the same time. The Assist
+and chat queues use mode `queued`, outside the concurrency mode of the
+agent.
 
 Changes to rules, schedules and the definition take effect between
 invocations, never during one. An invocation uses the versions that were
@@ -1023,7 +1034,8 @@ summary that replaced the original text.
 It holds one entry for each finished turn, from all sources: automations,
 schedules, events, reviews, AI Tasks, Assist and chat. A chat therefore
 sees what the agent did for an automation. Each turn entry names the turn
-ID, the source and, for Assist and chat, the conversation. It holds the
+ID, the source and, for Assist and chat, the conversation. The chat of an
+agent is one conversation with the ID `chat`. It holds the
 request, the inputs, the caller data, the names of the tools that the turn
 called, the status and the result.
 
@@ -1063,7 +1075,8 @@ rules. The runtime also cuts a longer summary to the limit.
 
  The new epoch starts with the new base prompt, a
 summary entry, and the latest messages of each recent conversation in
-full. An entry that a turn adds during the compaction moves to the end of
+full. The source and the ID identify a conversation. The chat of the agent
+is therefore one conversation. An entry that a turn adds during the compaction moves to the end of
 the new epoch, so no entry is lost. The trace of the turn that starts an
 epoch shows the epoch change, its reason and the summary.
 
