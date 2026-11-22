@@ -7,9 +7,14 @@ import { ancestors } from "./paths";
 /**
  * The open nodes of the folder tree. A node is open when the person
  * opened it, or when it holds the open folder and the person did not
- * close it.
+ * close it. `keyOf` gives the key that makes two paths the same folder,
+ * for example a lower-case path where paths do not depend on case. The
+ * set holds keys.
  */
-export function useTreeState(path: string): {
+export function useTreeState(
+  path: string,
+  keyOf: (path: string) => string = same,
+): {
   expanded: ReadonlySet<string>;
   toggle: (path: string) => void;
 } {
@@ -17,17 +22,28 @@ export function useTreeState(path: string): {
     new Map(),
   );
   const expanded = new Set<string>();
-  for (const p of ancestors(path))
+  for (const p of ancestors(path).map(keyOf))
     if (toggled.get(p) !== false) expanded.add(p);
   for (const [p, isOpen] of toggled) if (isOpen) expanded.add(p);
   return {
     expanded,
     toggle: (p) => {
+      const key = keyOf(p);
       const next = new Map(toggled);
-      next.set(p, !expanded.has(p));
+      next.set(key, !expanded.has(key));
       setToggled(next);
     },
   };
+}
+
+/** The key of a path where case matters. */
+export function same(path: string): string {
+  return path;
+}
+
+/** The key of a path where case does not matter (knowledge stores). */
+export function caseless(path: string): string {
+  return path.toLowerCase();
 }
 
 export interface SortState<S extends string> {

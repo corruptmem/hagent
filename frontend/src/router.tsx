@@ -249,8 +249,12 @@ function placeSearch(search: Record<string, unknown>): {
   file?: string;
 } {
   const result: { path?: string; file?: string } = {};
-  const path = searchText(search.path);
-  const file = searchText(search.file);
+  // A hand-written "docs/" or "a//b" has empty parts, which no route
+  // permits: drop them.
+  const clean = (value: string | undefined) =>
+    value?.split("/").filter(Boolean).join("/");
+  const path = clean(searchText(search.path));
+  const file = clean(searchText(search.file));
   if (path) result.path = path;
   if (file) result.file = file;
   return result;

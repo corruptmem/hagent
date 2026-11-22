@@ -30,6 +30,7 @@ import {
 } from "../../components/explorer/FolderTree";
 import {
   useFolderSort,
+  caseless,
   useTreeState,
   type SortState,
 } from "../../components/explorer/hooks";
@@ -306,7 +307,8 @@ function StoreItems({
   const folder = useInfiniteQuery(
     storeFolderQuery(storeId, path, sort.sort, sort.order),
   );
-  const tree = useTreeState(path);
+  // Store paths do not depend on case, as in the folder listing.
+  const tree = useTreeState(path, caseless);
   const useLevel = useCallback(
     // eslint-disable-next-line react-hooks/rules-of-hooks -- the tree calls it as a hook
     (p: string) => useStoreLevel(storeId, p),
@@ -386,6 +388,7 @@ function StoreItems({
       <ExplorerLayout
         tree={
           <FolderTree
+            keyOf={caseless}
             rootLabel={store.name}
             current={path}
             expanded={tree.expanded}
@@ -587,7 +590,11 @@ function Entries({
       sort={sort}
       onSort={onSort}
       rowKey={(entry, index) => `${index}:${entry.kind}:${entry.path}`}
-      isSelected={(entry) => entry.kind !== "dir" && selected === entry.path}
+      isSelected={(entry) =>
+        entry.kind !== "dir" &&
+        selected !== null &&
+        caseless(selected) === caseless(entry.path)
+      }
       actions={
         readOnly
           ? undefined

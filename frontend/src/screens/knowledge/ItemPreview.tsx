@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
-import { ApiError, api } from "../../api/client";
+import { ApiError, HEADING, api } from "../../api/client";
 import { historyQuery, itemQuery, keys } from "../../api/queries";
 import type {
   ItemContent,
@@ -63,11 +63,12 @@ export function ItemPreview({
   onClose,
 }: PreviewProps) {
   const [section, setSection] = useState("");
-  // The text of the last section stays while the next one loads, so the
-  // controls and the history do not jump.
+  // While a section loads, the text of the last read stays, so the
+  // controls do not jump. The whole item never shows placeholder text:
+  // the editor must open only on the whole text from the server.
   const item = useQuery({
     ...itemQuery(storeId, path, section),
-    placeholderData: (previous) => previous,
+    placeholderData: (previous) => (section ? previous : undefined),
   });
   const current = item.data?.version;
   const missing = item.error instanceof ApiError && item.error.status === 404;
@@ -107,9 +108,12 @@ export function ItemPreview({
       ) : null}
       {item.data ? (
         <ItemBody
-          key={`${item.data.version}-${section}`}
+          // A new version does not mount the body again, so an open editor
+          // keeps its draft and a save meets the version conflict.
+          key={section}
           storeId={storeId}
           item={item.data}
+          stale={item.isPlaceholderData}
           section={section}
           readOnly={readOnly}
           authorOf={authorOf}
@@ -153,7 +157,7 @@ function outlineOption(entry: OutlineEntry): [string, string] | null {
       entry.page !== undefined
         ? `Page ${entry.page}: ${entry.heading}`
         : entry.heading;
-    return [entry.heading, label];
+    return [`${HEADING}${entry.heading}`, label];
   }
   if (entry.page !== undefined)
     return [`page ${entry.page}`, `Page ${entry.page}`];
@@ -163,6 +167,7 @@ function outlineOption(entry: OutlineEntry): [string, string] | null {
 function ItemBody({
   storeId,
   item,
+  stale,
   section,
   readOnly,
   authorOf,
@@ -172,6 +177,8 @@ function ItemBody({
 }: {
   storeId: string;
   item: ItemContent;
+  /** True while the text is the placeholder of an earlier read. */
+  stale: boolean;
   section: string;
   readOnly: boolean;
   authorOf: (agentId: string | null) => string;
@@ -183,16 +190,29 @@ function ItemBody({
   const parts = item.parts ?? 1;
   const part = item.part ?? 1;
   // A save sends the whole file. So the editor opens only on the whole
-  // text of a file in one part: never on a part, a page or a section.
+  // text of a file in one part, as the server sent it: never on a part, a
+  // page, a section or the placeholder text of an earlier read.
+  const wholeText =
+    item.section === undefined &&
+    item.page === undefined &&
+    item.part === undefined &&
+    parts <= 1;
   const editable =
-    !readOnly && item.kind === "file" && parts === 1 && section === "";
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(item.content);
+    !readOnly && item.kind === "file" && wholeText && section === "" && !stale;
+  // The edit keeps the text and the version that it started from. A new
+  // version during the edit therefore makes the save fail with a
+  // version conflict instead of a silent overwrite or a lost draft.
+  const [edit, setEdit] = useState<{ base: number; text: string } | null>(null);
+  const editing = edit !== null;
+  const [draft, setDraft] = useState("");
   const [view, setView] = useState<PreviewView>("formatted");
   const save = useMutation({
-    mutationFn: () => api.putFile(storeId, item.path, draft, item.version),
+    mutationFn: () => {
+      if (!edit) throw new Error("No edit is open.");
+      return api.putFile(storeId, item.path, draft, edit.base);
+    },
     onSuccess: async () => {
-      setEditing(false);
+      setEdit(null);
       await client.invalidateQueries({ queryKey: keys.store(storeId) });
     },
   });
@@ -233,7 +253,7 @@ function ItemBody({
             onClick={() => {
               save.reset();
               setDraft(item.content);
-              setEditing(true);
+              setEdit({ base: item.version, text: item.content });
             }}
           >
             Edit
@@ -269,13 +289,18 @@ function ItemBody({
               setDraft(e.target.value);
             }}
           />
+          {item.version !== edit.base && !conflict ? (
+            <p className="warning" role="note">
+              {NOTES.storeChangedWhileEditing(String(item.version))}
+            </p>
+          ) : null}
           {conflict ? (
             <div className="error-box" role="alert">
               Another change saved a newer version. Your change is not saved.{" "}
               <button
                 type="button"
                 onClick={() => {
-                  setEditing(false);
+                  setEdit(null);
                   save.reset();
                   onReload();
                 }}
@@ -290,7 +315,7 @@ function ItemBody({
             <button
               type="button"
               className="primary"
-              disabled={draft === item.content || save.isPending}
+              disabled={draft === edit.text || save.isPending}
               aria-busy={save.isPending}
               onClick={() => {
                 save.mutate();
@@ -301,7 +326,7 @@ function ItemBody({
             <button
               type="button"
               onClick={() => {
-                setEditing(false);
+                setEdit(null);
               }}
             >
               Cancel

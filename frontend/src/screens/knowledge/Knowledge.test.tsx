@@ -1,6 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { keys } from "../../api/queries";
 import type {
   Item,
   ItemContent,
@@ -922,7 +923,7 @@ describe("store explorer", () => {
       const url = new URL(call.path, "http://x");
       if (url.pathname !== `${BASE}/items/boiler.pdf`) return undefined;
       const section = url.searchParams.get("section");
-      if (section === "Pressure")
+      if (url.searchParams.get("heading") === "Pressure")
         return ok(
           content(pdf, "Keep 1.5 bar.", { section: "Pressure", outline }),
         );
@@ -946,11 +947,11 @@ describe("store explorer", () => {
         .getAllByRole("option")
         .map((o) => o.textContent),
     ).toEqual(["Whole item", "Page 1: Safety", "Page 2: Pressure", "Page 3"]);
-    await userEvent.selectOptions(select, "Pressure");
+    await userEvent.selectOptions(select, "Page 2: Pressure");
     expect(await within(panel).findByText("Keep 1.5 bar.")).toBeInTheDocument();
     expect(panel).toHaveTextContent("The preview shows only Pressure");
     expect(api.calls.map((c) => c.path)).toContain(
-      `${BASE}/items/boiler.pdf?section=Pressure`,
+      `${BASE}/items/boiler.pdf?heading=Pressure`,
     );
 
     await userEvent.click(
@@ -1027,7 +1028,7 @@ describe("store explorer", () => {
       const url = new URL(call.path, "http://x");
       if (url.pathname !== `${BASE}/items/MAIN.md`) return undefined;
       const outline = [{ heading: "Main" }, { heading: "Pump" }];
-      return url.searchParams.get("section") === "Pump"
+      return url.searchParams.get("heading") === "Pump"
         ? ok(
             content(must(ITEMS[0]), "In the cupboard.", {
               section: "Pump",
@@ -1148,5 +1149,212 @@ describe("store explorer", () => {
     expect(
       within(await folderTable()).queryByRole("button", { name: /^Delete / }),
     ).toBeNull();
+  });
+});
+
+/**
+ * Hold the reads of one item URL until `release`. The fake API answers at
+ * once, so this wraps its fetch.
+ */
+function holdReads(pathAndQuery: string) {
+  const inner = globalThis.fetch;
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  let armed = false;
+  vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (armed && url.pathname + url.search === pathAndQuery)
+      return gate.then(() => inner(input, init));
+    return inner(input, init);
+  });
+  return {
+    arm: () => {
+      armed = true;
+    },
+    release: () => {
+      open();
+    },
+  };
+}
+
+describe("store explorer: review fixes", () => {
+  const WHOLE = "# Main\nThe boiler.\n# Pump\nIn the cupboard.";
+  const outline = [{ heading: "Main" }, { heading: "Pump" }];
+  const readMain =
+    (version = 4, text = WHOLE) =>
+    (call: Call) => {
+      const url = new URL(call.path, "http://x");
+      if (call.method !== "GET" || url.pathname !== `${BASE}/items/MAIN.md`)
+        return undefined;
+      return url.searchParams.get("heading") === "Pump"
+        ? ok(
+            content(must(ITEMS[0]), "In the cupboard.", {
+              section: "Pump",
+              outline,
+            }),
+          )
+        : ok(content({ ...must(ITEMS[0]), version }, text, { outline }));
+    };
+
+  it("never opens the editor on the text of a section while the whole item loads", async () => {
+    const api = knowledgeApi(readMain());
+    const { queryClient } = renderApp(`/knowledge/${SHARED_ID}?file=MAIN.md`);
+    const panel = await screen.findByRole("region", { name: "Item MAIN.md" });
+    await within(panel).findByRole("heading", { name: "Pump" });
+    await userEvent.selectOptions(
+      within(panel).getByRole("combobox", { name: "Section" }),
+      "Pump",
+    );
+    expect(
+      await within(panel).findByText("In the cupboard."),
+    ).toBeInTheDocument();
+    // The whole item is no longer in the cache, and its read is slow.
+    queryClient.removeQueries({
+      queryKey: keys.item(SHARED_ID, "MAIN.md", ""),
+    });
+    const hold = holdReads(`${BASE}/items/MAIN.md`);
+    hold.arm();
+    await userEvent.selectOptions(
+      within(panel).getByRole("combobox", { name: "Section" }),
+      "",
+    );
+    // No Edit while the whole text has not arrived.
+    expect(within(panel).queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(within(panel).queryByLabelText("File content")).toBeNull();
+    hold.release();
+    await userEvent.click(
+      await within(panel).findByRole("button", { name: "Edit" }),
+    );
+    const editor = within(panel).getByLabelText("File content");
+    expect(editor).toHaveValue(WHOLE);
+    await userEvent.type(editor, "!");
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Save file" }),
+    );
+    await waitFor(() => {
+      expect(api.calls.find((c) => c.method === "PUT")?.body).toEqual({
+        content: `${WHOLE}!`,
+        base_version: 4,
+      });
+    });
+    // No save ever sent the text of the section.
+    for (const c of api.calls.filter((x) => x.method === "PUT"))
+      expect(c.body).not.toEqual(
+        expect.objectContaining({ content: "In the cupboard." }),
+      );
+  });
+
+  it("keeps the draft when an agent saves during the edit, and fails with a conflict", async () => {
+    let version = 4;
+    const api = knowledgeApi((call) => {
+      if (call.method === "PUT")
+        return {
+          status: 409,
+          body: {
+            error: {
+              code: "version_conflict",
+              message: "changed",
+              details: { version: 5 },
+            },
+          },
+        };
+      return readMain(version, version === 4 ? WHOLE : "# Agent text")(call);
+    });
+    renderApp(`/knowledge/${SHARED_ID}?file=MAIN.md`);
+    const panel = await screen.findByRole("region", { name: "Item MAIN.md" });
+    await userEvent.click(
+      await within(panel).findByRole("button", { name: "Edit" }),
+    );
+    await userEvent.type(
+      within(panel).getByLabelText("File content"),
+      " Mine.",
+    );
+
+    // An agent saves version 5; the change event loads the item again.
+    version = 5;
+    const reads = () =>
+      api.calls.filter((c) => c.path === `${BASE}/items/MAIN.md`).length;
+    const before = reads();
+    const socket = must(FakeWebSocket.instances[0]);
+    socket.emit({ topic: "events", action: "ready", id: "" });
+    socket.emit({ topic: "knowledge", action: "file_changed", id: SHARED_ID });
+    await waitFor(() => {
+      expect(reads()).toBeGreaterThan(before);
+    });
+    expect(await within(panel).findByRole("note")).toHaveTextContent(
+      "saved version 5 while you edit",
+    );
+    expect(within(panel).getByLabelText("File content")).toHaveValue(
+      `${WHOLE} Mine.`,
+    );
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Save file" }),
+    );
+    await waitFor(() => {
+      expect(api.calls.find((c) => c.method === "PUT")?.body).toEqual({
+        content: `${WHOLE} Mine.`,
+        base_version: 4,
+      });
+    });
+    expect(
+      await within(panel).findByRole("button", {
+        name: "Load the current version",
+      }),
+    ).toBeInTheDocument();
+    expect(within(panel).getByLabelText("File content")).toHaveValue(
+      `${WHOLE} Mine.`,
+    );
+  });
+
+  it("reads a heading named like a part as a heading", async () => {
+    const api = knowledgeApi((call) => {
+      const url = new URL(call.path, "http://x");
+      if (url.pathname !== `${BASE}/items/MAIN.md`) return undefined;
+      return ok(
+        content(
+          must(ITEMS[0]),
+          `read ${url.searchParams.get("heading") ?? "whole"}`,
+          {
+            outline: [{ heading: "Part 2" }],
+          },
+        ),
+      );
+    });
+    renderApp(`/knowledge/${SHARED_ID}?file=MAIN.md`);
+    const panel = await screen.findByRole("region", { name: "Item MAIN.md" });
+    await within(panel).findByText("read whole");
+    await userEvent.selectOptions(
+      within(panel).getByRole("combobox", { name: "Section" }),
+      "Part 2",
+    );
+    expect(await within(panel).findByText("read Part 2")).toBeInTheDocument();
+    expect(api.calls.map((c) => c.path)).toContain(
+      `${BASE}/items/MAIN.md?heading=Part%202`,
+    );
+  });
+
+  it("drops empty path parts and compares folders without case", async () => {
+    const api = knowledgeApi();
+    const { router } = renderApp(
+      `/knowledge/${SHARED_ID}?path=${encodeURIComponent("NOTES/")}&file=${encodeURIComponent("Notes/Living Room.md")}`,
+    );
+    expect(router.state.location.search).toEqual({
+      path: "NOTES",
+      file: "Notes/Living Room.md",
+    });
+    const table = await folderTable();
+    expect(
+      api.calls.some((c) => c.path.startsWith(`${BASE}/folders/NOTES?`)),
+    ).toBe(true);
+    const row = within(table)
+      .getByRole("button", { name: "Preview notes/living room.md" })
+      .closest("tr");
+    expect(row).toHaveClass("selected");
+    const tree = screen.getByRole("navigation", { name: "Folders" });
+    expect(
+      await within(tree).findByRole("button", { name: "notes" }),
+    ).toHaveAttribute("aria-current", "page");
   });
 });

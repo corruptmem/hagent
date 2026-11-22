@@ -1596,7 +1596,7 @@ Query parameters:
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `sort` | `name` | `name` (no case), `kind`, `size`, `version`, `updated` or `updated_by`. A folder sorts by its `total_bytes`, with version 0 and no author. |
+| `sort` | `name` | `name` (no case), `kind`, `size`, `version`, `updated` or `updated_by`. A folder sorts by its `total_bytes`, with version 0 and no author. `updated_by` puts the changes of the user before the changes of agents, then sorts by name. |
 | `order` | `asc` | `asc` or `desc`. |
 | `offset` | 0 | The first entry of the page. |
 | `limit` | 200 | The most entries of the page, 1 to 1000. |
@@ -1619,7 +1619,8 @@ can have the name of a folder, for example `notes` next to
 `notes/b.md`: the listing then has both entries.
 
 A folder that no item path passes through gives an empty list, not an
-error. Errors: 422 `invalid_path`, 400 `invalid_query`, 404 `not_found`
+error. Each request reads the metadata of every item below the folder
+(design section 13.4). Errors: 422 `invalid_path`, 400 `invalid_query`, 404 `not_found`
 for an unknown store.
 
 ### Read an item
@@ -1637,8 +1638,11 @@ names no section. A part response adds `part`, `parts` and
 
 Each response of this route has `outline`: the headings of a file, or
 the headings and pages of a document, at most 200 entries. Each entry has
-`heading`, `page` or both. Give a `heading` or `page <page>` as
-`section` to read that part. The `knowledge.read` tool of the agents
+`heading`, `page` or both. Give `page <page>` as `section` to read a
+page. Give a heading as `heading` (for example `heading=Pressure`) to read
+that heading. `heading` never reads a part or a page, also when the
+heading is `Part 2`. When the request has `heading`, the app ignores
+`section`. The `knowledge.read` tool of the agents
 returns the outline only in a part response.
 
 ### Write a file

@@ -195,9 +195,14 @@ class KnowledgeApi:
 
     async def read_item(self, request: web.Request) -> web.Response:
         path = check_path(request.match_info["path"])
-        section = request.query.get("section") or None
+        heading = request.query.get("heading") or None
+        section = heading or request.query.get("section") or None
         item = await self._service().read(
-            request.match_info["store_id"], path, section, with_outline=True
+            request.match_info["store_id"],
+            path,
+            section,
+            with_outline=True,
+            heading=heading is not None,
         )
         return web.json_response(item)
 

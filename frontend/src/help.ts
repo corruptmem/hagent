@@ -928,7 +928,7 @@ export const TERMS = {
   },
   "store.updated_by": {
     name: "Changed by",
-    text: "Who made the last change of the item: an agent, with its name when the agent still exists, or a user in this UI. A folder shows no author.",
+    text: "Who made the last change of the item: an agent, with its name when the agent still exists, or a user in this UI. A folder shows no author. A sort by this column puts the changes of users before the changes of agents, then sorts each group by name.",
   },
   "store.size": {
     name: "Size",
@@ -1008,6 +1008,8 @@ export const NOTES = {
     "Edit a file of more than one part through an agent: a save sends the whole file.",
   storeBuiltin:
     "The app writes this store itself, so you can read it but not change it.",
+  storeChangedWhileEditing: (version: string) =>
+    `Another change saved version ${version} while you edit. A save of your draft fails with a version conflict. Copy your text, then load the current version.`,
   storeHistory:
     "Each version of this path, newest first. View shows the text of a file version. Restore writes that text as a new version.",
   explorerTreeMore:

@@ -130,6 +130,9 @@ async def test_folder_sorts_and_pages(k: KnowledgeEnv) -> None:
     assert names(by_version)[:2] == ["b", "small.md"]
     by_author = await _folder(k, sid, "?sort=updated_by&order=desc")
     assert names(by_author)[:2] == ["b", "agent.md"]
+    # User changes first, then agent changes; the name orders each group.
+    by_author_asc = await _folder(k, sid, "?sort=updated_by")
+    assert names(by_author_asc) == ["b", "big.md", "small.md", "agent.md"]
     by_name_desc = await _folder(k, sid, "?order=desc")
     assert names(by_name_desc) == ["b", "small.md", "big.md", "agent.md"]
 
@@ -206,3 +209,19 @@ async def test_api_read_has_the_outline_and_the_tool_read_does_not(
     read = await k.call(agent, "knowledge.read", {"store_id": sid, "path": "MAIN.md"})
     assert read.ok
     assert "outline" not in read.data
+
+
+async def test_heading_read_never_reads_a_part_or_a_page(k: KnowledgeEnv) -> None:
+    sid = await _store(k)
+    await k.service.put_file(
+        sid, "plan.md", "# Part 2\nThe second step.\n# Page 3\nThe third.", None
+    )
+    base = f"/api/knowledge/stores/{sid}/items/plan.md"
+    status, data = await k.request("GET", base + "?heading=Part%202")
+    assert status == 200
+    assert data["content"] == "The second step."
+    status, data = await k.request("GET", base + "?heading=page%203&section=part%201")
+    assert data["content"] == "The third."
+    # As a section, "part 2" is a part: this small file has one part only.
+    status, data = await k.request("GET", base + "?section=part%202")
+    assert (status, data["error"]["code"]) == (404, "not_found")

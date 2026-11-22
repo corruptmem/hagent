@@ -24,6 +24,8 @@ interface TreeProps {
   onOpen: (path: string) => void;
   useLevel: UseTreeLevel;
   labelOf: (path: string) => string;
+  /** The key of a path in `expanded`, and for the open folder. */
+  keyOf: (path: string) => string;
 }
 
 /**
@@ -34,12 +36,14 @@ interface TreeProps {
 export function FolderTree({
   rootLabel,
   labelOf = baseName,
+  keyOf = (p: string) => p,
   ...props
-}: Omit<TreeProps, "labelOf"> & {
+}: Omit<TreeProps, "labelOf" | "keyOf"> & {
   rootLabel: string;
   labelOf?: (path: string) => string;
+  keyOf?: (path: string) => string;
 }) {
-  const tree: TreeProps = { ...props, labelOf };
+  const tree: TreeProps = { ...props, labelOf, keyOf };
   return (
     <nav className="ws-tree" aria-label="Folders">
       <ul>
@@ -65,13 +69,14 @@ export function FolderTree({
 }
 
 function Children({ path, ...tree }: TreeProps & { path: string }) {
-  const { current, expanded, onToggle, onOpen, useLevel, labelOf } = tree;
+  const { current, expanded, onToggle, onOpen, useLevel, labelOf, keyOf } =
+    tree;
   const level = useLevel(path);
   if (!level || level.dirs.length === 0) return null;
   return (
     <ul>
       {level.dirs.map((dir, index) => {
-        const open = expanded.has(dir.path);
+        const open = expanded.has(keyOf(dir.path));
         const hasChildren = dir.entries > 0;
         return (
           <li key={`${index}:${dir.path}`}>
@@ -95,7 +100,9 @@ function Children({ path, ...tree }: TreeProps & { path: string }) {
                 type="button"
                 className="link"
                 title={dir.path}
-                aria-current={current === dir.path ? "page" : undefined}
+                aria-current={
+                  keyOf(current) === keyOf(dir.path) ? "page" : undefined
+                }
                 onClick={() => {
                   onOpen(dir.path);
                 }}

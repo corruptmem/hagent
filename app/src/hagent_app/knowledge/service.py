@@ -536,6 +536,7 @@ def _read(  # noqa: PLR0912, PLR0913
     *,
     full: bool = False,
     with_outline: bool = False,
+    heading: bool = False,
 ) -> dict[str, Any]:
     row = _item(conn, store_id, path)
     if row is None:
@@ -570,7 +571,7 @@ def _read(  # noqa: PLR0912, PLR0913
             data["content"] = content
             return data
         section = "part 1"
-    if match := _PART.match(section.strip()):
+    if not heading and (match := _PART.match(section.strip())):
         number = int(match.group(1))
         if not 1 <= number <= parts:
             raise _not_found(f"part {number}")  # noqa: TRY003
@@ -582,7 +583,7 @@ def _read(  # noqa: PLR0912, PLR0913
         if number < parts:
             data["next_section"] = f"part {number + 1}"
         return data
-    if match := _PAGE.match(section.strip()):
+    if not heading and (match := _PAGE.match(section.strip())):
         page = int(match.group(1))
         texts = [s.text for s in sections if s.page == page]
         if not texts:
@@ -617,7 +618,11 @@ def _entry_key(sort: str, entry: dict[str, Any]) -> tuple[Any, ...]:
     elif sort == "updated":
         value = entry["updated_at"] or ""
     elif sort == "updated_by":
-        value = entry["updated_by_agent_id"] or ""
+        # User changes, then agent changes. The app does not sort by agent
+        # ID: the UI shows names, so an ID order would look random.
+        value = (
+            0 if entry["kind"] == "dir" else 1 if entry["updated_by_agent_id"] else 0
+        )
     else:
         value = name
     return (value, name, entry["kind"])
@@ -914,6 +919,10 @@ class KnowledgeService:
         depths. A folder with no items gives an empty list.
         """
 
+        # Each request reads the metadata of every item below the folder
+        # (the top folder: the whole store) and groups it in Python. One
+        # store holds at most some ten thousand items, so this stays fast.
+        # A folder table in the database would remove the scan.
         def rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
             get_store(conn, store_id)
             sql = (
@@ -932,7 +941,7 @@ class KnowledgeService:
             path, found, sort=sort, order=order, offset=offset, limit=limit
         )
 
-    async def read(
+    async def read(  # noqa: PLR0913
         self,
         store_id: str,
         path: str,
@@ -940,16 +949,25 @@ class KnowledgeService:
         *,
         full: bool = False,
         with_outline: bool = False,
+        heading: bool = False,
     ) -> dict[str, Any]:
         """One item, or one section, page or part of it, with its version.
 
         With ``full``, the result holds the whole content in one part. With
         ``with_outline``, each result holds the outline (the management
-        API asks for it; the agent tools do not).
+        API asks for it; the agent tools do not). With ``heading``,
+        ``section`` is always a heading, also when it reads like
+        ``part 2`` or ``page 3``.
         """
         return await self._db.run(
             lambda c: _read(
-                c, store_id, path, section, full=full, with_outline=with_outline
+                c,
+                store_id,
+                path,
+                section,
+                full=full,
+                with_outline=with_outline,
+                heading=heading,
             )
         )
 

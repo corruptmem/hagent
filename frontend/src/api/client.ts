@@ -153,6 +153,9 @@ const agentPath = (id: string) => `api/agents/${encodeURIComponent(id)}`;
 const storePath = (id: string) =>
   `api/knowledge/stores/${encodeURIComponent(id)}`;
 
+/** The prefix of a heading in the `section` of `readItem`. */
+export const HEADING = "heading:";
+
 /** Encode each part of an item path, and keep the `/` between parts. */
 export function itemPath(path: string): string {
   return path.split("/").map(encodeURIComponent).join("/");
@@ -309,13 +312,19 @@ export const api = {
       `${storePath(id)}/folders${folder}?${query.toString()}`,
     );
   },
-  readItem: (id: string, path: string, section?: string) =>
-    request<ItemContent>(
+  /** Read an item. A `section` that starts with HEADING reads that
+   * heading, never a part or a page. */
+  readItem: (id: string, path: string, section?: string) => {
+    const query = !section
+      ? ""
+      : section.startsWith(HEADING)
+        ? `?heading=${encodeURIComponent(section.slice(HEADING.length))}`
+        : `?section=${encodeURIComponent(section)}`;
+    return request<ItemContent>(
       "GET",
-      `${storePath(id)}/items/${itemPath(path)}${
-        section ? `?section=${encodeURIComponent(section)}` : ""
-      }`,
-    ),
+      `${storePath(id)}/items/${itemPath(path)}${query}`,
+    );
+  },
   putFile: (id: string, path: string, content: string, baseVersion?: number) =>
     request<WriteResult>("PUT", `${storePath(id)}/files/${itemPath(path)}`, {
       content,
