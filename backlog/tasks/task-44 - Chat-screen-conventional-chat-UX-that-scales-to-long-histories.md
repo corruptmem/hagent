@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-22 14:20'
-updated_date: '2026-11-22 14:57'
+updated_date: '2026-11-22 15:20'
 labels:
   - feature
   - frontend
@@ -60,6 +60,15 @@ Validation: mise run check passed (ruff, mypy, 1776 pytest, integration, fronten
 Open points for review:
 - Commit 17fd2bd holds the Markdown renderer, the chat rebuild and the layout fake together, because the pre-commit tsc saw untracked files of the later slice.
 - More than one page of new entries after the first scroll up resets the loaded older rows (see above).
+
+Review fixes (round 1):
+- M1: the heading pattern is linear; closing # marks are removed by a loop. The rule and table rule checks are character loops. The parse is memoised (useMemo on the text), and EntryView is a memo component. Test: a heading with 2000 trailing space-tab pairs renders in about 2 ms (the old pattern took 802 ms for 800 pairs).
+- L1: inline tokens use sticky patterns with length limits; a closer search looks at most 500 characters ahead; a failed search to the line end is remembered per mark. A text over 64 KiB shows as plain text. Tests: 13 hostile inputs each render in under 750 ms.
+- L2: quotes and lists nest at most 12 levels; deeper text is plain text. MarkdownBoundary shows plain text when a render fails. Tests for both.
+- L3: a failed older page does not reload on its own; the top row shows Try again. Test: one failed request after more scrolling, a second request only after the click.
+- L4: each head read goes into the bridge; a head page that does not meet the bridge loads the pages below it until they meet. Test: 40 new entries after one older page keeps the rows 140 to 239 with no hole and no jump, and the older pages do not start again.
+- L5: approvals events also invalidate the chat-history keys. Test with the fake WebSocket.
+- N3: &lt; &gt; &amp; &quot; &apos; &#39; decode as text (not in code spans). N4: isTableSep is a character check.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
