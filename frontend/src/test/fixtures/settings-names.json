@@ -9,5 +9,6 @@
   "price_overrides",
   "review_prompt",
   "summary_instructions",
+  "workspace_max_entries",
   "workspace_quota_mb"
 ]

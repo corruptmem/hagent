@@ -96,7 +96,7 @@ export function Settings() {
           <Embedding />
           <Budgets key={budgetKey(settings.data)} data={settings.data} />
           <WorkspaceQuota
-            key={String(settings.data.settings.workspace_quota_mb)}
+            key={`${String(settings.data.settings.workspace_quota_mb)}:${String(settings.data.settings.workspace_max_entries)}`}
             data={settings.data}
           />
           <Approvals
@@ -153,6 +153,7 @@ const SETTING_NAMES: readonly SettingName[] = [
   "default_cache_lifetime",
   "cache_lifetime_overrides",
   "workspace_quota_mb",
+  "workspace_max_entries",
 ];
 
 /**
@@ -736,10 +737,13 @@ function WorkspaceQuota({ data }: { data: SettingsResponse }) {
   const [quota, setQuota] = useState(
     numberText(data.settings.workspace_quota_mb),
   );
+  const [entries, setEntries] = useState(
+    numberText(data.settings.workspace_max_entries),
+  );
   return (
     <FormSection
       legend={SECTION.workspace.title}
-      paths={["workspace_quota_mb"]}
+      paths={["workspace_quota_mb", "workspace_max_entries"]}
     >
       <p className="help">{SECTION.workspace.intro}</p>
       <Field
@@ -760,6 +764,24 @@ function WorkspaceQuota({ data }: { data: SettingsResponse }) {
           }}
         />
       </Field>
+      <Field
+        path="workspace_max_entries"
+        {...fieldProps(text("workspace_max_entries"))}
+      >
+        <input
+          id="workspace_max_entries"
+          aria-describedby={helpId("workspace_max_entries")}
+          type="number"
+          min={100}
+          max={1000000}
+          step="1"
+          placeholder={String(data.defaults.workspace_max_entries)}
+          value={entries}
+          onChange={(e) => {
+            setEntries(e.target.value);
+          }}
+        />
+      </Field>
       <SettingsError error={patch.error} />
       <button
         type="button"
@@ -769,10 +791,11 @@ function WorkspaceQuota({ data }: { data: SettingsResponse }) {
         onClick={() => {
           patch.mutate({
             workspace_quota_mb: quota.trim() ? Number(quota) : null,
+            workspace_max_entries: entries.trim() ? Number(entries) : null,
           });
         }}
       >
-        Save workspace quota
+        Save workspace limits
       </button>
     </FormSection>
   );

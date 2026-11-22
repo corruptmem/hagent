@@ -151,6 +151,17 @@ class SettingsComponent:
         value = self._service.stored("workspace_quota_mb")
         return value if isinstance(value, int) else None
 
+    def workspace_max_entries(self) -> int | None:
+        """The stored ``workspace_max_entries`` setting, or ``None``.
+
+        It returns ``None`` before start, so that the built-in default
+        applies.
+        """
+        if self._service is None:
+            return None
+        value = self._service.stored("workspace_max_entries")
+        return value if isinstance(value, int) else None
+
     def providers_config(self, base: ProvidersConfig | None = None) -> ProvidersConfig:
         """``base`` (the option section) with the stored settings applied."""
         base = base or self.base
