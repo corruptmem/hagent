@@ -116,6 +116,7 @@ every default value.
 | `tools.knowledge` | true or false | `true` | |
 | `tools.memory` | true or false | `true` | |
 | `tools.manage` | true or false | `false` | Read and change the management data of the whole installation (design section 8): agents (also this one), rules, schedules and subscriptions of any agent, knowledge stores and files, and the settings except API keys. The `ha` level does not limit it. |
+| `tools.workspace` | true or false | `false` | The workspace tools and the `output_file` argument of the data tools (see "Workspaces"). |
 | `tools.ha.level` | `none`, `read`, `control` or `admin` | `none` | |
 | `tools.ha.scope` | scope | empty | See "HA scope". |
 | `tools.ha.services` | list of service names | `[]` | Only for `control`. |
@@ -141,6 +142,7 @@ every default value.
 | `review.cron` | cron text | `0 4 * * *` | Five fields. The default is daily at 04:00. |
 | `review.prompt` | text or `null` | `null` | 1 to 20,000 characters, not blank. The request text of each review turn. `null` uses the review prompt of the settings, or else the built-in default (see "Prompts"). |
 | `summary.instructions` | text or `null` | `null` | 1 to 20,000 characters, not blank. The instructions of the summary model. `null` uses the summary instructions of the settings, or else the built-in default (see "Prompts"). |
+| `workspace.quota_mb` | integer or `null` | `null` | 1 to 100,000. The quota of the agent workspace in MiB. `null` uses `workspace_quota_mb` of the settings (see "Workspaces"). |
 
 Formats:
 
@@ -816,6 +818,117 @@ summary model fails (the history does not change); 503 `not_ready`.
 manual epoch. It is null until the first turn of the epoch starts.
 Errors: 404 `agent_not_found`, 404 `epoch_not_found`.
 
+## Workspaces
+
+Each agent has one analysis workspace (design section 13.5).
+
+Terms:
+
+- **Workspace**: a private folder of one agent for data files. The app
+  keeps it at `<data folder>/workspaces/<agent ID>`. No agent and no person
+  can choose this path.
+- **Workspace path**: a relative path inside the workspace, for example
+  `data/kitchen.csv`. It uses letters, digits, `_`, `-`, `.`, space and
+  `/`, with at most 8 parts. The app refuses an absolute path, an empty
+  part, `.` and `..`. It also refuses a path that passes through a
+  symlink, also when the symlink points into the workspace.
+- **Quota**: the most data in MiB that the regular files of the workspace
+  can hold. The definition sets it (`workspace.quota_mb`), or else the
+  `workspace_quota_mb` setting. A write that would pass the quota fails
+  with `workspace_quota` and writes nothing.
+
+The app deletes the workspace when the agent is deleted. At start, it also
+deletes the workspace of each agent that no longer exists. The app
+configuration asks the HA backup to leave the workspaces out
+(`backup_exclude`). To keep a file, an agent saves it to a knowledge store
+with `workspace.save_to_store`.
+
+### List the workspace
+
+`GET api/agents/{id}/workspace` returns the entries of the workspace:
+
+```json
+{
+  "files": [
+    {"path": "data", "kind": "dir", "size": 0,
+     "modified": "2026-11-20T10:00:00+00:00"},
+    {"path": "data/kitchen.csv", "kind": "file", "size": 2048,
+     "modified": "2026-11-20T10:00:00+00:00"}
+  ],
+  "count": 2,
+  "truncated": false,
+  "used_bytes": 2048,
+  "quota_bytes": 104857600,
+  "quota_mb": 100,
+  "quota_source": "settings"
+}
+```
+
+`kind` is `file`, `dir`, `symlink` or `other` (a FIFO, a socket or a
+device). The app lists at most 5000 entries, sorted by path. `truncated` is
+`true` when the workspace has more. `quota_source` is `definition` or
+`settings`. The route returns `404` with `agent_not_found` for an unknown
+agent.
+
+### Delete a workspace entry
+
+`DELETE api/agents/{id}/workspace/files/{path}` deletes one file, symlink
+or folder with its content. Encode each part of the path. A symlink goes,
+but the app never follows it. The route returns `{"deleted": <path>,
+"kind": <kind>}`, `400` with `workspace_path` for a path that is not
+permitted, and `404` with `not_found` for a missing entry.
+
+### Clear the workspace
+
+`DELETE api/agents/{id}/workspace` deletes every entry of the workspace.
+It returns `{"cleared": true, "entries": <count of top-level entries>}`.
+
+### Output files of the data tools
+
+These tools take an optional `output_file` argument, a workspace path:
+`ha.get_history`, `ha.get_statistics`, `memory.search`,
+`memory.read_turn`, `memory.rule_stats`, `knowledge.read` and
+`knowledge.list`. `memory.export_invocations` needs it. With
+`output_file`, the tool writes its full result to the workspace and returns
+only a summary to the model. The result data never goes into the prompt.
+
+The extension of `output_file` selects the format:
+
+| Tool | Formats | Content |
+|---|---|---|
+| `ha.get_history` | `.csv`, `.json` | One row for each state: `entity_id`, `state`, `last_changed`, `last_updated` (ISO 8601, UTC). |
+| `ha.get_statistics` | `.csv`, `.json` | One row for each period: `statistic_id`, `start`, `end`, and the HA values (`mean`, `min`, `max`, `sum`, `state`, `change`). |
+| `memory.search` | `.csv`, `.json` | One row for each hit. |
+| `memory.read_turn` | `.json` | The whole turn. Tool results are not clipped. |
+| `memory.rule_stats` | `.json` | The statistics of each rule version. |
+| `memory.export_invocations` | `.csv`, `.json` | One row for each invocation of the agent in the time range, with `source`, the times, `input`, `result`, `status`, `path`, `cost_usd` and `tool_calls`. Test invocations are left out. |
+| `knowledge.read` | any | The whole content of the item, as it is. An uploaded CSV file stays a CSV file. `section` is not permitted with `output_file`. |
+| `knowledge.list` | `.csv`, `.json` | One row for each store or item. |
+
+In a CSV file, a nested value goes into its cell as JSON text. The summary
+holds `output_file`, `format`, `bytes`, `rows`, `columns` or `keys`,
+`time_range` (`start` and `end`, or `null`), `written` and
+`workspace_used_bytes`.
+
+Each tool keeps its scope check. The tool checks `output_file` only after
+the scope check: the format, then the `workspace` tool group
+(`workspace_off`), then the path on disk (`workspace_path`). A denied call
+writes no file and never reaches HA or the store. A test invocation (dry
+run) writes no file: the summary then has `written: false`.
+
+### Workspace tools
+
+The `workspace` tool group has these tools. The scope is the workspace of
+the invocation agent. No tool takes an agent ID.
+
+| Tool | Writes | Content |
+|---|---|---|
+| `workspace.list` | no | The entries, the used bytes and the quota. |
+| `workspace.read` | no | At most `max_bytes` bytes (default 20,000, at most 100,000) from `offset`. A clipped read ends at a line break and gives `next_offset`. |
+| `workspace.delete` | yes | Delete a file, a symlink or a folder with its content. |
+| `workspace.copy` | yes | Copy a file to another workspace path. The quota applies. |
+| `workspace.save_to_store` | yes | Save a UTF-8 text file of at most 200,000 characters to a knowledge store, as `knowledge.write` with mode `create` or `append`. It needs a `read_write` attachment and the `knowledge` tool group. Approval rules for `knowledge` and `knowledge.write` also apply to it. |
+
 ## HA catalogue
 
 `GET api/ha/catalog`
@@ -1179,7 +1292,8 @@ The app never writes a key to the log.
     "review_prompt": null,
     "summary_instructions": null,
     "default_cache_lifetime": null,
-    "cache_lifetime_overrides": null
+    "cache_lifetime_overrides": null,
+    "workspace_quota_mb": null
   },
   "defaults": {
     "installation_daily_budget_usd": 5.0,
@@ -1192,7 +1306,8 @@ The app never writes a key to the log.
     "review_prompt": "<built-in review prompt>",
     "summary_instructions": "<built-in summary instructions>",
     "default_cache_lifetime": null,
-    "cache_lifetime_overrides": {}
+    "cache_lifetime_overrides": {},
+    "workspace_quota_mb": 100
   },
   "built_in_decision_models": [
     {"provider": "openai", "model": "gpt-6-luna"}
@@ -1222,6 +1337,8 @@ The settings:
 | `summary_instructions` | Text, 1 to 20,000 characters, not blank. It replaces the built-in summary instructions for all agents. A definition with `summary.instructions` replaces it for one agent (see "Prompts"). |
 | `default_cache_lifetime` | The prompt cache lifetime for agents whose definition sets none. It applies only to models that support it. `null` uses the provider default. |
 | `cache_lifetime_overrides` | Entries of the lifetime table (see "Cache lifetimes"), keyed by `"<provider>:<model>"`. Each value is `{"form": ..., "lifetimes": {<lifetime>: <write multiplier>}, "default": <lifetime> or null, "default_needs_markers": true or false}`. The form must suit the provider, and each lifetime and the default must suit the form. An entry adds a model or replaces a built-in entry. An entry with no lifetimes removes the choice for a model. |
+
+| `workspace_quota_mb` | The default quota of an agent workspace in MiB, 1 to 100,000. It applies to an agent whose definition has `workspace.quota_mb` set to `null`. The default is 100. |
 
 A change takes effect for the next call. It needs no restart.
 
@@ -2156,6 +2273,7 @@ Each later message has this form:
 | `rules` | `backtest_finished` | `agent_id`, `backtest_id`. `id` is the rule ID. |
 | `invocations` | `activity` | `running`: the number of invocations of the agent that run now. The app sends it when an invocation starts or ends. `id` is the agent ID. |
 | `invocations` | `finished` | `agent_id`, `status`, `path`. The app sends it when an invocation ends. `id` is the invocation ID. |
+| `workspaces` | `changed` | none. The app sends it after a file of the agent workspace changes through a tool or the API, and after the app removes the workspace. `id` is the agent ID. |
 | `tools` | `scope_grown` | `version`, `added_read`, `added_control`: lists of entity IDs. The app sends it when an HA registry change makes the scope of an agent grow. `id` is the agent ID. |
 
 Rules for the UI:

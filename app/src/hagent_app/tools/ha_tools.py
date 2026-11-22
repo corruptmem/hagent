@@ -29,6 +29,16 @@ from hagent_app.tools.scope import (
     check_read,
     check_service_call,
 )
+from hagent_app.workspace.output import (
+    OUTPUT_FILE_HELP,
+    WorkspacePath,
+    check_output,
+    encode_rows,
+    history_rows,
+    output_format,
+    statistics_rows,
+    write_output,
+)
 
 _LOG = logging.getLogger(__name__)
 
@@ -212,25 +222,48 @@ def _filter_keys(result: Any, allowed: set[str]) -> Any:
     return {k: v for k, v in result.items() if k in allowed}
 
 
+OutputFile = Annotated[WorkspacePath | None, Field(description=OUTPUT_FILE_HELP)]
+
+
+def _output_request(command: dict[str, Any], output_file: str | None) -> dict[str, Any]:
+    """The audit form of a read command with its output file."""
+    if output_file is None:
+        return command
+    return {**command, "output_file": output_file}
+
+
+async def _check_output(
+    ctx: ToolContext, env: ToolEnv, output_file: str | None
+) -> None:
+    """Check the output file before any HA read. The scope check runs first."""
+    await check_output(ctx, env, output_file, ("csv", "json"))
+
+
 class HistoryArgs(Args):
     """Arguments of ``ha.get_history``."""
 
     entity_ids: EntityIds
     start: datetime
     end: datetime | None = None
+    output_file: OutputFile = None
 
 
 class GetHistory(_ReadTool):
     """Read the state history of entities in the read scope."""
 
     name = "ha.get_history"
-    description = "Read the state history of up to 50 entities in a time range."
+    description = (
+        "Read the state history of up to 50 entities in a time range. Give "
+        "output_file to write the full history to a workspace file (one row "
+        "for each state) and get only a summary."
+    )
     args_model = HistoryArgs
 
     async def authorize(
         self, ctx: ToolContext, env: ToolEnv, args: HistoryArgs
     ) -> Prepared:
         check_read(scope_of(ctx, env), args.entity_ids)
+        await _check_output(ctx, env, args.output_file)
         command = {
             "type": "history/history_during_period",
             "start_time": _iso(args.start),
@@ -242,11 +275,30 @@ class GetHistory(_ReadTool):
         }
         if args.end is None:
             del command["end_time"]
-        return Prepared(command, command, entities=frozenset(args.entity_ids))
+        return Prepared(
+            _output_request(command, args.output_file),
+            (command, args.output_file),
+            entities=frozenset(args.entity_ids),
+        )
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
-        result = await env.ha.command(prepared.payload)
-        return _filter_keys(result, set(prepared.entities))
+        command, output_file = prepared.payload
+        result = await env.ha.command(command)
+        # Filter before the write: the file holds permitted entities only.
+        allowed = _filter_keys(result, set(prepared.entities))
+        if output_file is None:
+            return allowed
+        fmt = output_format(output_file, ("csv", "json"))
+        rows = history_rows(allowed)
+        encoded = encode_rows(
+            rows,
+            fmt,
+            first=("entity_id", "state", "last_changed", "last_updated"),
+            time_keys=("last_changed",),
+        )
+        summary = await write_output(ctx, env, output_file, encoded)
+        summary["entities"] = sorted(allowed)
+        return summary
 
 
 class StatisticsArgs(Args):
@@ -256,6 +308,7 @@ class StatisticsArgs(Args):
     start: datetime
     end: datetime | None = None
     period: Literal["5minute", "hour", "day", "week", "month"] = "hour"
+    output_file: OutputFile = None
 
 
 class GetStatistics(_ReadTool):
@@ -263,7 +316,9 @@ class GetStatistics(_ReadTool):
 
     name = "ha.get_statistics"
     description = (
-        "Read long-term statistics (mean, min, max, sum) of up to 50 entities."
+        "Read long-term statistics (mean, min, max, sum) of up to 50 entities. "
+        "Give output_file to write the full statistics to a workspace file "
+        "(one row for each period) and get only a summary."
     )
     args_model = StatisticsArgs
 
@@ -273,6 +328,7 @@ class GetStatistics(_ReadTool):
         # Only entity statistics: an external statistic ID has a colon and
         # fails the argument pattern.
         check_read(scope_of(ctx, env), args.statistic_ids)
+        await _check_output(ctx, env, args.output_file)
         command = {
             "type": "recorder/statistics_during_period",
             "start_time": _iso(args.start),
@@ -282,11 +338,26 @@ class GetStatistics(_ReadTool):
         }
         if args.end is None:
             del command["end_time"]
-        return Prepared(command, command, entities=frozenset(args.statistic_ids))
+        return Prepared(
+            _output_request(command, args.output_file),
+            (command, args.output_file),
+            entities=frozenset(args.statistic_ids),
+        )
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
-        result = await env.ha.command(prepared.payload)
-        return _filter_keys(result, set(prepared.entities))
+        command, output_file = prepared.payload
+        result = await env.ha.command(command)
+        allowed = _filter_keys(result, set(prepared.entities))
+        if output_file is None:
+            return allowed
+        fmt = output_format(output_file, ("csv", "json"))
+        rows = statistics_rows(allowed)
+        encoded = encode_rows(
+            rows, fmt, first=("statistic_id", "start", "end"), time_keys=("start",)
+        )
+        summary = await write_output(ctx, env, output_file, encoded)
+        summary["statistics"] = sorted(allowed)
+        return summary
 
 
 # ---------------------------------------------------------- service calls

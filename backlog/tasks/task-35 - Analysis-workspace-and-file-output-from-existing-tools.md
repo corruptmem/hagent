@@ -1,10 +1,11 @@
 ---
 id: TASK-35
 title: Analysis workspace and file output from existing tools
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-11-22 03:28'
-updated_date: '2026-11-22 03:30'
+updated_date: '2026-11-22 04:02'
 labels:
   - feature
 dependencies: []
@@ -22,16 +23,62 @@ Tools to cover: ha.get_history, ha.get_statistics, memory.search, memory.read_tu
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each agent has one workspace with a quota from the definition and a settings default; a write that would pass the quota fails with a clear error and writes nothing
-- [ ] #2 ha.get_history, ha.get_statistics, memory.search, memory.read_turn, memory.rule_stats and knowledge.read accept an output file; the file holds the full result and the model gets only the summary
-- [ ] #3 A new memory tool exports the agent's own invocation records for a time range to a workspace file
-- [ ] #4 Workspace tools list, read (clipped), delete and copy files, and save a file to a read_write store; paths cannot leave the workspace (tests for .., absolute paths, symlinks)
-- [ ] #5 Each data tool with an output file has a test that an out-of-scope call writes no file and never reaches HA or the store
-- [ ] #6 The management UI shows the workspace files of an agent and can delete files and clear the workspace; docs/api.md and docs/design.md describe the workspace and the output-file argument; mise run check passes
+- [x] #1 Each agent has one workspace with a quota from the definition and a settings default; a write that would pass the quota fails with a clear error and writes nothing
+- [x] #2 ha.get_history, ha.get_statistics, memory.search, memory.read_turn, memory.rule_stats and knowledge.read accept an output file; the file holds the full result and the model gets only the summary
+- [x] #3 A new memory tool exports the agent's own invocation records for a time range to a workspace file
+- [x] #4 Workspace tools list, read (clipped), delete and copy files, and save a file to a read_write store; paths cannot leave the workspace (tests for .., absolute paths, symlinks)
+- [x] #5 Each data tool with an output file has a test that an out-of-scope call writes no file and never reaches HA or the store
+- [x] #6 The management UI shows the workspace files of an agent and can delete files and clear the workspace; docs/api.md and docs/design.md describe the workspace and the output-file argument; mise run check passes
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. New package app/src/hagent_app/workspace: AgentWorkspace (one per agent, folder data_dir/workspaces/<agent ID>) with safe path resolution (lexical check, lstat walk that refuses symlinks and non-regular files, realpath backstop), quota check under a per-agent lock, atomic write, list, clipped read, delete, copy, usage and clear. It exposes a pydantic_ai Workspace(LocalWorkspaceBackend) for TASK-36 and TASK-37. Unit tests for .., absolute paths, symlinks, FIFOs and quota.
+2. Definition: tools.workspace group flag (default off) and workspace.quota_mb (null = settings default). Settings: workspace_quota_mb. Frontend fixtures, help text and form controls.
+3. WorkspacesComponent: resolves the quota, removes the folder when an agent is deleted, removes orphan folders at start; ToolEnv.workspaces handle; default_components and test_http_server.
+4. output_file argument on ha.get_history, ha.get_statistics, memory.search, memory.read_turn, memory.rule_stats, knowledge.read and knowledge.list. The extension selects CSV or JSON. The tool writes the full, scope-filtered result and returns only a summary. Full-content store methods for knowledge.read and memory.read_turn. A dry run writes no file.
+5. New memory.export_invocations tool (own non-test invocations in a time range, with cost and tool calls).
+6. Workspace tool group: workspace.list, workspace.read (clipped), workspace.delete, workspace.copy, workspace.save_to_store (needs a read_write attachment; approval rules for knowledge and knowledge.write apply to it).
+7. Out-of-scope tests for each tool with an output file: no file, no HA command, no store call.
+8. Management API: list, delete a file, clear the workspace; change events; docs/api.md.
+9. UI: Workspace tab in the agent view with help text; screenshots at 390 px and 1280 px, light and dark.
+10. docs/design.md; config.yaml backup_exclude for workspaces; merge impl2; mise run check.
+<!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Reference (lead): build the workspace on pydantic_ai.workspaces (Workspace / LocalWorkspace) and the harness FileSystem capability where they fit, so that TASK-36 (BubblewrapSandbox around the same workspace) and TASK-37 (ToolOutputLimits spills into the same workspace) share one folder per agent.
+
+Implementation (branch task-35):
+- workspace/files.py: AgentWorkspace, one for each agent at <data folder>/workspaces/<agent ID>. Path rules: check_path refuses absolute paths, '.', '..', empty parts and more than 8 parts. Each operation opens the folders one by one with O_NOFOLLOW, so any symlink on the path fails. A read refuses a non-regular file (FIFO, device). A write goes to a temporary file and then os.replace. A per-agent asyncio lock holds the quota check and the write together. Usage is an lstat walk of the disk, so files from the sandbox count too.
+- AgentWorkspace.workspace gives the same folder as a pydantic_ai Workspace(LocalWorkspaceBackend) for TASK-36 (BubblewrapWorkspace wraps it) and TASK-37 (ToolOutputLimits spill store). That object does not confine paths, so the model never gets it as a tool. The harness FileSystem capability is NOT attached: its tools would skip ToolExecutor (no scope check, no denied-call log).
+- Definition: tools.workspace (default off) and workspace.quota_mb (null = setting). Setting: workspace_quota_mb (default 100 MiB).
+- output_file on ha.get_history, ha.get_statistics, memory.search, memory.read_turn, memory.rule_stats, knowledge.read and knowledge.list. authorize checks, in this order: the scope, the format (extension .csv/.json), the workspace group (workspace_off), then the path on disk (workspace_path, a recorded denial). run writes the file after the post-scope filter. A dry run writes no file (written: false). knowledge.read copies the whole item as it is (new full=True on KnowledgeStore.read). memory.read_turn writes unclipped results (new full=True on HistoryStore.read_turn).
+- New memory.export_invocations (HistoryStore.invocations): own non-test invocations in a time range (at most 366 days, limit 10000), with cost_usd and the tool calls of the turns.
+- Workspace group: workspace.list, read (clipped at a line break, next_offset), delete, copy, save_to_store. save_to_store needs a read_write attachment and the knowledge group. New Tool.approval_refs makes approval rules for knowledge and knowledge.write apply to it.
+- WorkspacesComponent: routes GET/DELETE api/agents/{id}/workspace and DELETE .../workspace/files/{path}, change event topic workspaces. It removes the folder on the agents/deleted event, and removes orphan folders at start. An agent reset keeps the workspace.
+- UI: Workspace tab after Chat, with help text, Explain toggletips, TableWrap and confirmation dialogs. Definition form and settings have the new fields with help text.
+- Backups: workspaces are derived data and can be large, so hagent/config.yaml gets backup_exclude ('*/workspaces', '*/workspaces/*'). OPEN: I could not confirm the exact Supervisor glob semantics (base path, whether a folder match skips its content). Check them on a test install before release.
+- Parquet: not added (pyarrow is large). CSV and JSON only. Proposal: ask the lead if Parquet is wanted for TASK-36 analysis.
+- Quota limit: the sandbox (TASK-36) writes outside these methods. The quota check counts those files, but cannot stop a sandbox write. TASK-36 needs its own size limit (for example a tmpfs size or a check after each run).
+
+Validation: mise run check passes (exit 0): lint, mypy, app 1532 tests, integration 43 + 10, frontend 200 tests. New app/tests/test_workspace.py (48 tests: path rules, symlinked file and folder, symlinked workspace root, FIFO, quota and parallel quota, output file content and summary, dry run, definition quota, export query on a real database, save_to_store and approval refs, API routes, delete event). test_tool_executor.py WORKSPACE_CASES: 33 out-of-scope cases. The main test now also asserts that no workspace file appears, changes or goes, and that nothing outside the workspace changes. Screenshots of the Workspace tab at 390 px and 1280 px, light and dark (headless Chrome, Vite dev server, stub API), checked by eye: the table scrolls inside TableWrap at 390 px.
 <!-- SECTION:NOTES:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+author: @claude
+created: 2026-11-22 04:02
+---
+Proposed follow-ups (not created): 1. Confirm the Supervisor backup_exclude pattern rules on a test installation ('*/workspaces', '*/workspaces/*' in hagent/config.yaml). 2. TASK-36 needs its own size limit for sandbox writes: the quota check counts files on disk but cannot stop a sandbox write. 3. Parquet output if pyarrow is acceptable in size (only CSV and JSON now). 4. hagent/CHANGELOG.md entry at the next release.
+---
+<!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Each agent now has one analysis workspace under the app data folder, with a quota from the definition or the workspace_quota_mb setting. Seven data tools take an optional output_file: the tool writes its full, scope-filtered result as CSV or JSON (knowledge.read copies the item as it is) and returns only a summary. The new memory.export_invocations exports the agent's own invocations. The workspace tool group lists, reads (clipped), copies and deletes files, and saves a text file to a read_write store, under the knowledge approval rules. Path rules refuse absolute paths, '..' and every symlink, with O_NOFOLLOW on each step. The management UI has a Workspace tab to delete files or clear the workspace. Deleting an agent removes its workspace, and backups leave workspaces out. The same folder is available as a pydantic_ai Workspace for TASK-36 and TASK-37. Verified with mise run check, 48 new workspace tests, 33 new out-of-scope cases, and screenshots. Open: confirm the Supervisor backup_exclude glob syntax; Parquet not added.
+<!-- SECTION:FINAL_SUMMARY:END -->

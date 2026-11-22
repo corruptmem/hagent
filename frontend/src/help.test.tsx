@@ -139,6 +139,7 @@ function settings(): SettingsResponse {
     summary_instructions: null,
     default_cache_lifetime: null,
     cache_lifetime_overrides: null,
+    workspace_quota_mb: null,
   };
   return {
     keys: {
@@ -177,6 +178,7 @@ function settings(): SettingsResponse {
       review_prompt: "Built-in review prompt.",
       summary_instructions: "Built-in summary instructions.",
       cache_lifetime_overrides: {},
+      workspace_quota_mb: 100,
     },
     built_in_decision_models: [{ provider: "openai", model: "gpt-6-luna" }],
   };

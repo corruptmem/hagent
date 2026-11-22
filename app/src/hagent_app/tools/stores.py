@@ -68,9 +68,13 @@ class KnowledgeStore(Protocol):
         ...
 
     async def read(
-        self, store_id: str, path: str, section: str | None
+        self, store_id: str, path: str, section: str | None, *, full: bool = False
     ) -> dict[str, Any]:
-        """One file or document, or one section of it."""
+        """One file or document, or one section of it.
+
+        With ``full``, the result holds the whole content in one part
+        (``output_file`` of ``knowledge.read``, design section 13.5).
+        """
         ...
 
     async def search(
@@ -117,8 +121,24 @@ class HistoryStore(Protocol):
         """The ID of the agent that owns the turn, or ``None``."""
         ...
 
-    async def read_turn(self, agent_id: str, turn_id: str) -> dict[str, Any] | None:
-        """One turn of the agent in full, or ``None``."""
+    async def read_turn(
+        self, agent_id: str, turn_id: str, *, full: bool = False
+    ) -> dict[str, Any] | None:
+        """One turn of the agent in full, or ``None``.
+
+        The tool results are clipped, unless ``full`` is true.
+        """
+        ...
+
+    async def invocations(
+        self, agent_id: str, since: str, until: str | None, limit: int
+    ) -> list[dict[str, Any]]:
+        """The agent's own invocations that were created in the time range.
+
+        Test invocations are left out. Each record holds the source, the
+        times, the input, the result, the status, the cost in USD and the
+        tool calls of its agent turns.
+        """
         ...
 
     async def rule_owner(self, rule_id: str) -> str | None:

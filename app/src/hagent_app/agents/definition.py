@@ -36,7 +36,7 @@ _STORE_ID = re.compile(r"^[a-f0-9]{32}$")
 _TOOL_REF = re.compile(r"^(?P<group>[a-z_]+)(\.(?P<tool>[a-z_]+|\*))?$")
 _CRON_FIELD = re.compile(r"^[0-9*/,-]+$")
 
-TOOL_GROUPS = ("self", "knowledge", "memory", "ha", "manage")
+TOOL_GROUPS = ("self", "knowledge", "memory", "ha", "manage", "workspace")
 
 # Services that run other actions. A ``read`` or ``control`` scope permits
 # one only when it names the service (design section 8). A wildcard such as
@@ -289,6 +289,9 @@ class Tools(_Model):
 
     ``manage`` reads the management data of the whole installation: every
     agent, the settings and the HA catalogue. It is off by default.
+
+    ``workspace`` turns on the workspace tools and the ``output_file``
+    argument of the data tools (design section 13.5). It is off by default.
     """
 
     self_: bool = Field(default=False, alias="self")
@@ -296,6 +299,7 @@ class Tools(_Model):
     memory: bool = True
     ha: HATools = HATools()
     manage: bool = False
+    workspace: bool = False
 
     model_config = ConfigDict(
         extra="forbid", frozen=True, strict=True, populate_by_name=True
@@ -332,6 +336,16 @@ class Approval(_Model):
     tools: ToolRefList = ()
     services: ServiceList = ()
     entities: EntityList = ()
+
+
+class WorkspaceConfig(_Model):
+    """The analysis workspace of the agent (design section 13.5).
+
+    ``quota_mb`` is the most data in MiB that the workspace can hold.
+    ``None`` uses the ``workspace_quota_mb`` setting.
+    """
+
+    quota_mb: int | None = Field(default=None, ge=1, le=100_000)
 
 
 class Assist(_Model):
@@ -440,6 +454,7 @@ class AgentDefinition(_Model):
     scheduling: Scheduling = Scheduling()
     review: Review = Review()
     summary: Summary = Summary()
+    workspace: WorkspaceConfig = WorkspaceConfig()
 
     @model_validator(mode="after")
     def _check(self) -> Self:

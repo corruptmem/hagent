@@ -35,6 +35,8 @@ USER_ID = re.compile(r"[0-9a-f]{32}")
 MOBILE_SERVICE = re.compile(r"mobile_app_[a-z0-9_]+")
 PRICE_KEY = re.compile(r"[a-z0-9_-]+:\S+")
 MAX_APPROVAL_TIMEOUT = 3600.0
+# The default quota of an agent workspace in MiB (design section 13.5).
+DEFAULT_WORKSPACE_QUOTA_MB = 100
 
 # The names of the settings in SettingsPatch, in display order.
 SETTING_NAMES = (
@@ -48,6 +50,7 @@ SETTING_NAMES = (
     "cache_lifetime_overrides",
     "review_prompt",
     "summary_instructions",
+    "workspace_quota_mb",
 )
 
 Usd = Annotated[float, Field(ge=0, le=10000, allow_inf_nan=False)]
@@ -170,6 +173,7 @@ class SettingsPatch(_Strict):
     cache_lifetime_overrides: dict[str, CacheLifetimeEntry] | None = None
     review_prompt: PromptText | None = None
     summary_instructions: PromptText | None = None
+    workspace_quota_mb: Annotated[int, Field(ge=1, le=100_000)] | None = None
 
     @model_validator(mode="after")
     def _check(self) -> SettingsPatch:

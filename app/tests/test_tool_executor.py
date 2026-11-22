@@ -482,6 +482,185 @@ RULE_CASES = [
     Case("self.backtest_rule", {"rule_id": "r1"}, "tool_off"),
 ]
 
+WS = {"tools__workspace": True}
+WS_READ_HALL = {**WS, **READ_HALL}
+START = "2026-11-01T00:00:00Z"
+
+# Task-35: the output file and the workspace tools. Each data tool keeps its
+# scope check: an out-of-scope call writes no file (the main test checks the
+# workspace folder after each case).
+WORKSPACE_CASES = [
+    Case(
+        "ha.get_history",
+        {"entity_ids": ["lock.front"], "start": START, "output_file": "h.csv"},
+        "out_of_scope",
+        WS_READ_HALL,
+    ),
+    Case(
+        "ha.get_history",
+        {"entity_ids": ["light.hall"], "start": START, "output_file": "h.csv"},
+        "workspace_off",
+        READ_HALL,
+    ),
+    Case(
+        "ha.get_history",
+        {"entity_ids": ["light.hall"], "start": START, "output_file": "../h.csv"},
+        "invalid_arguments",
+        WS_READ_HALL,
+    ),
+    Case(
+        "ha.get_history",
+        {"entity_ids": ["light.hall"], "start": START, "output_file": "/data/h.csv"},
+        "invalid_arguments",
+        WS_READ_HALL,
+    ),
+    Case(
+        "ha.get_history",
+        {"entity_ids": ["light.hall"], "start": START, "output_file": "h.txt"},
+        "output_format",
+        WS_READ_HALL,
+    ),
+    Case(
+        "ha.get_history",
+        {"entity_ids": ["light.hall"], "start": START, "output_file": "link/h.csv"},
+        "workspace_path",
+        WS_READ_HALL,
+        setup="symlink",
+    ),
+    Case(
+        "ha.get_statistics",
+        {"statistic_ids": ["light.kitchen"], "start": START, "output_file": "s.csv"},
+        "out_of_scope",
+        WS_READ_HALL,
+    ),
+    Case(
+        "ha.get_statistics",
+        {"statistic_ids": ["light.hall"], "start": START, "output_file": "link"},
+        "output_format",
+        WS_READ_HALL,
+        setup="symlink",
+    ),
+    Case(
+        "memory.search",
+        {"query": "q", "output_file": "hits.csv"},
+        "workspace_off",
+    ),
+    Case(
+        "memory.search",
+        {"query": "q", "output_file": "link/hits.csv"},
+        "workspace_path",
+        WS,
+        setup="symlink",
+    ),
+    Case(
+        "memory.read_turn",
+        {"turn_id": OTHER_TURN, "output_file": "t.json"},
+        "not_owner",
+        WS,
+        setup="other_owner",
+    ),
+    Case(
+        "memory.rule_stats",
+        {"rule_id": "r1", "output_file": "r.json"},
+        "not_owner",
+        WS,
+        setup="other_owner",
+    ),
+    Case(
+        "knowledge.read",
+        {"store_id": OTHER_STORE, "path": "data.csv", "output_file": "d.csv"},
+        "store_not_attached",
+        WS,
+    ),
+    Case(
+        "knowledge.list",
+        {"store_id": OTHER_STORE, "output_file": "items.csv"},
+        "store_not_attached",
+        WS,
+    ),
+    Case(
+        "memory.export_invocations",
+        {"since": START, "output_file": "inv.csv"},
+        "workspace_off",
+    ),
+    Case(
+        "memory.export_invocations",
+        {"since": START, "output_file": "inv.csv", "agent_id": "<other agent>"},
+        "invalid_arguments",
+        WS,
+    ),
+    Case(
+        "memory.export_invocations",
+        {"since": START, "output_file": "link/inv.csv"},
+        "workspace_path",
+        WS,
+        setup="symlink",
+    ),
+    Case("workspace.list", {}, "tool_off"),
+    Case("workspace.list", {"agent_id": "<other agent>"}, "invalid_arguments", WS),
+    Case("workspace.read", {"path": "../other/x.csv"}, "invalid_arguments", WS),
+    Case("workspace.read", {"path": "/etc/passwd"}, "invalid_arguments", WS),
+    Case(
+        "workspace.read",
+        {"path": "link/secret.txt"},
+        "workspace_path",
+        WS,
+        setup="symlink",
+    ),
+    Case("workspace.read", {"path": "link"}, "workspace_path", WS, setup="symlink"),
+    Case("workspace.read", {"path": "ok.txt"}, "tool_off", setup="symlink"),
+    Case(
+        "workspace.delete",
+        {"path": "link/secret.txt"},
+        "workspace_path",
+        WS,
+        setup="symlink",
+    ),
+    Case("workspace.delete", {"path": ".."}, "invalid_arguments", WS),
+    Case(
+        "workspace.copy",
+        {"source": "ok.txt", "destination": "link/copy.txt"},
+        "workspace_path",
+        WS,
+        setup="symlink",
+    ),
+    Case(
+        "workspace.copy",
+        {"source": "link/secret.txt", "destination": "copy.txt"},
+        "workspace_path",
+        WS,
+        setup="symlink",
+    ),
+    Case(
+        "workspace.save_to_store",
+        {"path": "ok.txt", "store_id": "<other>", "store_path": "ok.txt"},
+        "read_only",
+        WS,
+        setup="other_store_symlink",
+    ),
+    Case(
+        "workspace.save_to_store",
+        {"path": "ok.txt", "store_id": OTHER_STORE, "store_path": "ok.txt"},
+        "store_not_attached",
+        WS,
+        setup="symlink",
+    ),
+    Case(
+        "workspace.save_to_store",
+        {"path": "link/secret.txt", "store_id": "<own>", "store_path": "x.txt"},
+        "workspace_path",
+        WS,
+        setup="symlink",
+    ),
+    Case(
+        "workspace.save_to_store",
+        {"path": "ok.txt", "store_id": "<own>", "store_path": "ok.txt"},
+        "tool_off",
+        {**WS, "tools__knowledge": False},
+        setup="symlink",
+    ),
+]
+
 CASES = [
     # ha
     Case("ha.get_state", {"entity_id": "light.kitchen"}, "out_of_scope", READ_HALL),
@@ -719,6 +898,7 @@ CASES = [
     # Unknown tool names.
     Case("ha.run_anything", {}, "unknown_tool"),
     *REVIEW_8_CASES,
+    *WORKSPACE_CASES,
 ]
 
 
@@ -729,8 +909,11 @@ CASES = [
 FILTER_TOOLS = {
     # These take no agent or item ID: the executor binds the agent ID, so
     # the only out-of-scope form is an extra argument (in CASES).
-    "memory.search": "test_memory_and_self_use_the_invocation_agent",
+    # memory.search also binds the agent ID
+    # (test_memory_and_self_use_the_invocation_agent), and its output file
+    # gives it denial cases (task-35).
     "self.list": "test_memory_and_self_use_the_invocation_agent",
+    "workspace.list": "test_workspace_list_uses_the_invocation_agent",
 }
 NOT_SCOPE_CODES = {"tool_off", "invalid_arguments", "unknown_tool"}
 # Tools whose whole scope is their group: "tool_off" is their scope denial.
@@ -747,12 +930,28 @@ def test_every_tool_has_an_out_of_scope_case() -> None:
     assert group_off >= GROUP_SCOPE_TOOLS
 
 
+def _plant_symlink(h: Harness, agent: Agent) -> None:
+    """A workspace with a file and a symlink to a folder outside it."""
+    assert h.workspaces is not None
+    outside = h.workspaces.base.parent / "outside"
+    outside.mkdir(exist_ok=True)
+    (outside / "secret.txt").write_text("secret")
+    root = h.workspaces.base / agent.id
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "ok.txt").write_text("ok")
+    (root / "link").symlink_to(outside, target_is_directory=True)
+
+
 async def _agent_for(h: Harness, case: Case) -> Agent:
     changes = dict(case.definition)
+    if case.setup == "other_store_symlink":
+        agent = await _agent_for(h, Case(case.tool, {}, "", changes, "other_store"))
+        _plant_symlink(h, agent)
+        return agent
     if case.setup == "other_store":
         other = await h.agent(name="Other")
         assert other.private_store is not None
-        own = await h.agent(name="Probe")
+        own = await h.agent(name="Probe", **changes)
         assert own.private_store is not None
         knowledge = [
             {"store_id": own.private_store.id, "access": "read_write"},
@@ -805,6 +1004,8 @@ async def _agent_for(h: Harness, case: Case) -> Agent:
         h.agent_state.owners["r1"] = "another-agent"
     if case.setup == "own_item":
         h.agent_state.owners["s1"] = agent.id
+    if case.setup == "symlink":
+        _plant_symlink(h, agent)
     return agent
 
 
@@ -829,11 +1030,18 @@ async def test_out_of_scope_call_never_reaches_ha_or_a_store(
     agent = await _agent_for(h, case)
     args = _resolve_args(agent, case.args)
     h.reset()
+    files = h.workspace_files()
     result = await h.call(agent, case.tool, args)
     assert not result.ok
     assert result.error_code == case.code, result.error
     assert h.ha.ha_commands() == []
     assert h.store_calls() == []
+    # No workspace file appears, changes or goes (task-35).
+    assert h.workspace_files() == files
+    if case.setup.endswith("symlink"):
+        assert h.workspaces is not None
+        outside = h.workspaces.base.parent / "outside"
+        assert sorted(p.name for p in outside.iterdir()) == ["secret.txt"]
     # Every denied call is in the audit log.
     entries = await h.audit.entries(agent.id)
     assert entries[0].decision == "denied"
@@ -946,10 +1154,22 @@ async def test_memory_and_self_use_the_invocation_agent(h: Harness) -> None:
     h.history.owners["b" * 32] = agent.id
     read = await h.call(agent, "memory.read_turn", {"turn_id": "b" * 32})
     assert read.ok and read.data == {"turn_id": "b" * 32}
-    assert ("read_turn", agent.id, "b" * 32) in h.history.calls
+    assert ("read_turn", agent.id, "b" * 32, False) in h.history.calls
     assert (await h.call(agent, "self.delete", {"kind": "rule", "item_id": "r1"})).ok
     agent_ids = {call[1] for call in h.store_calls()}
     assert agent_ids == {agent.id}
+
+
+async def test_workspace_list_uses_the_invocation_agent(h: Harness) -> None:
+    agent = await h.agent(**WS)
+    other = await h.agent(name="Other", **WS)
+    assert h.workspaces is not None
+    h.workspaces.base.joinpath(other.id).mkdir(parents=True)
+    h.workspaces.base.joinpath(other.id, "private.csv").write_text("a\n1\n")
+    result = await h.call(agent, "workspace.list", {})
+    assert result.ok, result.error
+    assert result.data["files"] == []
+    assert result.data["quota_bytes"] == 1024 * 1024
 
 
 async def test_store_tools_report_a_missing_store(tmp_path: Path) -> None:

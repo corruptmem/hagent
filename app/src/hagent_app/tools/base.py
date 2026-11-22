@@ -33,6 +33,7 @@ if TYPE_CHECKING:
         HistoryStore,
         KnowledgeStore,
     )
+    from hagent_app.workspace.files import AgentWorkspace
 
 
 class Args(BaseModel):
@@ -105,6 +106,14 @@ class ServiceCallObserver(Protocol):
         ...
 
 
+class WorkspaceSource(Protocol):
+    """Gives the analysis workspace of an agent (design section 13.5)."""
+
+    def for_agent(self, agent: Agent) -> AgentWorkspace:
+        """The workspace of the agent snapshot, with its quota."""
+        ...
+
+
 @dataclass(frozen=True, slots=True)
 class ToolEnv:
     """The services that tools can use.
@@ -117,7 +126,8 @@ class ToolEnv:
     gate is this: only the change tools in ``tools/manage_change.py`` use
     ``manage_writer`` (a test checks the source), and the executor refuses
     each of them with ``tool_off`` when the definition does not turn on the
-    ``manage`` group.
+    ``manage`` group. ``workspaces`` gives the analysis workspace of the
+    invocation agent (design section 13.5).
     """
 
     ha: HAClient
@@ -130,6 +140,7 @@ class ToolEnv:
     calls: ServiceCallObserver | None = None
     manage: ManageReader | None = None
     manage_writer: ManageWriter | None = None
+    workspaces: WorkspaceSource | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,6 +210,10 @@ class Tool(ABC):
     # True if the audit log records each permitted call, also a read. The
     # executor then writes the audit row before ``run``, as for a change.
     audited: ClassVar[bool] = False
+    # Other tool groups and tool names whose approval rules also apply to
+    # this tool, for example ``knowledge.write`` for a tool that writes to
+    # a store from another group.
+    approval_refs: ClassVar[tuple[str, ...]] = ()
 
     def available(self, definition: AgentDefinition) -> bool:
         """True if the definition turns on this tool."""

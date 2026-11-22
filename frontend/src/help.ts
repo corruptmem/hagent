@@ -115,6 +115,14 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Let the agent read and change all hagent data",
     help: "On: the agent can read and change the management data of the whole installation. This covers every agent (also this one), its rules, schedules, history and cost, all knowledge stores, the audit log, approvals, the settings and the HA catalogue. The API keys stay masked, and the tools cannot set them. The HA access level does not limit these tools. A change needs approval only if the approval list names it. Turn it on only for an agent that manages other agents. A change starts a new history epoch.",
   },
+  "tools.workspace": {
+    label: "Give the agent an analysis workspace",
+    help: "On: the agent gets a private folder for data files (the workspace). It can list, read, copy and delete the files, and save a text file to a knowledge store that it can write. The history, statistics, memory and knowledge tools can then write their full result to a CSV or JSON file in the workspace, and return only a short summary to the model. Off: the agent has none of these tools, and the files stay until you delete them. A change starts a new history epoch.",
+  },
+  "workspace.quota_mb": {
+    label: "Workspace quota (MiB)",
+    help: "The most data that the workspace of the agent can hold. A write that would pass the quota fails and writes nothing. Empty: the default workspace quota of the settings. 1 to 100,000.",
+  },
   "tools.ha.level": {
     label: "Home Assistant access",
     help: "none: no HA tools. The agent sees only its inputs, and can set its outputs. read: read the states, history and statistics of the entities in the scope, and find entities by description. control: read, and call services on the entities in the scope. admin: full access to all of HA, also changes to automations, scripts, helpers, scenes and dashboards. admin has no scope, because an automation runs with full rights. A change starts a new history epoch.",
@@ -321,6 +329,10 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     label: "Installation budget (USD per day)",
     help: "The maximum cost of all agents together in one day. It also counts costs that belong to no agent, for example document embeddings. When it is spent, agent turns stop and return their fallback result until the next day. Rules continue. Empty: the value of the app options.",
   },
+  workspace_quota_mb: {
+    label: "Default workspace quota (MiB)",
+    help: "The quota of each agent workspace whose definition sets no quota. A write that would pass the quota fails and writes nothing. Empty: 100 MiB.",
+  },
   agent_daily_budget_usd: {
     label: "Default agent budget (USD per day)",
     help: "The daily budget of each agent whose definition sets no budget. Empty: the value of the app options.",
@@ -450,6 +462,11 @@ export const SETTINGS_SECTIONS = {
     title: "Prompt cache",
     intro:
       "The cache lifetime is how long the provider keeps the prompt cache of an agent. A longer lifetime keeps the cache warm for agents that run less often, but a cache write can cost more.",
+  },
+  workspace: {
+    title: "Workspaces",
+    intro:
+      "Each agent with the workspace tool group has a private folder for data files. The folder is under the app data folder. The app deletes it when you delete the agent.",
   },
   history: {
     title: "Settings history",
@@ -582,6 +599,9 @@ export const INTROS = {
   approval: {
     all: "One approval request with its answers. An approver can accept or reject it while it is pending.",
   },
+  workspace: {
+    all: "The private folder of this agent for data files. Tools write CSV and JSON files here when the agent gives an output file, and the agent can copy, read and delete them. Delete a file, or clear the whole workspace. The app asks HA backups to leave the workspace out, so save a file that you must keep to a knowledge store.",
+  },
   settings: {
     all: "The settings of the whole installation. A changed setting shows the Modified mark and a reset action. The settings history records each change, and Undo returns to an earlier state.",
   },
@@ -599,6 +619,14 @@ export interface TermText {
 }
 
 export const TERMS = {
+  "workspace.kind": {
+    name: "Kind",
+    text: "file: a regular file. Only files count towards the quota. dir: a folder. symlink: a link. The workspace tools refuse to follow a link. other: a pipe, a socket or a device. The tools do not read it. Delete a link or another entry if you do not expect it.",
+  },
+  "workspace.quota": {
+    name: "Quota",
+    text: "The most data that the workspace can hold. It comes from the definition of the agent, or else from the default workspace quota of the settings. A tool write that would pass it fails and writes nothing.",
+  },
   "invocation.source": {
     name: "Source",
     text: "What started the invocation. invoke: an automation called hagent.invoke. ai_task and ai_task_evaluate: an HA AI Task action. schedule: a timer or cron schedule of the agent. event: an event subscription of the agent. review: a review turn. assist: an Assist conversation. chat: the Chat tab. test: the Test tab.",
@@ -723,6 +751,12 @@ export type TermId = keyof typeof TERMS;
  * confirmation dialogs stay in their components.
  */
 export const NOTES = {
+  workspaceOff:
+    "The workspace tool group of this agent is off. The agent cannot use these files until you turn it on in the definition.",
+  workspaceClear:
+    "Delete every file and folder in the workspace of this agent? This cannot be undone.",
+  workspaceDelete: (path: string) =>
+    `Delete ${path} from the workspace? A folder goes with all its content. This cannot be undone.`,
   chatComposer:
     "The agent answers with its own tools and scopes. A call that needs approval waits here for an approver. Ctrl+Enter sends.",
   chatActions:
