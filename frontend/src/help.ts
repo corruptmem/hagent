@@ -411,7 +411,7 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   },
   sandbox_min_free_disk_mb: {
     label: "Least free disk space (MiB)",
-    help: "A sandbox run does not start, and a running one stops, when the data folder has less free space than this, 100 to 1,000,000. It protects HA from a full disk: a file that code deletes while it holds it open takes space that the workspace quota cannot see. Empty: 1,024.",
+    help: "A sandbox run does not start, and a running one stops, when the data folder has less free space than this, 100 to 1,000,000. It protects HA from a full disk: a file that code deletes while it holds it open takes space that the workspace quota cannot see. The app checks the free space every 0.1 s, so very fast storage can pass the floor by some hundred MiB; set a larger value there. Empty: 1,024.",
   },
   tool_result_retention_days: {
     label: "Default retention of result files (days)",

@@ -1904,7 +1904,15 @@ tested the design below in a container with the Supervisor settings.
   64 open files times the processes. So a run does not start, and a
   running one stops (`disk_space`), when the data folder has less free
   space than `sandbox_min_free_disk_mb` (default 1024 MiB). The watch
-  checks the free space every 0.1 s, and walks the workspace every 0.5 s. A separate file system for the workspaces
+  checks the free space every 0.1 s, and walks the workspace every 0.5 s.
+  The guard is not exact: the code writes on between two checks and until
+  the kill takes effect. The overshoot is about the write rate of the
+  medium times 0.1 to 0.4 s. Measured in the app image on a tmpfs `/data`
+  (memory speed, the worst case) with writers to unlinked files: 3 writers
+  passed the 1024 MiB floor by 158 MiB; 5 writers used all of it (about
+  5 GB/s). HA OS keeps `/data` on ext4 on eMMC, SD or SSD, which is much
+  slower, so the overshoot there is a fraction of the floor. On fast
+  storage, set a larger floor. A separate file system for the workspaces
   would close this path fully, but it needs privileges that the app does
   not have.
 - Limits: the `sandbox_limits` setting, else the built-in defaults, is a

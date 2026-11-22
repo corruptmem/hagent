@@ -1122,7 +1122,9 @@ other than 0. A file that the code deletes while it holds it open takes
 space that no count sees. Its bound is the file size limit (the free
 quota, at most 64 MiB) times 64 open files times the processes. The disk
 guard checks the free space of the data folder every 0.1 s and stops the
-run below `sandbox_min_free_disk_mb`. `/dev` is read-only, and
+run below `sandbox_min_free_disk_mb`. The code can pass the floor by
+about the write rate of the medium times 0.1 to 0.4 s before the kill
+(see design section 19.1 for measured values). `/dev` is read-only, and
 `memfd_create` fails, because both would hold memory outside the memory
 limits.
 
