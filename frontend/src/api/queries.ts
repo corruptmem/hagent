@@ -73,6 +73,11 @@ export const keys = {
     ["inspect", "chat", agentId, "timeline"] as const,
   chatEpoch: (agentId: string, epoch: number) =>
     ["inspect", "chat", agentId, "epoch", epoch] as const,
+  // Not under "inspect": the older pages of the chat do not refetch on
+  // each change event (task-44).
+  chatHistory: ["chat-history"] as const,
+  chatOlder: (agentId: string, start: string) =>
+    ["chat-history", agentId, start] as const,
 };
 
 export const agentsQuery = () =>
@@ -360,24 +365,35 @@ export const approvalQuery = (id: string) =>
 const OPEN_CHAT = new Set(["queued", "running", "waiting_approval"]);
 
 /**
- * The chat timeline of an agent, page by page, newest first. Each page
- * asks for the invocations before the cursor of the page before it.
+ * The newest page of the chat timeline, newest first. The change events
+ * update it. A poll every 2 s while a turn runs also shows tool calls as
+ * they arrive. Only the newest page can hold an open entry that a person
+ * waits for.
  */
-export const chatTimelineQuery = (agentId: string) =>
-  infiniteQueryOptions({
+export const chatHeadQuery = (agentId: string) =>
+  queryOptions({
     queryKey: keys.chatTimeline(agentId),
-    queryFn: ({ pageParam }) => api.chatTimeline(agentId, pageParam),
-    initialPageParam: undefined as string | undefined,
-    getNextPageParam: (last) => last.next_cursor ?? undefined,
-    // The change events update the chat. A poll every 2 s while a turn
-    // runs also shows tool calls as they arrive. Only the newest page
-    // can hold an open entry that a person waits for.
+    queryFn: () => api.chatTimeline(agentId),
     refetchInterval: (query) =>
-      query.state.data?.pages[0]?.entries.some(
+      query.state.data?.entries.some(
         (e) => e.type === "turn" && OPEN_CHAT.has(e.status),
       )
         ? 2000
         : false,
+  });
+
+/**
+ * The older pages of the chat timeline, newest first, from the cursor
+ * `start` down. They load once: a refetch of an infinite query fetches
+ * every loaded page, which a long history cannot afford (task-44).
+ */
+export const chatOlderQuery = (agentId: string, start: string) =>
+  infiniteQueryOptions({
+    queryKey: keys.chatOlder(agentId, start),
+    queryFn: ({ pageParam }) => api.chatTimeline(agentId, pageParam),
+    initialPageParam: start,
+    getNextPageParam: (last) => last.next_cursor ?? undefined,
+    staleTime: Infinity,
   });
 
 export const chatEpochQuery = (agentId: string, epoch: number) =>

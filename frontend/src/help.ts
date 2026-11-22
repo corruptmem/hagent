@@ -695,7 +695,7 @@ export const INTROS = {
     all: "Run one agent turn with sample data. The turn uses the current definition. The app records each service call, but does not send it to HA.",
   },
   chat: {
-    all: "Talk to the agent. Each agent has one chat. Each message runs a real agent turn with the tools, scopes, approvals and budget of the agent, one message at a time. The chat shows the whole history of the agent: your messages in full, and the turns of automations, schedules, events, reviews, AI Tasks and Assist as collapsed entries. A line marks the start of each history epoch.",
+    all: "Talk to the agent. Each agent has one chat. Each message runs a real agent turn with the tools, scopes, approvals and budget of the agent, one message at a time. The chat shows the whole history of the agent, with the newest entry at the bottom. Your messages and the agent replies show as bubbles. The turns of automations, schedules, events, reviews, rules, AI Tasks and Assist show as one-line rows. Open a row to see its result and its trace link. A line marks the start of each history epoch. Scroll up to load older entries.",
   },
   knowledge: {
     all: "Knowledge stores hold notes that agents write and documents that you upload. Each agent has a private store, and can attach shared stores. Create a store here, or open one to edit it.",
@@ -982,7 +982,17 @@ export const NOTES = {
   workspaceTreeMore:
     "This folder has more sub-folders. Open the folder to see all of them.",
   chatComposer:
-    "The agent answers with its own tools and scopes. A call that needs approval waits here for an approver. Ctrl+Enter sends.",
+    "The agent answers with its own tools and scopes. A call that needs approval waits here for an approver. Enter starts a new line. Ctrl+Enter (Cmd+Enter on a Mac) sends.",
+  chatJump:
+    "Scroll to the newest entry. The chat then stays at the bottom when new entries arrive.",
+  chatShowMore:
+    "This text is long, so the chat shows only its start. Open it to see the full text.",
+  chatOlder:
+    "The chat loads older entries when you scroll to the top. This button loads them too.",
+  chatOlderRetry:
+    "The last request for older entries failed. The chat does not try again on its own. Select to try again.",
+  chatMoreTools:
+    "This turn made more tool calls. Show them all. Each tool call opens to show its arguments and its result.",
   chatActions:
     "A review runs the review prompt of the agent now. A compaction starts a new history epoch: the summary model replaces the history with a summary, and keeps the latest conversation messages in full. Both count against the budget of the agent.",
   resetKeep:

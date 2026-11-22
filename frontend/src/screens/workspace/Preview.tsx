@@ -8,7 +8,7 @@ import { ErrorMessage, Loading } from "../../components/ui";
 import { NOTES } from "../../help";
 import { MAX_COLUMNS, parseCsv, wholeLines } from "./csv";
 import { JsonTree } from "./JsonTree";
-import { Markdown } from "./Markdown";
+import { Markdown } from "../../components/Markdown";
 import { baseName, previewKind, type PreviewKind } from "./paths";
 
 /** The most CSV rows that the preview table shows. */
@@ -187,7 +187,7 @@ function Body({
           <pre className="ws-text">{text}</pre>
         </>
       );
-    return <Markdown text={text} />;
+    return <Markdown text={text} softBreaks className="ws-md" />;
   }
   if (kind === "json") return <JsonBody text={text} complete={complete} />;
   if (kind === "csv")

@@ -1,6 +1,9 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
 import { afterEach, beforeEach, vi } from "vitest";
+import { LAYOUT, installLayout, layout } from "./layout";
+
+installLayout();
 
 /** A WebSocket that never connects. Tests drive it with `emit`. */
 export class FakeWebSocket {
@@ -27,6 +30,7 @@ export class FakeWebSocket {
 
 beforeEach(() => {
   FakeWebSocket.instances = [];
+  Object.assign(layout, LAYOUT);
   vi.stubGlobal("WebSocket", FakeWebSocket);
 });
 

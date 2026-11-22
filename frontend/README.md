@@ -102,16 +102,66 @@ To test the build with the app, run `npm run build`. The app serves
   page, only the Load more button tries again. While the log shows only its
   first page and is at the top, each change event loads that page again
   from now: new invocations show, and a running invocation shows its end.
-  Else a button shows the new invocations and scrolls to the top. The list renders only the rows in view
-  (`VirtualList`, fixed row height).
+  Else a button shows the new invocations and scrolls to the top. The
+  list renders only the rows in view (`VirtualList`, fixed row height).
 - The trace side panel uses `Trace` with `compact`: the tool calls, each
   large result and the provider call tables open only on request
   (`LazyDetails`). At 720 px wide or less, the panel fills the screen and
   the list hides.
-- The chat query keys are below `inspect`, so the `invocations` change
-  events update the chat. The `approvals` events update it too. While a
-  message is queued, running or waits for approval, the chat also polls
-  every 2 seconds.
+- The chat loads the newest timeline page (the **head page**) with a key
+  below `inspect`, so the `invocations` change events update it. The
+  `approvals` events update it too. While a message is queued, running
+  or waits for approval, the head page also polls every 2 seconds.
+- The older pages load once, on scroll up, with a key below
+  `chat-history`. A change event does not refetch them: a refetch of an
+  infinite query fetches every loaded page again, which a long history
+  cannot afford. The screen merges the head page and the older pages by
+  entry key. Each new read of the head page goes into a bridge list, so
+  entries that leave the head page stay. When more new entries than one
+  page arrive between two reads, the screen loads the pages below the
+  new head page until they meet the bridge. A failed older page does not
+  load again on its own: the top row offers "Try again". The `approvals`
+  events also refetch the older pages, for the approval cards on them.
+
+### Chat screen
+
+The chat screen (`src/screens/Chat.tsx` and `src/screens/chat/`) is a
+conventional chat (task-44).
+
+- **Virtual list**: a list that renders only the rows near the view.
+  `@tanstack/react-virtual` measures each row. Its `anchorTo: "end"`
+  mode keeps the rows in the view still when older pages arrive above
+  them. `followOnAppend` keeps the view at the bottom when new entries
+  arrive and the view is at the bottom.
+- The newest entry is at the bottom. The message box is under the list.
+  A send always scrolls to the bottom, and the message shows as a
+  pending bubble until the timeline holds its turn.
+- When the view is not at the bottom, "Jump to latest" shows. It says
+  "New entries" when an entry arrived below the view.
+- Older pages load when the view comes near the top, and when the list
+  does not fill the view. "Load older entries" at the top does the same
+  for the keyboard.
+- Chat messages are bubbles: the person on the right, the agent on the
+  left. Other sources (schedule, event, review, rule, automation,
+  Assist) are one-line rows that open to their result and trace link.
+- Each tool call is a closed line with its name and status. A turn
+  shows its first three tool calls and the rest on request. Long texts
+  and tool results show their start and "Show more".
+- A closed row renders only its summary line, so a long history stays
+  fast.
+- `src/components/Markdown.tsx` is the one Markdown renderer. It renders
+  agent replies and the workspace preview (with `softBreaks`, which joins
+  the lines of a paragraph). It builds React
+  elements only, so raw HTML shows as text. A link opens only an
+  `http:`, `https:` or `mailto:` address.
+  Each inline token looks at most 500 characters ahead on one line,
+  quotes and lists nest at most 10 levels, and a text over 64 KiB shows
+  as plain text. The parse is memoised, and an error boundary shows
+  plain text when a render fails.
+- One status region announces the end of the newest turn. The rows have
+  no live region, because the virtual list mounts rows again on scroll.
+- jsdom has no layout. `src/test/layout.ts` gives the chat scroll box
+  and its rows sizes in tests, and keeps `scrollTop` and `scrollTo`.
 
 ## Defaults and reset
 
@@ -260,7 +310,7 @@ fail the contrast rule. The UI cannot correct that.
 | ------------------------------ | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `agents`                       | `AgentsList`                | The agents. Create, copy, turn on or off, delete.                                                                                                                                                                                                                        |
 | `agents/<id>`                  | `AgentShell`                | The definition, the versions and the test panel of one agent, and its inspect tabs.                                                                                                                                                                                      |
-| `agents/<id>/chat`             | `Chat`                      | The chat with the agent. `?c=<id>` opens a conversation. Each message runs a real agent turn. Approval cards, "Run review now" and "Compact now".                                                                                                                        |
+| `agents/<id>/chat`             | `Chat`                      | The chat with the agent: a virtual conversation, newest at the bottom (see "Chat screen"). Each message runs a real agent turn. Approval cards, "Run review now" and "Compact now".                                                                                      |
 | `agents/<id>/workspace`        | `Workspace`                 | The analysis workspace of the agent: its files with size and time, the used space and the quota. Delete one entry, or clear the workspace.                                                                                                                               |
 | `agents/<id>/<tab>`            | inspect screens             | The inspect screens of one agent (see "Inspect tabs of an agent").                                                                                                                                                                                                       |
 | `knowledge`                    | `KnowledgeList`             | The stores, their size and the agents that attach each store. Create a store.                                                                                                                                                                                            |
