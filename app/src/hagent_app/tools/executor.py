@@ -8,7 +8,7 @@
 4. A dry run of a call that writes or needs approval stops here. It records
    the call and returns the prepared request, with no approval request.
    A call that ``Prepared.read_only`` marks as a read is not a write here
-   and in steps 5 and 6.
+   and in step 6. Service and entity approval still applies to it.
 5. The approval check. If the definition marks the call for approval, the
    approval gate must accept it. With no gate, the executor denies the call
    (task-16 supplies the gate). After an accept, ``Prepared.recheck`` runs:
@@ -136,8 +136,9 @@ def needs_approval(definition: AgentDefinition, tool: Tool, prepared: Prepared) 
         refs |= {ref, f"{ref}.*"} if "." not in ref else {ref}
     if refs & set(approval.tools):
         return True
-    if not call_writes(tool, prepared):
-        # Service and entity approval applies to changes only.
+    if not tool.writes:
+        # Service and entity approval applies to changes only, and to the
+        # read path of ha.call_service, which names services and entities.
         return False
     if prepared.approval_required:
         return True
@@ -266,7 +267,7 @@ class ToolExecutor:
             call.agent_version,
             call.invocation_id,
             call.tool,
-            call.level,
+            prepared.audit_level or call.level,
             dict(prepared.request),
         )
 

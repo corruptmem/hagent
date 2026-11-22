@@ -74,6 +74,15 @@ EXTRA_SERVICES: dict[str, dict[str, Any]] = {
     "ai_task": {"generate_image": _ro("ai_task", ["task_name", "instructions"])},
     "custom_x": {"get_data": _ro("custom_x", ["key"])},
     "calendar": {"get_events": _ro("calendar", ["duration"])},
+    "light": {"get_info": _ro("light", ["key"])},
+}
+# light.get_info is response-only, and the services list permits it.
+READ_LOUNGE_LIGHT = {
+    "tools__ha": {
+        "level": "read",
+        "scope": {"entities": ["light.lounge"]},
+        "services": ["light.get_info"],
+    }
 }
 READ_ALL = {"tools__ha": {"level": "read", "scope": {"all": True}}}
 
@@ -942,6 +951,45 @@ CASES = [
         READ_ALL,
         setup="extra_services",
     ),
+    # An area or floor target that resolves to entities inside and outside
+    # the read scope (lounge: light.lounge and light.kitchen_spot).
+    Case(
+        "ha.call_service",
+        {
+            "domain": "light",
+            "service": "get_info",
+            "target": {"area_id": "lounge"},
+            "return_response": True,
+        },
+        "out_of_scope",
+        READ_LOUNGE_LIGHT,
+        setup="extra_services",
+    ),
+    Case(
+        "ha.call_service",
+        {
+            "domain": "light",
+            "service": "get_info",
+            "target": {"floor_id": "ground"},
+            "return_response": True,
+        },
+        "out_of_scope",
+        READ_LOUNGE_LIGHT,
+        setup="extra_services",
+    ),
+    # At control, a call that is not response-only on an entity in the read
+    # scope but outside the control scope keeps out_of_scope.
+    Case(
+        "ha.call_service",
+        {
+            "domain": "light",
+            "service": "turn_on",
+            "target": {"entity_id": "light.hall"},
+            "return_response": True,
+        },
+        "out_of_scope",
+        {**CONTROL_KITCHEN, "inputs__entities": ["light.hall"]},
+    ),
     # The services list adds a service, but not entities outside the scope.
     Case(
         "ha.call_service",
@@ -1720,6 +1768,29 @@ async def test_approval_without_a_gate_is_denied(h: Harness) -> None:
         {**CALL, "service": "turn_off"},
     )
     assert result.ok
+
+
+@pytest.mark.parametrize(
+    "approval",
+    [
+        {"approval__services": ["weather.get_forecasts"]},
+        {"approval__entities": ["weather.home"]},
+    ],
+)
+async def test_approval_holds_a_read_path_call(
+    tmp_path: Path, approval: dict[str, Any]
+) -> None:
+    gate = RecordingGate(False)
+    async with harness(tmp_path, approval=gate) as h:
+        agent = await h.agent(**READ_WEATHER, **approval)
+        h.reset()
+        result = await h.call(agent, "ha.call_service", FORECAST)
+        assert gate.requests == ["ha.call_service"]
+        assert result.error_code == "approval_rejected"
+        assert h.ha.commands_of("call_service") == []
+        entry = (await h.audit.entries(agent.id))[0]
+        assert entry.decision == "denied"
+        assert entry.level == "read"
 
 
 @pytest.mark.parametrize("answer", [True, False])

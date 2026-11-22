@@ -181,7 +181,8 @@ class Prepared:
     ``read_only`` marks one call of a tool that ``writes`` as a read, for
     example a response-only service on the read path of
     ``ha.call_service``. The executor then handles it as a read: no audit
-    row as a change, no service or entity approval, and a dry run runs it.
+    row as a change, and a dry run runs it. Service and entity approval
+    still applies to it.
     """
 
     request: Mapping[str, Any]
@@ -196,6 +197,9 @@ class Prepared:
     approval_id: str | None = None
     approved_by: str | None = None
     read_only: bool = False
+    # The path that the call took, for the audit log. ``None`` keeps the
+    # level of the tool (``Tool.level``).
+    audit_level: str | None = None
 
 
 def call_writes(tool: Tool, prepared: Prepared) -> bool:

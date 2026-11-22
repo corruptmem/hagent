@@ -952,3 +952,41 @@ def test_inputs_without_a_read_level_permit_no_service() -> None:
     )
     scope = _read_scope(inputs={"entities": ["weather.home"]})
     assert _read_denied(scope, "weather.get_forecasts", target=WEATHER) == "level"
+
+
+def test_read_denial_names_entities_outside_the_read_scope() -> None:
+    scope = _read(["weather.home"])
+    with pytest.raises(ScopeDeniedError) as info:
+        _read_call(
+            scope,
+            "weather.get_forecasts",
+            target={"entity_id": ["weather.home", "weather.other"]},
+        )
+    assert info.value.code == "out_of_scope"
+    # Only the entity outside the read scope, not every entity outside the
+    # (empty) control scope.
+    assert info.value.message == "outside the scope: weather.other"
+
+
+def test_control_keeps_out_of_scope_for_calls_that_change_ha() -> None:
+    scope = _read_scope(
+        tools__ha={"level": "control", "scope": {"entities": ["light.hall"]}},
+        inputs={"entities": ["weather.home", "light.kitchen"]},
+    )
+    target = {"entity_id": "light.kitchen"}
+    assert _read_denied(scope, "light.turn_on", target=target) == "out_of_scope"
+    # Missing metadata at control: out_of_scope too, as before.
+    assert _read_denied(scope, "weather.no_metadata", target=WEATHER) == (
+        "out_of_scope"
+    )
+    # A response-only service off the allowlist gets the read-path code.
+    scope = _read_scope(
+        tools__ha={
+            "level": "control",
+            "scope": {"entities": ["light.hall"]},
+        },
+        inputs={"entities": ["weather.home"]},
+    )
+    assert _read_denied(scope, "weather.any_target", target=WEATHER) == (
+        "not_allowlisted"
+    )

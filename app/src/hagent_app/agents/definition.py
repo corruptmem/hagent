@@ -589,9 +589,9 @@ class AgentDefinition(_Model):
                 msg = f"approval: tool group {group!r} is off"
                 raise ValueError(msg)
         if (self.approval.services or self.approval.entities) and not (
-            self.tools.ha.level in {"control", "admin"} or self.outputs
+            self.tools.ha.level in {"read", "control", "admin"} or self.outputs
         ):
-            msg = "approval of services or entities needs HA control or outputs"
+            msg = "approval of services or entities needs HA read, control or outputs"
             raise ValueError(msg)
         return self
 

@@ -619,6 +619,11 @@ def check_service_call(  # noqa: PLR0912, PLR0913, PLR0915
         and (permitted or scope.level == "read")
         and scope.read.covers(refs_all)
     )
+    if read_candidate and scope.level == "control":
+        # At control, only a response-only service takes the read path.
+        # Any other call keeps the control denial (out_of_scope).
+        info = reg.info(domain, service)
+        read_candidate = info is not None and info.response_only
     if in_control and permitted:
         if not entities and not special and not named:
             raise ScopeDeniedError(
@@ -666,12 +671,14 @@ def check_service_call(  # noqa: PLR0912, PLR0913, PLR0915
             "only response-only services on target entities",
         )
     else:
+        # At read, name the entities outside the read scope.
+        limit = scope.read if scope.level == "read" else scope.control
         named_outside = sorted(
             e
             for e in explicit | data_refs.entities
-            if not (scope.control.contains(e) or e in scope.outputs)
+            if not (limit.contains(e) or e in scope.outputs)
         )
-        hidden = len([e for e in refs_all if not scope.control.contains(e)]) - len(
+        hidden = len([e for e in refs_all if not limit.contains(e)]) - len(
             named_outside
         )
         parts = []

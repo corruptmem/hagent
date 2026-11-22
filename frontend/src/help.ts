@@ -253,12 +253,12 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "approval.services": {
     label: "Services that need approval",
-    help: "Each call of these services waits until an approver accepts it. Needs control or admin access, or at least one output.",
+    help: "Each call of these services waits until an approver accepts it. Needs read, control or admin access, or at least one output.",
     example: "lock.unlock, climate.set_temperature",
   },
   "approval.entities": {
     label: "Entities that need approval",
-    help: "Each service call on these entities waits until an approver accepts it. Needs control or admin access, or at least one output. A rule cannot write an output that needs approval.",
+    help: "Each service call on these entities waits until an approver accepts it. Needs read, control or admin access, or at least one output. A rule cannot write an output that needs approval.",
     example: "lock.<door>",
   },
   "assist.enabled": {

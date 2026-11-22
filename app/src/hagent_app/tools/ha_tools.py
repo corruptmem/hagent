@@ -475,6 +475,7 @@ class CallService(Tool):
             previous_note=note,
             approval_required=approval_required,
             read_only=call.path == "read",
+            audit_level=call.path,
         )
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:

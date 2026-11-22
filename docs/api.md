@@ -246,16 +246,38 @@ declares the response as required (`"response": {"optional": false}`), for
 example `weather.get_forecasts`. The service must also be on the built-in
 allowlist (`weather.get_forecasts`, `calendar.get_events`,
 `todo.get_items` and `schedule.get_schedule`), or `services` must name it
-exactly. The call must set `return_response` to
-true, and each entity that it names must be in the read scope (the scope,
-the inputs and the outputs). At `control`, the same rule applies to
-entities in the read scope but outside the control scope. The denial codes
-are `not_response_only` (the service can change HA), `not_allowlisted`
-(response-only, but not on the allowlist and not named in `services`),
-`return_response_required` and `service_metadata` (HA declares no
-metadata). A permitted call on this path is a read. The audit log does not
-record it as a change, and a dry run performs it. The rule context item `action_response` uses the
-same check (design section 8).
+exactly. The call must set `return_response` to true. It must name at least
+one target entity, each with the service domain. Each entity that it names
+must be in the read scope (the scope, the inputs and the outputs). This is
+the read path.
+
+At `control`, the read path applies to a response-only service on entities
+in the read scope but outside the control scope. Any other call on such
+entities fails with `out_of_scope`, as before.
+
+The denial codes of the read path:
+
+| Code | Reason |
+|---|---|
+| `not_response_only` | At `read`: the service can change HA. |
+| `not_allowlisted` | The service is response-only, but it is not on the allowlist and `services` does not name it. |
+| `return_response_required` | The call does not set `return_response`. |
+| `service_metadata` | At `read`: HA declares no metadata for the service. |
+| `cross_domain` | A target entity has a domain other than the service domain. |
+| `no_target` | At `read`: the call names no target entity. |
+| `indirect_service` | At `read`: the service is indirect. |
+| `out_of_scope` | An entity is outside the read scope, or the call names `all` or `none`. |
+| `registry_unavailable` | The registry data is not current. |
+
+The declared target and field checks (`target_not_declared`,
+`unknown_field`) and the template check (`template`) apply too.
+
+A permitted call on the read path is a read. The audit log does not record
+it as a change, and a dry run performs it. `approval.services` and
+`approval.entities` hold it for approval. For an `ha.call_service` call that
+passes the scope check, the audit log records the path as its level:
+`read`, `control`, `outputs` or `admin`. The rule context item `action_response` uses the same check
+(design section 8).
 
 The app does not check that HA entities, devices, areas or labels exist. HA
 can be offline, and entities change. The tool executor resolves the scope
@@ -296,7 +318,8 @@ The defaults are `read` and `false`.
   approval list itself. Without it, an agent with the `manage` group can
   remove an approval from its own definition without asking.
 - `approval.services` and `approval.entities` need `tools.ha.level` set to
-  `control` or `admin`, or at least one output.
+  `read`, `control` or `admin`, or at least one output. At `read`, they
+  hold calls on the read path of `ha.call_service`.
 
 ## Agent object
 

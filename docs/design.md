@@ -551,7 +551,9 @@ A narrowed `admin` would therefore be a false limit.
   response or no response fails at `read`. Without metadata, or with stale
   registry data, the call fails. Such a call is a read: the audit log does
   not record it as a change to HA, and a test invocation performs it, as
-  for the other read tools.
+  for the other read tools. Service and entity approval still holds it. At
+  `control`, a call on entities outside the control scope that is not
+  response-only fails as before.
 - **Scope changes.** A scope that uses areas, labels or devices changes when
   the user moves an entity. The runtime resolves each scope again when the HA
   registries change. If a scope grows, the runtime sends an HA notification

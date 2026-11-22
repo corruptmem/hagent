@@ -272,7 +272,7 @@ INVALID: list[tuple[str, dict[str, Any], str]] = [
     ("approval of an off group", definition(approval__tools=["self"]), ""),
     ("approval of ha when off", definition(approval__tools=["ha.call_service"]), ""),
     (
-        "service approval without control",
+        "service approval at level none",
         definition(approval__services=["light.turn_on"]),
         "",
     ),
