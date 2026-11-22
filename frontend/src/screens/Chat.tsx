@@ -5,7 +5,7 @@ import { agentQuery, chatEpochQuery, keys, traceQuery } from "../api/queries";
 import type { CompactResult } from "../api/types";
 import { ErrorMessage } from "../components/ErrorMessage";
 import { Intro } from "../components/helpText";
-import { Card, CodeBlock, StatusChip, statusTone } from "../components/ui";
+import { CodeBlock, StatusChip, statusTone } from "../components/ui";
 import { NOTES } from "../help";
 import { Thread } from "./chat/Thread";
 import { InvocationLink } from "./inspect/common";
@@ -69,7 +69,7 @@ function ChatActions({
     },
   });
   return (
-    <Card className="chat-actions" label="Agent actions">
+    <div className="chat-actions" role="group" aria-label="Agent actions">
       <div className="toolbar">
         <button
           type="button"
@@ -130,7 +130,7 @@ function ChatActions({
       {compact.data ? (
         <CompactStatus agentId={agentId} change={compact.data} />
       ) : null}
-    </Card>
+    </div>
   );
 }
 

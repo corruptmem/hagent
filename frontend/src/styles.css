@@ -1555,8 +1555,16 @@ summary {
   margin-top: var(--hg-space-1);
 }
 
+.chat-actions {
+  margin-bottom: var(--hg-space-3);
+}
+
 .chat-actions .toolbar {
   margin-bottom: 0;
+}
+
+.chat-actions > .help {
+  margin: var(--hg-space-1) 0 0;
 }
 
 @media (max-width: 720px) {
