@@ -41,11 +41,11 @@ export interface FieldText {
 export const MODEL_EFFORT_FIELDS = {
   "models.summary.reasoning_effort": {
     label: "Summary reasoning effort",
-    help: "How much the summary model thinks before it writes a summary: minimal, low, medium or high. A summary usually needs little reasoning. When it is not set, hagent sends no effort and the provider default applies.",
+    help: "How much the summary model thinks before it writes a summary: minimal, low, medium or high. A summary usually needs little reasoning. When you set the summary model, this field starts with the chat effort. When it is not set, hagent sends no effort and the provider default applies.",
   },
   "models.review.reasoning_effort": {
     label: "Review reasoning effort",
-    help: "How much the review model thinks in a review turn: minimal, low, medium or high. A review can need more reasoning than a frequent turn. When it is not set, hagent sends no effort and the provider default applies.",
+    help: "How much the review model thinks in a review turn: minimal, low, medium or high. A review can need more reasoning than a frequent turn. When you set the review model, this field starts with the chat effort. When it is not set, hagent sends no effort and the provider default applies.",
   },
 } satisfies Record<string, FieldText>;
 
@@ -788,8 +788,8 @@ export const TERMS = {
     text: "Output tokens that the model used to think before it answered. They are part of the output tokens and cost the output price. The reasoning effort of a model changes how many there are.",
   },
   "cost.reasoning_effort": {
-    name: "Reasoning effort",
-    text: "The reasoning effort of the model of the call. (not sent): the model has no reasoning, so the request had no effort. –: the definition set no effort, so the provider default applied.",
+    name: "Requested effort",
+    text: "The reasoning effort that the definition set for the model of the call. The request can carry the nearest level that the model accepts instead: for example, OpenRouter gets minimal as low. (not sent): the model has no reasoning, so the request had no effort. –: the definition set no effort, so the provider default applied.",
   },
   "trace.scope_decision": {
     name: "Scope decision",

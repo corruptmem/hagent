@@ -3,6 +3,7 @@ import type {
   EffectivePrompt,
   ModelRef,
   PromptLevel,
+  ReasoningEffort,
   ValidationIssue,
 } from "../api/types";
 import { PROVIDERS } from "../api/types";
@@ -330,11 +331,18 @@ export function ModelField({
   label,
   optional = false,
   emptyLabel = "Not set",
+  inheritedEffort = null,
 }: Common<ModelRef | null> & {
   /** The field name in the control names, for example "Chat model". */
   label: string;
   optional?: boolean;
   emptyLabel?: string;
+  /**
+   * The reasoning effort that the unset model uses now (the chat effort).
+   * "Set" copies it into the new reference, so the effort does not change
+   * without notice.
+   */
+  inheritedEffort?: ReasoningEffort | null;
 }) {
   const enabled = value !== null;
   return (
@@ -348,7 +356,15 @@ export function ModelField({
             checked={enabled}
             onChange={(e) => {
               onChange(
-                e.target.checked ? { provider: "openai", model: "" } : null,
+                e.target.checked
+                  ? {
+                      provider: "openai",
+                      model: "",
+                      ...(inheritedEffort
+                        ? { reasoning_effort: inheritedEffort }
+                        : {}),
+                    }
+                  : null,
               );
             }}
           />

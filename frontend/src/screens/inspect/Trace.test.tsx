@@ -181,7 +181,7 @@ describe("invocation trace", () => {
     const headers = within(table)
       .getAllByRole("columnheader")
       .map((h) => h.getAttribute("aria-label") ?? h.textContent);
-    const column = headers.indexOf("Reasoning effort");
+    const column = headers.indexOf("Requested effort");
     expect(column).toBeGreaterThan(0);
     const cells = within(table)
       .getAllByRole("row")

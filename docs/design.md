@@ -1865,8 +1865,12 @@ The adapter does not use the provider-specific settings
 Pydantic AI sends `openai_reasoning_effort` also to a model without
 reasoning, and OpenAI refuses such a request.
 
-The meter records the effort of each call (`provider_calls.reasoning_effort`)
-and whether the request carried it (`reasoning_effort_sent`). The trace of
+The meter records the requested effort of each call
+(`provider_calls.reasoning_effort`), not the level after the mapping, and
+whether the request carried an effort (`reasoning_effort_sent`). The
+management UI labels it "Requested effort". In the agent editor, "Set" on
+the summary or review model copies the chat effort into the new model, so
+the effort that applies stays the same. The trace of
 an invocation shows both. The Cost view shows the reasoning tokens next to
 the output tokens.
 

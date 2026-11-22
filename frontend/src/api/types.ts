@@ -647,7 +647,10 @@ export interface ProviderCall extends BilledTokens {
   cache_lifetime: CacheLifetime | null;
   /** True when the request named the lifetime, false for the provider default. */
   cache_lifetime_sent: boolean;
-  /** The reasoning effort of the model reference; null when none (TASK-40). */
+  /**
+   * The requested reasoning effort: the effort of the model reference, not
+   * the level that went out after mapping. null when none (TASK-40).
+   */
   reasoning_effort: ReasoningEffort | null;
   /** True when the request carried the effort. */
   reasoning_effort_sent: boolean;

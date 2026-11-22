@@ -74,9 +74,10 @@ function CacheLifetime({ call }: { call: ProviderCall }) {
 }
 
 /**
- * The reasoning effort of a call (task-40). "–" when the definition set
- * none. "(not sent)" when the model has no reasoning, so the request left
- * the effort out.
+ * The requested reasoning effort of a call (task-40): the effort of the
+ * model reference. Pydantic AI can send a near level instead (for example
+ * minimal as low). "–" when the definition set none. "(not sent)" when the
+ * model has no reasoning, so the request left the effort out.
  */
 function ReasoningEffort({ call }: { call: ProviderCall }) {
   if (call.reasoning_effort === null) {
@@ -201,7 +202,7 @@ export function TraceCost({ trace }: { trace: Trace }) {
                     term="cost.cache_lifetime"
                   />
                   <ExplainedHeader
-                    label="Reasoning effort"
+                    label="Requested effort"
                     term="cost.reasoning_effort"
                   />
                   <th>Cost</th>

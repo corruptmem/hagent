@@ -2406,8 +2406,11 @@ The token fields are the sums of the provider calls of the invocation:
   with cache markers. `cache_lifetime` is `null` when the lifetime is not
   known, when the call did not cache, and for calls from before this
   field.
-- `reasoning_effort` is the reasoning effort of the model reference of the
-  call (see "Agent definition"). It is `null` when the definition set
+- `reasoning_effort` is the requested reasoning effort: the effort of the
+  model reference of the call (see "Agent definition"). It is not the
+  level that went out: Pydantic AI can send the nearest level that the
+  model accepts (for example `minimal` as `low`). The UI labels it
+  "Requested effort". It is `null` when the definition set
   none, for decision and embedding calls, and for calls from before this
   field. `reasoning_effort_sent` is `true` when the request carried the
   effort. It is `false` when the model has no reasoning, so the request

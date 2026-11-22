@@ -341,6 +341,7 @@ export function DefinitionForm({
             onChange={set("models.summary")}
             optional
             emptyLabel="Chat model"
+            inheritedEffort={d.models.chat.reasoning_effort ?? null}
           />
         </Field>
         {effort("summary", d.models.summary)}
@@ -356,6 +357,7 @@ export function DefinitionForm({
             onChange={set("models.review")}
             optional
             emptyLabel="Chat model"
+            inheritedEffort={d.models.chat.reasoning_effort ?? null}
           />
         </Field>
         {effort("review", d.models.review)}

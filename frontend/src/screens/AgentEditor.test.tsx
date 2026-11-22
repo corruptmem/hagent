@@ -446,13 +446,19 @@ describe("agent editor", () => {
     expect(
       screen.queryByLabelText("Review reasoning effort"),
     ).not.toBeInTheDocument();
+    // With no chat effort, a newly set model starts with no effort.
+    await userEvent.click(screen.getByLabelText("Review model: set"));
+    expect(screen.getByLabelText("Review reasoning effort")).toHaveValue("");
+    await userEvent.click(screen.getByLabelText("Review model: set"));
     await userEvent.selectOptions(chat, "low");
+    // "Set" copies the chat effort that the unset model used (review N3).
     await userEvent.click(screen.getByLabelText("Review model: set"));
     await userEvent.type(
       screen.getByLabelText("Review model: model name"),
       "strong-model",
     );
     const review = screen.getByLabelText("Review reasoning effort");
+    expect(review).toHaveValue("low");
     expect(review).toHaveAccessibleDescription(
       expect.stringContaining("How much the review model thinks"),
     );
@@ -462,18 +468,18 @@ describe("agent editor", () => {
       screen.getByLabelText("Summary model: model name"),
       "small-model",
     );
-    expect(screen.getByLabelText("Summary reasoning effort")).toHaveValue("");
+    expect(screen.getByLabelText("Summary reasoning effort")).toHaveValue(
+      "low",
+    );
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => {
       expect(putBody(api.calls)?.definition.models).toMatchObject({
         chat: { reasoning_effort: "low" },
         review: { model: "strong-model", reasoning_effort: "high" },
-        summary: { model: "small-model" },
+        summary: { model: "small-model", reasoning_effort: "low" },
         decision: null,
       });
     });
-    const summary = putBody(api.calls)?.definition.models.summary;
-    expect(summary?.reasoning_effort ?? null).toBeNull();
   });
 
   it("clears the review model", async () => {
