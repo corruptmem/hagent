@@ -197,6 +197,8 @@ data = json.load(open(sys.argv[1]))
 for name, check in data["checks"].items():
     print(f"PASS {name}: {check['detail']}")
 print(f"PASS science: {data['science']['detail'].strip()} ({data['science']['seconds']} s)")
+print(f"PASS scratch run of a rule script: {data['scratch']['detail'].strip()}")
+print(f"PASS sandbox mode: {data['status']['mode']}")
 PY
 
 step "UI, API and link"
