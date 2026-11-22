@@ -88,15 +88,17 @@ class InvocationFilter:
 
 
 # The first characters of the result (a JSON text decoded to plain text)
-# and of the error. The preview needs only the first line. A JSON null is
-# no result.
+# and of the error, without leading white space. The preview needs only the
+# first line. A JSON null is no result. ``json_extract`` works on every
+# SQLite with JSON support; ``->>`` needs 3.38.
 HEAD_CHARS = 2000
+_BLANK = "char(32, 9, 10, 13)"
 _HEADS = (
     ", CASE WHEN i.result IS NULL OR i.result = 'null' THEN NULL"
     " WHEN json_valid(i.result) AND json_type(i.result) = 'text'"
-    f" THEN substr(i.result ->> '$', 1, {HEAD_CHARS})"
-    f" ELSE substr(i.result, 1, {HEAD_CHARS}) END AS result_head,"
-    f" substr(i.error, 1, {HEAD_CHARS}) AS error_head"
+    f" THEN substr(ltrim(json_extract(i.result, '$'), {_BLANK}), 1, {HEAD_CHARS})"
+    f" ELSE substr(ltrim(i.result, {_BLANK}), 1, {HEAD_CHARS}) END AS result_head,"
+    f" substr(ltrim(i.error, {_BLANK}), 1, {HEAD_CHARS}) AS error_head"
 )
 
 
@@ -473,17 +475,9 @@ def _public_group(group: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
-def invocation_summary(conn: sqlite3.Connection, span: SummaryRange) -> dict[str, Any]:
-    """Invocation counts, cost and tokens in the range, by bucket.
-
-    Each bucket and the total count the invocations by path (``none`` for
-    an invocation without a path, for example one that runs), by source and
-    by status. The cost is the cost that the router recorded, as in the
-    invocation list. The tokens are the sums of the provider calls.
-
-    SQL groups the rows by UTC minute. Python puts each minute in its local
-    bucket: every time zone offset is a multiple of 15 minutes.
-    """
+def summary_statements(span: SummaryRange) -> tuple[str, str, list[Any]]:
+    """The two statements of a summary and their arguments: the counts by
+    minute, path, source and status, and the token sums by minute."""
     where = ["i.created_at >= ?", "i.created_at < ?"]
     args: list[Any] = [
         span.since.astimezone(UTC).isoformat(),
@@ -497,6 +491,30 @@ def invocation_summary(conn: sqlite3.Connection, span: SummaryRange) -> dict[str
     clause = " AND ".join(where)
     minute = "substr(i.created_at, 1, 16)"
 
+    counts_sql = (
+        f"SELECT {minute} AS m, COALESCE(i.path, 'none') AS path, i.source,"  # noqa: S608 - fixed clauses
+        " i.status, COUNT(*) AS n, SUM(i.cost_pusd) AS cost"
+        f" FROM invocations i WHERE {clause} GROUP BY m, path, i.source, i.status"
+    )
+    tokens_sql = (
+        f"SELECT {minute} AS m, {_TOKEN_SUMS} FROM invocations i"  # noqa: S608 - fixed clauses
+        f" JOIN provider_calls p ON p.invocation_id = i.id WHERE {clause} GROUP BY m"
+    )
+    return counts_sql, tokens_sql, args
+
+
+def invocation_summary(conn: sqlite3.Connection, span: SummaryRange) -> dict[str, Any]:
+    """Invocation counts, cost and tokens in the range, by bucket.
+
+    Each bucket and the total count the invocations by path (``none`` for
+    an invocation without a path, for example one that runs), by source and
+    by status. The cost is the cost that the router recorded, as in the
+    invocation list. The tokens are the sums of the provider calls.
+
+    SQL groups the rows by UTC minute. Python puts each minute in its local
+    bucket: every time zone offset is a multiple of 15 minutes.
+    """
+    counts_sql, tokens_sql, args = summary_statements(span)
     starts = bucket_starts(span)
     starts_utc = [s.astimezone(UTC) for s in starts]
     groups = [_empty_group() for _ in starts]
@@ -506,11 +524,6 @@ def invocation_summary(conn: sqlite3.Connection, span: SummaryRange) -> dict[str
         at = datetime.fromisoformat(text + ":00+00:00")
         return groups[max(bisect_right(starts_utc, at) - 1, 0)]
 
-    counts_sql = (
-        f"SELECT {minute} AS m, COALESCE(i.path, 'none') AS path, i.source,"  # noqa: S608 - fixed clauses
-        " i.status, COUNT(*) AS n, SUM(i.cost_pusd) AS cost"
-        f" FROM invocations i WHERE {clause} GROUP BY m, path, i.source, i.status"
-    )
     for row in conn.execute(counts_sql, args):
         n = int(row["n"])
         for group in (bucket_of(row["m"]), total):
@@ -522,10 +535,6 @@ def invocation_summary(conn: sqlite3.Connection, span: SummaryRange) -> dict[str
             by_status = group["by_status"]
             by_status[row["status"]] = by_status.get(row["status"], 0) + n
 
-    tokens_sql = (
-        f"SELECT {minute} AS m, {_TOKEN_SUMS} FROM invocations i"  # noqa: S608 - fixed clauses
-        f" JOIN provider_calls p ON p.invocation_id = i.id WHERE {clause} GROUP BY m"
-    )
     for row in conn.execute(tokens_sql, args):
         for group in (bucket_of(row["m"]), total):
             for key in _ALL_TOKENS:

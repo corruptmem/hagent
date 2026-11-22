@@ -20,7 +20,11 @@ from hagent_app.config import Config
 from hagent_app.http import HttpServer
 from hagent_app.http.events import ChangeEvent, ChangeEvents
 from hagent_app.inspection import InspectComponent
-from hagent_app.inspection.queries import SummaryRange, invocation_summary
+from hagent_app.inspection.queries import (
+    SummaryRange,
+    invocation_summary,
+    summary_statements,
+)
 from hagent_app.link.secret import load_or_create_secret
 from hagent_app.providers import CallSpec, ConfigKeySource, Meter, PriceTable
 from hagent_app.providers import ProvidersConfig as PConfig
@@ -377,6 +381,101 @@ async def test_the_invocation_summary_counts_by_bucket_path_source_and_status(
     ):
         status, body = await _get(api, f"/api/inspect/invocations/summary?{bad}")
         assert (status, body["error"]["code"]) == (400, "invalid_query"), bad
+
+
+async def test_a_preview_never_shows_a_part_of_a_secret(
+    env: Env, api: TestClient[Any, Any]
+) -> None:
+    """The head of a value can end inside a secret (review L6)."""
+    agent = await env.h.agent()
+    base = datetime(2026, 11, 20, 10, 0, tzinfo=UTC)
+    values = {
+        "1": "\n" * 1990 + API_KEY,
+        "2": " " * 1980 + "\n" + ACTION_ID,
+        "3": "word " * 396 + API_KEY,
+        "4": "first line\n" + "y" * 1985 + API_KEY,
+    }
+    for n, (char, value) in enumerate(values.items()):
+        at = (base + timedelta(minutes=n)).isoformat()
+        await env.invocation(agent, _hex(char), created_at=at, result=value)
+    await env.invocation(
+        agent,
+        _hex("5"),
+        created_at=(base + timedelta(minutes=9)).isoformat(),
+        result=None,
+        status="error",
+    )
+    await env.sql(
+        "UPDATE invocations SET error = ? WHERE id = ?",
+        " " * 1990 + ACTION_ID,
+        _hex("5"),
+    )
+
+    resp = await api.get("/api/inspect/invocations")
+    text = await resp.text()
+    for part in (API_KEY[:8], "HAGENT_ACCEPT"):
+        assert part not in text
+    previews = {i["id"]: i["result_preview"] for i in json.loads(text)["invocations"]}
+    # SQL drops the leading white space, so the secret is whole and replaced.
+    assert previews[_hex("1")] == "[redacted]"
+    assert previews[_hex("2")] == "[redacted]"
+    assert previews[_hex("3")] == ("word " * 32)[:159] + "…"
+    assert previews[_hex("4")] == "first line"
+    assert previews[_hex("5")] == "[redacted]"
+
+
+async def test_the_list_gives_the_time_of_the_app(
+    env: Env, api: TestClient[Any, Any]
+) -> None:
+    """The UI asks for newer invocations from ``now`` (review M2)."""
+    before = datetime.now(UTC)
+    _, body = await _get(api, "/api/inspect/invocations")
+    now = datetime.fromisoformat(body["now"])
+    assert before <= now <= datetime.now(UTC)
+
+
+async def test_times_outside_the_supported_years_are_refused(
+    env: Env, api: TestClient[Any, Any]
+) -> None:
+    """Extreme dates give 400, not an overflow (review L8)."""
+    for value in (
+        "0001-01-01T00:00:00%2B05:00",
+        "9999-12-31T23:59:59-05:00",
+        "1969-12-31T00:00:00%2B00:00",
+        "9001-01-01T00:00:00%2B00:00",
+    ):
+        for path in (
+            f"/api/inspect/invocations/summary?since={value}",
+            f"/api/inspect/invocations/summary?until={value}",
+            f"/api/inspect/invocations?since={value}",
+        ):
+            status, body = await _get(api, path)
+            assert (status, body["error"]["code"]) == (400, "invalid_query"), path
+    status, _ = await _get(
+        api, "/api/inspect/invocations?before=0001-01-01T00:00:00%2B05:00"
+    )
+    assert status == 200
+
+
+async def test_the_summary_reads_a_time_range_through_an_index(env: Env) -> None:
+    """Migration 1170: no full scan of the invocations (review L7)."""
+    span = SummaryRange(
+        since=datetime(2026, 11, 20, tzinfo=UTC),
+        until=datetime(2026, 11, 21, tzinfo=UTC),
+        bucket="hour",
+        tz=UTC,
+    )
+    counts_sql, tokens_sql, args = summary_statements(span)
+
+    def plans(conn: sqlite3.Connection) -> list[str]:
+        return [
+            " ".join(str(r[3]) for r in conn.execute(f"EXPLAIN QUERY PLAN {sql}", args))
+            for sql in (counts_sql, tokens_sql)
+        ]
+
+    for plan in await env.h.db.run(plans):
+        assert "invocations_created" in plan, plan
+        assert "SCAN i" not in plan, plan
 
 
 async def test_summary_buckets_follow_the_local_clock(env: Env) -> None:

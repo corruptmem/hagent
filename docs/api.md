@@ -2523,10 +2523,13 @@ Rules for all inspect routes:
 
 `GET api/inspect/invocations?agent_id=&source=&path=&status=&q=&since=&before=&dry_run=&limit=`
 
-Returns the newest invocations first:
+Returns the newest invocations first, and `now`: the time of the app
+before the query, in UTC. A client that asks for newer invocations later
+uses `now` as `since`, so that the client clock never counts:
 
 ```json
-{"invocations": [{"id": "<32 hex>", "agent_id": "<32 hex>",
+{"now": "2026-11-21T10:00:00.123456+00:00",
+ "invocations": [{"id": "<32 hex>", "agent_id": "<32 hex>",
   "source": "invoke", "source_key": "invoke", "conversation_id": null,
   "dry_run": false, "created_at": "...", "started_at": "...",
   "finished_at": "...", "status": "ok", "path": "agent_turn",
@@ -2544,14 +2547,16 @@ Returns the newest invocations first:
 | `path` | `rule`, `agent_turn` or `fallback`. |
 | `status` | `queued`, `running`, `ok`, `fallback`, `error` or `cancelled`. |
 | `q` | The history search. A text match that ignores case, on the request, the result and the error of the invocation, and on the input and the result of its agent turns. At most 200 characters. |
-| `since` | An ISO time with a time zone. Only invocations created at or after it. With `before`, it gives a date range. |
+| `since` | An ISO time with a time zone, in the years 1970 to 9000. Only invocations created at or after it. With `before`, it gives a date range. |
 | `before` | An ISO time. Only invocations created before it. Use the `created_at` of the last item to load the next page. The app converts a time with another offset to UTC first. |
 | `dry_run` | `true` adds test invocations. The default is `false`. |
 
 `result_preview` is the first line of the result, or of the error when
 the invocation has no result. A text result shows as plain text, other
 results as JSON text. The preview has at most 160 characters. The app
-replaces each secret before it cuts the text. It is `null` when the
+reads the first 2000 characters after the leading white space, replaces
+each whole secret, and then drops the end of a cut text that can hold a
+part of a secret. It is `null` when the
 invocation has no result and no error, for example while it runs.
 
 `cost_usd` is the cost that the router recorded when the invocation ended.
@@ -2612,9 +2617,11 @@ bucket. A **bucket** is one hour or one local day of the range.
 - `cost_usd` and the token fields have the same meaning as in "List
   invocations".
 - The range is at most 31 days for `hour` and at most 366 days for `day`.
+- `since` and `until` are in the years 1970 to 9000.
 
-Error: 400 `invalid_query` for a time without a time zone, a `since`
-that is not before `until`, or a range that is too long.
+Error: 400 `invalid_query` for a time without a time zone or outside
+the years 1970 to 9000, a `since` that is not before `until`, or a range
+that is too long.
 
 ### Read an invocation trace
 
