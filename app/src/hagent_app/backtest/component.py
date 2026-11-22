@@ -11,6 +11,11 @@
    that a later draft rule can run a backtest on this invocation.
 4. If a rule answered and its spec turns on trials, ``TrialRunner`` can
    start a trial.
+5. If no rule answered and the agent has shadow rules, ``ShadowRunner``
+   keeps a copy of the scoped states. When the agent turn answered, the
+   router calls ``turn_finished``, and the shadow rules run (design 10.9).
+
+It also serves the ``self.test_template`` tool (``TemplateTester``).
 
 ``default_components`` lists it after ``rules`` and ``turns`` and before
 ``router``. It sets ``router.rules`` to this component, gives
@@ -43,12 +48,20 @@ from hagent_app.backtest.records import (
     RecordingContextCollector,
     RecordingDecisions,
 )
-from hagent_app.backtest.runner import Backtester, BacktestOptions
+from hagent_app.backtest.runner import Backtester, BacktestOptions, invocation_owner
+from hagent_app.backtest.shadow import ShadowRunner
+from hagent_app.backtest.simulate import (
+    TemplateTester,
+    TemplateTestError,
+    parse_spec,
+    rule_template,
+)
 from hagent_app.backtest.trials import BudgetReader, TrialRunner, TurnRunner
 from hagent_app.providers.decisions import DecisionClient
 from hagent_app.router.rules import RuleOutcome, RuleRequest
 from hagent_app.rules.config import RulesConfig
 from hagent_app.rules.spec import RuleSpec
+from hagent_app.tools.stores import StoreError
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -116,6 +129,8 @@ class BacktestComponent:
         self.script_limits: Callable[[], tuple[int, int]] | None = None
         self._backtester: Backtester | None = None
         self._trials: TrialRunner | None = None
+        self._shadows: ShadowRunner | None = None
+        self._tester: TemplateTester | None = None
         self._reader: AgentReader | None = None
         self._db: Database | None = None
         self._purge_task: asyncio.Task[None] | None = None
@@ -159,6 +174,13 @@ class BacktestComponent:
             render_seconds=rules_config.render_seconds,
             sample=self._sample,
         )
+        self._shadows = ShadowRunner(ctx.db, evaluator, self._meter)
+        self._tester = TemplateTester(
+            ctx.db,
+            self._tools.executor,
+            clock=rules.clock,
+            render_seconds=rules_config.render_seconds,
+        )
         rules.store.version_extras = backtest_store.version_stats
         rules.agent_state.backtests = self
         await ctx.db.run(backtest_store.close_running)
@@ -174,11 +196,15 @@ class BacktestComponent:
             self._purge_task = None
         if self._trials is not None:
             await self._trials.stop()
+        if self._shadows is not None:
+            await self._shadows.stop()
         if self.rules is not None:
             self.rules.agent_state.backtests = None
             self.rules.store.version_extras = None
         self._backtester = None
         self._trials = None
+        self._shadows = None
+        self._tester = None
         self.recorder.bind(None)
         self._db = None
 
@@ -234,7 +260,39 @@ class BacktestComponent:
                     self._trials.maybe_start(request, outcome, spec)
             except Exception:
                 _LOG.exception("cannot start a trial")
+        if not outcome.answered and self._shadows is not None:
+            try:
+                await self._capture(request)
+            except Exception:
+                _LOG.exception("cannot keep the shadow rules of an invocation")
         return outcome
+
+    async def _capture(self, request: RuleRequest) -> None:
+        """Keep the shadow rules and the scoped states (design 10.9)."""
+        rules = self._rules()
+        shadows = await rules.store.shadow_rules(request.agent.id)
+        if not shadows or self._shadows is None:
+            return
+        env = self._tools.executor().env
+        view = rules.engine.scoped_states(
+            request.agent, env.states, env.registry.last()
+        )
+        self._shadows.capture(request, shadows, view)
+
+    def turn_finished(
+        self, invocation_id: str, *, ok: bool, result: Any, turn_id: str | None
+    ) -> None:
+        """The agent turn of an invocation ended (the router calls it).
+
+        ``ok`` is false for a turn that failed and for a dry run. Then the
+        shadow rules do not run. It never raises and never waits.
+        """
+        if self._shadows is None:
+            return
+        try:
+            self._shadows.finish(invocation_id, ok=ok, result=result, turn_id=turn_id)
+        except Exception:
+            _LOG.exception("cannot start the shadow runs of %s", invocation_id)
 
     async def _spec(self, agent: Agent, outcome: RuleOutcome) -> RuleSpec | None:
         """The spec of the rule version that answered. Versions never change."""
@@ -299,6 +357,69 @@ class BacktestComponent:
             )
         return result
 
+    @property
+    def shadows(self) -> ShadowRunner:
+        """The running shadow runner. Raise before start."""
+        if self._shadows is None:
+            msg = "the backtest component is not running"
+            raise BacktestUnavailableError(msg)
+        return self._shadows
+
+    async def invocation_owner(self, invocation_id: str) -> str | None:
+        """The agent of an invocation, or ``None``."""
+        if self._db is None:
+            msg = "the backtest component is not running"
+            raise BacktestUnavailableError(msg)
+        return await self._db.run(lambda c: invocation_owner(c, invocation_id))
+
+    async def test_template(
+        self, agent: Agent, options: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """Render one template for ``agent`` (the ``self.test_template`` tool).
+
+        The caller checked that the agent owns the rule and the invocation.
+        Raise ``StoreError`` when the test cannot run.
+        """
+        tester = self._tester
+        if tester is None:
+            msg = "the backtest component is not running"
+            raise BacktestUnavailableError(msg)
+        kind = str(options.get("kind") or "match")
+        template = options.get("template")
+        rule_id = options.get("rule_id")
+        try:
+            spec = None
+            if rule_id is not None:
+                spec = await self._rule_spec(agent, rule_id, options.get("version"))
+                if template is None:
+                    template = rule_template(spec, kind)
+            return await tester.run(
+                agent,
+                kind=kind,
+                template=str(template or ""),
+                spec=spec,
+                invocation_id=options.get("invocation_id"),
+                variables=options.get("variables"),
+            )
+        except TemplateTestError as err:
+            raise StoreError(err.code, err.message) from err
+
+    async def _rule_spec(
+        self, agent: Agent, rule_id: str, version: int | None
+    ) -> RuleSpec:
+        store = self._rules().store
+        if version is None:
+            listed = await store.rule_stats(agent.id, rule_id)
+            if not listed or listed.get("deleted"):
+                msg = "the agent has no rule with this ID"
+                raise TemplateTestError("rule_not_found", msg)
+            version = int(listed["current_version"])
+        raw = await store.get_spec(agent.id, rule_id, version)
+        if raw is None:
+            msg = f"the rule has no version {version}"
+            raise TemplateTestError("version_not_found", msg)
+        return parse_spec(raw)
+
     async def agent(self, agent_id: str) -> Agent | None:
         """The current snapshot of a live agent, or ``None``."""
         if self._reader is None:
@@ -320,23 +441,26 @@ class BacktestComponent:
 
     # ------------------------------------------------------------ retention
 
-    async def purge(self) -> tuple[int, int]:
-        """Delete records and cases older than the retention period."""
+    async def purge(self) -> tuple[int, int, int]:
+        """Delete records, cases and shadow runs older than the retention."""
         db = self._db
         if db is None:
-            return 0, 0
+            return 0, 0, 0
         keep = self.config.keep_days
 
-        def run(conn: sqlite3.Connection) -> tuple[int, int]:
+        def run(conn: sqlite3.Connection) -> tuple[int, int, int]:
             return records.purge(conn, keep, datetime.now(UTC))
 
         try:
             found = await db.run(run)
         except Exception:
             _LOG.exception("cannot purge old invocation records")
-            return 0, 0
+            return 0, 0, 0
         if any(found):
-            _LOG.info("purged %d invocation records and %d backtest cases", *found)
+            _LOG.info(
+                "purged %d invocation records, %d backtest cases and %d shadow runs",
+                *found,
+            )
         return found
 
     async def _purge_loop(self) -> None:

@@ -1,14 +1,16 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AskAdmin } from "../../components/AskAdmin";
-import { ExplainedHeader } from "../../components/Explain";
+import { Explain, ExplainedHeader } from "../../components/Explain";
 import { Intro } from "../../components/helpText";
 import { useState } from "react";
 import { api } from "../../api/client";
 import {
   backtestsQuery,
   keys,
+  ruleCoverageQuery,
   ruleQuery,
   rulesQuery,
+  shadowRunsQuery,
   trialsQuery,
 } from "../../api/queries";
 import type { RuleDetail, RuleState } from "../../api/types";
@@ -37,6 +39,35 @@ function ruleName(spec: Record<string, unknown>, id: string): string {
   return typeof spec.name === "string" ? spec.name : id.slice(0, 8);
 }
 
+/** The share of the agent's invocations that rules answered (7 days). */
+function Coverage({ agentId }: { agentId: string }) {
+  const coverage = useQuery(ruleCoverageQuery(agentId));
+  if (coverage.error) return <ErrorMessage error={coverage.error} />;
+  if (!coverage.data) return null;
+  const data = coverage.data;
+  return (
+    <div aria-label="Rule coverage">
+      <h3>
+        Rule coverage <Explain term="rule.coverage" />
+      </h3>
+      <p>
+        Rules answered {data.answered_by_rules} of {data.invocations}{" "}
+        invocations in the last {data.days} days ({formatRate(data.share)}).
+      </p>
+      {data.by_source.length > 1 ? (
+        <ul>
+          {data.by_source.map((s) => (
+            <li key={s.source}>
+              {s.source}: {s.answered_by_rules} / {s.invocations} (
+              {formatRate(s.share)})
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
 /** The rules of one agent, in the order that the router tests them. */
 export function Rules() {
   const [agentId, setAgentId] = useAgentFilter();
@@ -56,43 +87,46 @@ export function Rules() {
       ) : rules.isError ? null : rules.data.length === 0 ? (
         <p className="muted">The agent has no rules.</p>
       ) : (
-        <TableWrap>
-          <table className="data" aria-label="Rules">
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>Rule</th>
-                <ExplainedHeader label="State" term="rule.state" />
-                <th>Version</th>
-                <th>Changed</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rules.data.map((r) => (
-                <tr key={r.id}>
-                  <td>{r.position + 1}</td>
-                  <td>
-                    <RuleLink agentId={agentId} ruleId={r.id}>
-                      {ruleName(r.spec, r.id)}
-                    </RuleLink>
-                  </td>
-                  <td>
-                    <StatusChip tone={statusTone(r.state)}>
-                      {r.state}
-                    </StatusChip>
-                  </td>
-                  <td>
-                    {r.current_version}
-                    {r.latest_version !== r.current_version
-                      ? ` (latest ${String(r.latest_version)})`
-                      : ""}
-                  </td>
-                  <td>{when(r.updated_at)}</td>
+        <>
+          <Coverage agentId={agentId} />
+          <TableWrap>
+            <table className="data" aria-label="Rules">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Rule</th>
+                  <ExplainedHeader label="State" term="rule.state" />
+                  <th>Version</th>
+                  <th>Changed</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </TableWrap>
+              </thead>
+              <tbody>
+                {rules.data.map((r) => (
+                  <tr key={r.id}>
+                    <td>{r.position + 1}</td>
+                    <td>
+                      <RuleLink agentId={agentId} ruleId={r.id}>
+                        {ruleName(r.spec, r.id)}
+                      </RuleLink>
+                    </td>
+                    <td>
+                      <StatusChip tone={statusTone(r.state)}>
+                        {r.state}
+                      </StatusChip>
+                    </td>
+                    <td>
+                      {r.current_version}
+                      {r.latest_version !== r.current_version
+                        ? ` (latest ${String(r.latest_version)})`
+                        : ""}
+                    </td>
+                    <td>{when(r.updated_at)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </TableWrap>
+        </>
       )}
     </section>
   );
@@ -163,6 +197,10 @@ function Versions({
                 label="Trial agreement"
                 term="rule.trial_agreement"
               />
+              <ExplainedHeader
+                label="Shadow agreement"
+                term="rule.shadow_agreement"
+              />
               <th />
             </tr>
           </thead>
@@ -189,6 +227,11 @@ function Versions({
                 <td>
                   {formatRate(v.trial?.agreement_rate)} ({v.trial?.agreed ?? 0}/
                   {(v.trial?.agreed ?? 0) + (v.trial?.disagreed ?? 0)})
+                </td>
+                <td>
+                  {formatRate(v.shadow?.agreement_rate)} (
+                  {v.shadow?.matches ?? 0} matches,{" "}
+                  {formatUsd(v.shadow?.cost_usd ?? 0)})
                 </td>
                 <td>
                   <button
@@ -237,6 +280,7 @@ export function RuleView({
   const rule = useQuery(ruleQuery(agentId, ruleId));
   const backtests = useQuery(backtestsQuery(agentId, ruleId));
   const trials = useQuery(trialsQuery(agentId, ruleId));
+  const shadowRuns = useQuery(shadowRunsQuery(agentId, ruleId));
   const [confirmDelete, setConfirmDelete] = useState(false);
   const refresh = () => client.invalidateQueries({ queryKey: keys.rules });
 
@@ -295,6 +339,28 @@ export function RuleView({
               }}
             >
               Turn off
+            </button>
+          )}
+          {data.state === "shadow" ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setState.mutate("active");
+              }}
+            >
+              Promote to active
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={busy}
+              title="The rule runs next to each agent turn, with no effect."
+              onClick={() => {
+                setState.mutate("shadow");
+              }}
+            >
+              Shadow
             </button>
           )}
           <button
@@ -372,6 +438,7 @@ export function RuleView({
                 <th>Version</th>
                 <ExplainedHeader label="Status" term="backtest.status" />
                 <th>Matched</th>
+                <ExplainedHeader label="Coverage" term="rule.coverage" />
                 <th>Agreed / compared</th>
                 <ExplainedHeader
                   label="Agreement"
@@ -387,6 +454,9 @@ export function RuleView({
                   <td>{b.version}</td>
                   <td title={b.error ?? undefined}>{b.status}</td>
                   <td>{b.matched}</td>
+                  <td>
+                    {formatRate(b.coverage)} ({b.matched} / {b.candidates})
+                  </td>
                   <td>
                     {b.agreed} / {b.compared}
                   </td>
@@ -430,6 +500,46 @@ export function RuleView({
                   <td>{JSON.stringify(t.rule_result)}</td>
                   <td>{JSON.stringify(t.agent_result)}</td>
                   <td>{formatUsd(t.cost_usd)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </TableWrap>
+      )}
+      <h3>Shadow runs</h3>
+      <ErrorMessage error={shadowRuns.error} />
+      {shadowRuns.isPending ? (
+        <Loading />
+      ) : shadowRuns.isError ? null : shadowRuns.data.length === 0 ? (
+        <EmptyState>No shadow runs.</EmptyState>
+      ) : (
+        <TableWrap>
+          <table className="data" aria-label="Shadow runs">
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Version</th>
+                <th>Status</th>
+                <th>Rule result</th>
+                <th>Agent result</th>
+                <th>Writes (not sent)</th>
+                <th>Cost</th>
+              </tr>
+            </thead>
+            <tbody>
+              {shadowRuns.data.map((r) => (
+                <tr key={r.id}>
+                  <td>
+                    <InvocationLink invocationId={r.invocation_id}>
+                      {when(r.created_at)}
+                    </InvocationLink>
+                  </td>
+                  <td>{r.version}</td>
+                  <td title={r.detail ?? undefined}>{r.status}</td>
+                  <td>{JSON.stringify(r.rule_result)}</td>
+                  <td>{JSON.stringify(r.agent_result)}</td>
+                  <td>{r.writes.length}</td>
+                  <td>{formatUsd(r.cost_usd)}</td>
                 </tr>
               ))}
             </tbody>

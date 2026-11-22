@@ -270,6 +270,22 @@ class SchedulerStateStore:
         """Run a backtest of one of the agent's rules (task-14)."""
         return await self._rules().backtest_rule(agent, rule_id, options)
 
+    async def set_rule_state(
+        self, agent_id: str, rule_id: str, state: Any, *, guard: Any = None
+    ) -> dict[str, Any]:
+        """Set the state of one of the agent's rules (task-42)."""
+        return await self._rules().set_rule_state(agent_id, rule_id, state, guard=guard)
+
+    async def invocation_owner(self, invocation_id: str) -> str | None:
+        """The agent of an invocation (task-42)."""
+        return await self._rules().invocation_owner(invocation_id)
+
+    async def test_template(
+        self, agent: Any, options: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """Render one rule template for the agent (task-42)."""
+        return await self._rules().test_template(agent, options)
+
 
 class SchedulerComponent:
     """Runs schedules, reviews and subscriptions (design sections 12, 14).

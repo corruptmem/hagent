@@ -1,6 +1,6 @@
 import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 import { api } from "./client";
-import type { InvocationFilters } from "./types";
+import type { InvocationFilters, SortOrder, WorkspaceSort } from "./types";
 
 export const keys = {
   agents: ["agents"] as const,
@@ -8,6 +8,10 @@ export const keys = {
   workspaces: ["workspaces"] as const,
   sandbox: ["sandbox"] as const,
   workspace: (id: string) => ["workspaces", id] as const,
+  workspaceFolder: (id: string, path: string, sort: string, order: string) =>
+    ["workspaces", id, "folder", path, sort, order] as const,
+  workspaceFile: (id: string, path: string) =>
+    ["workspaces", id, "file", path] as const,
   versions: (id: string) => ["agents", id, "versions"] as const,
   version: (id: string, version: number) =>
     ["agents", id, "versions", version] as const,
@@ -75,6 +79,48 @@ export const workspaceQuery = (id: string) =>
   queryOptions({
     queryKey: keys.workspace(id),
     queryFn: () => api.getWorkspace(id),
+  });
+
+/** The page size of a workspace folder. */
+export const WORKSPACE_PAGE = 200;
+/** The first part of a file preview, then each "load more" part. */
+export const PREVIEW_FIRST_BYTES = 65_536;
+export const PREVIEW_MORE_BYTES = 262_144;
+
+/** The pages of one workspace folder. The keys stay below "workspaces",
+ * so the change events refresh them. */
+export const workspaceFolderQuery = (
+  id: string,
+  path: string,
+  sort: WorkspaceSort,
+  order: SortOrder,
+) =>
+  infiniteQueryOptions({
+    queryKey: keys.workspaceFolder(id, path, sort, order),
+    queryFn: ({ pageParam }) =>
+      api.getWorkspaceFolder(id, path, {
+        sort,
+        order,
+        offset: pageParam,
+        limit: WORKSPACE_PAGE,
+      }),
+    initialPageParam: 0,
+    getNextPageParam: (last) => last.next_offset ?? undefined,
+  });
+
+/** The loaded parts of one workspace file, from the start. */
+export const workspaceFileQuery = (id: string, path: string) =>
+  infiniteQueryOptions({
+    queryKey: keys.workspaceFile(id, path),
+    queryFn: ({ pageParam }) =>
+      api.readWorkspaceFile(
+        id,
+        path,
+        pageParam,
+        pageParam === 0 ? PREVIEW_FIRST_BYTES : PREVIEW_MORE_BYTES,
+      ),
+    initialPageParam: 0,
+    getNextPageParam: (last) => last.next_offset ?? undefined,
   });
 
 export const versionsQuery = (id: string) =>
@@ -232,6 +278,18 @@ export const trialsQuery = (agentId: string, ruleId: string) =>
   queryOptions({
     queryKey: [...keys.rule(agentId, ruleId), "trials"],
     queryFn: () => api.listTrials(agentId, ruleId),
+  });
+
+export const shadowRunsQuery = (agentId: string, ruleId: string) =>
+  queryOptions({
+    queryKey: [...keys.rule(agentId, ruleId), "shadow-runs"],
+    queryFn: () => api.listShadowRuns(agentId, ruleId),
+  });
+
+export const ruleCoverageQuery = (agentId: string, days = 7) =>
+  queryOptions({
+    queryKey: [...keys.agentRules(agentId), "coverage", days],
+    queryFn: () => api.getRuleCoverage(agentId, days),
   });
 
 export const approvalsQuery = (status: string, agentId = "") =>

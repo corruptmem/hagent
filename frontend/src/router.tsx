@@ -115,13 +115,44 @@ const agentChatRoute = createRoute({
   },
 });
 
-// The analysis workspace of the agent (task-35).
+// The analysis workspace of the agent (task-35) as a file explorer
+// (task-45). `path` is the open folder and `file` the selected file.
+// A hand-written URL can give a number ("?path=2026"), so take that too.
+function searchText(value: unknown): string | undefined {
+  if (typeof value === "number") return String(value);
+  return typeof value === "string" && value ? value : undefined;
+}
+
 const agentWorkspaceRoute = createRoute({
   getParentRoute: () => agentRoute,
   path: "/workspace",
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { path?: string; file?: string } => {
+    const result: { path?: string; file?: string } = {};
+    const path = searchText(search.path);
+    const file = searchText(search.file);
+    if (path) result.path = path;
+    if (file) result.file = file;
+    return result;
+  },
   component: function AgentWorkspacePage() {
     const { agentId } = agentWorkspaceRoute.useParams();
-    return <Workspace agentId={agentId} />;
+    const search = agentWorkspaceRoute.useSearch();
+    const navigate = agentWorkspaceRoute.useNavigate();
+    return (
+      <Workspace
+        agentId={agentId}
+        path={searchText(search.path) ?? ""}
+        file={searchText(search.file) ?? null}
+        onOpen={(place) => {
+          const next: { path?: string; file?: string } = {};
+          if (place.path) next.path = place.path;
+          if (place.file) next.file = place.file;
+          void navigate({ search: next });
+        }}
+      />
+    );
   },
 });
 

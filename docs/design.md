@@ -771,7 +771,7 @@ an agent answer repeated invocations at low or zero cost.
 
 | Part | Content |
 |---|---|
-| State | `draft`, `active` or `off`. Only active rules answer invocations. A new version starts as `draft` (section 10.7). |
+| State | `draft`, `active`, `shadow` or `off`. Only active rules answer invocations. A shadow rule runs next to the agent turn, with no effect (section 10.9). A new version starts as `draft` (section 10.7). |
 | Order | The position of the rule in the agent's list. The router tests rules in this order. |
 | Match | A template that returns true when the rule applies. It can test the source, the inputs, the caller data and the context. |
 | Context | Optional data that the runtime collects before the action runs (section 10.5). |
@@ -870,6 +870,17 @@ The runtime records, for each version of each rule:
 - Cost.
 - Backtest results (section 10.7).
 - Trial agreement, if trial is on.
+- Shadow runs: matches, agreement rate and cost (section 10.9).
+
+The live counters count real answers only. Backtests, trials and shadow
+runs never change them.
+
+`memory.rule_stats` without a rule ID returns the rule coverage of the
+agent over a period (7 days by default): the share of its invocations that
+rules answered. The count includes each invocation that ran, that is not a
+dry run, and whose source a rule can answer (not review, Assist, chat or
+test). The result splits the count by source, so that scheduled
+invocations (source `schedule`) show on their own, and by rule.
 
 Agents read these statistics with the `memory` tools. hagent does not
 promote, demote or delete rules by itself. The agent does this, usually in a
@@ -920,8 +931,30 @@ answers live invocations.
    agreement template.
 4. It stores the agreement rate and the cost in the rule statistics.
 
+The backtest also reports its coverage:
+
+- **Considered**: the past invocations that the backtest tested.
+- **Matched**: the cases where the match template returned true.
+- **Answered**: the matched cases where the rule gave a result. A case
+  that declined or failed is not answered.
+- **Coverage**: matched cases divided by considered cases.
+
+For the first 10 cases with no match, the backtest keeps what the match
+template saw: the source, the inputs, the caller data, the context (always
+empty at the match step), and the states of the entities that the template
+names as constants. The states come from the scoped view, so an entity
+outside the scope shows as missing. `self.backtest_rule` gives the agent
+up to 5 of these cases. With them, the agent can see why a rule matched no
+case, for example a match template that needs too many conditions at once.
+
 A new rule version starts in the state `draft`. The agent runs a backtest,
-reads the result, and then activates the rule or changes it. A backtest of a
+reads the result, and then changes the rule, sets it to `shadow` (section
+10.9), or activates it. The usual path to `active` is from `shadow`. State
+changes:
+
+- Each state to `shadow` or `off`: the agent or the user.
+- `shadow` or `off` to `active`: the agent or the user.
+- `draft` to `active`: the agent only, after a backtest. A backtest of a
 template rule costs nothing. A backtest of a decision rule costs one decision
 request for each past invocation, so the agent can limit the number of
 invocations that it tests. A backtest of a python rule costs no provider
@@ -999,6 +1032,90 @@ not count towards `runs_per_turn`. All other sandbox parts apply: the
 rlimits, the seccomp filter, the network namespace, the quota watch and
 the disk guard. The script cannot reach HA, because the sandbox has no
 network.
+
+### 10.9 Simulation loop
+
+An agent must be able to test a rule before the rule affects the house. A
+draft rule never runs, and an active rule acts for real. The simulation
+loop fills the gap. The agent uses it in review turns:
+
+1. **Draft**: the agent creates or changes the rule with `self.create` or
+   `self.update`. The new version starts as `draft`.
+2. **Backtest with coverage**: `self.backtest_rule` replays past
+   invocations (section 10.7). The agent reads the coverage and the
+   unmatched cases.
+3. **Template test**: `self.test_template` renders one template of the
+   rule, or a template text, in the rule template sandbox. The input is
+   the current states, or one recorded past invocation of the agent, as a
+   backtest replays it. The tool returns the rendered value or the error,
+   the variables that it used, and the states of the entities that the
+   template names. It writes nothing and calls no other tool. It uses the
+   scoped view of the agent. The template has at most 10,000 characters,
+   the render has the time limit of the rule templates, and the answer
+   holds at most 4,000 characters of text.
+4. **Shadow**: `self.set_rule_state` with `shadow`. The rule runs on live
+   invocations, compares its result with the agent turn, and has no
+   effect.
+5. **Active**: `self.set_rule_state` with `active` promotes the rule. It
+   then answers invocations.
+
+A change with `self.update` adds a version in the state `draft`, also for a
+shadow rule. The shadow runs then stop until the agent sets the new version
+to `shadow` again. Statistics belong to one version (section 10.6).
+
+**Shadow state.** A shadow rule never answers and never writes. The rules:
+
+- The rule stage tests active rules only, in order. The first match
+  answers. Shadow rules never stop or change this search.
+- A shadow rule runs only when no active rule answered and an agent turn
+  answered the invocation. Only then is there an agent result to compare.
+  A dry-run invocation and a failed turn start no shadow run.
+- Each shadow rule runs on its own. Every shadow rule that matches gets a
+  run. An agent can have at most 10 shadow rules: an 11th one is refused
+  with `too_many_shadow_rules`.
+- Before the run, the runtime reads the rule again. If the rule left the
+  state `shadow` or has a new current version, the run does not start: the
+  copy of the states belongs to the old version.
+- The rule stage keeps a copy of the scoped states of the invocation. The
+  shadow run starts after the turn, in its own task, so the caller never
+  waits for it. It uses the copy, so it sees the states that the turn saw
+  at its start, not the states after the writes of the turn.
+- The run uses the dry-run evaluator of the backtests (section 10.7) with
+  the input values, the caller data, and the context and decision answers
+  that the invocation record holds. `now()` is the time of the
+  invocation. Context items follow the replay rules of a backtest. An
+  `action_response` item without a recorded value or the same call in the
+  turn makes the run `skipped`.
+- The evaluator checks each write against the scope and the approval
+  rules, and records it in the run. It never sends a write to HA and writes
+  no audit row. The rule result never reaches the caller.
+- The run compares the rule result with the turn result through the
+  agreement template, and records one row: `agreed`, `disagreed`,
+  `declined`, `error`, `skipped`, `budget` or `cancelled`. A run with no
+  match records nothing. A run that the app stops before the match
+  records nothing.
+- The row keeps at most 4,000 characters of each result and of the writes.
+  Each rule version keeps its newest 500 rows. The retention purge deletes
+  rows older than the record retention (30 days by default). A deleted
+  agent loses its shadow runs.
+- Cost: a template rule costs nothing. A decision rule can send one
+  decision request for each run, and a python rule starts one sandbox run.
+  The match costs nothing, so it runs first. After a match, and before
+  such a run, the runtime reads the budget. When the agent budget
+  or the installation budget is spent, the run ends with `budget`. The
+  provider calls of a run carry the run ID, so its cost is exact and
+  counts towards the agent budget.
+- One shadow run at a time runs for each rule. A match during a run of the
+  same rule gets no run. At most 2 python shadow runs run at a time in the
+  app.
+- Backtests, shadow runs and template tests render in the render pool
+  under their own owner key, not the key of the live rules of the agent.
+  So a simulation never takes the render slots of a live rule.
+- The manage tools can set a rule to `shadow` too
+  (`manage.set_agent_item_enabled` with `rule_state`).
+
+The rule statistics, `memory.rule_stats` and the management UI show, for
+each version, the shadow matches, the agreement rate and the cost.
 
 ## 11. Outputs and results
 

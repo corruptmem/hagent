@@ -697,7 +697,7 @@ export const INTROS = {
       "Rules are fast paths that this agent writes. A rule answers an invocation without an agent turn. The list shows them in the order that the router tests them.",
   },
   rule: {
-    all: "One rule with its versions, statistics, backtests and trials. Turn the rule off or on, delete it, or roll it back to an earlier version.",
+    all: "One rule with its versions, statistics, backtests, trials and shadow runs. Turn the rule off or on, put it in shadow (it runs next to the agent turn with no effect), delete it, or roll it back to an earlier version.",
   },
   schedules: {
     all: "The timers, cron schedules and event subscriptions that the agents set, and when each one last ran. The review schedule of each agent is here too.",
@@ -728,7 +728,7 @@ export const INTROS = {
     all: "One approval request with its answers. An approver can accept or reject it while it is pending.",
   },
   workspace: {
-    all: "The private folder of this agent for data files. Tools write CSV and JSON files here when the agent gives an output file, and the agent can copy, read and delete them. Delete a file, or clear the whole workspace. The app asks HA backups to leave the workspace out, so save a file that you must keep to a knowledge store.",
+    all: "The private folder of this agent for data files. Tools write CSV and JSON files here when the agent gives an output file, and the agent can copy, read and delete them. Open a folder in the tree or the table. Select a file to see a preview. Download, copy the path or delete a file, or clear the whole workspace. The app asks HA backups to leave the workspace out, so save a file that you must keep to a knowledge store.",
   },
   settings: {
     all: "The settings of the whole installation. A changed setting shows the Modified mark and a reset action. The settings history records each change, and Undo returns to an earlier state.",
@@ -754,6 +754,22 @@ export const TERMS = {
   "workspace.quota": {
     name: "Quota",
     text: "The most data that the workspace can hold. It comes from the definition of the agent, or else from the default workspace quota of the settings. A tool write that would pass it fails and writes nothing.",
+  },
+  "workspace.size": {
+    name: "Size",
+    text: "For a file: its size. For a folder: the total size of the files in it at all depths, and the number of entries in it. Select a column name to sort by that column. Select it again to reverse the order. Folders always come first.",
+  },
+  "workspace.entries": {
+    name: "Entries",
+    text: "The number of files and folders in the whole workspace. A write that would pass the entry limit of the settings fails and writes nothing.",
+  },
+  "workspace.turns": {
+    name: "Tool results",
+    text: "The app writes the full result of a large tool call to tool-results/<turn ID>/. Each folder holds the results of one agent turn. The date is the time of the last write in the folder. The app deletes old turn folders after the retention days of the definition or the settings.",
+  },
+  "workspace.preview": {
+    name: "Preview",
+    text: "The preview shows text files, and formats Markdown, JSON and CSV files. Plain text shows the file as it is. JSON shows folding nodes, CSV shows a table with at most 500 rows. A large file loads in parts: Load more adds the next part. JSON formatting needs the whole file. A binary file shows its size and type only: download it to open it. Download saves the file. The browser never opens it as a page. Copy path copies the workspace path, for example to give it to the agent in the chat.",
   },
   "invocation.source": {
     name: "Source",
@@ -813,7 +829,7 @@ export const TERMS = {
   },
   "rule.state": {
     name: "State",
-    text: "draft: a new version that does not answer invocations yet. The agent runs a backtest first. active: the rule answers invocations. off: the rule does not answer.",
+    text: "draft: a new version that does not answer invocations yet. The agent runs a backtest first. shadow: the rule runs next to each agent turn and the app compares the two results, but the rule never answers and never writes. active: the rule answers invocations. off: the rule does not answer.",
   },
   "rule.answered": {
     name: "Answered",
@@ -826,6 +842,14 @@ export const TERMS = {
   "rule.trial_agreement": {
     name: "Trial agreement",
     text: "In a trial, the app also runs an agent turn on a sample of live matches. It compares that result with the rule result. The trial agent turn writes nothing. The agreement is the part of the compared results that agreed.",
+  },
+  "rule.shadow_agreement": {
+    name: "Shadow agreement",
+    text: "A shadow rule runs on live invocations next to the agent turn. It never answers and never writes. The app compares the rule result with the turn result through the agreement template. The agreement is the part of the compared results that agreed. Matches counts each shadow run where the match template returned true.",
+  },
+  "rule.coverage": {
+    name: "Coverage",
+    text: "The part of the invocations that the rule matched. In a backtest: matched cases divided by the past invocations that it considered. For the agent: the invocations that rules answered divided by the invocations that a rule can answer (not review, Assist, chat or test invocations, and not dry runs).",
   },
   "backtest.status": {
     name: "Status",
@@ -895,6 +919,37 @@ export const NOTES = {
     "Delete every file and folder in the workspace of this agent? This cannot be undone.",
   workspaceDelete: (path: string) =>
     `Delete ${path} from the workspace? A folder goes with all its content. This cannot be undone.`,
+  workspaceEmptyFolder: "This folder is empty.",
+  workspaceShown: (shown: string) =>
+    `The table shows ${shown} entries. Load more shows the next entries.`,
+  workspaceNoFile: "Select a file to see a preview.",
+  workspaceBinary:
+    "The file is binary, so the preview cannot show it. Download it to open it.",
+  workspacePartial: (shown: string) =>
+    `The preview shows the first ${shown} of the file.`,
+  workspaceJsonPartial:
+    "JSON formatting needs the whole file. Load more, or use plain text.",
+  workspaceJsonInvalid:
+    "The file is not valid JSON, so the preview shows plain text.",
+  workspaceCsvCap: (rows: string) =>
+    `The table shows the first ${rows} rows. Use plain text or download the file to see all rows.`,
+  workspaceCopied: (path: string) => `Copied ${path}.`,
+  workspaceCopyFailed:
+    "The browser does not let the app copy. Select the path below and copy it.",
+  workspaceMarkdownLarge:
+    "The file is too large to format as Markdown, so the preview shows plain text.",
+  workspaceCsvWide: (columns: string) =>
+    `The table shows the first ${columns} columns of each row.`,
+  workspaceListingCapped: (limit: string) =>
+    `This folder has more entries than the entry limit. The table shows only the first ${limit} entries that the app found, in no fixed order.`,
+  workspaceTotalsPartial:
+    "The workspace has more entries than the entry limit, so the folder sizes and entry counts are the least values.",
+  workspaceUsagePartial:
+    "The workspace has more entries than the entry limit, so the space in use is the least value. Delete files or clear the workspace.",
+  workspaceNotAddressable: (name: string) =>
+    `The app cannot open or delete ${name}: the name has characters that a workspace path does not permit, or the path is too deep. Clear the workspace, or let the agent remove it in the sandbox.`,
+  workspaceTreeMore:
+    "This folder has more sub-folders. Open the folder to see all of them.",
   chatComposer:
     "The agent answers with its own tools and scopes. A call that needs approval waits here for an approver. Enter starts a new line. Ctrl+Enter (Cmd+Enter on a Mac) sends.",
   chatJump:
