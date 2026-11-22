@@ -600,7 +600,7 @@ export const INTROS = {
     all: "One approval request with its answers. An approver can accept or reject it while it is pending.",
   },
   workspace: {
-    all: "The private folder of this agent for data files. Tools write CSV and JSON files here when the agent gives an output file, and the agent can copy, read and delete them. Delete a file, or clear the whole workspace. HA backups do not hold the workspace.",
+    all: "The private folder of this agent for data files. Tools write CSV and JSON files here when the agent gives an output file, and the agent can copy, read and delete them. Delete a file, or clear the whole workspace. The app asks HA backups to leave the workspace out, so save a file that you must keep to a knowledge store.",
   },
   settings: {
     all: "The settings of the whole installation. A changed setting shows the Modified mark and a reset action. The settings history records each change, and Undo returns to an earlier state.",

@@ -228,6 +228,7 @@ API keys. An agent with the `manage` group can change the other settings.
 | Review schedule | When the agent receives a review invocation. The default is daily (section 14). |
 | Review prompt | Optional. The request text of each review turn of this agent (section 14). |
 | Summary instructions | Optional. The instructions of the summary model for this agent (section 13.1). |
+| Workspace quota | Optional. The most data that the analysis workspace of the agent can hold. Not set: the default quota of the settings (section 13.5). |
 
 **Prompt levels.** The review prompt and the summary instructions each have
 three levels. The agent definition is the first level. The installation
@@ -302,6 +303,7 @@ agent.
 - The HA users who can approve tool calls (section 8).
 - The review prompt and the summary instructions for all agents (sections
   13.1 and 14). A field that is not set shows the built-in default.
+- The default quota of the agent workspaces (section 13.5).
 
 ### 7.3 Built-in admin agent
 
@@ -1420,8 +1422,9 @@ reset of the agent keeps the workspace. The management UI shows the files
 of each agent with size, and can delete one entry or clear the workspace.
 
 **Backups.** The app uses a cold backup. The workspaces hold derived data,
-and they can be large, so the backup leaves them out (`backup_exclude` in
-the app configuration). An agent that must keep a result saves it to a
+and they can be large. So the app configuration asks the HA backup to leave
+them out (`backup_exclude`). The exact pattern rules of the Supervisor are
+not confirmed yet: check a backup of a test installation. An agent that must keep a result saves it to a
 knowledge store, which is in the database and in the backup.
 
 ## 14. Review

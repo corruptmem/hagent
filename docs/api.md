@@ -838,9 +838,9 @@ Terms:
   with `workspace_quota` and writes nothing.
 
 The app deletes the workspace when the agent is deleted. At start, it also
-deletes the workspace of each agent that no longer exists. The HA backup of
-the app does not hold the workspaces (`backup_exclude` in the app
-configuration). To keep a file, an agent saves it to a knowledge store
+deletes the workspace of each agent that no longer exists. The app
+configuration asks the HA backup to leave the workspaces out
+(`backup_exclude`). To keep a file, an agent saves it to a knowledge store
 with `workspace.save_to_store`.
 
 ### List the workspace
