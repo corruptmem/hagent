@@ -20,11 +20,13 @@ from hagent_app.agents import Agent
 from hagent_app.http import HttpServer
 from hagent_app.providers.errors import BudgetExceededError
 from hagent_app.tools import ToolContext
+from helpers.sandbox import SandboxSource, probe_or_skip
 from helpers.wait import wait_until
 from test_backtest import (
     AGREE_WITHIN_ONE,
     DECISION,
     FLOW,
+    PY_SANDBOX,
     TEMP,
     YES_NO,
     Env,
@@ -47,6 +49,13 @@ WRITE_FLOW = [
 @pytest.fixture
 async def env(tmp_path: Path) -> AsyncIterator[Env]:
     async with _start(tmp_path) as value:
+        yield value
+
+
+@pytest.fixture
+async def py_env(tmp_path: Path) -> AsyncIterator[Env]:
+    sandbox = await probe_or_skip(tmp_path / "sandbox")
+    async with _start(tmp_path, SandboxSource(sandbox)) as value:
         yield value
 
 
@@ -358,6 +367,26 @@ async def test_a_promoted_shadow_rule_answers(env: Env) -> None:
     await _set_state(env, agent, rule_id, "active")
     result = await env.invoke(agent)
     assert (result.path, result.result) == ("rule", 7)
+
+
+async def test_a_python_shadow_run_never_writes(py_env: Env) -> None:
+    env = py_env
+    agent = await env.agent(**PY_SANDBOX)
+    rule_id = await env.rule(
+        agent,
+        action={"type": "python", "script": "print(40)"},
+        writes=WRITE_FLOW,
+    )
+    await _set_state(env, agent, rule_id, "shadow")
+    env.turns.answer = _const(40)
+    env.h.ha.commands.clear()
+    result = await env.invoke(agent)
+    assert (result.path, result.result) == ("agent_turn", 40)
+    await wait_until(lambda: not env.backtest.shadows.tasks, limit=30)
+    [row] = await _shadow_rows(env)
+    assert row["status"] == "agreed", row["detail"]
+    assert "input_number.set_value" in row["writes"]
+    assert env.h.ha.commands_of("call_service") == []
 
 
 async def test_a_decision_shadow_run_counts_its_cost(env: Env) -> None:
