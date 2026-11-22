@@ -41,8 +41,16 @@ function adminApi(
     if (call.method === "GET" && call.path === `/api/agents/${ADMIN_ID}`) {
       return { status: 200, body: admin };
     }
-    if (call.path.startsWith(`/api/agents/${ADMIN_ID}/chat/conversations`)) {
-      return { status: 200, body: { conversations: [] } };
+    if (call.path.startsWith(`/api/agents/${ADMIN_ID}/chat/timeline`)) {
+      return {
+        status: 200,
+        body: {
+          agent_id: ADMIN_ID,
+          agent_enabled: true,
+          next_cursor: null,
+          entries: [],
+        },
+      };
     }
     return undefined;
   });

@@ -5,7 +5,7 @@ import { ADMIN } from "../help";
 import { aboutValue, findAdmin, type About } from "./about";
 
 /**
- * "Ask the admin agent": a link that opens a new chat with the admin agent,
+ * "Ask the admin agent": a link that opens the chat with the admin agent,
  * with the item as the start of the message. It shows nothing when there
  * is no live admin agent, or when the item is the admin agent itself.
  */

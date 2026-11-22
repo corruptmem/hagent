@@ -3,21 +3,38 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   ChatApproval,
-  ChatConversation,
+  ChatEntry,
+  ChatEpochMarker,
   ChatMessage,
   CompactResult,
 } from "../api/types";
 import { AGENT_ID, fakeApi, makeAgent, type Call } from "../test/fakeApi";
 import { renderApp } from "../test/render";
 
-const CONV = "c".repeat(32);
+const CURSOR = "17";
+
+/** The top-level entries of the timeline, oldest first. */
+function timelineItems(): HTMLElement[] {
+  const thread = screen.getByRole("region", { name: "Chat" });
+  const list = thread.querySelector("ol.chat-messages");
+  return Array.from(list?.children ?? []) as HTMLElement[];
+}
+
+/** One item of a list. Fails the test when it is missing. */
+function at(items: HTMLElement[], index: number): HTMLElement {
+  const item = items.at(index);
+  if (!item) throw new Error(`no item ${String(index)}`);
+  return item;
+}
 const INV = "d".repeat(32);
 const APPROVAL = "e".repeat(32);
 const CHAT = `/api/agents/${AGENT_ID}/chat`;
 
 function message(change: Partial<ChatMessage> = {}): ChatMessage {
   return {
+    type: "turn",
     invocation_id: INV,
+    source: "chat",
     text: "Is the lamp on?",
     created_at: "2026-11-21T10:00:00+00:00",
     finished_at: "2026-11-21T10:00:05+00:00",
@@ -62,19 +79,26 @@ function approval(change: Partial<ChatApproval> = {}): ChatApproval {
   };
 }
 
-const CONVERSATIONS: ChatConversation[] = [
-  {
-    id: CONV,
-    title: "Is the lamp on?",
-    started_at: "2026-11-21T10:00:00+00:00",
-    last_at: "2026-11-21T10:00:00+00:00",
-    messages: 1,
-    cost_usd: 0.0012,
-  },
-];
+function epoch(change: Partial<ChatEpochMarker> = {}): ChatEpochMarker {
+  return {
+    type: "epoch",
+    epoch: 2,
+    created_at: "2026-11-21T09:00:00+00:00",
+    anchor: "2026-11-21T09:00:00+00:00",
+    reasons: ["manual"],
+    summary: "The person asked about the hall.",
+    model: "openai/summary",
+    summary_error: null,
+    trace_invocation_id: null,
+    ...change,
+  };
+}
 
 interface Options {
-  messages?: ChatMessage[];
+  /** The newest page, newest first. */
+  messages?: ChatEntry[];
+  /** The next (older) page, if any, newest first. */
+  older?: ChatEntry[];
   canAnswer?: boolean;
   enabled?: boolean;
   extra?: (call: Call) => { status: number; body: unknown } | undefined;
@@ -82,6 +106,7 @@ interface Options {
 
 function chatApi({
   messages = [message()],
+  older,
   canAnswer = true,
   enabled = true,
   extra,
@@ -93,22 +118,20 @@ function chatApi({
     const ok = (body: unknown, status = 200) => ({ status, body });
     if (call.method === "GET" && path === `/api/agents/${AGENT_ID}`)
       return ok(makeAgent({ enabled }));
-    if (call.method === "GET" && path === `${CHAT}/conversations`)
-      return ok({ conversations: CONVERSATIONS });
-    if (call.method === "POST" && path === `${CHAT}/conversations`)
-      return ok({ id: CONV, messages: [] }, 201);
-    if (call.method === "GET" && path === `${CHAT}/conversations/${CONV}`)
-      return ok({
-        id: CONV,
-        agent_id: AGENT_ID,
-        agent_enabled: enabled,
-        messages,
-      });
-    if (
-      call.method === "POST" &&
-      path === `${CHAT}/conversations/${CONV}/messages`
-    )
-      return ok({ invocation_id: INV, conversation_id: CONV }, 202);
+    if (call.method === "GET" && path === `${CHAT}/timeline`) {
+      const page = (entries: ChatEntry[], next: string | null) =>
+        ok({
+          agent_id: AGENT_ID,
+          agent_enabled: enabled,
+          next_cursor: next,
+          entries,
+        });
+      return call.path.includes(`before=${CURSOR}`)
+        ? page(older ?? [], null)
+        : page(messages, older ? CURSOR : null);
+    }
+    if (call.method === "POST" && path === `${CHAT}/messages`)
+      return ok({ invocation_id: INV }, 202);
     if (path === "/api/approvals")
       return ok({ approvals: [], can_answer: canAnswer });
     return undefined;
@@ -120,21 +143,26 @@ afterEach(() => {
 });
 
 describe("Chat", () => {
-  it("is a tab of the agent view", async () => {
+  it("is a tab of the agent view with one chat", async () => {
     chatApi();
     renderApp(`/agents/${AGENT_ID}`);
     const tab = await screen.findByRole("link", { name: "Chat" });
     await userEvent.click(tab);
+    expect(await screen.findByText("The lamp is off.")).toBeInTheDocument();
+    // There is one chat: no conversation list, no new-conversation control.
     expect(
-      await screen.findByRole("button", { name: "New conversation" }),
-    ).toBeInTheDocument();
+      screen.queryByRole("button", { name: "New conversation" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("navigation", { name: "Conversations" }),
+    ).not.toBeInTheDocument();
   });
 
   it("shows the reply, the tool calls, the cost and the trace link", async () => {
     chatApi();
-    renderApp(`/agents/${AGENT_ID}/chat?c=${CONV}`);
+    renderApp(`/agents/${AGENT_ID}/chat`);
     expect(await screen.findByText("The lamp is off.")).toBeInTheDocument();
-    const thread = screen.getByRole("region", { name: "Conversation" });
+    const thread = screen.getByRole("region", { name: "Chat" });
     expect(within(thread).getByText("Is the lamp on?")).toBeInTheDocument();
     expect(within(thread).getByText("Done")).toBeInTheDocument();
     expect(within(thread).getByText("$0.0012")).toBeInTheDocument();
@@ -145,14 +173,84 @@ describe("Chat", () => {
       "href",
       `/agents/${AGENT_ID}/invocations/${INV}`,
     );
-    // The conversation list marks the open conversation.
-    const list = screen.getByRole("navigation", { name: "Conversations" });
-    expect(
-      within(list).getByRole("button", { name: /Is the lamp on/ }),
-    ).toHaveAttribute("aria-current", "true");
   });
 
-  it("starts a conversation with the first message", async () => {
+  it("shows other sources collapsed and epoch markers in time order", async () => {
+    const auto = "a".repeat(32);
+    chatApi({
+      messages: [
+        message({ text: "Newest question", reply: "Newest reply" }),
+        message({
+          invocation_id: auto,
+          source: "invoke",
+          text: null,
+          reply: { brightness: 40 },
+          created_at: "2026-11-21T09:30:00+00:00",
+          cost_usd: 0.002,
+          tool_calls: [],
+        }),
+        epoch({ trace_invocation_id: auto }),
+      ],
+    });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    expect(await screen.findByText("Newest reply")).toBeInTheDocument();
+    const items = timelineItems();
+    // Oldest first: the epoch marker, the automation, the chat message.
+    expect(at(items, 0)).toHaveTextContent("Epoch 2 started");
+    expect(at(items, 0)).toHaveTextContent("Compact now");
+    expect(at(items, 1)).toHaveTextContent("invoke");
+    expect(at(items, -1)).toHaveTextContent("Newest question");
+    // The automation entry is collapsed: its reply is not visible.
+    const autoEntry = at(items, 1);
+    const details = autoEntry.querySelector("details");
+    expect(details).not.toHaveAttribute("open");
+    expect(within(autoEntry).getByText("Done")).toBeInTheDocument();
+    expect(within(autoEntry).getByText("$0.0020")).toBeInTheDocument();
+    expect(
+      within(autoEntry).getByRole("link", { name: "Trace", hidden: true }),
+    ).toHaveAttribute("href", `/agents/${AGENT_ID}/invocations/${auto}`);
+    // The epoch marker links its trace and holds its summary.
+    expect(
+      within(at(items, 0)).getByRole("link", { name: "Trace" }),
+    ).toHaveAttribute("href", `/agents/${AGENT_ID}/invocations/${auto}`);
+    await userEvent.click(within(at(items, 0)).getByText(/^Summary/));
+    expect(
+      within(at(items, 0)).getByText("The person asked about the hall."),
+    ).toBeVisible();
+  });
+
+  it("loads older entries with the cursor", async () => {
+    const { calls } = chatApi({
+      older: [
+        message({
+          invocation_id: "b".repeat(32),
+          text: "Old question",
+          reply: "Old reply",
+          created_at: "2026-11-20T10:00:00+00:00",
+        }),
+      ],
+    });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    expect(await screen.findByText("The lamp is off.")).toBeInTheDocument();
+    expect(screen.queryByText("Old reply")).not.toBeInTheDocument();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Load older entries" }),
+    );
+    expect(await screen.findByText("Old reply")).toBeInTheDocument();
+    expect(
+      calls.some((c) => c.path === `${CHAT}/timeline?before=${CURSOR}`),
+    ).toBe(true);
+    // The oldest page has no cursor, so the button goes.
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "Load older entries" }),
+      ).not.toBeInTheDocument();
+    });
+    const items = timelineItems();
+    expect(at(items, 0)).toHaveTextContent("Old question");
+  });
+
+  it("sends a message to the one chat", async () => {
     const { calls } = chatApi();
     const { router } = renderApp(`/agents/${AGENT_ID}/chat`);
     const box = await screen.findByLabelText("Message");
@@ -160,23 +258,15 @@ describe("Chat", () => {
     await userEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() => {
       expect(
-        calls.some(
-          (c) =>
-            c.method === "POST" &&
-            c.path === `${CHAT}/conversations/${CONV}/messages`,
-        ),
+        calls.some((c) => c.method === "POST" && c.path === `${CHAT}/messages`),
       ).toBe(true);
     });
     const post = calls.find((c) => c.path.endsWith("/messages"));
     expect(post?.body).toEqual({ text: "Turn on the lamp" });
-    expect(
-      calls.some(
-        (c) => c.method === "POST" && c.path === `${CHAT}/conversations`,
-      ),
-    ).toBe(true);
     await waitFor(() => {
-      expect(router.state.location.search).toEqual({ c: CONV });
+      expect(box).toHaveValue("");
     });
+    expect(router.state.location.search).toEqual({});
   });
 
   it.each([
@@ -203,7 +293,7 @@ describe("Chat", () => {
         }),
       ],
     });
-    renderApp(`/agents/${AGENT_ID}/chat?c=${CONV}`);
+    renderApp(`/agents/${AGENT_ID}/chat`);
     expect(await screen.findByText(label)).toBeInTheDocument();
     if (status === "failed") {
       expect(screen.getByText(/the model broke/)).toBeInTheDocument();
@@ -230,7 +320,7 @@ describe("Chat", () => {
           ? { status: 200, body: { id: APPROVAL, status: "accepted" } }
           : undefined,
     });
-    renderApp(`/agents/${AGENT_ID}/chat?c=${CONV}`);
+    renderApp(`/agents/${AGENT_ID}/chat`);
     const card = await screen.findByRole("region", {
       name: "Approval request",
     });
@@ -288,7 +378,7 @@ describe("Chat", () => {
         }),
       ],
     });
-    renderApp(`/agents/${AGENT_ID}/chat?c=${CONV}`);
+    renderApp(`/agents/${AGENT_ID}/chat`);
     const card = await screen.findByRole("region", {
       name: "Approval request",
     });
@@ -310,7 +400,7 @@ describe("Chat", () => {
         }),
       ],
     });
-    renderApp(`/agents/${AGENT_ID}/chat?c=${CONV}`);
+    renderApp(`/agents/${AGENT_ID}/chat`);
     expect(await screen.findByText(/You are not an approver/)).toBeVisible();
     expect(screen.getByRole("button", { name: "Accept" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Reject" })).toBeDisabled();
@@ -408,7 +498,7 @@ describe("Chat", () => {
 
   it("disables chat, review and compaction for an agent that is off", async () => {
     chatApi({ enabled: false });
-    renderApp(`/agents/${AGENT_ID}/chat?c=${CONV}`);
+    renderApp(`/agents/${AGENT_ID}/chat`);
     expect(
       await screen.findByText(/The agent is turned off/),
     ).toBeInTheDocument();
