@@ -88,7 +88,8 @@
       "instructions": null
     },
     "workspace": {
-      "quota_mb": null
+      "quota_mb": null,
+      "eviction": "lru"
     },
     "tool_results": {
       "summaries": true,

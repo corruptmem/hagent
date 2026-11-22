@@ -114,6 +114,15 @@ export function Workspace({
       await client.invalidateQueries({ queryKey: keys.workspace(agentId) });
     },
   });
+  const pin = useMutation({
+    mutationFn: async (entry: WorkspaceFolderEntry) => {
+      if (entry.pinned) await api.unpinWorkspacePath(agentId, entry.path);
+      else await api.pinWorkspacePath(agentId, entry.path);
+    },
+    onSuccess: async () => {
+      await client.invalidateQueries({ queryKey: keys.workspace(agentId) });
+    },
+  });
   const ask = (next: Pending) => {
     remove.reset();
     setPending(next);
@@ -187,7 +196,11 @@ export function Workspace({
                 onDelete={(p) => {
                   ask({ kind: "file", path: p });
                 }}
+                onPin={(entry) => {
+                  pin.mutate(entry);
+                }}
               />
+              <ErrorMessage error={pin.error} />
               {head.listing_truncated ? (
                 <p className="warning-box" role="note">
                   {NOTES.workspaceListingCapped(head.count.toLocaleString())}
@@ -366,6 +379,7 @@ const COLUMNS: { id: WorkspaceSort; label: string }[] = [
   { id: "name", label: "Name" },
   { id: "size", label: "Size" },
   { id: "modified", label: "Modified" },
+  { id: "last_used", label: "Last used" },
 ];
 
 function Entries({
@@ -376,6 +390,7 @@ function Entries({
   onSort,
   onOpen,
   onDelete,
+  onPin,
 }: {
   path: string;
   entries: WorkspaceFolderEntry[];
@@ -384,6 +399,7 @@ function Entries({
   onSort: (column: WorkspaceSort) => void;
   onOpen: (entry: WorkspaceFolderEntry) => void;
   onDelete: (path: string) => void;
+  onPin: (entry: WorkspaceFolderEntry) => void;
 }) {
   const turns = path === RESULT_DIR;
   // The tool-results folder groups its turns by day when it sorts by time.
@@ -421,6 +437,9 @@ function Entries({
                   </span>
                 </button>
                 {c.id === "size" ? <Explain term="workspace.size" /> : null}
+                {c.id === "last_used" ? (
+                  <Explain term="workspace.last_used" />
+                ) : null}
                 {c.id === "name" && turns ? (
                   <Explain term="workspace.turns" />
                 ) : null}
@@ -442,7 +461,7 @@ function Entries({
               <Fragment key={`${index}:${entry.path}`}>
                 {header ? (
                   <tr className="ws-day">
-                    <th colSpan={4} scope="colgroup">
+                    <th colSpan={5} scope="colgroup">
                       {dayLabel(entry.modified)}
                     </th>
                   </tr>
@@ -452,6 +471,7 @@ function Entries({
                   selected={selected === entry.path}
                   onOpen={onOpen}
                   onDelete={onDelete}
+                  onPin={onPin}
                 />
               </Fragment>
             );
@@ -467,12 +487,20 @@ function Row({
   selected,
   onOpen,
   onDelete,
+  onPin,
 }: {
   entry: WorkspaceFolderEntry;
   selected: boolean;
   onOpen: (entry: WorkspaceFolderEntry) => void;
   onDelete: (path: string) => void;
+  onPin: (entry: WorkspaceFolderEntry) => void;
 }) {
+  // Entries under keep/ are always pinned: no pin action for them.
+  const kept = entry.path === "keep" || entry.path.startsWith("keep/");
+  const canPin =
+    entry.addressable &&
+    !kept &&
+    (entry.kind === "dir" || entry.kind === "file");
   const turn = entry.kind === "dir" && isTurnFolder(entry.path);
   const canOpen =
     entry.addressable && (entry.kind === "dir" || entry.kind === "file");
@@ -503,6 +531,7 @@ function Row({
           </span>
         )}
         {turn ? <code className="ws-turn-id">{entry.name}</code> : null}
+        {entry.pinned ? <span className="badge">pinned</span> : null}
         {entry.addressable ? null : (
           <small className="help">
             {NOTES.workspaceNotAddressable(entry.name)}
@@ -517,7 +546,21 @@ function Row({
             : ""}
       </td>
       <td className="ws-time">{readableTime(entry.modified)}</td>
-      <td>
+      <td className="ws-time">
+        {entry.last_used ? readableTime(entry.last_used) : ""}
+      </td>
+      <td className="ws-actions">
+        {canPin ? (
+          <button
+            type="button"
+            aria-label={`${entry.pinned ? "Unpin" : "Pin"} ${entry.path}`}
+            onClick={() => {
+              onPin(entry);
+            }}
+          >
+            {entry.pinned ? "Unpin" : "Pin"}
+          </button>
+        ) : null}
         <button
           type="button"
           className="danger"

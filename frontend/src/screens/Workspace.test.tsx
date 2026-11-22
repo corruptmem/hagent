@@ -27,7 +27,11 @@ const BASE = `/api/agents/${AGENT_ID}/workspace`;
 const NOW = new Date().toISOString();
 const OLD = "2026-11-01T10:00:00+00:00";
 
-function folderOf(files: FakeFile[], path: string): WorkspaceFolderEntry[] {
+function folderOf(
+  files: FakeFile[],
+  path: string,
+  pins: readonly string[] = [],
+): WorkspaceFolderEntry[] {
   const prefix = path ? `${path}/` : "";
   const entries = new Map<string, WorkspaceFolderEntry>();
   for (const f of files) {
@@ -61,6 +65,8 @@ function folderOf(files: FakeFile[], path: string): WorkspaceFolderEntry[] {
         size,
         modified,
         addressable: !name.includes(":"),
+        last_used: modified,
+        pinned: pins.includes(prefix + name),
       });
     }
   }
@@ -79,12 +85,13 @@ function listFolder(
   path: string,
   query: URLSearchParams,
   flags: Flags = {},
+  pins: readonly string[] = [],
 ) {
   const sort = query.get("sort") ?? "name";
   const order = query.get("order") ?? "asc";
   const offset = Number(query.get("offset") ?? 0);
   const limit = Number(query.get("limit") ?? 200);
-  const all = folderOf(files, path);
+  const all = folderOf(files, path, pins);
   const value = (e: WorkspaceFolderEntry): string | number =>
     sort === "size"
       ? (e.total_bytes ?? e.size)
@@ -158,7 +165,7 @@ function readFile(file: FakeFile, query: URLSearchParams): WorkspaceFilePart {
 }
 
 function withFiles(files: FakeFile[], workspaceOn = true, flags: Flags = {}) {
-  const state = { files: [...files] };
+  const state = { files: [...files], pins: [] as string[] };
   const api = fakeApi((call: Call) => {
     if (call.path === `/api/agents/${AGENT_ID}`) {
       const agent = makeAgent();
@@ -184,7 +191,13 @@ function withFiles(files: FakeFile[], workspaceOn = true, flags: Flags = {}) {
     if (call.method === "GET" && rest.startsWith("/folders")) {
       return {
         status: 200,
-        body: listFolder(state.files, target, url.searchParams, flags),
+        body: listFolder(
+          state.files,
+          target,
+          url.searchParams,
+          flags,
+          state.pins,
+        ),
       };
     }
     if (call.method === "GET" && rest.startsWith("/files/")) {
@@ -201,6 +214,13 @@ function withFiles(files: FakeFile[], workspaceOn = true, flags: Flags = {}) {
         (f) => f.path !== target && !f.path.startsWith(`${target}/`),
       );
       return { status: 200, body: { deleted: target, kind: "file" } };
+    }
+    if (rest.startsWith("/pins/")) {
+      state.pins =
+        call.method === "PUT"
+          ? [...state.pins, target]
+          : state.pins.filter((p) => p !== target);
+      return { status: 200, body: { pins: state.pins } };
     }
     if (call.method === "DELETE" && rest === "") {
       state.files = [];
@@ -351,6 +371,36 @@ describe("workspace explorer: navigation", () => {
       expect(
         api.calls.some((c) => c.path.includes("sort=size&order=asc")),
       ).toBe(true);
+    });
+  });
+});
+
+describe("workspace explorer: eviction (task-50)", () => {
+  it("shows the last use and pins and unpins a file", async () => {
+    const { api, state } = withFiles(SMALL);
+    renderApp(`/agents/${AGENT_ID}/workspace`);
+    const table = await folderTable();
+    expect(
+      within(table).getByRole("button", { name: "Last used" }),
+    ).toBeInTheDocument();
+    await userEvent.click(
+      within(table).getByRole("button", { name: "Pin readme.txt" }),
+    );
+    await waitFor(() => {
+      expect(state.pins).toEqual(["readme.txt"]);
+    });
+    expect(
+      api.calls.some(
+        (c) => c.method === "PUT" && c.path === `${BASE}/pins/readme.txt`,
+      ),
+    ).toBe(true);
+    const unpin = await within(await folderTable()).findByRole("button", {
+      name: "Unpin readme.txt",
+    });
+    expect(within(table).getByText("pinned")).toBeInTheDocument();
+    await userEvent.click(unpin);
+    await waitFor(() => {
+      expect(state.pins).toEqual([]);
     });
   });
 });

@@ -82,6 +82,8 @@ export interface KnowledgeAttachment {
 }
 
 export type ResultType = "none" | "text" | "structured";
+/** lru: a full workspace evicts the least recently used files (task-50). */
+export type WorkspaceEviction = "lru" | "off";
 export type RetrievalMode = "off" | "assist" | "all";
 export type ConcurrencyMode = "queued" | "single" | "restart" | "parallel";
 export type FallbackMode = "last_result" | "fixed" | "no_change" | "error";
@@ -138,7 +140,7 @@ export interface AgentDefinition {
   };
   summary: { instructions: string | null };
   /** quota_mb null: the workspace_quota_mb setting. */
-  workspace: { quota_mb: number | null };
+  workspace: { quota_mb: number | null; eviction: WorkspaceEviction };
   /** threshold_chars null: the tool_result_threshold_chars setting. */
   /** retention_days null: the tool_result_retention_days setting. */
   tool_results: {
@@ -484,9 +486,13 @@ export interface WorkspaceFolderEntry {
   total_bytes?: number;
   /** false: the routes cannot name the path, so no open or delete. */
   addressable: boolean;
+  /** Files only: the last use (task-50); null for other entries. */
+  last_used?: string | null;
+  /** True for a pinned path or a path under keep/. */
+  pinned?: boolean;
 }
 
-export type WorkspaceSort = "name" | "size" | "modified";
+export type WorkspaceSort = "name" | "size" | "modified" | "last_used";
 export type SortOrder = "asc" | "desc";
 
 /** One page of one workspace folder. */
@@ -509,6 +515,8 @@ export interface WorkspaceFolder {
   max_entries: number;
   quota_mb: number;
   quota_source: "definition" | "settings";
+  eviction?: WorkspaceEviction;
+  pins?: string[];
 }
 
 /** One part of a workspace file (docs/api.md, "Read a file"). */

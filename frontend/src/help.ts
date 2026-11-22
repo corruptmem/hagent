@@ -141,7 +141,11 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "workspace.quota_mb": {
     label: "Workspace quota (MiB)",
-    help: "The most data that the workspace of the agent can hold. A write that would pass the quota fails and writes nothing. Empty: the default workspace quota of the settings. 1 to 100,000.",
+    help: "The most data that the workspace of the agent can hold. When a write would pass the quota, the eviction setting decides what happens. Empty: the default workspace quota of the settings. 1 to 100,000.",
+  },
+  "workspace.eviction": {
+    label: "When the workspace is full",
+    help: "lru: before a write that would pass the quota or the entry limit, the app deletes the least recently used files until the write fits. It never deletes pinned files, files under keep/ or the file that it writes. The agent gets the list of deleted files. off: such a write fails and writes nothing, and the agent must delete files itself.",
   },
   "tools.sandbox": {
     label: "Let the agent run code in a sandbox",
@@ -390,6 +394,10 @@ export const DEFINITION_OPTIONS = {
     fixed: "fixed: the fixed result",
     no_change: "no_change: empty result",
     error: "error",
+  },
+  "workspace.eviction": {
+    lru: "lru: delete the least recently used files",
+    off: "off: refuse the write",
   },
   reasoning_effort: {
     "": "Provider default",
@@ -776,7 +784,11 @@ export const TERMS = {
   },
   "workspace.quota": {
     name: "Quota",
-    text: "The most data that the workspace can hold. It comes from the definition of the agent, or else from the default workspace quota of the settings. A tool write that would pass it fails and writes nothing.",
+    text: "The most data that the workspace can hold. It comes from the definition of the agent, or else from the default workspace quota of the settings. With eviction lru (the default), a write that would pass it first deletes the least recently used files that are not pinned. With eviction off, the write fails and writes nothing.",
+  },
+  "workspace.last_used": {
+    name: "Last used",
+    text: "The latest read or write of the file. The app records its own reads and writes (agent tools, previews, downloads). For sandbox code it uses the file times, which can be up to one day old. When the workspace is full, the file with the oldest time goes first. Pin a file or a folder, or put it under keep/, to keep it.",
   },
   "activity.rule_share": {
     name: "Answered by rules",

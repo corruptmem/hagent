@@ -693,6 +693,39 @@ async def test_api_lists_deletes_and_clears(
     assert missing.status == 404
 
 
+async def test_api_pins_and_unpins_and_shows_last_use(
+    api: tuple[TestClient[Any, Any], Any],
+) -> None:
+    # task-50: the explorer shows the last use and the pinned state.
+    client, (_component, workspaces, _events, _seen) = api
+    ws = workspaces.get(AGENT)
+    await ws.write_bytes("data/a.csv", b"1")
+    await ws.write_bytes("keep/k.csv", b"2")
+    base = f"/api/agents/{AGENT}/workspace"
+    response = await client.put(f"{base}/pins/data/a.csv")
+    assert response.status == 200
+    assert (await response.json())["pins"] == ["data/a.csv"]
+    folder = await (await client.get(f"{base}/folders/data")).json()
+    [entry] = folder["entries"]
+    assert entry["pinned"] is True
+    assert entry["last_used"] is not None
+    assert folder["pins"] == ["data/a.csv"]
+    assert folder["eviction"] == "lru"
+    keep = await (await client.get(f"{base}/folders/keep")).json()
+    assert keep["entries"][0]["pinned"] is True
+    by_use = await client.get(f"{base}/folders?sort=last_used&order=desc")
+    assert by_use.status == 200
+    response = await client.delete(f"{base}/pins/data/a.csv")
+    assert (await response.json())["pins"] == []
+    assert (await client.put(f"{base}/pins/nope.csv")).status == 404
+    assert (await client.put(f"{base}/pins/a/..%2F..")).status == 400
+    assert (await client.delete(f"{base}/pins/keep/k.csv")).status == 400
+    # A download records a use.
+    ws.index.touch("data/a.csv", 1.0)
+    await (await client.get(f"{base}/download/data/a.csv")).read()
+    assert (ws.index.last_use("data/a.csv") or 0) > 1.0
+
+
 async def test_deleting_an_agent_removes_its_workspace(
     api: tuple[TestClient[Any, Any], Any],
 ) -> None:

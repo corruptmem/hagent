@@ -16,7 +16,11 @@ class TurnsConfig:
       result reads at most this many characters of it (start and end).
     - ``tool_summary_max_chars``: the maximum length of that summary.
     - ``tool_result_quota_share``: the share of the workspace quota that
-      the result files of large tool results can use (0 to 1).
+      the result files of large tool results can use (0 to 1). It applies
+      only to agents with ``workspace.eviction`` ``off`` (task-50). With
+      ``lru``, result files are part of the workspace eviction and this
+      option has no effect. It stays a valid key, so that an existing
+      ``options.json`` still loads.
     - ``history_max_chars``: the size limit of the history of an epoch:
       the sum of the text lengths of its entries. At the start of the next
       turn after the history reaches it, a new epoch starts.
