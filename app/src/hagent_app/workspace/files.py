@@ -40,9 +40,11 @@ hostile:
 from __future__ import annotations
 
 import asyncio
+import codecs
 import contextlib
 import errno
 import logging
+import mimetypes
 import os
 import re
 import secrets
@@ -73,6 +75,14 @@ MAX_QUOTA_BYTES = 100_000 * MIB
 DEFAULT_MAX_ENTRIES = 10_000
 # A copy moves the data in parts of this size, never as a whole.
 COPY_CHUNK_BYTES = MIB
+# The folder listing of the management API (task-45).
+DEFAULT_FOLDER_PAGE = 200
+MAX_FOLDER_PAGE = 1000
+FOLDER_SORTS = ("name", "size", "modified")
+# The file preview of the management API (task-45).
+DEFAULT_PREVIEW_BYTES = 65_536
+MAX_PREVIEW_BYTES = 262_144
+DOWNLOAD_CHUNK_BYTES = MIB
 _AGENT_ID = re.compile(r"[a-f0-9]{32}")
 _PATH_CHARS = re.compile(r"[A-Za-z0-9_\-./ ]{1,255}")
 _TEMP_PREFIX = ".hagent-tmp-"
@@ -660,6 +670,128 @@ class AgentWorkspace:
             "max_entries": self.max_entries,
         }
 
+    def _open_folder(self, path: str) -> int | None:
+        """Open a folder of the workspace. ``""`` is the workspace folder.
+
+        Each folder opens with ``O_NOFOLLOW``, so a symlink fails the call.
+        Return ``None`` when the workspace folder does not exist yet.
+        """
+        try:
+            fd = self._open_root()
+        except FileNotFoundError:
+            if path:
+                raise WorkspaceError(
+                    "not_found", f"{path!r} does not exist in the workspace"
+                ) from None
+            return None
+        if not path:
+            return fd
+        try:
+            for folder in _parts(path):
+                next_fd = os.open(folder, _DIR_FLAGS, dir_fd=fd)
+                os.close(fd)
+                fd = next_fd
+        except BaseException as err:
+            os.close(fd)
+            if isinstance(err, OSError):
+                raise _path_error(path, err) from err
+            raise
+        return fd
+
+    def _folder_entries(self, fd: int, prefix: str) -> dict[str, dict[str, Any]]:
+        """The entries of one open folder, with the totals of each sub-folder.
+
+        One walk of the folder counts the entries and the bytes of the
+        regular files below each sub-folder. It follows no symlink.
+        """
+        entries: dict[str, dict[str, Any]] = {}
+        # A descriptor, not a path: Path.iterdir cannot list it.
+        for name in os.listdir(fd):
+            try:
+                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if _is_temp(name, info.st_mode):
+                continue
+            kind = _kind(info.st_mode)
+            text = safe_text(name)
+            entry: dict[str, Any] = {
+                "name": text,
+                "path": prefix + text,
+                "kind": kind,
+                "size": info.st_size if kind == "file" else 0,
+                "modified": _iso(info.st_mtime),
+                "_mtime": info.st_mtime,
+            }
+            if kind == "dir":
+                entry["entries"] = 0
+                entry["total_bytes"] = 0
+            entries[name] = entry
+        for folder, dirs, files, dir_fd in os.fwalk(
+            ".", dir_fd=fd, follow_symlinks=False
+        ):
+            if folder == ".":
+                continue
+            owner = entries.get(folder.removeprefix("./").split("/", 1)[0])
+            if owner is None or owner["kind"] != "dir":
+                continue
+            for name in dirs + files:
+                try:
+                    info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                if _is_temp(name, info.st_mode):
+                    continue
+                owner["entries"] += 1
+                if stat.S_ISREG(info.st_mode):
+                    owner["total_bytes"] += info.st_size
+        return entries
+
+    def _folder_sync(
+        self, path: str, *, sort: str, order: str, offset: int, limit: int
+    ) -> dict[str, Any]:
+        fd = self._open_folder(path)
+        entries: list[dict[str, Any]] = []
+        if fd is not None:
+            try:
+                prefix = f"{path}/" if path else ""
+                entries = list(self._folder_entries(fd, prefix).values())
+            finally:
+                os.close(fd)
+
+        def key(entry: dict[str, Any]) -> tuple[Any, ...]:
+            if sort == "size":
+                value: Any = entry.get("total_bytes", entry["size"])
+            elif sort == "modified":
+                value = entry["_mtime"]
+            else:
+                value = entry["name"].casefold()
+            return (value, entry["name"])
+
+        entries.sort(key=key, reverse=order == "desc")
+        # Folders come first in each order.
+        entries.sort(key=lambda e: e["kind"] != "dir")
+        page = entries[offset : offset + limit]
+        for entry in entries:
+            entry.pop("_mtime", None)
+        end = offset + len(page)
+        used, total = self._scan()
+        return {
+            "path": path,
+            "entries": page,
+            "count": len(entries),
+            "offset": offset,
+            "limit": limit,
+            "sort": sort,
+            "order": order,
+            "truncated": end < len(entries),
+            "next_offset": end if end < len(entries) else None,
+            "used_bytes": used,
+            "workspace_entries": total,
+            "quota_bytes": self.quota_bytes,
+            "max_entries": self.max_entries,
+        }
+
     def _sweep_sync(self) -> int:
         """Remove every left-over temporary file. Return the count removed."""
         removed: list[str] = []
@@ -773,6 +905,81 @@ class AgentWorkspace:
     async def listing(self) -> dict[str, Any]:
         """The entries, the used bytes, the quota and the entry limit."""
         return await asyncio.to_thread(self._list_sync)
+
+    async def folder(
+        self,
+        path: str = "",
+        *,
+        sort: str = "name",
+        order: str = "asc",
+        offset: int = 0,
+        limit: int = DEFAULT_FOLDER_PAGE,
+    ) -> dict[str, Any]:
+        """One page of the entries of one folder, not recursive.
+
+        ``path`` ``""`` is the workspace folder. Folders come first. Each
+        folder entry has ``entries`` and ``total_bytes`` of its content.
+        """
+        if sort not in FOLDER_SORTS or order not in {"asc", "desc"}:
+            msg = f"sort is one of {FOLDER_SORTS} and order is asc or desc"
+            raise ValueError(msg)
+        limit = max(1, min(limit, MAX_FOLDER_PAGE))
+        offset = max(0, offset)
+        return await asyncio.to_thread(
+            self._folder_sync,
+            path,
+            sort=sort,
+            order=order,
+            offset=offset,
+            limit=limit,
+        )
+
+    async def preview(
+        self, path: str, offset: int = 0, length: int = DEFAULT_PREVIEW_BYTES
+    ) -> dict[str, Any]:
+        """A part of a file for the file preview of the management API.
+
+        A text part never ends inside a UTF-8 sequence. A part with a NUL
+        byte or with bytes that are not UTF-8 is binary: it has no
+        ``content``. ``offset`` should be 0 or a ``next_offset``.
+        """
+        length = max(1, min(length, MAX_PREVIEW_BYTES))
+        offset = max(0, min(offset, MAX_QUOTA_BYTES))
+        data, size = await asyncio.to_thread(self._read_sync, path, offset, length)
+        end = offset + len(data)
+        content: str | None = None
+        if b"\0" not in data:
+            decoder = codecs.getincrementaldecoder("utf-8")("strict")
+            try:
+                content = decoder.decode(data, final=end >= size)
+            except UnicodeDecodeError:
+                content = None
+            else:
+                end -= len(decoder.getstate()[0])
+        binary = content is None
+        guessed = mimetypes.guess_type(path.rsplit("/", 1)[-1], strict=False)[0]
+        content_type = guessed or (
+            "application/octet-stream" if binary else "text/plain"
+        )
+        return {
+            "path": path,
+            "size": size,
+            "offset": offset,
+            "length": end - offset,
+            "content": content,
+            "binary": binary,
+            "content_type": content_type,
+            "truncated": end < size,
+            "next_offset": end if end < size else None,
+        }
+
+    def open_for_download(self, path: str) -> tuple[int, int]:
+        """Open a file after every read check. Return the descriptor and size.
+
+        The caller closes the descriptor. Run it in a worker thread.
+        """
+        fd, info = self._open_file(path)
+        return fd, info.st_size
 
     async def usage(self) -> int:
         """The total size of the regular files in bytes."""

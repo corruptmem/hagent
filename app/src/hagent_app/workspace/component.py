@@ -12,9 +12,12 @@ forwards to the running ``Workspaces``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+import os
+import re
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from aiohttp import web
 
@@ -27,6 +30,12 @@ from hagent_app.settings.model import (
 )
 from hagent_app.tools.base import ToolUnavailableError
 from hagent_app.workspace.files import (
+    DEFAULT_FOLDER_PAGE,
+    DEFAULT_PREVIEW_BYTES,
+    DOWNLOAD_CHUNK_BYTES,
+    FOLDER_SORTS,
+    MAX_FOLDER_PAGE,
+    MAX_PREVIEW_BYTES,
     MIB,
     WORKSPACES_DIR,
     AgentWorkspace,
@@ -45,6 +54,35 @@ DEFAULT_QUOTA_MB = DEFAULT_WORKSPACE_QUOTA_MB
 DEFAULT_MAX_ENTRIES = DEFAULT_WORKSPACE_MAX_ENTRIES
 _ID = "{agent_id:[a-f0-9]{32}}"
 _ERROR_STATUS = {"not_found": 404, "workspace_path": 400, "not_a_file": 400}
+_DIGITS = re.compile(r"[0-9]{1,15}")
+# Hostile sandbox code can write the files. The download never runs in the
+# Ingress origin: the browser saves it and never sniffs or renders it.
+_DOWNLOAD_HEADERS = {
+    "Content-Type": "application/octet-stream",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox",
+    "Cache-Control": "no-store",
+}
+
+
+def _query_int(request: web.Request, key: str, default: int, top: int) -> int:
+    raw = request.query.get(key)
+    if raw is None:
+        return default
+    if not _DIGITS.fullmatch(raw) or int(raw) > top:
+        raise ApiError(400, "invalid_query", f"{key} must be an integer 0 to {top}")
+    return int(raw)
+
+
+def _query_choice(request: web.Request, key: str, choices: tuple[str, ...]) -> str:
+    raw = request.query.get(key, choices[0])
+    if raw not in choices:
+        raise ApiError(400, "invalid_query", f"{key} must be one of {choices}")
+    return raw
+
+
+def _raise_workspace(err: WorkspaceError) -> NoReturn:
+    raise ApiError(_ERROR_STATUS.get(err.code, 400), err.code, err.message) from err
 
 
 class WorkspacesHandle:
@@ -156,7 +194,11 @@ class WorkspacesComponent:
         return [
             web.get(base, self._list),
             web.delete(base, self._clear),
+            web.get(base + "/folders", self._folder),
+            web.get(base + "/folders/{path:.+}", self._folder),
+            web.get(base + "/files/{path:.+}", self._read),
             web.delete(base + "/files/{path:.+}", self._delete),
+            web.get(base + "/download/{path:.+}", self._download),
         ]
 
     async def _agent(self, request: web.Request) -> Agent:
@@ -180,6 +222,90 @@ class WorkspacesComponent:
             "settings" if agent.definition.workspace.quota_mb is None else "definition"
         )
         return web.json_response(data)
+
+    def _quota(self, agent: Agent, workspace: AgentWorkspace) -> dict[str, Any]:
+        return {
+            "quota_mb": workspace.quota_bytes // MIB,
+            "quota_source": (
+                "settings"
+                if agent.definition.workspace.quota_mb is None
+                else "definition"
+            ),
+        }
+
+    async def _folder(self, request: web.Request) -> web.Response:
+        agent = await self._agent(request)
+        workspace = self.workspaces.for_agent(agent)
+        path = request.match_info.get("path", "")
+        sort = _query_choice(request, "sort", FOLDER_SORTS)
+        order = _query_choice(request, "order", ("asc", "desc"))
+        offset = _query_int(request, "offset", 0, 10_000_000)
+        limit = _query_int(request, "limit", DEFAULT_FOLDER_PAGE, MAX_FOLDER_PAGE)
+        try:
+            if path:
+                check_path(path)
+            data = await workspace.folder(
+                path, sort=sort, order=order, offset=offset, limit=max(1, limit)
+            )
+        except ValueError as err:
+            raise ApiError(400, "workspace_path", str(err)) from err
+        except WorkspaceError as err:
+            _raise_workspace(err)
+        data.update(self._quota(agent, workspace))
+        return web.json_response(data)
+
+    async def _read(self, request: web.Request) -> web.Response:
+        workspace = await self._workspace(request)
+        path = request.match_info["path"]
+        offset = _query_int(request, "offset", 0, 104_857_600_000)
+        length = _query_int(request, "length", DEFAULT_PREVIEW_BYTES, MAX_PREVIEW_BYTES)
+        try:
+            check_path(path)
+            data = await workspace.preview(path, offset, max(1, length))
+        except ValueError as err:
+            raise ApiError(400, "workspace_path", str(err)) from err
+        except WorkspaceError as err:
+            _raise_workspace(err)
+        return web.json_response(data)
+
+    async def _download(self, request: web.Request) -> web.StreamResponse:
+        workspace = await self._workspace(request)
+        path = request.match_info["path"]
+        try:
+            check_path(path)
+            fd, size = await asyncio.to_thread(workspace.open_for_download, path)
+        except ValueError as err:
+            raise ApiError(400, "workspace_path", str(err)) from err
+        except WorkspaceError as err:
+            _raise_workspace(err)
+        try:
+            # check_path permits only plain characters, so the name needs no
+            # escape inside the quotes.
+            name = path.rsplit("/", 1)[-1]
+            response = web.StreamResponse(
+                headers={
+                    **_DOWNLOAD_HEADERS,
+                    "Content-Disposition": f'attachment; filename="{name}"',
+                }
+            )
+            response.content_length = size
+            await response.prepare(request)
+            # The size at the open is the limit, so a file that grows during
+            # the download cannot send more than the header says.
+            done = 0
+            while done < size:
+                chunk = await asyncio.to_thread(
+                    os.pread, fd, min(DOWNLOAD_CHUNK_BYTES, size - done), done
+                )
+                if not chunk:
+                    break
+                await response.write(chunk)
+                done += len(chunk)
+            await response.write_eof()
+        finally:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        return response
 
     async def _delete(self, request: web.Request) -> web.Response:
         workspace = await self._workspace(request)

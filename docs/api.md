@@ -904,6 +904,120 @@ device). The app lists at most 5000 entries, sorted by path. `truncated` is
 `quota_source` is `definition` or `settings`. The route returns `404` with `agent_not_found` for an unknown
 agent.
 
+This route walks the whole workspace and lists at most 5000 entries. The
+workspace screen uses the folder route below instead.
+
+### List one folder
+
+`GET api/agents/{id}/workspace/folders` lists the workspace folder.
+`GET api/agents/{id}/workspace/folders/{path}` lists one folder below it.
+Encode each part of the path. The listing is not recursive: it gives the
+entries of the folder only.
+
+```json
+{
+  "path": "tool-results",
+  "entries": [
+    {"name": "4f0c…", "path": "tool-results/4f0c…", "kind": "dir",
+     "size": 0, "modified": "2026-11-20T10:00:00+00:00",
+     "entries": 3, "total_bytes": 48211},
+    {"name": "notes.md", "path": "tool-results/notes.md", "kind": "file",
+     "size": 120, "modified": "2026-11-20T09:00:00+00:00"}
+  ],
+  "count": 2,
+  "offset": 0,
+  "limit": 200,
+  "sort": "name",
+  "order": "asc",
+  "truncated": false,
+  "next_offset": null,
+  "used_bytes": 52224,
+  "workspace_entries": 6,
+  "quota_bytes": 104857600,
+  "max_entries": 10000,
+  "quota_mb": 100,
+  "quota_source": "settings"
+}
+```
+
+Query parameters:
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `sort` | `name` | `name` (no case), `size` or `modified`. A folder sorts by its `total_bytes`. |
+| `order` | `asc` | `asc` or `desc`. |
+| `offset` | 0 | The first entry of the page. |
+| `limit` | 200 | The most entries of the page, 1 to 1000. |
+
+Folders come first in each order. The app sorts all entries of the folder
+before it cuts the page, so each page keeps the order. `count` is the
+number of entries in the folder. `truncated` is `true` when entries follow
+the page, and `next_offset` is then the `offset` of the next page.
+
+A folder entry also has `entries`, the number of entries below it at all
+depths, and `total_bytes`, the size of the regular files below it. One
+walk of the listed folder finds both. The walk follows no symlink, so a
+symlink shows as an entry of kind `symlink` and the app never lists its
+target. The listing leaves out the temporary files of a write.
+
+`used_bytes` and `quota_bytes` are as in the full list. `workspace_entries`
+is the number of entries of the whole workspace, for the entry limit
+(`max_entries`). A workspace that has no folder yet gives an empty list.
+
+Errors: 400 `workspace_path` for a path that is not permitted, that passes
+through a symlink, or that is a file. 404 `not_found` for a missing
+folder. 400 `invalid_query` for a bad parameter. 404 `agent_not_found`.
+
+### Read a file
+
+`GET api/agents/{id}/workspace/files/{path}?offset=<n>&length=<n>` returns
+one part of a file for the preview:
+
+```json
+{
+  "path": "data/kitchen.csv",
+  "size": 2048,
+  "offset": 0,
+  "length": 2048,
+  "content": "entity_id,state\n…",
+  "binary": false,
+  "content_type": "text/csv",
+  "truncated": false,
+  "next_offset": null
+}
+```
+
+`length` is 1 to 262,144 bytes (default 65,536). A text part never ends
+inside a UTF-8 character, so `length` in the answer can be less than the
+request. A part with a NUL byte or with bytes that are not UTF-8 is
+**binary**: `binary` is `true` and `content` is `null`. `content_type`
+comes from the file name, else it is `text/plain` or
+`application/octet-stream`. Give `offset` 0 or a `next_offset`. An offset
+inside a UTF-8 character gives a binary part.
+
+The read keeps the workspace path rules: no symlink on the path, a regular
+file with one hard link, on the file system of the workspace. Errors: 400
+`workspace_path`, 400 `not_a_file` (a folder, a FIFO, a socket or a
+device), 404 `not_found`, 400 `invalid_query`, 404 `agent_not_found`.
+
+### Download a file
+
+`GET api/agents/{id}/workspace/download/{path}` sends the whole file. The
+path rules and the errors are as for the read. The app opens the file
+once, checks it, and sends the data of that open file in parts of 1 MiB.
+It sends at most the size at the open.
+
+Sandbox code can write any content into a workspace file. So the response
+never shows the file as a page in the UI origin. It has these headers:
+
+| Header | Value |
+|---|---|
+| `Content-Type` | `application/octet-stream` |
+| `Content-Disposition` | `attachment; filename="<name>"` |
+| `X-Content-Type-Options` | `nosniff` |
+| `Content-Security-Policy` | `sandbox` |
+| `Cache-Control` | `no-store` |
+
 ### Delete a workspace entry
 
 `DELETE api/agents/{id}/workspace/files/{path}` deletes one file, symlink
