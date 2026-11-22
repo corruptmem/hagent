@@ -1659,11 +1659,13 @@ tested the design below in a container with the Supervisor settings.
 - Root file system: a separate read-only tree in the app image, at
   `/opt/sandbox-root`. It holds Debian trixie with bash, Python, pandas,
   numpy and scipy. It adds 353 MiB to the image (108 MiB compressed).
-- Writable files: one workspace folder per agent, bound at `/workspace`.
-  There is no `/proc`, because Docker masks paths in the container `/proc`
-  and the kernel then refuses a new one.
+- Writable files: the analysis workspace of the agent (section 13.5), bound
+  at `/workspace`. Code in the sandbox can make symlinks there, so the
+  workspace path rules of section 13.5 apply to every file that the app
+  reads back. There is no `/proc`, because Docker masks paths in the
+  container `/proc` and the kernel then refuses a new one.
 - User: the app stays root. The launcher drops to one UID per workspace with
-  `setpriv`. The sandbox has no capabilities and `no_new_privs`.
+  `setpriv`. That UID owns the workspace folder, with mode 0700. The sandbox has no capabilities and `no_new_privs`.
 - Network: a network namespace with only loopback, an AppArmor rule that
   denies IP sockets, and the seccomp filter of pydantic-ai-harness. A seccomp
   filter is a kernel list of allowed system calls. A prefix to that filter
