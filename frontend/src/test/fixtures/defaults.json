@@ -95,6 +95,7 @@
       "wall_seconds": null,
       "memory_mb": null,
       "processes": null,
+      "run_memory_mb": null,
       "output_kb": null,
       "runs_per_turn": null
     }

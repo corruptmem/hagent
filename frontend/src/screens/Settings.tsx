@@ -107,7 +107,10 @@ export function Settings() {
             data={settings.data}
           />
           <SandboxSettings
-            key={JSON.stringify(settings.data.settings.sandbox_limits)}
+            key={JSON.stringify([
+              settings.data.settings.sandbox_limits,
+              settings.data.settings.sandbox_min_free_disk_mb,
+            ])}
             data={settings.data}
           />
           <Approvals
@@ -168,6 +171,7 @@ const SETTING_NAMES: readonly SettingName[] = [
   "tool_result_threshold_chars",
   "tool_result_retention_days",
   "sandbox_limits",
+  "sandbox_min_free_disk_mb",
 ];
 
 /**
@@ -871,12 +875,13 @@ function WorkspaceQuota({ data }: { data: SettingsResponse }) {
 // ---------------------------------------------------------------- sandbox
 
 const SANDBOX_LIMITS: readonly [keyof SandboxLimits, number, number][] = [
-  ["cpu_seconds", 1, 3600],
-  ["wall_seconds", 1, 3600],
-  ["memory_mb", 64, 65536],
-  ["processes", 1, 1024],
-  ["output_kb", 1, 10240],
-  ["runs_per_turn", 1, 100],
+  ["cpu_seconds", 1, 600],
+  ["wall_seconds", 1, 600],
+  ["memory_mb", 256, 8192],
+  ["processes", 1, 64],
+  ["run_memory_mb", 256, 32768],
+  ["output_kb", 1, 1024],
+  ["runs_per_turn", 1, 20],
 ];
 
 /** The result of the start-up probe of the sandbox, with a new probe. */
@@ -929,25 +934,32 @@ function SandboxSettings({ data }: { data: SettingsResponse }) {
       ]),
     ),
   );
+  const [disk, setDisk] = useState(
+    numberText(data.settings.sandbox_min_free_disk_mb),
+  );
   const save = () => {
     const entered = SANDBOX_LIMITS.map(([name]) => values[name]?.trim() ?? "");
-    if (entered.every((v) => v === "")) {
-      patch.mutate({ sandbox_limits: null });
-      return;
-    }
     // A full object: an empty field takes the default value.
-    const next = Object.fromEntries(
-      SANDBOX_LIMITS.map(([name], i) => [
-        name,
-        entered[i] ? Number(entered[i]) : (defaults?.[name] ?? null),
-      ]),
-    ) as unknown as SandboxLimits<number | null>;
-    patch.mutate({ sandbox_limits: next });
+    const next = entered.every((v) => v === "")
+      ? null
+      : (Object.fromEntries(
+          SANDBOX_LIMITS.map(([name], i) => [
+            name,
+            entered[i] ? Number(entered[i]) : (defaults?.[name] ?? null),
+          ]),
+        ) as unknown as SandboxLimits<number | null>);
+    patch.mutate({
+      sandbox_limits: next,
+      sandbox_min_free_disk_mb: disk.trim() ? Number(disk) : null,
+    });
   };
   return (
     <FormSection
       legend={SECTION.sandbox.title}
-      paths={SANDBOX_LIMITS.map(([name]) => `sandbox_limits.${name}`)}
+      paths={[
+        ...SANDBOX_LIMITS.map(([name]) => `sandbox_limits.${name}`),
+        "sandbox_min_free_disk_mb",
+      ]}
     >
       <p className="help">{SECTION.sandbox.intro}</p>
       <SandboxStatusView />
@@ -972,6 +984,24 @@ function SandboxSettings({ data }: { data: SettingsResponse }) {
           </Field>
         );
       })}
+      <Field
+        path="sandbox_min_free_disk_mb"
+        {...fieldProps(text("sandbox_min_free_disk_mb"))}
+      >
+        <input
+          id="sandbox_min_free_disk_mb"
+          aria-describedby={helpId("sandbox_min_free_disk_mb")}
+          type="number"
+          min={100}
+          max={1000000}
+          step="1"
+          placeholder={String(data.defaults.sandbox_min_free_disk_mb ?? "")}
+          value={disk}
+          onChange={(e) => {
+            setDisk(e.target.value);
+          }}
+        />
+      </Field>
       <SettingsError error={patch.error} />
       <button
         type="button"

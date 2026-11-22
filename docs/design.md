@@ -1863,14 +1863,22 @@ tested the design below in a container with the Supervisor settings.
 
 - Outer UID: the user ID of the sandbox processes outside the sandbox. The
   table `sandbox_uids` gives each agent workspace its own outer UID, from
-  200,001 upwards. The app never gives a UID to a second workspace, also
-  after the agent is deleted. The probe uses UID 200,000.
+  200,001 to 299,999. The app never gives a UID to a second workspace, also
+  after the agent is deleted. The probe uses UID 200,000. No other process
+  on the host may use this range, because RLIMIT_NPROC counts each process
+  of a UID. A run logs a warning when it takes over a workspace folder that
+  another sandbox UID owned (for example after a database restore).
 - Ownership: the app writes workspace files as root with mode 0600. Before
   each run, the app gives every entry of the workspace to the outer UID. It
-  follows no symlink. bwrap runs as the outer UID and binds the workspace by
-  its path. So the app adds the search bit for others (not the read bit) to
-  the data folder and to `workspaces/`. bwrap cannot use `--bind-fd`: after
-  `setpriv` the chain cannot open `/proc/self/fd`.
+  follows no symlink, and clears the setuid, setgid, sticky, group and
+  other bits. It does the same after the run. bwrap runs as the outer UID
+  and binds the workspace by its path. So the data folder has mode 0711
+  (search only for others). bwrap cannot use `--bind-fd`: after `setpriv`
+  the chain cannot open `/proc/self/fd`.
+- Data files: the app runs with the file mode creation mask 077, and at
+  start it removes the group and other bits of each file at the top of the
+  data folder. The AppArmor child profile of bwrap also denies the
+  database files, `options.json` and `link_secret`.
 - No code runs because of a file name: the app copies the code into the
   private `/tmp` of the sandbox (bwrap `--file`) and starts
   `python3 -I` or `bash --noprofile --norc` on that copy. `HOME` is `/tmp`.
@@ -1878,8 +1886,10 @@ tested the design below in a container with the Supervisor settings.
   `sys.path` for each Python that the code starts.
 - Lock: the run holds the workspace lock from start to end. A tool write
   and a run of the same workspace never overlap.
-- Quota and entry limit: the file size rlimit is the free quota at the
-  start. While the code runs, the app counts the workspace about every
+- Quota and entry limit: a file counts with its size or its disk blocks,
+  whichever is larger, so `fallocate` with `FALLOC_FL_KEEP_SIZE` cannot
+  hide data. The seccomp filter also refuses `fallocate` with a mode. The
+  file size rlimit is the free quota at the start, at most 64 MiB. While the code runs, the app counts the workspace about every
   0.5 s and stops the run at the quota or the entry limit. Code can pass a
   limit between two counts. Then the files stay, the result says so, and
   new runs and tool writes fail until the agent deletes files. Every walk
@@ -1887,13 +1897,35 @@ tested the design below in a container with the Supervisor settings.
   files. Hard links: the sandbox sees only its workspace and the read-only
   root file system, so a link can only point to a file that it can read
   anyway. The workspace read rules refuse a file with more than one link.
-- Limits: the definition (`sandbox`), else the `sandbox_limits` setting,
-  else the built-in defaults (CPU 30 s, wall 60 s, memory 1024 MiB, 64
-  processes, 32 KiB output per stream, 10 runs per turn). `/tmp` is a 64 MiB
-  tmpfs. The CPU hard limit is one second above the soft limit, so SIGXCPU
-  names the CPU limit. Memory, process and file-size limits make a system
-  call fail; the app finds them in the error text. More output than the
-  limit stops the run.
+  Names that are not UTF-8 show as `\xNN` escapes in results and listings.
+- Disk guard: a file that the code deletes while it holds it open uses
+  disk blocks that no walk sees. The bound is the file size rlimit times
+  64 open files times the processes. So a run does not start, and a
+  running one stops (`disk_space`), when the data folder has less free
+  space than `sandbox_min_free_disk_mb` (default 1024 MiB). The watch
+  checks it about every 0.5 s. A separate file system for the workspaces
+  would close this path fully, but it needs privileges that the app does
+  not have.
+- Limits: the `sandbox_limits` setting, else the built-in defaults, is a
+  ceiling, and a definition value (`sandbox`) can only lower it. Defaults:
+  CPU 30 s per process, wall 60 s, memory 1024 MiB per process, 8
+  processes, 4096 MiB per run, 32 KiB output per stream, 10 runs per turn.
+  The app lowers the process limit until memory per process times
+  processes fits in the memory per run. RLIMIT_AS limits each process;
+  without cgroups this product is the only bound of a run. `/tmp` is a
+  64 MiB tmpfs, and each process has at most 64 open files. The CPU hard
+  limit is one second above the soft limit, so SIGXCPU names the CPU limit.
+  Memory, process and file-size limits make a system call fail; the result
+  gives them as `limit_hint` from the error text, because the code can
+  write that text itself. More output than the limit stops the run.
+- Priority and keys: the chain runs the code with `nice` 19 and
+  `SCHED_IDLE`, so it never starves HA Core. `keyctl session -` gives each
+  run a new anonymous session keyring, and the seccomp filter refuses the
+  keyring calls, so runs cannot share data through keys.
+- Seccomp prefix: it also refuses `bpf`, `perf_event_open`, `userfaultfd`,
+  `modify_ldt`, `kexec_*`, `open_by_handle_at`, `fanotify_init`, the new
+  mount calls (`fsopen` and the others) and `mount_setattr`. A test checks
+  the SHA-256 of the whole filter, so a change needs a review.
 - Probe: at start, the app runs `echo` in the sandbox. `GET api/sandbox`,
   the settings screen and the error of `sandbox.run` show the reason when
   the sandbox does not work. `python -m hagent_app.sandbox` runs the probe,
@@ -1904,7 +1936,11 @@ tested the design below in a container with the Supervisor settings.
   Without it, no run starts.
 - Not root: in a development run without root, the chain does not change
   the UID and sets no process limit, because RLIMIT_NPROC would count every
-  process of the user. The status shows `mode` `same_uid`.
+  process of the user. So the sandbox is then unavailable, unless the
+  environment variable `HAGENT_SANDBOX_SAME_UID` is `1`. The status shows
+  `mode` `same_uid`.
+- Recovery: `workspace.clear` deletes every entry of the workspace, so an
+  agent can recover from a run that passed the quota or the entry limit.
 
 The design needs checks on a live HA OS install: user namespaces in the
 kernel, and support for the `userns` AppArmor rule. The spike lists them.

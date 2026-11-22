@@ -52,11 +52,23 @@ isolated sandbox. Turn the group on in the agent definition, with the
   environment;
 - runs as a separate Linux user for each workspace, with no capabilities.
 
-Limits apply to each run: CPU time, wall time, memory, processes, output,
-and runs per agent turn. The Settings page sets the defaults, and an agent
-definition can set its own values. Files that the code writes count towards
-the workspace quota. A run that passes the quota keeps its files, and new
-runs and writes fail until the agent deletes files.
+Limits apply to each run: CPU time per process, wall time, memory per
+process, processes, memory per run, output, and runs per agent turn. The
+Settings page sets them, and an agent definition can only lower them. The
+app lowers the process count until memory per process times processes fits
+in the memory per run. Choose the memory per run for the memory of your
+host. Sandbox code runs at the lowest CPU priority.
+
+Files that the code writes count towards the workspace quota, with their
+disk blocks. A run that passes the quota keeps its files, and new runs and
+writes fail until the agent deletes files (`workspace.clear` deletes all).
+A run does not start, and a running one stops, when the data folder has
+less free space than the "least free disk space" setting (default
+1024 MiB).
+
+Each workspace runs as its own Linux user, from UID 200001 to 299999 (the
+start-up check uses 200000). Do not use these user IDs for other processes
+on the host.
 
 The app ships an AppArmor profile (`apparmor.txt`). It lets only the
 sandbox program (bwrap) create a user namespace. The app needs no extra

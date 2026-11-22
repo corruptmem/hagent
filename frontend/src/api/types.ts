@@ -129,6 +129,7 @@ export interface SandboxLimits<T = number> {
   wall_seconds: T;
   memory_mb: T;
   processes: T;
+  run_memory_mb: T;
   output_kb: T;
   runs_per_turn: T;
 }
@@ -141,6 +142,7 @@ export interface SandboxStatus {
   mode: "isolated_uid" | "same_uid";
   rootfs: string;
   limits: SandboxLimits;
+  min_free_disk_mb: number;
 }
 
 // The review prompt and the summary instructions (docs/api.md, "Prompts").
@@ -419,6 +421,7 @@ export interface SettingValues {
   tool_result_retention_days: number | null;
   workspace_max_entries: number | null;
   sandbox_limits: SandboxLimits<number | null> | null;
+  sandbox_min_free_disk_mb: number | null;
 }
 
 /** One entry of an agent workspace (docs/api.md, "Workspaces"). */

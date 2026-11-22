@@ -384,17 +384,23 @@ class ToolResults(_Model):
 class SandboxLimits(_Model):
     """Limits of the code sandbox (design section 19.1).
 
-    Each ``None`` uses the ``sandbox_limits`` setting, or else the built-in
-    default (``DEFAULT_SANDBOX_LIMITS`` in ``settings/model.py``). The
-    ``sandbox_limits`` setting uses the same model.
+    The ``sandbox_limits`` setting uses the same model. Its value, or else
+    the built-in default (``DEFAULT_SANDBOX_LIMITS`` in
+    ``settings/model.py``), is a ceiling: a definition value can only lower
+    it. Each ``None`` in the definition uses the ceiling.
+
+    ``memory_mb`` is the address space of each process. ``run_memory_mb``
+    bounds memory times processes for one run: the runtime lowers the
+    process limit until the product fits.
     """
 
-    cpu_seconds: int | None = Field(default=None, ge=1, le=3600)
-    wall_seconds: int | None = Field(default=None, ge=1, le=3600)
-    memory_mb: int | None = Field(default=None, ge=64, le=65_536)
-    processes: int | None = Field(default=None, ge=1, le=1024)
-    output_kb: int | None = Field(default=None, ge=1, le=10_240)
-    runs_per_turn: int | None = Field(default=None, ge=1, le=100)
+    cpu_seconds: int | None = Field(default=None, ge=1, le=600)
+    wall_seconds: int | None = Field(default=None, ge=1, le=600)
+    memory_mb: int | None = Field(default=None, ge=256, le=8192)
+    processes: int | None = Field(default=None, ge=1, le=64)
+    run_memory_mb: int | None = Field(default=None, ge=256, le=32_768)
+    output_kb: int | None = Field(default=None, ge=1, le=1024)
+    runs_per_turn: int | None = Field(default=None, ge=1, le=20)
 
 
 class Assist(_Model):

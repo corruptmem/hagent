@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-22 03:28'
-updated_date: '2026-11-22 04:57'
+updated_date: '2026-11-22 05:29'
 labels:
   - feature
 dependencies:
@@ -43,6 +43,8 @@ Limits come from the definition, with settings defaults: CPU time, wall time, me
 5. Definition tools.sandbox (off) + sandbox limits (null = settings); setting sandbox_limits; GET/POST /api/sandbox status/probe; wire into default_components; python -m hagent_app.sandbox.probe for live checks.
 6. Image: rootfs stage + bubblewrap/util-linux in hagent/Dockerfile; hagent/apparmor.txt; smoke-app loads the profile (sudo apparmor_parser), runs the container with the Supervisor security options, asserts the probe and runs one pandas command.
 7. Tests: one per isolation claim (skip with reason when bwrap or root is missing), out-of-scope, limits, quota, trace/audit; frontend form/settings/help; docs (design 8/19.1, api, README, DOCS, config.yaml comment, CHANGELOG).
+
+Review-36 fixes: H1 block-based quota count (sandbox and files.py), seccomp fallocate mode!=0 EPERM, disk-space guard (setting sandbox_min_free_disk_mb) before and during runs, RLIMIT_FSIZE cap 64 MiB and nofile 64. M1 memory per process with a run cap (memory x processes), default processes 16, nice 19 + SCHED_IDLE. M2 umask 077, 0600 database files, /data 0711, AppArmor child denies database files, smoke checks modes. M3 seccomp keyring calls EPERM, keyctl session - in the chain, isolation check. L1 escape non-UTF-8 names. L2 workspace.clear tool. L3 same_uid needs an opt-in. L5 lower maxima, settings value is a ceiling. N1 more seccomp denies, N2 filter hash test, N4 no-follow walk, N5 limit_hint, N6 strip mode bits, N7 UID range doc and check.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -72,6 +74,16 @@ Validation (2026-11-22):
 - AC4: test_the_sandbox_group_is_off_and_needs_the_workspace, SANDBOX_CASES in test_tool_executor (tool_off, invalid_arguments, sandbox_run_limit, unavailable, workspace_quota: no run reaches the sandbox, no file changes, audit row denied), test_sandbox_run_follows_the_approval_rules, test_sandbox_run_in_a_test_invocation_runs_no_code, test_sandbox_run_uses_the_invocation_agent_and_is_audited, test_sandbox_run_is_a_tool_call_in_the_trace.
 - AC5: mise run smoke-app passed twice (last run after all merges): the image builds with /opt/sandbox-root, the app probe works under apparmor=hagent and seccomp=unconfined, python -m hagent_app.sandbox passes.
 - AC6: config.yaml comment (no privilege change, apparmor.txt), README section, DOCS.md section, design.md sections 7.1, 7.2, 8 and 19.1, api.md (definition fields, sandbox_limits setting, Code sandbox section). mise run check passed: lint, mypy, 1664 app tests (3 root-only skips), integration 43+10, frontend 202.
+
+Review-36 fixes (commit f256078):
+- H1: every quota count uses max(st_size, st_blocks*512) (sandbox service and workspace/files.py; listing used_bytes too). Seccomp prefix refuses fallocate with mode != 0 (EPERM). Disk guard: a run does not start, and a running one stops with limit disk_space, when the data folder has less free space than the new setting sandbox_min_free_disk_mb (default 1024 MiB); checked about every 0.5 s. RLIMIT_FSIZE is the free quota, at most 64 MiB (was 1 GiB); nofile 64 (was 256). Remaining bound for unlinked or O_TMPFILE files: file size limit x 64 open files x processes between two guard checks; a separate file system would close it but needs privileges. Tests: test_kept_disk_blocks_count_for_the_quota (seccomp off), isolation check fallocate_keep_size, test_the_disk_guard_refuses_a_run_on_a_full_disk, test_the_disk_guard_stops_a_run_that_fills_the_disk (55 unlinked open files).
+- M1: memory_mb is per process (help and docs say so). New sandbox_limits field run_memory_mb (default 4096) caps memory x processes; the app lowers the process limit to fit. Default processes 8. Chain adds nice -n 19 and chrt --idle 0 (L4). Tests: test_memory_times_processes_fits_the_run_memory, chain argv test.
+- M2: umask 077 in main(); App.start sets /data 0711 and removes group/other bits of files at the top of the data folder (storage/modes.py, test in test_app.py). AppArmor child profile denies /data/*.db*, /data/*.sqlite*, /data/options.json, /data/link_secret. Smoke checks /data 711 and every data file 600 (passed).
+- M3: seccomp refuses keyctl, add_key, request_key; the chain starts with keyctl session - (keyutils in the image). Isolation check keyring (EPERM in tests and in the image).
+- L1: names that are not UTF-8 show as \xNN escapes in sandbox results and workspace listings (test with b'bad\xff.txt'). L2: new tool workspace.clear (writes, approval rules, out-of-scope cases, invocation-agent test). L3: without root the probe reports unavailable unless HAGENT_SANDBOX_SAME_UID=1 (test). L4: see M1. L5: maxima lowered (cpu/wall 600, memory 8192, processes 64, output 1024 KiB, runs 20); the settings value (or default) is a ceiling that a definition can only lower (test).
+- N1: prefix also refuses bpf, perf_event_open, userfaultfd, modify_ldt, kexec_*, open_by_handle_at, fanotify_init, fsopen/fsconfig/fsmount/fspick/open_tree/move_mount, mount_setattr. N2: SHA-256 test of the whole filter. N3: smoke prints the package versions (not pinned). N4: sandbox walk opens each folder with O_NOFOLLOW relative to its parent (scandir on the descriptor). N5: limit holds only signal/app limits; memory/processes/file_size from error text go to limit_hint. N6: give_to clears setuid/setgid/sticky/group/other bits before and after each run (root test). N7: UID range 200001-299999 in DOCS and design; a warning when a run takes over a folder of another sandbox UID.
+- Other tests adapted to block counting (test_workspace, test_tool_results quota test).
+- Validation: mise run check passed (1680 app tests, 4 root-only skips; integration 43+10; frontend 202). Root-mode sandbox tests under sudo: 59/59. mise run smoke-app passed (modes, versions, 18 isolation checks, pandas run).
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

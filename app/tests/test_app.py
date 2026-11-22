@@ -1,9 +1,12 @@
 import asyncio
+import os
+import stat
 from pathlib import Path
 
 from hagent_app.app import App, AppContext
 from hagent_app.config import Config
 from hagent_app.ha import HAClient
+from hagent_app.storage.modes import set_umask
 from helpers.fake_ha import FakeHA
 from helpers.wait import wait_until
 
@@ -96,3 +99,33 @@ async def test_app_context_repr_hides_secrets(fake_ha: FakeHA, tmp_path: Path) -
         assert fake_ha.token not in text
     finally:
         await app.stop()
+
+
+async def test_start_makes_the_data_folder_private(
+    fake_ha: FakeHA, tmp_path: Path
+) -> None:
+    # Review-36 M2: sandbox users may pass through the data folder, and no
+    # more. Files from an older version lose their group and other bits.
+    config = _config(fake_ha, tmp_path / "data")
+    config.data_dir.mkdir(parents=True, exist_ok=True)
+    config.data_dir.chmod(0o755)
+    old = config.data_dir / "scheduler.sqlite"
+    old.write_text("x")
+    old.chmod(0o644)
+    app = App(config, [])
+    await app.start()
+    try:
+        assert stat.S_IMODE(config.data_dir.stat().st_mode) == 0o711
+        assert stat.S_IMODE(old.stat().st_mode) == 0o600
+    finally:
+        await app.stop()
+
+
+def test_the_app_umask_makes_new_files_private(tmp_path: Path) -> None:
+    previous = os.umask(0o022)
+    try:
+        set_umask()
+        (tmp_path / "new").write_text("x")
+        assert stat.S_IMODE((tmp_path / "new").stat().st_mode) == 0o600
+    finally:
+        os.umask(previous)

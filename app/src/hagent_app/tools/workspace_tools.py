@@ -127,6 +127,37 @@ class WorkspaceDelete(_WorkspaceTool):
         return await workspace_of(ctx, env).delete(prepared.payload)
 
 
+class WorkspaceClearArgs(Args):
+    """Arguments of ``workspace.clear``."""
+
+
+class WorkspaceClear(_WorkspaceTool):
+    """Delete every entry of the workspace.
+
+    An agent uses it after a sandbox run passed the quota or the entry
+    limit, when one ``workspace.delete`` for each path is too slow
+    (review-36 L2). Approval rules for ``workspace`` apply.
+    """
+
+    name = "workspace.clear"
+    description = (
+        "Delete every file and folder in your workspace. Use it when the "
+        "workspace is over its quota or entry limit and you do not need the "
+        "files."
+    )
+    args_model = WorkspaceClearArgs
+    writes = True
+
+    async def authorize(
+        self, ctx: ToolContext, env: ToolEnv, args: WorkspaceClearArgs
+    ) -> Prepared:
+        return Prepared({}, None)
+
+    async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
+        count = await workspace_of(ctx, env).clear()
+        return {"cleared": True, "entries": count}
+
+
 class WorkspaceCopyArgs(Args):
     """Arguments of ``workspace.copy``."""
 
@@ -262,6 +293,7 @@ WORKSPACE_TOOLS: tuple[Tool, ...] = (
     WorkspaceList(),
     WorkspaceRead(),
     WorkspaceDelete(),
+    WorkspaceClear(),
     WorkspaceCopy(),
     WorkspaceSaveToStore(),
 )

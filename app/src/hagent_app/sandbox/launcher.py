@@ -59,6 +59,7 @@ type LimitName = Literal[
     "output",
     "workspace_quota",
     "workspace_entries",
+    "disk_space",
     "killed",
 ]
 
@@ -73,7 +74,9 @@ SANDBOX_PATH = "/usr/local/bin:/usr/bin:/bin"
 CHAIN_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
 MIB = 1024 * 1024
 TMP_BYTES = 64 * MIB
-OPEN_FILES = 256
+# Few open files: each one can hold disk blocks of an unlinked file
+# that no walk sees (review-36 H1).
+OPEN_FILES = 64
 # How long the launcher waits for the output pipes to close after a kill.
 _DRAIN_SECONDS = 5.0
 _CHUNK = 65536
@@ -123,8 +126,8 @@ class Limits:
     cpu_seconds: int = 30
     wall_seconds: float = 60.0
     memory_bytes: int = 1024 * MIB
-    processes: int = 64
-    file_bytes: int = 100 * MIB
+    processes: int = 8
+    file_bytes: int = 64 * MIB
     output_bytes: int = 32 * 1024
     open_files: int = OPEN_FILES
     tmp_bytes: int = TMP_BYTES
@@ -140,7 +143,9 @@ class Runtime:
     outer UID when the app runs as root. Without root, the chain cannot
     change the UID, and RLIMIT_NPROC would count every process of the user,
     so the chain sets no process limit. ``seccomp`` ``False`` exists only
-    for tests that prove the other layers.
+    for tests that prove the other layers. ``new_keyring`` starts the chain
+    in a new anonymous session keyring (``keyctl session -``), so that runs
+    share no keyring. Tests on a host without keyutils turn it off.
     """
 
     rootfs: Path = ROOTFS
@@ -148,6 +153,7 @@ class Runtime:
     chain_path: str = CHAIN_PATH
     drop_user: bool | None = None
     seccomp: bool = True
+    new_keyring: bool = True
 
     @property
     def as_root(self) -> bool:
@@ -162,7 +168,10 @@ class RunResult:
     """The outcome of one sandbox run.
 
     ``exit_code`` is the exit status of the code, or 128 plus the signal
-    number. ``limit`` names the limit that stopped the run, or ``None``.
+    number. ``limit`` names the limit that stopped the run, from a signal
+    or from the app itself, or ``None``. ``limit_hint`` names a limit that
+    the error text suggests (memory, processes, file size). The code can
+    write that text itself, so it is only a hint.
     ``stdout_bytes`` and ``stderr_bytes`` count every byte that the code
     wrote, also the bytes after the limit.
     """
@@ -174,6 +183,7 @@ class RunResult:
     stderr_bytes: int
     seconds: float
     limit: LimitName | None = None
+    limit_hint: LimitName | None = None
     notes: list[str] = field(default_factory=list)
 
 
@@ -270,7 +280,24 @@ def launch_argv(  # noqa: PLR0913 - one argument for each launch part
     seccomp_fd: int | None,
 ) -> list[str]:
     """The full launch chain."""
-    chain = ["choom", "-n", "1000", "--"]
+    chain = [
+        "choom",
+        "-n",
+        "1000",
+        "--",
+        # The lowest CPU priority, so that sandbox code never starves HA.
+        "nice",
+        "-n",
+        "19",
+        "--",
+        "chrt",
+        "--idle",
+        "0",
+    ]
+    if runtime.new_keyring:
+        # A new anonymous session keyring: runs share no keys. The seccomp
+        # filter also blocks the keyring calls in the sandbox.
+        chain += ["keyctl", "session", "-"]
     rlimits = [
         # Hard limit one second above the soft limit: the kernel sends
         # SIGXCPU at the soft limit, so the exit status names the limit.
@@ -351,18 +378,20 @@ class _Capture:
                 self._on_full()
 
 
-def _limit_from(
-    code: int, stderr: bytes, *, cpu_seconds: int, cpu_used: float | None
-) -> LimitName | None:
+def _limit_from(code: int) -> LimitName | None:
+    """The limit that a signal names. Only the kernel sends these signals."""
     if code == _SIGNAL_BASE + signal.SIGXCPU:
         return "cpu_time"
     if code == _SIGNAL_BASE + signal.SIGXFSZ:
         return "file_size"
     if code == _SIGNAL_BASE + signal.SIGKILL:
         # The CPU hard limit or the kernel OOM killer.
-        if cpu_used is not None and cpu_used >= cpu_seconds:
-            return "cpu_time"
         return "killed"
+    return None
+
+
+def _hint_from(code: int, stderr: bytes) -> LimitName | None:
+    """A limit that the error text of a failed run suggests."""
     if code != 0:
         for name, pattern in _HINTS:
             if pattern.search(stderr):
@@ -482,14 +511,8 @@ async def run(  # noqa: PLR0912, PLR0913, PLR0915 - one linear launch sequence
     if code_exit < 0:
         # The chain itself died of a signal (the wall time kill).
         code_exit = _SIGNAL_BASE - code_exit
-    limit: LimitName | None = stopped[0] if stopped else None
-    if limit is None:
-        limit = _limit_from(
-            code_exit,
-            bytes(err.data),
-            cpu_seconds=limits.cpu_seconds,
-            cpu_used=None,
-        )
+    limit: LimitName | None = stopped[0] if stopped else _limit_from(code_exit)
+    hint = None if limit is not None else _hint_from(code_exit, bytes(err.data))
     return RunResult(
         exit_code=code_exit,
         stdout=bytes(out.data),
@@ -498,5 +521,6 @@ async def run(  # noqa: PLR0912, PLR0913, PLR0915 - one linear launch sequence
         stderr_bytes=err.total,
         seconds=seconds,
         limit=limit,
+        limit_hint=hint,
         notes=notes,
     )

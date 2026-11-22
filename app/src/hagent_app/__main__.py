@@ -13,6 +13,7 @@ import sys
 
 from hagent_app.app import App
 from hagent_app.config import ConfigError, load_config
+from hagent_app.storage.modes import set_umask
 
 _LOG = logging.getLogger("hagent_app")
 
@@ -29,6 +30,8 @@ async def _main() -> None:
 
 def main() -> int:
     """Run the app until a stop signal. Return the exit status."""
+    # Each new file is private to the app user (review-36 M2).
+    set_umask()
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",

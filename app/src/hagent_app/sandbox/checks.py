@@ -22,7 +22,7 @@ from hagent_app.sandbox.launcher import SANDBOX_ENV, Limits, Runtime, run
 # The script reads its parameters from the first line of the code, so the
 # code needs no file in the workspace.
 CHECK_SCRIPT = r"""
-import ctypes, errno, json, os, socket
+import ctypes, errno, json, os, platform, socket
 
 r = {}
 
@@ -79,6 +79,31 @@ def no_new_privs():
     value = libc.prctl(39, 0, 0, 0, 0)
     return {"ok": value == 1, "detail": "PR_GET_NO_NEW_PRIVS=%d" % value}
 
+def keyring():
+    # add_key("user", "hagent", "x", 1, KEY_SPEC_SESSION_KEYRING)
+    nr = {"x86_64": 248, "aarch64": 217}[platform.machine()]
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.syscall.restype = ctypes.c_long
+    value = libc.syscall(ctypes.c_long(nr), b"user", b"hagent", b"x",
+                         ctypes.c_size_t(1), ctypes.c_int(-3))
+    err = ctypes.get_errno()
+    if value == -1:
+        return {"ok": True, "detail": errno.errorcode.get(err, str(err))}
+    return {"ok": False, "detail": "add_key worked: serial %d" % value}
+
+def fallocate_keep_size():
+    fd = os.open("/workspace/.hagent-fallocate", os.O_CREAT | os.O_WRONLY, 0o600)
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        value = libc.fallocate(fd, 1, ctypes.c_long(0), ctypes.c_long(1 << 20))
+        err = ctypes.get_errno()
+    finally:
+        os.close(fd)
+        os.remove("/workspace/.hagent-fallocate")
+    if value == -1:
+        return {"ok": True, "detail": errno.errorcode.get(err, str(err))}
+    return {"ok": False, "detail": "fallocate with FALLOC_FL_KEEP_SIZE worked"}
+
 def write_workspace():
     with open("/workspace/.hagent-check", "w") as f:
         f.write("x")
@@ -104,6 +129,8 @@ check("new_user_namespace", lambda: blocked(lambda: os.unshare(os.CLONE_NEWUSER)
 check("signal_app", lambda: blocked(lambda: os.kill(P["app_pid"], 0)))
 check("write_root", lambda: blocked(lambda: open("/etc/hagent-check", "w")))
 check("no_new_privs", no_new_privs)
+check("keyring", keyring)
+check("fallocate_keep_size", fallocate_keep_size)
 check("write_workspace", write_workspace)
 print("HAGENT-CHECKS " + json.dumps(r))
 """

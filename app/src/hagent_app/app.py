@@ -27,6 +27,7 @@ from hagent_app.ha_catalog import CatalogComponent
 from hagent_app.http import HttpServer
 from hagent_app.ingress import IngressGuard, UiComponent
 from hagent_app.storage import Database, transaction
+from hagent_app.storage.modes import secure_data_folder
 from hagent_app.tools import ToolsComponent
 
 if TYPE_CHECKING:
@@ -127,7 +128,10 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     http.add_routes(workspaces.routes())
     # The code sandbox (task-36). It runs the probe at start. The sandbox
     # tool group runs code in the workspace of the agent.
-    sandbox = SandboxComponent(settings_limits=settings.sandbox_limits)
+    sandbox = SandboxComponent(
+        settings_limits=settings.sandbox_limits,
+        min_free_disk_mb=settings.sandbox_min_free_disk_mb,
+    )
     tools.sandbox = sandbox.handle
     http.add_routes(sandbox.routes())
     knowledge = KnowledgeComponent(
@@ -293,6 +297,9 @@ class App:
     async def start(self) -> AppContext:
         """Start the app. The HA connection continues in the background."""
         self.config.data_dir.mkdir(parents=True, exist_ok=True)
+        # The sandbox users must pass through the data folder, and nothing
+        # more (review-36 M2).
+        secure_data_folder(self.config.data_dir)
         db = await Database.open(self.config.database_path)
         installation_id = await db.run(_installation_id)
         ha = self._client or HAClient(self.config.ha_url, self.config.ha_token)

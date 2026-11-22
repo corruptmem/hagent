@@ -29,6 +29,7 @@ from hagent_app.workspace import (
     check_path,
 )
 from hagent_app.workspace import files as files_module
+from hagent_app.workspace.files import disk_size
 from hagent_app.workspace.output import encode_rows, history_rows, statistics_rows
 from helpers.tools import Harness, RecordingGate, harness
 
@@ -37,6 +38,19 @@ OTHER = "b" * 32
 WS = {"tools__workspace": True}
 READ_ALL = {"tools__ha": {"level": "read", "scope": {"all": True}}}
 READ_HALL = {"tools__ha": {"level": "read", "scope": {"entities": ["light.hall"]}}}
+
+
+def disk_usage(root: Path) -> int:
+    """The quota size of every regular file below ``root``.
+
+    A file counts with its disk blocks when they pass its size (review-36
+    H1), so a small file counts one block.
+    """
+    return sum(
+        disk_size(p.lstat())
+        for p in root.rglob("*")
+        if p.is_file() and not p.is_symlink() and not p.name.startswith(".hagent-tmp-")
+    )
 
 
 def _workspace(tmp_path: Path, quota_mb: int = 1) -> AgentWorkspace:
@@ -87,7 +101,7 @@ async def test_write_read_list_and_delete(tmp_path: Path) -> None:
         ("data", "dir", 0),
         ("data/a.csv", "file", 8),
     ]
-    assert listing["used_bytes"] == 8
+    assert listing["used_bytes"] == disk_usage(ws.root) >= 8
     assert listing["quota_bytes"] == 1024 * 1024
     read = await ws.read("data/a.csv")
     assert read["content"] == "x,y\n1,2\n"
@@ -193,7 +207,7 @@ async def test_parallel_writes_cannot_pass_the_quota(tmp_path: Path) -> None:
         return_exceptions=True,
     )
     assert sum(isinstance(r, WorkspaceError) for r in results) == 2
-    assert await ws.usage() == 900_000
+    assert await ws.usage() == disk_usage(ws.root) >= 900_000
 
 
 async def test_clear_remove_and_orphans(tmp_path: Path) -> None:
@@ -643,7 +657,7 @@ async def test_api_lists_deletes_and_clears(
     response = await client.get(f"/api/agents/{AGENT}/workspace")
     data = await response.json()
     assert response.status == 200
-    assert data["used_bytes"] == 4
+    assert data["used_bytes"] == disk_usage(ws.root) >= 4
     assert data["quota_mb"] == 2
     assert data["quota_source"] == "settings"
     assert [f["path"] for f in data["files"]] == ["a", "a/b.csv", "c.csv"]
@@ -887,9 +901,9 @@ async def test_left_over_temp_files_do_not_use_the_quota(tmp_path: Path) -> None
     ws = _workspace(tmp_path, quota_mb=1)
     await ws.write_bytes("a.csv", b"1")
     orphan = _orphan(ws, "sub")
-    assert await ws.usage() == 1
+    assert await ws.usage() == disk_usage(ws.root) >= 1
     listing = await ws.listing()
-    assert listing["used_bytes"] == 1
+    assert listing["used_bytes"] == disk_usage(ws.root)
     assert [f["path"] for f in listing["files"]] == ["a.csv", "sub"]
     # The next write passes the quota and removes the file under the lock.
     await ws.write_bytes("b.csv", b"y" * 600_000)
@@ -912,7 +926,7 @@ async def test_a_folder_with_the_temp_prefix_still_counts(tmp_path: Path) -> Non
     folder = ws.root / ".hagent-tmp-dir"
     folder.mkdir(parents=True)
     (folder / "data.bin").write_bytes(b"x" * 900_000)
-    assert await ws.usage() == 900_000
+    assert await ws.usage() == disk_usage(ws.root) >= 900_000
     with pytest.raises(WorkspaceError) as err:
         await ws.write_bytes("b.bin", b"y" * 200_000)
     assert err.value.code == "workspace_quota"

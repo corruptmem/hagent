@@ -8,12 +8,11 @@ Terms:
 
 The filter has two parts:
 
-1. A prefix (this module) that blocks new user namespaces. bwrap
-   ``--disable-userns`` cannot do this in a container, because Docker
-   mounts ``/proc/sys`` read-only. ``unshare()`` fails with ``EPERM``,
-   ``clone()`` with ``CLONE_NEWUSER`` fails with ``EPERM``, and
-   ``clone3()`` fails with ``ENOSYS`` (classic BPF cannot read its flags,
-   which are in memory; glibc then falls back to ``clone()``).
+1. A prefix (this module). It blocks new user namespaces, which bwrap
+   ``--disable-userns`` cannot do in a container (Docker mounts
+   ``/proc/sys`` read-only). It also blocks the keyring calls, ``fallocate``
+   with a mode, and other calls that data code does not need
+   (``userns_prefix``).
 2. The network filter of pydantic-ai-harness (``NETWORK_FILTER_BASE64``).
    It blocks sockets other than ``AF_UNIX`` and kills the process on an
    unknown architecture.
@@ -29,15 +28,63 @@ from __future__ import annotations
 import base64
 import struct
 
-# The audit architecture values and the system call numbers of unshare,
-# clone and clone3.
+# The audit architecture values.
 _AUDIT_ARCH = {"x86_64": 0xC000003E, "aarch64": 0xC00000B7}
-_NR = {"x86_64": (272, 56, 435), "aarch64": (97, 220, 435)}
+# System calls that fail with EPERM in the sandbox. Code for data analysis
+# does not need them, and each one is kernel attack surface (review-36 N1,
+# M3). The keyring calls would share data between runs through the session
+# keyring.
+DENIED: dict[str, dict[str, int]] = {
+    "x86_64": {
+        "unshare": 272,
+        "keyctl": 250,
+        "add_key": 248,
+        "request_key": 249,
+        "bpf": 321,
+        "perf_event_open": 298,
+        "userfaultfd": 323,
+        "modify_ldt": 154,
+        "kexec_load": 246,
+        "kexec_file_load": 320,
+        "open_by_handle_at": 304,
+        "fanotify_init": 300,
+        "open_tree": 428,
+        "move_mount": 429,
+        "fsopen": 430,
+        "fsconfig": 431,
+        "fsmount": 432,
+        "fspick": 433,
+        "mount_setattr": 442,
+    },
+    "aarch64": {
+        "unshare": 97,
+        "keyctl": 219,
+        "add_key": 217,
+        "request_key": 218,
+        "bpf": 280,
+        "perf_event_open": 241,
+        "userfaultfd": 282,
+        "kexec_load": 104,
+        "kexec_file_load": 294,
+        "open_by_handle_at": 265,
+        "fanotify_init": 262,
+        "open_tree": 428,
+        "move_mount": 429,
+        "fsopen": 430,
+        "fsconfig": 431,
+        "fsmount": 432,
+        "fspick": 433,
+        "mount_setattr": 442,
+    },
+}
+# clone (flags in args[0]), clone3 and fallocate (mode in args[1]).
+_SPECIAL = {"x86_64": (56, 435, 285), "aarch64": (220, 435, 47)}
 _CLONE_NEWUSER = 0x10000000
 _LD_ABS, _JEQ, _JSET, _RET = 0x20, 0x15, 0x45, 0x06
 _EPERM, _ENOSYS = 0x00050000 | 1, 0x00050000 | 38
-# struct seccomp_data: nr at 0, arch at 4, args[0] (low 32 bits) at 16.
-_OFF_NR, _OFF_ARCH, _OFF_ARG0 = 0, 4, 16
+# struct seccomp_data: nr at 0, arch at 4, args[0] at 16, args[1] at 24
+# (low 32 bits on a little-endian system).
+_OFF_NR, _OFF_ARCH, _OFF_ARG0, _OFF_ARG1 = 0, 4, 16, 24
 
 type _Ins = tuple[int, str | int, str | int, int]
 
@@ -47,7 +94,17 @@ class SeccompUnavailableError(RuntimeError):
 
 
 def userns_prefix() -> bytes:
-    """The BPF prefix that blocks new user namespaces.
+    """The BPF prefix that runs before the harness filter.
+
+    For each known architecture it:
+
+    - fails each call in ``DENIED`` with ``EPERM``;
+    - fails ``clone`` with ``CLONE_NEWUSER`` with ``EPERM``;
+    - fails ``clone3`` with ``ENOSYS`` (classic BPF cannot read its flags,
+      which are in memory; glibc then falls back to ``clone``);
+    - fails ``fallocate`` with a mode other than 0 with ``EPERM``. A mode
+      such as ``FALLOC_FL_KEEP_SIZE`` takes disk blocks and leaves the file
+      size at 0. Mode 0 changes the size, so the quota sees it.
 
     The label ``next`` is the first instruction of the harness filter.
     """
@@ -55,15 +112,20 @@ def userns_prefix() -> bytes:
     prog += [(_JEQ, arch, 0, audit) for arch, audit in _AUDIT_ARCH.items()]
     # An unknown architecture: the harness filter kills the process.
     prog.append((_JEQ, "next", "next", 0))
-    for arch, (unshare, clone, clone3) in _NR.items():
+    for arch in _AUDIT_ARCH:
+        clone, clone3, fallocate = _SPECIAL[arch]
+        prog += [arch, (_LD_ABS, 0, 0, _OFF_NR)]
+        prog += [(_JEQ, "eperm", 0, nr) for nr in DENIED[arch].values()]
         prog += [
-            arch,
-            (_LD_ABS, 0, 0, _OFF_NR),
-            (_JEQ, "eperm", 0, unshare),
             (_JEQ, "enosys", 0, clone3),
-            (_JEQ, 0, "next", clone),
+            (_JEQ, f"{arch}.clone", 0, clone),
+            (_JEQ, f"{arch}.fallocate", "next", fallocate),
+            f"{arch}.clone",
             (_LD_ABS, 0, 0, _OFF_ARG0),
             (_JSET, "eperm", "next", _CLONE_NEWUSER),
+            f"{arch}.fallocate",
+            (_LD_ABS, 0, 0, _OFF_ARG1),
+            (_JEQ, "next", "eperm", 0),
         ]
     prog += ["eperm", (_RET, 0, 0, _EPERM), "enosys", (_RET, 0, 0, _ENOSYS), "next"]
     labels: dict[str, int] = {}
@@ -75,7 +137,11 @@ def userns_prefix() -> bytes:
             ins.append(item)
 
     def off(target: str | int, index: int) -> int:
-        return target if isinstance(target, int) else labels[target] - index - 1
+        value = target if isinstance(target, int) else labels[target] - index - 1
+        if not 0 <= value <= 255:  # noqa: PLR2004 - the BPF jump field is 8 bits
+            msg = f"a BPF jump of {value} instructions does not fit"
+            raise ValueError(msg)
+        return value
 
     return b"".join(
         struct.pack("<HBBI", code, off(jt, i), off(jf, i), k)

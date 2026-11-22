@@ -666,6 +666,8 @@ RUN = {"language": "bash", "code": "cat /data/options.json"}
 # Task-36: sandbox.run. A denied call starts no sandbox (FakeSandbox records
 # every run in store_calls) and writes no workspace file.
 SANDBOX_CASES = [
+    Case("workspace.clear", {}, "tool_off"),
+    Case("workspace.clear", {"agent_id": "<other agent>"}, "invalid_arguments", WS),
     Case("sandbox.run", RUN, "tool_off"),
     Case("sandbox.run", RUN, "tool_off", WS),
     Case("sandbox.run", {**RUN, "workspace": "/data"}, "invalid_arguments", SB),
@@ -931,6 +933,7 @@ FILTER_TOOLS = {
     # gives it denial cases (task-35).
     "self.list": "test_memory_and_self_use_the_invocation_agent",
     "workspace.list": "test_workspace_list_uses_the_invocation_agent",
+    "workspace.clear": "test_workspace_clear_uses_the_invocation_agent",
 }
 NOT_SCOPE_CODES = {"tool_off", "invalid_arguments", "unknown_tool"}
 # Tools whose whole scope is their group: "tool_off" is their scope denial.
@@ -1633,3 +1636,17 @@ async def test_sandbox_run_counts_runs_per_turn(h: Harness) -> None:
     result = await h.call(agent, "sandbox.run", RUN)
     assert result.error_code == "sandbox_run_limit"
     assert len(h.sandbox.calls) == 2
+
+
+async def test_workspace_clear_uses_the_invocation_agent(h: Harness) -> None:
+    agent = await h.agent(**WS)
+    other = await h.agent(name="Other", **WS)
+    assert h.workspaces is not None
+    h.workspaces.base.joinpath(other.id).mkdir(parents=True)
+    h.workspaces.base.joinpath(other.id, "private.csv").write_text("a\n1\n")
+    await h.workspaces.for_agent(agent).write_bytes("own/a.csv", b"1")
+    result = await h.call(agent, "workspace.clear", {})
+    assert result.ok, result.error
+    assert result.data == {"cleared": True, "entries": 1}
+    assert h.workspaces.base.joinpath(other.id, "private.csv").exists()
+    assert list(h.workspaces.for_agent(agent).root.iterdir()) == []

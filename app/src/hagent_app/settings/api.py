@@ -21,6 +21,7 @@ from hagent_app.providers.decisions import DEFAULT_DECISION_MODELS
 from hagent_app.settings.keys import KeyFormatError, check_key, hint
 from hagent_app.settings.model import (
     DEFAULT_SANDBOX_LIMITS,
+    DEFAULT_SANDBOX_MIN_FREE_DISK_MB,
     DEFAULT_TOOL_RESULT_RETENTION_DAYS,
     DEFAULT_TOOL_RESULT_THRESHOLD_CHARS,
     DEFAULT_WORKSPACE_MAX_ENTRIES,
@@ -119,6 +120,7 @@ def settings_view(component: SettingsComponent) -> dict[str, Any]:
             "tool_result_retention_days": DEFAULT_TOOL_RESULT_RETENTION_DAYS,
             "workspace_max_entries": DEFAULT_WORKSPACE_MAX_ENTRIES,
             "sandbox_limits": dict(DEFAULT_SANDBOX_LIMITS),
+            "sandbox_min_free_disk_mb": DEFAULT_SANDBOX_MIN_FREE_DISK_MB,
             "default_cache_lifetime": base.default_cache_lifetime,
             "cache_lifetime_overrides": dict(base.cache_lifetime_overrides),
         },

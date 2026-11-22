@@ -79,6 +79,30 @@ _TEMP_PREFIX = ".hagent-tmp-"
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
+def disk_size(info: os.stat_result) -> int:
+    """The quota size of a regular file: the apparent size or the disk
+    blocks, whichever is larger.
+
+    ``fallocate`` with ``FALLOC_FL_KEEP_SIZE`` takes blocks and leaves the
+    size at 0, so the size alone is not enough (review-36 H1).
+    """
+    return max(info.st_size, info.st_blocks * 512)
+
+
+def safe_text(path: str) -> str:
+    """A path as valid UTF-8 text.
+
+    Sandbox code can make names that are not UTF-8. Python keeps their
+    bytes as surrogate escapes, which JSON and SQLite refuse. Such bytes
+    show as ``\\xNN`` escapes.
+    """
+    try:
+        path.encode("utf-8")
+    except UnicodeEncodeError:
+        return os.fsencode(path).decode("utf-8", errors="backslashreplace")
+    return path
+
+
 class WorkspaceError(StoreError):
     """A workspace call failed. The executor returns the code to the model.
 
@@ -462,7 +486,7 @@ class AgentWorkspace:
             for _, info in walk:
                 entries += 1
                 if stat.S_ISREG(info.st_mode):
-                    used += info.st_size
+                    used += disk_size(info)
                 if stop_after is not None and entries > stop_after:
                     break
         finally:
@@ -480,7 +504,7 @@ class AgentWorkspace:
             return None
         if stat.S_ISDIR(info.st_mode):
             raise WorkspaceError("not_a_file", f"{name!r} is a folder")
-        return info.st_size if stat.S_ISREG(info.st_mode) else 0
+        return disk_size(info) if stat.S_ISREG(info.st_mode) else 0
 
     def _changed(self) -> None:
         if self._on_change is not None:
@@ -610,12 +634,14 @@ class AgentWorkspace:
         total = 0
         for path, info in self._walk():
             if stat.S_ISREG(info.st_mode):
-                used += info.st_size
+                used += disk_size(info)
             total += 1
             if len(entries) < MAX_LIST_ENTRIES:
                 kind = _kind(info.st_mode)
                 size = info.st_size if kind == "file" else 0
-                entries.append(FileInfo(path, kind, size, _iso(info.st_mtime)))
+                entries.append(
+                    FileInfo(safe_text(path), kind, size, _iso(info.st_mtime))
+                )
         entries.sort(key=lambda e: e.path)
         return {
             "files": [e.to_data() for e in entries],

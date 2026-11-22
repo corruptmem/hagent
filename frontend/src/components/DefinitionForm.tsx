@@ -459,7 +459,7 @@ export function DefinitionForm({
               value={d.sandbox.cpu_seconds}
               step={1}
               min={1}
-              max={3600}
+              max={600}
               placeholder="Settings default"
               onChange={set("sandbox.cpu_seconds")}
             />
@@ -474,7 +474,7 @@ export function DefinitionForm({
               value={d.sandbox.wall_seconds}
               step={1}
               min={1}
-              max={3600}
+              max={600}
               placeholder="Settings default"
               onChange={set("sandbox.wall_seconds")}
             />
@@ -488,8 +488,8 @@ export function DefinitionForm({
               path="sandbox.memory_mb"
               value={d.sandbox.memory_mb}
               step={1}
-              min={64}
-              max={65536}
+              min={256}
+              max={8192}
               placeholder="Settings default"
               onChange={set("sandbox.memory_mb")}
             />
@@ -504,9 +504,24 @@ export function DefinitionForm({
               value={d.sandbox.processes}
               step={1}
               min={1}
-              max={1024}
+              max={64}
               placeholder="Settings default"
               onChange={set("sandbox.processes")}
+            />
+          </Field>
+          <Field
+            path="sandbox.run_memory_mb"
+            {...t("sandbox.run_memory_mb")}
+            issues={is("sandbox.run_memory_mb")}
+          >
+            <OptionalNumberInput
+              path="sandbox.run_memory_mb"
+              value={d.sandbox.run_memory_mb}
+              step={1}
+              min={256}
+              max={32768}
+              placeholder="Settings default"
+              onChange={set("sandbox.run_memory_mb")}
             />
           </Field>
           <Field
@@ -519,7 +534,7 @@ export function DefinitionForm({
               value={d.sandbox.output_kb}
               step={1}
               min={1}
-              max={10240}
+              max={1024}
               placeholder="Settings default"
               onChange={set("sandbox.output_kb")}
             />
@@ -534,7 +549,7 @@ export function DefinitionForm({
               value={d.sandbox.runs_per_turn}
               step={1}
               min={1}
-              max={100}
+              max={20}
               placeholder="Settings default"
               onChange={set("sandbox.runs_per_turn")}
             />

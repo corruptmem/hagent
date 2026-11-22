@@ -191,6 +191,13 @@ class SettingsComponent:
         value = self._service.stored("sandbox_limits")
         return dict(value) if isinstance(value, dict) else {}
 
+    def sandbox_min_free_disk_mb(self) -> int | None:
+        """The stored ``sandbox_min_free_disk_mb`` setting, or ``None``."""
+        if self._service is None:
+            return None
+        value = self._service.stored("sandbox_min_free_disk_mb")
+        return value if isinstance(value, int) else None
+
     def providers_config(self, base: ProvidersConfig | None = None) -> ProvidersConfig:
         """``base`` (the option section) with the stored settings applied."""
         base = base or self.base

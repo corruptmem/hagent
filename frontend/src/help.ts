@@ -129,27 +129,31 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "sandbox.cpu_seconds": {
     label: "CPU time (seconds)",
-    help: "The most CPU time that one sandbox run can use, 1 to 3,600. At the limit the kernel stops the run, and the result names the limit cpu_time. Empty: the default sandbox limit of the settings.",
+    help: "The most CPU time of each sandbox process, 1 to 600. At the limit the kernel stops the process, and the result names the limit cpu_time. The value of the settings is a ceiling: a value here can only lower it. Empty: the default sandbox limit of the settings.",
   },
   "sandbox.wall_seconds": {
     label: "Wall time (seconds)",
-    help: "The most clock time that one sandbox run can take, 1 to 3,600. At the limit the app stops every process of the run, and the result names the limit wall_time. Empty: the default sandbox limit of the settings.",
+    help: "The most clock time that one sandbox run can take, 1 to 600. At the limit the app stops every process of the run, and the result names the limit wall_time. The value of the settings is a ceiling: a value here can only lower it. Empty: the default sandbox limit of the settings.",
   },
   "sandbox.memory_mb": {
-    label: "Memory (MiB)",
-    help: "The most address space of each sandbox process, 64 to 65,536. A larger allocation fails, for example with MemoryError in Python. The result then names the limit memory. Each run can start several processes, so choose a value for the memory of your host. Empty: the default sandbox limit of the settings.",
+    label: "Memory per process (MiB)",
+    help: "The most address space of each sandbox process, 256 to 8,192. A larger allocation fails, for example with MemoryError in Python. The result then gives the hint memory. The value of the settings is a ceiling: a value here can only lower it. Empty: the default sandbox limit of the settings.",
   },
   "sandbox.processes": {
     label: "Processes",
-    help: "The most processes of one workspace at a time, 1 to 1,024. A fork after the limit fails, and the result names the limit processes. Empty: the default sandbox limit of the settings.",
+    help: "The most processes of one workspace at a time, 1 to 64. The app lowers this value until memory per process times processes fits in the memory per run. A fork after the limit fails. The value of the settings is a ceiling: a value here can only lower it. Empty: the default sandbox limit of the settings.",
+  },
+  "sandbox.run_memory_mb": {
+    label: "Memory per run (MiB)",
+    help: "The most memory of all processes of one run together, 256 to 32,768. The app lowers the process limit until memory per process times processes fits. Choose a value for the memory of your host. The value of the settings is a ceiling: a value here can only lower it. Empty: the default sandbox limit of the settings.",
   },
   "sandbox.output_kb": {
     label: "Output (KiB)",
-    help: "The most output of stdout and of stderr that the app reads from one run, 1 to 10,240. More output stops the run, and the result names the limit output. Code should write large results to workspace files. Empty: the default sandbox limit of the settings.",
+    help: "The most output of stdout and of stderr that the app reads from one run, 1 to 1,024. More output stops the run, and the result names the limit output. Code should write large results to workspace files. The value of the settings is a ceiling: a value here can only lower it. Empty: the default sandbox limit of the settings.",
   },
   "sandbox.runs_per_turn": {
     label: "Runs per turn",
-    help: "The most sandbox runs in one agent turn, 1 to 100. Each run also counts as a tool call for the tool call limit of the turn. Empty: the default sandbox limit of the settings.",
+    help: "The most sandbox runs in one agent turn, 1 to 20. Each run also counts as a tool call for the tool call limit of the turn. The value of the settings is a ceiling: a value here can only lower it. Empty: the default sandbox limit of the settings.",
   },
   "tool_results.summaries": {
     label: "Summarise large tool results",
@@ -379,27 +383,35 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   },
   "sandbox_limits.cpu_seconds": {
     label: "Default CPU time (seconds)",
-    help: "The most CPU time that one sandbox run can use, 1 to 3,600. At the limit the kernel stops the run, and the result names the limit cpu_time. An agent definition can set its own value. Empty: 30.",
+    help: "The most CPU time of each sandbox process, 1 to 600. At the limit the kernel stops the process, and the result names the limit cpu_time. It is also the ceiling for the value in an agent definition. Empty: 30.",
   },
   "sandbox_limits.wall_seconds": {
     label: "Default wall time (seconds)",
-    help: "The most clock time that one sandbox run can take, 1 to 3,600. At the limit the app stops every process of the run, and the result names the limit wall_time. An agent definition can set its own value. Empty: 60.",
+    help: "The most clock time that one sandbox run can take, 1 to 600. At the limit the app stops every process of the run, and the result names the limit wall_time. It is also the ceiling for the value in an agent definition. Empty: 60.",
   },
   "sandbox_limits.memory_mb": {
-    label: "Default memory (MiB)",
-    help: "The most address space of each sandbox process, 64 to 65,536. A larger allocation fails, for example with MemoryError in Python. The result then names the limit memory. Each run can start several processes, so choose a value for the memory of your host. An agent definition can set its own value. Empty: 1,024.",
+    label: "Default memory per process (MiB)",
+    help: "The most address space of each sandbox process, 256 to 8,192. A larger allocation fails, for example with MemoryError in Python. The result then gives the hint memory. It is also the ceiling for the value in an agent definition. Empty: 1,024.",
   },
   "sandbox_limits.processes": {
     label: "Default processes",
-    help: "The most processes of one workspace at a time, 1 to 1,024. A fork after the limit fails, and the result names the limit processes. An agent definition can set its own value. Empty: 64.",
+    help: "The most processes of one workspace at a time, 1 to 64. The app lowers this value until memory per process times processes fits in the memory per run. A fork after the limit fails. It is also the ceiling for the value in an agent definition. Empty: 8.",
+  },
+  "sandbox_limits.run_memory_mb": {
+    label: "Default memory per run (MiB)",
+    help: "The most memory of all processes of one run together, 256 to 32,768. The app lowers the process limit until memory per process times processes fits. Choose a value for the memory of your host. It is also the ceiling for the value in an agent definition. Empty: 4,096.",
   },
   "sandbox_limits.output_kb": {
     label: "Default output (KiB)",
-    help: "The most output of stdout and of stderr that the app reads from one run, 1 to 10,240. More output stops the run, and the result names the limit output. Code should write large results to workspace files. An agent definition can set its own value. Empty: 32.",
+    help: "The most output of stdout and of stderr that the app reads from one run, 1 to 1,024. More output stops the run, and the result names the limit output. Code should write large results to workspace files. It is also the ceiling for the value in an agent definition. Empty: 32.",
   },
   "sandbox_limits.runs_per_turn": {
     label: "Default runs per turn",
-    help: "The most sandbox runs in one agent turn, 1 to 100. Each run also counts as a tool call for the tool call limit of the turn. An agent definition can set its own value. Empty: 10.",
+    help: "The most sandbox runs in one agent turn, 1 to 20. Each run also counts as a tool call for the tool call limit of the turn. It is also the ceiling for the value in an agent definition. Empty: 10.",
+  },
+  sandbox_min_free_disk_mb: {
+    label: "Least free disk space (MiB)",
+    help: "A sandbox run does not start, and a running one stops, when the data folder has less free space than this, 100 to 1,000,000. It protects HA from a full disk: a file that code deletes while it holds it open takes space that the workspace quota cannot see. Empty: 1,024.",
   },
   tool_result_retention_days: {
     label: "Default retention of result files (days)",
