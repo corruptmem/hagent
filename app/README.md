@@ -873,7 +873,7 @@ Terms:
 | `name`, `description` | Text. |
 | `match` | A template. The rule applies when it renders true. |
 | `context` | Up to 10 items: `history` (entity statistics over `hours`), `action_response` (an action that only returns data), `store_file` (a file of an attached store) or `invocation_history` (recent invocations from the same source). Each item has a `name` and `cache_seconds`. |
-| `action` | `{"type": "template", "template": ...}`, or `{"type": "decision", "questions": [...], "include": {...}}`. A question has `type` (`yes_no`, `choice` or `score`), `name` and `text`, plus `yes`/`no`, `options` or `levels`. `include` selects the inputs, the caller data and the context items for the request (default: all). |
+| `action` | `{"type": "template", "template": ...}`, `{"type": "decision", "questions": [...], "include": {...}}`, or `{"type": "python", "script": ..., "limits": {...}}`. A question has `type` (`yes_no`, `choice` or `score`), `name` and `text`, plus `yes`/`no`, `options` or `levels`. `include` selects the inputs, the caller data and the context items for the request (default: all). A python `script` has 1 to 100,000 characters. `limits` can set `wall_seconds`, `cpu_seconds`, `memory_mb` and `output_kb`; each value can only lower the sandbox limits. See "Python action". |
 | `result` | A template. `decline` passes the invocation to an agent turn. Without it, the result is the action output. |
 | `writes` | Up to 10 service calls: `service`, `entity_id` and `data` (each value a template that gets `result`). |
 | `cache` | `seconds` and `keys` (input entity IDs, or `data.<key>`). |
@@ -887,6 +887,8 @@ At create and update time (`rules/checks.py`, the `SPEC_CHECKS` entry for
 
 - Each template is in the subset (`invalid_template`).
 - A decision action needs `models.decision` (`no_decision_model`).
+- A python action needs `tools.sandbox` (`sandbox_off`) and a sandbox that
+  works (`sandbox_unavailable`).
 - A `history` item names entities in the read scope.
 - An `action_response` service declares `"response": {"optional": false}`
   in HA (`not_response_only`), passes `check_service_call` with
@@ -927,9 +929,47 @@ server error. If it still fails, the rule declines.
   limits (`rules/render_pool.py`). See `docs/rule-templates.md`, section
   "Worker processes".
 
+### Python action
+
+`rules/python.py` runs a python action (design section 10.8):
+
+1. `script_input` builds one JSON document: `source`, `inputs`, `data`,
+   `context` and `now` (ISO 8601 text in the HA time zone). A value with no
+   JSON form (for example NaN) or a document larger than 1 MiB makes the
+   rule decline.
+2. `run_script` checks `tools.sandbox` and the sandbox probe again, and
+   calls `Sandbox.run_scratch`. The script runs with `python3 -I`, and the
+   document goes to its stdin through a pipe.
+3. `parse_output` reads stdout as one JSON document. NaN, Infinity and
+   numbers out of the float range fail.
+
+The script runs in a new empty scratch folder
+(`<data folder>/sandbox-rules/<agent ID>-<random>`) at `/workspace`. The
+folder belongs to the outer UID of the agent, has a quota of 16 MiB and
+100 entries, and goes away after the run. The sandbox component removes
+left-over folders at start. A scratch run does not hold the workspace lock
+and does not count towards `runs_per_turn`. All other parts of a sandbox
+run apply: the UID, the rlimits, the seccomp filter, the network
+namespace, the quota watch and the disk guard.
+
+The time limits default to 10 s for a rule (`PYTHON_WALL_SECONDS`,
+`PYTHON_CPU_SECONDS`). The other limits come from the sandbox limits of the
+agent (`SandboxHandle.limits_for`). `rule_limits` takes the lower value of
+each pair.
+
+Each failure makes the rule decline, with a reason that starts with
+`python:`: a limit that stopped the run (`wall_time` shows as "timed out"),
+output past the output limit, an exit code that is not 0 (with the end of
+stderr), stdout that is not one JSON document, the sandbox turned off or
+not available. The backtest evaluator runs the same steps with the
+recorded values and with `now` at the time of the past invocation.
+
 ### Store and versions
 
 Migration `0700` holds `rules`, `rule_versions` and `rule_stats`.
+Migration `1130` adds the decline reason: `rule_stats.last_decline` and
+`last_decline_at`, and `invocations.rule_detail` (the decline reason or the
+error of the rule, for the trace).
 
 - `self.create` writes version 1 in the state `draft`. `self.update`
   writes the next version, makes it current and sets `draft`.

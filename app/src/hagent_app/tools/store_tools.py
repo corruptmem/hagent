@@ -818,7 +818,13 @@ class SelfCreate(Tool):
 
     name = "self.create"
     group = "self"
-    description = "Create a rule, a schedule or a subscription."
+    description = (
+        "Create a rule, a schedule or a subscription. A rule action has the "
+        "type template, decision or python. A python action runs its script "
+        "in the code sandbox (needs tools.sandbox): the script reads one JSON "
+        "document on stdin (source, inputs, data, context, now) and prints "
+        "one JSON document on stdout, the action output."
+    )
     args_model = SelfCreateArgs
     writes = True
 

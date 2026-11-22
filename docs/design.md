@@ -775,7 +775,7 @@ an agent answer repeated invocations at low or zero cost.
 | Order | The position of the rule in the agent's list. The router tests rules in this order. |
 | Match | A template that returns true when the rule applies. It can test the source, the inputs, the caller data and the context. |
 | Context | Optional data that the runtime collects before the action runs (section 10.5). |
-| Action | `template` or `decision` (below). |
+| Action | `template`, `decision` or `python` (below and section 10.8). |
 | Result | A template that builds the final result from the action output. It can also return "decline", which passes the invocation to an agent turn. |
 | Writes | Optional output entities to set from the result. They must be in scope, and must not need approval. |
 | Cache | Optional. A time window and a list of inputs. If an invocation from the same source arrives with the same values for those inputs within the window, the runtime returns the previous result without running the action. Off by default. |
@@ -863,6 +863,9 @@ output tokens.
 The runtime records, for each version of each rule:
 
 - How often it matched, answered, declined and used its cache.
+- The last decline reason, for example "python: the script timed out".
+  The invocation record also keeps the decline reason or the error of the
+  rule, so the trace shows why the agent turn answered.
 - Errors.
 - Cost.
 - Backtest results (section 10.7).
@@ -921,9 +924,65 @@ A new rule version starts in the state `draft`. The agent runs a backtest,
 reads the result, and then activates the rule or changes it. A backtest of a
 template rule costs nothing. A backtest of a decision rule costs one decision
 request for each past invocation, so the agent can limit the number of
-invocations that it tests. Backtests need the inputs and context of each past
-invocation, so history keeps them for the retention period, 30 days by
-default.
+invocations that it tests. A backtest of a python rule costs no provider
+call. It runs the script once for each past invocation. Backtests need the
+inputs and context of each past invocation, so history keeps them for the
+retention period, 30 days by default.
+
+### 10.8 Python action
+
+Numeric control logic is awkward in Jinja. Examples are trim steps for each
+room, interpolation between learned operating points, and a fit over
+history. A python action runs a script that the agent writes. The script
+runs in the code sandbox (section 19.1).
+
+- Input: one JSON document on stdin. It holds `source` (the invocation
+  source), `inputs` (the input values), `data` (the caller data),
+  `context` (the collected context items, section 10.5) and `now` (the
+  current time in the HA time zone, as ISO 8601 text). The limit is 1 MiB.
+- Output: one JSON document on stdout. It is the action output. The result
+  template receives it as `output`. The result and writes steps do not
+  change.
+- Limits: the spec can set `wall_seconds`, `cpu_seconds`, `memory_mb` and
+  `output_kb`. A rule answers on the fast path of the router, so the time
+  limits default to 10 s, not to the sandbox default of 60 s. Each value
+  can only lower the sandbox limits of the agent (section 19.1). The
+  output limit is the size cap of stdout.
+- Failure: a script that times out, stops at another limit, exits with a
+  code that is not 0, prints more than the output limit, or prints text
+  that is not one JSON document makes the rule decline. The decline reason
+  goes to the rule statistics and to the invocation trace (section 10.4).
+- Availability: the definition must turn on `tools.sandbox`, and the
+  sandbox must work on the system. Otherwise the `self` tools refuse a
+  python rule (`sandbox_off` or `sandbox_unavailable`). The runtime checks
+  both again for each run, because the definition or the probe result can
+  change. A python rule then declines.
+
+**Folder.** A rule has no agent turn, and it must stay a pure function of
+its input document. The script therefore does not run in the agent
+workspace. Each run gets a new empty scratch folder at `/workspace`. The
+folder belongs to the outer UID of the agent (section 19.1), has a quota
+of 16 MiB and 100 entries, and goes away after the run. The reasons:
+
+- The script sees only its input document. A backtest gives it the
+  recorded values, so the result does not depend on workspace files that
+  changed after the past invocation.
+- A rule run never changes the workspace. Backtests and trials write
+  nothing.
+- A rule run does not wait for the workspace lock. A long `sandbox.run` of
+  an agent turn cannot hold up the fast path.
+- The same UID keeps the isolation of section 19.1: bwrap binds only the
+  scratch folder, so the script cannot reach the workspace. The cost: a
+  rule run and a `sandbox.run` of the same agent share the process limit
+  (RLIMIT_NPROC counts each process of a UID). A run can then fail with a
+  `processes` hint, and the rule declines.
+
+Data that a script needs from earlier analysis goes into the input
+document, for example through a `store_file` context item. A rule run does
+not count towards `runs_per_turn`. All other sandbox parts apply: the
+rlimits, the seccomp filter, the network namespace, the quota watch and
+the disk guard. The script cannot reach HA, because the sandbox has no
+network.
 
 ## 11. Outputs and results
 
@@ -1959,6 +2018,11 @@ tested the design below in a container with the Supervisor settings.
   `mode` `same_uid`.
 - Recovery: `workspace.clear` deletes every entry of the workspace, so an
   agent can recover from a run that passed the quota or the entry limit.
+- Scratch runs (task-38): a python rule (section 10.8) runs in a new empty
+  folder under `sandbox-rules` in the data folder, with the outer UID of
+  the agent. The app deletes the folder after the run, and deletes
+  left-over folders at start. Stdin comes through a pipe that a task of
+  the launcher writes, so a large input cannot block the run.
 
 The design needs checks on a live HA OS install: user namespaces in the
 kernel, and support for the `userns` AppArmor rule. The spike lists them.

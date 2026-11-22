@@ -1016,6 +1016,13 @@ Design section 19.1 describes the sandbox. Terms:
   scipy.
 - **Probe**: one tiny command that the app runs in the sandbox at start.
   Its result tells whether the sandbox works on this system.
+- **Scratch folder**: a new empty folder for one run of a rule script. The
+  app deletes it after the run.
+
+A rule with a python action (design section 10.8) runs its script in the
+sandbox too, in a scratch folder, not in the agent workspace. Such a run
+is not a tool call: it has no audit row and does not count towards
+`runs_per_turn`. Its time limits default to 10 s.
 
 ### Sandbox status
 
@@ -1972,7 +1979,9 @@ Returns the rules of the agent in the order that the router tests them:
 
 `state` is `draft`, `active` or `off`. Only active rules answer
 invocations. `spec` is the current version. The rule spec is described in
-the app README, section "Rules".
+the app README, section "Rules". A python action (design section 10.8)
+has the form `{"type": "python", "script": "...", "limits": {...}}`. The
+management UI shows the script read-only.
 
 ### Read a rule
 
@@ -1989,6 +1998,8 @@ of each version (design section 10.4):
    "answered": 9, "declined": 1, "cache_hits": 0, "errors": 0,
    "cost_usd": 0.0, "last_used_at": "...", "last_error": null,
    "last_error_at": null,
+   "last_decline": "python: the script timed out (wall_time limit)",
+   "last_decline_at": "...",
    "backtest": {"runs": 1, "cost_usd": 0.0, "agreement_rate": 0.9,
                 "last": <backtest without cases>},
    "trial": {"runs": 5, "agreed": 4, "disagreed": 1, "errors": 0,
@@ -1997,6 +2008,9 @@ of each version (design section 10.4):
 
 - The live counters (`matched` to `cost_usd`) count real invocations only.
   Backtests and trials never change them.
+- `last_decline` is the reason of the last decline of the version, or
+  `null`. A python action that fails declines with a reason that starts
+  with `python:` (design section 10.8).
 - `backtest.agreement_rate` is the rate of the newest backtest of the
   version. `backtest.cost_usd` is the sum of all its backtests.
 - `trial.agreement_rate` is agreed trials divided by agreed and disagreed
@@ -2215,7 +2229,8 @@ Returns the newest invocations first:
   "dry_run": false, "created_at": "...", "started_at": "...",
   "finished_at": "...", "status": "ok", "path": "agent_turn",
   "fallback_reason": null, "error_code": null, "agent_version": 3,
-  "rule_id": null, "rule_version": null, "turn_id": "<turn ID>",
+  "rule_id": null, "rule_version": null, "rule_detail": null,
+  "turn_id": "<turn ID>",
   "cost_usd": 0.0021, "input_tokens": 900, "uncached_input_tokens": 300,
   "cache_read_tokens": 600, "cache_write_tokens": 0, "output_tokens": 40,
   "reasoning_tokens": 12}]}
@@ -2296,7 +2311,11 @@ The token fields are the sums of the provider calls of the invocation:
 - `audit` lists every audit row of the invocation, also the writes of a
   rule action.
 - `invocation.rule_id` and `invocation.rule_version` name the rule
-  version that answered. Read its spec with "Read a version" in "Rules".
+  version that answered, or that declined or failed before the agent turn.
+  Read its spec with "Read a version" in "Rules".
+- `invocation.rule_detail` is the decline reason or the error of that rule,
+  or `null` when the rule answered or no rule matched. For example:
+  `python: the script exited with code 1: ...`.
 - `tool_calls[].audit` is the audit row of the call, or `null`.
 - `tool_calls[].result` is the full result. `cut` is `true` when the model
   received less: a summary, a result file or a cut result.
