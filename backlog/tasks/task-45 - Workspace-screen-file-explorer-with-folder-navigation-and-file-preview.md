@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-22 14:21'
-updated_date: '2026-11-22 14:57'
+updated_date: '2026-11-22 15:09'
 labels:
   - feature
   - frontend
@@ -56,6 +56,16 @@ Decisions:
 Evidence: mise run check passed (exit 0): app 1785 passed, 5 skipped; integration 43 and 10 passed; frontend 27 files, 230 tests after the last test. Screenshots: headless Chrome against a local server with the real workspace routes and the built UI, at 390 px and 1440 px, light and dark. The dump of the DOM shows data-scheme=dark and data-scheme=light from the theme fallback (HA default values, no HA parent). The live HA theme bridge was not exercised (no live systems).
 
 Final check after git merge impl2 (already up to date): mise run check exit 0 (app 1785 passed, 5 skipped; integration 43 and 10; frontend 230). One earlier run failed test_rules_python.py::test_n1_scratch_runs_of_one_agent_do_not_overlap on a timing assert (two agents' 0.4 s sandbox runs did not overlap under load). This task does not touch that code; the test passed three times alone and in the next full run.
+
+Review fixes (round 2):
+- M1: folder walks stop at max_entries. The listing uses scandir and keeps at most max_entries entries (listing_truncated). The totals walk enters only the listed sub-folders and stops after max_entries entries (totals_truncated). The usage scan uses stop_after (used_partial). A ListingCache per workspace (kept in Workspaces) holds folder data and usage. A workspace change empties it, and results expire after 5 s for sandbox changes that the app does not see. A per-workspace lock lets one folder request run at a time, so refetches hit the cache and do not fill the worker threads. The tree still refetches its open nodes on a change event (events.ts is shared); with the cache each refetch is cheap.
+- L1: Markdown tokens have length limits and no line breaks; the table separator is a character-class check; quotes nest at most 10 levels; the parse is memoised; a file over 64 KiB shows as plain text.
+- L2: a short read closes the download connection (force_close) so the client sees an error.
+- L3: each folder entry has addressable (check_path passes and the name is UTF-8). The UI disables Open and Delete for such entries and the tree hides them. Rows and tree nodes use index-based unique keys.
+- L4: the preview reads at least 4 bytes.
+- Notes: CSV keeps at most 200 columns; the download CSP is default-src 'none'; sandbox; the download open runs in a task whose descriptor a callback closes after a cancel.
+Left as notes: the tree shows only sub-folders on the first page (200 entries) of a folder; offset paging can skip or repeat entries when the folder changes between pages.
+Validation: mise run check exit 0 after git merge impl2 (app 1827 passed, 5 skipped; integration 43 and 10; frontend 238).
 <!-- SECTION:NOTES:END -->
 
 ## Comments
