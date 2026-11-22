@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.5
+
+- Chat screen: a conventional chat. The newest entry is at the bottom,
+  older pages load on scroll up, and the list stays fast with thousands of
+  entries. Turns from other sources and tool calls are collapsed until
+  opened. Replies render as Markdown. One Markdown renderer now serves the
+  chat and the workspace preview.
+- Invocations screen: an activity log with a chart of invocations per hour
+  or day by path, totals, filter chips, date ranges, infinite scroll and
+  the trace in a side panel. New summary route and an index on the
+  invocation time.
+
 ## 0.3.4
 
 - Rule simulation: backtests report coverage and show why cases did not
