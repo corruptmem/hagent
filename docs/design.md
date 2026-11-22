@@ -1560,6 +1560,46 @@ keys to HA and never writes them to logs.
   sensitive as HA admin access.
 - API keys stay in the app. The UI shows them only masked.
 
+### 19.1 Code sandbox
+
+Agents can run their own bash and Python code on files, in a sandbox. A
+sandbox is a set of Linux namespaces with its own file system view. The code
+must not reach the network, HA, the Supervisor, `/data`, the app environment
+or the files of other agents. Spike task-34 (`spikes/task-34/README.md`)
+tested the design below in a container with the Supervisor settings.
+
+- Runtime: bwrap (bubblewrap), started by a hagent launcher. bwrap makes new
+  user, PID, IPC, UTS, network and cgroup namespaces. The app cannot start
+  Docker containers, because `docker_api` gives root on the host.
+- Root file system: a separate read-only tree in the app image, at
+  `/opt/sandbox-root`. It holds Debian trixie with bash, Python, pandas,
+  numpy and scipy. It adds 353 MiB to the image (108 MiB compressed).
+- Writable files: one workspace folder per agent, bound at `/workspace`.
+  There is no `/proc`, because Docker masks paths in the container `/proc`
+  and the kernel then refuses a new one.
+- User: the app stays root. The launcher drops to one UID per workspace with
+  `setpriv`. The sandbox has no capabilities and `no_new_privs`.
+- Network: a network namespace with only loopback, an AppArmor rule that
+  denies IP sockets, and the seccomp filter of pydantic-ai-harness. A seccomp
+  filter is a kernel list of allowed system calls. A prefix to that filter
+  blocks new user namespaces.
+- Limits: rlimits (per-process kernel limits) for CPU time, address space,
+  process count, file size and open files, a size for `/tmp`, and a wall
+  time that the app enforces. The kernel OOM killer stops sandbox processes
+  first (`oom_score_adj` 1000). cgroup delegation is not available, because
+  Docker mounts `/sys/fs/cgroup` read-only.
+- Supervisor settings: no new `config.yaml` key. The app ships an
+  `apparmor.txt` profile. It keeps the Docker default rules for the app and
+  lets only `/usr/bin/bwrap` create a user namespace and mount. The security
+  rating goes from 7 to 8.
+- The harness `BubblewrapWorkspace` is not used unchanged. It binds the whole
+  container file system read-only and shares the PID namespace. A hagent
+  workspace backend can wrap the launcher, so that the harness `Shell` and
+  `FileSystem` capabilities work on top of it.
+
+The design needs checks on a live HA OS install: user namespaces in the
+kernel, and support for the `userns` AppArmor rule. The spike lists them.
+
 ## 20. Example: a heating agent
 
 This example shows how one agent builds use-case logic from the generic
@@ -1655,6 +1695,7 @@ primitives. None of this logic is part of hagent.
 | Embedding model | A low-cost model available through both providers, for example OpenAI `text-embedding-3-small`. Check the current models before release. |
 | Local embedding model | Not in the first version. |
 | Management UI stack | A React single-page application with TanStack Router, TanStack Query and TanStack Table, built with Vite. The app serves the built files through Ingress. A JSON API supplies data, and a WebSocket sends change events. The router uses the Ingress base path from `X-Ingress-Path`. |
+| Code sandbox | bwrap with all namespaces, a separate read-only root file system, one UID and one workspace per agent, rlimits, and an app AppArmor profile. No new Supervisor privileges (section 19.1). |
 | Tooling | mise installs the tools. uv manages Python and dependencies. Backlog.md tracks work. pre-commit runs ruff (lint, static analysis and formatting) and mypy (strict type checking) before each commit. |
 
 ## 23. Open questions
