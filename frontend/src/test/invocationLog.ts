@@ -14,6 +14,11 @@ const HOUR = 3_600_000;
 const PATHS: InvocationPath[] = ["rule", "agent_turn", "rule", "fallback"];
 const SOURCES = ["schedule", "invoke", "event"];
 
+/** A time as the app writes it (Python isoformat in UTC). */
+export function appTime(ms: number): string {
+  return new Date(ms).toISOString().replace("Z", "000+00:00");
+}
+
 /** A 32-hex invocation ID from a number. */
 export function logId(n: number): string {
   return n.toString(16).padStart(32, "0");
@@ -136,12 +141,27 @@ export function listRows(
  * A fake of the invocation routes over a mutable list of rows. The list,
  * the summary, the trace of each row and the rules of the agent answer.
  */
-export function logApi(state: { rows: InvocationListItem[] }): Handler {
+export function logApi(state: {
+  rows: InvocationListItem[];
+  /** The clock of the app, when it differs from the browser clock. */
+  now?: () => string;
+  /** Answer the next page requests (with `before`) with an error. */
+  failPages?: number;
+}): Handler {
   return (call: Call) => {
     const url = new URL(call.path, "http://test");
     const ok = (body: unknown) => ({ status: 200, body });
     if (url.pathname === "/api/inspect/invocations") {
-      return ok({ invocations: listRows(state.rows, url.searchParams) });
+      if (state.failPages && url.searchParams.has("before")) {
+        state.failPages -= 1;
+        return {
+          status: 500,
+          body: { error: { code: "internal", message: "page failed" } },
+        };
+      }
+      // The app writes Python ISO times: microseconds and "+00:00".
+      const now = state.now?.() ?? appTime(Date.now());
+      return ok({ invocations: listRows(state.rows, url.searchParams), now });
     }
     if (url.pathname === "/api/inspect/invocations/summary") {
       const until = new Date(url.searchParams.get("until") ?? Date.now());

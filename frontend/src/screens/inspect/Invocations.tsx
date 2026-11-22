@@ -40,6 +40,7 @@ import {
 } from "../../components/ui";
 import {
   RANGES,
+  timing,
   bucketRange,
   dayText,
   formatDuration,
@@ -270,9 +271,12 @@ function tokenText(inv: InvocationListItem): string {
  * a person scrolls. A row opens the trace in a side panel
  * (`?trace=<id>`).
  *
- * The list has a fixed end time, so that the change events do not load
- * every page again. New invocations show at once while the list is at its
- * first page and at the top; else a button shows them.
+ * The list has a fixed end time: the time of the app (`now`) when the
+ * first page loaded, so the clock of the browser never counts. The change
+ * events do not load every page again. While the list shows its first
+ * page at the top, an event loads that page again; else a button shows
+ * the new invocations. The summary loads again at most every
+ * `timing.summaryMs`.
  */
 export function Invocations({
   traceId,
@@ -291,6 +295,8 @@ export function Invocations({
     to: "",
   });
   const [bucket, setBucket] = useState<Bucket | null>(null);
+  // The browser time of the last reload. It sets only the start of a
+  // preset range; the end of the list comes from the app.
   const [snapshot, setSnapshot] = useState(() => new Date().toISOString());
   const [showTokens, setShowTokens] = useState(readTokenColumns);
   const atTop = useRef(true);
@@ -323,7 +329,8 @@ export function Invocations({
   const listFilters: InvocationFilters = {
     ...base,
     since: bucket?.start ?? span.since,
-    before: bucket?.end ?? span.until,
+    before:
+      bucket?.end ?? (span.rangeMs === undefined ? span.until : undefined),
   };
   const log = useInfiniteQuery({
     ...invocationLogQuery(listFilters),
@@ -338,33 +345,84 @@ export function Invocations({
   }
   const summary = useQuery(invocationSummaryQuery(summaryParams, span.rangeMs));
 
-  // The invocations after the end of the list. The change events load
-  // this query again (it is below "inspect").
-  const live = range.id !== "custom" && bucket === null;
+  // The invocations after the end of the list (`now` of the app at the
+  // first page). The change events load this query again (it is below
+  // "inspect"). It also tells the summary when to load again.
+  const preset = range.id !== "custom";
+  const live = preset && bucket === null;
+  const end = log.data?.pages[0]?.now ?? "";
   const fresh = useQuery({
-    ...invocationsQuery({ ...base, since: snapshot, limit: LOG_PAGE }),
-    enabled: live,
+    ...invocationsQuery({ ...base, since: end, limit: LOG_PAGE }),
+    enabled: preset && end !== "",
   });
 
-  const items = useMemo(() => log.data?.pages.flat() ?? [], [log.data]);
+  const items = useMemo(
+    () => log.data?.pages.flatMap((page) => page.invocations) ?? [],
+    [log.data],
+  );
   const loaded = useMemo(() => new Set(items.map((i) => i.id)), [items]);
   const newCount = live
     ? (fresh.data ?? []).filter((i) => !loaded.has(i.id)).length
     : 0;
   const pages = log.data?.pages.length ?? 0;
+  // The summary loads again after an event, at most every
+  // `timing.summaryMs`: at once when the last load is old enough, else
+  // once at the end of the wait.
+  const summaryTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
+  const { refetch: refetchSummary, dataUpdatedAt: summaryAt } = summary;
+  const refreshSummary = useCallback(() => {
+    if (summaryTimer.current !== undefined) return;
+    const wait = summaryAt + timing.summaryMs - Date.now();
+    if (wait <= 0) {
+      void refetchSummary();
+      return;
+    }
+    summaryTimer.current = setTimeout(() => {
+      summaryTimer.current = undefined;
+      void refetchSummary();
+    }, wait);
+  }, [summaryAt, refetchSummary]);
+  useEffect(
+    () => () => {
+      clearTimeout(summaryTimer.current);
+    },
+    [],
+  );
+
   // While the list shows only its first page at the top, each change
-  // event loads it again from now: new rows show, and the rows that ran
-  // show their end. The first load of `fresh` for an end time does not
-  // count as an event, so the reload does not repeat.
-  const seen = useRef({ snapshot: "", at: 0 });
+  // event loads it again: new rows show, and the rows that ran show their
+  // end. The first load of `fresh` for an end time does not count as an
+  // event, so the reload does not repeat.
+  const seen = useRef({ end: "", at: 0 });
   const freshAt = fresh.dataUpdatedAt;
   useEffect(() => {
     if (!freshAt) return;
-    const first = seen.current.snapshot !== snapshot;
+    const first = seen.current.end !== end;
     if (!first && seen.current.at === freshAt) return;
-    seen.current = { snapshot, at: freshAt };
-    if ((newCount > 0 || !first) && pages <= 1 && atTop.current) refresh();
-  }, [freshAt, snapshot, newCount, pages, refresh]);
+    seen.current = { end, at: freshAt };
+    if (!first) refreshSummary();
+    if (live && (newCount > 0 || !first) && pages <= 1 && atTop.current) {
+      refresh();
+    }
+  }, [freshAt, end, live, newCount, pages, refresh, refreshSummary]);
+
+  // When the panel closes, the focus goes back to the row that opened it,
+  // or else to the list.
+  const main = useRef<HTMLDivElement>(null);
+  const openTrace = useRef(traceId);
+  useEffect(() => {
+    const closed = openTrace.current;
+    openTrace.current = traceId;
+    if (!closed || traceId) return;
+    const box = main.current;
+    const target =
+      box?.querySelector<HTMLElement>(
+        `[data-invocation="${closed}"] a.activity-time`,
+      ) ?? box?.querySelector<HTMLElement>(".virtual-list");
+    target?.focus();
+  }, [traceId]);
 
   // The rule names of the rule answers, from the rule routes.
   const ruleAgents = useMemo(
@@ -413,7 +471,7 @@ export function Invocations({
       className={traceId ? "activity has-panel" : "activity"}
       data-layout={phone ? "phone" : "wide"}
     >
-      <div className="activity-main" hidden={phone && !!traceId}>
+      <div className="activity-main" ref={main} hidden={phone && !!traceId}>
         <Intro id="invocations" />
         <div className="toolbar">
           <AgentSelect allowAll value={agent} onChange={change(setAgent)} />
@@ -563,8 +621,10 @@ export function Invocations({
         <ErrorMessage error={log.error} />
         {log.isPending ? (
           <Loading />
-        ) : log.isError ? null : items.length === 0 ? (
-          <EmptyState>No invocations.</EmptyState>
+        ) : items.length === 0 ? (
+          log.isError ? null : (
+            <EmptyState>No invocations.</EmptyState>
+          )
         ) : (
           <>
             <VirtualList
@@ -575,12 +635,14 @@ export function Invocations({
               topKey={top}
               label="Invocations"
               getKey={(inv) => inv.id}
-              onNearEnd={loadMore}
+              // After a failed page, only the button tries again.
+              onNearEnd={log.isFetchNextPageError ? undefined : loadMore}
               onScroll={(top) => {
                 atTop.current = top < ROW_HEIGHT;
               }}
               renderRow={(inv) => (
                 <div
+                  data-invocation={inv.id}
                   className={
                     inv.id === traceId
                       ? "activity-row selected"

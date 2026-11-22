@@ -2,7 +2,7 @@ import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 import { api } from "./client";
 import type {
   InvocationFilters,
-  InvocationListItem,
+  InvocationPage,
   InvocationSummaryParams,
   SortOrder,
   WorkspaceSort,
@@ -45,8 +45,10 @@ export const keys = {
   invocations: (filters: InvocationFilters) =>
     ["inspect", "invocations", filters] as const,
   trace: (id: string) => ["inspect", "trace", id] as const,
+  // Not below "inspect": the screen loads the summary again at most every
+  // few seconds, not on each event.
   invocationSummary: (params: object) =>
-    ["inspect", "invocation-summary", params] as const,
+    ["invocation-summary", params] as const,
   // Not below "inspect": an event would load every page again. The list
   // keeps a fixed end time, and the screen loads it again on purpose.
   invocationLog: (filters: InvocationFilters) =>
@@ -259,16 +261,20 @@ export const LOG_PAGE = 100;
 
 /**
  * The invocation log, page by page, newest first. `filters.before` is the
- * fixed end of the list. Each next page starts before the last item.
+ * end of the list; without it the first page ends at the time of the app,
+ * and `now` of that page is the end. Each next page starts before the
+ * last item.
  */
 export const invocationLogQuery = (filters: InvocationFilters) =>
   infiniteQueryOptions({
     queryKey: keys.invocationLog(filters),
     queryFn: ({ pageParam }) =>
-      api.invocations({ ...filters, before: pageParam, limit: LOG_PAGE }),
+      api.invocationPage({ ...filters, before: pageParam, limit: LOG_PAGE }),
     initialPageParam: filters.before,
-    getNextPageParam: (last: InvocationListItem[]) =>
-      last.length < LOG_PAGE ? undefined : last.at(-1)?.created_at,
+    getNextPageParam: (last: InvocationPage) =>
+      last.invocations.length < LOG_PAGE
+        ? undefined
+        : last.invocations.at(-1)?.created_at,
   });
 
 export const traceQuery = (id: string) =>

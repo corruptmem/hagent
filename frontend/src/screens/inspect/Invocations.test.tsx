@@ -9,18 +9,31 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AGENT_ID, fakeApi, type Call } from "../../test/fakeApi";
 import { makeInvocation } from "../../test/inspectFixtures";
-import { logApi, logId, makeLog } from "../../test/invocationLog";
+import { appTime, logApi, logId, makeLog } from "../../test/invocationLog";
+import { timing } from "./activity";
 import { renderApp } from "../../test/render";
 import { FakeWebSocket } from "../../test/setup";
 
 const ROW = 60;
 
-/** The calls of the list pages (not the query for new invocations). */
+/**
+ * The calls of the list pages, not the query for new invocations. That
+ * query starts at the `now` of the app, which has the "+00:00" form; the
+ * screen computes the other times in the browser ("Z").
+ */
 function pageCalls(calls: Call[]): Call[] {
   return calls.filter(
     (c) =>
       c.path.startsWith("/api/inspect/invocations?") &&
-      c.path.includes("before="),
+      !(params(c).get("since") ?? "").endsWith("+00:00"),
+  );
+}
+
+function freshCalls(calls: Call[]): Call[] {
+  return calls.filter(
+    (c) =>
+      c.path.startsWith("/api/inspect/invocations?") &&
+      (params(c).get("since") ?? "").endsWith("+00:00"),
   );
 }
 
@@ -44,11 +57,17 @@ function rows(list: HTMLElement): HTMLElement[] {
   return within(list).getAllByRole("listitem");
 }
 
+const ready = new WeakSet<object>();
+
 function emitFinished(id: string) {
   const socket = FakeWebSocket.instances[0];
   if (!socket) throw new Error("no socket");
   act(() => {
-    socket.emit({ topic: "events", action: "ready", id: "" });
+    // A second "ready" means a reconnect, which loads every query again.
+    if (!ready.has(socket)) {
+      ready.add(socket);
+      socket.emit({ topic: "events", action: "ready", id: "" });
+    }
     socket.emit({
       topic: "invocations",
       action: "finished",
@@ -252,16 +271,12 @@ describe("invocation activity log", () => {
       state.rows[99]?.created_at,
     );
 
-    // A change event loads the summary and the new invocations again,
-    // but not the 51 pages.
-    const summaries = () =>
-      api.calls.filter((c) =>
-        c.path.startsWith("/api/inspect/invocations/summary"),
-      ).length;
-    const before = summaries();
+    // A change event loads the new invocations again, but not the 51
+    // pages.
+    const before = freshCalls(api.calls).length;
     emitFinished(logId(1));
     await waitFor(() => {
-      expect(summaries()).toBeGreaterThan(before);
+      expect(freshCalls(api.calls).length).toBeGreaterThan(before);
     });
     expect(pageCalls(api.calls)).toHaveLength(51);
   }, 30_000);
@@ -362,6 +377,95 @@ describe("invocation activity log", () => {
     expect(pageCalls(api.calls)).toHaveLength(pages + 1);
     // The same list element stays: the reload keeps the focus.
     expect(screen.getByRole("list", { name: "Invocations" })).toBe(list);
+  });
+});
+
+describe("review fixes of the activity log", () => {
+  afterEach(() => {
+    timing.summaryMs = 10_000;
+  });
+
+  it("takes the end of the list from the app, not from the browser clock", async () => {
+    // The clock of the app is 10 minutes ahead of the browser clock.
+    const ahead = 600_000;
+    const rows3 = makeLog(3, Date.now() + ahead);
+    const api = fakeApi(
+      logApi({ rows: rows3, now: () => appTime(Date.now() + ahead) }),
+    );
+    renderApp("/inspect/invocations");
+    const list = await screen.findByRole("list", { name: "Invocations" });
+    // The rows "in the future" of the browser show.
+    expect(rows(list)).toHaveLength(3);
+    expect(params(pageCalls(api.calls)[0]).get("before")).toBeNull();
+    // The query for new rows starts at the time of the app.
+    await waitFor(() => {
+      expect(freshCalls(api.calls)).toHaveLength(1);
+    });
+    // No loop of reloads.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(pageCalls(api.calls)).toHaveLength(1);
+    expect(freshCalls(api.calls)).toHaveLength(1);
+  });
+
+  it("loads the summary again at most once in each wait after events", async () => {
+    timing.summaryMs = 400;
+    const api = fakeApi(logApi({ rows: makeLog(3) }));
+    renderApp("/inspect/invocations");
+    await screen.findByRole("region", { name: "Activity summary" });
+    await waitFor(() => {
+      expect(freshCalls(api.calls)).toHaveLength(1);
+    });
+    const summaries = () =>
+      api.calls.filter((c) =>
+        c.path.startsWith("/api/inspect/invocations/summary"),
+      ).length;
+    const first = summaries();
+    for (const n of [1, 2, 3]) {
+      emitFinished(logId(n));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    // The summary loaded less than 400 ms ago: no load yet.
+    expect(summaries()).toBe(first);
+    await waitFor(
+      () => {
+        expect(summaries()).toBe(first + 1);
+      },
+      { timeout: 1500 },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(summaries()).toBe(first + 1);
+  });
+
+  it("stops loading pages by itself after a failed page, and the button tries again", async () => {
+    const state = { rows: makeLog(250), failPages: 1 };
+    const api = fakeApi(logApi(state));
+    renderApp("/inspect/invocations");
+    const list = await screen.findByRole("list", { name: "Invocations" });
+    scrollTo(list, 100 * ROW - 600);
+    expect(await screen.findByRole("alert")).toHaveTextContent("page failed");
+    // The list stays, and a new scroll does not try again.
+    expect(rows(list).length).toBeGreaterThan(0);
+    scrollTo(list, 100 * ROW - 500);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(pageCalls(api.calls)).toHaveLength(2);
+    await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await screen.findByText(/^200 invocations loaded/);
+    expect(pageCalls(api.calls)).toHaveLength(3);
+  });
+
+  it("gives the focus back to the row when the panel closes", async () => {
+    renderWith({ rows: makeLog(5) }, "/inspect/invocations");
+    const list = await screen.findByRole("list", { name: "Invocations" });
+    const row = rows(list)[2];
+    const link = row ? within(row).getAllByRole("link")[0] : undefined;
+    if (!link) throw new Error("no row link");
+    await userEvent.click(link);
+    const panel = await screen.findByRole("complementary");
+    await userEvent.click(within(panel).getByRole("link", { name: "Close" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("complementary")).toBeNull();
+    });
+    expect(link).toHaveFocus();
   });
 });
 

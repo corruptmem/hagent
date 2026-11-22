@@ -32,7 +32,7 @@ export function VirtualList<T>({
   label: string;
   getKey: (item: T) => string;
   renderRow: (item: T, index: number) => ReactNode;
-  onNearEnd?: () => void;
+  onNearEnd?: (() => void) | undefined;
   onScroll?: (scrollTop: number) => void;
   overscan?: number;
   /** A change scrolls the list back to the top. */

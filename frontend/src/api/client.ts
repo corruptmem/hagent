@@ -19,7 +19,7 @@ import type {
   Backtest,
   CostReport,
   InvocationFilters,
-  InvocationListItem,
+  InvocationPage,
   InvocationSummaryParams,
   InvocationSummaryReport,
   Permissions,
@@ -384,13 +384,16 @@ export const api = {
 
   // Inspect
   invocations: (filters: InvocationFilters) =>
-    request<{ invocations: InvocationListItem[] }>(
+    api.invocationPage(filters).then((r) => r.invocations),
+  /** One page of the list, with the time of the app (`now`). */
+  invocationPage: (filters: InvocationFilters) =>
+    request<InvocationPage>(
       "GET",
       `api/inspect/invocations${query({
         ...filters,
         limit: filters.limit === undefined ? undefined : String(filters.limit),
       })}`,
-    ).then((r) => r.invocations),
+    ),
   invocationSummary: (params: InvocationSummaryParams) =>
     request<InvocationSummaryReport>(
       "GET",

@@ -602,6 +602,12 @@ export type InvocationListItem = InvocationSummary &
     result_preview?: string | null;
   };
 
+/** One page of the invocation list. `now` is the time of the app. */
+export interface InvocationPage {
+  invocations: InvocationListItem[];
+  now: string;
+}
+
 export interface InvocationFilters {
   agent_id?: string;
   source?: string;

@@ -3,6 +3,12 @@
  * row text. The screen is `Invocations.tsx`.
  */
 
+/** Timing of the activity log. Tests can shorten it. */
+export const timing = {
+  /** The shortest time between two loads of the summary after events. */
+  summaryMs: 10_000,
+};
+
 export type RangeId = "24h" | "7d" | "30d" | "custom";
 
 export interface RangeChoice {
