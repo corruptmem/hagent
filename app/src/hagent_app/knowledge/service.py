@@ -63,6 +63,12 @@ _PART = re.compile(r"^part\s+(\d{1,6})$", re.IGNORECASE)
 # The history keeps at most this many versions of one path. It also keeps
 # the text of earlier versions at or below the store size limit.
 MAX_FILE_VERSIONS = 50
+# A read returns at most this many outline entries.
+MAX_OUTLINE = 200
+# The default and the largest page of a folder listing.
+FOLDER_PAGE = 200
+MAX_FOLDER_PAGE = 1000
+FOLDER_SORTS = ("name", "kind", "size", "version", "updated", "updated_by")
 
 
 class KnowledgeError(StoreError):
@@ -522,12 +528,14 @@ def _save_document(  # noqa: PLR0913
     }
 
 
-def _read(
+def _read(  # noqa: PLR0912, PLR0913
     conn: sqlite3.Connection,
     store_id: str,
     path: str,
     section: str | None,
+    *,
     full: bool = False,
+    with_outline: bool = False,
 ) -> dict[str, Any]:
     row = _item(conn, store_id, path)
     if row is None:
@@ -555,6 +563,8 @@ def _read(
         ]
     content = str(row["content"])
     parts = max(1, -(-len(content) // READ_PART_CHARS))
+    if with_outline:
+        data["outline"] = outline[:MAX_OUTLINE]
     if section is None:
         if parts == 1:
             data["content"] = content
@@ -568,7 +578,7 @@ def _read(
         data["content"] = content[start : start + READ_PART_CHARS]
         data["part"] = number
         data["parts"] = parts
-        data["outline"] = outline[:200]
+        data["outline"] = outline[:MAX_OUTLINE]
         if number < parts:
             data["next_section"] = f"part {number + 1}"
         return data
@@ -587,6 +597,96 @@ def _read(
     data["section"] = section
     data["content"] = "\n\n".join(texts)
     return data
+
+
+def _like_prefix(prefix: str) -> str:
+    """A LIKE pattern for the paths that start with ``prefix`` (no case)."""
+    escaped = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return escaped + "%"
+
+
+def _entry_key(sort: str, entry: dict[str, Any]) -> tuple[Any, ...]:
+    name = str(entry["name"]).lower()
+    value: Any
+    if sort == "kind":
+        value = entry["kind"]
+    elif sort == "size":
+        value = entry.get("total_bytes", entry["size"])
+    elif sort == "version":
+        value = entry["version"] or 0
+    elif sort == "updated":
+        value = entry["updated_at"] or ""
+    elif sort == "updated_by":
+        value = entry["updated_by_agent_id"] or ""
+    else:
+        value = name
+    return (value, name, entry["kind"])
+
+
+def folder_page(  # noqa: PLR0913
+    path: str,
+    rows: Sequence[sqlite3.Row],
+    *,
+    sort: str,
+    order: str,
+    offset: int,
+    limit: int,
+) -> dict[str, Any]:
+    """Group item rows (sorted by path) into the direct entries of ``path``.
+
+    Folders come first in each order. Folder names do not depend on case:
+    the first path in path order gives the name.
+    """
+    cut = len(path) + 1 if path else 0
+    files: list[dict[str, Any]] = []
+    dirs: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        full = str(row["path"])
+        rest = full[cut:]
+        name, sep, _ = rest.partition("/")
+        if not sep:
+            entry = _item_json(row)
+            entry["name"] = name
+            files.append(entry)
+            continue
+        key = name.lower()
+        folder = dirs.get(key)
+        if folder is None:
+            folder = {
+                "name": name,
+                "path": full[: cut + len(name)],
+                "kind": "dir",
+                "size": 0,
+                "version": None,
+                "updated_at": row["updated_at"],
+                "updated_by_agent_id": None,
+                "entries": 0,
+                "total_bytes": 0,
+            }
+            dirs[key] = folder
+        folder["entries"] += 1
+        folder["total_bytes"] += int(row["size"])
+        folder["updated_at"] = max(folder["updated_at"], row["updated_at"])
+    reverse = order == "desc"
+    folders = sorted(dirs.values(), key=lambda e: _entry_key(sort, e), reverse=reverse)
+    items = sorted(files, key=lambda e: _entry_key(sort, e), reverse=reverse)
+    entries = folders + items
+    page = entries[offset : offset + limit]
+    end = offset + len(page)
+    more = end < len(entries)
+    return {
+        "path": path,
+        "entries": page,
+        "count": len(entries),
+        "folders": len(folders),
+        "items": len(rows),
+        "offset": offset,
+        "limit": limit,
+        "sort": sort,
+        "order": order,
+        "truncated": more,
+        "next_offset": end if more else None,
+    }
 
 
 def _section(row: sqlite3.Row) -> Section:
@@ -797,14 +897,61 @@ class KnowledgeService:
 
         return await self._db.run(items)
 
+    async def list_folder(  # noqa: PLR0913
+        self,
+        store_id: str,
+        path: str,
+        *,
+        sort: str = "name",
+        order: str = "asc",
+        offset: int = 0,
+        limit: int = FOLDER_PAGE,
+    ) -> dict[str, Any]:
+        """One page of the direct entries of one folder of a store.
+
+        ``path`` is ``""`` for the top folder. The folders come from the
+        item paths. Each folder entry counts the items below it at all
+        depths. A folder with no items gives an empty list.
+        """
+
+        def rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+            get_store(conn, store_id)
+            sql = (
+                "SELECT path, kind, version, size, updated_at, "
+                "updated_by_agent_id, media_type, pages "
+                "FROM knowledge_items WHERE store_id = ?"
+            )
+            args: tuple[Any, ...] = (store_id,)
+            if path:
+                sql += " AND path LIKE ? ESCAPE '\\'"
+                args = (store_id, _like_prefix(path + "/"))
+            return conn.execute(sql + " ORDER BY path COLLATE NOCASE", args).fetchall()
+
+        found = await self._db.run(rows)
+        return folder_page(
+            path, found, sort=sort, order=order, offset=offset, limit=limit
+        )
+
     async def read(
-        self, store_id: str, path: str, section: str | None, *, full: bool = False
+        self,
+        store_id: str,
+        path: str,
+        section: str | None,
+        *,
+        full: bool = False,
+        with_outline: bool = False,
     ) -> dict[str, Any]:
         """One item, or one section, page or part of it, with its version.
 
-        With ``full``, the result holds the whole content in one part.
+        With ``full``, the result holds the whole content in one part. With
+        ``with_outline``, each result holds the outline (the management
+        API asks for it; the agent tools do not).
         """
-        return await self._db.run(lambda c: _read(c, store_id, path, section, full))
+        return await self._db.run(
+            lambda c: _read(
+                c, store_id, path, section, full=full, with_outline=with_outline
+            )
+        )
 
     async def search(
         self, store_ids: Sequence[str], query: str, limit: int, *, agent_id: str

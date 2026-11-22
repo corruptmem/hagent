@@ -11,7 +11,13 @@ from aiohttp import web
 from hagent_app.http.errors import ApiError, read_json
 from hagent_app.knowledge.embedder import EmbeddingModel, parse_provider
 from hagent_app.knowledge.index import hit_json
-from hagent_app.knowledge.service import KnowledgeError, KnowledgeService
+from hagent_app.knowledge.service import (
+    FOLDER_PAGE,
+    FOLDER_SORTS,
+    MAX_FOLDER_PAGE,
+    KnowledgeError,
+    KnowledgeService,
+)
 from hagent_app.knowledge.text import ExtractError, media_type_of, safe_name
 
 if TYPE_CHECKING:
@@ -92,6 +98,8 @@ class KnowledgeApi:
             web.patch(_STORE, h(self.update_store)),
             web.delete(_STORE, h(self.delete_store)),
             web.get(_STORE + "/items", h(self.list_items)),
+            web.get(_STORE + "/folders", h(self.list_folder)),
+            web.get(_STORE + "/folders/" + _PATH, h(self.list_folder)),
             web.get(_STORE + "/items/" + _PATH, h(self.read_item)),
             web.delete(_STORE + "/items/" + _PATH, h(self.delete_item)),
             web.put(_STORE + "/files/" + _PATH, h(self.put_file)),
@@ -154,10 +162,43 @@ class KnowledgeApi:
         items = await self._service().list_items(request.match_info["store_id"])
         return web.json_response({"items": items})
 
+    async def list_folder(self, request: web.Request) -> web.Response:
+        raw = request.match_info.get("path", "")
+        path = check_path(raw) if raw else ""
+        sort = request.query.get("sort", "name")
+        if sort not in FOLDER_SORTS:
+            raise ApiError(
+                400, "invalid_query", f"sort is one of {', '.join(FOLDER_SORTS)}"
+            )
+        order = request.query.get("order", "asc")
+        if order not in {"asc", "desc"}:
+            raise ApiError(400, "invalid_query", "order is asc or desc")
+        offset = _query_int(request, "offset")
+        offset = 0 if offset is None else offset
+        limit = _query_int(request, "limit")
+        limit = FOLDER_PAGE if limit is None else limit
+        if offset < 0:
+            raise ApiError(400, "invalid_query", "offset must be 0 or more")
+        if not 1 <= limit <= MAX_FOLDER_PAGE:
+            raise ApiError(
+                400, "invalid_query", f"limit must be 1 to {MAX_FOLDER_PAGE}"
+            )
+        folder = await self._service().list_folder(
+            request.match_info["store_id"],
+            path,
+            sort=sort,
+            order=order,
+            offset=offset,
+            limit=limit,
+        )
+        return web.json_response(folder)
+
     async def read_item(self, request: web.Request) -> web.Response:
         path = check_path(request.match_info["path"])
         section = request.query.get("section") or None
-        item = await self._service().read(request.match_info["store_id"], path, section)
+        item = await self._service().read(
+            request.match_info["store_id"], path, section, with_outline=True
+        )
         return web.json_response(item)
 
     async def delete_item(self, request: web.Request) -> web.Response:
