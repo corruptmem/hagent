@@ -3,11 +3,11 @@ id: TASK-37
 title: >-
   Automatic summaries of large tool results, with the full result kept as a
   workspace file
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-22 03:29'
-updated_date: '2026-11-22 04:47'
+updated_date: '2026-11-22 04:49'
 labels:
   - feature
 dependencies:
@@ -82,6 +82,8 @@ Review-37 fixes (d3dd3a9, 6d918c7):
 - L6: ok:false results get no summary call; the header keeps the error code. Test.
 - N4: design 13.6 now states that large results go to the summary model provider. N5 (record failure after recorded=True) left as is.
 Validation: mise run check passes (app 1604, frontend 200, integration 53); test_tool_results.py has 52 tests.
+
+Lead review: merged into impl2 (23faa25, fixes e510a5c). Security review: 0 high, 3 medium, 6 low, 5 notes; all medium and low fixed with tests. mise run check passes on impl2: 1604 app, 53 integration, 200 frontend tests.
 <!-- SECTION:NOTES:END -->
 
 ## Comments
