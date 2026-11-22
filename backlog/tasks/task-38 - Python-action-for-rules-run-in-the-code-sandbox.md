@@ -1,11 +1,11 @@
 ---
 id: TASK-38
 title: 'Python action for rules, run in the code sandbox'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-22 10:42'
-updated_date: '2026-11-22 11:31'
+updated_date: '2026-11-22 11:37'
 labels:
   - feature
 dependencies: []
@@ -76,6 +76,8 @@ Security review fixes (review38):
 - N4: Sandbox.run has no count parameter; run and run_scratch call a private _run. Test: test_n4_scratch_runs_never_count_and_run_takes_no_count.
 - N5: the input document accepts JSON types plus datetime, date and finite Decimal only. Test: test_n5_the_input_document_accepts_only_known_types.
 - mise run check passed after git merge impl2 (app 1732 passed, 5 skipped root/ext4; frontend 212; integration 43 + 10). mise run smoke-app passed (AppArmor profile loaded, isolated_uid, scratch run PASS).
+
+Lead: independent security review (review-38) found 0 high, 1 medium (M1), 2 low (L1, L2), 5 notes; all fixed by the author (495be31, a7b92d1, b314d2f) and verified by the reviewer, including migration 1131 data preservation and the root sweeper. Lead fixed the two follow-up notes NEW-1 and NEW-2 with a test. Upgrade check on a copy of the live 0.3.0 database (15291 rows, 24 tables): migrations 1130 and 1131 applied, row counts unchanged, foreign_key_check empty, integrity ok. mise run check: app 1733 passed, 5 skipped; frontend 212; integration 43+10.
 <!-- SECTION:NOTES:END -->
 
 ## Comments
@@ -91,5 +93,5 @@ Proposed follow-ups (not created): 1) Live HA OS check: activate a python rule o
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Added a python rule action. The script runs in the code sandbox in a new empty scratch folder that belongs to the agent's sandbox UID. It reads one JSON document on stdin (source, inputs, data, context, now) and prints one JSON document on stdout, which the result template receives as output. Writes and results are unchanged. Every failure makes the rule decline. The reason goes to the rule statistics (last_decline) and the invocation trace (rule_detail, migration 1130). The self tools refuse a python rule without tools.sandbox or a working sandbox, and the runtime checks both again for each run. Backtests and trials run python rules with the recorded input document and write nothing. The management UI shows the script read-only. Verified with new pytest and vitest tests, mise run check after merging impl2, and mise run smoke-app (root, AppArmor profile loaded).
+Rules gain a python action that runs the agent-written script in the code sandbox, in a fresh scratch folder per run, with JSON on stdin and stdout. Any failure declines with a redacted reason in rule statistics and the trace. Python rules need a working sandbox and tools.sandbox. Backtests replay scripts with recorded inputs, are bounded by rule_backtest_cases and rule_backtest_seconds, and never send writes. The UI shows the script read-only. Security-reviewed; all findings fixed.
 <!-- SECTION:FINAL_SUMMARY:END -->
