@@ -21,7 +21,8 @@ Safety rules:
   ``fit`` clips long text and shortens long lists, so that the result stays
   below the tool result limit of an agent turn.
 
-Task-31.2 adds the change tools. Add them to ``MANAGE_TOOLS``.
+Task-31.2 adds ``manage.read_text`` (a long text in full, page by page)
+and the change tools in ``tools/manage_change.py``.
 """
 
 from __future__ import annotations
@@ -40,6 +41,7 @@ from hagent_app.tools.base import (
     ToolEnv,
     ToolUnavailableError,
 )
+from hagent_app.tools.stores import StoreError
 
 GROUP = "manage"
 # Below the default tool result limit of an agent turn (8000 characters),
@@ -91,6 +93,14 @@ class ManageReader(Protocol):
         self, agent_id: str, old: int, new: int
     ) -> list[dict[str, Any]]:
         """The changed fields between two versions."""
+        ...
+
+    async def definition_text(self, agent_id: str, field: str) -> dict[str, Any]:
+        """One text field of the current definition in full, and the version."""
+        ...
+
+    async def file_text(self, store_id: str, path: str) -> dict[str, Any]:
+        """The full text of one store item, and its version."""
         ...
 
     async def list_rules(self, agent_id: str) -> list[dict[str, Any]]:
@@ -429,6 +439,83 @@ class DiffVersions(ManageTool):
             args.agent_id, args.from_version, args.to_version
         )
         return {"from": args.from_version, "to": args.to_version, "changes": changes}
+
+
+# Field paths of a definition: names and list indexes, for example
+# ``instructions`` or ``outputs.0.description``.
+FieldPath = Annotated[
+    str, StringConstraints(pattern=r"^[A-Za-z0-9_]{1,64}(\.[A-Za-z0-9_]{1,64}){0,7}$")
+]
+# The longest page of manage.read_text, in characters.
+MAX_TEXT_PAGE = 5000
+
+
+class ReadTextArgs(Args):
+    """A page of a long text: a definition field or a store item."""
+
+    agent_id: HexId | None = None
+    field: FieldPath | None = None
+    store_id: HexId | None = None
+    path: ItemPath | None = None
+    offset: Annotated[int, Field(ge=0, le=10**9)] = 0
+    length: Annotated[int, Field(ge=1, le=MAX_TEXT_PAGE)] = MAX_TEXT_PAGE
+
+
+class ReadText(ManageTool):
+    """Read a long text in full, one page at a time (task-31.2)."""
+
+    name = "manage.read_text"
+    description = (
+        "Read a long text in full, one page at a time: a text field of an "
+        "agent definition (agent_id and field, for example instructions) or "
+        "a file of a store (store_id and path). Other read tools clip long "
+        "text. Read every page before a change tool writes the text back. "
+        "next_offset is null on the last page."
+    )
+    args_model = ReadTextArgs
+
+    async def read(
+        self, reader: ManageReader, ctx: ToolContext, args: ReadTextArgs
+    ) -> dict[str, Any]:
+        if args.agent_id is not None and args.field is not None:
+            if args.store_id is not None or args.path is not None:
+                raise StoreError("invalid_arguments", _READ_TEXT_SOURCES)
+            found = await reader.definition_text(args.agent_id, args.field)
+        elif args.store_id is not None and args.path is not None:
+            if args.agent_id is not None or args.field is not None:
+                raise StoreError("invalid_arguments", _READ_TEXT_SOURCES)
+            found = await reader.file_text(args.store_id, args.path)
+        else:
+            raise StoreError("invalid_arguments", _READ_TEXT_SOURCES)
+        return {"text": found["text"], "version": found["version"]}
+
+    async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
+        reader = env.manage
+        if reader is None:
+            msg = "the management data is not available"
+            raise ToolUnavailableError(msg)
+        args: ReadTextArgs = prepared.payload
+        found = await self.read(reader, ctx, args)
+        text: str = reader.redact(found)["text"]
+        # A page never goes through ``fit``: it must not be clipped. It
+        # gets shorter until its JSON form fits the result limit.
+        length = args.length
+        while True:
+            chunk = text[args.offset : args.offset + length]
+            end = args.offset + len(chunk)
+            data = {
+                "text": chunk,
+                "offset": args.offset,
+                "next_offset": end if end < len(text) else None,
+                "total_length": len(text),
+                "version": found["version"],
+            }
+            if _size(data) <= MAX_RESULT_CHARS or length <= 1:
+                return data
+            length //= 2
+
+
+_READ_TEXT_SOURCES = "give agent_id and field, or store_id and path"
 
 
 # ------------------------------------------------------------------ rules
@@ -984,4 +1071,5 @@ MANAGE_TOOLS: tuple[Tool, ...] = (
     CostReport(),
     ReadSettings(),
     HACatalog(),
+    ReadText(),
 )

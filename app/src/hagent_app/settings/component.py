@@ -61,12 +61,14 @@ class SettingsComponent:
         self._base: ProvidersConfig | None = None
         self._approvals_base: ApprovalsConfig | None = None
         self._pending: list[Listener] = []
+        self._ha_token = ""
 
     def routes(self) -> list[web.RouteDef]:
         """The routes under ``/api/settings``."""
         return SettingsApi(self).routes()
 
     async def start(self, ctx: AppContext) -> None:
+        self._ha_token = ctx.config.ha_token
         self._base = ctx.config.section("providers", ProvidersConfig)
         self._approvals_base = ctx.config.section("approvals", ApprovalsConfig)
         service = SettingsService(ctx.db)
@@ -84,6 +86,18 @@ class SettingsComponent:
         if self._service is None:
             raise SettingsNotStartedError(self.name)
         return self._service
+
+    def secret_values(self) -> list[str]:
+        """The secret values of the installation: the HA access token and
+        every API key (stored, environment and options, also shadowed).
+
+        Inspect and the ``manage`` read tools replace each of them in their
+        results (task-31.2 review L3). Before start, the list is empty.
+        """
+        values = [self._ha_token]
+        if self._keys is not None:
+            values.extend(self._keys.all_values())
+        return [v for v in values if v]
 
     @property
     def keys(self) -> SettingsKeySource:

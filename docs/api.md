@@ -112,7 +112,7 @@ every default value.
 | `tools.self` | true or false | `false` | |
 | `tools.knowledge` | true or false | `true` | |
 | `tools.memory` | true or false | `true` | |
-| `tools.manage` | true or false | `false` | Read the management data of the whole installation (design section 8). The `ha` level does not limit it. |
+| `tools.manage` | true or false | `false` | Read and change the management data of the whole installation (design section 8): agents (also this one), rules, schedules and subscriptions of any agent, knowledge stores and files, and the settings except API keys. The `ha` level does not limit it. |
 | `tools.ha.level` | `none`, `read`, `control` or `admin` | `none` | |
 | `tools.ha.scope` | scope | empty | See "HA scope". |
 | `tools.ha.services` | list of service names | `[]` | Only for `control`. |
@@ -194,6 +194,16 @@ The defaults are `read` and `false`.
   (`ha.call_service`) or all tools of a group (`ha.*`). The groups are
   `self`, `knowledge`, `memory`, `ha` and `manage`. The group must be on in
   `tools`.
+- The `manage` change tools are `manage.create_agent`,
+  `manage.update_agent`, `manage.copy_agent`, `manage.set_agent_enabled`,
+  `manage.delete_agent`, `manage.create_agent_item`,
+  `manage.update_agent_item`, `manage.set_agent_item_enabled`,
+  `manage.delete_agent_item`, `manage.create_store`,
+  `manage.update_store`, `manage.write_file` and `manage.change_settings`.
+  `approval.tools` can name each one, or `manage.*`.
+- The approval of `manage.update_agent` (or `manage.*`) protects the
+  approval list itself. Without it, an agent with the `manage` group can
+  remove an approval from its own definition without asking.
 - `approval.services` and `approval.entities` need `tools.ha.level` set to
   `control` or `admin`, or at least one output.
 
@@ -657,7 +667,8 @@ conversation has no messages.
         {"id": "<32 hex>", "status": "pending", "tool": "ha.call_service",
          "summary": "Agent 'Lights' asks to run ha.call_service. ...",
          "created_at": "...", "expires_at": "...", "finished_at": null,
-         "answered_by": null, "reason": null, "channel": "chat"}
+         "answered_by": null, "reason": null, "diff": null,
+         "channel": "chat"}
       ],
       "cost_usd": 0.0011
     }
@@ -1251,7 +1262,8 @@ entries first. `limit` is 1 to 200. `before` returns older entries only.
 ```
 
 - `actor.kind` is `person` (a request through the management API),
-  `agent` or `app`. For a person, `actor.id` is the HA user ID from the
+  `agent` (`manage.change_settings`, with the agent ID in `actor.id`) or
+  `app`. For a person, `actor.id` is the HA user ID from the
   Ingress header, only when the Supervisor sent the request. Otherwise it
   is `null`.
 - `action` is `change`, `reset`, `restore`, `key_set` or `key_delete`.
@@ -1411,14 +1423,47 @@ Errors:
   "answered_by": null,
   "answered_via": null,
   "reason": null,
+  "diff": null,
   "channel": "notify"
 }
 ```
 
+`diff` is `null`, except for a `manage` change tool (design section 8). It
+then holds the change against the current state. The app computes it from
+the same frozen result that runs after an accept:
+
+```json
+{
+  "action": "agent.update",
+  "target": {"kind": "agent", "id": "<agent ID>", "name": "Hall", "version": 2},
+  "changes": [
+    {"path": "instructions", "old": "Old text.", "new": "New text."},
+    {"path": "approval.tools", "old": ["manage.*"], "new": []}
+  ]
+}
+```
+
+- `action` is `<kind>.<change>`, for example `agent.create`,
+  `rule.update`, `schedule.disable`, `file.write` or `settings.change`.
+- `target.kind` is `agent`, `rule`, `schedule`, `subscription`, `store`,
+  `file` or `settings`. The other target fields name the target.
+- Each change names a field path and its current and new value. `null`
+  means no value. A list is one value. A mapping with a key that holds a
+  dot, or an empty key, is one value too, so each path splits in one way
+  only. The definition diff (`GET api/agents/{id}/diff`) uses the same
+  paths.
+- A long text change also has `unified`: a unified diff of its lines, as a
+  list with one item for each diff line (no line break in an item). The
+  first two items are the headers `--- old` and `+++ new`. A change of the
+  final line break alone adds the item
+  `\ No newline at end of the old text` (or `new`).
+- The notification never holds the diff. Its summary names only the target
+  kind and ID.
+
 | Status | Meaning |
 |---|---|
 | `pending` | The agent turn waits for an answer. |
-| `accepted` | An approver accepted the call. The executor runs it, if the agent is still live and on, with the same definition version. Otherwise the tool result has `approval_stale`, and `reason` says why. |
+| `accepted` | An approver accepted the call. The executor runs it, if the agent is still live and on, with the same definition version, and, for a `manage` change, if the target did not change. Otherwise the tool result has `approval_stale`, and `reason` says why. |
 | `rejected` | An approver rejected the call. The tool result has `approval_rejected`. |
 | `timeout` | No valid answer arrived before `expires_at`. The tool result has `approval_timeout`. |
 | `failed` | No notification reached an approver. `problems` says why. The tool result has `approval_unavailable`. |
@@ -1426,7 +1471,9 @@ Errors:
 | `expired` | The app stopped or restarted while the request was pending. |
 
 - `summary` is the notification text. It names only the checked services
-  and entities, never free-form service data. For `ha.admin_change`, it
+  and entities, never free-form service data. The agent name keeps only
+  letters, digits, spaces, `_` and `-` (at most 40 characters), because a
+  `manage` change tool can set any name. For `ha.admin_change`, it
   also names the command type and the ID fields of the command
   (`entity_id`, `device_id`, `area_id`, `floor_id`, `label_id`,
   `dashboard_id`, `url_path` and `<helper domain>_id`) when the value is a

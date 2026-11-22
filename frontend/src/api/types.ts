@@ -800,6 +800,8 @@ export interface ApprovalRequest {
   answered_by: string | null;
   answered_via: string | null;
   reason: string | null;
+  /** The change of a manage call, or null for other tools. */
+  diff?: ApprovalDiff | null;
   /** `chat`: the request waits in the chat, and no phone gets it. */
   channel?: "notify" | "chat";
   can_answer?: boolean;
@@ -842,6 +844,37 @@ export interface ChatToolCall {
   result_cut: boolean;
 }
 
+/** One changed field of a manage change (task-31.2). */
+export interface ApprovalDiffChange {
+  path: string;
+  old: unknown;
+  new: unknown;
+  /**
+   * A unified diff of a long text: one item for each diff line, with no
+   * line break in it.
+   */
+  unified?: string[];
+}
+
+/**
+ * The change of a held `manage` call against the current state. The app
+ * computes it from the payload that runs after an accept.
+ */
+export interface ApprovalDiff {
+  action: string;
+  target: {
+    kind: string;
+    id?: string | null;
+    name?: string;
+    agent_id?: string;
+    agent_name?: string;
+    store_name?: string;
+    path?: string;
+    version?: number;
+  };
+  changes: ApprovalDiffChange[];
+}
+
 export interface ChatApproval {
   id: string;
   status: ApprovalStatus;
@@ -852,6 +885,8 @@ export interface ChatApproval {
   finished_at: string | null;
   answered_by: string | null;
   reason: string | null;
+  /** The change of a manage call, or null for other tools. */
+  diff?: ApprovalDiff | null;
   channel: "chat";
 }
 

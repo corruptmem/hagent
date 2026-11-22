@@ -112,8 +112,8 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     help: "On: the agent can search its full history, read one past turn in full and read its rule statistics. Off: the agent has none of these tools. The history of the current epoch still goes into each turn. A change starts a new history epoch.",
   },
   "tools.manage": {
-    label: "Let the agent read all hagent data",
-    help: "On: the agent can read the management data of the whole installation: every agent, its rules, history and cost, all knowledge stores, the audit log, approvals, the settings (with the API keys masked) and the HA catalogue. The HA access level does not limit these tools. Turn it on only for an agent that manages other agents. A change starts a new history epoch.",
+    label: "Let the agent read and change all hagent data",
+    help: "On: the agent can read and change the management data of the whole installation. This covers every agent (also this one), its rules, schedules, history and cost, all knowledge stores, the audit log, approvals, the settings and the HA catalogue. The API keys stay masked, and the tools cannot set them. The HA access level does not limit these tools. A change needs approval only if the approval list names it. Turn it on only for an agent that manages other agents. A change starts a new history epoch.",
   },
   "tools.ha.level": {
     label: "Home Assistant access",
@@ -176,8 +176,8 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "approval.tools": {
     label: "Tools that need approval",
-    help: "Each call of these tools waits until an approver accepts it. The settings name the approvers. A group name, or the group name with .*, covers each tool of the group. The tool group must be on.",
-    example: "ha, self.*",
+    help: "Each call of these tools waits until an approver accepts it. The settings name the approvers. A group name, or the group name with .*, covers each tool of the group. The tool group must be on. For an agent with the manage tools, approval for manage.update_agent (or manage.*) also protects this list. Without it, the agent can remove an approval from its own definition without asking.",
+    example: "ha, self.*, manage.update_agent",
   },
   "approval.services": {
     label: "Services that need approval",

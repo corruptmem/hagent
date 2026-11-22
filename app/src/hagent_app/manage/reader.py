@@ -21,7 +21,7 @@ and each approval action ID and tag in a result, at every depth. The tools
 call it before they clip the result, so that a clip cannot leave part of a
 secret. The component reads the link secret from its file on start, with
 the function of the link component. It does not hold the link component,
-because that component holds a definition writer.
+because that component can turn agents on and off (``AgentSwitch``).
 
 A handle is resolved when a tool runs. A service that is not running gives
 ``ToolUnavailableError``. An item that does not exist gives ``StoreError``.
@@ -30,7 +30,6 @@ A handle is resolved when a tool runs. A service that is not running gives
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import sqlite3
 from collections.abc import Callable, Mapping
@@ -43,7 +42,6 @@ from hagent_app.backtest import store as backtest_store
 from hagent_app.inspection import queries
 from hagent_app.inspection.api import cost_since, redact_secrets_text
 from hagent_app.link.secret import load_or_create_secret
-from hagent_app.providers.config import PROVIDERS
 from hagent_app.scheduler.redact import redact as redact_approval_ids
 from hagent_app.settings.api import settings_view
 from hagent_app.tools.base import ToolUnavailableError
@@ -106,13 +104,9 @@ class ManageComponent:
     # ---------------------------------------------------------- helpers
 
     def secrets(self) -> list[str]:
-        """The secret values that ``redact`` replaces."""
-        values = [self._link_secret]
-        with contextlib.suppress(RuntimeError):
-            for provider in PROVIDERS:
-                key = self._settings.keys.key(provider)
-                if key:
-                    values.append(key.reveal())
+        """The secret values that ``redact`` replaces: the link secret, the
+        HA access token and every API key, also a shadowed fallback key."""
+        values = [self._link_secret, *self._settings.secret_values()]
         return [v for v in values if v]
 
     def redact(self, data: Any) -> Any:
@@ -175,6 +169,22 @@ class ManageComponent:
         except AgentError as err:
             raise StoreError(err.code, err.message) from err
         return [{"path": c.path, "old": c.old, "new": c.new} for c in changes]
+
+    async def definition_text(self, agent_id: str, field: str) -> dict[str, Any]:
+        agent = await self._reader().get(agent_id)
+        if agent is None:
+            raise StoreError("agent_not_found", "the agent does not exist")
+        value: Any = agent.definition.to_data()
+        for part in field.split("."):
+            if isinstance(value, dict) and part in value:
+                value = value[part]
+            elif isinstance(value, list) and part.isdigit() and int(part) < len(value):
+                value = value[int(part)]
+            else:
+                raise StoreError("field_not_found", f"the definition has no {field}")
+        if not isinstance(value, str):
+            raise StoreError("not_text", f"{field} is not a text field")
+        return {"text": value, "version": agent.version}
 
     # ------------------------------------------------------------ rules
 
@@ -303,6 +313,12 @@ class ManageComponent:
             store_id, path, section
         )
         return item
+
+    async def file_text(self, store_id: str, path: str) -> dict[str, Any]:
+        state = await self._knowledge_service().file_state(store_id, path)
+        if state is None:
+            raise StoreError("not_found", "the item does not exist")
+        return {"text": state["content"], "version": state["version"]}
 
     async def search_knowledge(
         self, store_ids: list[str] | None, query: str, limit: int, agent_id: str

@@ -9,9 +9,11 @@
    the call and returns the prepared request, with no approval request.
 5. The approval check. If the definition marks the call for approval, the
    approval gate must accept it. With no gate, the executor denies the call
-   (task-16 supplies the gate). The gate can return ``ApprovalOutcome`` with
-   a denial code, for example ``approval_timeout``. If the invocation is
-   cancelled during the wait, the executor records ``approval_cancelled``.
+   (task-16 supplies the gate). After an accept, ``Prepared.recheck`` runs:
+   if the target changed, the call fails with ``approval_stale``. The gate
+   can return ``ApprovalOutcome`` with a denial code, for example
+   ``approval_timeout``. If the invocation is cancelled during the wait,
+   the executor records ``approval_cancelled``.
 6. For a call that changes HA, or a tool that is ``audited`` (the
    ``manage`` tools): write the audit row with status ``pending``. If the
    write fails, stop.
@@ -48,6 +50,7 @@ from hagent_app.tools.base import (
 )
 from hagent_app.tools.ha_tools import HA_TOOLS
 from hagent_app.tools.manage import MANAGE_TOOLS
+from hagent_app.tools.manage_change import MANAGE_CHANGE_TOOLS
 from hagent_app.tools.registry import RegistryUnavailableError
 from hagent_app.tools.scope import ScopeDeniedError
 from hagent_app.tools.store_tools import STORE_TOOLS
@@ -55,7 +58,9 @@ from hagent_app.tools.stores import StoreError
 
 _LOG = logging.getLogger(__name__)
 
-ALL_TOOLS: tuple[Tool, ...] = HA_TOOLS + STORE_TOOLS + MANAGE_TOOLS
+ALL_TOOLS: tuple[Tool, ...] = (
+    HA_TOOLS + STORE_TOOLS + MANAGE_TOOLS + MANAGE_CHANGE_TOOLS
+)
 # The tools whose permitted calls change HA. The "Changes to HA" view of
 # the audit log shows only these permitted calls (design section 7).
 HA_CHANGE_TOOLS: frozenset[str] = frozenset(t.name for t in ALL_TOOLS if t.changes_ha)
@@ -77,12 +82,16 @@ class ApprovalOutcome:
 
     ``accepted`` is True only if an approver accepted the call. For a
     denial, ``code`` is one of ``APPROVAL_DENIAL_CODES``. The executor maps
-    any other code to ``approval_rejected``.
+    any other code to ``approval_rejected``. For an accept, ``request_id``
+    and ``approver`` name the approval request and the HA user who
+    accepted it, if the gate knows them.
     """
 
     accepted: bool
     code: str = "approval_rejected"
     message: str = "the approver did not accept the call"
+    request_id: str | None = None
+    approver: str | None = None
 
 
 class ApprovalGate(Protocol):
@@ -228,6 +237,9 @@ class ToolExecutor:
             return await self._deny(call, "registry_unavailable", str(err))
         except ToolUnavailableError as err:
             return await self._deny(call, "unavailable", str(err))
+        except StoreError as err:
+            # A validation error or a missing target of a change tool.
+            return await self._deny(call, err.code, err.message)
         except (HAError, TimeoutError) as err:
             return await self._deny(call, "ha_error", f"the check failed: {err}")
         except Exception:
@@ -255,9 +267,19 @@ class ToolExecutor:
 
         # The approval hook.
         if approval_needed:
-            denied = await self._approve(ctx, call, name, prepared)
-            if denied is not None:
-                return denied
+            outcome = await self._approve(ctx, call, name, prepared)
+            if isinstance(outcome, ToolResult):
+                return outcome
+            stale = await self._recheck(prepared)
+            if stale is not None:
+                return await self._deny(call, "approval_stale", stale)
+            # The payload stays the same object: the call runs what the
+            # approver saw.
+            prepared = replace(
+                prepared,
+                approval_id=outcome.request_id,
+                approved_by=outcome.approver,
+            )
 
         audit_id = None
         if tool.changes_ha or tool.audited:
@@ -301,10 +323,20 @@ class ToolExecutor:
         )
         return ToolResult(True, data, audit_id=audit_id)
 
+    async def _recheck(self, prepared: Prepared) -> str | None:
+        """Why the target changed during the approval, or ``None``."""
+        if prepared.recheck is None:
+            return None
+        try:
+            return await prepared.recheck()
+        except Exception:
+            _LOG.exception("the check after the approval failed")
+            return "the target could not be read after the approval"
+
     async def _approve(
         self, ctx: ToolContext, call: AuditCall, name: str, prepared: Prepared
-    ) -> ToolResult | None:
-        """Ask the gate. Return a denial, or ``None`` if an approver accepted."""
+    ) -> ToolResult | ApprovalOutcome:
+        """Ask the gate. Return a denial, or the accepted outcome."""
         if self._approval is None:
             return await self._deny(
                 call,
@@ -332,7 +364,7 @@ class ToolExecutor:
             )
         if not outcome.accepted:
             return await self._deny(call, outcome.code, outcome.message)
-        return None
+        return outcome
 
     async def _dry_run(
         self, call: AuditCall, tool: Tool, prepared: Prepared, approval_needed: bool

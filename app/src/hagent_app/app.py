@@ -10,7 +10,6 @@ To add a component, add it to ``default_components``. See ``app/README.md``.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 import sqlite3
 import uuid
@@ -76,9 +75,11 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     from hagent_app.inspection import InspectComponent  # noqa: PLC0415 - import cycle
     from hagent_app.knowledge import KnowledgeComponent  # noqa: PLC0415 - import cycle
     from hagent_app.link import LinkComponent  # noqa: PLC0415 - import cycle
-    from hagent_app.manage import ManageComponent  # noqa: PLC0415 - import cycle
+    from hagent_app.manage import (  # noqa: PLC0415 - import cycle
+        ManageComponent,
+        ManageWriterComponent,
+    )
     from hagent_app.providers import ProvidersComponent  # noqa: PLC0415 - import cycle
-    from hagent_app.providers.config import PROVIDERS  # noqa: PLC0415 - import cycle
     from hagent_app.router import (  # noqa: PLC0415 - import cycle
         RetryingChatModels,
         RouterComponent,
@@ -86,9 +87,6 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     from hagent_app.rules import RulesComponent  # noqa: PLC0415 - import cycle
     from hagent_app.scheduler import SchedulerComponent  # noqa: PLC0415 - import cycle
     from hagent_app.settings import SettingsComponent  # noqa: PLC0415 - import cycle
-    from hagent_app.settings.component import (  # noqa: PLC0415 - import cycle
-        SettingsNotStartedError,
-    )
     from hagent_app.turns import TurnsComponent  # noqa: PLC0415 - import cycle
 
     http = HttpServer()
@@ -113,7 +111,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     http.add_routes(approvals.routes())
     tools = ToolsComponent(http.events)
     tools.approval = approvals.gate
-    knowledge = KnowledgeComponent(http.events, providers=providers, tools=tools)
+    knowledge = KnowledgeComponent(
+        http.events, providers=providers, registry=tools.registry_handle
+    )
     tools.knowledge = knowledge.tools_store
     tools.entities = knowledge.entity_search
     http.add_routes(knowledge.routes())
@@ -140,7 +140,8 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     turns.history.rules = rules.store
     router = RouterComponent(turns, tools=tools, rules=backtest, models=models)
     router.prompt_settings = settings.prompt_text
-    router.definition_check = agents.check_definition
+    # The checker holds only the cache table, not the agents component.
+    router.definition_check = agents.definition_check
     http.add_routes(router.routes())
     turns.review_queue = review_queue(router)
     # The scheduler holds the agent state of the self tools and sees each
@@ -158,13 +159,8 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     http.add_routes(link.routes())
 
     def inspect_secrets() -> list[str]:
-        values = [link.secret]
-        with contextlib.suppress(SettingsNotStartedError):
-            for provider in PROVIDERS:
-                key = settings.keys.key(provider)
-                if key:
-                    values.append(key.reveal())
-        return values
+        # The link secret, the HA access token and every API key.
+        return [link.secret, *settings.secret_values()]
 
     # The inspect area reads the tables of other areas and publishes the
     # invocations change events from the router listeners. Its responses
@@ -181,7 +177,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     http.add_routes(catalog.routes())
     # The read view of the manage tools (task-31). It uses the service code
     # of the management API, and it redacts the same secrets as Inspect. It
-    # must not hold the link component, which holds a definition writer.
+    # must not hold the link component, which can turn agents on and off.
     manage = ManageComponent(
         settings=settings,
         catalog=catalog,
@@ -191,6 +187,16 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         rules=rules.store,
     )
     tools.manage = manage
+    # The write path of the manage change tools (task-31.2). Only those
+    # tools use it, and the executor refuses them for an agent without the
+    # manage group.
+    manage_writer = ManageWriterComponent(
+        agents=agents,
+        settings=settings,
+        knowledge=knowledge,
+        agent_state=lambda: scheduler.state_store,
+    )
+    tools.manage_writer = manage_writer
     ui = UiComponent()
     http.add_routes(ui.routes())
     return [
@@ -211,6 +217,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         link,
         catalog,
         manage,
+        manage_writer,
         ui,
         http,
     ]

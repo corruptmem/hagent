@@ -11,6 +11,7 @@ import json
 import re
 import sqlite3
 import uuid
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
@@ -481,12 +482,30 @@ def _copy_name(conn: sqlite3.Connection, name: str) -> str:
     return candidate
 
 
-def copy_agent(conn: sqlite3.Connection, agent_id: str, name: str | None) -> Agent:
+def _check_base(agent: Agent, base_version: int | None) -> None:
+    if base_version is not None and base_version != agent.version:
+        msg = (
+            f"the current version is {agent.version}, "
+            f"not the base version {base_version}"
+        )
+        raise VersionConflictError(msg, {"current_version": agent.version})
+
+
+def copy_agent(
+    conn: sqlite3.Connection,
+    agent_id: str,
+    name: str | None,
+    *,
+    base_version: int | None = None,
+) -> Agent:
     """Create a new agent from the current definition of another agent.
 
-    The copy gets its own private store. Shared attachments stay.
+    The copy gets its own private store. Shared attachments stay. With
+    ``base_version``, the source must be at that version: the copy then
+    holds exactly that definition.
     """
     source = get_agent(conn, agent_id)
+    _check_base(source, base_version)
     data = source.definition.to_data()
     data["name"] = name if name is not None else _copy_name(conn, source.name)
     try:
@@ -503,10 +522,25 @@ def copy_agent(conn: sqlite3.Connection, agent_id: str, name: str | None) -> Age
     )
 
 
-def set_enabled(conn: sqlite3.Connection, agent_id: str, enabled: bool) -> Agent:
-    """Turn the agent on or off. This adds no definition version."""
+def set_enabled(
+    conn: sqlite3.Connection,
+    agent_id: str,
+    enabled: bool,
+    *,
+    base_version: int | None = None,
+    expect_enabled: bool | None = None,
+) -> Agent:
+    """Turn the agent on or off. This adds no definition version.
+
+    ``base_version`` and ``expect_enabled`` are checked in the same
+    transaction as the write (``VersionConflictError``).
+    """
     with transaction(conn):
-        get_agent(conn, agent_id)
+        current = get_agent(conn, agent_id)
+        _check_base(current, base_version)
+        if expect_enabled is not None and current.enabled != expect_enabled:
+            msg = "the agent was turned on or off"
+            raise VersionConflictError(msg, {"enabled": current.enabled})
         conn.execute(
             "UPDATE agents SET enabled = ?, updated_at = ? WHERE id = ?",
             (int(enabled), _now(), agent_id),
@@ -515,7 +549,11 @@ def set_enabled(conn: sqlite3.Connection, agent_id: str, enabled: bool) -> Agent
 
 
 def delete_agent(
-    conn: sqlite3.Connection, agent_id: str, private_store: StoreChoice | None
+    conn: sqlite3.Connection,
+    agent_id: str,
+    private_store: StoreChoice | None,
+    *,
+    base_version: int | None = None,
 ) -> None:
     """Delete an agent. Keep or delete its private store, as the user chose.
 
@@ -526,6 +564,7 @@ def delete_agent(
         raise StoreChoiceRequiredError(msg, {"choices": ["keep", "delete"]})
     with transaction(conn):
         agent = get_agent(conn, agent_id)
+        _check_base(agent, base_version)
         store = agent.private_store
         if store is not None and private_store == "delete":
             users = [
@@ -555,10 +594,21 @@ def delete_agent(
 # ------------------------------------------------------------------ diff
 
 
-def _flatten(value: Any, prefix: str, out: dict[str, Any]) -> None:
-    if isinstance(value, dict) and value:
+def flatten_paths(value: Any, prefix: str, out: dict[str, Any]) -> None:
+    """Flatten JSON data into dotted field paths and their values.
+
+    A list counts as one value. A mapping with a key that holds a dot, or
+    an empty key, also counts as one value: so each path splits in one way
+    only, and two different values never give the same paths (task-31.2
+    review L2).
+    """
+    if (
+        isinstance(value, Mapping)
+        and value
+        and all(isinstance(k, str) and k and "." not in k for k in value)
+    ):
         for key, item in value.items():
-            _flatten(item, f"{prefix}.{key}" if prefix else key, out)
+            flatten_paths(item, f"{prefix}.{key}" if prefix else key, out)
     else:
         out[prefix] = value
 
@@ -567,8 +617,8 @@ def diff_definitions(old: AgentDefinition, new: AgentDefinition) -> list[FieldCh
     """The changed fields, sorted by path. A list counts as one value."""
     a: dict[str, Any] = {}
     b: dict[str, Any] = {}
-    _flatten(old.to_data(), "", a)
-    _flatten(new.to_data(), "", b)
+    flatten_paths(old.to_data(), "", a)
+    flatten_paths(new.to_data(), "", b)
     return [
         FieldChange(path, a.get(path), b.get(path))
         for path in sorted(a.keys() | b.keys())

@@ -50,11 +50,33 @@ const FALLBACK: readonly FallbackMode[] = [
   "error",
 ];
 const TOOL_GROUPS = ["self", "knowledge", "memory", "ha", "manage"] as const;
-const TOOL_REFS: PickerOption[] = TOOL_GROUPS.flatMap((g) => [
-  { value: g, label: `${g} (group)` },
-  { value: `${g}.*`, label: `${g}.* (all tools)` },
-]);
-
+// The manage tools that change data (task-31.2). Each can need approval
+// alone, for example manage.update_agent.
+const MANAGE_CHANGE_TOOLS = [
+  "create_agent",
+  "update_agent",
+  "copy_agent",
+  "set_agent_enabled",
+  "delete_agent",
+  "create_agent_item",
+  "update_agent_item",
+  "set_agent_item_enabled",
+  "delete_agent_item",
+  "create_store",
+  "update_store",
+  "write_file",
+  "change_settings",
+] as const;
+const TOOL_REFS: PickerOption[] = [
+  ...TOOL_GROUPS.flatMap((g) => [
+    { value: g, label: `${g} (group)` },
+    { value: `${g}.*`, label: `${g}.* (all tools)` },
+  ]),
+  ...MANAGE_CHANGE_TOOLS.map((t) => ({
+    value: `manage.${t}`,
+    label: `manage.${t}`,
+  })),
+];
 /**
  * The cache lifetime of the chat model. The list holds only the lifetimes
  * that the lifetime table gives for the chat model, each with its price

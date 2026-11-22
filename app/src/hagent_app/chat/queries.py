@@ -23,7 +23,7 @@ MAX_MESSAGES = 200
 
 APPROVAL_COLUMNS = (
     "id, invocation_id, status, tool, summary, created_at, expires_at,"
-    " finished_at, answered_by, reason"
+    " finished_at, answered_by, reason, diff"
 )
 
 
@@ -161,6 +161,7 @@ def conversation_messages(
                 "finished_at": approval["finished_at"],
                 "answered_by": approval["answered_by"],
                 "reason": approval["reason"],
+                "diff": _load(approval["diff"]),
                 "channel": "chat",
             }
         )

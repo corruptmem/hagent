@@ -2,10 +2,11 @@
 
 ``AgentReader`` only reads. Give it to every part of the runtime that needs
 agent definitions, for example the tool executor (task-8) and the router.
-It has no write method, and its results are frozen. No agent tool can
-therefore change a definition (design section 7).
+It has no write method, and its results are frozen.
 
-``AgentService`` reads and writes. Only the management API uses it. Each
+``AgentService`` reads and writes. The management API uses it, and the
+``manage`` change tools use it through ``ManageWriterComponent``
+(task-31.2, design section 8). No other agent tool reaches it. Each
 write publishes a change event on the ``agents`` topic.
 """
 
@@ -85,6 +86,48 @@ class AgentReader:
         return await self._db.run(lambda c: store.check_draft(c, agent_id, definition))
 
 
+class AgentSwitch:
+    """Turn agents on or off, and nothing else.
+
+    The integration link uses it for the switch entity of each agent. It
+    cannot change a definition. The link component holds this object, not
+    ``AgentService``, so the router listeners of the link lead to no
+    definition writer (task-31.2 review N1).
+    """
+
+    __slots__ = ("_db", "_events")
+
+    def __init__(self, db: Database, events: ChangeEvents) -> None:
+        self._db = db
+        self._events = events
+
+    async def set_enabled(
+        self,
+        agent_id: str,
+        enabled: bool,
+        *,
+        base_version: int | None = None,
+        expect_enabled: bool | None = None,
+    ) -> Agent:
+        """Turn an agent on or off. The base checks run in the write."""
+        agent = await self._db.run(
+            lambda c: store.set_enabled(
+                c,
+                agent_id,
+                enabled,
+                base_version=base_version,
+                expect_enabled=expect_enabled,
+            )
+        )
+        self._events.publish(
+            TOPIC,
+            "updated",
+            agent.id,
+            {"version": agent.version, "enabled": agent.enabled},
+        )
+        return agent
+
+
 class AgentService:
     """Create, change and delete agents. For the management API only."""
 
@@ -146,21 +189,44 @@ class AgentService:
             self._publish("updated", agent)
         return agent
 
-    async def copy(self, agent_id: str, name: str | None = None) -> Agent:
+    async def copy(
+        self, agent_id: str, name: str | None = None, base_version: int | None = None
+    ) -> Agent:
         """Copy an agent. The copy gets its own private store."""
-        agent = await self._db.run(lambda c: store.copy_agent(c, agent_id, name))
+        agent = await self._db.run(
+            lambda c: store.copy_agent(c, agent_id, name, base_version=base_version)
+        )
         self._publish("created", agent)
         return agent
 
-    async def set_enabled(self, agent_id: str, enabled: bool) -> Agent:
-        """Turn an agent on or off."""
-        agent = await self._db.run(lambda c: store.set_enabled(c, agent_id, enabled))
-        self._publish("updated", agent)
-        return agent
+    async def set_enabled(
+        self,
+        agent_id: str,
+        enabled: bool,
+        *,
+        base_version: int | None = None,
+        expect_enabled: bool | None = None,
+    ) -> Agent:
+        """Turn an agent on or off. The base checks run in the write."""
+        return await AgentSwitch(self._db, self._events).set_enabled(
+            agent_id,
+            enabled,
+            base_version=base_version,
+            expect_enabled=expect_enabled,
+        )
 
-    async def delete(self, agent_id: str, private_store: StoreChoice | None) -> None:
+    async def delete(
+        self,
+        agent_id: str,
+        private_store: StoreChoice | None,
+        base_version: int | None = None,
+    ) -> None:
         """Delete an agent. ``private_store`` must be ``keep`` or ``delete``."""
-        await self._db.run(lambda c: store.delete_agent(c, agent_id, private_store))
+        await self._db.run(
+            lambda c: store.delete_agent(
+                c, agent_id, private_store, base_version=base_version
+            )
+        )
         self._events.publish(
             TOPIC, "deleted", agent_id, {"private_store": private_store}
         )
