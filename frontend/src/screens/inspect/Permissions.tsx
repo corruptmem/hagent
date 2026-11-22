@@ -1,4 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
+import { ExplainedHeader } from "../../components/Explain";
+import { Intro } from "../../components/helpText";
 import { permissionsQuery } from "../../api/queries";
 import type { ScopeView } from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
@@ -48,6 +50,7 @@ export function Permissions() {
   const data = view.data;
   return (
     <section>
+      <Intro id="permissions" />
       <div className="toolbar">
         <AgentSelect value={agentId} onChange={setAgentId} />
       </div>
@@ -107,7 +110,7 @@ export function Permissions() {
                   <tr>
                     <th>Time</th>
                     <th>Tool</th>
-                    <th>Reason</th>
+                    <ExplainedHeader label="Reason" term="permissions.reason" />
                     <th>Request</th>
                   </tr>
                 </thead>

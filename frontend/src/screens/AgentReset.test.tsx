@@ -57,17 +57,19 @@ describe("agent defaults", () => {
     renderApp(`/agents/${AGENT_ID}`);
     await screen.findByDisplayValue("Test agent");
     const reset = await screen.findByRole("button", {
-      name: "Reset Automatic recall to default",
+      name: "Reset Automatic search before a turn to default",
     });
     expect(
       screen.getByRole("button", {
-        name: "Reset Review invocations to default",
+        name: "Reset Run scheduled reviews to default",
       }),
     ).toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "Reset Name to default" }),
     ).toBeNull();
-    expect(screen.getByLabelText("Automatic recall")).toHaveValue("all");
+    expect(screen.getByLabelText("Automatic search before a turn")).toHaveValue(
+      "all",
+    );
 
     await userEvent.click(reset);
     const dialog = screen.getByRole("dialog");
@@ -75,7 +77,9 @@ describe("agent defaults", () => {
     await userEvent.click(
       within(dialog).getByRole("button", { name: "Reset" }),
     );
-    expect(screen.getByLabelText("Automatic recall")).toHaveValue("off");
+    expect(screen.getByLabelText("Automatic search before a turn")).toHaveValue(
+      "off",
+    );
     // The reset changes only the form. Save makes the version.
     expect(fake.calls.some((c) => c.method === "PUT")).toBe(false);
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -100,11 +104,13 @@ describe("agent defaults", () => {
     await userEvent.click(
       within(screen.getByRole("dialog")).getByRole("button", { name: "Reset" }),
     );
-    expect(screen.getByLabelText("Automatic recall")).toHaveValue("off");
+    expect(screen.getByLabelText("Automatic search before a turn")).toHaveValue(
+      "off",
+    );
     // The review section keeps its change.
     expect(
       screen.getByRole("button", {
-        name: "Reset Review invocations to default",
+        name: "Reset Run scheduled reviews to default",
       }),
     ).toBeInTheDocument();
   });

@@ -41,10 +41,10 @@ describe("agent editor", () => {
         : undefined,
     );
     renderApp(`/agents/${AGENT_ID}`);
-    const search = await screen.findByLabelText(/^Outputs .*: search$/);
+    const search = await screen.findByLabelText(/^Output entities .*: search$/);
     await userEvent.type(search, "lamp");
     const matches = await screen.findByRole("listbox", {
-      name: /Outputs .*: matches/,
+      name: /Output entities .*: matches/,
     });
     await userEvent.click(
       within(matches).getByRole("button", { name: /Test lamp/ }),
@@ -57,10 +57,13 @@ describe("agent editor", () => {
       await screen.findByRole("button", { name: /Lamp device/ }),
     );
     await userEvent.selectOptions(
-      screen.getByLabelText("HA access level"),
+      screen.getByLabelText("Home Assistant access"),
       "control",
     );
-    await userEvent.type(screen.getByLabelText("Scope: areas: search"), "room");
+    await userEvent.type(
+      screen.getByLabelText("Allowed areas: search"),
+      "room",
+    );
     await userEvent.click(
       await screen.findByRole("button", { name: /Room A/ }),
     );
@@ -163,10 +166,10 @@ describe("agent editor", () => {
     fakeApi();
     renderApp(`/agents/${AGENT_ID}`);
     await userEvent.selectOptions(
-      await screen.findByLabelText("Fallback"),
+      await screen.findByLabelText("Result when the agent cannot run"),
       "fixed",
     );
-    const value = screen.getByLabelText("Fixed fallback value (JSON)");
+    const value = screen.getByLabelText("Fixed result (JSON)");
     await userEvent.clear(value);
     await userEvent.type(value, "{{");
     expect(await screen.findByText(/Not valid JSON/)).toBeInTheDocument();
@@ -284,18 +287,18 @@ describe("agent editor", () => {
         : undefined,
     );
     renderApp(`/agents/${AGENT_ID}`);
-    const toggle = await screen.findByLabelText("models.review: set");
+    const toggle = await screen.findByLabelText("Review model: set");
     expect(toggle).not.toBeChecked();
     expect(
-      screen.getByText(/When not set, reviews use the chat model/),
+      screen.getByText(/When it is not set, review turns use the chat model/),
     ).toBeInTheDocument();
     await userEvent.click(toggle);
     await userEvent.selectOptions(
-      screen.getByLabelText("models.review.provider"),
+      screen.getByLabelText("Review model: provider"),
       "openrouter",
     );
     await userEvent.type(
-      screen.getByLabelText("models.review.model"),
+      screen.getByLabelText("Review model: model name"),
       "vendor/strong-model",
     );
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -314,11 +317,13 @@ describe("agent editor", () => {
         : undefined,
     );
     renderApp(`/agents/${AGENT_ID}`);
-    const box = await screen.findByLabelText("Manage tools");
+    const box = await screen.findByLabelText(
+      "Let the agent read and change all hagent data",
+    );
     expect(box).not.toBeChecked();
     expect(
       screen.getByText(
-        /Read and change the management data of the whole installation/,
+        /read and change the management data of the whole installation/,
       ),
     ).toBeInTheDocument();
     // The approval list explains that it protects itself (task-31.2).
@@ -341,7 +346,7 @@ describe("agent editor", () => {
         : undefined,
     );
     renderApp(`/agents/${AGENT_ID}`);
-    const select = await screen.findByLabelText("Cache lifetime");
+    const select = await screen.findByLabelText("Prompt cache lifetime");
     // The fixture chat model is openai:gpt-5-mini (openai_retention).
     await waitFor(() => {
       expect(
@@ -355,7 +360,7 @@ describe("agent editor", () => {
       ]);
     });
     // Another chat model changes the list.
-    const model = screen.getByLabelText("models.chat.model");
+    const model = screen.getByLabelText("Chat model: model name");
     await userEvent.clear(model);
     await userEvent.type(model, "gpt-6-luna");
     expect(
@@ -396,8 +401,8 @@ describe("agent editor", () => {
         : undefined,
     );
     renderApp(`/agents/${AGENT_ID}`);
-    const select = await screen.findByLabelText("Cache lifetime");
-    const model = screen.getByLabelText("models.chat.model");
+    const select = await screen.findByLabelText("Prompt cache lifetime");
+    const model = screen.getByLabelText("Chat model: model name");
     await userEvent.clear(model);
     await userEvent.type(model, "gpt-6-luna");
     await userEvent.selectOptions(select, "12h");
@@ -439,9 +444,9 @@ describe("agent editor", () => {
     });
     renderApp(`/agents/${AGENT_ID}`);
     expect(await screen.findByDisplayValue("strong-model")).toBeInTheDocument();
-    await userEvent.click(screen.getByLabelText("models.review: set"));
+    await userEvent.click(screen.getByLabelText("Review model: set"));
     expect(
-      screen.queryByLabelText("models.review.model"),
+      screen.queryByLabelText("Review model: model name"),
     ).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => {
@@ -466,7 +471,7 @@ describe("agent editor", () => {
         : undefined,
     );
     renderApp(`/agents/${AGENT_ID}`);
-    const toggle = await screen.findByLabelText("models.review: set");
+    const toggle = await screen.findByLabelText("Review model: set");
     expect(toggle).not.toBeChecked();
   });
 

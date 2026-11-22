@@ -1,3 +1,4 @@
+import { helpId } from "./helpProps";
 import { useId, useMemo, useState } from "react";
 
 export interface PickerOption {
@@ -94,6 +95,7 @@ export function Picker({
       <input
         type="search"
         aria-label={`${label}: search`}
+        aria-describedby={helpId(path)}
         aria-controls={listId}
         placeholder={placeholder}
         value={query}

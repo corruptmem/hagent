@@ -1,0 +1,12 @@
+[
+  "agent_daily_budget_usd",
+  "approvals",
+  "cache_lifetime_overrides",
+  "decision_models",
+  "default_cache_lifetime",
+  "genai_prices_auto_update",
+  "installation_daily_budget_usd",
+  "price_overrides",
+  "review_prompt",
+  "summary_instructions"
+]

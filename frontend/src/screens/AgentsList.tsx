@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Intro } from "../components/helpText";
 import {
   createColumnHelper,
   createSortedRowModel,
@@ -158,6 +159,7 @@ export function AgentsList() {
           New agent
         </Link>
       </PageHeader>
+      <Intro id="agents" />
       <ErrorMessage error={agents.error ?? actionError} />
       {deleting ? (
         <Dialog

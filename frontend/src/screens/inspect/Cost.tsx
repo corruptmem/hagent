@@ -1,4 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
+import { ExplainedHeader } from "../../components/Explain";
+import { Intro } from "../../components/helpText";
 import { useState, type ReactNode } from "react";
 import { costQuery } from "../../api/queries";
 import type { CostTotals } from "../../api/types";
@@ -24,11 +26,11 @@ function Rows({
           <tr>
             <th>{name}</th>
             <th>Cost</th>
-            <th>Embeddings</th>
+            <ExplainedHeader label="Embeddings" term="cost.embeddings" />
             <th>Calls</th>
-            <th>Uncached input</th>
-            <th>Cache read</th>
-            <th>Cache write</th>
+            <ExplainedHeader label="Uncached input" term="tokens.uncached" />
+            <ExplainedHeader label="Cache read" term="tokens.cache_read" />
+            <ExplainedHeader label="Cache write" term="tokens.cache_write" />
             <th>Output tokens</th>
           </tr>
         </thead>
@@ -62,6 +64,7 @@ export function Cost() {
   const data = report.data;
   return (
     <section>
+      <Intro id="cost" />
       <div className="toolbar">
         <AgentSelect allowAll value={agentId} onChange={setAgentId} />
         <label className="field inline">

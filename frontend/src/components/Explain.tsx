@@ -1,0 +1,120 @@
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { TERMS, type TermId } from "../help";
+
+interface Place {
+  top: number;
+  left: number;
+  width: number;
+}
+
+const MARGIN = 8;
+const MAX_WIDTH = 320;
+
+/**
+ * An explanation that a person opens in place (a toggletip). The button
+ * shows "?" and has the name "About <term>". A press shows the text below
+ * the button, and a status region announces it to a screen reader. Escape,
+ * a second press or a press outside closes it.
+ *
+ * The bubble has a fixed position, so that a scroll container (TableWrap)
+ * does not cut it and the page does not scroll sideways. It stays inside
+ * the viewport at phone width, and closes when the page scrolls.
+ */
+export function Explain({ term }: { term: TermId }) {
+  const { name, text } = TERMS[term];
+  const [open, setOpen] = useState(false);
+  const [place, setPlace] = useState<Place | null>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const root = useRef<HTMLSpanElement>(null);
+  const id = useId();
+
+  useLayoutEffect(() => {
+    if (!open || !button.current) return;
+    const rect = button.current.getBoundingClientRect();
+    const viewport = document.documentElement.clientWidth || window.innerWidth;
+    const width = Math.min(MAX_WIDTH, Math.max(0, viewport - 2 * MARGIN));
+    const left = Math.min(
+      Math.max(MARGIN, rect.left),
+      Math.max(MARGIN, viewport - width - MARGIN),
+    );
+    setPlace({ top: rect.bottom + 4, left, width });
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const close = () => {
+      setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setOpen(false);
+        button.current?.focus();
+      }
+    };
+    const onPointer = (e: PointerEvent) => {
+      if (root.current && !root.current.contains(e.target as Node)) close();
+    };
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("pointerdown", onPointer);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("pointerdown", onPointer);
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+    };
+  }, [open]);
+
+  return (
+    <span className="explain" ref={root}>
+      <button
+        ref={button}
+        type="button"
+        className="explain-button"
+        aria-label={`About ${name}`}
+        aria-expanded={open}
+        aria-controls={id}
+        onClick={() => {
+          setOpen(!open);
+        }}
+      >
+        ?
+      </button>
+      <span id={id} role="status" className="explain-region">
+        {open ? (
+          <span
+            className="explain-bubble"
+            style={
+              place
+                ? { top: place.top, left: place.left, width: place.width }
+                : undefined
+            }
+          >
+            {text}
+          </span>
+        ) : null}
+      </span>
+    </span>
+  );
+}
+
+/**
+ * A table header cell with an explanation. The header keeps its plain name
+ * (`aria-label`), so that a screen reader reads "Path" in each cell, not
+ * the button name too.
+ */
+export function ExplainedHeader({
+  label,
+  term,
+}: {
+  label: string;
+  term: TermId;
+}) {
+  return (
+    <th aria-label={label}>
+      {label}
+      <Explain term={term} />
+    </th>
+  );
+}

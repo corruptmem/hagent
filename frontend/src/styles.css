@@ -801,6 +801,56 @@ p.help {
   margin: var(--hg-space-1) 0 var(--hg-space-3);
 }
 
+.help code {
+  overflow-wrap: anywhere;
+}
+
+/* The introduction of a screen or a tab (components/helpText.tsx). */
+p.intro {
+  max-width: 72ch;
+  margin: 0 0 var(--hg-space-4);
+  color: var(--hg-color-text-muted);
+}
+
+/* An explanation that opens in place (components/Explain.tsx). */
+.explain {
+  display: inline;
+}
+
+button.explain-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  min-width: 24px;
+  height: 24px;
+  min-height: 24px;
+  margin-left: var(--hg-space-1);
+  padding: 0;
+  border-radius: var(--hg-radius-pill);
+  font-size: var(--hg-font-size-s);
+  font-weight: var(--hg-font-weight-medium);
+  line-height: 1;
+  vertical-align: middle;
+}
+
+.explain-bubble {
+  position: fixed;
+  z-index: 20;
+  max-width: calc(100vw - 16px);
+  padding: var(--hg-space-2) var(--hg-space-3);
+  border: 1px solid var(--hg-color-border-control);
+  border-radius: var(--hg-radius-m);
+  background: var(--hg-color-surface);
+  box-shadow: var(--hg-elevation-menu);
+  color: var(--hg-color-text);
+  font-size: var(--hg-font-size-s);
+  font-weight: var(--hg-font-weight-normal);
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .error {
   color: var(--hg-color-error-text);
 }

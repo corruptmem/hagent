@@ -1,3 +1,4 @@
+import { ExplainedHeader } from "../../components/Explain";
 import type {
   BilledTokens,
   CacheLifetime as CacheLifetimeId,
@@ -175,10 +176,13 @@ export function TraceCost({ trace }: { trace: Trace }) {
                   {TYPES.map(({ type, label }) => (
                     <th key={type}>{label}</th>
                   ))}
-                  <th>Cache hit</th>
-                  <th>Cache lifetime</th>
+                  <ExplainedHeader label="Cache hit" term="cost.cache_hit" />
+                  <ExplainedHeader
+                    label="Cache lifetime"
+                    term="cost.cache_lifetime"
+                  />
                   <th>Cost</th>
-                  <th>Source</th>
+                  <ExplainedHeader label="Source" term="cost.source" />
                 </tr>
               </thead>
               <tbody>
