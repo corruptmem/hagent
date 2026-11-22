@@ -1,11 +1,11 @@
 ---
 id: TASK-35
 title: Analysis workspace and file output from existing tools
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-22 03:28'
-updated_date: '2026-11-22 04:27'
+updated_date: '2026-11-22 04:30'
 labels:
   - feature
 dependencies: []
@@ -82,6 +82,8 @@ Review fixes (branch task-35-fix, commits 6270c90, 71bf55b, 2335f97):
 Validation: mise run check passes (exit 0): app 1551 tests (19 new in test_workspace.py), integration 43 + 10, frontend 200.
 
 Follow-up checks: a new test proves that ToolEnv.manage.redact (link secret, API keys) runs on memory.read_turn and memory.export_invocations files. ManageReader.redact does not raise before start; the secret list is then empty. Agent IDs are always new uuid4 values (agents/store.py create_agent), so a removed ID never comes back and Workspaces._removed needs no reset. Design 13.5 now says that the entry limit bounds the walk cost only for content that the app writes: os.fwalk reads each folder as a whole, so a folder that the sandbox fills stays a task-36 concern (N5). Private helpers of AgentWorkspace changed (task-36 merge note): _open_parent(path) returns (fd, name, root_dev) and has no create flag; writes use _open_existing and _store_sync; reads use _open_file; _usage uses _scan; reads and listing() no longer create the root.
+
+Lead review: merged into impl2 (fa3509e) with the review fixes (b0e5e76). Security review: 0 high, 1 medium, 5 low, 5 notes; M1 and L1-L5, N2, N3 fixed with tests. N1 (backup_exclude) needs a live backup check; N4/N5 go to task-36. mise run check passes on impl2: 1552 app, 53 integration, 200 frontend tests.
 <!-- SECTION:NOTES:END -->
 
 ## Comments
