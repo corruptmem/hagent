@@ -697,7 +697,7 @@ export const INTROS = {
       "Rules are fast paths that this agent writes. A rule answers an invocation without an agent turn. The list shows them in the order that the router tests them.",
   },
   rule: {
-    all: "One rule with its versions, statistics, backtests and trials. Turn the rule off or on, delete it, or roll it back to an earlier version.",
+    all: "One rule with its versions, statistics, backtests, trials and shadow runs. Turn the rule off or on, put it in shadow (it runs next to the agent turn with no effect), delete it, or roll it back to an earlier version.",
   },
   schedules: {
     all: "The timers, cron schedules and event subscriptions that the agents set, and when each one last ran. The review schedule of each agent is here too.",
@@ -813,7 +813,7 @@ export const TERMS = {
   },
   "rule.state": {
     name: "State",
-    text: "draft: a new version that does not answer invocations yet. The agent runs a backtest first. active: the rule answers invocations. off: the rule does not answer.",
+    text: "draft: a new version that does not answer invocations yet. The agent runs a backtest first. shadow: the rule runs next to each agent turn and the app compares the two results, but the rule never answers and never writes. active: the rule answers invocations. off: the rule does not answer.",
   },
   "rule.answered": {
     name: "Answered",
@@ -826,6 +826,14 @@ export const TERMS = {
   "rule.trial_agreement": {
     name: "Trial agreement",
     text: "In a trial, the app also runs an agent turn on a sample of live matches. It compares that result with the rule result. The trial agent turn writes nothing. The agreement is the part of the compared results that agreed.",
+  },
+  "rule.shadow_agreement": {
+    name: "Shadow agreement",
+    text: "A shadow rule runs on live invocations next to the agent turn. It never answers and never writes. The app compares the rule result with the turn result through the agreement template. The agreement is the part of the compared results that agreed. Matches counts each shadow run where the match template returned true.",
+  },
+  "rule.coverage": {
+    name: "Coverage",
+    text: "The part of the invocations that the rule matched. In a backtest: matched cases divided by the past invocations that it considered. For the agent: the invocations that rules answered divided by the invocations that a rule can answer (not review, Assist, chat or test invocations, and not dry runs).",
   },
   "backtest.status": {
     name: "Status",

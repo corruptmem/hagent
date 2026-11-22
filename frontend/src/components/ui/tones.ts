@@ -8,6 +8,7 @@ const TONES: Record<string, Tone> = {
   running: "info",
   pending: "info",
   draft: "info",
+  shadow: "info",
   fallback: "warning",
   expired: "warning",
   error: "error",
