@@ -15,6 +15,8 @@ class TurnsConfig:
     - ``tool_summary_input_chars``: the summary model of a large tool
       result reads at most this many characters of it (start and end).
     - ``tool_summary_max_chars``: the maximum length of that summary.
+    - ``tool_result_quota_share``: the share of the workspace quota that
+      the result files of large tool results can use (0 to 1).
     - ``history_max_chars``: the size limit of the history of an epoch:
       the sum of the text lengths of its entries. At the start of the next
       turn after the history reaches it, a new epoch starts.
@@ -42,6 +44,7 @@ class TurnsConfig:
     tool_result_max_chars: int = 8_000
     tool_summary_input_chars: int = 60_000
     tool_summary_max_chars: int = 2_000
+    tool_result_quota_share: float = 0.25
     history_max_chars: int = 120_000
     record_max_chars: int = 1_000
     message_max_chars: int = 4_000

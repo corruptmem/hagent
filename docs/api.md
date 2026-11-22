@@ -146,6 +146,7 @@ every default value.
 | `workspace.quota_mb` | integer or `null` | `null` | 1 to 100,000. The quota of the agent workspace in MiB. `null` uses `workspace_quota_mb` of the settings (see "Workspaces"). |
 | `tool_results.summaries` | true or false | `true` | Automatic summaries of large tool results (see "Large tool results"). `false`: the model receives each result in full, up to the hard limit. |
 | `tool_results.threshold_chars` | integer or `null` | `null` | 500 to 1,000,000. A tool result larger than this many characters gets a summary and a result file. `null` uses `tool_result_threshold_chars` of the settings. The hard limit caps it. |
+| `tool_results.retention_days` | integer or `null` | `null` | 1 to 365. The app deletes result files of turns older than this. `null` uses `tool_result_retention_days` of the settings. |
 | `sandbox.cpu_seconds` | integer or `null` | `null` | 1 to 3600. The CPU time of one sandbox run. |
 | `sandbox.wall_seconds` | integer or `null` | `null` | 1 to 3600. The clock time of one sandbox run. |
 | `sandbox.memory_mb` | integer or `null` | `null` | 64 to 65,536. The address space of each sandbox process in MiB. |
@@ -965,7 +966,15 @@ Design section 13.6 describes this behaviour. Terms:
   the workspace of the agent. It holds the full result as indented JSON.
 
 When a tool result is larger than the threshold, the app writes the result
-file and gives the model a header and a summary. The header holds the file
+file and gives the model a header and a summary. The file is indented JSON,
+ASCII only. Before each write, the app deletes result folders of turns
+older than the retention days, and the oldest folders until the result
+files fit in `tool_result_quota_share` of the quota (`turns` option,
+default 0.25). A larger file is not written (`result_share`). The header
+quotes and clips each key, and the summary is between two lines with a
+random marker. A failed tool call keeps its error code in the header and
+gets no summary. The summary run counts toward `budget.max_tokens` of the
+turn; when the turn has no room, the app uses the structural summary. The header holds the file
 path, the size in characters and the structure. The summary model of the
 definition writes the summary. The provider call has the purpose
 `tool_summary` and counts against the agent budget. If the call fails or the
@@ -974,9 +983,10 @@ and last items) without a model call. The workspace quota applies to the
 result file. When the quota is full, the model gets the start and the end
 of the result up to the hard limit, with a note that says why.
 
-Each model tool has an optional reserved argument `result_mode`. The app
-removes it before the tool runs, and the trace records it with the
-arguments. No hagent tool uses this name for its own argument.
+Each model tool with a plain object schema has an optional reserved
+argument `result_mode`. The app removes it before the tool runs. The tool
+call record stores the executed arguments, and the compaction record holds
+the mode. No hagent tool uses this name for its own argument.
 
 | `result_mode` | What the model receives |
 |---|---|
@@ -1454,6 +1464,7 @@ The app never writes a key to the log.
     "cache_lifetime_overrides": null,
     "workspace_quota_mb": null,
     "tool_result_threshold_chars": null,
+    "tool_result_retention_days": null,
     "workspace_max_entries": null,
     "sandbox_limits": null
   },
@@ -1471,6 +1482,7 @@ The app never writes a key to the log.
     "cache_lifetime_overrides": {},
     "workspace_quota_mb": 100,
     "tool_result_threshold_chars": 4000,
+    "tool_result_retention_days": 7,
     "workspace_max_entries": 10000,
     "sandbox_limits": {"cpu_seconds": 30, "wall_seconds": 60,
                        "memory_mb": 1024, "processes": 64,
@@ -1505,6 +1517,7 @@ The settings:
 | `default_cache_lifetime` | The prompt cache lifetime for agents whose definition sets none. It applies only to models that support it. `null` uses the provider default. |
 | `cache_lifetime_overrides` | Entries of the lifetime table (see "Cache lifetimes"), keyed by `"<provider>:<model>"`. Each value is `{"form": ..., "lifetimes": {<lifetime>: <write multiplier>}, "default": <lifetime> or null, "default_needs_markers": true or false}`. The form must suit the provider, and each lifetime and the default must suit the form. An entry adds a model or replaces a built-in entry. An entry with no lifetimes removes the choice for a model. |
 | `workspace_quota_mb` | The default quota of an agent workspace in MiB, 1 to 100,000. It applies to an agent whose definition has `workspace.quota_mb` set to `null`. The default is 100. |
+| `tool_result_retention_days` | The default retention of result files of large tool results in days, 1 to 365. It applies to an agent whose definition has `tool_results.retention_days` set to `null`. The default is 7. |
 | `tool_result_threshold_chars` | The default summary threshold of large tool results in characters, 500 to 1,000,000. It applies to an agent whose definition has `tool_results.threshold_chars` set to `null`. The hard limit caps it. The default is 4,000 (see "Large tool results"). |
 | `workspace_max_entries` | The most entries (files, folders and other entries) of one agent workspace, 100 to 1,000,000. The default is 10,000. |
 | `sandbox_limits` | The default limits of the code sandbox, as an object with `cpu_seconds`, `wall_seconds`, `memory_mb`, `processes`, `output_kb` and `runs_per_turn` (ranges as in the definition). A field that is `null` or missing uses the built-in default. A definition value wins (see "Code sandbox"). |
@@ -2256,8 +2269,9 @@ The token fields are the sums of the provider calls of the invocation:
 - A compaction of kind `tool_result_cut` records one large tool result.
   `detail` holds `tool`, `tool_call_id`, `mode` (the result mode),
   `action` (`summary`, `preview`, `file` or `cut`), `chars`, `kept_chars`,
-  `file` and `file_bytes` (or `null`), and `error` (why no file was kept,
-  or `null`). For `summary`, it also holds `summary_source` (`model` or
+  `file` and `file_bytes` (or `null`), `error` (why no file was kept, or
+  `null`) and `pruned_folders` (result folders that the retention rule
+  deleted). For `summary`, it also holds `summary_source` (`model` or
   `structural`), `model`, `usage` (`requests`, `input_tokens`,
   `output_tokens`) and `summary_error`. `summary` holds the summary text.
 - `provider_calls` lists every provider call of the invocation: chat,

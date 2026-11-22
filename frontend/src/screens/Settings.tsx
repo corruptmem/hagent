@@ -102,6 +102,7 @@ export function Settings() {
               settings.data.settings.workspace_quota_mb,
               settings.data.settings.workspace_max_entries,
               settings.data.settings.tool_result_threshold_chars,
+              settings.data.settings.tool_result_retention_days,
             ])}
             data={settings.data}
           />
@@ -165,6 +166,7 @@ const SETTING_NAMES: readonly SettingName[] = [
   "workspace_quota_mb",
   "workspace_max_entries",
   "tool_result_threshold_chars",
+  "tool_result_retention_days",
   "sandbox_limits",
 ];
 
@@ -755,6 +757,9 @@ function WorkspaceQuota({ data }: { data: SettingsResponse }) {
   const [threshold, setThreshold] = useState(
     numberText(data.settings.tool_result_threshold_chars),
   );
+  const [retention, setRetention] = useState(
+    numberText(data.settings.tool_result_retention_days),
+  );
   return (
     <FormSection
       legend={SECTION.workspace.title}
@@ -762,6 +767,7 @@ function WorkspaceQuota({ data }: { data: SettingsResponse }) {
         "workspace_quota_mb",
         "workspace_max_entries",
         "tool_result_threshold_chars",
+        "tool_result_retention_days",
       ]}
     >
       <p className="help">{SECTION.workspace.intro}</p>
@@ -819,6 +825,24 @@ function WorkspaceQuota({ data }: { data: SettingsResponse }) {
           }}
         />
       </Field>
+      <Field
+        path="tool_result_retention_days"
+        {...fieldProps(text("tool_result_retention_days"))}
+      >
+        <input
+          id="tool_result_retention_days"
+          aria-describedby={helpId("tool_result_retention_days")}
+          type="number"
+          min={1}
+          max={365}
+          step="1"
+          placeholder={String(data.defaults.tool_result_retention_days)}
+          value={retention}
+          onChange={(e) => {
+            setRetention(e.target.value);
+          }}
+        />
+      </Field>
       <SettingsError error={patch.error} />
       <button
         type="button"
@@ -831,6 +855,9 @@ function WorkspaceQuota({ data }: { data: SettingsResponse }) {
             workspace_max_entries: entries.trim() ? Number(entries) : null,
             tool_result_threshold_chars: threshold.trim()
               ? Number(threshold)
+              : null,
+            tool_result_retention_days: retention.trim()
+              ? Number(retention)
               : null,
           });
         }}

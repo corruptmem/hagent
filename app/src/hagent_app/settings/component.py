@@ -162,6 +162,13 @@ class SettingsComponent:
         value = self._service.stored("workspace_max_entries")
         return value if isinstance(value, int) else None
 
+    def tool_result_retention_days(self) -> int | None:
+        """The stored ``tool_result_retention_days`` setting, or ``None``."""
+        if self._service is None:
+            return None
+        value = self._service.stored("tool_result_retention_days")
+        return value if isinstance(value, int) else None
+
     def tool_result_threshold_chars(self) -> int | None:
         """The stored ``tool_result_threshold_chars`` setting, or ``None``.
 

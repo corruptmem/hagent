@@ -10,6 +10,7 @@
   "review_prompt",
   "sandbox_limits",
   "summary_instructions",
+  "tool_result_retention_days",
   "tool_result_threshold_chars",
   "workspace_max_entries",
   "workspace_quota_mb"

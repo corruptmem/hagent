@@ -87,7 +87,8 @@
     },
     "tool_results": {
       "summaries": true,
-      "threshold_chars": null
+      "threshold_chars": null,
+      "retention_days": null
     },
     "sandbox": {
       "cpu_seconds": null,

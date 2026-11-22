@@ -41,6 +41,8 @@ DEFAULT_WORKSPACE_QUOTA_MB = 100
 # The default size in characters above which the runtime summarises a tool
 # result and keeps the full result in a workspace file (design section 13.6).
 DEFAULT_TOOL_RESULT_THRESHOLD_CHARS = 4_000
+# The default age in days after which the runtime deletes those files.
+DEFAULT_TOOL_RESULT_RETENTION_DAYS = 7
 # The default limit of entries (files and folders) in one agent workspace.
 DEFAULT_WORKSPACE_MAX_ENTRIES = 10_000
 # The built-in limits of the code sandbox (design section 19.1). The
@@ -68,6 +70,7 @@ SETTING_NAMES = (
     "summary_instructions",
     "workspace_quota_mb",
     "tool_result_threshold_chars",
+    "tool_result_retention_days",
     "workspace_max_entries",
     "sandbox_limits",
 )
@@ -197,6 +200,7 @@ class SettingsPatch(_Strict):
         None
     )
     workspace_max_entries: Annotated[int, Field(ge=100, le=1_000_000)] | None = None
+    tool_result_retention_days: Annotated[int, Field(ge=1, le=365)] | None = None
     # The default limits of the code sandbox (design section 19.1). Each
     # field of the object can be null: the built-in default applies.
     sandbox_limits: SandboxLimits | None = None
