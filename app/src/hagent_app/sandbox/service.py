@@ -44,7 +44,7 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.sandbox.launcher import (
@@ -450,12 +450,20 @@ class SandboxUids:
 # ------------------------------------------------------------ service
 
 
+class UidSource(Protocol):
+    """Gives the outer UID of an agent workspace (``SandboxUids``)."""
+
+    async def uid_for(self, agent_id: str) -> int:
+        """The outer UID of the agent."""
+        ...
+
+
 class Sandbox:
     """Runs agent code in the sandbox, with limits and the workspace quota."""
 
     def __init__(
         self,
-        uids: SandboxUids | None,
+        uids: UidSource | None,
         data_dir: Path,
         runtime: Runtime | None = None,
         *,

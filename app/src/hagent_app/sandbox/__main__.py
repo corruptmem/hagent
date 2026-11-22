@@ -1,8 +1,9 @@
 """The live check of the code sandbox: ``python -m hagent_app.sandbox``.
 
-It runs the start-up probe, the isolation checks (``checks.py``) and one
+It runs the start-up probe, the isolation checks (``checks.py``), one
 run that imports pandas, numpy and scipy, in the probe folder of the data
-folder. It prints one JSON report and exits with 0 only if every check
+folder, and one scratch run of a rule script with a JSON document on stdin
+(design section 10.8). It prints one JSON report and exits with 0 only if every check
 passes. Run it inside the app container, for example with
 ``docker exec <app container> python -m hagent_app.sandbox``.
 """
@@ -19,7 +20,7 @@ from typing import Any
 
 from hagent_app.sandbox.checks import check_code, isolation_report
 from hagent_app.sandbox.launcher import ROOTFS, Limits, Runtime, run
-from hagent_app.sandbox.service import PROBE_DIR, UID_BASE, Sandbox
+from hagent_app.sandbox.service import PROBE_DIR, UID_BASE, EffectiveLimits, Sandbox
 
 _SCIENCE = (
     "import ctypes, numpy, pandas, scipy.optimize\n"
@@ -33,10 +34,26 @@ _SCIENCE = (
 )
 
 
+_SCRATCH = (
+    "import json, os, sys\n"
+    "doc = json.load(sys.stdin)\n"
+    "open('x.txt', 'w').write('x')\n"
+    "print(json.dumps({'sum': sum(doc['values']), 'uid': os.getuid(), "
+    "'cwd': os.getcwd(), 'files': sorted(os.listdir('.'))}))\n"
+)
+
+
+class _ProbeUid:
+    """The probe UID for the scratch check: no workspace uses it."""
+
+    async def uid_for(self, agent_id: str) -> int:
+        return UID_BASE
+
+
 async def report(data_dir: Path, rootfs: Path) -> dict[str, Any]:
     """The probe, the isolation checks and the science run."""
     runtime = Runtime(rootfs=rootfs)
-    sandbox = Sandbox(None, data_dir, runtime)
+    sandbox = Sandbox(_ProbeUid(), data_dir, runtime)
     status = await sandbox.probe()
     out: dict[str, Any] = {"status": status.to_data()}
     if not status.available:
@@ -66,7 +83,42 @@ async def report(data_dir: Path, rootfs: Path) -> dict[str, Any]:
         "detail": (science.stdout or science.stderr).decode(errors="replace")[-300:],
         "seconds": round(science.seconds, 3),
     }
+    out["scratch"] = await _scratch(sandbox, data_dir)
     return out
+
+
+async def _scratch(sandbox: Sandbox, data_dir: Path) -> dict[str, Any]:
+    """One scratch run as a python rule makes it, with stdin."""
+    limits = EffectiveLimits(
+        cpu_seconds=10,
+        wall_seconds=10,
+        memory_mb=1024,
+        processes=4,
+        run_memory_mb=4096,
+        output_kb=32,
+        runs_per_turn=1,
+    )
+    values = [1, 2, 3]
+    document = json.dumps({"values": values}).encode()
+    result = await sandbox.run_scratch(
+        "0" * 32, limits, "python", _SCRATCH, stdin=document
+    )
+    try:
+        output = json.loads(result["stdout"])
+    except ValueError:
+        output = None
+    left = list(sandbox.scratch_root.iterdir()) if sandbox.scratch_root.exists() else []
+    return {
+        "ok": result["exit_code"] == 0
+        and isinstance(output, dict)
+        and output.get("sum") == sum(values)
+        and output.get("cwd") == "/workspace"
+        and output.get("files") == ["x.txt"]
+        and not left,
+        "detail": (result["stdout"] or result["stderr"])[-300:],
+        "left_over": [p.name for p in left],
+        "data_dir": str(data_dir),
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -83,6 +135,7 @@ def main(argv: list[str] | None = None) -> int:
         and bool(checks)
         and all(c["ok"] for c in checks)
         and data.get("science", {}).get("ok", False)
+        and data.get("scratch", {}).get("ok", False)
     )
     return 0 if ok else 1
 

@@ -1520,3 +1520,105 @@ async def test_a_declined_python_rule_shows_the_reason_in_the_trace(
     stats = await env.rule_stats(agent, rule_id)
     assert stats["versions"][0]["declined"] == 1
     assert stats["versions"][0]["last_decline"] == detail
+
+
+ECHO_DOC = "import json, sys\nprint(json.dumps(json.load(sys.stdin)))\n"
+
+
+async def test_a_backtest_gives_the_script_the_live_input_document(
+    py_env: Env,
+) -> None:
+    """The backtest builds the same document from the recorded values."""
+    env = py_env
+    agent = await env.agent(**PY_SANDBOX)
+    [past] = await _history(env, agent, [("18", "x")])
+    rule_id = await env.rule(agent, action={"type": "python", "script": ECHO_DOC})
+    backtest = await env.backtest.backtester.run(agent, rule_id)
+    [case] = backtest["cases"]
+    assert case["invocation_id"] == past
+    replayed = case["rule_result"]
+    # The same invocation, live: the same temperature and caller data.
+    await env.call(
+        agent, "self.set_enabled", {"kind": "rule", "item_id": rule_id, "enabled": True}
+    )
+    live = await env.invoke(agent)
+    assert live.path == "rule"
+    assert live.result["now"] != replayed["now"]
+    del live.result["now"], replayed["now"]
+    assert live.result == replayed
+    assert replayed["inputs"] == {TEMP: "18"}
+    assert replayed["source"] == "invoke"
+
+
+async def test_a_trial_of_a_python_rule_writes_nothing_and_compares(
+    py_env: Env,
+) -> None:
+    env = py_env
+    agent = await env.agent(**PY_SANDBOX)
+    env.backtest.sample = lambda: 0.0
+    rule_id = await env.rule(
+        agent,
+        activate=True,
+        action={"type": "python", "script": "print(40)"},
+        writes=[
+            {
+                "service": "input_number.set_value",
+                "entity_id": FLOW,
+                "data": {"value": "{{ result }}"},
+            }
+        ],
+        trial={"enabled": True, "rate": 1},
+        agreement=AGREE_WITHIN_ONE,
+    )
+    env.turns.write = True
+    env.turns.answer = lambda _t: 41
+    env.h.ha.commands.clear()
+    result = await env.invoke(agent)
+    assert (result.path, result.result) == ("rule", 40)
+    await wait_until(lambda: not env.backtest.trials.tasks)
+    [turn] = env.turns.turns
+    assert turn.dry_run is True
+    [write] = env.turns.write_results
+    assert write.data["dry_run"] is True
+    # Only the rule write reached HA.
+    [command] = env.h.ha.commands_of("call_service")
+    assert command["service_data"] == {"value": 40}
+    stats = await env.rule_stats(agent, rule_id)
+    assert stats["versions"][0]["trial"]["agreed"] == 1
+
+
+async def test_the_rule_routes_validate_python_specs(py_env: Env) -> None:
+    """The routes read, check and backtest python rules (no route writes a spec)."""
+    env = py_env
+    http = HttpServer(host="127.0.0.1", port=0)
+    http.add_routes(env.backtest.routes())
+    agent = await env.agent(**PY_SANDBOX)
+    await _history(env, agent, [("18", 40)])
+    rule_id = await env.rule(agent, action={"type": "python", "script": "print(40)"})
+    base = f"/api/agents/{agent.id}/rules"
+    async with TestClient(TestServer(http.make_app())) as api:
+        status, body = await _json(await api.get(f"{base}/{rule_id}/versions/1"))
+        assert status == 200
+        assert body["spec"]["action"] == {"type": "python", "script": "print(40)"}
+        status, body = await _json(
+            await api.post(f"{base}/{rule_id}/backtests", json={"version": 1})
+        )
+        assert status == 200
+        assert [c["rule_result"] for c in body["cases"]] == [40]
+        # A stored python spec that is not valid gives 422 invalid_rule.
+        bad = json.dumps(
+            {
+                "name": "x",
+                "match": "{{ true }}",
+                "action": {"type": "python", "script": " "},
+            }
+        )
+        await env.h.db.run(
+            lambda c: c.execute(
+                "UPDATE rule_versions SET spec = ? WHERE rule_id = ?", (bad, rule_id)
+            )
+        )
+        status, body = await _json(
+            await api.post(f"{base}/{rule_id}/backtests", json={"version": 1})
+        )
+        assert (status, body["error"]["code"]) == (422, "invalid_rule")
