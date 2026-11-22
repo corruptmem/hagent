@@ -950,26 +950,26 @@ export const NOTES = {
     "Delete every file and folder in the workspace of this agent? This cannot be undone.",
   workspaceDelete: (path: string) =>
     `Delete ${path} from the workspace? A folder goes with all its content. This cannot be undone.`,
-  workspaceEmptyFolder: "This folder is empty.",
-  workspaceShown: (shown: string) =>
+  explorerEmptyFolder: "This folder is empty.",
+  explorerShown: (shown: string) =>
     `The table shows ${shown} entries. Load more shows the next entries.`,
-  workspaceNoFile: "Select a file to see a preview.",
+  explorerNoFile: "Select a file to see a preview.",
   workspaceBinary:
     "The file is binary, so the preview cannot show it. Download it to open it.",
   workspacePartial: (shown: string) =>
     `The preview shows the first ${shown} of the file.`,
-  workspaceJsonPartial:
+  explorerJsonPartial:
     "JSON formatting needs the whole file. Load more, or use plain text.",
-  workspaceJsonInvalid:
+  explorerJsonInvalid:
     "The file is not valid JSON, so the preview shows plain text.",
-  workspaceCsvCap: (rows: string) =>
+  explorerCsvCap: (rows: string) =>
     `The table shows the first ${rows} rows. Use plain text or download the file to see all rows.`,
   workspaceCopied: (path: string) => `Copied ${path}.`,
   workspaceCopyFailed:
     "The browser does not let the app copy. Select the path below and copy it.",
-  workspaceMarkdownLarge:
+  explorerMarkdownLarge:
     "The file is too large to format as Markdown, so the preview shows plain text.",
-  workspaceCsvWide: (columns: string) =>
+  explorerCsvWide: (columns: string) =>
     `The table shows the first ${columns} columns of each row.`,
   workspaceListingCapped: (limit: string) =>
     `This folder has more entries than the entry limit. The table shows only the first ${limit} entries that the app found, in no fixed order.`,
@@ -979,7 +979,7 @@ export const NOTES = {
     "The workspace has more entries than the entry limit, so the space in use is the least value. Delete files or clear the workspace.",
   workspaceNotAddressable: (name: string) =>
     `The app cannot open or delete ${name}: the name has characters that a workspace path does not permit, or the path is too deep. Clear the workspace, or let the agent remove it in the sandbox.`,
-  workspaceTreeMore:
+  explorerTreeMore:
     "This folder has more sub-folders. Open the folder to see all of them.",
   chatComposer:
     "The agent answers with its own tools and scopes. A call that needs approval waits here for an approver. Enter starts a new line. Ctrl+Enter (Cmd+Enter on a Mac) sends.",

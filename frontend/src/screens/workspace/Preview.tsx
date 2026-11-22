@@ -6,17 +6,16 @@ import { Explain } from "../../components/Explain";
 import { formatBytes } from "../../components/format";
 import { ErrorMessage, Loading } from "../../components/ui";
 import { NOTES } from "../../help";
-import { MAX_COLUMNS, parseCsv, wholeLines } from "./csv";
-import { JsonTree } from "./JsonTree";
-import { Markdown } from "../../components/Markdown";
-import { baseName, previewKind, type PreviewKind } from "./paths";
-
-/** The most CSV rows that the preview table shows. */
-export const CSV_ROW_CAP = 500;
-/** Above this file size in bytes, Markdown shows as plain text. */
-export const MARKDOWN_MAX_BYTES = 65_536;
-
-type View = "formatted" | "plain";
+import {
+  FileBody,
+  ViewToggle,
+  type PreviewView,
+} from "../../components/explorer/FileBody";
+import {
+  baseName,
+  previewKind,
+  type PreviewKind,
+} from "../../components/explorer/paths";
 
 /**
  * The preview of one workspace file (task-45): text, Markdown, JSON with
@@ -35,7 +34,7 @@ export function Preview({
   onClose: () => void;
 }) {
   const file = useInfiniteQuery(workspaceFileQuery(agentId, path));
-  const [view, setView] = useState<View>("formatted");
+  const [view, setView] = useState<PreviewView>("formatted");
   const [copy, setCopy] = useState<"idle" | "copied" | "failed">("idle");
   const pages = file.data?.pages;
   const first = pages?.[0];
@@ -119,27 +118,9 @@ export function Preview({
       {first && !binary ? (
         <>
           {kind !== "text" ? (
-            <div
-              className="ws-view"
-              role="radiogroup"
-              aria-label="Preview view"
-            >
-              {(["formatted", "plain"] as const).map((v) => (
-                <label key={v}>
-                  <input
-                    type="radio"
-                    name="ws-view"
-                    checked={view === v}
-                    onChange={() => {
-                      setView(v);
-                    }}
-                  />
-                  {v === "formatted" ? "Formatted" : "Plain text"}
-                </label>
-              ))}
-            </div>
+            <ViewToggle name="ws-view" view={view} onChange={setView} />
           ) : null}
-          <Body
+          <FileBody
             kind={view === "plain" ? "text" : kind}
             text={text}
             size={first.size}
@@ -165,88 +146,5 @@ export function Preview({
         </>
       ) : null}
     </section>
-  );
-}
-
-function Body({
-  kind,
-  text,
-  size,
-  complete,
-}: {
-  kind: PreviewKind;
-  text: string;
-  size: number;
-  complete: boolean;
-}) {
-  if (kind === "markdown") {
-    if (size > MARKDOWN_MAX_BYTES || text.length > MARKDOWN_MAX_BYTES)
-      return (
-        <>
-          <p className="help">{NOTES.workspaceMarkdownLarge}</p>
-          <pre className="ws-text">{text}</pre>
-        </>
-      );
-    return <Markdown text={text} softBreaks className="ws-md" />;
-  }
-  if (kind === "json") return <JsonBody text={text} complete={complete} />;
-  if (kind === "csv")
-    return <CsvBody text={complete ? text : wholeLines(text)} />;
-  return <pre className="ws-text">{text}</pre>;
-}
-
-function JsonBody({ text, complete }: { text: string; complete: boolean }) {
-  const parsed = useMemo((): { ok: true; value: unknown } | { ok: false } => {
-    if (!complete) return { ok: false };
-    try {
-      return { ok: true, value: JSON.parse(text) as unknown };
-    } catch {
-      return { ok: false };
-    }
-  }, [text, complete]);
-  if (parsed.ok) return <JsonTree value={parsed.value} />;
-  return (
-    <>
-      <p className="help">
-        {complete ? NOTES.workspaceJsonInvalid : NOTES.workspaceJsonPartial}
-      </p>
-      <pre className="ws-text">{text}</pre>
-    </>
-  );
-}
-
-function CsvBody({ text }: { text: string }) {
-  const table = useMemo(() => parseCsv(text, CSV_ROW_CAP + 1), [text]);
-  const [head, ...rows] = table.rows;
-  if (!head) return <pre className="ws-text">{text}</pre>;
-  return (
-    <>
-      <div className="ws-csv">
-        <table className="data" aria-label="CSV rows">
-          <thead>
-            <tr>
-              {head.map((cell, i) => (
-                <th key={i}>{cell}</th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row, r) => (
-              <tr key={r}>
-                {row.map((cell, i) => (
-                  <td key={i}>{cell}</td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      {table.more ? (
-        <p className="help">{NOTES.workspaceCsvCap(String(CSV_ROW_CAP))}</p>
-      ) : null}
-      {table.wide ? (
-        <p className="help">{NOTES.workspaceCsvWide(String(MAX_COLUMNS))}</p>
-      ) : null}
-    </>
   );
 }

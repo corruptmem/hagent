@@ -1547,6 +1547,81 @@ path:
 
 `updated_by_agent_id` is `null` for a change by the user.
 
+This route lists every item of the store. The store view of the UI uses
+the folder route below instead.
+
+### List one folder of a store
+
+`GET api/knowledge/stores/{store_id}/folders` lists the top folder of a
+store. `GET api/knowledge/stores/{store_id}/folders/{path}` lists one
+folder below it. Encode each part of the path.
+
+Terms:
+
+- **Folder**: the part of an item path before a `/`. A store has no
+  folder objects. The app finds the folders in the item paths, so a folder
+  exists while an item path passes through it.
+
+The listing is not recursive: it gives the direct entries of the folder
+only.
+
+```json
+{
+  "path": "rooms",
+  "entries": [
+    {"name": "upstairs", "path": "rooms/upstairs", "kind": "dir",
+     "size": 0, "version": null, "updated_at": "<time>",
+     "updated_by_agent_id": null, "entries": 4, "total_bytes": 2210},
+    {"name": "kitchen.md", "path": "rooms/kitchen.md", "kind": "file",
+     "version": 3, "size": 812, "updated_at": "<time>",
+     "updated_by_agent_id": "<agent ID or null>"},
+    {"name": "boiler.pdf", "path": "rooms/boiler.pdf", "kind": "document",
+     "version": 1, "size": 40210, "updated_at": "<time>",
+     "updated_by_agent_id": null, "media_type": "application/pdf",
+     "pages": 24}
+  ],
+  "count": 3,
+  "folders": 1,
+  "items": 6,
+  "offset": 0,
+  "limit": 200,
+  "sort": "name",
+  "order": "asc",
+  "truncated": false,
+  "next_offset": null
+}
+```
+
+Query parameters:
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `sort` | `name` | `name` (no case), `kind`, `size`, `version`, `updated` or `updated_by`. A folder sorts by its `total_bytes`, with version 0 and no author. |
+| `order` | `asc` | `asc` or `desc`. |
+| `offset` | 0 | The first entry of the page. |
+| `limit` | 200 | The most entries of the page, 1 to 1000. |
+
+Folders come first in each order. The name is the second sort key. The
+app sorts all entries of the folder before it cuts the page, so each page
+keeps the order. `count` is the number of direct entries, and `folders`
+is the number of folders among them. `items` is the number of items below
+the folder at all depths. `truncated` is `true` when entries follow the
+page, and `next_offset` is then the `offset` of the next page.
+
+A folder entry has `entries`, the number of items below it at all depths,
+`total_bytes`, the size of these items, and `updated_at`, the newest
+change below it. A file entry and a document entry have the fields of
+"List items" and `name`.
+
+Paths do not depend on case. So `Notes/a.md` and `notes/b.md` are in one
+folder. The first path in path order gives the name of the folder. A file
+can have the name of a folder, for example `notes` next to
+`notes/b.md`: the listing then has both entries.
+
+A folder that no item path passes through gives an empty list, not an
+error. Errors: 422 `invalid_path`, 400 `invalid_query`, 404 `not_found`
+for an unknown store.
+
 ### Read an item
 
 `GET api/knowledge/stores/{store_id}/items/{path}` returns the item fields
@@ -1557,8 +1632,14 @@ and its text in `content`. The optional query `section` selects a part:
 - a part of a large item, for example `section=part 2`.
 
 An item with more than 20000 characters returns `part 1` when the request
-names no section. A part response adds `part`, `parts`, `outline` (the
-headings and pages) and `next_section`.
+names no section. A part response adds `part`, `parts` and
+`next_section`.
+
+Each response of this route has `outline`: the headings of a file, or
+the headings and pages of a document, at most 200 entries. Each entry has
+`heading`, `page` or both. Give a `heading` or `page <page>` as
+`section` to read that part. The `knowledge.read` tool of the agents
+returns the outline only in a part response.
 
 ### Write a file
 
