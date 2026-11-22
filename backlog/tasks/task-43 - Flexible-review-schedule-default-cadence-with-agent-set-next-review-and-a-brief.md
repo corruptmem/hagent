@@ -3,11 +3,11 @@ id: TASK-43
 title: >-
   Flexible review schedule: default cadence with agent-set next review and a
   brief
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-22 14:16'
-updated_date: '2026-11-22 15:11'
+updated_date: '2026-11-22 15:12'
 labels:
   - feature
 dependencies: []
@@ -70,6 +70,8 @@ Review round 1 fixed (commit 68081fa, after merging impl2 with TASK-42; conflict
 - N1 (no floor for a past due time), N3 (rows of agents that are not live go on start, test), N4 (invalid_time, test), N5 (no delete for a cron agent with no row), N6 (brief.written_by, asserted in the prompt). N2 documented in design 14.
 - Migration 1160 got two columns (last_review_at, consumed_by). It is not applied anywhere yet; no other number was available.
 Validation: mise run check exit 0 (1837 passed, 5 skipped; frontend 223 passed; integration 43 + 10 passed).
+
+Lead: independent review (review-43) found 0 high, 2 medium, 2 low, 6 notes; all fixed (68081fa). Migration 1160 edited in place (unreleased). Lead merged into impl2 with task-42 and task-45 and ran the 0.3.4 release checks.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
