@@ -20,19 +20,28 @@ again.
 Each computed cost also gives the **rates**: the USD per million tokens of
 each token type that the layer used. When a model has tiers, the rates are
 those of the tier that applied.
+
+A cache write can cost more for a longer cache lifetime (``cache.py``). The
+cache-write rate of a call with a known lifetime is, in this order:
+
+1. The rate for that lifetime in an override (``cache_write_lifetimes``).
+2. For a lifetime that the request named: the input rate times the
+   multiplier of the lifetime table.
+3. The cache-write rate of the layer.
 """
 
 from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import Any
 
 from genai_prices import Usage, calc_price
 from genai_prices.types import TieredPrices
 
+from hagent_app.providers.cache import CacheUse
 from hagent_app.providers.errors import PriceUnknownError
 
 MILLION = Decimal(1_000_000)
@@ -79,6 +88,8 @@ class Rates:
 
     A missing cache rate uses the input rate. ``min_input_tokens`` makes the
     rates a tier: they apply when the input has at least that many tokens.
+    ``cache_write_lifetimes`` holds cache-write rates for single cache
+    lifetimes (only overrides set them).
     """
 
     input: Decimal
@@ -86,6 +97,7 @@ class Rates:
     cache_read: Decimal | None = None
     cache_write: Decimal | None = None
     min_input_tokens: int = 0
+    cache_write_lifetimes: Mapping[str, Decimal] = field(default_factory=dict)
 
     @property
     def cache_read_rate(self) -> Decimal:
@@ -96,6 +108,17 @@ class Rates:
     def cache_write_rate(self) -> Decimal:
         """The cache-write rate that applies (the input rate when unset)."""
         return self.input if self.cache_write is None else self.cache_write
+
+    def for_cache(self, cache: CacheUse | None) -> Rates:
+        """The rates with the cache-write rate of ``cache`` (module docstring)."""
+        if cache is None:
+            return self
+        rate = self.cache_write_lifetimes.get(cache.lifetime)
+        if rate is None and cache.sent and cache.write_multiplier is not None:
+            rate = self.input * cache.write_multiplier
+        if rate is None:
+            return self
+        return replace(self, cache_write=rate)
 
     def cost(self, usage: TokenUsage) -> Decimal:
         total = (
@@ -142,12 +165,29 @@ def _dec(value: Any) -> Decimal | None:
     return Decimal(str(value))
 
 
+_OVERRIDE_KEYS = {
+    "input",
+    "output",
+    "cache_read",
+    "cache_write",
+    "cache_write_lifetimes",
+}
+
+
 def rates_from_override(raw: Mapping[str, Any]) -> ModelPrice:
     """Build a ``ModelPrice`` from an override (USD per million tokens)."""
-    unknown = set(raw) - {"input", "output", "cache_read", "cache_write"}
+    unknown = set(raw) - _OVERRIDE_KEYS
     if unknown or "input" not in raw:
-        msg = f"price override needs input, output, cache_read, cache_write: {raw}"
+        msg = (
+            "price override takes input, output, cache_read, cache_write and"
+            f" cache_write_lifetimes: {raw}"
+        )
         raise ValueError(msg)
+    lifetimes = {
+        str(k): Decimal(str(v))
+        for k, v in (raw.get("cache_write_lifetimes") or {}).items()
+        if v is not None
+    }
     return ModelPrice(
         (
             Rates(
@@ -155,6 +195,7 @@ def rates_from_override(raw: Mapping[str, Any]) -> ModelPrice:
                 output=_dec(raw.get("output")) or Decimal(0),
                 cache_read=_dec(raw.get("cache_read")),
                 cache_write=_dec(raw.get("cache_write")),
+                cache_write_lifetimes=lifetimes,
             ),
         )
     )
@@ -226,8 +267,36 @@ class PriceTable:
         """The fetch time of the OpenRouter layer, or ``None``."""
         return self._openrouter_version
 
-    def cost(self, price_provider: str, model: str, usage: TokenUsage) -> PricedCost:
-        """Compute the cost of ``usage``. Raise ``PriceUnknownError``."""
+    def cost(
+        self,
+        price_provider: str,
+        model: str,
+        usage: TokenUsage,
+        cache: CacheUse | None = None,
+    ) -> PricedCost:
+        """Compute the cost of ``usage``. Raise ``PriceUnknownError``.
+
+        ``cache`` is the cache lifetime of the call. It can change the
+        cache-write rate (see the module docstring).
+        """
+        priced = self._layer_cost(price_provider, model, usage)
+        if priced.rates is None or cache is None:
+            return priced
+        rates = priced.rates.for_cache(cache)
+        if rates is priced.rates:
+            return priced
+        # Replace the cache-write part of the total. genai-prices gives only
+        # the total, so the change is a difference, not a new sum.
+        delta = (
+            usage.cache_write_tokens
+            * (rates.cache_write_rate - priced.rates.cache_write_rate)
+            / MILLION
+        )
+        return replace(priced, usd=priced.usd + delta, rates=rates)
+
+    def _layer_cost(
+        self, price_provider: str, model: str, usage: TokenUsage
+    ) -> PricedCost:
         override = self._overrides.get(f"{price_provider}:{model}")
         if override is not None:
             rates = override.rates_for(usage)

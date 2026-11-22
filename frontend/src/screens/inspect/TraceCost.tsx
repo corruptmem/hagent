@@ -1,5 +1,6 @@
 import type {
   BilledTokens,
+  CacheLifetime as CacheLifetimeId,
   ByTokenType,
   ProviderCall,
   TokenType,
@@ -40,14 +41,33 @@ function costSourceText(call: ProviderCall): string {
   return parts.join("; ");
 }
 
+const LIFETIMES: Record<CacheLifetimeId, string> = {
+  in_memory: "In memory",
+  "5m": "5 minutes",
+  "30m": "30 minutes",
+  "1h": "1 hour",
+  "12h": "12 hours",
+  "24h": "24 hours",
+};
+
 /**
- * The cache lifetime of a call. TASK-29 adds the lifetime to each provider
- * call; until then the trace shows "–".
+ * The cache lifetime of a call: the lifetime that the request named, or
+ * the provider default (marked so). "–" when the lifetime is not known.
  */
 function CacheLifetime({ call }: { call: ProviderCall }) {
+  if (call.cache_lifetime === null) {
+    return (
+      <span className="muted" data-call-id={call.id}>
+        –
+      </span>
+    );
+  }
   return (
-    <span className="muted" data-call-id={call.id}>
-      –
+    <span data-call-id={call.id}>
+      {LIFETIMES[call.cache_lifetime]}
+      {call.cache_lifetime_sent ? null : (
+        <span className="muted"> (provider default)</span>
+      )}
     </span>
   );
 }

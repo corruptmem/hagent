@@ -8,6 +8,43 @@ export interface ModelRef {
   model: string;
 }
 
+/** A prompt cache lifetime (design section 16). */
+export type CacheLifetime = "in_memory" | "5m" | "30m" | "1h" | "12h" | "24h";
+
+/** How a request names the cache lifetime. */
+export type CacheRequestForm =
+  "openai_ttl" | "openai_retention" | "anthropic_cache_control";
+
+/** GET api/agents/cache-lifetimes: the lifetime table. */
+export interface CacheLifetimeTable {
+  lifetimes: { id: CacheLifetime; label: string }[];
+  /** Keyed by "<provider>:<model>". */
+  models: Record<
+    string,
+    {
+      form: CacheRequestForm;
+      default: CacheLifetime | null;
+      /** True when the default applies only to a request with cache markers. */
+      default_needs_markers: boolean;
+      lifetimes: {
+        id: CacheLifetime;
+        write_multiplier: number;
+        /** For example "12 hours: cache writes cost 2.5x input". */
+        effect: string;
+      }[];
+    }
+  >;
+  default_cache_lifetime: CacheLifetime | null;
+}
+
+/** An entry of the cache_lifetime_overrides setting. */
+export interface CacheLifetimeEntry {
+  form: CacheRequestForm;
+  lifetimes: Partial<Record<CacheLifetime, number>>;
+  default: CacheLifetime | null;
+  default_needs_markers?: boolean;
+}
+
 export interface HaScope {
   all: boolean;
   entities: string[];
@@ -40,6 +77,7 @@ export interface AgentDefinition {
     decision: ModelRef | null;
     summary: ModelRef | null;
     review: ModelRef | null;
+    cache_lifetime: CacheLifetime | null;
   };
   inputs: { entities: string[]; devices: string[] };
   outputs: string[];
@@ -319,6 +357,7 @@ export interface PriceOverride {
   output?: number;
   cache_read?: number | null;
   cache_write?: number | null;
+  cache_write_lifetimes?: Partial<Record<CacheLifetime, number>> | null;
 }
 
 export interface ApprovalSettings {
@@ -336,6 +375,8 @@ export interface SettingValues {
   approvals: ApprovalSettings | null;
   review_prompt: string | null;
   summary_instructions: string | null;
+  default_cache_lifetime: CacheLifetime | null;
+  cache_lifetime_overrides: Record<string, CacheLifetimeEntry> | null;
 }
 
 export interface SettingsResponse {
@@ -517,6 +558,10 @@ export interface ProviderCall extends BilledTokens {
   error: string | null;
   /** Cache-read tokens as a share of input tokens; null without input. */
   cache_hit_ratio: number | null;
+  /** The cache lifetime of the call; null when not known (TASK-29). */
+  cache_lifetime: CacheLifetime | null;
+  /** True when the request named the lifetime, false for the provider default. */
+  cache_lifetime_sent: boolean;
   /** USD per million tokens; null when no price was known. */
   rates: ByTokenType | null;
   /** Tokens times rate, in USD; null when no price was known. */

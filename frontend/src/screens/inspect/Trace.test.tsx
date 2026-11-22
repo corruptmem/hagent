@@ -115,6 +115,47 @@ describe("invocation trace", () => {
     expect(summary).not.toHaveTextContent("/M");
   });
 
+  it("shows the cache lifetime of each provider call", async () => {
+    const trace = makeTrace({
+      provider_calls: [
+        makeProviderCall({ cache_lifetime: "12h", cache_lifetime_sent: true }),
+        makeProviderCall({
+          id: 2,
+          cache_lifetime: "30m",
+          cache_lifetime_sent: false,
+        }),
+        makeProviderCall({
+          id: 3,
+          provider: "openrouter",
+          cache_lifetime: "5m",
+          cache_lifetime_sent: false,
+        }),
+        makeProviderCall({ id: 4 }),
+      ],
+    });
+    fakeApi((call) =>
+      call.path === `/api/inspect/invocations/${INV_ID}`
+        ? { status: 200, body: trace }
+        : undefined,
+    );
+    renderApp(`/inspect/invocations/${INV_ID}`);
+    const table = await screen.findByRole("table", { name: "Provider calls" });
+    const headers = within(table)
+      .getAllByRole("columnheader")
+      .map((h) => h.textContent);
+    const column = headers.indexOf("Cache lifetime");
+    const cells = within(table)
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) => within(row).getAllByRole("cell")[column]?.textContent);
+    expect(cells).toEqual([
+      "12 hours",
+      "30 minutes (provider default)",
+      "5 minutes (provider default)",
+      "–",
+    ]);
+  });
+
   it("shows the spec of the rule version that answered", async () => {
     const trace = makeTrace({ turns: [] });
     trace.invocation = {

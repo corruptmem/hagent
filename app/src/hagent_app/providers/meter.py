@@ -40,6 +40,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 
+from hagent_app.providers.cache import CacheUse
 from hagent_app.providers.config import KeySource, ProvidersConfig, redact
 from hagent_app.providers.errors import BudgetExceededError, PriceUnknownError
 from hagent_app.providers.prices import (
@@ -85,7 +86,8 @@ class CallSpec:
     ``agent_id`` is ``None`` for a cost that belongs to no agent.
     ``price_provider`` is the provider name of the price table (see
     ``prices``). ``purpose`` says why the app makes the call. ``None``
-    takes ``current_purpose``.
+    takes ``current_purpose``. ``cache`` is the prompt cache lifetime of the
+    call (``cache.py``). The price table uses it for the cache-write rate.
     """
 
     agent_id: str | None
@@ -94,6 +96,7 @@ class CallSpec:
     model: str
     price_provider: str
     purpose: str | None = None
+    cache: CacheUse | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -224,7 +227,9 @@ class Meter:
         ``unknown_price_reserve_usd`` is set.
         """
         try:
-            priced = self.prices.cost(spec.price_provider, spec.model, usage)
+            priced = self.prices.cost(
+                spec.price_provider, spec.model, usage, spec.cache
+            )
         except PriceUnknownError:
             fallback = self._config.unknown_price_reserve_usd
             if fallback is None:
@@ -311,7 +316,9 @@ class Meter:
         computed: PricedCost | None = None
         if call.usage is not None:
             try:
-                computed = self.prices.cost(spec.price_provider, spec.model, usage)
+                computed = self.prices.cost(
+                    spec.price_provider, spec.model, usage, spec.cache
+                )
             except PriceUnknownError:
                 computed = None
         computed_pusd = None if computed is None else to_pusd(computed.usd)
@@ -377,6 +384,8 @@ class Meter:
             usage.reasoning_tokens,
             call.purpose,
             *rate_columns,
+            None if spec.cache is None else spec.cache.lifetime,
+            int(spec.cache is not None and spec.cache.sent),
         )
         reservation_id = call.reservation.id
 
@@ -396,9 +405,10 @@ _INSERT_CALL = (
     " cache_write_tokens, output_tokens, cost_pusd, cost_source,"
     " computed_cost_pusd, provider_cost_pusd, drift, price_source, price_version,"
     " reserved_pusd, invocation_id, reasoning_tokens, purpose, input_rate_pusd,"
-    " cache_read_rate_pusd, cache_write_rate_pusd, output_rate_pusd)"
+    " cache_read_rate_pusd, cache_write_rate_pusd, output_rate_pusd,"
+    " cache_lifetime, cache_lifetime_sent)"
     " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
-    " ?, ?, ?, ?, ?, ?)"
+    " ?, ?, ?, ?, ?, ?, ?, ?)"
 )
 
 

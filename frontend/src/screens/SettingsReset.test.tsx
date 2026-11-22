@@ -21,6 +21,8 @@ const EMPTY: SettingValues = {
   approvals: null,
   review_prompt: null,
   summary_instructions: null,
+  default_cache_lifetime: null,
+  cache_lifetime_overrides: null,
 };
 
 const DEFAULTS: SettingValues = {
@@ -32,6 +34,8 @@ const DEFAULTS: SettingValues = {
   approvals: { approvers: [], notify_services: {}, timeout_seconds: 300 },
   review_prompt: "Built-in review prompt.",
   summary_instructions: "Built-in summary instructions.",
+  default_cache_lifetime: null,
+  cache_lifetime_overrides: {},
 };
 
 function makeSettings(

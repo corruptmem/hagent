@@ -87,9 +87,11 @@ class MeteredModels(Models):
         self.summary_reply = summary_reply
         summary.default = reply
 
-    def __call__(self, ref: Any, agent_id: str) -> Any:
+    def __call__(
+        self, ref: Any, agent_id: str, /, *, cache_lifetime: str | None = None
+    ) -> Any:
         self.agents.append((ref.model, agent_id))
-        return super().__call__(ref, agent_id)
+        return super().__call__(ref, agent_id, cache_lifetime=cache_lifetime)
 
 
 class CountingRules:

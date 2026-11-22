@@ -103,6 +103,7 @@ every default value.
 | `models.decision` | model or `null` | `null` | |
 | `models.summary` | model or `null` | `null` | `null` means: use `models.chat`. |
 | `models.review` | model or `null` | `null` | The model for review turns. `null` means: use `models.chat`. |
+| `models.cache_lifetime` | cache lifetime or `null` | `null` | The prompt cache lifetime of the chat model. `null` uses `default_cache_lifetime` of the settings where the model supports it, else the provider default. A save refuses a lifetime that the lifetime table does not list for `models.chat` (see "Cache lifetimes"). |
 | `inputs.entities` | list of entity IDs | `[]` | |
 | `inputs.devices` | list of device IDs | `[]` | |
 | `outputs` | list of entity IDs | `[]` | |
@@ -141,6 +142,7 @@ every default value.
 Formats:
 
 - A **model** is `{"provider": "openai" | "openrouter", "model": "<name>"}`.
+- A **cache lifetime** is `in_memory`, `5m`, `30m`, `1h`, `12h` or `24h`.
 - An **entity ID** is `<domain>.<object ID>`, in lower-case letters, digits
   and underscores. For example, `climate.<room>`.
 - A **service name** is `<domain>.<service>`. The service can be `*` for
@@ -441,6 +443,61 @@ value that is not `true` or `false`), 404 `agent_not_found`, 409
 `name_conflict` (`keep.name` is `false` and another agent has the default
 name), 409 `version_conflict`, 422 `definition_invalid` (for example a
 built-in definition that attaches a store that is gone).
+
+### Cache lifetimes
+
+A **cache lifetime** is how long the provider keeps a prompt cache entry.
+The **lifetime table** says which models support which lifetimes, and what
+a cache write costs for each lifetime. The app has a built-in table. The
+`cache_lifetime_overrides` setting adds or replaces entries.
+
+`GET api/agents/cache-lifetimes` returns the effective table:
+
+```json
+{
+  "lifetimes": [{"id": "30m", "label": "30 minutes"}],
+  "models": {
+    "openai:gpt-6-luna": {
+      "form": "openai_ttl",
+      "default": "30m",
+      "default_needs_markers": false,
+      "lifetimes": [
+        {"id": "30m", "write_multiplier": 1.25,
+         "effect": "30 minutes: cache writes cost 1.25x input"},
+        {"id": "12h", "write_multiplier": 2.5,
+         "effect": "12 hours: cache writes cost 2.5x input"}
+      ]
+    }
+  },
+  "default_cache_lifetime": null
+}
+```
+
+- `lifetimes` lists every lifetime with its label, in display order.
+- `models` is keyed by `"<provider>:<model>"`. A model that is not in the
+  table has no lifetime choice: its calls use the provider default.
+- `form` is the **request form**, the way that a request names the
+  lifetime: `openai_ttl` (`prompt_cache_options.ttl`, OpenAI GPT-5.6 and
+  later), `openai_retention` (`prompt_cache_retention`, earlier OpenAI
+  models, provider `openai` only) or `anthropic_cache_control`
+  (`cache_control` with a `ttl`, Anthropic models on OpenRouter).
+- `default` is the lifetime that the provider uses when the request names
+  none, or `null` when it is not known.
+- `default_needs_markers` is `true` when the provider caches with the
+  default only if the request has cache markers. Anthropic models cache at
+  5 minutes only at `cache_control` breakpoints, for example from the
+  `Caching` capability of an agent turn. An epoch summary has no markers, so
+  it does not cache there.
+- `write_multiplier` is the cache-write rate as a multiple of the input
+  rate. `effect` is the same fact as text.
+- `default_cache_lifetime` is the setting of the same name.
+
+A save (create, edit, restore) refuses a `models.cache_lifetime` that the
+table does not list for `models.chat`. The error is `definition_invalid`
+with a detail at `["models", "cache_lifetime"]` and the type
+`cache_lifetime_unsupported`. A change of `models.chat` that makes the
+lifetime unsupported fails in the same way. A test invocation with a draft
+definition (`POST api/agents/{id}/test`) refuses it in the same way.
 
 ### Test invocation
 
@@ -1082,7 +1139,9 @@ The app never writes a key to the log.
     "decision_models": null,
     "approvals": null,
     "review_prompt": null,
-    "summary_instructions": null
+    "summary_instructions": null,
+    "default_cache_lifetime": null,
+    "cache_lifetime_overrides": null
   },
   "defaults": {
     "installation_daily_budget_usd": 5.0,
@@ -1093,7 +1152,9 @@ The app never writes a key to the log.
     "approvals": {"approvers": [], "notify_services": {},
                   "timeout_seconds": 300.0},
     "review_prompt": "<built-in review prompt>",
-    "summary_instructions": "<built-in summary instructions>"
+    "summary_instructions": "<built-in summary instructions>",
+    "default_cache_lifetime": null,
+    "cache_lifetime_overrides": {}
   },
   "built_in_decision_models": [
     {"provider": "openai", "model": "gpt-6-luna"}
@@ -1115,12 +1176,14 @@ The settings:
 |---|---|
 | `installation_daily_budget_usd` | The daily budget of the installation in USD, 0 to 10000. |
 | `agent_daily_budget_usd` | The default daily budget of an agent in USD, 0 to 10000. It applies to an agent whose definition has `budget.daily_usd` set to `null`, and it is the budget of a new agent in `GET api/agents/defaults`. |
-| `price_overrides` | Prices in USD per million tokens, keyed by `"<price provider>:<model>"`, for example `"openai:gpt-6"`. Each value has `input`, and can have `output`, `cache_read` and `cache_write`. An override wins over the other price sources. |
+| `price_overrides` | Prices in USD per million tokens, keyed by `"<price provider>:<model>"`, for example `"openai:gpt-6"`. Each value has `input`, and can have `output`, `cache_read`, `cache_write` and `cache_write_lifetimes`. `cache_write_lifetimes` maps a cache lifetime to its cache-write rate, for example `{"12h": 5.0}`. An override wins over the other price sources. |
 | `genai_prices_auto_update` | `true` lets genai-prices fetch its newest price data from GitHub once an hour. The default is `false`. |
 | `decision_models` | Extra decision models, as `{"provider": ..., "model": ...}` objects. They extend `built_in_decision_models`. |
 | `approvals` | The approval settings (see "Approval settings"). When it is `null`, the app uses the `approvals` option section. Its default is that option section, without `dev_trust_user_header`. |
 | `review_prompt` | Text, 1 to 20,000 characters, not blank. It replaces the built-in review prompt for all agents. A definition with `review.prompt` replaces it for one agent (see "Prompts"). |
 | `summary_instructions` | Text, 1 to 20,000 characters, not blank. It replaces the built-in summary instructions for all agents. A definition with `summary.instructions` replaces it for one agent (see "Prompts"). |
+| `default_cache_lifetime` | The prompt cache lifetime for agents whose definition sets none. It applies only to models that support it. `null` uses the provider default. |
+| `cache_lifetime_overrides` | Entries of the lifetime table (see "Cache lifetimes"), keyed by `"<provider>:<model>"`. Each value is `{"form": ..., "lifetimes": {<lifetime>: <write multiplier>}, "default": <lifetime> or null, "default_needs_markers": true or false}`. The form must suit the provider, and each lifetime and the default must suit the form. An entry adds a model or replaces a built-in entry. An entry with no lifetimes removes the choice for a model. |
 
 A change takes effect for the next call. It needs no restart.
 
@@ -1824,7 +1887,8 @@ The token fields are the sums of the provider calls of the invocation:
    "model": "...", "status": "ok", "error": null, "input_tokens": 900,
    "uncached_input_tokens": 300, "cache_read_tokens": 600,
    "cache_write_tokens": 0, "output_tokens": 40, "reasoning_tokens": 12,
-   "cache_hit_ratio": 0.667,
+   "cache_hit_ratio": 0.667, "cache_lifetime": "12h",
+   "cache_lifetime_sent": true,
    "rates": {"input": 2.0, "cache_read": 0.5, "cache_write": 2.0,
              "output": 8.0},
    "costs": {"input": 0.0006, "cache_read": 0.0003, "cache_write": 0.0,
@@ -1862,6 +1926,17 @@ The token fields are the sums of the provider calls of the invocation:
   before this field.
 - `cache_hit_ratio` is the cache-read tokens as a share of the input
   tokens. It is `null` when the call has no input tokens.
+- `cache_lifetime` is the prompt cache lifetime of the call (see "Cache
+  lifetimes"). `cache_lifetime_sent` is `true` when the request named it,
+  and `false` when the call used the provider default of the lifetime
+  table. A default with `default_needs_markers` counts only for a request
+  with cache markers. `cache_lifetime` is `null` when the lifetime is not
+  known, when the call did not cache, and for calls from before this
+  field.
+- The `cache_write` rate is the rate for the cache lifetime of the call:
+  the rate for that lifetime in a price override, else (for a lifetime
+  that the request named) the input rate times the write multiplier of the
+  lifetime table, else the cache-write rate of the price table.
 - `rates` holds the price table rates of the call, in USD per million
   tokens, for each token type. `input` is the rate of uncached input. A
   cache rate is the input rate when the price has no cache rate. When the

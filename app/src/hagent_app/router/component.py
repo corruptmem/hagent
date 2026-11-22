@@ -37,8 +37,9 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 from aiohttp import web
 
 from hagent_app.agents import Agent, AgentDefinition, AgentReader
-from hagent_app.agents.models import AgentNotFoundError
+from hagent_app.agents.models import AgentNotFoundError, DefinitionInvalidError
 from hagent_app.agents.prompts import PromptSettings, effective_prompt
+from hagent_app.agents.service import DefinitionCheck
 from hagent_app.http.errors import ApiError
 from hagent_app.providers.meter import current_invocation
 from hagent_app.providers.prices import from_pusd
@@ -207,12 +208,14 @@ class RetryingChatModels:
     ``policy`` from its options when it starts.
     """
 
-    def __init__(self, factory: Callable[[Any, str], Any]) -> None:
+    def __init__(self, factory: Callable[[Any, str, str | None], Any]) -> None:
         self._factory = factory
         self.policy = RetryPolicy()
 
-    def __call__(self, ref: Any, agent_id: str) -> Any:
-        return RetryingModel(self._factory(ref, agent_id), self.policy)
+    def __call__(
+        self, ref: Any, agent_id: str, /, *, cache_lifetime: str | None = None
+    ) -> Any:
+        return RetryingModel(self._factory(ref, agent_id, cache_lifetime), self.policy)
 
 
 class RouterComponent:
@@ -239,6 +242,9 @@ class RouterComponent:
         self._models = models
         # The stored prompt texts of the settings (task-26), or None.
         self.prompt_settings: PromptSettings | None = None
+        # The outside check of a definition save (task-29: the cache
+        # lifetime). A test invocation with a draft runs it too.
+        self.definition_check: DefinitionCheck | None = None
         self._ctx: AppContext | None = None
         self._reader: AgentReader | None = None
         self._config = RouterConfig()
@@ -477,6 +483,10 @@ class RouterComponent:
         reader = self._agents()
         if definition is not None:
             agent = await reader.check_draft(agent_id, definition)
+            errors = self.definition_check(definition) if self.definition_check else []
+            if errors:
+                msg = "the agent definition is not valid"
+                raise DefinitionInvalidError(msg, errors)
             agent = replace(agent, definition=definition)
         else:
             found = await reader.get(agent_id)

@@ -127,10 +127,13 @@ class AgentsApi:
         service: Callable[[], AgentService],
         default_budget: Callable[[], float | None] | None = None,
         prompt_settings: PromptSettings | None = None,
+        *,
+        cache_lifetimes: Callable[[], dict[str, Any]] | None = None,
     ) -> None:
         self._service = service
         self._default_budget = default_budget
         self._prompt_settings = prompt_settings
+        self._cache_lifetimes = cache_lifetimes
 
     def _agent_json(self, agent: Agent) -> dict[str, Any]:
         return agent_json(agent, self._prompt_settings)
@@ -141,6 +144,7 @@ class AgentsApi:
         return [
             web.get("/api/agents/schema", h(self.schema)),
             web.get("/api/agents/defaults", h(self.defaults)),
+            web.get("/api/agents/cache-lifetimes", h(self.cache_lifetimes)),
             web.get("/api/agents", h(self.index)),
             web.post("/api/agents", h(self.create)),
             web.get(f"/api/agents/{_ID}", h(self.get)),
@@ -256,6 +260,18 @@ class AgentsApi:
             agent_id, self._reset_defaults(), keep, _optional_int(body, "base_version")
         )
         return web.json_response(agent_json(agent))
+
+    async def cache_lifetimes(self, _request: web.Request) -> web.Response:
+        """GET /api/agents/cache-lifetimes: the prompt cache lifetime table."""
+        if self._cache_lifetimes is None:
+            data: dict[str, Any] = {
+                "lifetimes": [],
+                "models": {},
+                "default_cache_lifetime": None,
+            }
+        else:
+            data = self._cache_lifetimes()
+        return web.json_response(data)
 
     async def index(self, _request: web.Request) -> web.Response:
         """GET /api/agents."""

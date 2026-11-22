@@ -806,7 +806,9 @@ async def test_cost_links_provider_calls_and_chat_retries(env: Env) -> None:
     async def sleep(delay: float) -> None:
         sleeps.append(delay)
 
-    def model_for(ref: Any, agent_id: str) -> Any:
+    def model_for(
+        ref: Any, agent_id: str, /, *, cache_lifetime: str | None = None
+    ) -> Any:
         metered = MeteredModel(
             flaky.model(),
             meter,
@@ -859,7 +861,7 @@ async def test_chat_retry_gives_up_and_returns_the_fallback(env: Env) -> None:
     runner = TurnRunner(
         lambda: env.h.executor,
         history,
-        lambda ref, agent_id: RetryingModel(
+        lambda ref, agent_id, **_: RetryingModel(
             flaky.model(), RetryPolicy(attempts=3), sleep=sleep
         ),
     )

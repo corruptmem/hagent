@@ -36,7 +36,9 @@ class Chat:
         self.instructions: list[str] = []
         self.prompts: list[str] = []
 
-    def __call__(self, ref: ModelRef, agent_id: str) -> Model:
+    def __call__(
+        self, ref: ModelRef, agent_id: str, /, *, cache_lifetime: str | None = None
+    ) -> Model:
         def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
             self.instructions.append(info.instructions or "")
             self.prompts.append(str(messages[0].parts[-1].content))  # type: ignore[union-attr]

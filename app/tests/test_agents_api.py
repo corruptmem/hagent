@@ -15,6 +15,7 @@ from hagent_app.agents import AgentsComponent
 from hagent_app.app import App, AppContext
 from hagent_app.config import Config
 from hagent_app.http import ChangeEvent, HttpServer
+from hagent_app.providers.cache import CacheTable
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
 
@@ -63,11 +64,21 @@ class Api:
         return await self.ctx.db.run(read)
 
 
+# The lifetime table of the cache tests (task-29).
+CACHE_TABLE = CacheTable()
+
+
 @pytest.fixture
 async def api(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Api]:
+    CACHE_TABLE.set_overrides({})
     config = Config(ha_url=fake_ha.url, ha_token=fake_ha.token, data_dir=tmp_path)
     http = HttpServer(host="127.0.0.1", port=0)
-    agents = AgentsComponent(http.events, default_budget=lambda: 0.75)
+    agents = AgentsComponent(
+        http.events,
+        default_budget=lambda: 0.75,
+        cache_table=CACHE_TABLE,
+        default_cache_lifetime=lambda: "12h",
+    )
     http.add_routes(agents.routes())
     events: list[ChangeEvent] = []
     http.events.subscribe(events.append)
@@ -422,3 +433,97 @@ async def test_api_returns_503_before_start() -> None:
         resp = await client.get("/api/agents")
         assert resp.status == 503
         assert (await resp.json())["error"]["code"] == "not_ready"
+
+
+# ----------------------------------------------------- cache lifetime
+
+
+def _lifetime_issue(data: dict[str, Any]) -> dict[str, Any]:
+    assert data["error"]["code"] == "definition_invalid"
+    [issue] = data["error"]["details"]
+    assert issue["loc"] == ["models", "cache_lifetime"]
+    assert issue["type"] == "cache_lifetime_unsupported"
+    return issue  # type: ignore[no-any-return]
+
+
+async def test_cache_lifetime_table_route(api: Api) -> None:
+    status, data = await api.call("GET", "/api/agents/cache-lifetimes")
+    assert status == 200
+    assert data["default_cache_lifetime"] == "12h"
+    assert [x["id"] for x in data["lifetimes"]] == [
+        "in_memory",
+        "5m",
+        "30m",
+        "1h",
+        "12h",
+        "24h",
+    ]
+    luna = data["models"]["openai:gpt-6-luna"]
+    assert luna["form"] == "openai_ttl"
+    assert [x["effect"] for x in luna["lifetimes"]] == [
+        "30 minutes: cache writes cost 1.25x input",
+        "12 hours: cache writes cost 2.5x input",
+    ]
+
+
+async def test_supported_cache_lifetime_saves(api: Api) -> None:
+    agent = await api.create(models__cache_lifetime="24h")
+    assert agent["definition"]["models"]["cache_lifetime"] == "24h"
+    status, data = await api.put(agent, models__cache_lifetime=None)
+    assert status == 200, data
+    assert data["definition"]["models"]["cache_lifetime"] is None
+
+
+async def test_unsupported_cache_lifetime_is_refused_at_create(api: Api) -> None:
+    status, data = await api.call(
+        "POST",
+        "/api/agents",
+        {"definition": definition(models__cache_lifetime="12h")},
+    )
+    assert status == 422
+    issue = _lifetime_issue(data)
+    assert (
+        "openai:gpt-5-mini does not support the cache lifetime 12 hours"
+        in (issue["msg"])
+    )
+    # A value outside the vocabulary fails the definition schema.
+    status, data = await api.call(
+        "POST",
+        "/api/agents",
+        {"definition": definition(models__cache_lifetime="2h")},
+    )
+    assert status == 422
+    assert data["error"]["code"] == "definition_invalid"
+
+
+async def test_model_change_that_drops_the_lifetime_is_refused(api: Api) -> None:
+    agent = await api.create(models__cache_lifetime="24h")
+    status, data = await api.put(
+        agent, models__chat={"provider": "openai", "model": "gpt-6-luna"}
+    )
+    assert status == 422
+    assert "Choose one of: 30 minutes, 12 hours" in _lifetime_issue(data)["msg"]
+    status, data = await api.put(
+        agent,
+        models__chat={"provider": "openai", "model": "gpt-6-luna"},
+        models__cache_lifetime="12h",
+    )
+    assert status == 200, data
+    assert data["version"] == 2
+
+
+async def test_restore_rechecks_the_cache_lifetime(api: Api) -> None:
+    agent = await api.create(models__cache_lifetime="24h")
+    status, v2 = await api.put(agent, models__cache_lifetime=None)
+    assert status == 200
+    # A table change removes the 24h choice of the model.
+    CACHE_TABLE.set_overrides(
+        {"openai:gpt-5-mini": {"form": "openai_retention", "lifetimes": {}}}
+    )
+    status, data = await api.call(
+        "POST",
+        f"/api/agents/{agent['id']}/versions/1/restore",
+        {"base_version": v2["version"]},
+    )
+    assert status == 422
+    assert "has no cache lifetime choice" in _lifetime_issue(data)["msg"]

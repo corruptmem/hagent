@@ -14,7 +14,8 @@ one choice of the summary model.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
+from typing import Protocol
 
 from pydantic_ai import Agent as ModelAgent
 from pydantic_ai.models import Model
@@ -40,7 +41,19 @@ __all__ = [
     "summary_model_ref",
 ]
 
-type ModelFactory = Callable[[ModelRef, str], Model]
+
+class ModelFactory(Protocol):
+    """Builds the chat model for a model reference and an agent ID.
+
+    ``cache_lifetime`` is the prompt cache lifetime of the agent definition
+    (``models.cache_lifetime``). The factory sends it only to a model that
+    supports it.
+    """
+
+    def __call__(
+        self, ref: ModelRef, agent_id: str, /, *, cache_lifetime: str | None = None
+    ) -> Model: ...
+
 
 # The built-in summary instructions. The effective text can come from the
 # definition or the settings instead (``agents/prompts.py``). The runtime
@@ -76,7 +89,7 @@ async def summarize_epoch(  # noqa: PLR0913
     """
     ref = summary_model_ref(agent)
     model_agent = ModelAgent(
-        model_for(ref, agent.id),
+        model_for(ref, agent.id, cache_lifetime=agent.definition.models.cache_lifetime),
         instructions=summary_instructions_text(instructions, limit),
         output_type=str,
     )

@@ -404,7 +404,11 @@ class TurnRunner:
             for spec in executor.tools_for(definition)
         ]
         model_agent: ModelAgent[None, Any] = ModelAgent(
-            self._model_for(turn_model_ref(agent, turn), agent.id),
+            self._model_for(
+                turn_model_ref(agent, turn),
+                agent.id,
+                cache_lifetime=definition.models.cache_lifetime,
+            ),
             instructions=prompt.instructions,
             tools=tools,
             output_type=output_type,

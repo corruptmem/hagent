@@ -180,7 +180,9 @@ def _provider_call(row: sqlite3.Row) -> dict[str, Any]:
     ``rates`` are USD per million tokens. ``costs`` are the price table cost
     of each token type: tokens times rate. Both are ``None`` when the meter
     knew no price. ``cost_usd`` is the cost that counts; ``cost_source``
-    says where it comes from.
+    says where it comes from. ``cache_lifetime`` is the prompt cache
+    lifetime of the call (task-29), or ``None``; ``cache_lifetime_sent``
+    says whether the request named it or the provider default applied.
     """
     tokens = {k: int(row[k]) for k in _TOKENS}
     tokens["uncached_input_tokens"] = uncached_input(
@@ -210,6 +212,8 @@ def _provider_call(row: sqlite3.Row) -> dict[str, Any]:
         "error": row["error"],
         **tokens,
         "cache_hit_ratio": _ratio(tokens["cache_read_tokens"], tokens["input_tokens"]),
+        "cache_lifetime": row["cache_lifetime"],
+        "cache_lifetime_sent": bool(row["cache_lifetime_sent"]),
         "rates": rates,
         "costs": costs,
         "cost_usd": _usd(row["cost_pusd"]),

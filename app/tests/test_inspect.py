@@ -7,6 +7,7 @@ import sqlite3
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,7 @@ from hagent_app.inspection import InspectComponent
 from hagent_app.link.secret import load_or_create_secret
 from hagent_app.providers import CallSpec, ConfigKeySource, Meter, PriceTable
 from hagent_app.providers import ProvidersConfig as PConfig
+from hagent_app.providers.cache import CacheUse
 from hagent_app.providers.meter import current_invocation, current_purpose, local_now
 from hagent_app.providers.prices import TokenUsage
 from hagent_app.router import InvocationRequest, RouterComponent
@@ -647,6 +649,44 @@ async def _record_detail_calls(env: Env, agent: Agent, invocation_id: str) -> No
     finally:
         current_purpose.reset(purpose)
         current_invocation.reset(inv)
+
+
+async def test_a_trace_shows_the_cache_lifetime_of_each_call(
+    env: Env, api: TestClient[Any, Any]
+) -> None:
+    """Task-29 (and task-30 AC3): the lifetime and the write rate it used."""
+    agent = await env.h.agent()
+    await env.invocation(agent, _hex("1"), path="agent_turn")
+    meter = _detail_meter(env)
+    inv = current_invocation.set(_hex("1"))
+    try:
+        for cache in (
+            CacheUse("12h", True, Decimal("2.5")),
+            CacheUse("30m", False),
+            None,
+        ):
+            spec = CallSpec(agent.id, "openai", "chat", "chat", "openai", cache=cache)
+            async with meter.call(spec, CHAT_USAGE) as call:
+                call.complete(CHAT_USAGE)
+    finally:
+        current_invocation.reset(inv)
+
+    _, body = await _get(api, f"/api/inspect/invocations/{_hex('1')}")
+    sent, default, unknown = body["provider_calls"]
+    assert (sent["cache_lifetime"], sent["cache_lifetime_sent"]) == ("12h", True)
+    # 12 hours: the input rate (2.0) times 2.5.
+    assert sent["rates"]["cache_write"] == pytest.approx(5.0)
+    assert sent["costs"]["cache_write"] == pytest.approx(0.0005)
+    assert sum(sent["costs"].values()) == pytest.approx(sent["cost_usd"])
+    assert (default["cache_lifetime"], default["cache_lifetime_sent"]) == (
+        "30m",
+        False,
+    )
+    assert default["rates"]["cache_write"] == pytest.approx(2.5)
+    assert (unknown["cache_lifetime"], unknown["cache_lifetime_sent"]) == (
+        None,
+        False,
+    )
 
 
 async def test_a_trace_shows_tokens_rates_and_cost_by_type(
