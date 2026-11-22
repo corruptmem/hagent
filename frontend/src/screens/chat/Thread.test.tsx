@@ -1,4 +1,10 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { keys } from "../../api/queries";
@@ -6,6 +12,7 @@ import type { ChatEntry, ChatMessage } from "../../api/types";
 import { AGENT_ID, fakeApi, makeAgent } from "../../test/fakeApi";
 import { layout } from "../../test/layout";
 import { renderApp } from "../../test/render";
+import { FakeWebSocket } from "../../test/setup";
 
 const CHAT = `/api/agents/${AGENT_ID}/chat`;
 
@@ -49,8 +56,10 @@ function entry(n: number): ChatMessage {
 function historyApi(total: number, size = 30) {
   const history = {
     total,
-    add() {
-      history.total += 1;
+    /** Older pages fail with 500 while this is true. */
+    failOlder: false,
+    add(count = 1) {
+      history.total += count;
     },
   };
   const page = (before: number) => {
@@ -74,6 +83,12 @@ function historyApi(total: number, size = 30) {
       return { status: 200, body: makeAgent() };
     if (call.method === "GET" && path === `${CHAT}/timeline`) {
       const before = new URLSearchParams(query).get("before");
+      if (before != null && history.failOlder) {
+        return {
+          status: 500,
+          body: { error: { code: "internal", message: "broken" } },
+        };
+      }
       return page(before == null ? history.total : Number(before));
     }
     if (call.method === "POST" && path === `${CHAT}/messages`) {
@@ -337,6 +352,89 @@ describe("Chat thread with a long history", () => {
     release();
     await waitFor(() => {
       expect(screen.queryByText("Sending…")).not.toBeInTheDocument();
+    });
+  });
+
+  it("does not retry a failed older page on its own, and offers a retry", async () => {
+    const { calls, history } = historyApi(400);
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    expect(await screen.findByText("Reply 399")).toBeInTheDocument();
+    history.failOlder = true;
+    scrollTo(0);
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    expect(retry).toHaveAccessibleDescription(/does not try again/);
+    const failed = () => calls.filter((c) => c.path.includes("before=")).length;
+    expect(failed()).toBe(1);
+    // More scrolling and renders do not send the request again.
+    scrollTo(10);
+    scrollTo(0);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(failed()).toBe(1);
+    history.failOlder = false;
+    await userEvent.click(retry);
+    await waitFor(() => {
+      expect(failed()).toBe(2);
+    });
+    expect(
+      await screen.findByRole("button", { name: "Load older entries" }),
+    ).toBeInTheDocument();
+  });
+
+  it("keeps the older pages and fills the gap after a burst of new entries", async () => {
+    const { calls, history } = historyApi(200);
+    const { queryClient } = renderApp(`/agents/${AGENT_ID}/chat`);
+    expect(await screen.findByText("Reply 199")).toBeInTheDocument();
+    // Load one older page: entries 140 to 199 are loaded.
+    scrollTo(0);
+    await waitFor(() => {
+      expect(timelineCalls(calls)).toHaveLength(2);
+    });
+    const list = () => screen.getByRole("list", { name: "Chat history" });
+    await waitFor(() => {
+      expect(list().style.height).toBe(`${String(56 + heightOf(140, 199))}px`);
+    });
+    scrollTo(2000);
+    const anchor = rows().find((r) => rowTop(r) >= scroller().scrollTop);
+    if (!anchor) throw new Error("no row in the view");
+    const key = anchor.textContent;
+    const offset = rowTop(anchor) - scroller().scrollTop;
+    // 40 new entries: more than one page, so the head page is 210 to 239.
+    history.add(40);
+    await queryClient.invalidateQueries({ queryKey: keys.chat });
+    await waitFor(() => {
+      expect(calls.some((c) => c.path.endsWith("before=210"))).toBe(true);
+    });
+    // The gap 200 to 209 is filled, and the older rows stay.
+    await waitFor(() => {
+      expect(list().style.height).toBe(`${String(56 + heightOf(140, 239))}px`);
+    });
+    const same = rows().find((r) => r.textContent === key);
+    if (!same) throw new Error("the anchor row is gone");
+    expect(rowTop(same) - scroller().scrollTop).toBe(offset);
+    // The older pages did not start again.
+    expect(calls.filter((c) => c.path.endsWith("before=170"))).toHaveLength(1);
+  });
+
+  it("refetches the older pages when an approval changes", async () => {
+    const { calls } = historyApi(400);
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    expect(await screen.findByText("Reply 399")).toBeInTheDocument();
+    scrollTo(0);
+    await waitFor(() => {
+      expect(calls.filter((c) => c.path.endsWith("before=370"))).toHaveLength(
+        1,
+      );
+    });
+    const socket = FakeWebSocket.instances[0];
+    if (!socket) throw new Error("no socket");
+    act(() => {
+      socket.emit({ topic: "events", action: "ready", id: "" });
+      socket.emit({ topic: "approvals", action: "answered", id: "x" });
+    });
+    await waitFor(() => {
+      expect(calls.filter((c) => c.path.endsWith("before=370"))).toHaveLength(
+        2,
+      );
     });
   });
 });

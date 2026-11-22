@@ -71,8 +71,10 @@ export function useChangeEvents(): EventsStatus {
           void client.invalidateQueries({ queryKey: keys.rules });
         } else if (event.topic === "approvals") {
           void client.invalidateQueries({ queryKey: keys.approvals });
-          // The chat shows the approval cards of its turns.
+          // The chat shows the approval cards of its turns, also on its
+          // older pages, which no other event refetches.
           void client.invalidateQueries({ queryKey: keys.chat });
+          void client.invalidateQueries({ queryKey: keys.chatHistory });
         } else if (event.topic === "tools") {
           void client.invalidateQueries({ queryKey: keys.inspect });
         }

@@ -22,7 +22,7 @@ import {
   chatOlderQuery,
   keys,
 } from "../../api/queries";
-import type { ChatEntry, ChatMessage } from "../../api/types";
+import type { ChatEntry, ChatMessage, ChatTimelinePage } from "../../api/types";
 import { aboutText } from "../../components/about";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { EmptyState, Loading } from "../../components/ui";
@@ -51,29 +51,28 @@ function estimate(row: Row | undefined): number {
 }
 
 /**
- * The newest entries (the head page) and the older pages, merged into
- * one list, oldest first, with no entry twice.
+ * Lists of entries, each newest first, merged into one list, newest
+ * first, with no entry twice. The first list that holds an entry gives
+ * its version, so the newest read wins.
  *
- * The head page is the newest page of the timeline. The change events
- * and the poll update it. The older pages load once, from the cursor of
- * the head page at the time of the first scroll up. `bridge` is the head
- * page at that time: new entries push its oldest entries out of the head
- * page, and the bridge keeps them.
+ * The screen merges the head page (the newest page, which the change
+ * events and the poll update), a gap (pages below a new head page that
+ * does not meet the bridge), the bridge (all earlier reads of the head
+ * page since the first scroll up) and the older pages (which load once,
+ * from the cursor of the head page at the first scroll up).
  */
-function merge(
-  head: ChatEntry[],
-  bridge: ChatEntry[],
-  older: ChatEntry[],
-): ChatEntry[] {
+function merge(lists: ChatEntry[][]): ChatEntry[] {
   const seen = new Set<string>();
   const out: ChatEntry[] = [];
-  for (const entry of [...head, ...bridge, ...older]) {
-    const key = entryKey(entry);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(entry);
+  for (const list of lists) {
+    for (const entry of list) {
+      const key = entryKey(entry);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(entry);
+    }
   }
-  return out.reverse();
+  return out;
 }
 
 /** The newest chat message of a list, oldest first. */
@@ -156,52 +155,116 @@ export function Thread({
     if (text === aboutText(about)) setText(aboutText(about, aboutName));
   }
 
-  // The data: the head page, the bridge and the older pages.
+  // The data: the head page, the bridge, a gap and the older pages.
   const head = useQuery(chatHeadQuery(agentId));
   const [older, setOlder] = useState<{
     start: string;
     bridge: ChatEntry[];
+    seen: ChatTimelinePage;
   } | null>(null);
+  const [gap, setGap] = useState<{ start: string; head: ChatEntry[] } | null>(
+    null,
+  );
   const history = useInfiniteQuery({
     ...chatOlderQuery(agentId, older?.start ?? ""),
     enabled: older != null,
   });
-  // More new entries than one page arrived after the first scroll up, so
-  // the head page and the bridge do not meet. Start the older pages again
-  // from the new head page.
-  if (
-    older &&
-    head.data?.next_cursor &&
-    head.data.entries.length > 0 &&
-    !head.data.entries.some((e) =>
-      older.bridge.some((b) => entryKey(b) === entryKey(e)),
-    )
-  ) {
-    setOlder(null);
+  const gapPages = useInfiniteQuery({
+    ...chatOlderQuery(agentId, gap?.start ?? ""),
+    enabled: gap != null,
+  });
+  // Each new read of the head page goes into the bridge, so entries that
+  // leave the head page stay. When more new entries than one page arrive
+  // between two reads, the head page and the bridge do not meet: the
+  // pages below the new head page fill the gap.
+  if (older && head.data && older.seen !== head.data && !gap) {
+    const known = new Set(older.bridge.map(entryKey));
+    if (
+      !head.data.next_cursor ||
+      head.data.entries.some((e) => known.has(entryKey(e)))
+    ) {
+      setOlder({
+        ...older,
+        seen: head.data,
+        bridge: merge([head.data.entries, older.bridge]),
+      });
+    } else {
+      setOlder({ ...older, seen: head.data });
+      setGap({ start: head.data.next_cursor, head: head.data.entries });
+    }
   }
+  const gapEntries = useMemo(
+    () => gapPages.data?.pages.flatMap((p) => p.entries) ?? [],
+    [gapPages.data],
+  );
+  const gapClosed =
+    gap != null &&
+    older != null &&
+    (gapPages.isError ||
+      (gapPages.isSuccess &&
+        !gapPages.isFetchingNextPage &&
+        (!gapPages.hasNextPage ||
+          gapEntries.some((e) =>
+            older.bridge.some((b) => entryKey(b) === entryKey(e)),
+          ))));
+  if (gap && older && gapClosed) {
+    setOlder({
+      ...older,
+      bridge: merge([gap.head, gapEntries, older.bridge]),
+    });
+    setGap(null);
+  }
+  useEffect(() => {
+    if (
+      gap &&
+      !gapClosed &&
+      gapPages.isSuccess &&
+      gapPages.hasNextPage &&
+      !gapPages.isFetchingNextPage
+    ) {
+      void gapPages.fetchNextPage();
+    }
+  });
   const entries = useMemo(
     () =>
-      merge(
+      merge([
         head.data?.entries ?? [],
+        gap?.head ?? [],
+        gapEntries,
         older?.bridge ?? [],
         history.data?.pages.flatMap((p) => p.entries) ?? [],
-      ),
-    [head.data, older, history.data],
+      ]).reverse(),
+    [head.data, gap, gapEntries, older, history.data],
   );
+  // A failed older page does not load again on its own. The row at the
+  // top offers a retry.
+  const olderFailed =
+    older != null &&
+    (history.isFetchNextPageError || (history.isError && !history.data));
   const hasOlder = older
     ? history.hasNextPage
     : Boolean(head.data?.next_cursor);
   const fetchingOlder =
-    older != null && (history.isPending || history.isFetchingNextPage);
+    older != null &&
+    !olderFailed &&
+    (history.isPending || history.isFetchingNextPage);
   const loadOlder = () => {
-    if (fetchingOlder || !head.data) return;
+    if (fetchingOlder || olderFailed || !head.data) return;
     if (!older) {
       if (head.data.next_cursor) {
-        setOlder({ start: head.data.next_cursor, bridge: head.data.entries });
+        setOlder({
+          start: head.data.next_cursor,
+          bridge: head.data.entries,
+          seen: head.data,
+        });
       }
     } else if (history.hasNextPage) {
       void history.fetchNextPage();
     }
+  };
+  const retryOlder = () => {
+    if (history.data) void history.fetchNextPage();
+    else void history.refetch();
   };
 
   // Send a message. The message shows as a pending bubble until the
@@ -300,7 +363,9 @@ export function Thread({
   // page left the view near the top.
   useEffect(() => {
     const el = scrollRef.current;
-    if (!el || !head.data || fetchingOlder || !hasOlder) return;
+    if (!el || !head.data || fetchingOlder || olderFailed || !hasOlder) {
+      return;
+    }
     if (el.scrollTop < LOAD_AT || el.scrollHeight <= el.clientHeight + 1) {
       loadOlder();
     }
@@ -366,6 +431,18 @@ export function Thread({
           >
             {fetchingOlder ? (
               <Loading inline text="Loading older entries…" />
+            ) : olderFailed ? (
+              <span>
+                <span className="muted">Older entries did not load. </span>
+                <button
+                  type="button"
+                  className="link"
+                  title={NOTES.chatOlderRetry}
+                  onClick={retryOlder}
+                >
+                  Try again
+                </button>
+              </span>
             ) : hasOlder ? (
               <button
                 type="button"

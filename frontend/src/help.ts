@@ -958,6 +958,8 @@ export const NOTES = {
     "This text is long, so the chat shows only its start. Open it to see the full text.",
   chatOlder:
     "The chat loads older entries when you scroll to the top. This button loads them too.",
+  chatOlderRetry:
+    "The last request for older entries failed. The chat does not try again on its own. Select to try again.",
   chatMoreTools:
     "This turn made more tool calls. Show them all. Each tool call opens to show its arguments and its result.",
   chatActions:
