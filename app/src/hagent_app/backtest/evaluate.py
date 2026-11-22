@@ -35,7 +35,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, tzinfo
 from typing import Any
@@ -82,6 +82,7 @@ from hagent_app.rules.templates import (
     TemplateError,
     is_true,
     parse_result,
+    seen_states,
 )
 from hagent_app.storage import Database
 from hagent_app.tools.base import ToolContext
@@ -90,6 +91,19 @@ from hagent_app.tools.ha_tools import CallService, CallServiceArgs, scope_of
 from hagent_app.tools.scope import ScopeDeniedError, check_read
 
 _LOG = logging.getLogger(__name__)
+
+
+def sim_owner(agent_id: str) -> str:
+    """The render pool owner of the simulation renders of an agent.
+
+    Backtests, shadow runs and template tests use their own owner key, so
+    that they never take the render slots of the live rules of the agent
+    (task-42 review L3).
+    """
+    return f"{agent_id}:sim"
+
+
+type AfterMatch = Callable[[], Awaitable[str | None]]
 
 
 def fixed_clock(tz: tzinfo | None, at: datetime) -> TemplateClock:
@@ -379,7 +393,7 @@ class DryRunEvaluator:
         self._render_seconds = render_seconds
         self.context = HistoryContext(db)
 
-    async def evaluate(  # noqa: PLR0911
+    async def evaluate(  # noqa: PLR0911, PLR0913
         self,
         agent: Agent,
         spec: RuleSpec,
@@ -387,8 +401,20 @@ class DryRunEvaluator:
         *,
         run_id: str,
         live_decisions: bool,
+        explain: bool = False,
+        view: ScopedStates | None = None,
+        after_match: AfterMatch | None = None,
     ) -> Case:
         """Run the rule for ``past`` and compare it with the agent result.
+
+        ``explain``: for a case that does not match, record in ``seen`` the
+        values that the match template saw. ``view``: the scoped states to
+        use instead of the recorded input states over the current states.
+        A shadow run gives the snapshot of the live invocation.
+        ``after_match`` runs only when the match template returned true,
+        before the action. A text that it returns stops the case with the
+        outcome ``budget`` and that text as the detail (shadow runs check
+        the budget there).
 
         Raise ``BudgetExceededError`` when a live decision request finds the
         budget spent. The caller stops the backtest.
@@ -397,13 +423,16 @@ class DryRunEvaluator:
         case.agent_result = past.agent_result
         executor = self._executor().without_approval()
         env = executor.env
-        overlay = StateOverlay(env.states, past_states(past))
-        view = ScopedStates.build(overlay, visible_entities(agent, env.registry.last()))
+        if view is None:
+            overlay = StateOverlay(env.states, past_states(past))
+            view = ScopedStates.build(
+                overlay, visible_entities(agent, env.registry.last())
+            )
         engine = TemplateEngine(
             view,
             fixed_clock(self._clock().tz, past.at),
             self._render_seconds,
-            owner=agent.id,
+            owner=sim_owner(agent.id),
         )
         variables: dict[str, Any] = {
             "source": past.source,
@@ -418,8 +447,15 @@ class DryRunEvaluator:
             return case
         if not matched:
             case.outcome = "no_match"
+            if explain:
+                case.seen = match_explanation(view, spec.match, variables)
             return case
         case.matched = True
+        if after_match is not None:
+            stop = await after_match()
+            if stop is not None:
+                case.outcome, case.detail = "budget", stop
+                return case
         ctx = ToolContext(agent, invocation_id=run_id, dry_run=True)
         try:
             result = await self._result(
@@ -452,6 +488,7 @@ class DryRunEvaluator:
             case.detail = internal_error(err)
             return case
         case.rule_result = result
+        case.answered = True
         return await self._compare(engine, spec, case, variables)
 
     async def _result(  # noqa: PLR0913
@@ -579,6 +616,39 @@ class DryRunEvaluator:
             return case
         case.outcome = "agreed" if agreed else "disagreed"
         return case
+
+
+MAX_SEEN_CHARS = 4000
+
+
+def match_explanation(
+    view: ScopedStates, match: str, variables: Mapping[str, Any]
+) -> dict[str, Any]:
+    """What the match template saw: the variables and the named states.
+
+    The states come from the scoped view only. The JSON form has at most
+    ``MAX_SEEN_CHARS`` characters: the attributes go first, then the
+    values are cut.
+    """
+    seen: dict[str, Any] = {
+        "source": variables.get("source"),
+        "inputs": _json_value(variables.get("inputs") or {}),
+        "data": _json_value(variables.get("data") or {}),
+        "context": _json_value(variables.get("context") or {}),
+        "states": _json_value(seen_states(view, match)),
+    }
+    if len(json.dumps(seen, default=str)) <= MAX_SEEN_CHARS:
+        return seen
+    for state in seen["states"].values():
+        if isinstance(state, dict):
+            state.pop("attributes", None)
+    if len(json.dumps(seen, default=str)) <= MAX_SEEN_CHARS:
+        return seen
+    for key in ("data", "inputs", "states"):
+        text = json.dumps(seen[key], default=str)
+        if len(text) > MAX_SEEN_CHARS // 4:
+            seen[key] = {"truncated": text[: MAX_SEEN_CHARS // 4]}
+    return seen
 
 
 def _same_value(a: Any, b: Any) -> bool:

@@ -828,7 +828,7 @@ export interface CostReport {
   by_day_agent: (CostTotals & { day: string; agent_id: string | null })[];
 }
 
-export type RuleState = "draft" | "active" | "off";
+export type RuleState = "draft" | "active" | "shadow" | "off";
 
 export interface RuleSummary {
   id: string;
@@ -849,6 +849,8 @@ export interface Backtest {
   finished_at: string | null;
   candidates: number;
   matched: number;
+  answered?: number;
+  coverage?: number | null;
   compared: number;
   agreed: number;
   disagreed: number;
@@ -896,6 +898,17 @@ export interface RuleVersionStats {
     agreement_rate: number | null;
     cost_usd: number;
   };
+  shadow?: {
+    matches: number;
+    agreed: number;
+    disagreed: number;
+    declined: number;
+    errors: number;
+    skipped: number;
+    budget: number;
+    agreement_rate: number | null;
+    cost_usd: number;
+  };
 }
 
 export interface RuleDetail {
@@ -918,6 +931,39 @@ export interface Trial {
   agent_result: unknown;
   detail: string | null;
   cost_usd: number;
+}
+
+export interface ShadowRun {
+  id: string;
+  version: number;
+  invocation_id: string;
+  created_at: string;
+  status: string;
+  rule_result: unknown;
+  agent_result: unknown;
+  writes: unknown[];
+  detail: string | null;
+  cost_usd: number;
+}
+
+export interface RuleCoverage {
+  days: number;
+  since: string;
+  invocations: number;
+  answered_by_rules: number;
+  share: number | null;
+  by_source: {
+    source: string;
+    invocations: number;
+    answered_by_rules: number;
+    share: number;
+  }[];
+  rules: {
+    rule_id: string;
+    answered: number;
+    not_answered: number;
+    share: number | null;
+  }[];
 }
 
 export type ApprovalStatus =

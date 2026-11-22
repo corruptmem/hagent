@@ -275,6 +275,18 @@ export const trialsQuery = (agentId: string, ruleId: string) =>
     queryFn: () => api.listTrials(agentId, ruleId),
   });
 
+export const shadowRunsQuery = (agentId: string, ruleId: string) =>
+  queryOptions({
+    queryKey: [...keys.rule(agentId, ruleId), "shadow-runs"],
+    queryFn: () => api.listShadowRuns(agentId, ruleId),
+  });
+
+export const ruleCoverageQuery = (agentId: string, days = 7) =>
+  queryOptions({
+    queryKey: [...keys.agentRules(agentId), "coverage", days],
+    queryFn: () => api.getRuleCoverage(agentId, days),
+  });
+
 export const approvalsQuery = (status: string, agentId = "") =>
   queryOptions({
     queryKey: keys.approvalList(status, agentId),
