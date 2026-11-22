@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-21 21:17'
-updated_date: '2026-11-22 00:11'
+updated_date: '2026-11-22 00:18'
 labels:
   - app
   - frontend
@@ -92,6 +92,12 @@ Follow-up after review:
 - Known limitation: an Anthropic turn call without a lifetime caches at 5m, but the trace shows '–', because the Anthropic entry has no default (summary calls run without Caching and do not cache there). The price is still right: the layer cache-write rate is the 5m rate.
 - The definition form now warns about an unsupported lifetime only after the lifetime table has loaded.
 Validation: mise run check passes (app 1359 tests, integration 43 + 10, frontend 171 tests).
+
+Lead fix request (open items 3 and 4):
+- (3) Fixed. RouterComponent.definition_check runs the agents component check (check_definition) for a test invocation with a draft. An unsupported lifetime gives 422 definition_invalid at models.cache_lifetime, as a save does, and no model call. Tests: test_draft_with_an_unsupported_cache_lifetime_is_refused, test_app_wires_the_definition_check_into_the_router.
+- (4) Fixed. Table entries have default_needs_markers. Anthropic entries on OpenRouter now have default 5m with default_needs_markers true. MeteredModel keeps such a default only for a request with cache markers: the unified cache setting (Caching capability), a provider cache setting, or a CachePoint in the messages. A turn call without a lifetime records 5m, not sent; the trace shows '5 minutes (provider default)'. An epoch summary (no markers) records no lifetime. The price stays the layer rate (the 5m rate). Tests: test_default_lifetime_is_recorded_when_the_request_has_markers, the extended resolve test, and the vitest trace test with a 5m default row. The cache_lifetime_overrides setting and the settings lifetime table show the flag.
+- Items 1 and 2 stay as notes (unchanged).
+Validation: mise run check passes (app 1362 tests, integration 43 + 10, frontend 171 tests).
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
