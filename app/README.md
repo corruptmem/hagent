@@ -1109,8 +1109,14 @@ Terms:
 - **Schedule**: a timer or a cron schedule that an agent creates with
   `self.create`. It invokes the agent with the source `schedule`, or
   `review` if the spec sets `review: true`.
-- **Review schedule**: the `review.cron` of the definition. It invokes the
-  agent with the source `review`.
+- **Review schedule**: the `review` section of the definition. It invokes
+  the agent with the source `review`. In mode `cron` it is the cron
+  expression `review.cron`. In mode `flexible` it is one date job at the
+  time of the pending next review.
+- **Pending next review**: the next review of an agent in mode `flexible`,
+  with its due time, its reason (`default` or `agent`) and the review
+  brief (a note and data). The table `review_next` (migration `1160`)
+  keeps it.
 - **Subscription**: a filter on HA state changes or events. A match invokes
   the agent with the source `event`.
 - **Job**: one APScheduler entry: `item:<item ID>` for a schedule,
@@ -1183,6 +1189,33 @@ stopped, it takes the last missed due time:
 Then the job moves to its next future due time. `scheduler_runs` also
 records each submitted run and its result.
 
+A flexible review job has a date trigger and no next due time of its own.
+After its catch-up run or its skip, the pending next review moves to the
+start time plus the default interval, and the component puts a new date
+job. A skip keeps the brief for that next review. A flexible review job
+that APScheduler misses at runtime gets the same treatment.
+
+### Flexible review
+
+- `SchedulerComponent.review_started` is `RouterComponent.review_hook`. The
+  router awaits it before each review turn that is not a test. In mode
+  `flexible`, it consumes the pending next review: the next review is due
+  now plus the default interval, and the brief goes to the turn in
+  `data.review.brief`. A review that the flexible job fired consumed it at
+  fire time, so the hook skips it (`data.review.schedule` is `flexible`).
+- `SchedulerComponent` is `ToolsComponent.reviews` (`ReviewStore`), for
+  `self.get_next_review` and `self.set_next_review`. The tool refuses a
+  move in mode `cron` or with reviews off before the store. The store
+  checks the mode again, and clamps or refuses a time outside the bounds,
+  counted from its clock.
+- On start and on each definition change, `_sync_next_review` makes the
+  row match the definition. A row with the reason `default` is due at its
+  base time plus the default interval. A row with the reason `agent` stays
+  within the bounds from its base time. Both give the same time when the
+  intervals did not change.
+- `review_schedules` gives the review schedule of each agent to
+  `GET api/inspect/schedules`.
+
 ### Subscriptions and own writes
 
 - The component holds one HA event subscription for each event type in use.
@@ -1215,8 +1248,8 @@ records each submitted run and its result.
 handles the kind `rule`.
 
 The component follows `agents` change events. A change of the review
-schedule moves the review job. A deleted agent loses its jobs, schedules
-and subscriptions.
+schedule moves the review job. A deleted agent loses its jobs, schedules,
+subscriptions and pending next review.
 
 ### Options
 

@@ -1695,6 +1695,57 @@ schedule, daily by default. An agent can also schedule extra reviews with the
 The runtime also queues one review after a change of instructions (section
 13.1).
 
+**Review modes.** The review section of the definition has a mode: `cron`
+or `flexible`. Mode `cron` is the default. In mode `cron`, the review runs
+on the cron expression of the definition, as before.
+
+In mode `flexible`, the definition sets three intervals: a default, a
+minimum and a maximum. The definition check requires minimum <= default <=
+maximum. The runtime keeps one pending next review for each agent. The
+pending next review is the time of the next review, its reason and a review
+brief. The reason is `default` or `agent`. A review brief is a note and
+data that the agent writes for its next review.
+
+- After each review, the next review is due at the time of that review
+  plus the default interval. The reason is `default`, and the brief is
+  empty.
+- The agent can move its next review with `self.set_next_review`. It gives
+  a delay or a time, and an optional note and data. The minimum and the
+  maximum count from now. Outside them, the tool moves the time to the
+  nearest bound (`clamp`, the default) or fails (`refuse`). The result
+  says which bound applied. The reason is then `agent`.
+- `self.get_next_review` returns the review schedule, the next review time,
+  its reason and its brief.
+
+Each review consumes the pending next review: the scheduled review, a
+review after a change of instructions, a manual review from the chat
+screen, and an extra review of the `self` tools. The router calls a
+scheduler hook before each review turn and waits for it. The hook gives
+the brief to the review turn and sets the next review to now plus the
+default interval. Thus a `self.set_next_review` call in the same turn
+always comes after the reset, and it stays. A test invocation does not
+consume the pending next review. The scheduled review consumes it when it
+fires, so a review that the router refuses (for example, the agent is off)
+still sets the next review.
+
+The caller data of a review shows why the review runs. `review.reason` is
+`scheduled` (the default interval), `agent_set` (the agent set the time),
+`instructions_changed`, `manual` or `extra_review`. `review.brief` holds the
+brief, and `review.next_review_at` holds the new next review time.
+
+The table `review_next` (migration 1160) keeps the pending next review, so
+a restart keeps its time, reason and brief. A change of another definition
+field does not move it. A change of the intervals keeps an agent-set time
+inside the new bounds, and moves a default time to its base time plus the
+new default. A change to mode `cron`, or reviews off, deletes it.
+
+**Missed flexible reviews.** The missed-run policy of section 12 applies.
+If the app was stopped when the next review was due, the review runs once
+when the app starts, if it is less than 10 minutes late. Otherwise the
+runtime skips it and records the skip. Both ways, the next review is due
+at the start time plus the default interval. After a skip, the brief waits
+for that next review.
+
 **Review prompt.** Each review turn receives the effective review prompt as
 the request text of the invocation. The caller data keeps the schedule data
 and the review reason. The router adds the prompt to each review: from the
