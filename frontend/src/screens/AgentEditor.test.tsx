@@ -280,6 +280,32 @@ describe("agent editor", () => {
     });
   });
 
+  it("sets the flexible review mode and its intervals", async () => {
+    const api = fakeApi((call) =>
+      call.method === "PUT"
+        ? { status: 200, body: makeAgent({ version: 3 }) }
+        : undefined,
+    );
+    renderApp(`/agents/${AGENT_ID}`);
+    const mode = await screen.findByLabelText("Review mode");
+    const low = screen.getByLabelText("Minimum review interval (seconds)");
+    expect(low).toBeDisabled();
+    expect(screen.getByLabelText("Review schedule (cron)")).toBeEnabled();
+    await userEvent.selectOptions(mode, "flexible");
+    expect(low).toBeEnabled();
+    expect(screen.getByLabelText("Review schedule (cron)")).toBeDisabled();
+    await userEvent.clear(low);
+    await userEvent.type(low, "1800");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(putBody(api.calls)).toBeDefined();
+    });
+    const review = putBody(api.calls)?.definition.review;
+    expect(review?.mode).toBe("flexible");
+    expect(review?.min_interval_seconds).toBe(1800);
+    expect(review?.default_interval_seconds).toBe(86400);
+  });
+
   it("sets the review model", async () => {
     const api = fakeApi((call) =>
       call.method === "PUT"

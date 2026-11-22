@@ -310,10 +310,29 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Run scheduled reviews",
     help: "On: the agent gets a review turn on the review schedule. In a review turn, the agent checks its rules, schedules and store files against its instructions. Off: no scheduled reviews. The agent still gets one review turn after a change of its instructions.",
   },
+  "review.mode": {
+    label: "Review mode",
+    help: "cron: the review runs on the cron schedule below. flexible: the next review is due after the default interval from the last review. The agent can move its next review to a time between the minimum and the maximum interval from now, with a brief (a note and data) that the next review receives. Each review sets the next one to the default interval again.",
+  },
   "review.cron": {
     label: "Review schedule (cron)",
-    help: "When the scheduled review runs, as a cron expression in the local time of the app. Five fields: minute, hour, day of month, month, day of week.",
+    help: "When the scheduled review runs in mode cron, as a cron expression in the local time of the app. Five fields: minute, hour, day of month, month, day of week. Mode flexible does not use it.",
     example: "0 4 * * *  (each day at 04:00)",
+  },
+  "review.default_interval_seconds": {
+    label: "Default review interval (seconds)",
+    help: "Mode flexible only. The time from one review to the next when the agent does not set another time. 300 to 2,592,000 (30 days). It must be between the minimum and the maximum interval.",
+    example: "86400  (one day)",
+  },
+  "review.min_interval_seconds": {
+    label: "Minimum review interval (seconds)",
+    help: "Mode flexible only. The earliest time from now to which the agent can move its next review. A shorter request moves to this bound, or fails if the agent asks for that. 300 to 2,592,000.",
+    example: "3600  (one hour)",
+  },
+  "review.max_interval_seconds": {
+    label: "Maximum review interval (seconds)",
+    help: "Mode flexible only. The latest time from now to which the agent can move its next review. A longer request moves to this bound, or fails if the agent asks for that. 300 to 2,592,000.",
+    example: "259200  (three days)",
   },
   "review.prompt": {
     label: "Review prompt",
@@ -361,6 +380,10 @@ export const DEFINITION_OPTIONS = {
     single: "single: fail at once",
     restart: "restart: cancel the current call",
     parallel: "parallel: run both",
+  },
+  "review.mode": {
+    cron: "cron: a fixed cron schedule",
+    flexible: "flexible: a default interval that the agent can move",
   },
   "fallback.mode": {
     last_result: "last_result: the last result",
@@ -850,6 +873,10 @@ export const TERMS = {
   "change.previous": {
     name: "Previous version",
     text: "For an admin change, the app saves the item before the change. Use it to restore the item in HA.",
+  },
+  "review.next": {
+    name: "Next review",
+    text: "When the next review of the agent runs. In mode flexible, the reason says who set the time: default (the last review plus the default interval) or agent (the agent moved it with self.set_next_review). The brief is the note and data that the next review receives.",
   },
   "schedule.kind": {
     name: "Kind",
