@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-22 14:21'
-updated_date: '2026-11-22 15:21'
+updated_date: '2026-11-22 15:27'
 labels:
   - feature
   - frontend
@@ -68,6 +68,8 @@ Review fixes (lead review of task-46):
 - N6, N7: noted here as the lead asked; no code change in this round.
 - N9: a move to @tanstack/react-virtual stays for later.
 Merged impl2 (TASK-42 and the workspace changes); conflicts in styles.css, help.ts and api/queries.ts were additive. mise run check passes.
+
+Second merge of impl2 (task-43 and release 0.3.4): conflicts in inspection/api.py, inspection/component.py (reviews and time_zone options side by side) and styles.css were resolved by keeping both sides. One full check run failed once in app/tests/test_approvals.py::test_cancelled_turn_clears_and_ignores_later_accept (no notify call yet). That test does not touch task-46 code; it passed 3 times alone, and a second full mise run check passed.
 <!-- SECTION:NOTES:END -->
 
 ## Comments
