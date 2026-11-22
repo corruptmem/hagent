@@ -483,8 +483,8 @@ until it expires, and the chat shows it again when the person reopens the
 conversation. The approvals screen lists chat requests too.
 
 **Audit.** The runtime records every call that changes HA, every denied
-call and every `manage` call, also each change. It writes the row before the call runs. If
-the write fails, the call does not run. For `admin` changes, it also saves
+call and every `manage` call, also each change. It writes the row before
+the call runs. If the write fails, the call does not run. For `admin` changes, it also saves
 the previous version of the changed item.
 
 **Extension.** The tool system accepts more tool groups later, for example
