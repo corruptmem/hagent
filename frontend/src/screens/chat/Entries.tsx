@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState, type ReactNode } from "react";
+import { memo, useState, type ReactNode } from "react";
 import { ApiError, api } from "../../api/client";
 import { approvalsQuery, keys } from "../../api/queries";
 import type {
@@ -38,19 +38,19 @@ const RESULT_CUT = [2000, 30] as const;
 const TOOLS_SHOWN = 3;
 
 /** One entry of the timeline: a chat message, a system row or an epoch. */
-export function EntryView({
-  agentId,
-  entry,
-}: {
-  agentId: string;
-  entry: ChatEntry;
-}) {
+function EntryRow({ agentId, entry }: { agentId: string; entry: ChatEntry }) {
   if (entry.type === "epoch") return <EpochRow marker={entry} />;
   if (entry.source === "chat") {
     return <MessageRow agentId={agentId} message={entry} />;
   }
   return <SystemRow agentId={agentId} message={entry} />;
 }
+
+/**
+ * One entry, memoised: a poll or a scroll renders the list again, but an
+ * entry that did not change keeps its parsed Markdown.
+ */
+export const EntryView = memo(EntryRow);
 
 /**
  * A `details` element that renders its content only while it is open.

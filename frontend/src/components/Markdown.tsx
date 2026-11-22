@@ -1,4 +1,10 @@
-import { isValidElement, type ReactElement, type ReactNode } from "react";
+import {
+  Component,
+  isValidElement,
+  useMemo,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import { FENCE, safeUrl } from "./markdownText";
 
 /**
@@ -10,16 +16,118 @@ import { FENCE, safeUrl } from "./markdownText";
  * each text, so raw HTML in a reply shows as text. A link opens only an
  * `http:`, `https:` or `mailto:` address. Any other link shows its text
  * only.
+ *
+ * The input can come from a model or from sandbox code, so each step has
+ * a bound: each inline token has a length limit and stays on one line,
+ * block quotes and lists nest at most `MAX_DEPTH` levels, and a text
+ * longer than `MAX_MARKDOWN` shows as plain text. The parse runs once
+ * for each text. A render error shows the text as plain text.
  */
 export function Markdown({ text }: { text: string }) {
-  return <div className="markdown">{blocks(splitLines(text), "b")}</div>;
+  return (
+    <MarkdownBoundary text={text}>
+      <Rendered text={text} />
+    </MarkdownBoundary>
+  );
 }
 
-const HEADING = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
-const RULE = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/;
-const QUOTE = /^\s{0,3}>\s?/;
-const ITEM = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
-const TABLE_SEP = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
+function Rendered({ text }: { text: string }) {
+  const content = useMemo(
+    () =>
+      text.length > MAX_MARKDOWN ? (
+        <PlainText text={text} />
+      ) : (
+        blocks(splitLines(text), "b", 0)
+      ),
+    [text],
+  );
+  return <div className="markdown">{content}</div>;
+}
+
+function PlainText({ text }: { text: string }) {
+  return <p className="md-plain">{text}</p>;
+}
+
+/** Shows the text as plain text when the Markdown render fails. */
+export class MarkdownBoundary extends Component<
+  { text: string; children: ReactNode },
+  { failed: string | null }
+> {
+  state: { failed: string | null } = { failed: null };
+
+  static getDerivedStateFromError(): { failed: string } {
+    return { failed: "" };
+  }
+
+  static getDerivedStateFromProps(
+    props: { text: string },
+    state: { failed: string | null },
+  ): { failed: string | null } | null {
+    // A new text gets a new try.
+    return state.failed === "" ? { failed: props.text } : null;
+  }
+
+  componentDidUpdate(prev: { text: string }) {
+    if (this.state.failed != null && prev.text !== this.props.text) {
+      this.setState({ failed: null });
+    }
+  }
+
+  render() {
+    if (this.state.failed != null) {
+      return (
+        <div className="markdown">
+          <PlainText text={this.props.text} />
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+/** The deepest nesting of block quotes and lists that is formatted. */
+export const MAX_DEPTH = 12;
+/** A longer text (64 KiB) shows as plain text. */
+export const MAX_MARKDOWN = 64 * 1024;
+/** The longest inline token (emphasis, code span, link label). */
+const MAX_TOKEN = 500;
+
+// Each pattern is linear: no two parts can match the same characters.
+const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*))?$/;
+const QUOTE = /^ {0,3}>[ \t]?/;
+const ITEM = /^([ \t]*)([-*+]|\d{1,9}[.)])[ \t]+(.*)$/;
+
+/** The text of a heading without its closing "#" marks. */
+function headingText(raw: string): string {
+  let end = raw.length;
+  while (end > 0 && /\s/.test(raw[end - 1] ?? "")) end -= 1;
+  let hash = end;
+  while (hash > 0 && raw[hash - 1] === "#") hash -= 1;
+  if (hash < end && (hash === 0 || /\s/.test(raw[hash - 1] ?? ""))) {
+    end = hash;
+  }
+  return raw.slice(0, end).trim();
+}
+
+/** True for a thematic break: three or more "-", "*" or "_". */
+function isRule(line: string): boolean {
+  if (leading(line) > 3) return false;
+  const marks = line.replace(/[ \t]/g, "");
+  if (marks.length < 3) return false;
+  const mark = marks[0] ?? "";
+  if (!"-*_".includes(mark)) return false;
+  for (const ch of marks) if (ch !== mark) return false;
+  return true;
+}
+
+/** True for the line below a table header, for example "|---|:-:|". */
+function isTableSep(line: string): boolean {
+  if (!line.includes("-")) return false;
+  for (const ch of line) {
+    if (!" \t|:-".includes(ch)) return false;
+  }
+  return line.includes("|") || /^[ \t]*:?-+:?[ \t]*$/.test(line);
+}
 
 function splitLines(text: string): string[] {
   return text.replace(/\r\n?/g, "\n").split("\n");
@@ -32,7 +140,7 @@ function isBlank(line: string): boolean {
 function isTableStart(lines: string[], i: number): boolean {
   const line = lines[i] ?? "";
   const next = lines[i + 1];
-  return line.includes("|") && next != null && TABLE_SEP.test(next);
+  return line.includes("|") && next != null && isTableSep(next);
 }
 
 /** True when the line starts a block other than a paragraph. */
@@ -41,14 +149,14 @@ function startsBlock(lines: string[], i: number): boolean {
   return (
     FENCE.test(line) ||
     HEADING.test(line) ||
-    RULE.test(line) ||
+    isRule(line) ||
     QUOTE.test(line) ||
     ITEM.test(line) ||
     isTableStart(lines, i)
   );
 }
 
-function blocks(lines: string[], prefix: string): ReactNode[] {
+function blocks(lines: string[], prefix: string, depth: number): ReactNode[] {
   const out: ReactNode[] = [];
   let i = 0;
   while (i < lines.length) {
@@ -91,7 +199,7 @@ function blocks(lines: string[], prefix: string): ReactNode[] {
       // The chat sits below the page and tab headings, so a reply heading
       // starts at level 3.
       const level = Math.min(6, (heading[1] ?? "#").length + 2);
-      const content = inline(heading[2] ?? "", key);
+      const content = inline(headingText(heading[2] ?? ""), key);
       out.push(
         level === 3 ? (
           <h3 key={key}>{content}</h3>
@@ -106,7 +214,7 @@ function blocks(lines: string[], prefix: string): ReactNode[] {
       i += 1;
       continue;
     }
-    if (RULE.test(line)) {
+    if (isRule(line)) {
       out.push(<hr key={key} />);
       i += 1;
       continue;
@@ -117,11 +225,19 @@ function blocks(lines: string[], prefix: string): ReactNode[] {
         body.push((lines[i] ?? "").replace(QUOTE, ""));
         i += 1;
       }
-      out.push(<blockquote key={key}>{blocks(body, `${key}q`)}</blockquote>);
+      out.push(
+        <blockquote key={key}>
+          {depth + 1 < MAX_DEPTH ? (
+            blocks(body, `${key}q`, depth + 1)
+          ) : (
+            <PlainText text={body.join("\n")} />
+          )}
+        </blockquote>,
+      );
       continue;
     }
     if (ITEM.test(line)) {
-      const [node, next] = list(lines, i, key);
+      const [node, next] = list(lines, i, key, depth);
       out.push(node);
       i = next;
       continue;
@@ -158,6 +274,7 @@ function list(
   lines: string[],
   start: number,
   key: string,
+  depth: number,
 ): [ReactNode, number] {
   const first = ITEM.exec(lines[start] ?? "");
   const indent = (first?.[1] ?? "").length;
@@ -203,7 +320,10 @@ function list(
   }
   const children = items.map((body, n) => {
     const itemKey = `${key}i${String(n)}`;
-    const content = blocks(body, itemKey);
+    const content =
+      depth + 1 < MAX_DEPTH
+        ? blocks(body, itemKey, depth + 1)
+        : [<PlainText key="t" text={body.join("\n")} />];
     // A tight item shows its text without a paragraph.
     const shown = loose
       ? content
@@ -293,13 +413,34 @@ function table(
 }
 
 const ESCAPABLE = "\\`*_{}[]()#+-.!|~<>";
-const LINK = /^\[([^\]\n]+)\]\(\s*<?([^\s<>()]+)>?(?:\s+"[^"]*")?\s*\)/;
-const AUTOLINK = /^<((?:https?:\/\/|mailto:)[^\s<>]+)>/i;
-const BARE_URL = /^https?:\/\/[^\s<>]*[^\s<>.,;:!?'")\]]/i;
+const LINK =
+  /\[([^\]\n]{1,300})\]\([ \t]*<?([^\s<>()]{1,2000})>?(?:[ \t]+"[^"\n]{0,300}")?[ \t]*\)/y;
+const AUTOLINK = /<((?:https?:\/\/|mailto:)[^\s<>]{1,2000})>/iy;
+const BARE_URL = /https?:\/\/[^\s<>]{0,2000}[^\s<>.,;:!?'")\]]/iy;
+const ENTITY = /&(lt|gt|amp|quot|apos|#39);/y;
+const ENTITIES: Record<string, string> = {
+  lt: "<",
+  gt: ">",
+  amp: "&",
+  quot: '"',
+  apos: "'",
+  "#39": "'",
+};
 
-/** The inline content of one line or cell. */
+/** Match a sticky pattern at `i`, or null. */
+function at(pattern: RegExp, text: string, i: number): RegExpExecArray | null {
+  pattern.lastIndex = i;
+  return pattern.exec(text);
+}
+
+/**
+ * The inline content of one line or cell. It scans the line once. Each
+ * token search looks at most `MAX_TOKEN` characters ahead, and a failed
+ * search to the end of the line is not repeated.
+ */
 function inline(text: string, key: string): ReactNode[] {
   const out: ReactNode[] = [];
+  const noCloser = new Map<string, number>();
   let plain = "";
   let i = 0;
   const flush = () => {
@@ -311,85 +452,74 @@ function inline(text: string, key: string): ReactNode[] {
     out.push(node);
   };
   const next = () => `${key}.${String(out.length)}`;
+  const link = (href: string, label: ReactNode) => (
+    <a key={next()} href={href} target="_blank" rel="noopener noreferrer">
+      {label}
+    </a>
+  );
   while (i < text.length) {
     const ch = text[i] ?? "";
-    const rest = text.slice(i);
     if (ch === "\\" && ESCAPABLE.includes(text[i + 1] ?? " ")) {
       plain += text[i + 1] ?? "";
       i += 2;
       continue;
     }
-    if (ch === "`") {
-      const run = /^`+/.exec(rest)?.[0] ?? "`";
-      const end = text.indexOf(run, i + run.length);
-      if (end > i) {
-        const code = text.slice(i + run.length, end);
-        push(<code key={next()}>{code.trim() || code}</code>);
-        i = end + run.length;
+    if (ch === "&") {
+      const entity = at(ENTITY, text, i);
+      if (entity) {
+        plain += ENTITIES[entity[1] ?? ""] ?? entity[0];
+        i += entity[0].length;
         continue;
       }
-      plain += run;
-      i += run.length;
+    }
+    if (ch === "`") {
+      let run = 1;
+      while (text[i + run] === "`") run += 1;
+      const mark = "`".repeat(run);
+      const end = closer(text, mark, i + run, noCloser, () => true);
+      if (end > 0) {
+        const code = text.slice(i + run, end);
+        push(<code key={next()}>{code.trim() || code}</code>);
+        i = end + run;
+        continue;
+      }
+      plain += mark;
+      i += run;
       continue;
     }
     if (ch === "[") {
-      const link = LINK.exec(rest);
-      if (link) {
-        const label = inline(link[1] ?? "", next());
-        const url = link[2] ?? "";
+      const found = at(LINK, text, i);
+      if (found) {
+        const label = inline(found[1] ?? "", next());
+        const url = found[2] ?? "";
         push(
-          safeUrl(url) ? (
-            <a
-              key={next()}
-              href={url}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              {label}
-            </a>
-          ) : (
-            <span key={next()}>{label}</span>
-          ),
+          safeUrl(url) ? link(url, label) : <span key={next()}>{label}</span>,
         );
-        i += link[0].length;
+        i += found[0].length;
         continue;
       }
     }
     if (ch === "<") {
-      const auto = AUTOLINK.exec(rest);
+      const auto = at(AUTOLINK, text, i);
       if (auto?.[1] && safeUrl(auto[1])) {
-        push(
-          <a
-            key={next()}
-            href={auto[1]}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            {auto[1]}
-          </a>,
-        );
+        push(link(auto[1], auto[1]));
         i += auto[0].length;
         continue;
       }
     }
-    if ((ch === "h" || ch === "H") && !/\w/.test(text[i - 1] ?? "")) {
-      const bare = BARE_URL.exec(rest);
+    if (
+      (ch === "h" || ch === "H") &&
+      !/\w/.test(text[i - 1] ?? "") &&
+      text.slice(i, i + 4).toLowerCase() === "http"
+    ) {
+      const bare = at(BARE_URL, text, i);
       if (bare && safeUrl(bare[0])) {
-        push(
-          <a
-            key={next()}
-            href={bare[0]}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            {bare[0]}
-          </a>,
-        );
+        push(link(bare[0], bare[0]));
         i += bare[0].length;
         continue;
       }
     }
-    const emphasis = delimited(text, i);
+    const emphasis = delimited(text, i, noCloser);
     if (emphasis) {
       const [kind, inner, length] = emphasis;
       const children = inline(inner, next());
@@ -413,12 +543,38 @@ function inline(text: string, key: string): ReactNode[] {
 }
 
 /**
+ * The position of the first valid `mark` after `from`, within
+ * `MAX_TOKEN` characters, or -1. When a search reaches the end of the
+ * line, `noCloser` remembers it, so a later start of the same mark does
+ * not search again.
+ */
+function closer(
+  text: string,
+  mark: string,
+  from: number,
+  noCloser: Map<string, number>,
+  valid: (end: number) => boolean,
+): number {
+  const known = noCloser.get(mark);
+  if (known !== undefined && from >= known) return -1;
+  const limit = from + MAX_TOKEN;
+  let end = text.indexOf(mark, from);
+  while (end >= 0 && end <= limit) {
+    if (valid(end)) return end;
+    end = text.indexOf(mark, end + 1);
+  }
+  if (end < 0) noCloser.set(mark, Math.min(known ?? from, from));
+  return -1;
+}
+
+/**
  * The emphasis that starts at `i`: its kind, its inner text and its whole
  * length, or null. An underscore inside a word (snake_case) is text.
  */
 function delimited(
   text: string,
   i: number,
+  noCloser: Map<string, number>,
 ): ["strong" | "em" | "del", string, number] | null {
   for (const [mark, kind] of [
     ["**", "strong"],
@@ -432,17 +588,14 @@ function delimited(
     const first = text[start] ?? "";
     if (first === "" || /\s/.test(first)) continue;
     if (mark[0] === "_" && /\w/.test(text[i - 1] ?? "")) continue;
-    let end = text.indexOf(mark, start + 1);
-    while (end > 0) {
-      const before = text[end - 1] ?? "";
-      const after = text[end + mark.length] ?? "";
-      const okBefore = !/\s/.test(before);
+    const end = closer(text, mark, start + 1, noCloser, (pos) => {
+      const before = text[pos - 1] ?? "";
+      const after = text[pos + mark.length] ?? "";
       const okAfter = mark[0] !== "_" || !/\w/.test(after);
       // A single mark must not be the start of a double mark.
       const single = mark.length === 1 && after === mark;
-      if (okBefore && okAfter && !single) break;
-      end = text.indexOf(mark, end + 1);
-    }
+      return !/\s/.test(before) && okAfter && !single;
+    });
     if (end > start) {
       return [kind, text.slice(start, end), end + mark.length - i];
     }
