@@ -150,7 +150,7 @@ every default value.
 | `sandbox.cpu_seconds` | integer or `null` | `null` | 1 to 600. The CPU time of each sandbox process. |
 | `sandbox.wall_seconds` | integer or `null` | `null` | 1 to 600. The clock time of one sandbox run. |
 | `sandbox.memory_mb` | integer or `null` | `null` | 256 to 8192. The address space of each sandbox process in MiB. |
-| `sandbox.processes` | integer or `null` | `null` | 1 to 64. The processes of the workspace at one time. |
+| `sandbox.processes` | integer or `null` | `null` | 1 to 64. The processes (and threads) of the code at one time. The app adds 2 for bwrap itself. |
 | `sandbox.run_memory_mb` | integer or `null` | `null` | 256 to 32,768. The memory of all processes of one run in MiB. The app lowers the process limit until `memory_mb` times processes fits. |
 | `sandbox.output_kb` | integer or `null` | `null` | 1 to 1024. The output of stdout and of stderr that the app reads, in KiB. |
 | `sandbox.runs_per_turn` | integer or `null` | `null` | 1 to 20. The sandbox runs in one agent turn. The `sandbox_limits` setting, or else the built-in default, is a ceiling for each `sandbox` value: a definition value can only lower it. `null` uses the ceiling (see "Code sandbox"). |
@@ -1115,13 +1115,18 @@ deletes files (`workspace.delete` or `workspace.clear`). The changed-file
 lists hold at most 200 entries each. A name that is not UTF-8 shows its
 bytes as `\xNN` escapes.
 
-Disk use: a file counts for the quota with its size or its disk blocks,
-whichever is larger. The seccomp filter refuses `fallocate` with a mode
+Disk use: each entry (also a folder or a symlink, and the workspace folder
+itself) counts for the quota with its size or its disk blocks, whichever
+is larger. The seccomp filter refuses `fallocate` with a mode
 other than 0. A file that the code deletes while it holds it open takes
 space that no count sees. Its bound is the file size limit (the free
 quota, at most 64 MiB) times 64 open files times the processes. The disk
-guard checks the free space of the data folder about every 0.5 s and stops
-the run below `sandbox_min_free_disk_mb`.
+guard checks the free space of the data folder every 0.1 s and stops the
+run below `sandbox_min_free_disk_mb`. The code can pass the floor by
+about the write rate of the medium times 0.1 to 0.4 s before the kill
+(see design section 19.1 for measured values). `/dev` is read-only, and
+`memfd_create` fails, because both would hold memory outside the memory
+limits.
 
 ## HA catalogue
 

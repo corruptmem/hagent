@@ -80,11 +80,14 @@ _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
 def disk_size(info: os.stat_result) -> int:
-    """The quota size of a regular file: the apparent size or the disk
-    blocks, whichever is larger.
+    """The quota size of an entry: the apparent size or the disk blocks,
+    whichever is larger.
 
     ``fallocate`` with ``FALLOC_FL_KEEP_SIZE`` takes blocks and leaves the
-    size at 0, so the size alone is not enough (review-36 H1).
+    size at 0, so the size alone is not enough (review-36 H1). Every entry
+    kind counts: a folder keeps its blocks after its entries are deleted,
+    and a symlink or an extended attribute can take blocks too (review-36b
+    H1-a). The quota therefore counts the workspace folder itself too.
     """
     return max(info.st_size, info.st_blocks * 512)
 
@@ -479,14 +482,13 @@ class AgentWorkspace:
         The walk stops when the count passes ``stop_after``, so that its
         cost has a limit.
         """
-        used = 0
+        used = self._root_size()
         entries = 0
         walk = self._walk(clean=clean)
         try:
             for _, info in walk:
                 entries += 1
-                if stat.S_ISREG(info.st_mode):
-                    used += disk_size(info)
+                used += disk_size(info)
                 if stop_after is not None and entries > stop_after:
                     break
         finally:
@@ -495,6 +497,13 @@ class AgentWorkspace:
 
     def _usage(self) -> int:
         return self._scan()[0]
+
+    def _root_size(self) -> int:
+        """The quota size of the workspace folder itself, or 0 if missing."""
+        try:
+            return disk_size(os.lstat(self.root))
+        except FileNotFoundError:
+            return 0
 
     def _existing_size(self, dir_fd: int, name: str) -> int | None:
         """The size of the entry that a write replaces, or ``None`` if none."""
@@ -630,11 +639,10 @@ class AgentWorkspace:
 
     def _list_sync(self) -> dict[str, Any]:
         entries: list[FileInfo] = []
-        used = 0
+        used = self._root_size()
         total = 0
         for path, info in self._walk():
-            if stat.S_ISREG(info.st_mode):
-                used += disk_size(info)
+            used += disk_size(info)
             total += 1
             if len(entries) < MAX_LIST_ENTRIES:
                 kind = _kind(info.st_mode)

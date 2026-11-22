@@ -141,7 +141,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "sandbox.processes": {
     label: "Processes",
-    help: "The most processes of one workspace at a time, 1 to 64. The app lowers this value until memory per process times processes fits in the memory per run. A fork after the limit fails. The value of the settings is a ceiling: a value here can only lower it. Empty: the default sandbox limit of the settings.",
+    help: "The most processes and threads of the code at a time, 1 to 64. The app lowers this value until memory per process times processes fits in the memory per run (with the defaults: 4096 / 1024 = 4). The two processes of the sandbox program do not count. A fork after the limit fails. The value of the settings is a ceiling: a value here can only lower it. Empty: the default sandbox limit of the settings.",
   },
   "sandbox.run_memory_mb": {
     label: "Memory per run (MiB)",
@@ -395,7 +395,7 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   },
   "sandbox_limits.processes": {
     label: "Default processes",
-    help: "The most processes of one workspace at a time, 1 to 64. The app lowers this value until memory per process times processes fits in the memory per run. A fork after the limit fails. It is also the ceiling for the value in an agent definition. Empty: 8.",
+    help: "The most processes and threads of the code at a time, 1 to 64. The app lowers this value until memory per process times processes fits in the memory per run (with the defaults: 4096 / 1024 = 4). The two processes of the sandbox program do not count. A fork after the limit fails. It is also the ceiling for the value in an agent definition. Empty: 8.",
   },
   "sandbox_limits.run_memory_mb": {
     label: "Default memory per run (MiB)",
@@ -411,7 +411,7 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   },
   sandbox_min_free_disk_mb: {
     label: "Least free disk space (MiB)",
-    help: "A sandbox run does not start, and a running one stops, when the data folder has less free space than this, 100 to 1,000,000. It protects HA from a full disk: a file that code deletes while it holds it open takes space that the workspace quota cannot see. Empty: 1,024.",
+    help: "A sandbox run does not start, and a running one stops, when the data folder has less free space than this, 100 to 1,000,000. It protects HA from a full disk: a file that code deletes while it holds it open takes space that the workspace quota cannot see. The app checks the free space every 0.1 s, so very fast storage can pass the floor by some hundred MiB; set a larger value there. Empty: 1,024.",
   },
   tool_result_retention_days: {
     label: "Default retention of result files (days)",

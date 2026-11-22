@@ -555,7 +555,8 @@ async def test_full_quota_falls_back_to_the_cut_result_and_says_so(
     assert h.workspaces is not None
     workspace = h.workspaces.for_agent(agent)
     # The harness quota is 1 MiB. Fill all but 1000 bytes.
-    await workspace.write_bytes("filler.bin", b"0" * (workspace.quota_bytes - 1_000))
+    # Room for the folder blocks that the quota counts too (review-36b).
+    await workspace.write_bytes("filler.bin", b"0" * (workspace.quota_bytes - 12_000))
     serve(h, {"text": "x" * 20_000})
     summary = Script(default=text("never"))
     chat = Script(replies=[read_call(agent), text("done")])

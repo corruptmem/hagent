@@ -22,7 +22,10 @@ from hagent_app.sandbox.launcher import ROOTFS, Limits, Runtime, run
 from hagent_app.sandbox.service import PROBE_DIR, UID_BASE, Sandbox
 
 _SCIENCE = (
-    "import numpy, pandas, scipy.optimize\n"
+    "import ctypes, numpy, pandas, scipy.optimize\n"
+    # A ctypes callback: libffi works without memfd_create.
+    "cb = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int)(lambda v: v + 1)\n"
+    "assert cb(1) == 2\n"
     "df = pandas.DataFrame({'a': [1, 2, 3]})\n"
     "x = scipy.optimize.minimize(lambda v: (v[0] - 2) ** 2, [0]).x[0]\n"
     "print('science', numpy.__version__, pandas.__version__, int(df.a.sum()), "
@@ -56,7 +59,10 @@ async def report(data_dir: Path, rootfs: Path) -> dict[str, Any]:
         code=_SCIENCE,
     )
     out["science"] = {
-        "ok": science.exit_code == 0 and b"science" in science.stdout,
+        # No stderr: the keyctl line is gone (review-36b M3-a).
+        "ok": science.exit_code == 0
+        and b"science" in science.stdout
+        and not science.stderr,
         "detail": (science.stdout or science.stderr).decode(errors="replace")[-300:],
         "seconds": round(science.seconds, 3),
     }

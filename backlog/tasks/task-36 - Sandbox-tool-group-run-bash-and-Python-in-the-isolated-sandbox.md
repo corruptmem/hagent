@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-22 03:28'
-updated_date: '2026-11-22 05:29'
+updated_date: '2026-11-22 05:55'
 labels:
   - feature
 dependencies:
@@ -84,6 +84,15 @@ Review-36 fixes (commit f256078):
 - N1: prefix also refuses bpf, perf_event_open, userfaultfd, modify_ldt, kexec_*, open_by_handle_at, fanotify_init, fsopen/fsconfig/fsmount/fspick/open_tree/move_mount, mount_setattr. N2: SHA-256 test of the whole filter. N3: smoke prints the package versions (not pinned). N4: sandbox walk opens each folder with O_NOFOLLOW relative to its parent (scandir on the descriptor). N5: limit holds only signal/app limits; memory/processes/file_size from error text go to limit_hint. N6: give_to clears setuid/setgid/sticky/group/other bits before and after each run (root test). N7: UID range 200001-299999 in DOCS and design; a warning when a run takes over a folder of another sandbox UID.
 - Other tests adapted to block counting (test_workspace, test_tool_results quota test).
 - Validation: mise run check passed (1680 app tests, 4 root-only skips; integration 43+10; frontend 202). Root-mode sandbox tests under sudo: 59/59. mise run smoke-app passed (modes, versions, 18 isolation checks, pandas run).
+
+Review-36b fixes (commits 1907568, e7beff2):
+- H1-a: every entry kind (folders, symlinks, other) and the workspace folder itself count with max(st_size, st_blocks*512) in the sandbox service and in workspace/files.py; the entry limit stays. Test test_folder_blocks_count_for_the_quota (400 folders filled with long names and emptied -> workspace_quota); it needs a disk-backed file system and skips on tmpfs with a reason. Passed on ext4 (pytest --basetemp on ext4, and the root-mode run in /var/tmp). Tests that compared exact byte counts now use the block-based helper.
+- Disk guard: statvfs every 0.1 s (was 0.5 s); the workspace walk stays at 0.5 s. Measured in the app image on a 3 GiB tmpfs /data (memory speed, worst case), writers to O_TMPFILE files: 3 writers -> limit disk_space after 0.41 s, lowest free 865 MiB (158 MiB past the 1024 MiB floor); 5 writers -> limit disk_space after 0.40 s, but free space reached 0 (about 5 GB/s). Bound: write rate x 0.1-0.4 s. HA OS keeps /data on ext4 (eMMC/SD/SSD), which is much slower. Documented in design 19.1, api.md and the help text (set a larger floor on fast storage). I skipped the loop-ext4 measurement on lead instruction.
+- M1-a: --remount-ro /dev after the /dev/shm tmpfs; seccomp refuses memfd_create (x86_64 319, aarch64 279) and memfd_secret (447). ctypes callbacks still work (test, and the science run in the image now makes one). Isolation checks memfd (EPERM) and dev_read_only (EROFS), in tests and in the image.
+- M1-b: --nproc is processes + 2 (bwrap uses 2). Help text names the effective default (4096 / 1024 = 4).
+- M3-a: the launcher removes the exact first line 'Joined session keyring: N' from stderr and from stderr_bytes; unit test; the image science run requires empty stderr.
+- Note: design 19.1 says that the sandbox needs a reaping PID 1 (s6).
+- Validation: mise run check passed (1684 app tests, 5 skips: root-only and tmpfs); root-mode sandbox tests under sudo on ext4: 64/64; mise run smoke-app passed (44 PASS lines, including modes, memfd, dev_read_only and the science run).
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
