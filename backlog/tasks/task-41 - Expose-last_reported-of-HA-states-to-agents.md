@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-22 12:52'
-updated_date: '2026-11-22 13:08'
+updated_date: '2026-11-22 13:09'
 labels:
   - feature
 dependencies: []
@@ -53,6 +53,16 @@ AC1 stays unchecked: the cache handles state_reported events (tests), but live H
 
 Validation: mise run check passed (1744 app tests passed, 5 skipped; integration tests, mypy and frontend checks passed). New tests: test_state_cache.py (load, default, report_event, ordering, held reports, no subscribe, refresh, refresh interval), test_tool_executor.py::test_read_tools_return_last_reported, test_rule_templates.py::test_templates_read_last_reported, test_rule_render_pool.py (worker), test_router_test_api.py::test_the_prompt_shows_the_input_times, test_scheduler.py::test_a_report_with_the_same_value_triggers_no_subscription.
 <!-- SECTION:NOTES:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+author: @claude
+created: 2026-11-22 13:09
+---
+Proposed follow-ups (not created). 1: Forward state_reported events through the integration link, coalesced per entity. HA Core lets the integration listen with an event filter. This is the only way to meet AC1 with live events; StateCache.report_event is the seam for it. 2: Backtest trials build TurnInput without input_times. Trial prompts then lack the Input times line that live prompts have. Pass the recorded times to close this small gap.
+---
+<!-- COMMENTS:END -->
 
 ## Final Summary
 
