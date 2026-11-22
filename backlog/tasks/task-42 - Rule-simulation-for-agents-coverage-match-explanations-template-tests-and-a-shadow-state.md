@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-22 14:09'
-updated_date: '2026-11-22 14:44'
+updated_date: '2026-11-22 14:58'
 labels:
   - feature
 dependencies: []
@@ -63,6 +63,18 @@ Validation: mise run check passed after git merge impl2 (lint ok, 1803 app tests
 - AC4: test_a_promoted_shadow_rule_answers, shadow figures in rule_stats and memory.rule_stats (first shadow test), test_a_spent_budget_stops_decision_shadow_runs, test_a_template_shadow_run_ignores_a_spent_budget; frontend Rules.test.tsx 'shows shadow figures, shadow runs and backtest coverage' and 'puts an active rule in shadow'; test_tool_executor.py CASES for self.set_rule_state.
 - AC5: test_rule_stats_without_a_rule_reports_coverage; coverage route in the API test; frontend 'shows the rule coverage of the agent'.
 - AC6: design 10.1, 10.4, 10.7 and new 10.9; docs/api.md (state route, backtest fields, shadow-runs and coverage routes; test_api_doc passes); tool descriptions; app/README.md. No-HA-write checks: commands_of('call_service') == [] in the shadow, python shadow, template test and foreign-invocation tests; migration test test_1150_keeps_rules_versions_and_stats_and_allows_shadow.
+
+Review fixes (commit fd2145a), each with a test in app/tests/test_rule_simulation.py unless named:
+- M1: records.purge deletes shadow runs older than the record cutoff (purge now returns three counts). insert_shadow_run caps rule_result, agent_result and writes at 4,000 characters and keeps the newest 500 rows of each rule version. delete_agent deletes the shadow runs of the agent. Test: test_shadow_runs_are_purged_capped_and_go_with_the_agent.
+- M2: the match renders first. The budget check runs in the new after_match hook of DryRunEvaluator.evaluate, so only a matched case can record budget. A cancel before the match records nothing. Tests: test_a_spent_budget_records_nothing_without_a_match, test_a_cancel_before_the_match_records_nothing, test_stop_cancels_running_shadow_runs (now waits for the decision request).
+- L1: design 10.7 and docs/api.md list the state changes: each state to shadow or off; shadow or off to active; draft to active by the agent only. No per-version tracking.
+- L2: each run reads the rule again and skips it when it is no longer shadow or has a new current version. Test: test_a_rule_changed_during_the_turn_gets_no_shadow_run.
+- L3: backtests, shadow runs and template tests render under the pool owner '<agent ID>:sim'. At most 2 python shadow runs run at a time (a semaphore in ShadowRunner). Test: test_shadow_renders_use_their_own_pool_owner.
+- L4: set_state refuses an 11th shadow rule with too_many_shadow_rules (409 in the API). Tests: test_an_eleventh_shadow_rule_is_refused, and the API test.
+- L5: manage.set_agent_item_enabled takes rule_state (active, shadow or off) for a rule; the change action is rule.shadow for shadow. AgentStateStores.set_rule_state publishes the rules event 'updated', for the self and manage paths. Tests: test_manage_changes.py::test_manage_sets_a_rule_to_shadow, test_the_self_tool_publishes_a_rule_change.
+- N4: a template test with an invocation_id filters the recorded inputs through the current scope. Test: test_test_template_filters_recorded_inputs_by_the_scope.
+- N1, N2, N3 and N5 of the review stay as they are, as the lead asked.
+Validation: git merge impl2 (up to date), mise run check passed: lint ok, 1812 app tests passed and 5 skipped, integration 43 + 10 passed, frontend 219 passed.
 <!-- SECTION:NOTES:END -->
 
 ## Comments
