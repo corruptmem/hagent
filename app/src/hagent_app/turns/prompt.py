@@ -275,6 +275,10 @@ class PromptBuilder:
         }
         if turn.conversation_id:
             input_data["conversation_id"] = turn.conversation_id
+        if turn.input_times:
+            input_data["input_times"] = {
+                k: dict(v) for k, v in turn.input_times.items()
+            }
         user = [
             await self._recall(ctx, turn),
             _invocation(input_data, list(requests)),
@@ -436,6 +440,8 @@ def _invocation(input_data: Mapping[str, Any], requests: list[MainFileRequest]) 
     if "conversation_id" in input_data:
         lines.append(f"Conversation: {input_data['conversation_id']}")
     lines.append("Inputs: " + dumps(input_data["inputs"]))
+    if input_data.get("input_times"):
+        lines.append("Input times: " + dumps(input_data["input_times"]))
     data = dict(input_data["data"])
     text = data.pop("text", None)
     if isinstance(text, str):

@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from hagent_app.agents import AgentsComponent
 from hagent_app.approvals import ApprovalsComponent
 from hagent_app.config import Config
-from hagent_app.ha import HAClient, StateCache
+from hagent_app.ha import HAClient, StateCache, StatesConfig
 from hagent_app.ha_catalog import CatalogComponent
 from hagent_app.http import HttpServer
 from hagent_app.ingress import IngressGuard, UiComponent
@@ -304,7 +304,8 @@ class App:
         db = await Database.open(self.config.database_path)
         installation_id = await db.run(_installation_id)
         ha = self._client or HAClient(self.config.ha_url, self.config.ha_token)
-        states = StateCache(ha)
+        states_config = self.config.section("states", StatesConfig)
+        states = StateCache(ha, states_config.report_refresh_seconds)
         await states.start()
         await ha.start()
         self.ctx = AppContext(self.config, db, ha, states, installation_id)

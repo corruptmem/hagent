@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 
@@ -28,7 +28,7 @@ from hagent_app.rules.templates import (
 )
 
 NOW = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
-SENSOR_STATES = [State(f"sensor.s{i}", "1", {}, NOW, NOW, {}) for i in range(300)]
+SENSOR_STATES = [State(f"sensor.s{i}", "1", {}, NOW, NOW, {}, NOW) for i in range(300)]
 SENSORS = ScopedStates.build(SENSOR_STATES, lambda _e: True)
 S = "{% set s = 'a' * 250000 %}"
 # A regular expression that backtracks: about 2**30 steps in one C call.
@@ -182,16 +182,29 @@ def test_the_scope_fingerprint_follows_the_visible_ids() -> None:
 
 async def test_the_worker_renders_with_the_scoped_view(pool: RenderPool) -> None:
     view = ScopedStates.build(
-        [State("sensor.a", "5", {"unit_of_measurement": "W"}, NOW, NOW, {})],
+        [
+            State(
+                "sensor.a",
+                "5",
+                {"unit_of_measurement": "W"},
+                NOW,
+                NOW,
+                {},
+                NOW + timedelta(minutes=7),
+            )
+        ],
         lambda _e: True,
     )
     engine = TemplateEngine(view, TemplateClock(), pool=pool)
     text = await engine.render(
         "{{ states('sensor.a', with_unit=True) }} {{ inputs.x }} "
-        "{{ states.sensor.a.last_changed.year }} {{ states('sensor.b') }}",
+        "{{ states.sensor.a.last_changed.year }} {{ states('sensor.b') }} "
+        "{{ (states.sensor.a.last_reported - states.sensor.a.last_updated)"
+        ".total_seconds() | int }}",
         {"inputs": {"x": 2}},
     )
-    assert text == "5 W 2 2026 unknown"
+    # last_reported crosses the process boundary (task-41).
+    assert text == "5 W 2 2026 unknown 420"
     # The second render reuses the worker and its copy of the view.
     assert await engine.render("{{ states('sensor.a') }}", {}) == "5"
     assert pool.started == 1

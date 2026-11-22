@@ -7,6 +7,7 @@ cache for the turn.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -170,6 +171,34 @@ async def test_test_invocation_plans_calls_and_never_reaches_ha(env: Env) -> Non
     assert row is not None
     assert row["dry_run"] is True
     assert row["source"] == "test"
+
+
+async def test_the_prompt_shows_the_input_times(env: Env) -> None:
+    """Task-41: the agent sees when each input last changed and last reported."""
+    temp = "sensor.lounge_temp"
+    agent = await env.h.agent(inputs={"entities": [temp]})
+    before = env.h.states.get(temp)
+    assert before is not None
+    await asyncio.sleep(0.01)
+    # The same value again: HA moves only last_reported.
+    await env.h.ha.set_state(temp, before.state, dict(before.attributes))
+    await env.h.states.refresh_reported()
+    after = env.h.states.get(temp)
+    assert after is not None
+    assert after.last_reported > before.last_reported
+    env.chat.default = text("ok")
+    status, body = await env.post(agent.id, {})
+    assert status == 200, body
+    invocation = env.chat.calls[0].user_prompt.split("# Invocation")[1]
+    # The inputs keep their plain values, for rules and backtests.
+    assert f'Inputs: {{"{temp}":"{before.state}"}}' in invocation
+    times = {
+        temp: {
+            "last_changed": before.last_changed.isoformat(),
+            "last_reported": after.last_reported.isoformat(),
+        }
+    }
+    assert "Input times: " + json.dumps(times, separators=(",", ":")) in invocation
 
 
 async def test_test_invocation_of_a_draft_definition(env: Env) -> None:

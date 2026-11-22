@@ -91,6 +91,7 @@ def state_data(view: StateView, entity_id: str) -> dict[str, Any] | None:
         "attributes": _json_value(dict(state.attributes)),
         "last_changed": state.last_changed.isoformat(),
         "last_updated": state.last_updated.isoformat(),
+        "last_reported": state.last_reported.isoformat(),
     }
 
 
