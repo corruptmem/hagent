@@ -90,8 +90,10 @@ These checks use the `type` values `store_not_found`,
 
 ## Agent definition
 
-The definition holds the fields of design section 7.1. The app rejects
-unknown fields. The types are strict: for example, the app rejects the text
+The definition holds the fields of design section 7.1. The definition is
+the **core** of the agent: the part that the user owns and the agent cannot
+change through any tool (ADR 2026-11-22). The agent owns its **pipeline**
+apart from it (see "Pipeline"). The app rejects unknown fields. The types are strict: for example, the app rejects the text
 `"0.5"` where it expects a number.
 
 `GET api/agents/schema` returns the JSON schema of the definition. The UI can
@@ -101,12 +103,16 @@ every default value.
 | Field | Type | Default | Rules |
 |---|---|---|---|
 | `name` | text | (needed) | 1 to 64 characters. Unique among live agents. |
-| `instructions` | text | (needed) | 1 to 100,000 characters. |
-| `models.chat` | model | (needed) | |
-| `models.decision` | decision model or `null` | `null` | No `reasoning_effort`. |
+| `instructions` | text | (needed) | 1 to 100,000 characters. The fallback instructions. |
+| `models.chat` | model | (needed) | The **fallback model**: the model of each agent turn. |
 | `models.summary` | model or `null` | `null` | `null` means: use `models.chat`, with its `reasoning_effort`. |
-| `models.review` | model or `null` | `null` | The model for review turns. `null` means: use `models.chat`, with its `reasoning_effort`. |
 | `models.cache_lifetime` | cache lifetime or `null` | `null` | The prompt cache lifetime of the chat model. `null` uses `default_cache_lifetime` of the settings where the model supports it, else the provider default. A save refuses a lifetime that the lifetime table does not list for `models.chat` (see "Cache lifetimes"). |
+| `skills` | list of skill references | `[]` | The fallback skills. At most 50. A **skill reference** is `{"name": "<skill name>", "version": <integer> or null}`. The name has lower-case letters, digits and hyphens, at most 64 characters. `null` means the latest version. Each name at most once. The skill library (task-51.2) loads them. |
+| `guardrails.models` | list of allowed models | `[]` | The **model allowlist**: the models that handlers of the pipeline may use. At most 50. An **allowed model** is `{"provider", "model", "max_input_usd_per_mtok", "max_output_usd_per_mtok"}`. The price limits are USD for one million tokens, 0 to 10,000, or `null` for no limit. Each provider and model at most once. The fallback model and the summary model are always allowed. |
+| `guardrails.max_chain_depth` | integer | 10 | 1 to 50. The most handlers that one invocation passes. |
+| `guardrails.max_model_calls` | integer | 10 | 0 to 200. The most model calls of handlers in one invocation. |
+| `guardrails.max_pipeline_changes_per_day` | integer | 50 | 0 to 1000. The most pipeline versions that the agent makes in one day. |
+| `guardrails.sub_agent_depth` | integer | 0 | 0 to 3. The nesting depth of sub-agents. 0: no sub-agents. |
 | `inputs.entities` | list of entity IDs | `[]` | |
 | `inputs.devices` | list of device IDs | `[]` | |
 | `outputs` | list of entity IDs | `[]` | |
@@ -134,18 +140,13 @@ every default value.
 | `budget.max_tokens` | integer | 200,000 | 1000 to 10,000,000. Limit for one agent turn. |
 | `concurrency.mode` | `queued`, `single`, `restart` or `parallel` | `queued` | `parallel` only for an agent with no outputs. |
 | `concurrency.queue_size` | integer | 10 | 1 to 100. |
-| `fallback.mode` | `last_result`, `fixed`, `no_change` or `error` | `last_result` | |
-| `fallback.value` | any JSON value | `null` | Needed for `fixed`. Not permitted for the other modes. |
+| `on_failure.mode` | `last_result`, `fixed`, `no_change` or `error` | `last_result` | The result when the fallback cannot give one (design section 9.7). The response path of this result stays `fallback`. |
+| `on_failure.value` | any JSON value | `null` | Needed for `fixed`. Not permitted for the other modes. |
 | `scheduling.min_interval_seconds` | integer | 60 | 1 to 86,400. |
 | `scheduling.max_schedules` | integer | 20 | 0 to 1000. Schedules and subscriptions together. |
 | `scheduling.debounce_seconds` | number | 5 | 0 to 3600. The default for each subscription. |
-| `review.enabled` | true or false | `true` | |
-| `review.mode` | `cron` or `flexible` | `cron` | See "Flexible review". |
-| `review.cron` | cron text | `0 4 * * *` | Five fields. The default is daily at 04:00. Mode `cron` only. |
-| `review.default_interval_seconds` | integer | 86,400 | 300 to 2,592,000. Mode `flexible` only: the time from one review to the next. |
-| `review.min_interval_seconds` | integer | 3600 | 300 to 2,592,000. Mode `flexible` only: the earliest next review that the agent can set, from now. |
-| `review.max_interval_seconds` | integer | 259,200 | 300 to 2,592,000. Mode `flexible` only: the latest next review that the agent can set, from now. The app requires `min_interval_seconds` <= `default_interval_seconds` <= `max_interval_seconds` in both modes. |
-| `review.prompt` | text or `null` | `null` | 1 to 20,000 characters, not blank. The request text of each review turn. `null` uses the review prompt of the settings, or else the built-in default (see "Prompts"). |
+| `wake_up.min_interval_seconds` | integer or `null` | `null` | 300 to 2,592,000. The **minimum wake-up**: if the fallback had no invocation for this time, the app invokes it once (see "Minimum wake-up"). `null` turns it off. The app supplies no global value. |
+| `wake_up.note` | text or `null` | `null` | 1 to 20,000 characters, not blank. The request text of each wake-up and review invocation. `null` uses the wake-up note of the settings (`review_prompt`), or else the built-in default (see "Prompts"). |
 | `summary.instructions` | text or `null` | `null` | 1 to 20,000 characters, not blank. The instructions of the summary model. `null` uses the summary instructions of the settings, or else the built-in default (see "Prompts"). |
 | `workspace.quota_mb` | integer or `null` | `null` | 1 to 100,000. The quota of the agent workspace in MiB. `null` uses `workspace_quota_mb` of the settings (see "Workspaces"). |
 | `tool_results.summaries` | true or false | `true` | Automatic summaries of large tool results (see "Large tool results"). `false`: the model receives each result in full, up to the hard limit. |
@@ -168,9 +169,9 @@ Formats:
   `null` sends nothing, so the provider default applies. The app sends the
   effort in the form of each provider (design section 16): `reasoning.effort`
   to OpenAI, and `reasoning: {"effort": ..., "enabled": true}` to
-  OpenRouter. It sends no effort to an OpenAI model without reasoning. The
-  decision model (`models.decision`) is `{"provider": ..., "model": ...}`
-  only: the app rejects `reasoning_effort` there. A definition from before
+  OpenRouter. It sends no effort to an OpenAI model without reasoning. An
+  allowed model and the decision model of the pipeline take no
+  `reasoning_effort`: the app rejects it there. A definition from before
   this field loads with `null`, and a save of it adds no version.
 - A **cache lifetime** is `in_memory`, `5m`, `30m`, `1h`, `12h` or `24h`.
 - An **entity ID** is `<domain>.<object ID>`, in lower-case letters, digits
@@ -183,42 +184,41 @@ Formats:
 The design gives no default for `budget.max_tokens` and
 `scheduling.debounce_seconds`. Task-7 chose the defaults above.
 
-### Flexible review
+### Migration of older definitions
 
-In review mode `flexible` (design section 14), the app keeps one pending
-next review for each agent. After each review, the next review is due
-after `review.default_interval_seconds`. A definition from before this
-mode loads in mode `cron` with the default intervals, and a save of it
-adds no version.
+Migration 1300 (task-51.1) converts each stored definition: each version
+and the built-in copy of the admin agent.
 
-Two `self` tools work with it:
+| Before | After |
+|---|---|
+| `models.decision` | An entry of `guardrails.models`, and the decision model of the pipeline (pipeline version 1). |
+| `models.review` | An entry of `guardrails.models`. Every agent turn uses the fallback model. |
+| `review.enabled` `false` | `wake_up.min_interval_seconds` `null`. |
+| `review.mode` `cron` (any cron) | `wake_up.min_interval_seconds` 86,400. |
+| `review.mode` `flexible` | `wake_up.min_interval_seconds` = `review.max_interval_seconds`. This keeps the old guarantee of one review in each maximum interval. |
+| `review.prompt` | `wake_up.note`. |
+| `fallback` | `on_failure`. |
+| the rules of the agent | The rule handlers of pipeline version 1, in their order, versions and states. |
 
-- `self.get_next_review` takes no arguments. It returns the review
-  schedule of the agent: `enabled`, `mode`, `next_review_at`, and `cron` or
-  the three intervals. In mode `flexible` it also returns `reason`
-  (`default` or `agent`), `set_at`, `last_review_at`, `latest_at` (the
-  last review plus the maximum interval) and `brief` (`{"note", "data"}`
-  or `null`).
-- `self.set_next_review` takes `delay_seconds` or `at` (exactly one),
-  `note` (at most 500 characters), `data` (a JSON object, at most 4000
-  characters) and `out_of_bounds` (`clamp`, the default, or `refuse`). It
-  returns `next_review_at`, `requested_at`, `clamped` (`min`, `max` or
-  `null`), `earliest`, `latest` and `brief`. `latest` is now plus the
-  maximum interval, and never later than the last review plus the maximum
-  interval. Errors: `not_flexible` (mode `cron`), `reviews_off`,
-  `invalid_time` (an `at` that the app cannot convert), and
-  `out_of_bounds` (with `refuse`).
+The table `review_next` and the tools `self.get_next_review` and
+`self.set_next_review` are gone. An approval request that holds a patch
+with an old field fails its validation when a person accepts it.
 
-In mode `flexible`, an extra review timer (`review: true`) that comes less
-than `review.min_interval_seconds` after the last review is skipped with
-`skipped_min_interval`.
+### Minimum wake-up
 
-The router writes the review data into the `request` of the invocation
-record, so `GET api/inspect/invocations/{invocation_id}` shows it. Each review turn
-receives the brief in `data.review.brief` (with `written_by`), the reason in
-`data.review.reason` (`scheduled`, `agent_set`, `instructions_changed`,
-`manual` or `extra_review`) and the new next review time in
-`data.review.next_review_at`.
+The scheduler keeps one wake-up job for each agent that sets
+`wake_up.min_interval_seconds` (design section 14). A **fallback
+invocation** is an invocation with the path `agent_turn` or `fallback` that
+is not a dry run, from any source. An invocation that a handler answers
+does not count. The job is due at the last fallback invocation plus the
+interval. When it fires and the fallback had no invocation since, the app
+submits one invocation with the source `review`. Its caller data holds
+`{"review": {"reason": "wake_up", "min_interval_seconds", "last_fallback_at",
+"due_at", "missed_count"}}`, and its request text is the effective wake-up
+note. A wake-up that the app fires counts as a fallback invocation, so a
+refused wake-up does not repeat at once. On start, the app reads the last
+fallback invocation from the invocation records. An overdue wake-up fires
+at once.
 
 ### HA scope
 
@@ -337,6 +337,7 @@ The API returns an agent as this object:
   "definition": {"name": "Heating", "...": "..."},
   "builtin": false,
   "builtin_key": null,
+  "pipeline_version": 4,
   "prompts": {
     "review_prompt": {"text": "<effective text>", "level": "default"},
     "summary_instructions": {"text": "<effective text>", "level": "agent"}
@@ -356,6 +357,8 @@ The API returns an agent as this object:
   copy of a built-in agent is a normal agent: it has no key and no
   built-in definition.
 
+- `pipeline_version` is the current version of the pipeline of the agent
+  (see "Pipeline"). 0 means that the agent has no pipeline version yet.
 - `prompts` holds the effective text of each prompt and the level that
   supplied it (see "Prompts").
 
@@ -363,11 +366,12 @@ A list returns the same object without `definition` and `prompts`.
 
 ### Prompts
 
-The review prompt and the summary instructions each have three levels
-(design section 7.1). The first level that sets a text supplies the
+The wake-up note and the summary instructions each have three levels
+(design section 7.1). The wake-up note keeps the name `review_prompt` in
+the API and the settings. The first level that sets a text supplies the
 **effective text**. The `level` names that level:
 
-1. `agent`: `review.prompt` or `summary.instructions` of the definition.
+1. `agent`: `wake_up.note` or `summary.instructions` of the definition.
 2. `settings`: `review_prompt` or `summary_instructions` of the settings.
 3. `default`: the built-in text of the app.
 
@@ -521,7 +525,7 @@ response is 201 with the agent object.
 - `GET api/agents/defaults` returns `{"definition": <definition>,
   "prompts": <prompts>}` with every default value, for a new-agent form.
   `budget.daily_usd` is the current default agent budget of the settings.
-  `review.prompt` and `summary.instructions` stay `null`. `prompts` holds
+  `wake_up.note` and `summary.instructions` stay `null`. `prompts` holds
   the texts that apply when a definition sets none: the settings text
   (`level` `settings`) or the built-in default (`level` `default`).
 - `GET api/agents/{id}/defaults` returns
@@ -865,7 +869,8 @@ Errors: 400 `invalid_body`; 404 `agent_not_found`; 409 `agent_off`; 429
 
 `POST api/agents/{id}/chat/review`
 
-Submits one invocation with the source `review` (design section 14).
+Submits one invocation with the source `review` (design section 14). The
+review goes to the fallback, with the effective wake-up note.
 Returns status 202 with `{"invocation_id": "<32 hex>"}`. The caller data
 holds `{"review": {"reason": "manual"}}`. The review waits as a follow-up
 (design section 13.1): it never cancels running work, a busy agent never
@@ -925,6 +930,108 @@ summary model fails (the history does not change); 503 `not_ready`.
 `trace_invocation_id` is the invocation whose trace shows the start of a
 manual epoch. It is null until the first turn of the epoch starts.
 Errors: 404 `agent_not_found`, 404 `epoch_not_found`.
+
+## Pipeline
+
+The **pipeline** is the configuration that the agent owns (ADR
+2026-11-22, design section 7). It is one versioned document:
+
+- `handlers`: the ordered handlers. A **handler** is one step that can
+  answer an invocation, decline it, or fail. Each rule of the agent is a
+  **rule handler**: `{"type": "rule", "rule_id", "version", "state"}`.
+- `settings`: `decision_model`, the decision model of the decision rules
+  (`{"provider", "model"}` or `null`). It must be in `guardrails.models`
+  of the core.
+
+The latest version is the current version. A version never changes. Each
+change of a rule (through the `self` tools, the `manage` tools or the rule
+routes) adds a version in the same transaction, with a reason and an
+author. A change that changes nothing adds no version. The **author** is
+`agent` (the agent itself), `agent:<agent ID>` (another agent through the
+`manage` tools), `user`, `migration` or `app`. Schedules and subscriptions
+are live scheduler state: the pipeline view shows them, but they have no
+versions.
+
+Errors of the pipeline routes:
+
+| Status | Code | Cause |
+|---|---|---|
+| 400 | `invalid_query` or `invalid_body` | A field has the wrong type or is out of range. |
+| 404 | `agent_not_found` | The agent does not exist, or the user deleted it. |
+| 404 | `unknown_version` | The pipeline has no version with this number. |
+| 409 | `missing_rule` | A rule version of the target version does not exist. |
+
+### Read the pipeline
+
+`GET api/agents/{id}/pipeline`
+
+```json
+{"agent_id": "<32 hex>", "version": 4, "reason": "rule <ID>: draft -> shadow",
+ "author": "agent", "created_at": "...",
+ "config": {"handlers": [{"type": "rule", "rule_id": "<32 hex>",
+                          "version": 2, "state": "shadow"}],
+            "settings": {"decision_model": null}},
+ "schedules": [], "subscriptions": [],
+ "wake_up": {"agent_id": "<32 hex>", "min_interval_seconds": 86400,
+             "last_fallback_at": "...", "next_wake_up_at": "..."}}
+```
+
+`schedules` and `subscriptions` are the items of `self.list`. `wake_up`
+is the minimum wake-up of the core and its next time.
+
+### List pipeline versions
+
+`GET api/agents/{id}/pipeline/versions?limit=100`
+
+Returns `{"versions": [{"version", "reason", "author", "created_at",
+"handlers"}]}`, newest first. `handlers` is the number of handlers.
+`limit` is 1 to 1000.
+
+### Read a pipeline version
+
+`GET api/agents/{id}/pipeline/versions/{version}`
+
+Returns `{"version", "reason", "author", "created_at", "config"}`.
+
+### Compare two pipeline versions
+
+`GET api/agents/{id}/pipeline/diff?from=<version>&to=<version>`
+
+`to` is optional: the current version. Version 0 is the empty pipeline.
+Returns `{"from", "to", "diff"}`. `diff.handlers` has `added`, `removed`
+and `changed` (each `{"id", "from", "to"}`), and `order` (`{"from", "to"}`
+lists of handler IDs, or `null` if the order of the kept handlers is the
+same). `diff.settings` is `{"from", "to"}` or `null`.
+
+### Roll the pipeline back
+
+`POST api/agents/{id}/pipeline/versions/{version}/rollback`
+
+Body (optional): `{"reason": "<text, at most 500 characters>"}`. Each rule
+of the target version gets back its order, current version and state. A
+deleted rule comes back. A rule that the target version does not hold is
+deleted: its versions and statistics stay, so a later rollback can bring
+it back. The settings come back too. The rollback is a new version with the
+author `user` and the reason `rollback to version <n>: <reason>`. Returns
+`{"version", "rolled_back_to", "changed", "diff"}`. `changed` is false if
+the current content was already the same. The app sends the change events
+`pipeline` and `rules`.
+
+### Pipeline tools
+
+The `self` group has five pipeline tools. Each takes the agent ID from the
+invocation.
+
+| Tool | Arguments | Result |
+|---|---|---|
+| `self.get_pipeline` | none | "Read the pipeline", and `core` with the read-only `guardrails`, `wake_up` and `skills` of the core. |
+| `self.pipeline_history` | `limit` (1 to 200, default 20) | `{"versions": [...]}` as "List pipeline versions". |
+| `self.diff_pipeline` | `from_version`, `to_version` (optional) | As "Compare two pipeline versions". |
+| `self.rollback_pipeline` | `version`, `reason` (1 to 500 characters) | As "Roll the pipeline back", with the author `agent`. |
+| `self.set_pipeline_settings` | `decision_model` (or `null`), `reason` | `{"version", "changed", "settings"}`. Error `model_not_allowed` before the store when the model is not in the allowlist of the invocation's core, and `not_allowed` when the current core no longer allows it. |
+
+A change takes effect from the next invocation: an invocation keeps the
+pipeline version that was current when it started.
 
 ## Workspaces
 
@@ -1881,7 +1988,7 @@ The app never writes a key to the log.
     "decision_models": [],
     "approvals": {"approvers": [], "notify_services": {},
                   "timeout_seconds": 300.0},
-    "review_prompt": "<built-in review prompt>",
+    "review_prompt": "<built-in wake-up note>",
     "summary_instructions": "<built-in summary instructions>",
     "default_cache_lifetime": null,
     "cache_lifetime_overrides": {},
@@ -1921,7 +2028,7 @@ The settings:
 | `genai_prices_auto_update` | `true` lets genai-prices fetch its newest price data from GitHub once an hour. The default is `false`. |
 | `decision_models` | Extra decision models, as `{"provider": ..., "model": ...}` objects. They extend `built_in_decision_models`. |
 | `approvals` | The approval settings (see "Approval settings"). When it is `null`, the app uses the `approvals` option section. Its default is that option section, without `dev_trust_user_header`. |
-| `review_prompt` | Text, 1 to 20,000 characters, not blank. It replaces the built-in review prompt for all agents. A definition with `review.prompt` replaces it for one agent (see "Prompts"). |
+| `review_prompt` | Text, 1 to 20,000 characters, not blank. The wake-up note: the request text of each wake-up and review invocation. It replaces the built-in text for all agents. A definition with `wake_up.note` replaces it for one agent (see "Prompts"). |
 | `summary_instructions` | Text, 1 to 20,000 characters, not blank. It replaces the built-in summary instructions for all agents. A definition with `summary.instructions` replaces it for one agent (see "Prompts"). |
 | `default_cache_lifetime` | The prompt cache lifetime for agents whose definition sets none. It applies only to models that support it. `null` uses the provider default. |
 | `cache_lifetime_overrides` | Entries of the lifetime table (see "Cache lifetimes"), keyed by `"<provider>:<model>"`. Each value is `{"form": ..., "lifetimes": {<lifetime>: <write multiplier>}, "default": <lifetime> or null, "default_needs_markers": true or false}`. The form must suit the provider, and each lifetime and the default must suit the form. An entry adds a model or replaces a built-in entry. An entry with no lifetimes removes the choice for a model. |
@@ -2325,6 +2432,9 @@ Terms:
   `rule_result` and `agent_result`, and renders true when they agree. A rule
   without it agrees when the two results have the same JSON form.
 
+Each rule is a rule handler of the agent's pipeline. A change through these
+routes adds a pipeline version with the author `user` (see "Pipeline").
+
 Every route under `api/agents/{id}/rules` reads or changes the rules of one
 live agent only. A rule of another agent gives 404 `rule_not_found`.
 
@@ -2704,6 +2814,7 @@ uses `now` as `since`, so that the client clock never counts:
   "finished_at": "...", "status": "ok", "path": "agent_turn",
   "fallback_reason": null, "error_code": null, "agent_version": 3,
   "rule_id": null, "rule_version": null, "rule_detail": null,
+  "pipeline_version": 4,
   "turn_id": "<turn ID>", "result_preview": "21.5",
   "cost_usd": 0.0021, "input_tokens": 900, "uncached_input_tokens": 300,
   "cache_read_tokens": 600, "cache_write_tokens": 0, "output_tokens": 40,
@@ -2847,6 +2958,13 @@ that is too long.
 - `invocation.rule_id` and `invocation.rule_version` name the rule
   version that answered, or that declined or failed before the agent turn.
   Read its spec with "Read a version" in "Rules".
+- `invocation.handler_chain` lists each handler that the invocation passed,
+  in order: `{"handler_id", "type", "version", "outcome", "reason"}`.
+  `outcome` is `answered`, `declined`, `failed` or `no_match`. `reason` is
+  the decline reason or the error, if any (task-51.1). An invocation that
+  no handler answered goes to the fallback; its turn receives the declined
+  and failed steps in `data.handlers`. `invocation.pipeline_version` is
+  the pipeline version that the invocation used.
 - `invocation.rule_detail` is the decline reason or the error of that rule,
   or `null` when the rule answered or no rule matched. The app replaces
   approval action IDs and tags in it with `[redacted]`. An unexpected
@@ -2993,21 +3111,17 @@ Error: 404 `agent_not_found`.
    "last_event": null}],
  "reviews": [{"agent_id": "<32 hex>", "at": "...", "due_at": "...",
               "status": "submitted", "invocation_id": "<32 hex>"}],
- "review_schedules": [{"agent_id": "<32 hex>", "enabled": true,
-   "mode": "flexible", "next_review_at": "...",
-   "default_interval_seconds": 86400, "min_interval_seconds": 3600,
-   "max_interval_seconds": 259200, "reason": "agent", "set_at": "...",
-   "brief": {"note": "...", "data": {}}}],
+ "wake_ups": [{"agent_id": "<32 hex>", "min_interval_seconds": 86400,
+   "last_fallback_at": "...", "next_wake_up_at": "..."}],
  "runs": [], "events": []}
 ```
 
 - `kind` is `schedule` or `subscription`. `last_run` is for a schedule,
   `last_event` for a subscription.
-- `reviews` gives the last run of the review schedule of each agent.
-- `review_schedules` gives the review schedule of each live agent (or of
-  `agent_id`) and its next review time. Mode `cron` has `cron` instead of
-  the intervals, and no `reason`, `set_at` or `brief`. The app redacts the
-  brief as it redacts a schedule spec (task-43).
+- `reviews` gives the last run of the minimum wake-up of each agent.
+- `wake_ups` gives the minimum wake-up of each live agent (or of
+  `agent_id`): the interval (`null`: off), the last fallback invocation
+  and the next wake-up time (see "Minimum wake-up").
 - `runs` and `events` list the newest 50 schedule runs and subscription
   events (design section 12).
 

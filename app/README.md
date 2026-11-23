@@ -760,14 +760,23 @@ error codes are stable: `agent_not_found`, `agent_off`, `busy`,
 4. The router collects the input values from the state cache (entities,
    and the entities of the input devices). After an app start, it waits
    up to `state_wait_seconds` for the first state load.
-5. The rule stage answers, or says why not. Review, Assist, chat and test
+5. The rule stage runs the handler chain: the active rule handlers in
+   order, until one answers. A handler that does not match, declines or
+   fails passes the invocation on. Review, Assist, chat and test
    invocations skip it.
-6. The router runs an agent turn. If the turn returns no result, or cannot
-   start, the router applies the fallback of the definition.
+6. No handler answered: the router runs an agent turn (the fallback). The
+   turn data holds `handlers`: each step that declined or failed, with its
+   reason. If the turn returns no result, or cannot start, the router
+   applies `on_failure` of the definition (the response path stays
+   `fallback`).
 7. The router sums the cost of the provider calls of the invocation, and
-   records the result in `invocations`.
+   records the result in `invocations`, with `pipeline_version` and
+   `handler_chain` (migration `1300`).
 
 ### Fallback
+
+`fallback_result` applies `on_failure` of the definition (the former
+`fallback` field).
 
 | `stop_reason` of the turn | Fallback reason |
 |---|---|
@@ -800,7 +809,10 @@ snapshot, the request and the inputs. It returns a `RuleOutcome`:
   records the path `rule` and starts no turn.
 - `answered=False` with a `reason` (`no_rule_matched`, `declined`,
   `rule_error`): the router starts an agent turn. It records `rule_id` and
-  `rule_version` of a rule that declined or failed.
+  `rule_version` of the last rule that declined or failed.
+- `chain`: a `HandlerStep` for each handler that the invocation passed,
+  with `outcome` (`answered`, `declined`, `failed` or `no_match`) and
+  `reason`. The router records it as `handler_chain`.
 - The stage reads the rule set once, at the start of `try_rules`, so that a
   rule change takes effect only between invocations.
 - A stage that raises counts as `rule_error`.
@@ -1140,10 +1152,31 @@ agent owns the rule and the invocation.
 The `backtest` section of `options.json` holds the keys in
 `BacktestConfig` (`src/hagent_app/backtest/config.py`).
 
+## Pipeline
+
+The `pipeline` package holds the agent-owned pipeline (ADR 2026-11-22,
+design section 7.4). `agents/pipeline.py` holds the data model
+(`PipelineConfig`: `handlers` and `settings`). The agent snapshot
+(`Agent.pipeline`, `Agent.pipeline_version`) holds the current version,
+so an invocation keeps it to the end.
+
+- `pipeline/store.py`: SQL functions on `pipeline_versions` (migration
+  `1300`). `record` adds a version from the rule tables when the pipeline
+  changed. `RuleStore` calls it in the transaction of each rule write.
+  `rollback` sets the rule tables back to an older version and records it.
+- `change_author` is a context variable with the author of a change. The
+  rule store reads it before `Database.run`. The `manage` writer sets
+  `agent:<ID>`, the rule routes set `user`, and the default is `agent`.
+- `PipelineService` serves the tools (`ToolsComponent.pipeline`) and the
+  routes of `PipelineComponent` (`api/agents/{id}/pipeline`). It checks
+  the pipeline settings against the model allowlist of the live core in
+  the write transaction.
+- `tools/pipeline_tools.py`: the `self` pipeline tools.
+
 ## Schedules and subscriptions
 
 The `scheduler` package runs the invocations that agents schedule for
-themselves, and the review schedule of each definition (design sections 12
+themselves, and the minimum wake-up of each core (design sections 12
 and 14). `SchedulerComponent` starts after the router. It submits each
 invocation through `RouterComponent.submit`.
 
@@ -1152,18 +1185,15 @@ Terms:
 - **Schedule**: a timer or a cron schedule that an agent creates with
   `self.create`. It invokes the agent with the source `schedule`, or
   `review` if the spec sets `review: true`.
-- **Review schedule**: the `review` section of the definition. It invokes
-  the agent with the source `review`. In mode `cron` it is the cron
-  expression `review.cron`. In mode `flexible` it is one date job at the
-  time of the pending next review.
-- **Pending next review**: the next review of an agent in mode `flexible`,
-  with its due time, its reason (`default` or `agent`) and the review
-  brief (a note and data). The table `review_next` (migration `1160`)
-  keeps it.
+- **Minimum wake-up**: `wake_up.min_interval_seconds` of the core. If the
+  fallback had no invocation for the interval, the scheduler invokes it
+  with the source `review` and the reason `wake_up`.
+- **Fallback invocation**: an invocation with the path `agent_turn` or
+  `fallback` that is not a dry run.
 - **Subscription**: a filter on HA state changes or events. A match invokes
   the agent with the source `event`.
 - **Job**: one APScheduler entry: `item:<item ID>` for a schedule,
-  `review:<agent ID>` for a review schedule.
+  `wake:<agent ID>` for a minimum wake-up.
 - **Own write**: a state change that a service call of the subscriber
   caused.
 
@@ -1179,8 +1209,7 @@ Terms:
   offset. A timer runs once. The app then deletes it.
 - A cron schedule uses the standard 5-field form, in the time zone of the
   app. Day of week `0` and `7` are Sunday. A spec cannot set both the day
-  of the month and the day of the week. The definition review cron can; it
-  then fires only when both match.
+  of the month and the day of the week.
 - `note` and `data` go to the invocation in `data.schedule.note` and
   `data.data`. `data.schedule` also holds the item ID, the due time and
   `missed_count`.
@@ -1211,7 +1240,7 @@ The definition sets the limits (`scheduling`):
   smallest gap between the fire times of a cron schedule must be at least
   this. At fire time, a schedule of the agent that comes less than this
   after its last submitted schedule run is skipped
-  (`skipped_min_interval`). The definition review schedule does not count.
+  (`skipped_min_interval`). The minimum wake-up does not count.
 - `debounce_seconds` is a floor for the debounce of each subscription.
   The first match starts the debounce period. The app delivers all
   matches of the period in one invocation (`count`, and the last
@@ -1232,43 +1261,28 @@ stopped, it takes the last missed due time:
 Then the job moves to its next future due time. `scheduler_runs` also
 records each submitted run and its result.
 
-A flexible review job has a date trigger and no next due time of its own.
-After its catch-up run or its skip, the pending next review moves to the
-start time plus the default interval, and the component puts a new date
-job. A skip keeps the brief for that next review. A flexible review job
-that APScheduler misses at runtime gets the same treatment.
+A wake-up job is never late at the catch-up: the reconcile puts it at now
+or later, and the catch-up fires it. A wake-up job that APScheduler misses
+at runtime is skipped, and the next wake-up is an interval later.
 
-### Flexible review
+### Minimum wake-up
 
-- The flexible review job fires: the next review is due now plus the
-  default interval, and `last_review_at` is now. The brief stays in the
-  row.
-- `SchedulerComponent.review_started` is `RouterComponent.review_hook`. The
-  router awaits it before each review turn that is not a test, with the
-  invocation ID. In mode `flexible`, it moves the brief to the turn
-  (`data.review.brief`) and stores the invocation ID in `consumed_by`: the
-  same invocation never takes it twice. For a review that the flexible job
-  fired (`data.review.schedule` is `flexible`) the due time stays. For any
-  other review, the next review is due now plus the default interval. The
-  router writes the hook output into the request of the invocation row.
-- `self.set_next_review` bounds the time by now plus the minimum, and by
-  the earlier of now plus the maximum and `last_review_at` plus the
-  maximum.
-- In mode `flexible`, `_fire_item` skips an extra review timer that comes
-  less than `review.min_interval_seconds` after `last_review_at`
-  (`skipped_min_interval`).
-- `SchedulerComponent` is `ToolsComponent.reviews` (`ReviewStore`), for
-  `self.get_next_review` and `self.set_next_review`. The tool refuses a
-  move in mode `cron` or with reviews off before the store. The store
-  checks the mode again, and clamps or refuses a time outside the bounds,
-  counted from its clock.
-- On start and on each definition change, `_sync_next_review` makes the
-  row match the definition. A row with the reason `default` is due at its
-  base time plus the default interval. A row with the reason `agent` stays
-  within the bounds from its base time. Both give the same time when the
-  intervals did not change.
-- `review_schedules` gives the review schedule of each agent to
-  `GET api/inspect/schedules`.
+- The wake-up job is a date job at the last fallback invocation plus the
+  interval, never in the past. An agent with no fallback invocation counts
+  from its creation time.
+- `SchedulerComponent` adds a result listener to the router at start. A
+  result with the path `agent_turn` or `fallback` (not a dry run) moves
+  the job of its agent. A rule answer does not.
+- `_fire_wake` checks again: a fallback invocation within the interval
+  moves the job. Otherwise it submits a `review` invocation with
+  `data.review.reason` `wake_up`, and counts the fire as a fallback
+  invocation.
+- On start, `store.last_fallback_times` reads the last fallback invocation
+  of each agent from `invocations`, and the last wake-up run from
+  `scheduler_runs`. The reconcile puts an overdue job at now, so the
+  catch-up fires it at once.
+- `wake_up` and `wake_ups` give the wake-up of an agent to
+  `self.get_pipeline` and `GET api/inspect/schedules`.
 
 ### Subscriptions and own writes
 
@@ -1301,9 +1315,9 @@ that APScheduler misses at runtime gets the same treatment.
 `scheduler.state_store.rules` to `RulesComponent.agent_state`, which
 handles the kind `rule`.
 
-The component follows `agents` change events. A change of the review
-schedule moves the review job. A deleted agent loses its jobs, schedules,
-subscriptions and pending next review.
+The component follows `agents` change events. A change of the minimum
+wake-up moves or removes the wake-up job. A deleted agent loses its jobs,
+schedules and subscriptions.
 
 ### Options
 
@@ -1416,6 +1430,7 @@ range of your area:
 | 0800–0899 | Scheduler | task-15 |
 | 0900–0999 | Approvals | task-16 |
 | 1000–1099 | Settings | task-20 |
+| 1300–1309 | Agent core and pipeline | task-51.1 |
 
 The ranges do not set the merge order. Version 0100 can merge before version
 0002. The runner therefore applies every version that is not in the

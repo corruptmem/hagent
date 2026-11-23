@@ -48,8 +48,12 @@ rules that the agent writes itself.
 |---|---|
 | App | A container that the HA Supervisor runs next to HA Core. HA called apps "add-ons" before release 2026.2. |
 | Integration | Python code that HA Core loads. It adds entities, actions and configuration screens to HA. |
-| Agent definition | The configuration of one agent, owned by the user (section 7). |
-| Agent state | The data that an agent creates and changes itself: rules, schedules and history (section 7). |
+| Agent definition | The configuration of one agent, owned by the user (section 7). The definition is the **core** of the agent: the agent cannot change it. |
+| Core | The user-owned part of an agent: the fallback, the guardrails and the minimum wake-up (section 7.1, ADR 2026-11-22). |
+| Guardrails | The limits in the core: budgets, HA and knowledge scopes, approval rules, the models that handlers may use, and the limits on recursion. |
+| Pipeline | The agent-owned part of an agent: the ordered handlers and their settings, as one versioned configuration (section 7.4). |
+| Handler | One step of the pipeline. A handler can answer an invocation, decline it, or fail. Each rule is a rule handler. |
+| Agent state | The data that an agent creates and changes itself: the pipeline, schedules, subscriptions and history (section 7). |
 | Knowledge store | A named collection of notes and uploaded documents. One or more agents can attach it (section 13.4). |
 | Invocation | One call to an agent. |
 | Agent turn | An invocation that the LLM handles, with instructions, knowledge, tools and history. |
@@ -57,7 +61,9 @@ rules that the agent writes itself.
 | Scope | The limits on what a tool may do for one agent: which HA data and actions it may use, or which knowledge stores it may read or write. |
 | Rule | A fast path that an agent writes. A rule answers an invocation without an agent turn (section 10). |
 | Version | An unchanging copy of a rule or an agent definition. A change creates a new version (section 10.6). |
-| Fallback | The result that an agent gives when it cannot run an agent turn (section 9.7). |
+| Fallback | The model, instructions and skills of the core. An invocation that no handler answers goes to the fallback, as an agent turn (section 9.4). |
+| On-failure result | The result that an agent gives when the fallback cannot run an agent turn (section 9.7). The response path of this result is `fallback`. |
+| Minimum wake-up | An interval in the core. If the fallback had no invocation for this interval, the app invokes it (section 14). |
 | Decision model | A model that returns typed answers with probabilities, not text. Examples: the OpenAI Decisions API, and Jev on OpenRouter. |
 | Embedding model | A model that converts text into a vector, a list of numbers that represents its meaning (section 13.3). |
 
@@ -192,17 +198,24 @@ on that group.
 
 | Data | Owner | Who changes it |
 |---|---|---|
-| Agent definitions | The user | The user, in the management UI. An agent with the `manage` group, through its change tools (section 8). Each change creates a new version (section 10.6). |
+| Agent definitions (the core) | The user | The user, in the management UI. An agent with the `manage` group, through its change tools (section 8), for other agents only: no agent changes its own core. Each change creates a new version (section 10.6). |
 | Knowledge store configuration: name, description, size limit and attachments | The user | The user, in the management UI. An agent with the `manage` group. |
 | Knowledge store content: files and documents | Shared | Files: agents with `read_write` access, and the user. Documents: the user only. |
-| Agent state: rules and schedules | The agent | The agent, through its tools. Each rule change creates a new version. The user can also turn off, delete or roll back rules and schedules. An agent with the `manage` group can change the rules, schedules and subscriptions of any agent. |
+| Agent state: the pipeline, schedules and subscriptions | The agent | The agent, through its tools. Each rule change creates a new rule version and a new pipeline version (section 7.4). The user can also turn off, delete or roll back rules, schedules and the pipeline. An agent with the `manage` group can change the rules, schedules and subscriptions of any agent. |
 | History | The runtime | The runtime records it. Agents and the user only read it. Retention deletes old records (section 13). |
 
 An agent can read its own definition. Only the `manage` change tools
-write to a definition. An agent without the `manage` group therefore
-cannot widen its own scope, outputs, store access or budget. An agent with
-the group can change any definition, also its own. The approval settings
-decide whether such a change waits for a person (section 8).
+write to a definition. No agent can change its own core (ADR 2026-11-22):
+`manage.update_agent` and `manage.delete_agent` refuse the calling agent
+with `core_owned_by_user`. `manage.change_settings` refuses each setting
+that supplies part of the effective core of the calling agent: a default
+that a core field does not override (for example the default agent budget
+when the definition sets no budget), the installation budget, the sandbox
+ceiling, the price overrides and the approval settings. An agent therefore
+cannot widen its own scope, outputs, store access, budget or other
+guardrails through any tool. An agent with the `manage` group can still
+change the definitions of other agents. The approval settings decide
+whether such a change waits for a person (section 8).
 
 The installation settings belong to the user. Only the user changes the
 API keys. An agent with the `manage` group can change the other settings.
@@ -211,8 +224,10 @@ API keys. An agent with the `manage` group can change the other settings.
 
 | Field | Content |
 |---|---|
-| Name and instructions | What the agent is for, in plain text. |
-| Models | A chat model; an optional decision model; an optional low-cost model for compaction summaries; and an optional review model for review turns (section 14). The summary model and the review model default to the chat model. Each model has a provider. The chat, summary and review models each have an optional reasoning effort (section 16). |
+| Name and instructions | What the agent is for, in plain text. The instructions are the fallback instructions. |
+| Models | The fallback model (`models.chat`), and an optional low-cost model for compaction summaries. The summary model defaults to the fallback model. Each model has a provider and an optional reasoning effort (section 16). The decision model of rule handlers is a pipeline setting (section 7.4). |
+| Fallback skills | Optional. References to skills of the skill library, by name and optional version. Task-51.2 loads them into the fallback turn. |
+| Guardrails | The model allowlist: the models that handlers may use, each with optional input and output price limits. The fallback model and the summary model are always allowed. The recursion limits: the handler chain depth (default 10), the model calls of handlers in one invocation (default 10), the pipeline changes in one day (default 50), and the nesting depth of sub-agents (default 0). Task-51.4 enforces them at runtime. The budget, scopes and approval rules are guardrails too. |
 | Inputs | Entities or devices whose current values go into every invocation. |
 | Outputs | Entities that the agent may set. |
 | Result type | `none`, `text`, or `structured` with a JSON schema. |
@@ -223,16 +238,16 @@ API keys. An agent with the `manage` group can change the other settings.
 | Assist | Off by default (section 15). |
 | Budget | A daily cost limit, USD 0.50 by default, and limits for one agent turn: maximum tool calls (default 20) and maximum tokens (section 17). |
 | Concurrency | How the agent handles an invocation that arrives while another runs: `queued` (default), `single`, `restart` or `parallel` (section 9.6). |
-| Fallback | What the agent returns when it cannot run an agent turn: `last_result` (default), `fixed` with a value, `no_change`, or `error` (section 9.7). |
+| On failure | What the agent returns when the fallback cannot run an agent turn: `last_result` (default), `fixed` with a value, `no_change`, or `error` (section 9.7). |
 | Scheduling limits | Minimum interval, maximum schedules and subscriptions, and debounce (section 12). |
-| Review schedule | When the agent receives a review invocation. The default is daily (section 14). |
-| Review prompt | Optional. The request text of each review turn of this agent (section 14). |
+| Minimum wake-up | Optional. The interval after which the app invokes the fallback if it had no invocation (section 14). Not set: off. The app supplies no global value. |
+| Wake-up note | Optional. The request text of each wake-up and review turn of this agent (section 14). It replaces the review prompt. |
 | Summary instructions | Optional. The instructions of the summary model for this agent (section 13.1). |
 | Workspace quota | Optional. The most data that the analysis workspace of the agent can hold. Not set: the default quota of the settings (section 13.5). |
 | Large tool results | Automatic summaries on (default) or off, and an optional threshold in characters. Not set: the default threshold of the settings (section 13.6). |
 | Sandbox limits | Optional. CPU time, wall time, memory, processes, output and runs per turn of the code sandbox. Each value not set: the default sandbox limits of the settings (section 19.1). |
 
-**Prompt levels.** The review prompt and the summary instructions each have
+**Prompt levels.** The wake-up note and the summary instructions each have
 three levels. The agent definition is the first level. The installation
 settings (section 7.2) are the second level. The built-in default of the app
 is the third level. The first level that sets a text supplies the
@@ -256,8 +271,9 @@ The management UI is a web application in the app. It has four areas.
   devices, areas and labels.
 - Turn tool groups on and off, attach knowledge stores, and mark tools for
   approval.
-- Choose models, and set the budget, limits, retrieval and review schedule.
-- Set, clear and read the review prompt and the summary instructions of the
+- Choose models, and set the budget, guardrails, limits, retrieval and the
+  minimum wake-up.
+- Set, clear and read the wake-up note and the summary instructions of the
   agent. A field that is not set shows the text of the next level.
 - Run a test invocation with sample data, without changes to HA.
 - Chat with the agent (section 9.1). The chat screen also starts a review
@@ -303,8 +319,8 @@ agent.
 - The embedding model for the installation (section 13.3).
 - The installation-wide daily budget (section 17).
 - The HA users who can approve tool calls (section 8).
-- The review prompt and the summary instructions for all agents (sections
-  13.1 and 14). A field that is not set shows the built-in default.
+- The wake-up note (setting `review_prompt`) and the summary instructions
+  for all agents (sections 13.1 and 14). A field that is not set shows the built-in default.
 - The default quota of the agent workspaces (section 13.5).
 - The default summary threshold for large tool results (section 13.6).
 - The default limits of the code sandbox, and the result of its start-up
@@ -341,7 +357,8 @@ does not change the live definition. The default definition:
 | Budget | Not set: the agent uses the default agent budget of the settings. |
 | Knowledge | The private store, and the reference store with `read` access. |
 
-With `self`, review and Assist off, no automatic source starts the agent.
+With `self`, the minimum wake-up and Assist off, no automatic source starts
+the agent.
 The user talks to it in a chat (section 9.1). The definition has no source
 filter, so an HA automation can still call the agent through
 `hagent.invoke` (section 9.2) or its AI Task entity (section 9.3). An
@@ -365,6 +382,43 @@ access only.
 "Ask the admin agent" action. It opens the chat with the admin agent. The
 message box then starts with the kind and the ID of the item. The admin agent
 reads the item with its `manage` read tools.
+
+### 7.4 Pipeline
+
+ADR 2026-11-22 splits each agent into the user-owned core (the definition)
+and the agent-owned **pipeline**. The pipeline is one versioned
+configuration (table `pipeline_versions`, migration 1300):
+
+| Part | Content |
+|---|---|
+| Handlers | The ordered list of handlers. Each rule of the agent is a rule handler, with its rule version and state (`draft`, `shadow`, `active` or `off`). Later tasks add model-call, decision-model and sub-agent handlers. |
+| Settings | The settings of the handlers. `decision_model` is the decision model of the decision actions of rule handlers (section 10.3). It must be in the model allowlist of the core. |
+
+The latest version is the current version. A version never changes. Each
+version records a reason and an author: `agent` (the agent itself),
+`agent:<ID>` (another agent through the `manage` tools), `user`,
+`migration` or `app`.
+
+The rule tables stay the working copy of the rule handlers: the router,
+backtests and shadow runs read them. Each write to the rule tables records
+a new pipeline version in the same transaction. A change that changes
+nothing records no version.
+
+A **rollback** makes the content of an older version current again, as a
+new version. Each rule of the target version gets back its order, rule
+version and state, and a deleted rule comes back. A rule that the target
+version does not hold is deleted; its versions and statistics stay, so a
+later rollback can bring it back. The settings come back too.
+
+The agent reads, compares and rolls back its pipeline, and changes its
+settings, with the `self` pipeline tools. The user reads, compares and
+rolls back the pipeline in the management API. A change takes effect from
+the next invocation: an invocation keeps the pipeline version that was
+current when it started, and the invocation record stores that version.
+
+Schedules and subscriptions are agent-owned too. They stay live scheduler
+state without versions, because timers come and go with each use. The
+pipeline view lists them.
 
 ## 8. Tools and scopes
 
@@ -602,7 +656,7 @@ An invocation comes from one of six sources:
    entity (section 9.3).
 3. A timer or cron schedule that the agent set.
 4. An HA event or state change that the agent subscribed to.
-5. The review schedule in the definition.
+5. The minimum wake-up of the core, or a review (section 14).
 6. A person, through Assist, if the definition allows it.
 
 The management UI adds two sources for a person. A test invocation
@@ -647,7 +701,7 @@ When `wait` is true, the action returns response data:
 ```yaml
 result: ...          # text or structured result, per the result type
 writes: [...]        # output entities that this invocation set
-path: rule           # rule, agent_turn or fallback
+path: rule           # rule, agent_turn or fallback (the on-failure result)
 rule_id: r12         # if a rule answered
 cost_usd: 0.0000     # cost of this invocation
 ```
@@ -691,14 +745,22 @@ The router handles each invocation in this sequence:
 1. If the agent is turned off, it rejects the invocation with an error.
 2. It applies the concurrency mode of the agent (section 9.6).
 3. It collects the input values.
-4. It tests the agent's active rules in the order that the agent set. The
-   first rule that matches answers the invocation (section 10).
-5. If no rule matches, or the rule declines, it starts an agent turn. If it
-   cannot run an agent turn, it returns the fallback (section 9.7).
+4. It runs the **handler chain**: the active handlers of the pipeline, in
+   the order that the agent set (section 7.4). A handler that does not
+   match, declines or fails passes the invocation to the next handler. The
+   first handler that answers ends the chain (section 10).
+5. If no handler answers, the fallback gets the invocation: the router
+   starts an agent turn. The turn receives each handler that declined or
+   failed, with its reason, in the caller data (`handlers`). If the router
+   cannot run an agent turn, it returns the on-failure result (section
+   9.7).
 6. It records the invocation, the path, the result, the cost, the version of
-   the definition and the version of the rule (section 10.6).
+   the definition, the version of the pipeline, the handler chain (each
+   handler, its outcome and its reason) and the version of the rule that
+   answered or that declined or failed last (section 10.6).
 
-Review and Assist invocations always start an agent turn.
+Review, Assist, chat and test invocations skip the handlers and always go to
+the fallback.
 
 ### 9.5 Agent turn
 
@@ -712,7 +774,7 @@ parts come first, so that the provider prompt cache works (section 13.2):
 
 1. The tool definitions. Providers read these before the instructions, so
    hagent does not control this order. Both parts are stable.
-2. The instructions from the definition.
+2. The fallback instructions from the definition.
 3. The attached knowledge stores, with descriptions and access, the index of
    their contents, and the injected main files (section 13.4).
 4. A short description of the agent's rules, schedules and scopes.
@@ -720,7 +782,8 @@ parts come first, so that the provider prompt cache works (section 13.2):
    (section 13.1).
 6. Automatic recall results, only if the definition turns recall on
    (section 13.3).
-7. The invocation: source, current time, inputs and caller data.
+7. The invocation: source, current time, inputs and caller data. The caller
+   data holds the reason of each handler that declined or failed.
 
 Parts 1 to 4 are the **base prompt**. The runtime renders parts 2 to 4 once,
 at the start of an epoch, and sends the same text for each turn of the
@@ -731,7 +794,7 @@ part 5 as update entries (section 13.1).
 The model then calls tools in a loop until it returns a result. The runtime
 checks each tool call against the scope, and records it. The turn stops when
 it reaches the limits in the definition: maximum tool calls and maximum
-tokens. The runtime then returns the fallback.
+tokens. The runtime then returns the on-failure result.
 
 ### 9.6 Concurrency
 
@@ -764,20 +827,24 @@ stop, it runs the queued invocations. An invocation that was running when
 the app stopped does not resume: the runtime records it as failed and
 returns the fallback.
 
-### 9.7 Fallback
+### 9.7 On-failure result
 
-The router returns the fallback when it cannot run an agent turn. This
-happens when:
+The fallback of the core (its model, instructions and skills) answers each
+invocation that no handler answers. When the fallback cannot give a result,
+the router returns the **on-failure result** of the definition
+(`on_failure`). It replaces the result-only fallback of earlier versions.
+The response path of this result stays `fallback`, so the link protocol
+does not change. This happens when:
 
 - the daily budget of the agent, or the installation budget, is spent;
-- the chat model provider is not reachable, for example because the internet
-  connection is down;
+- the fallback model provider is not reachable, for example because the
+  internet connection is down;
 - the agent turn reaches its tool-call or token limit;
 - the agent turn fails after retries.
 
-The definition sets the fallback:
+The definition sets the on-failure result (`on_failure.mode`):
 
-| Fallback | Result |
+| Mode | Result |
 |---|---|
 | `last_result` (default) | The result of the last successful invocation from the same source. The runtime does not repeat its writes. If no earlier result exists, the router returns an error. |
 | `fixed` | A value from the definition. The runtime applies its writes, if any. |
@@ -792,18 +859,21 @@ connection is down.
 ## 10. Rules
 
 A rule is a fast path that the agent writes with the `self` tools. Rules let
-an agent answer repeated invocations at low or zero cost.
+an agent answer repeated invocations at low or zero cost. Each rule is a
+rule handler of the agent's pipeline (section 7.4): the router runs the
+handlers in order, and a rule that declines or fails passes the invocation
+to the next handler, and at the end to the fallback.
 
 ### 10.1 Rule structure
 
 | Part | Content |
 |---|---|
 | State | `draft`, `active`, `shadow` or `off`. Only active rules answer invocations. A shadow rule runs next to the agent turn, with no effect (section 10.9). A new version starts as `draft` (section 10.7). |
-| Order | The position of the rule in the agent's list. The router tests rules in this order. |
+| Order | The position of the rule in the agent's list. The router runs the handlers in this order. |
 | Match | A template that returns true when the rule applies. It can test the source, the inputs, the caller data and the context. |
 | Context | Optional data that the runtime collects before the action runs (section 10.5). |
 | Action | `template`, `decision` or `python` (below and section 10.8). |
-| Result | A template that builds the final result from the action output. It can also return "decline", which passes the invocation to an agent turn. |
+| Result | A template that builds the final result from the action output. It can also return "decline", which passes the invocation to the next handler, and at the end to the fallback. |
 | Writes | Optional output entities to set from the result. They must be in scope, and must not need approval. |
 | Cache | Optional. A time window and a list of inputs. If an invocation from the same source arrives with the same values for those inputs within the window, the runtime returns the previous result without running the action. Off by default. |
 | Agreement | A template that compares the rule result with an agent turn result, and returns true when they agree. For example: "the two flow temperatures differ by 3 °C or less". Backtests and trials use it. |
@@ -836,7 +906,10 @@ Example: "Is anyone home?" computed from presence entities.
 
 ### 10.3 Decision action
 
-The action sends one request to the decision model in the definition. The
+The action sends one request to the decision model of the pipeline
+(`settings.decision_model`, section 7.4). The model must be in the model
+allowlist of the core; otherwise the rule fails and passes the invocation
+on. The
 request has one or more questions. Each question has:
 
 - The question text, written by the agent.
@@ -934,16 +1007,18 @@ item.
 
 ### 10.6 Versions
 
-Rules and agent definitions have versions.
+Rules, pipelines and agent definitions have versions.
 
 - A version never changes. A change to a rule or a definition creates a new
-  version.
+  version. A change to a rule also creates a new pipeline version (section
+  7.4).
 - Statistics belong to one rule version. A new version starts with new
   statistics.
-- Each history record stores the definition version and the rule version
-  that produced it.
-- The agent can roll a rule back with the `self` tools. The user can roll a
-  rule or a definition back in the management UI.
+- Each history record stores the definition version, the pipeline version
+  and the rule version that produced it.
+- The agent can roll a rule or its whole pipeline back with the `self`
+  tools. The user can roll a rule, the pipeline or a definition back in the
+  management UI.
 
 ### 10.7 Backtesting
 
@@ -1162,7 +1237,9 @@ each version, the shadow matches, the agreement rate and the cost.
 An agent with the `self` tools can create timers, cron schedules and event
 subscriptions. Each one creates an invocation with its own source name, and
 the router handles it like any other invocation. Rules can answer scheduled
-invocations too.
+invocations too. Schedules and subscriptions belong to the agent, as the
+pipeline does (section 7.4). They have no versions: the pipeline view lists
+them as live state.
 
 The definition sets limits:
 
@@ -1383,7 +1460,7 @@ hagent uses four caches:
   lifetime can cost more for each cache write. The agent definition sets
   the lifetime of the chat model (`models.cache_lifetime`). The settings
   hold an installation-wide default. When neither is set, the provider
-  default applies. The summary and review models use the same lifetime
+  default applies. The summary model uses the same lifetime
   where they support it, else the provider default. Section 16 lists the
   request forms and the prices.
 - **Rule result cache.** A rule can return its previous result for the same
@@ -1837,121 +1914,72 @@ band.
 holds the summary text. The provider call with the purpose `tool_summary`
 shows the cost.
 
-## 14. Review
+## 14. Minimum wake-up and review
 
-A review is an invocation with the source `review`. The definition sets the
-schedule, daily by default. An agent can also schedule extra reviews with the
-`self` tools.
+The **minimum wake-up** replaces the review schedule (ADR 2026-11-22). The
+core sets one interval, `wake_up.min_interval_seconds`, for each agent. Not
+set (the default): no wake-up. The app supplies no global value.
 
-The runtime also queues one review after a change of instructions (section
-13.1).
+A **fallback invocation** is an invocation with the path `agent_turn` or
+`fallback` that is not a dry run, from any source. An invocation that a
+handler answers is not a fallback invocation.
 
-**Review modes.** The review section of the definition has a mode: `cron`
-or `flexible`. Mode `cron` is the default. In mode `cron`, the review runs
-on the cron expression of the definition, as before.
+- The scheduler keeps one date job for each agent with an interval. The job
+  is due at the last fallback invocation plus the interval. An agent with
+  no fallback invocation counts from its creation time.
+- When the router finishes a fallback invocation, it tells the scheduler
+  through its result listener. The scheduler moves the job to that time
+  plus the interval.
+- When the job fires and the fallback had a fallback invocation within the
+  interval, the scheduler moves the job and invokes nothing.
+- Otherwise the scheduler invokes the fallback once, with the source
+  `review`. The caller data holds `review.reason` `wake_up`, the interval,
+  the last fallback time, the due time and the missed count. The fire
+  itself counts as a fallback invocation, so a refused wake-up (for
+  example, the agent is off) does not fire again at once.
+- On start, the scheduler reads the last fallback invocation of each agent
+  from `invocations`, and the last wake-up run from `scheduler_runs`. An
+  overdue wake-up fires at once, not under the missed-run policy of
+  section 12: the wake-up is a minimum, so a late one is still useful.
+- A change of the interval moves the job. An interval of `null` removes it.
 
-In mode `flexible`, the definition sets three intervals: a default, a
-minimum and a maximum. The definition check requires minimum <= default <=
-maximum. The runtime keeps one pending next review for each agent. The
-pending next review is the time of the next review, its reason and a review
-brief. The reason is `default` or `agent`. A review brief is a note and
-data that the agent writes for its next review.
+Thus the fallback runs at least once in each interval while the app runs,
+also when handlers answer every other invocation. Rules do not answer the
+source `review`: a wake-up always goes to the fallback.
 
-- After each review, the next review is due at the time of that review
-  plus the default interval. The reason is `default`, and the brief is
-  empty.
-- The agent can move its next review with `self.set_next_review`. It gives
-  a delay or a time, and an optional note and data. The earliest time is
-  now plus the minimum. The latest time is now plus the maximum, and never
-  later than the last review plus the maximum. Outside the bounds, the
-  tool moves the time to the nearest bound (`clamp`, the default) or fails
-  (`refuse`). The result says which bound applied. The reason is then
-  `agent`.
-- `self.get_next_review` returns the review schedule, the next review time,
-  its reason, its brief, the last review time and the latest time.
+**Other reviews.** The source `review` also covers three other cases. Each
+goes to the fallback:
 
-**Guarantee.** The last review time is the time of the last review that
-fired, started, or was skipped as missed. A new pending next review counts
-it from its creation. The agent cannot move its next review past the last
-review plus the maximum interval. Thus the runtime fires a review at least
-once in each maximum interval while the app runs. If the app is stopped,
-the missed-run policy below applies.
+- The runtime queues one review after a change of instructions (section
+  13.1). `review.reason` is `instructions_changed`.
+- A person asks for a review on the chat screen. `review.reason` is
+  `manual`.
+- An agent creates a timer or a cron schedule with `review: true` through
+  the `self` tools. The schedule data holds the timer.
 
-The scheduled review fires at its due time. The fire sets the next review
-to now plus the default interval at once, so a review that the router
-refuses (for example, the agent is off) still sets the next review. The
-brief stays in the pending next review until a review turn starts.
+**Wake-up note.** Each wake-up and review turn receives the effective
+wake-up note as the request text of the invocation. The caller data keeps
+the schedule data and the reason. The effective text comes from the
+definition (`wake_up.note`), else from the settings (`review_prompt`), else
+from the built-in default (section 7.1). The built-in default tells the
+agent to read its rule statistics and recent history, check its pipeline,
+schedules and store files against its current instructions, change them
+where necessary, and return a short report. It names no home and no use
+case. Thus an agent whose instructions do not mention wake-ups still does
+useful work in a wake-up turn (requirement R8). The skill library
+(task-51.2) can replace the note with a skill that the fallback loads.
 
-The router calls a scheduler hook before each review turn and waits for
-it: the scheduled review, a review after a change of instructions, a
-manual review from the chat screen, and an extra review of the `self`
-tools. The hook gives the brief to the review turn and clears it. For a
-review that the schedule fired, the due time stays as the fire set it. For
-each other review, the hook also sets the next review to now plus the
-default interval. Thus a `self.set_next_review` call in the same turn
-always comes after the hook, and it stays. A test invocation does not run
-the hook. A refused or cancelled review does not run the hook, so its
-brief waits for the next review turn.
+Every wake-up and review turn uses the fallback model (`models.chat`), as
+every other agent turn does. The review model is gone.
 
-The pending next review keeps the invocation ID of the turn that took the
-brief. The hook does nothing for the same invocation again, so a replay of
-the invocation after a restart takes nothing twice. The router writes the
-review data of the hook into the request of the invocation record, so
-Inspect shows the reason, the brief and the next review time of each
-review turn.
-
-**Extra reviews in mode flexible.** An extra review timer of the `self`
-tools (`review: true`) runs only if the last review is at least the
-minimum review interval ago. Otherwise the scheduler records
-`skipped_min_interval`. Thus extra reviews cannot get around the minimum.
-
-**Parallel reviews.** In concurrency mode `parallel`, two review turns can
-run at the same time. The hook of the second review then clears a
-`self.set_next_review` call that the first review made before. The other
-concurrency modes run one review at a time.
-
-The caller data of a review shows why the review runs. `review.reason` is
-`scheduled` (the default interval), `agent_set` (the agent set the time),
-`instructions_changed`, `manual` or `extra_review`. `review.brief` holds the
-brief, with `written_by` to show that the agent itself wrote it.
-`review.next_review_at` holds the next review time.
-
-The table `review_next` (migration 1160) keeps the pending next review, so
-a restart keeps its time, reason and brief. A change of another definition
-field does not move it. A change of the intervals keeps an agent-set time
-inside the new bounds, and moves a default time to its base time plus the
-new default. A change never moves a due time that is already past: the
-fire or the missed-run policy handles it. A change to mode `cron`, or
-reviews off, deletes it. On start, the scheduler deletes the rows of
-agents that are not live.
-
-**Missed flexible reviews.** The missed-run policy of section 12 applies.
-If the app was stopped when the next review was due, the review runs once
-when the app starts, if it is less than 10 minutes late. Otherwise the
-runtime skips it and records the skip. Both ways, the next review is due
-at the start time plus the default interval. After a skip, the brief waits
-for that next review.
-
-**Review prompt.** Each review turn receives the effective review prompt as
-the request text of the invocation. The caller data keeps the schedule data
-and the review reason. The router adds the prompt to each review: from the
-review schedule, from an extra review of the `self` tools, and after a
-change of instructions. The effective text comes from the definition, else
-from the settings, else from the built-in default (section 7.1). The
-built-in default tells the agent to read its rule statistics and recent
-history, check its rules, schedules and store files against its current
-instructions, change them where necessary, and return a short report. It
-names no home and no use case. Thus an agent whose instructions do not
-mention reviews still does useful work in a review turn (requirement R8).
-The instructions and the knowledge stores of the agent can add more review
-work.
-
-A review turn uses the review model of the definition (`models.review`). If
-the definition sets no review model, the review turn uses the chat model.
-Turns from all other sources use the chat model. A user can thus set a
-stronger model for reviews and a low-cost model for frequent turns. The
-review model has the same budget checks as the chat model. Its cost records
-and the trace name the model that the review turn used.
+**Migration.** Migration 1300 maps the old review settings of each stored
+definition: reviews off gives no wake-up; mode `cron` gives a minimum
+wake-up of 86,400 seconds, whatever the cron expression was; mode
+`flexible` gives its maximum interval, which keeps the old guarantee of one
+review in each maximum interval; the review prompt becomes the wake-up
+note; the review model becomes an entry of the model allowlist. The table
+`review_next`, the flexible review mode and the tools
+`self.get_next_review` and `self.set_next_review` are gone.
 
 ## 15. Assist exposure
 
@@ -2076,18 +2104,18 @@ rate for the lifetime.
 Reasoning effort (task-40). A **reasoning effort** tells a reasoning model
 how much to think before it answers. The provider bills the reasoning
 tokens as output tokens, and on a busy agent they can be more than half of
-the output cost. Control turns often need less reasoning than review turns.
-So each chat, summary and review model reference of the definition has an
+the output cost. Control turns often need less reasoning than other turns.
+So each chat and summary model reference of the definition has an
 optional `reasoning_effort`: `minimal`, `low`, `medium` or `high`. These
 values are provider-neutral. Not set (`null`) sends nothing, so the
-provider default applies. A summary or review model that is not set is the
-chat model with the chat effort. The decision model takes no effort,
-because the decision endpoints have no such parameter. A save refuses an
-effort on the decision model.
+provider default applies. A summary model that is not set is the chat
+model with the chat effort. The decision model of the pipeline and the
+entries of the model allowlist take no effort, because the decision
+endpoints have no such parameter. A save refuses an effort there.
 
-The effort applies to each call of its model: the chat model for agent
-turns of all sources except review, the review model for review turns,
-and the summary model for epoch summaries and tool-result summaries.
+The effort applies to each call of its model: the chat model (the fallback
+model) for agent turns of all sources, and the summary model for epoch
+summaries and tool-result summaries.
 
 The chat adapter sends the effort as the unified Pydantic AI `thinking`
 setting. Pydantic AI writes it in the form of each provider:
@@ -2106,7 +2134,7 @@ The meter records the requested effort of each call
 (`provider_calls.reasoning_effort`), not the level after the mapping, and
 whether the request carried an effort (`reasoning_effort_sent`). The
 management UI labels it "Requested effort". In the agent editor, "Set" on
-the summary or review model copies the chat effort into the new model, so
+the summary model copies the chat effort into the new model, so
 the effort that applies stays the same. The trace of
 an invocation shows both. The Cost view shows the reasoning tokens next to
 the output tokens.

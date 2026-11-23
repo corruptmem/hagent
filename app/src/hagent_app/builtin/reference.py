@@ -32,8 +32,8 @@ REFERENCE_STORE_DESCRIPTION = (
     "Reference text about hagent, from the documents of this app version: "
     "the agent definition and its JSON schema, tools, scopes and approvals, "
     "rules and the rule template language, scheduling, history and epochs, "
-    "knowledge stores, review, and cost and caching. The app writes this "
-    "store on each start. Nobody can change it."
+    "knowledge stores, the minimum wake-up and reviews, and cost and "
+    "caching. The app writes this store on each start. Nobody can change it."
 )
 
 
@@ -67,7 +67,7 @@ PARTS: tuple[Part, ...] = (
         "design.md",
         "Knowledge and history",
     ),
-    Part("design-review.md", "design.md", "Review"),
+    Part("design-wake-up-and-review.md", "design.md", "Minimum wake-up and review"),
     Part("design-cost-controls.md", "design.md", "Cost controls"),
     Part("api-agent-definition.md", "api.md", "Agent definition"),
     Part("rule-templates.md", "rule-templates.md", None),

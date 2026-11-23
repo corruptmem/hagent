@@ -43,8 +43,10 @@ type Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 def agent_json(agent: Agent, settings: PromptSettings | None = None) -> dict[str, Any]:
     """The JSON form of an agent with its current definition.
 
-    ``prompts`` holds the effective review prompt and summary instructions
-    and the level that supplied each (``agents/prompts.py``).
+    ``prompts`` holds the effective wake-up note (``review_prompt``) and
+    summary instructions and the level that supplied each
+    (``agents/prompts.py``). ``pipeline_version`` is the current version of
+    the agent-owned pipeline.
     """
     return {
         "id": agent.id,
@@ -61,6 +63,7 @@ def agent_json(agent: Agent, settings: PromptSettings | None = None) -> dict[str
         "definition": agent.definition.to_data(),
         "builtin": agent.builtin,
         "builtin_key": agent.builtin_key,
+        "pipeline_version": agent.pipeline_version,
         "prompts": effective_prompts(agent.definition, settings),
     }
 
