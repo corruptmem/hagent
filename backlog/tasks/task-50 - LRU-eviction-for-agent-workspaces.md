@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-22 20:40'
-updated_date: '2026-11-22 21:11'
+updated_date: '2026-11-22 21:42'
 labels:
   - feature
 dependencies: []
@@ -57,6 +57,19 @@ Decisions (conservative choices):
 - tool_result_quota_share stays a valid turns option and applies only with eviction off. The result_share refusal applies only with off.
 - Dry runs: the executor skips run() for writes tools, so a test invocation never pins.
 Validation: mise run check passed (app 1892 passed, 5 skipped; frontend 319 passed; integration 43 + 10 passed). The real bwrap sandbox test test_lru_brings_the_workspace_back_under_quota_after_a_run ran and PASSED locally. During one earlier check run, Markdown.test.tsx timing tests failed at load average 10. They passed alone and in the final full check, so they are not a regression.
+
+Review round 1 fixes (after merge of impl2 with task-49: the Last used column, pinned badge and Pin action now use the shared explorer FolderTable columns and actions):
+1. After every sandbox run, the run's new and changed files get a use record of now (note_run_files), so tar -x, cp -p or touch -d times do not make them look old.
+2. After a run that the quota watch stopped (limit workspace_quota or workspace_entries), the run's own files go first (Guard.late_first). A run that ended over a limit without a watch stop keeps the AC #4 order (run files last). This is a deliberate split between AC #4 and the review point.
+3. A write that fails after an eviction (write error, or a removal that was skipped) raises a WorkspaceError whose message names the evicted files and whose evicted attribute holds them. The index forgets them and the listeners hear the change. Failed result-file writes record them in the trace too.
+4. Pin, unpin, delete and clear save the index at once with fsync of the file and its folder. A corrupt index moves aside to <agent>.json.corrupt-<time> with a warning. An unreadable index makes the index read-only for this run. Invalid or excess pins log a warning.
+5. Reads and writes save the index debounced (30 s, and at stop). forget uses exact deletes for files and prefix deletes for folders only. Workspaces.remove deletes the file without a read. The index loads in a worker thread on first use.
+6. Evicted names are cut to 200 characters in results, errors and notes.
+7. A complete eviction walk drops pins of paths that it does not find (documented).
+8. fwalk onerror marks the survey incomplete; an incomplete survey evicts nothing and drops no records.
+9. pin() under keep/ returns the same shape (pinned, changed, by, pins). The agent base prompt (scopes) has one workspace line about eviction, keep/ and pins.
+Follow-ups done: a run that starts over a limit evicts first; sweep removes left-over .<agent>.json.* temp files at start.
+Tests: 13 new tests in test_workspace_eviction.py; real bwrap tests test_lru_after_a_runaway_run_evicts_the_runs_own_files_first, test_files_that_a_run_unpacks_with_old_times_count_as_used_now and test_a_run_evicts_first_when_the_workspace_is_already_full passed locally.
 <!-- SECTION:NOTES:END -->
 
 ## Comments
