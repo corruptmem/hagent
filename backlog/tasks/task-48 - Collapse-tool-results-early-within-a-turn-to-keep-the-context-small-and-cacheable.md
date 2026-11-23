@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-22 20:36'
-updated_date: '2026-11-22 21:13'
+updated_date: '2026-11-22 21:33'
 labels:
   - feature
 dependencies: []
@@ -27,7 +27,7 @@ A long agent turn (a review can make 60-90 model requests) re-sends every earlie
 - [x] #2 The compact form keeps what the model needs to continue: tool name, a short form of the arguments, ok or error code, a short summary (the large-result summary when one exists, otherwise a bounded head of the result), and the workspace path of the full result so the agent can re-read it with workspace.read; results without a workspace file get a bounded head
 - [x] #3 Configurable in the definition (on by default, with a setting for how many of the newest results stay in full, default 1) and documented with help text; off restores today's behaviour
 - [x] #4 The turn trace and memory.read_turn still show the full results; only the provider request is compacted; compaction across turns (history epochs) is unchanged
-- [ ] #5 A test with a fake provider shows a large drop in sent and cache-written tokens for a multi-step turn, and that the model can still re-read a collapsed result through workspace.read
+- [x] #5 A test with a fake provider shows a large drop in sent and cache-written tokens for a multi-step turn, and that the model can still re-read a collapsed result through workspace.read
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -72,6 +72,16 @@ AC5 open: the fake provider and a simulated prefix cache (the common prefix with
 - 80 steps: sent 11,890,071 to 3,206,241; read 11,597,200 to 2,851,996; written 292,871 to 354,245; input tokens 2,302,749 to 521,184.
 - 120 steps (measured once, not kept as a test): written 455,023 to 532,977.
 Sent and read tokens fall by 60 to 75 percent. Cache writes rise by about 20 percent: each result is written once in full and once more in its compact form. This is inherent when the first request after a result must carry it in full. At 0.1 times for reads and 1.25 times for writes, the input cost of the 80-step turn falls by about half. The re-read half of AC5 passes (test_large_result_collapses_to_its_file_and_can_be_read_again). The write half is contradicted, so AC5 stays unchecked for the lead to decide.
+
+Review round 1 fixes:
+- MUST-FIX 1 (OpenRouter to Anthropic): providers/breakpoints.py adds OpenRouterChatModel. While the runner sets collapse_keep (a ContextVar with the keep count), it maps the messages without openrouter_cache_messages and puts the moving breakpoint on the last user or tool message before the assistant message that called the oldest result still in full. The tools, instructions and history breakpoints stay (at most 4). A step of LOOKBACK_SAFE_BLOCKS or more blocks also keeps the previous breakpoint (Bedrock lookback). Requests without tool results and Gemini routes keep the Pydantic AI placement. pydantic-ai-slim is pinned to >=2.68,<2.69 because the override uses private methods.
+- 2 (OpenAI Responses): Pydantic AI sends function_call_output as a string with no breakpoint; the explicit breakpoints are after the instructions and after the history, plus the implicit one of OpenAI. The SDK types allow prompt_cache_breakpoint on input_text in the list form of the output, but no source says whether OpenAI matches only at breakpoints or whether the mark or the list form changes the cache key. Conservative choice: no change to the OpenAI wire shape; documented in design 13.6. The meter records cache_read_tokens and cache_write_tokens per request (test_meter_records_cache_reads_and_writes_per_request, both providers). Pydantic AI records prompt_cache_diagnostics in provider_details for a live check.
+- 3: tests/test_collapse_wire.py runs the real adapters (ProvidersComponent.chat_model, fake HTTP). Anthropic form: request n+1 repeats the bytes of request n up to the last breakpoint of request n, a breakpoint of n+1 reaches it within the lookback, the newest full result is after the last breakpoint, at most 4 breakpoints, also with a 1h lifetime; wide steps keep the previous breakpoint; without collapse the end breakpoint stays. OpenAI form: each request repeats the items of the previous one up to its newest result.
+- Cost simulation with breakpoint-only matching (test_collapse.py, anthropic_cache, weights read 0.1, write 1.25, uncached 1), results of about 3,700 characters:
+  - 12 steps: off written 44,467, cost 80,774; on with end breakpoint written 101,101, cost 127,911; on with moving breakpoint written 10,721, cost 62,843.
+  - 80 steps: off written 292,871, cost 1,525,808; on with end breakpoint written 3,009,121, cost 3,771,633 (+147%); on with moving breakpoint written 69,201, cost 653,158 (-57%).
+  So AC5 now holds for Anthropic: sent and cache-written tokens fall. With any-prefix matching (older OpenAI model), writes still rise by about 20 percent while reads fall by 76 percent.
+- 4: keep_full is capped at 1 to 5; help text and docs say a larger value sends and writes more.
 <!-- SECTION:NOTES:END -->
 
 ## Comments
@@ -87,5 +97,5 @@ Proposed follow-ups (not created): (1) a dedicated compaction kind tool_result_c
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Added the early collapse of tool results inside a turn (turns/collapse.py). The first request after a result carries it in full; later requests carry a fixed, deterministic compact form (tool, short arguments, ok or error code, size, result file with read hint, summary block or bounded head). The form is written back to the run history once, so the earlier part of each request stays byte-identical and the prompt cache prefix keeps hitting. The trace, memory.read_turn and the agent history keep the full results. New definition fields tool_results.collapse (on) and tool_results.keep_full (1) with form controls and help text. Verified with app/tests/test_collapse.py (16 tests) and mise run check. AC5 is open: sent tokens fall by 60 to 75 percent, but simulated cache writes rise by about 20 percent.
+Added the early collapse of tool results inside a turn (turns/collapse.py) and a moving Anthropic cache breakpoint for collapsed turns (providers/breakpoints.py, OpenRouterChatModel). The first request after a result carries it in full; later requests carry a fixed, deterministic compact form, written back to the run history once. The conversation breakpoint sits on the last message already in its final form, so the next request reads the cache entry back. The trace, memory.read_turn and the agent history keep the full results. Definition fields tool_results.collapse (on) and tool_results.keep_full (1, max 5). Verified with app/tests/test_collapse.py, app/tests/test_collapse_wire.py and mise run check. Simulated 80-step turn on Anthropic: cache writes 292,871 to 69,201 characters, weighted input cost -57 percent. OpenAI function_call_output breakpoints are not sent (uncertain cache key); a live check should confirm OpenAI reuse.
 <!-- SECTION:FINAL_SUMMARY:END -->
