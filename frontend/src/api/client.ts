@@ -51,6 +51,12 @@ import type {
   SettingsHistoryEntry,
   SettingsResetPreview,
   SettingsResponse,
+  Skill,
+  SkillDetail,
+  SkillImport,
+  SkillImportResult,
+  SkillPreview,
+  SkillVersion,
   Store,
   TestRequest,
   TestResponse,
@@ -290,6 +296,43 @@ export const api = {
       (r) => r.stores,
     ),
   getStore: (id: string) => request<Store>("GET", storePath(id)),
+  listSkills: (owner?: string) =>
+    request<{ skills: Skill[] }>(
+      "GET",
+      owner ? `api/skills?owner=${encodeURIComponent(owner)}` : "api/skills",
+    ).then((r) => r.skills),
+  getSkill: (id: string) =>
+    request<SkillDetail>("GET", `api/skills/${encodeURIComponent(id)}`),
+  getSkillVersion: (id: string, version: number) =>
+    request<SkillVersion>(
+      "GET",
+      `api/skills/${encodeURIComponent(id)}/versions/${version}`,
+    ),
+  createSkill: (body: { text: string; note?: string }) =>
+    request<SkillDetail>("POST", "api/skills", body),
+  previewSkill: (body: SkillImport) =>
+    request<SkillPreview>("POST", "api/skills/import", {
+      ...body,
+      dry_run: true,
+    }),
+  importSkill: (body: SkillImport) =>
+    request<SkillImportResult>("POST", "api/skills/import", body),
+  updateSkill: (id: string, ref?: string) =>
+    request<SkillImportResult>(
+      "POST",
+      `api/skills/${encodeURIComponent(id)}/update`,
+      ref ? { ref } : {},
+    ),
+  promoteSkill: (id: string) =>
+    request<SkillDetail>(
+      "POST",
+      `api/skills/${encodeURIComponent(id)}/promote`,
+    ),
+  deleteSkill: (id: string) =>
+    request<{ deleted: string }>(
+      "DELETE",
+      `api/skills/${encodeURIComponent(id)}`,
+    ),
   createStore: (body: StoreChange & { name: string }) =>
     request<Store>("POST", "api/knowledge/stores", body),
   updateStore: (id: string, body: StoreChange) =>

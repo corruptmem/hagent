@@ -118,6 +118,7 @@ every default value.
 | `tools.manage` | true or false | `false` | Read and change the management data of the whole installation (design section 8): agents (also this one), rules, schedules and subscriptions of any agent, knowledge stores and files, and the settings except API keys. The `ha` level does not limit it. |
 | `tools.workspace` | true or false | `false` | The workspace tools and the `output_file` argument of the data tools (see "Workspaces"). |
 | `tools.sandbox` | true or false | `false` | `sandbox.run`: bash and Python code in the isolated sandbox (see "Code sandbox"). It needs `tools.workspace`. |
+| `tools.skill` | true or false | `false` | `skill.list`, `skill.load` and `skill.write`: the skills that the agent sees, and its own skills (see "Skills"). |
 | `tools.ha.level` | `none`, `read`, `control` or `admin` | `none` | |
 | `tools.ha.scope` | scope | empty | See "HA scope". |
 | `tools.ha.services` | list of service names | `[]` | Only for `control`. |
@@ -159,6 +160,7 @@ every default value.
 | `sandbox.run_memory_mb` | integer or `null` | `null` | 256 to 32,768. The memory of all processes of one run in MiB. The app lowers the process limit until `memory_mb` times processes fits. |
 | `sandbox.output_kb` | integer or `null` | `null` | 1 to 1024. The output of stdout and of stderr that the app reads, in KiB. |
 | `sandbox.runs_per_turn` | integer or `null` | `null` | 1 to 20. The sandbox runs in one agent turn. The `sandbox_limits` setting, or else the built-in default, is a ceiling for each `sandbox` value: a definition value can only lower it. `null` uses the ceiling (see "Code sandbox"). |
+| `skills` | list of skill references | `[]` | At most 20, each name once. A **skill reference** is `{"name": "<skill name>", "version": <integer> | null}`. `null` loads the current version. The runtime loads each skill into every turn of the agent, after the instructions (see "Skills"). A save does not check that the skill exists: a reference that the agent cannot see gives a "Not available" line in the prompt. |
 
 Formats:
 
@@ -1879,7 +1881,156 @@ documents and the entity catalogue first, and tries these agents again
 later. This does not change `search_mode`.
 `entity_catalog` is the number of HA entities in the search index.
 
-### Settings
+### Skills
+
+The skill library (design section 13.7). A **skill** is a named, versioned
+document of instructions in the Agent Skills format: a `SKILL.md` file with
+a YAML front matter (`name`, `description`) and optional other text files.
+A **shared skill** belongs to the operator. An **agent skill** belongs to
+the agent that wrote it with `skill.write`. Only the operator uses these
+routes. Changes publish events with the topic `skills`.
+
+### Skill object
+
+```json
+{
+  "id": "<32 hex>",
+  "name": "heating-guide",
+  "owner_agent_id": null,
+  "shared": true,
+  "source": {
+    "kind": "git",
+    "url": "https://git.example.org/team/skills.git",
+    "ref": "v1",
+    "path": "skills/heating-guide",
+    "pin": "<commit SHA>"
+  },
+  "promoted_from": null,
+  "version": 2,
+  "description": "How to plan heating.",
+  "size": 2048,
+  "sha256": "<hex>",
+  "created_at": "2026-11-23T10:00:00+00:00",
+  "updated_at": "2026-11-23T11:00:00+00:00"
+}
+```
+
+- `owner_agent_id`: the agent that owns the skill, or `null` for a shared
+  skill.
+- `source.kind`: `operator`, `url`, `git` or `agent`. `pin` is the commit
+  SHA of a Git import or the SHA-256 hash of a URL download.
+- `promoted_from`: the agent that wrote a skill that the operator promoted.
+
+A **version** has `version`, `description`, `sha256`, `size`,
+`author_agent_id` (`null` for the operator), `source_pin`, `note`,
+`created_at` and `files` (the paths). A full version also has `skill_id`,
+`text` (the `SKILL.md` text), `file_text` (path to text) and `extra` (the
+optional front matter fields).
+
+Limits: `SKILL.md` at most 64 KiB, at most 50 other files of at most
+256 KiB, at most 1 MiB in total. A file path uses letters, digits, `_`,
+`-`, `.` and `/`, with no empty, `.` or `..` parts.
+
+### List skills
+
+`GET api/skills` returns `{"skills": [skill, ...]}`, sorted by name.
+`?owner=shared` lists the shared skills. `?owner=<agent ID>` lists the
+skills of one agent.
+
+### Create a skill
+
+`POST api/skills` with `{"text": "<SKILL.md>", "files": {"path": "text"},
+"note": "..."}` creates a shared skill with the source `operator`. `files`
+and `note` are optional. It returns 201 with the skill detail (see "Read a
+skill"). A shared skill with the same name fails with 409 `name_taken`. An
+invalid skill fails with 422 `invalid_skill` or `invalid_path`, or 413
+`too_large`.
+
+### Import a skill
+
+`POST api/skills/import` with:
+
+| Field | Content |
+|---|---|
+| `kind` | `url` or `git`. |
+| `url` | An HTTPS URL. For `url`: a `SKILL.md` file, a zip archive or a gzip-compressed tar archive. For `git`: the repository. |
+| `ref` | `git` only, needed: a branch, a tag or a commit. |
+| `path` | Optional. The folder of the skill in the archive or the repository. Empty: the folder of the only `SKILL.md`. |
+| `dry_run` | Optional. `true` fetches and checks the skill and saves nothing. |
+
+It returns 201 with `{"skill": skill, "changed": true, "skipped": [path,
+...]}`. `skipped` lists the files that the import did not keep: links,
+unsafe paths, files that are not UTF-8 text and files over the file limit.
+A dry run returns 200 with `{"dry_run": true, "name", "description",
+"text", "files", "size", "skipped", "source"}`.
+
+The fetch refuses a host that is not a public address, a host name with
+characters other than ASCII letters, digits, hyphens and dots (use the
+punycode form), a URL with a user name or password, and a scheme other
+than HTTPS. Errors: 422
+`invalid_url`, `invalid_ref`, `invalid_path`, `address_refused`,
+`invalid_kind`, `ambiguous` (more than one `SKILL.md`: name the folder),
+`invalid_archive`; 413 `too_large` or `archive_limit`; 502 `fetch_failed`,
+`http_error`, `timeout`, `too_many_redirects` or `git_failed`; 503
+`git_missing`; 409 `name_taken`.
+
+### Read a skill
+
+`GET api/skills/{skill_id}` returns the skill object with `current` (the
+full current version) and `versions` (every version, newest first, without
+the text).
+
+`GET api/skills/{skill_id}/versions/{version}` returns one full version.
+
+### Edit a skill
+
+`PUT api/skills/{skill_id}` with `{"text": "<SKILL.md>", "files": {...},
+"base_version": 2, "note": "..."}` adds a version to a shared skill that the
+operator wrote. The name must stay the same (422 `name_mismatch`). Another
+skill fails with 409 `read_only`: update an import from its source. A stale
+`base_version` fails with 409 `version_conflict`. The same content adds no
+version. The response is the skill detail with `changed`.
+
+### Update an import
+
+`POST api/skills/{skill_id}/update` with an optional `{"ref": "v2"}`
+fetches the source of an imported skill again. `ref` changes the ref of a
+Git import. New content adds a version. The same content only records the
+new pin. It returns `{"skill": skill, "changed": true | false, "skipped":
+[...]}`. A skill without an import source fails with 409 `no_source`.
+
+### Promote a skill
+
+`POST api/skills/{skill_id}/promote` moves an agent skill to the shared
+library, with its history. `promoted_from` records the agent. A shared skill
+with the same name fails with 409 `name_taken`. A shared skill fails with
+409 `already_shared`.
+
+### Delete a skill
+
+`DELETE api/skills/{skill_id}` deletes the skill and every version. It
+returns `{"deleted": "<id>"}`.
+
+### Skill tools
+
+The `skill` tool group (`tools.skill`) gives the agent:
+
+| Tool | Arguments | Result |
+|---|---|---|
+| `skill.list` | `query` (optional text) | The skills that the agent sees: `name`, `description`, `version`, `owner` (`shared`, `parent` or `own`), `source` and `read_only`. One entry for each name. |
+| `skill.load` | `name`, `version` (optional), `file` (optional) | The `SKILL.md` text, the file names and a `trust` line that names the source. With `file`: the text of that file. |
+| `skill.write` | `name`, `description`, `instructions`, `files` (optional), `note`, `base_version` (optional, 0 for a new skill) | `{"name", "version", "changed"}`. |
+
+The scope is the owner chain of the agent: the shared skills, the skills of
+its parent agents and its own skills. A name outside it fails with
+`skill_not_visible`. `skill.write` writes only the agent's own skills: a
+name that a shared skill or a parent's skill uses fails with
+`skill_read_only`. A new version of `skill.write` replaces all files. The
+approval request of `skill.write` holds the instructions (first 20,000
+characters) and the files (first 4,000 characters each), with `clipped`
+when it cuts text.
+
+## Settings
 
 - `GET api/knowledge/settings` returns `{"embedding": <model or null>}`.
 - `PUT api/knowledge/settings` with

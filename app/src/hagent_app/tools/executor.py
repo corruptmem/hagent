@@ -58,6 +58,7 @@ from hagent_app.tools.manage_change import MANAGE_CHANGE_TOOLS
 from hagent_app.tools.registry import RegistryUnavailableError
 from hagent_app.tools.sandbox_tools import SANDBOX_TOOLS
 from hagent_app.tools.scope import ScopeDeniedError
+from hagent_app.tools.skill_tools import SKILL_TOOLS
 from hagent_app.tools.store_tools import STORE_TOOLS
 from hagent_app.tools.stores import StoreError
 from hagent_app.tools.workspace_tools import WORKSPACE_TOOLS
@@ -71,6 +72,7 @@ ALL_TOOLS: tuple[Tool, ...] = (
     + SANDBOX_TOOLS
     + MANAGE_TOOLS
     + MANAGE_CHANGE_TOOLS
+    + SKILL_TOOLS
 )
 # The tools whose permitted calls change HA. The "Changes to HA" view of
 # the audit log shows only these permitted calls (design section 7).

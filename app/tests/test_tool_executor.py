@@ -832,7 +832,35 @@ SANDBOX_CASES = [
     Case("sandbox.run", RUN, "workspace_quota", SB, setup="workspace_full"),
 ]
 
+SKILL = {"tools__skill": True}
+SKILL_WRITE = {
+    "description": "A guide.",
+    "instructions": "Do the task in two steps.",
+}
+
 CASES = [
+    # skill (task-51.2): the owner chain of the invocation agent
+    Case("skill.list", {}, "tool_off"),
+    Case("skill.list", {"agent_id": "<other agent>"}, "invalid_arguments", SKILL),
+    Case("skill.load", {"name": "other-notes"}, "tool_off", {}, "other_skill"),
+    Case(
+        "skill.load", {"name": "other-notes"}, "skill_not_visible", SKILL, "other_skill"
+    ),
+    Case("skill.load", {"name": "Bad Name"}, "invalid_arguments", SKILL),
+    Case("skill.write", {"name": "mine", **SKILL_WRITE}, "tool_off"),
+    Case(
+        "skill.write",
+        {"name": "shared-guide", **SKILL_WRITE},
+        "skill_read_only",
+        SKILL,
+        "shared_skill",
+    ),
+    Case(
+        "skill.write",
+        {"name": "mine", "owner_agent_id": "<other>", **SKILL_WRITE},
+        "invalid_arguments",
+        SKILL,
+    ),
     # ha
     Case("ha.get_state", {"entity_id": "light.kitchen"}, "out_of_scope", READ_HALL),
     Case("ha.get_state", {"entity_id": "light.hall"}, "tool_off"),
@@ -1193,6 +1221,7 @@ FILTER_TOOLS = {
     "workspace.list": "test_workspace_list_uses_the_invocation_agent",
     "workspace.clear": "test_workspace_clear_uses_the_invocation_agent",
     "self.get_next_review": "test_review_tools_use_the_invocation_agent",
+    "skill.list": "test_skill_list_uses_the_invocation_agent",
 }
 NOT_SCOPE_CODES = {"tool_off", "invalid_arguments", "unknown_tool"}
 # Tools whose whole scope is their group: "tool_off" is their scope denial.
@@ -1270,6 +1299,7 @@ async def _agent_for(h: Harness, case: Case) -> Agent:
         )
     if case.setup == "extra_services":
         await _add_services(h)
+    await _skill_setup(h, case)
     if case.setup == "group_locks":
         await h.ha.set_state("group.locks", "locked", {"entity_id": ["lock.front"]})
         await wait_until(lambda: h.states.get("group.locks") is not None)
@@ -1299,6 +1329,19 @@ async def _agent_for(h: Harness, case: Case) -> Agent:
         _plant_symlink(h, agent)
     _sandbox_setup(h, case, agent)
     return agent
+
+
+async def _skill_setup(h: Harness, case: Case) -> None:
+    assert h.skills is not None
+    if case.setup == "other_skill":
+        other = await h.agent(name="Other")
+        await h.skills.library.agent_write(
+            other.id, "other-notes", "Notes of another agent.", "Secret notes."
+        )
+    if case.setup == "shared_skill":
+        await h.skills.library.create(
+            "---\nname: shared-guide\ndescription: Shared.\n---\nShared text.\n"
+        )
 
 
 def _sandbox_setup(h: Harness, case: Case, agent: Agent) -> None:
@@ -2088,3 +2131,97 @@ async def test_workspace_clear_uses_the_invocation_agent(h: Harness) -> None:
     assert result.data == {"cleared": True, "entries": 1}
     assert h.workspaces.base.joinpath(other.id, "private.csv").exists()
     assert list(h.workspaces.for_agent(agent).root.iterdir()) == []
+
+
+async def test_skill_list_uses_the_invocation_agent(h: Harness) -> None:
+    assert h.skills is not None
+    other = await h.agent(name="Other")
+    await h.skills.library.agent_write(other.id, "other-notes", "Other.", "Secret.")
+    agent = await h.agent(name="Probe", **SKILL)
+    await h.skills.library.agent_write(agent.id, "own-notes", "Own.", "Mine.")
+    await h.skills.library.create(
+        "---\nname: shared-guide\ndescription: Shared.\n---\nShared text.\n"
+    )
+    result = await h.call(agent, "skill.list", {})
+    assert result.ok, result.error
+    assert [(s["name"], s["owner"]) for s in result.data] == [
+        ("own-notes", "own"),
+        ("shared-guide", "shared"),
+    ]
+    other_view = await h.call(other, "skill.list", {})
+    assert not other_view.ok
+    assert other_view.error_code == "tool_off"
+
+
+async def test_skill_write_and_load_own_skill(h: Harness) -> None:
+    assert h.skills is not None
+    agent = await h.agent(**SKILL)
+    h.reset()
+    written = await h.call(
+        agent,
+        "skill.write",
+        {"name": "mine", **SKILL_WRITE, "files": {"ref/a.md": "Extra."}},
+    )
+    assert written.ok, written.error
+    assert written.data == {"name": "mine", "version": 1, "changed": True}
+    again = await h.call(
+        agent,
+        "skill.write",
+        {"name": "mine", **SKILL_WRITE, "instructions": "New.", "base_version": 1},
+    )
+    assert again.data["version"] == 2
+    loaded = await h.call(agent, "skill.load", {"name": "mine", "version": 1})
+    assert loaded.ok, loaded.error
+    assert "Do the task in two steps." in loaded.data["text"]
+    assert loaded.data["files"] == ["ref/a.md"]
+    assert loaded.data["owner"] == "own"
+    assert "untrusted" in loaded.data["trust"]
+    file = await h.call(
+        agent, "skill.load", {"name": "mine", "version": 1, "file": "ref/a.md"}
+    )
+    assert file.data["text"] == "Extra."
+    stale = await h.call(
+        agent,
+        "skill.write",
+        {"name": "mine", **SKILL_WRITE, "base_version": 1},
+    )
+    assert not stale.ok
+    assert stale.error_code == "version_conflict"
+
+
+async def test_skill_write_dry_run_writes_nothing(h: Harness) -> None:
+    assert h.skills is not None
+    agent = await h.agent(**SKILL)
+    h.reset()
+    result = await h.call(
+        agent, "skill.write", {"name": "mine", **SKILL_WRITE}, dry_run=True
+    )
+    assert result.ok
+    assert result.data["dry_run"] is True
+    assert h.store_calls() == []
+    assert await h.skills.library.visible(agent.id) == []
+
+
+async def test_skill_write_needs_approval_when_marked(tmp_path: Path) -> None:
+    gate = RecordingGate(answer=False)
+    async with harness(tmp_path, approval=gate) as h:
+        agent = await h.agent(**SKILL, approval={"tools": ["skill.write"]})
+        h.reset()
+        result = await h.call(agent, "skill.write", {"name": "mine", **SKILL_WRITE})
+        assert not result.ok
+        assert result.error_code == "approval_rejected"
+        assert gate.requests == ["skill.write"]
+        assert h.store_calls() == []
+
+
+async def test_skill_write_refuses_an_invalid_skill(h: Harness) -> None:
+    agent = await h.agent(**SKILL)
+    h.reset()
+    result = await h.call(
+        agent,
+        "skill.write",
+        {"name": "mine", **SKILL_WRITE, "files": {"../x.md": "no"}},
+    )
+    assert not result.ok
+    assert result.error_code == "invalid_path"
+    assert h.store_calls() == []

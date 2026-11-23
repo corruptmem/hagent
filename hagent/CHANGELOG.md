@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.3.8
+
+- Skill library: skills in the Agent Skills format (`SKILL.md`) with
+  versions and history. The operator can write skills, import them from an
+  HTTPS URL or a Git repository (with a preview, size and time limits, and
+  public addresses only), update them from their source, and promote an
+  agent's skill to the shared library. Agents can list, load and write
+  skills with the new `skill` tool group (off by default). A definition can
+  name skills that load into the agent's main prompt. Imported and
+  agent-written skills are marked as untrusted guidance.
+- The app image now contains `git`.
+- Proposed architecture decision: self-configuring agents, a skill library
+  and sub-agents (`docs/decisions/`).
+
+## 0.3.7
+
+- An agent at the read level can call a small allowlist of data-only HA
+  services, for example `weather.get_forecasts` and
+  `calendar.get_events`, when HA declares the service response-only, the
+  call asks for the response, and every target is in the read scope. The
+  `services` list of the HA scope can add more response-only services.
+  Rules can use these services as context. Approval by service or entity
+  now also works at the read level.
+
 ## 0.3.6
 
 - Knowledge stores use the shared file explorer: a folder tree, a sortable

@@ -36,8 +36,18 @@ _REGISTRY_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 _STORE_ID = re.compile(r"^[a-f0-9]{32}$")
 _TOOL_REF = re.compile(r"^(?P<group>[a-z_]+)(\.(?P<tool>[a-z_]+|\*))?$")
 _CRON_FIELD = re.compile(r"^[0-9*/,-]+$")
+_SKILL_NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 
-TOOL_GROUPS = ("self", "knowledge", "memory", "ha", "manage", "workspace", "sandbox")
+TOOL_GROUPS = (
+    "self",
+    "knowledge",
+    "memory",
+    "ha",
+    "manage",
+    "workspace",
+    "sandbox",
+    "skill",
+)
 
 # Services that run other actions. A ``read`` or ``control`` scope permits
 # one only when it names the service (design section 8). A wildcard such as
@@ -318,6 +328,10 @@ class Tools(_Model):
     ``sandbox`` turns on ``sandbox.run``: bash and Python code in an
     isolated sandbox on the workspace files (design section 19.1). It
     needs ``workspace``. It is off by default.
+
+    ``skill`` turns on ``skill.list``, ``skill.load`` and ``skill.write``
+    (design section 13.7). It is off by default. The fallback skills of
+    the definition (``AgentDefinition.skills``) load without it.
     """
 
     self_: bool = Field(default=False, alias="self")
@@ -327,6 +341,7 @@ class Tools(_Model):
     manage: bool = False
     workspace: bool = False
     sandbox: bool = False
+    skill: bool = False
 
     model_config = ConfigDict(
         extra="forbid", frozen=True, strict=True, populate_by_name=True
@@ -349,6 +364,22 @@ class Tools(_Model):
         if group == "ha":
             return self.ha.level != "none"
         return bool(getattr(self, group))
+
+
+SkillName = Annotated[str, Field(max_length=64), _match(_SKILL_NAME, "skill name")]
+MAX_SKILL_REFS = 20
+
+
+class SkillRef(_Model):
+    """A skill that the definition loads into each turn (design section 13.7).
+
+    ``name`` names a skill that the agent can see: a shared skill, a skill
+    of a parent agent or a skill of the agent. ``version`` pins one
+    version. ``None`` loads the current version.
+    """
+
+    name: SkillName
+    version: int | None = Field(default=None, ge=1)
 
 
 class KnowledgeAttachment(_Model):
@@ -573,6 +604,7 @@ class AgentDefinition(_Model):
     workspace: WorkspaceConfig = WorkspaceConfig()
     tool_results: ToolResults = ToolResults()
     sandbox: SandboxLimits = SandboxLimits()
+    skills: Annotated[tuple[SkillRef, ...], Field(max_length=MAX_SKILL_REFS)] = ()
 
     @model_validator(mode="after")
     def _check(self) -> Self:
@@ -582,6 +614,10 @@ class AgentDefinition(_Model):
         store_ids = [a.store_id for a in self.knowledge]
         if len(set(store_ids)) != len(store_ids):
             msg = "a knowledge store is attached twice"
+            raise ValueError(msg)
+        skill_names = [s.name for s in self.skills]
+        if len(set(skill_names)) != len(skill_names):
+            msg = "a skill is named twice"
             raise ValueError(msg)
         for ref in self.approval.tools:
             match = _TOOL_REF.fullmatch(ref)

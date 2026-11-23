@@ -42,6 +42,7 @@ from hagent_app.knowledge.context import (
     TurnContext,
     render,
 )
+from hagent_app.skills.context import build_skill_context
 from hagent_app.tools import ToolContext, ToolExecutor
 from hagent_app.turns.config import TurnsConfig
 from hagent_app.turns.models import TurnInput
@@ -147,14 +148,28 @@ class BaseParts:
     main_file_requests: tuple[MainFileRequest, ...] = ()
     # The kinds of ``items`` whose read failed. Their state stays as it was.
     unread: tuple[str, ...] = ()
+    # The fallback skills of the definition (design section 13.7): the
+    # rendered text and the ID, version and hash of each skill.
+    skills: str = ""
+    skill_identity: tuple[str, ...] = ()
 
     def hashes(self) -> dict[str, str]:
-        """The hash of each settings part: instructions, definition, stores."""
+        """The hash of each settings part: instructions, definition, stores.
+
+        The skills join the definition part only when the definition loads
+        skills, so the hash of an agent without skills stays the same.
+        """
+        definition: list[Any] = [
+            self.scopes,
+            self.tools,
+            self.memory,
+            self.items is not None,
+        ]
+        if self.skill_identity:
+            definition.append(list(self.skill_identity))
         return {
             "instructions": sha256(self.instructions),
-            "definition": sha256(
-                dumps([self.scopes, self.tools, self.memory, self.items is not None])
-            ),
+            "definition": sha256(dumps(definition)),
             "stores": sha256(dumps(list(self.store_settings))),
         }
 
@@ -178,6 +193,8 @@ class BaseParts:
     def render(self) -> str:
         """The base prompt text."""
         sections = ["# Instructions\n\n" + self.instructions]
+        if self.skills:
+            sections.append(self.skills.strip())
         if self.stores:
             sections.append(render(list(self.stores)).strip())
         lines = ["# Your rules, schedules and scopes", "", self.scopes]
@@ -249,6 +266,12 @@ class PromptBuilder:
             and s.main_file_chars >= limit * self._config.main_file_warn_fraction
         )
         items, unread = await self._items(ctx)
+        skills = await build_skill_context(
+            self._executor.env.skills,
+            ctx.agent.id,
+            definition.skills,
+            can_load=definition.tools.enabled("skill"),
+        )
         return BaseParts(
             instructions=definition.instructions.strip(),
             scopes=_scopes(definition),
@@ -260,6 +283,8 @@ class PromptBuilder:
             files=files,
             main_file_requests=requests,
             unread=unread,
+            skills=skills.text,
+            skill_identity=skills.identity,
         )
 
     async def build(  # noqa: PLR0913
