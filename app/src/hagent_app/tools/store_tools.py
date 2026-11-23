@@ -1069,7 +1069,11 @@ class SelfBacktestRule(Tool):
         "notable cases, and up to 5 unmatched_samples with the values the "
         "match template saw. A decision "
         "rule can cost one decision request per matched invocation; set "
-        "'limit' to cap them, or live=false to replay recorded answers only."
+        "'limit' to cap them, or live=false to replay recorded answers only. "
+        "A model-call handler makes one live model run per matched "
+        "invocation: it samples at most 'limit' of them (default 20, at most "
+        "50), refuses with budget_too_low when your remaining budget cannot "
+        "pay them, and reports 'sampled' and 'case_limit'."
     )
     args_model = BacktestRuleArgs
     writes = True

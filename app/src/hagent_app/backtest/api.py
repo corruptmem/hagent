@@ -34,6 +34,7 @@ _STATUS = {
     "version_not_found": 404,
     "invalid_rule": 422,
     "backtest_running": 409,
+    "budget_too_low": 402,
 }
 
 

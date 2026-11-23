@@ -34,7 +34,7 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections.abc import Callable, Coroutine, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, tzinfo
 from typing import TYPE_CHECKING, Any, Protocol
@@ -97,6 +97,10 @@ async def fire_job(key: str, job_id: str) -> None:
         _LOG.warning("job %s fired with no running scheduler", job_id)
         return
     await component.fire(job_id)
+
+
+# The margin after the minimum interval before a deferred run fires.
+DEFER_MARGIN_SECONDS = 1.0
 
 
 def _utc_now() -> datetime:
@@ -343,6 +347,10 @@ class SchedulerComponent:
         self._tasks: set[asyncio.Task[Any]] = set()
         self._loops: list[asyncio.Task[None]] = []
         self._unsubscribe: Callable[[], None] | None = None
+        # The deferred schedule runs: at most one for each schedule item
+        # (``_defer``). ``sleep`` waits for a deferred run; a test replaces it.
+        self._deferred: dict[str, asyncio.Task[Any]] = {}
+        self.sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
 
     # ------------------------------------------------------------ life
 
@@ -408,6 +416,7 @@ class SchedulerComponent:
                 await task
         self._loops = []
         self._tasks.clear()
+        self._deferred.clear()
         for sub in self._subs.values():
             if sub.timer is not None:
                 sub.timer.cancel()
@@ -657,10 +666,21 @@ class SchedulerComponent:
         spec = item.spec
         source = "review" if spec.get("review") else "schedule"
         agent = await self._reader.get(item.agent_id)
+        deferred = False
         try:
             if agent is None:
                 return
-            if await self._too_soon(agent):
+            wait = await self._wait_for_slot(agent)
+            if wait is not None and item.id not in self._deferred:
+                # Too soon after another schedule run of the agent: run it
+                # when the minimum interval has passed, not never. Two
+                # schedules that fire in the same minute both run.
+                deferred = True
+                self._defer(item.id, wait, due, count)
+                return
+            if wait is not None:
+                # A deferred run of this item waits already: at most one
+                # waits for each item, so a runaway schedule stays limited.
                 await self._db.run(
                     lambda c: store.insert_run(
                         c,
@@ -691,17 +711,44 @@ class SchedulerComponent:
             )
             await self._submit(request, item.id, source, due, count)
         finally:
-            if spec.get("type") == "timer":
+            if spec.get("type") == "timer" and not deferred:
                 self._drop_job(f"item:{item.id}")
                 await self._db.run(lambda c: store.delete_item(c, item.id))
 
-    async def _too_soon(self, agent: Agent) -> bool:
-        """True if the agent had a schedule run less than the minimum ago."""
+    async def _wait_for_slot(self, agent: Agent) -> float | None:
+        """The seconds until the agent may have its next schedule run.
+
+        ``None`` when it may run now. The minimum interval
+        (``scheduling.min_interval_seconds``) counts from the last schedule
+        run of the agent.
+        """
         last = await self._db.run(lambda c: store.last_scheduled_run(c, agent.id))
         if last is None:
-            return False
+            return None
         minimum = agent.definition.scheduling.min_interval_seconds
-        return (self._clock() - _parse(last)).total_seconds() < minimum
+        left = minimum - (self._clock() - _parse(last)).total_seconds()
+        return left if left > 0 else None
+
+    def _defer(self, item_id: str, wait: float, due: datetime, count: int) -> None:
+        """Run a schedule item again after ``wait`` seconds (task-51.3).
+
+        The deferred run keeps its due time. It checks the interval again:
+        if another run took the slot, it waits again. A deferred run lives
+        in memory only: a restart applies the missed-run policy instead.
+        """
+
+        async def later() -> None:
+            try:
+                await self.sleep(wait + DEFER_MARGIN_SECONDS)
+            finally:
+                self._deferred.pop(item_id, None)
+            await self._fire_item(item_id, due, count)
+
+        _LOG.info("schedule %s comes too soon; it runs in %.0f s", item_id, wait)
+        task = asyncio.create_task(later())
+        self._tasks.add(task)
+        task.add_done_callback(self._task_done)
+        self._deferred[item_id] = task
 
     async def _submit(
         self,

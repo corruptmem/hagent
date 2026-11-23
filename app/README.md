@@ -1261,9 +1261,11 @@ The definition sets the limits (`scheduling`):
   and the insert run in one transaction.
 - `min_interval_seconds`: a timer must be at least this far ahead. The
   smallest gap between the fire times of a cron schedule must be at least
-  this. At fire time, a schedule of the agent that comes less than this
-  after its last submitted schedule run is skipped
-  (`skipped_min_interval`). The minimum wake-up does not count.
+  this. At fire time, a schedule run of the agent that comes less than
+  this after its last submitted schedule run waits in memory until the
+  interval has passed (`SchedulerComponent._defer`, task-51.3), then runs
+  with its due time. A further run of an item that already waits is
+  skipped (`skipped_min_interval`). The minimum wake-up does not count.
 - `debounce_seconds` is a floor for the debounce of each subscription.
   The first match starts the debounce period. The app delivers all
   matches of the period in one invocation (`count`, and the last

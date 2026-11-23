@@ -345,10 +345,71 @@ async def test_a_timer_at_a_time_too_soon_is_refused(
         assert result.error_code == "min_interval"
 
 
-async def test_min_interval_is_enforced_at_fire_time(
+async def test_a_run_that_comes_too_soon_waits_for_the_minimum_interval(
+    home: FakeHA, tmp_path: Path
+) -> None:
+    """Task-51.3: two crons of one agent that fire in the same minute both
+    run. The second waits for scheduling.min_interval_seconds; it is not
+    lost. At most one run of each item waits, so a runaway item stays
+    limited."""
+    async with scheduler_env(home, tmp_path) as env:
+        env.clock.fixed = datetime(2026, 11, 24, 6, 0, tzinfo=UTC)
+        waits: list[float] = []
+        release = asyncio.Event()
+
+        async def sleep(seconds: float) -> None:
+            waits.append(seconds)
+            await release.wait()
+
+        env.scheduler.sleep = sleep
+        agent = await env.agent(scheduling__min_interval_seconds=60, **READ_HALL)
+        quarter = await env.create(
+            agent, "schedule", {"type": "cron", "cron": "*/15 * * * *"}
+        )
+        review = await env.create(
+            agent,
+            "schedule",
+            {"type": "cron", "cron": "0 */6 * * *", "note": "deep review"},
+        )
+        await env.scheduler.fire(f"item:{quarter}")
+        await env.scheduler.fire(f"item:{review}")
+        # A second fire of the waiting item while it waits: no second wait.
+        await env.scheduler.fire(f"item:{review}")
+        assert len(env.router.requests) == 1
+        await eventually(lambda: _true(len(waits) == 1))
+        assert 60 <= waits[0] <= 62
+        runs = await env.runs(agent)
+        assert sorted(r["status"] for r in runs) == [
+            "skipped_min_interval",
+            "submitted",
+        ]
+
+        env.clock.fixed += timedelta(seconds=61)
+        release.set()
+        await eventually(lambda: _true(len(env.router.requests) == 2))
+        second = env.router.requests[1]
+        assert second.data["schedule"]["id"] == review
+        assert second.data["schedule"]["note"] == "deep review"
+        # It keeps its due time.
+        assert second.data["schedule"]["due_at"].startswith("2026-11-24T06:00")
+        runs = await env.runs(agent)
+        assert sorted(r["status"] for r in runs) == [
+            "skipped_min_interval",
+            "submitted",
+            "submitted",
+        ]
+
+
+async def test_a_waiting_timer_is_kept_until_it_runs(
     home: FakeHA, tmp_path: Path
 ) -> None:
     async with scheduler_env(home, tmp_path) as env:
+        env.clock.fixed = datetime(2026, 11, 24, 6, 0, tzinfo=UTC)
+
+        async def sleep(seconds: float) -> None:
+            env.clock.fixed = env.clock() + timedelta(seconds=seconds)
+
+        env.scheduler.sleep = sleep
         agent = await env.agent(scheduling__min_interval_seconds=60, **READ_HALL)
         first = await env.create(
             agent, "schedule", {"type": "timer", "delay_seconds": 600}
@@ -358,9 +419,15 @@ async def test_min_interval_is_enforced_at_fire_time(
         )
         await env.scheduler.fire(f"item:{first}")
         await env.scheduler.fire(f"item:{second}")
-        assert len(env.router.requests) == 1
+        await eventually(lambda: _true(len(env.router.requests) == 2))
         runs = await env.runs(agent)
-        assert [r["status"] for r in runs] == ["submitted", "skipped_min_interval"]
+        assert [r["status"] for r in runs] == ["submitted", "submitted"]
+        # Each timer runs once, then goes.
+        assert await env.scheduler.get_item(second) is None
+
+
+async def _true(value: bool) -> bool:
+    return value
 
 
 async def test_debounce_merges_changes_and_the_definition_is_a_floor(

@@ -1308,8 +1308,15 @@ run does not go into the agent history.
 
 **Backtest and shadow.** A backtest and a shadow run call the model live:
 there is no recorded answer to replay. Without permission for live calls
-(`live: false`), the case is `skipped`. The default limit of a backtest
-is `backtest.decision_cases`, as for a decision action. The tool context
+(`live: false`), the case is `skipped`. A backtest samples the newest
+matched cases: at most `limit` (default `backtest.model_cases`, 20; hard
+maximum `backtest.max_model_cases`, 50). Before it starts, it estimates
+the cost (the cases times the mean cost of earlier runs of the handler,
+or `backtest.model_case_estimate_usd`, 0.05 USD) and refuses with
+`budget_too_low` when the remaining agent budget is less. The result
+reports `sampled` (the model runs) and `case_limit`. A shadow run of a
+model-call handler runs on a sample of the invocations only: the trial
+sample rate of the handler (`trial.rate`, default 0.2). The tool context
 is a dry run: the executor records each write and makes none. A review
 handler that changes the pipeline in a backtest therefore leaves the
 pipeline as it was. Reads see the current states and stores, not the past
@@ -1348,7 +1355,13 @@ them as live state.
 The definition sets limits:
 
 - The minimum interval between scheduled invocations. The default is 60
-  seconds.
+  seconds. A schedule run that comes sooner after the last schedule run of
+  the agent waits until the interval has passed, and then runs with its
+  due time (task-51.3). Two schedules that fire in the same minute
+  therefore both run. At most one run of each schedule waits: a further
+  run of the same schedule in that time is skipped
+  (`skipped_min_interval`), so a runaway schedule stays limited. A waiting
+  run lives in memory: after a restart, the missed-run policy applies.
 - The maximum number of schedules and subscriptions. The default is 20.
 - A debounce period for each subscription, so that a sensor that changes
   often cannot cause many invocations.
@@ -2254,12 +2267,10 @@ Each review run then changes the pipeline as the agent (author `agent`),
 and its cost counts towards the agent budget. A handler that the review
 adds starts as a draft.
 
-The scheduler skips a schedule run that comes less than
-`scheduling.min_interval_seconds` (60 seconds by default) after the last
-schedule run of the agent (section 12). Two crons of one agent that fire
-in the same minute therefore lose one run. Give the review cron a minute
-that the other schedules do not use, as `5 */6 * * *` next to
-`*/15 * * * *` above.
+Two crons of one agent that fire in the same minute both run: the second
+waits for `scheduling.min_interval_seconds` (section 12). A review cron
+such as `0 */6 * * *` next to `*/15 * * * *` therefore keeps every review
+run, about a minute late.
 
 **Migration.** Migration 1300 maps the old review settings of each stored
 definition: reviews off gives no wake-up; mode `cron` gives a minimum

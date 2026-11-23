@@ -622,6 +622,8 @@ async def _past_turn(env: Env, agent: Agent) -> InvocationResult:
 async def test_backtest_and_shadow_of_a_model_handler_never_write(env: Env) -> None:
     agent = await env.agent(guardrails__models=[STRONG])
     await _past_turn(env, agent)
+    # Every shadow run of a model-call handler is in the sample here.
+    env.backtest.sample = lambda: 0.0
     added = await env.ok(
         agent,
         "self.change_pipeline",
@@ -719,6 +721,63 @@ async def test_backtest_and_shadow_of_a_decision_handler_with_its_own_model(
         "SELECT status FROM rule_shadow_runs WHERE rule_id = ?", handler
     )
     assert run["status"] == "agreed"
+
+
+async def test_a_model_handler_backtest_samples_few_cases_within_the_budget(
+    env: Env,
+) -> None:
+    agent = await env.agent(guardrails__models=[STRONG])
+    for _ in range(3):
+        await _past_turn(env, agent)
+    added = await env.ok(
+        agent,
+        "self.change_pipeline",
+        {"changes": [{"op": "add", "spec": _model_spec()}], "reason": "draft"},
+    )
+    handler = str(added["results"][0]["id"])
+    strong = env.scripts[STRONG["model"]]
+    strong.final = ("answer", {"result": FALLBACK_ANSWER})
+
+    result = await env.ok(agent, "self.backtest_rule", {"rule_id": handler, "limit": 2})
+    assert (result["sampled"], result["case_limit"]) == (2, 2)
+    assert strong.runs == 2
+    # A limit above the hard maximum is cut to it.
+    capped = await env.ok(
+        agent, "self.backtest_rule", {"rule_id": handler, "limit": 1000}
+    )
+    assert capped["case_limit"] == env.backtest.config.max_model_cases
+    assert capped["sampled"] == 3
+
+    # A budget that cannot pay the cases refuses before any model call.
+    current = await env.agents.get(agent.id)
+    data = current.definition.to_data()
+    data["budget"]["daily_usd"] = 0.0001
+    await env.agents.update(agent.id, AgentDefinition.from_json(json.dumps(data)))
+    runs = strong.runs
+    refused = await env.call(agent, "self.backtest_rule", {"rule_id": handler})
+    assert refused.error_code == "budget_too_low"
+    assert strong.runs == runs
+
+
+async def test_model_handler_shadow_runs_use_the_trial_sample_rate(env: Env) -> None:
+    agent = await env.agent(guardrails__models=[STRONG])
+    spec = _model_spec()
+    spec["trial"] = {"rate": 0.5}
+    handler = await env.add_handler(agent, spec, state="shadow")
+    strong = env.scripts[STRONG["model"]]
+    strong.final = ("answer", {"result": FALLBACK_ANSWER})
+    env.backtest.sample = lambda: 0.6  # outside the sample: no run
+    await _past_turn(env, agent)
+    await wait_until(lambda: not env.backtest.shadows.tasks)
+    assert strong.runs == 0
+    env.backtest.sample = lambda: 0.4  # inside the sample
+    await _past_turn(env, agent)
+    await wait_until(lambda: not env.backtest.shadows.tasks)
+    assert strong.runs == 1
+    rows = await env.rows(
+        "SELECT status FROM rule_shadow_runs WHERE rule_id = ?", handler
+    )
+    assert rows == [{"status": "agreed"}]
 
 
 # ------------------------------------------------------------ the review loop

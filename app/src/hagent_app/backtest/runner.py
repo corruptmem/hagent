@@ -42,7 +42,8 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from decimal import Decimal
+from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
 
@@ -53,6 +54,7 @@ from hagent_app.backtest.evaluate import DryRunEvaluator, PastInvocation
 from hagent_app.backtest.store import Case, Totals
 from hagent_app.providers.errors import BudgetExceededError
 from hagent_app.providers.meter import current_invocation
+from hagent_app.providers.prices import from_pusd
 from hagent_app.router import store as invocations
 from hagent_app.router.models import NO_RULE_SOURCES, InvocationRequest
 from hagent_app.rules.spec import DecisionAction, ModelAction, PythonAction, RuleSpec
@@ -61,6 +63,10 @@ from hagent_app.settings.model import (
     DEFAULT_RULE_BACKTEST_SECONDS,
 )
 from hagent_app.storage import Database
+from hagent_app.tools.stores import StoreError
+
+if TYPE_CHECKING:
+    from hagent_app.backtest.trials import BudgetReader
 
 _LOG = logging.getLogger(__name__)
 
@@ -69,13 +75,12 @@ _LOG = logging.getLogger(__name__)
 MAX_EXPLAINED = 10
 
 
-class BacktestError(Exception):
-    """A backtest cannot start. ``code`` is stable."""
+class BacktestError(StoreError):
+    """A backtest cannot start. ``code`` is stable.
 
-    def __init__(self, code: str, message: str) -> None:
-        super().__init__(message)
-        self.code = code
-        self.message = message
+    It is a ``StoreError``, so the tool executor returns the code to the
+    model.
+    """
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,6 +190,16 @@ def _past(row: sqlite3.Row) -> PastInvocation:
     )
 
 
+def _run_cost(conn: sqlite3.Connection, rule_id: str) -> tuple[int, int]:
+    """The runs (matched, not cache hits) and their cost over all versions."""
+    row = conn.execute(
+        "SELECT COALESCE(SUM(matched - cache_hits), 0), COALESCE(SUM(cost_pusd), 0)"
+        " FROM rule_stats WHERE rule_id = ?",
+        (rule_id,),
+    ).fetchone()
+    return int(row[0]), int(row[1])
+
+
 def _current_version(
     conn: sqlite3.Connection, agent_id: str, rule_id: str
 ) -> int | None:
@@ -226,6 +241,8 @@ class Backtester:
             lambda: (DEFAULT_RULE_BACKTEST_CASES, DEFAULT_RULE_BACKTEST_SECONDS)
         )
         self._running: set[str] = set()
+        # The budget reader of the model-call backtest check (task-51.3).
+        self.budget: Callable[[], BudgetReader | None] | None = None
 
     async def run(
         self, agent: Agent, rule_id: str, options: BacktestOptions | None = None
@@ -254,16 +271,29 @@ class Backtester:
         config = self.config
         days = min(max(options.days or config.default_days, 1), config.max_days)
         seconds: float | None = None
-        if isinstance(spec.action, (DecisionAction, ModelAction)):
-            # Each matched case can cost one decision request or one model
-            # call (a model-call handler).
+        ceiling = config.max_cases
+        if isinstance(spec.action, ModelAction):
+            # Each matched case costs one live model run (task-51.3): a
+            # small default, a hard maximum, and a budget check first.
+            default = config.model_cases
+            ceiling = min(config.max_model_cases, config.max_cases)
+        elif isinstance(spec.action, DecisionAction):
+            # Each matched case can cost one decision request.
             default = config.decision_cases
         elif isinstance(spec.action, PythonAction):
             default, budget = self.script_limits()
             seconds = float(budget)
         else:
             default = config.max_cases
-        limit = min(max(options.limit or default, 1), config.max_cases)
+        limit = min(max(options.limit or default, 1), ceiling)
+        if isinstance(spec.action, ModelAction) and options.live:
+            until = datetime.now(UTC)
+            since = (until - timedelta(days=days)).isoformat()
+            found = await self._db.run(
+                lambda c: _candidates(c, agent.id, since, until.isoformat(), limit)
+            )
+            # At most one model run for each past invocation in the window.
+            await self._check_budget(agent, rule_id, min(limit, len(found)))
         if rule_id in self._running:
             msg = "a backtest of this rule runs already"
             raise BacktestError("backtest_running", msg)
@@ -271,7 +301,7 @@ class Backtester:
         try:
             # Its own task: the backtest ID is the current invocation there,
             # so its provider calls carry it, and the caller's value stays.
-            return await asyncio.create_task(
+            result = await asyncio.create_task(
                 self._run(
                     agent,
                     rule_id=rule_id,
@@ -283,8 +313,42 @@ class Backtester:
                     seconds=seconds,
                 )
             )
+            if isinstance(spec.action, ModelAction):
+                # How many past invocations the model-call handler ran on,
+                # and the cap that applied (task-51.3).
+                result["sampled"] = int(result.get("live_decisions") or 0)
+                result["case_limit"] = limit
+            return result
         finally:
             self._running.discard(rule_id)
+
+    async def _check_budget(self, agent: Agent, rule_id: str, limit: int) -> None:
+        """Refuse a model-call backtest that the remaining budget cannot pay.
+
+        ``limit`` is the most model runs: the case limit, or fewer past
+        invocations. The estimate is ``limit`` times the mean cost of one earlier run of
+        the handler (any version), or ``model_case_estimate_usd`` without
+        one. Raise ``BacktestError`` with ``budget_too_low``.
+        """
+        reader = self.budget() if self.budget is not None else None
+        if reader is None or limit == 0:
+            return
+        state = await reader.budget_state(agent.id)
+        runs, cost = await self._db.run(lambda c: _run_cost(c, rule_id))
+        each = (
+            from_pusd(cost) / runs
+            if runs and cost
+            else Decimal(str(self.config.model_case_estimate_usd))
+        )
+        need = each * limit
+        if state.remaining_usd < need:
+            msg = (
+                f"the backtest can make {limit} model runs of about "
+                f"{float(each):.4f} USD each ({float(need):.4f} USD), but the "
+                f"agent budget has {float(state.remaining_usd):.4f} USD left; "
+                "set a lower 'limit' or wait for the next budget day"
+            )
+            raise BacktestError("budget_too_low", msg)
 
     async def _run(  # noqa: PLR0913
         self,

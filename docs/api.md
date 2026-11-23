@@ -2617,6 +2617,7 @@ Errors of the rule routes:
 | 404 | `version_not_found` | The rule has no version with this number. |
 | 404 | `backtest_not_found` | The rule has no backtest with this ID. |
 | 409 | `backtest_running` | A backtest of this rule runs already. |
+| 402 | `budget_too_low` | A model-call handler backtest: the remaining agent budget is less than its estimated cost (task-51.3). |
 | 409 | `rule_is_draft` | The user tried to activate a draft rule. |
 | 409 | `too_many_shadow_rules` | The agent has 10 shadow rules already. |
 | 422 | `invalid_rule` | The stored spec of the version is not valid any more. |
@@ -2749,7 +2750,7 @@ Every field is optional.
 |---|---|---|
 | `version` | the current version | 1 or more. A draft version can run a backtest. |
 | `days` | 7 (option `backtest.default_days`) | 1 to `backtest.max_days` (30). The window ends now. |
-| `limit` | 20 for a decision action (option `backtest.decision_cases`), 50 for a python action (setting `rule_backtest_cases`), else 1000 | 1 to `backtest.max_cases` (1000). The most matched invocations. |
+| `limit` | 20 for a decision action (option `backtest.decision_cases`), 20 for a model action (option `backtest.model_cases`), 50 for a python action (setting `rule_backtest_cases`), else 1000 | 1 to `backtest.max_cases` (1000); for a model action 1 to `backtest.max_model_cases` (50). The most matched invocations. A model action (model-call handler) first checks the budget: the error `budget_too_low` when the remaining agent budget is less than the estimated cost. Its result also has `sampled` (the model runs) and `case_limit`. |
 | `live` | `true` | `false` replays recorded decision answers only. |
 
 The app runs the backtest and answers when it ends. The steps:

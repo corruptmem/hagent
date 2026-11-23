@@ -49,6 +49,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import random
 import sqlite3
 import uuid
 from collections import OrderedDict
@@ -67,7 +68,13 @@ from hagent_app.providers.errors import BudgetExceededError
 from hagent_app.providers.meter import current_invocation
 from hagent_app.router import store as invocations
 from hagent_app.router.rules import RuleRequest
-from hagent_app.rules.spec import DecisionAction, ModelAction, PythonAction, RuleSpec
+from hagent_app.rules.spec import (
+    DecisionAction,
+    ModelAction,
+    PythonAction,
+    RuleSpec,
+    TrialSpec,
+)
 from hagent_app.rules.store import MAX_SHADOW_RULES, ActiveRule
 from hagent_app.rules.templates import ScopedStates
 from hagent_app.storage import Database
@@ -91,6 +98,15 @@ class Capture:
     at: datetime
 
 
+def _rate(spec: RuleSpec) -> float:
+    """The sample rate of the shadow runs of a model-call handler.
+
+    It is the trial sample rate of the rule (``trial.rate``), else the
+    default trial rate.
+    """
+    return (spec.trial or TrialSpec()).rate
+
+
 class ShadowRunner:
     """Starts and tracks shadow runs."""
 
@@ -99,10 +115,14 @@ class ShadowRunner:
         db: Database,
         evaluator: DryRunEvaluator,
         meter: Callable[[], BudgetReader | None],
+        *,
+        sample: Callable[[], float] = random.random,
     ) -> None:
         self._db = db
         self._evaluator = evaluator
         self._meter = meter
+        # A number from 0 to 1 for each shadow run of a model-call handler.
+        self._sample = sample
         self._pending: OrderedDict[str, Capture] = OrderedDict()
         self._python = asyncio.Semaphore(MAX_PYTHON_RUNS)
         self._running: dict[str, asyncio.Task[None]] = {}
@@ -144,6 +164,10 @@ class ShadowRunner:
             try:
                 spec = RuleSpec.model_validate(rule.spec)
             except ValidationError:
+                continue
+            if isinstance(spec.action, ModelAction) and self._sample() >= _rate(spec):
+                # A model-call handler runs in shadow on a sample only: each
+                # run costs a model call (task-51.3).
                 continue
             task = asyncio.create_task(
                 self._run(found, rule, spec, result, turn_id),
