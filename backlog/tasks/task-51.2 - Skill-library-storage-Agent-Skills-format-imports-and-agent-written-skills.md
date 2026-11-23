@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-22 23:42'
-updated_date: '2026-11-23 00:34'
+updated_date: '2026-11-23 01:02'
 labels:
   - feature
 dependencies: []
@@ -67,6 +67,10 @@ Evidence:
 - AC5: docs/design.md 13.7 and sections 7, 8, 9.5, 19; docs/api.md Skills; mise run check exit 0 (2025 passed, 4 skipped; frontend 341 passed; integration 43 + 10 passed). A later commit only added skill texts to help.test.tsx; vitest and eslint passed on it.
 - Not done: no image build or smoke-app run after the Dockerfile change (git, ca-certificates).
 - Known effect: a shared skill that the operator creates or imports later hides an agent skill with the same name for that agent.
+
+Security review round 1: fixed findings 1-6 (tar.gz bounded gunzip and tar header limit, ASCII hosts, NAT64/6to4/IPv4-compatible/Teredo address handling, clean zip and YAML errors, source line first in the prompt block, skill text in skill.write approval requests). Commits decff0b, 0b8534a, 2be9c51, 772115a. Image build and mise run smoke-app passed (smoke test passed, exit 0); the image has git 2.47.3.
+
+Security review finding 7: Git import reads at most 20 MiB of blob data (running total, too_large); the curl pin holds every checked address, IPv4 first (verified locally that git passes a comma list to libcurl and curl tries each address). Design doc claims on archive limits and the Git pin corrected. Commit 1096982. Final: git merge impl2 (already up to date); mise run check exit 0 (app 2050 passed, 4 skipped; frontend 341 passed; integration 43 + 10 passed). A first run had one timing failure in Markdown.test.tsx ('renders many backticks quickly', 754.9 ms > 750 ms) under parallel load; that file is not changed by this task, and the rerun passed. smoke-app passed again (46 PASS, exit 0).
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
