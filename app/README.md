@@ -1185,6 +1185,12 @@ so an invocation keeps it to the end.
   owns one instance, and `default_components` sets its model factory
   (`RetryingChatModels`), decision client, turn history and skill
   library. `ToolsComponent.models` is the same instance.
+- `pipeline/handover.py`: the one-off handover at start. Each agent of
+  the notice `migration_1300_unused_review_models` that still has its
+  migrated review schedule gets an active model-call handler on the old
+  review model (wake-up note, `tools: ["*"]`), and the schedule loses
+  `review: true`. `PipelineComponent.start` runs it before it logs and
+  deletes the notice. A second start finds no migrated schedule.
 - The handler type comes from the action type (`rules/spec.py`,
   `handler_type`): `rule`, `decision` or `model`. The rule stage records
   it in each `HandlerStep`, and `PipelineService.get` lists it in

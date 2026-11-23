@@ -25,6 +25,7 @@ import asyncio
 import json
 import sqlite3
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -35,7 +36,8 @@ from hagent_app.agents import Agent, AgentsComponent, AgentService
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.app import App, default_components
 from hagent_app.backtest import BacktestComponent
-from hagent_app.config import Config
+from hagent_app.config import DATABASE_FILE, Config
+from hagent_app.pipeline.handover import NOTICE_KEY
 from hagent_app.providers import (
     ConfigKeySource,
     Meter,
@@ -54,6 +56,7 @@ from hagent_app.router import InvocationRequest, InvocationResult, RouterCompone
 from hagent_app.rules import RulesComponent
 from hagent_app.scheduler import SchedulerComponent
 from hagent_app.skills.component import SkillsComponent
+from hagent_app.storage import migrate
 from hagent_app.tools import ToolContext, ToolResult, ToolsComponent
 from hagent_app.turns import TurnsComponent
 from helpers.agents import definition
@@ -77,6 +80,7 @@ DECIDER = {"provider": "openai", "model": "gpt-6-luna"}
 PRICES = {
     "openai:gpt-5-mini": {"input": 0.25, "output": 2.0},
     "openai:gpt-strong": {"input": 5.0, "output": 20.0},
+    "openrouter:x/review": {"input": 3.0, "output": 15.0},
 }
 FALLBACK_ANSWER = "fallback answer"
 REVIEW_MATCH = "{{ source == 'schedule' and data.schedule.note == 'deep review' }}"
@@ -214,6 +218,13 @@ def _component[T](components: list[Any], cls: type[T]) -> T:
 
 @pytest.fixture
 async def env(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Env]:
+    async with app_env(fake_ha, tmp_path) as value:
+        yield value
+
+
+@asynccontextmanager
+async def app_env(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Env]:
+    """Start the app on ``tmp_path`` with fake models and decisions."""
     populate(fake_ha)
     config = Config(
         ha_url=fake_ha.url, ha_token=fake_ha.token, data_dir=tmp_path, port=0
@@ -713,14 +724,17 @@ async def test_backtest_and_shadow_of_a_decision_handler_with_its_own_model(
 # ------------------------------------------------------------ the review loop
 
 
-async def _finished(env: Env, agent: Agent, count: int) -> list[dict[str, Any]]:
-    """Wait until ``count`` invocations of the agent ended. Return them."""
+async def _finished(
+    env: Env, agent: Agent, count: int, source: str = "schedule"
+) -> list[dict[str, Any]]:
+    """Wait until ``count`` invocations of the agent from ``source`` ended."""
     for _ in range(200):
         rows = await env.rows(
             "SELECT id, source, path, status, handler_chain FROM invocations"
-            " WHERE agent_id = ? AND status NOT IN ('queued', 'running')"
-            " ORDER BY created_at",
+            " WHERE agent_id = ? AND source = ?"
+            " AND status NOT IN ('queued', 'running') ORDER BY created_at",
             agent.id,
+            source,
         )
         if len(rows) >= count:
             return rows
@@ -831,3 +845,125 @@ async def test_an_agent_rebuilds_its_review_on_a_stronger_model(env: Env) -> Non
         (first["id"], "gpt-5-mini", "turn"),
         (second["id"], "gpt-strong", "handler"),
     }
+
+
+# ------------------------------------------------------------ review handover
+
+
+async def test_a_handler_with_all_tools_gets_every_tool_of_the_core(
+    env: Env,
+) -> None:
+    agent = await env.agent(guardrails__models=[STRONG], tools__skill=True)
+    await env.add_handler(agent, _model_spec(tools=["*"]))
+    await env.invoke(agent)
+    seen = set(env.scripts[STRONG["model"]].seen_tools[-1])
+    assert {"self__change_pipeline", "skill__list", "memory__search"} <= seen
+    # Never a tool that the core turns off.
+    assert not any(name.startswith(("ha__", "manage__")) for name in seen)
+
+
+def _old_database(tmp_path: Path) -> None:
+    """The live database before the upgrade, migrated to 1300 and later.
+
+    One agent has a review model that differs from its chat model and a
+    review prompt; one has the chat model as review model.
+    """
+    from test_migration_1300 import (  # noqa: PLC0415 - shared builders
+        _agent,
+        _db_at_1170,
+        _old,
+    )
+
+    build = tmp_path / "build"
+    build.mkdir()
+    conn = _db_at_1170(build)
+    _agent(
+        conn,
+        "a" * 32,
+        [
+            _old(
+                name="Heating",
+                models__review={"provider": "openrouter", "model": "x/review"},
+                review__prompt="Check the heating rules.",
+                tools__self=True,
+            )
+        ],
+    )
+    _agent(
+        conn,
+        "e" * 32,
+        [
+            _old(
+                name="Same",
+                models__review={"provider": "openai", "model": "gpt-5-mini"},
+            )
+        ],
+    )
+    migrate(conn)
+    conn.commit()
+    conn.close()
+    (build / "db.sqlite").rename(tmp_path / DATABASE_FILE)
+
+
+async def test_the_old_review_model_takes_over_its_review_schedule(
+    fake_ha: FakeHA, tmp_path: Path
+) -> None:
+    """The upgrade keeps the review cadence and the review model.
+
+    Migration 1300 makes the review schedule and drops the review model.
+    At the first start, the app gives the old review model a model-call
+    handler on that schedule, with the old review prompt and every tool of
+    the core. A fire of the schedule then runs the review on that model.
+    """
+    _old_database(tmp_path)
+    async with app_env(fake_ha, tmp_path) as env:
+        heating = await env.agents.get("a" * 32)
+        pipeline = await env.ok(heating, "self.get_pipeline", {})
+        [handler] = pipeline["handlers"]
+        assert handler["type"] == "model"
+        assert handler["state"] == "active"
+        assert handler["model"] == {"provider": "openrouter", "model": "x/review"}
+        history = (await env.ok(heating, "self.pipeline_history", {}))["versions"]
+        assert history[0]["author"] == "migration"
+        assert "x/review" in history[0]["reason"]
+        [item] = await env.rows(
+            "SELECT id, spec FROM scheduler_items WHERE agent_id = ?", heating.id
+        )
+        spec = json.loads(item["spec"])
+        assert spec["cron"] == "0 4 * * *"
+        assert "review" not in spec
+        [stored] = await env.rows(
+            "SELECT v.spec FROM rule_versions v WHERE v.rule_id = ?", handler["id"]
+        )
+        action = json.loads(stored["spec"])["action"]
+        assert action["instructions"] == "Check the heating rules."
+        assert action["tools"] == ["*"]
+        # The agent whose review model was its chat model gets no handler.
+        same = await env.agents.get("e" * 32)
+        assert await env.rows("SELECT id FROM rules WHERE agent_id = ?", same.id) == []
+        # The notice is gone.
+        assert (
+            await env.rows("SELECT key FROM app_info WHERE key = ?", NOTICE_KEY) == []
+        )
+
+        review = env.scripts.setdefault("x/review", Script())
+        review.final = ("answer", {"result": "reviewed"})
+        env.scheduler._clock = lambda: datetime(2026, 11, 24, 4, 0, tzinfo=UTC)
+        await env.scheduler.fire(f"item:{item['id']}")
+        [done] = await _finished(env, heating, 1)
+        assert done["path"] == "rule"
+        [step] = json.loads(done["handler_chain"])
+        assert (step["handler_id"], step["type"]) == (handler["id"], "model")
+        assert "Check the heating rules." in review.instructions[-1]
+        assert "self__change_pipeline" in review.seen_tools[-1]
+        [call] = await env.rows(
+            "SELECT model, purpose FROM provider_calls WHERE invocation_id = ?",
+            done["id"],
+        )
+        assert call == {"model": "x/review", "purpose": "handler"}
+
+    # A second start makes nothing new.
+    async with app_env(fake_ha, tmp_path) as env:
+        heating = await env.agents.get("a" * 32)
+        pipeline = await env.ok(heating, "self.get_pipeline", {})
+        assert len(pipeline["handlers"]) == 1

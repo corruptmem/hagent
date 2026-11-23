@@ -1271,7 +1271,7 @@ event, and a strong model can run a periodic review (section 14).
 | `model` | The chat model and its optional reasoning effort. It must be the fallback model, the summary model or a model of the model allowlist of the core. |
 | `instructions` | The instructions of the handler, at most 20,000 characters. |
 | `skills` | Skill references (name and optional version), as in the core (section 13.7). Each one must resolve for the agent when the handler is written (`skill_not_found`). |
-| `tools` | At most 30 tool names. Each tool must be on in the core (`tool_off`). |
+| `tools` | At most 30 tool names. Each tool must be on in the core (`tool_off`). `["*"]` gives every tool that the core turns on at run time, as the fallback gets them. |
 | `include` | The invocation values that the model receives: inputs, caller data and context, as in a decision action. |
 | `max_tool_calls`, `max_tokens`, `timeout_seconds` | The limits of one run. Defaults: 10 tool calls, 100,000 tokens, 120 seconds. The limits of the core (`budget.max_tool_calls`, `budget.max_tokens`) apply too. |
 
@@ -2214,6 +2214,20 @@ useful work in a wake-up turn (requirement R8). The skill library
 
 Every wake-up and review turn uses the fallback model (`models.chat`), as
 every other agent turn does. The review model is gone.
+
+**Handover of the old review model.** Migration 1300 keeps each old
+review loop as a cron schedule with `review: true`, and stops the use of a
+review model that differed from the chat model. At the first start after
+the upgrade, the app hands each such review model over (task-51.3,
+`pipeline/handover.py`): for each agent that still has its migrated review
+schedule, it adds an active model-call handler at the first position with
+the old review model, the effective wake-up note as its instructions and
+every tool of the core (`tools: ["*"]`). The handler matches only that
+schedule (`data.schedule.id`). The schedule loses `review: true`, so that
+its invocations reach the handlers, and keeps its cron expression. The
+pipeline version has the author `migration`. The cadence and the model of
+the old review therefore stay. The reasoning effort of the old review
+model is not kept: the allowlist entry has none.
 
 **A periodic review on another model.** An agent can rebuild a periodic
 review loop from the generic parts, with its own model, instructions,

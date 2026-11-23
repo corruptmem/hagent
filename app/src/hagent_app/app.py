@@ -207,6 +207,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # the self pipeline tools. It shows the live scheduler items and the
     # minimum wake-up of the scheduler.
     pipeline = PipelineComponent(http.events)
+    pipeline.prompt_settings = settings.prompt_text
     pipeline.service.wake_up = scheduler.wake_up
     pipeline.service.items = scheduler.list_public
     tools.pipeline = pipeline.service

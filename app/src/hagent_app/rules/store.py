@@ -877,6 +877,30 @@ def _reorder(conn: sqlite3.Connection, agent_id: str, rule_ids: Sequence[str]) -
         )
 
 
+def insert_handler(
+    conn: sqlite3.Connection,
+    agent_id: str,
+    spec: Mapping[str, Any],
+    *,
+    state: str,
+    first: bool,
+) -> str:
+    """Insert a handler in a state, first or last. Return its ID.
+
+    The caller supplies the transaction and records the pipeline version.
+    The one-off review handover at start (``pipeline/handover.py``) uses
+    it. Every other writer goes through ``RuleStore``.
+    """
+    rule_id = uuid.uuid4().hex
+    _create(conn, agent_id, rule_id, json.dumps(dict(spec), sort_keys=True))
+    if state != "draft":
+        _set_state(conn, agent_id, rule_id, state)
+    if first:
+        order = [r for r in _order(conn, agent_id) if r != rule_id]
+        _reorder(conn, agent_id, [rule_id, *order])
+    return rule_id
+
+
 def _apply(
     conn: sqlite3.Connection, agent_id: str, change: Mapping[str, Any]
 ) -> dict[str, Any]:

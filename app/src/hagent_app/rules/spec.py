@@ -248,8 +248,11 @@ class PythonAction(_Spec):
 
 
 ToolName = Annotated[
-    str, StringConstraints(pattern=r"^[a-z][a-z_]{0,31}\.[a-z][a-z_]{0,63}$")
+    str, StringConstraints(pattern=r"^(\*|[a-z][a-z_]{0,31}\.[a-z][a-z_]{0,63})$")
 ]
+# ``tools: ["*"]``: every tool that the core of the agent turns on, at run
+# time, as the fallback gets them.
+ALL_AGENT_TOOLS = "*"
 MAX_HANDLER_TOOLS = 30
 MAX_HANDLER_INSTRUCTIONS = 20_000
 
@@ -266,8 +269,9 @@ class ModelAction(_Spec):
 
     - ``model`` must be the fallback model, the summary model, or a model
       in the model allowlist of the core.
-    - ``tools`` names tools that the core of the agent turns on. A handler
-      never gets a tool or a scope that the agent does not have.
+    - ``tools`` names tools that the core of the agent turns on. ``["*"]``
+      gives every tool that the core turns on at run time. A handler never
+      gets a tool or a scope that the agent does not have.
     - ``max_tool_calls``, ``max_tokens`` and ``timeout_seconds`` limit one
       run. The limits of the core (``budget``) apply too.
     """
@@ -292,6 +296,9 @@ class ModelAction(_Spec):
     def _check(self) -> Self:
         if len(set(self.tools)) != len(self.tools):
             msg = "tool names must be unique"
+            raise ValueError(msg)
+        if ALL_AGENT_TOOLS in self.tools and len(self.tools) > 1:
+            msg = '"*" (every tool of the agent) must be the only tool name'
             raise ValueError(msg)
         if not self.instructions.strip():
             msg = "the instructions are empty"

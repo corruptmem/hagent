@@ -16,11 +16,13 @@ from aiohttp import web
 
 from hagent_app.agents.store import find_agent
 from hagent_app.http.errors import ApiError, read_json
+from hagent_app.pipeline.handover import hand_over_reviews
 from hagent_app.pipeline.service import PipelineService
 from hagent_app.pipeline.store import MAX_REASON, PipelineError
 from hagent_app.storage import transaction
 
 if TYPE_CHECKING:
+    from hagent_app.agents.prompts import PromptSettings
     from hagent_app.app import AppContext
     from hagent_app.http.events import ChangeEvents
 
@@ -66,12 +68,36 @@ class PipelineComponent:
         self._ctx: AppContext | None = None
         self.service = PipelineService()
         self.service.on_change = self._publish
+        # The stored prompt texts of the settings, for the wake-up note of
+        # the review handover (``pipeline/handover.py``).
+        self.prompt_settings: PromptSettings | None = None
 
     async def start(self, ctx: AppContext) -> None:
-        """Bind the service to the database, and log the migration notice."""
+        """Bind the service, hand old review models over, log the notice.
+
+        The handover (task-51.3) gives each old review model a model-call
+        handler on its migrated review schedule, before the notice goes.
+        """
         self._ctx = ctx
         self.service.bind(ctx.db)
+        try:
+            made = await hand_over_reviews(ctx.db, self.prompt_settings)
+        except Exception:
+            _LOG.exception("the handover of the old review models failed")
+            made = []
+        handed = {m["agent_id"]: m for m in made}
+        for item in made:
+            _LOG.warning(
+                "agent %s: the old review model %s answers its review schedule "
+                "%s through the model-call handler %s",
+                item["agent_id"],
+                item["model"],
+                item["schedule_id"],
+                item["handler_id"],
+            )
         for entry in await ctx.db.run(take_review_model_notice):
+            if entry.get("agent_id") in handed:
+                continue
             _LOG.warning(
                 "agent %s (%s): the review model %s is no longer used; review "
                 "turns use the fallback model (models.chat) until a scheduled "

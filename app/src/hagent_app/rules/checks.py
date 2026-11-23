@@ -37,6 +37,7 @@ from pydantic import ValidationError
 
 from hagent_app.rules.python import sandbox_problem
 from hagent_app.rules.spec import (
+    ALL_AGENT_TOOLS,
     ActionResponseItem,
     DecisionAction,
     HistoryItem,
@@ -136,6 +137,8 @@ def check_model_action(ctx: ToolContext, action: ModelAction) -> None:
             "model or in the model allowlist of the core (guardrails.models)",
         )
     for name in action.tools:
+        if name == ALL_AGENT_TOOLS:
+            continue
         tool = _TOOLS.get(name)
         if tool is None:
             raise ScopeDeniedError("unknown_tool", f"no tool named {name!r}")

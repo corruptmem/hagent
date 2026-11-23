@@ -476,11 +476,14 @@ def handler_tools(
 ) -> list[ToolSpec]:
     """The tools of a model-call handler. Raise ``ModelCallError``.
 
-    Each named tool must be on in the core of the agent now. A core that
+    ``["*"]`` gives every tool that the core turns on now. Else each named
+    tool must be on in the core of the agent now. A core that
     turned a tool off after the handler was written makes the handler
     fail, so that it never runs with a different tool set than it names.
     """
     available = {spec.name: spec for spec in executor.tools_for(agent.definition)}
+    if action.tools == ["*"]:
+        return list(available.values())
     missing = [name for name in action.tools if name not in available]
     if missing:
         raise ModelCallError(
