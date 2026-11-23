@@ -10,7 +10,11 @@ A Git import gets the files below one folder of one commit.
 Archive limits (design section 13.7):
 
 - at most ``MAX_ARCHIVE_MEMBERS`` members;
-- at most ``MAX_ARCHIVE_BYTES`` of uncompressed data in total;
+- at most ``MAX_ARCHIVE_BYTES`` of uncompressed data in total. A tar.gz
+  archive is decompressed with this hard limit before the tar reader
+  sees it;
+- an extended tar header (long name, pax) of at most
+  ``MAX_TAR_HEADER_BYTES``;
 - a regular file only: the import skips folders, links and devices;
 - a relative path with no ``..`` part;
 - a file larger than the file limit of the skill format, or a file that is
@@ -23,6 +27,7 @@ import io
 import posixpath
 import tarfile
 import zipfile
+import zlib
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -37,6 +42,19 @@ from hagent_app.skills.format import (
 
 MAX_ARCHIVE_MEMBERS = 500
 MAX_ARCHIVE_BYTES = 20 * 1024 * 1024
+# The largest extended header (GNU long name or link, pax header).
+MAX_TAR_HEADER_BYTES = 64 * 1024
+_BLOCK = 512
+_LONG_HEADERS = frozenset(b"LKxgX")
+_ZIP_ERRORS = (
+    RuntimeError,
+    NotImplementedError,
+    zipfile.BadZipFile,
+    zlib.error,
+    EOFError,
+    OSError,
+    ValueError,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,7 +95,7 @@ def read_zip(data: bytes) -> tuple[dict[str, bytes], list[str]]:
     total = 0
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
-    except zipfile.BadZipFile as err:
+    except _ZIP_ERRORS as err:
         msg = f"not a valid zip archive: {err}"
         raise SkillFormatError(msg, "invalid_archive") from err
     with archive:
@@ -97,8 +115,12 @@ def read_zip(data: bytes) -> tuple[dict[str, bytes], list[str]]:
             if info.file_size > MAX_FILE_BYTES:
                 skipped.append(path)
                 continue
-            with archive.open(info) as handle:
-                content = handle.read(MAX_FILE_BYTES + 1)
+            try:
+                with archive.open(info) as handle:
+                    content = handle.read(MAX_FILE_BYTES + 1)
+            except _ZIP_ERRORS as err:
+                msg = f"cannot read {path} from the zip archive: {err}"
+                raise SkillFormatError(msg, "invalid_archive") from err
             total += len(content)
             if total > MAX_ARCHIVE_BYTES:
                 raise _too_big()
@@ -109,26 +131,84 @@ def read_zip(data: bytes) -> tuple[dict[str, bytes], list[str]]:
     return files, skipped
 
 
+def gunzip(data: bytes) -> bytes:
+    """Decompress gzip data with a hard limit of ``MAX_ARCHIVE_BYTES``.
+
+    The limit applies before any tar parsing, so no header of the archive
+    can make the reader hold more than the limit in memory.
+    """
+    inflater = zlib.decompressobj(wbits=31)
+    try:
+        out = inflater.decompress(data, MAX_ARCHIVE_BYTES + 1)
+    except zlib.error as err:
+        msg = f"not valid gzip data: {err}"
+        raise SkillFormatError(msg, "invalid_archive") from err
+    if len(out) > MAX_ARCHIVE_BYTES or inflater.unconsumed_tail:
+        raise _too_big()
+    if inflater.unused_data or not inflater.eof:
+        msg = "the gzip data is cut or has extra data after its end"
+        raise SkillFormatError(msg, "invalid_archive")
+    return out
+
+
+def _tar_size(field: bytes) -> int:
+    """The size field of a tar header: octal text or base-256 binary."""
+    if field[:1] in {b"\x80", b"\xff"}:
+        value = int.from_bytes(field[1:], "big")
+        if field[:1] == b"\xff":
+            value -= 256 ** (len(field) - 1)
+        return value
+    text = field.split(b"\0", 1)[0].strip()
+    return int(text or b"0", 8)
+
+
+def check_tar_headers(data: bytes) -> None:
+    """Walk the tar headers. Check the member count and the header sizes.
+
+    An extended header (GNU long name or link, pax) holds at most
+    ``MAX_TAR_HEADER_BYTES``. ``tarfile`` reads such a header in full.
+    """
+    offset = 0
+    count = 0
+    while offset + _BLOCK <= len(data):
+        header = data[offset : offset + _BLOCK]
+        if header == bytes(_BLOCK):
+            return
+        count += 1
+        if count > MAX_ARCHIVE_MEMBERS * 2:
+            raise _too_many()
+        try:
+            size = _tar_size(header[124:136])
+        except ValueError as err:
+            msg = f"not a valid tar header: {err}"
+            raise SkillFormatError(msg, "invalid_archive") from err
+        if size < 0:
+            msg = "a tar header has a negative size"
+            raise SkillFormatError(msg, "invalid_archive")
+        if header[156] in _LONG_HEADERS and size > MAX_TAR_HEADER_BYTES:
+            msg = f"an extended tar header is larger than {MAX_TAR_HEADER_BYTES} bytes"
+            raise SkillFormatError(msg, "archive_limit")
+        offset += _BLOCK + -(-size // _BLOCK) * _BLOCK
+
+
 def read_tar(data: bytes) -> tuple[dict[str, bytes], list[str]]:
     """The regular files of a gzip-compressed tar archive, with the limits.
 
-    The reader streams the archive. The declared size of each member counts
-    toward the byte limit, also for a member that the import skips,
-    because the reader must decompress it to reach the next member.
+    The reader first decompresses the archive with a hard byte limit
+    (``gunzip``) and checks the header sizes (``check_tar_headers``). Then
+    ``tarfile`` reads the bounded bytes.
     """
+    raw = gunzip(data)
+    check_tar_headers(raw)
     files: dict[str, bytes] = {}
     skipped: list[str] = []
-    total = 0
     count = 0
     try:
-        with tarfile.open(fileobj=io.BytesIO(data), mode="r|gz") as archive:
+        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
             for member in archive:
                 count += 1
                 if count > MAX_ARCHIVE_MEMBERS:
                     raise _too_many()
-                total += max(member.size, 0)
-                if total > MAX_ARCHIVE_BYTES:
-                    raise _too_big()
                 if member.isdir():
                     continue
                 path = _safe_member(member.name)
@@ -143,7 +223,9 @@ def read_tar(data: bytes) -> tuple[dict[str, bytes], list[str]]:
                     skipped.append(path)
                     continue
                 files[path] = handle.read(MAX_FILE_BYTES + 1)
-    except (tarfile.TarError, EOFError, OSError) as err:
+    except SkillFormatError:
+        raise
+    except (tarfile.TarError, EOFError, OSError, ValueError) as err:
         msg = f"not a valid tar.gz archive: {err}"
         raise SkillFormatError(msg, "invalid_archive") from err
     return files, skipped

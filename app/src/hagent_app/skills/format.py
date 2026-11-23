@@ -139,7 +139,7 @@ def _no_aliases(front: str) -> None:
             if isinstance(token, yaml.AliasToken | yaml.AnchorToken):
                 msg = "the front matter must not use YAML anchors or aliases"
                 raise SkillFormatError(msg)
-    except yaml.YAMLError as err:
+    except (yaml.YAMLError, RecursionError) as err:
         msg = f"the front matter is not valid YAML: {err}"
         raise SkillFormatError(msg) from err
 
@@ -202,7 +202,7 @@ def parse_skill(text: object, files: Mapping[str, object] | None = None) -> Skil
     _no_aliases(front)
     try:
         data = yaml.safe_load(front)
-    except yaml.YAMLError as err:
+    except (yaml.YAMLError, RecursionError) as err:
         msg = f"the front matter is not valid YAML: {err}"
         raise SkillFormatError(msg) from err
     if not isinstance(data, Mapping):
