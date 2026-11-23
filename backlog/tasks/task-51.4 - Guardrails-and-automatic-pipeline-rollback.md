@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-22 23:42'
-updated_date: '2026-11-23 12:08'
+updated_date: '2026-11-23 12:21'
 labels:
   - feature
   - security
@@ -87,6 +87,8 @@ Audit rows now hold the reverted range (first_version to watched_version), and t
 Review round two (commit 218be7a): (5) a low-traffic version stays watched until it had min_invocations inside its window (test_a_low_traffic_version_stays_watched_after_the_window); (6) from a zero mean cost the ratio does not apply and the new core field guardrails.rollback.max_new_cost_usd (default USD 0.01 per invocation) is the limit (test_a_first_model_cost_from_zero_needs_the_absolute_limit); (7) docs say sub-agent guard nesting is task-51.5's job, and task-51.5 has a hand-over note; (8) an unknown price is no pipeline failure, and the app logs it once per model (test_an_unknown_price_is_not_a_pipeline_failure, test_an_unknown_price_is_logged_once); (9) manage versions (agent:<ID>) are person-approved: they end the watched versions and are never rolled back automatically (test_a_person_approved_manage_change_is_never_rolled_back).
 Merge of task-51.3 (head ffdc461, commit bd30805) and its integration (commit 3ad9962): model-call handlers run under the guard of the handler stage (test_guardrails_handlers.py: price limit and max_model_calls refuse the call before the model gets it); the router starts one guard per invocation (start_invocation) and self.ask_model and self.decide make it current, so they share max_model_calls and meet the price limits (error guardrail); the daily change limit counts handler changes through a new column pipeline_versions.changes (migration 1330), so a self.change_pipeline batch past the limit is refused whole; config_errors, the manual rollback and the automatic rollback check the own model of each active or shadow handler (pipeline/store.handler_models), and the automatic rollback turns such a handler off. ModelCallError has the new code guardrail; the rollback treats its codes provider_error, timeout and unavailable as outside causes.
 Validation: lint, typecheck, typecheck-integration, test-integration and frontend through mise; pytest in four foreground parts: 402 + 331 + 435 + 1003 = 2171 passed, 4 skipped.
+
+Merge of impl2 0.3.10 (014f79b, commit 7c5212d): one conflict (DefinitionForm imports: WorkspaceEviction kept; the impl2 review types are gone in the core). Checked: migration 1300 uses json_set/json_remove on named keys only, so the tool_results collapse fields stay (new test test_the_tool_result_collapse_settings_stay). MeteredModel.cache_form is only read by providers/breakpoints.py; the guard check stays at the start of Meter.call and is independent of it. collapse_keep is set only inside the fallback turn, so handler runs in the handler stage keep the Pydantic AI breakpoints. Model-call handler runs do not use the early collapse (short bounded runs, tool results cut to 20,000 characters, and no workspace result files for compact forms); design 10.10 and pipeline/models.py say why. Validation: lint, typecheck, typecheck-integration, test-integration, frontend (341 tests); pytest in four foreground parts: 429 + 339 + 435 + 1051 = 2254 passed, 4 skipped; mise run smoke-app passed (34 migrations applied, sandbox checks, HA restart, app restart, clean stop, no ERROR lines).
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
