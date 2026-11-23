@@ -89,7 +89,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "guardrails.max_pipeline_changes_per_day": {
     label: "Maximum pipeline changes per day",
-    help: "The most pipeline versions that agents make for this agent in 24 hours: the agent itself, and other agents with the manage tools. hagent refuses a change past the limit, and the change does not happen. Changes by the user and automatic rollbacks do not count. 0 refuses every change by an agent. 0 to 1000.",
+    help: "The most pipeline versions that the agent itself makes in 24 hours. hagent refuses a change past the limit, and the change does not happen. Changes by the user, by other agents with the manage tools and by automatic rollbacks do not count. 0 refuses every change by an agent. 0 to 1000.",
   },
   "guardrails.rollback.enabled": {
     label: "Roll back bad pipeline changes automatically",

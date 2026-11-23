@@ -28,12 +28,18 @@ from hagent_app.tools.manage_change import MANAGE_CHANGE_TOOLS, inherited_core_s
 from test_manage_changes import RULE, Running, running  # noqa: F401 - the fixture
 
 # Change tools that would change or delete the caller's core: they refuse.
-REFUSED = {"manage.update_agent", "manage.delete_agent", "manage.change_settings"}
+# manage.copy_agent refuses a copy of the caller: the copy is a twin that
+# manage.update_agent could widen (task-51.4).
+REFUSED = {
+    "manage.update_agent",
+    "manage.delete_agent",
+    "manage.change_settings",
+    "manage.copy_agent",
+}
 # Change tools that never change the caller's core (the definition version
 # stays): new agents, the enabled flag, pipeline items, stores and files.
 HARMLESS = {
     "manage.create_agent",
-    "manage.copy_agent",
     "manage.set_agent_enabled",
     "manage.create_agent_item",
     "manage.update_agent_item",

@@ -209,7 +209,10 @@ on that group.
 An agent can read its own definition. Only the `manage` change tools
 write to a definition. No agent can change its own core (ADR 2026-11-22):
 `manage.update_agent` and `manage.delete_agent` refuse the calling agent
-with `core_owned_by_user`. `manage.change_settings` refuses each setting
+with `core_owned_by_user`. `manage.copy_agent` refuses a copy of the
+calling agent too: `manage.update_agent` could widen such a twin.
+`manage.create_agent` stays open: the admin agent creates agents, and a
+person approves each `manage` change by default. `manage.change_settings` refuses each setting
 that would widen a limit of the calling agent: the installation budget,
 the sandbox ceiling, the price overrides (the cost that budgets count),
 the approval settings (who approves held calls), and the default agent
@@ -443,7 +446,7 @@ No tool and no handler can pass them.
 | Price limit | The same check. The price table gives the input and output rates of the model, in USD for one million tokens. | The app refuses a model with a higher rate (`price_limit`). It also refuses a model with a price limit but no known price (`price_unknown`). |
 | Model calls per invocation | The same check. A **guard** holds the core of the invocation and counts its handler model calls. Each retry is a call. | The app refuses the call (`model_call_limit`). The handler fails. |
 | Handler chain depth | The handler chain. Only handlers that run count. A handler whose match is false does not count. | The next handler does not run. Its step has the outcome `skipped` with the reason. The fallback gets the invocation. |
-| Pipeline changes per day | The pipeline store, in the transaction of each change. Versions by agents (`agent` and `agent:<ID>`) in the last 24 hours count. | The app refuses the change (`change_limit`), and nothing changes. |
+| Pipeline changes per day | The pipeline store, in the transaction of each change. Versions by the agent itself (author `agent`) in the last 24 hours count. Changes by other agents through the `manage` tools (each under approval), the user and the app do not count. | The app refuses the change (`change_limit`), and nothing changes. |
 
 The router sets the guard only around the handler chain, so the fallback
 turn runs without it. The fallback model and the summary model are always

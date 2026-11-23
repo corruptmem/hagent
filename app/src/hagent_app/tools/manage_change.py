@@ -441,14 +441,18 @@ class CopyAgent(ManageChangeTool):
 
     name = "manage.copy_agent"
     description = (
-        "Copy an agent with its definition. The copy gets its own private "
-        "store. Without a name, the app picks a free name."
+        "Copy another agent with its definition. The copy gets its own "
+        "private store. Without a name, the app picks a free name. You "
+        "cannot copy yourself."
     )
     args_model = CopyAgentArgs
 
     async def plan(
         self, writer: ManageWriter, ctx: ToolContext, env: ToolEnv, args: Any
     ) -> ChangePlan:
+        # A copy of the caller is a twin outside the rule on its own core:
+        # manage.update_agent could then widen the twin (task-51.4).
+        _own_core(ctx, args.agent_id)
         return await writer.plan_copy_agent(args.agent_id, args.name)
 
 

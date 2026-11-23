@@ -561,11 +561,12 @@ def app_db(app: App) -> Any:
     return ctx.db
 
 
-async def test_the_change_limit_holds_for_the_manage_tools(
+async def test_manage_changes_do_not_count_toward_the_change_limit(
     fake_ha: FakeHA, tmp_path: Path
 ) -> None:
-    """Another agent changes the pipeline through the manage tools: the
-    change counts, and past the limit the store refuses it."""
+    """The limit counts the agent's own changes (author agent). Another
+    agent changes the pipeline through the manage tools under approval
+    (author agent:<ID>): those changes do not count."""
     populate(fake_ha)
     config = Config(
         ha_url=fake_ha.url, ha_token=fake_ha.token, data_dir=tmp_path, port=0
@@ -605,15 +606,14 @@ async def test_the_change_limit_holds_for_the_manage_tools(
                 {"agent_id": target.id, "kind": "rule", "spec": {**spec, "name": name}},
             )
 
-        first = await create("a")
-        assert first.ok, first.error
-        second = await create("b")
-        assert second.error_code == "change_limit"
+        for name in ("a", "b", "c"):
+            result = await create(name)
+            assert result.ok, result.error
         rules = await app_db(app).run(
             lambda c: c.execute(
                 "SELECT COUNT(*) FROM rules WHERE agent_id = ?", (target.id,)
             ).fetchone()[0]
         )
-        assert rules == 1
+        assert rules == 3
     finally:
         await app.stop()
