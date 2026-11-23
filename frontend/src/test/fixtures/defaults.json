@@ -24,7 +24,8 @@
         "max_failure_rate_increase": 0.2,
         "max_fallback_rate_increase": 0.3,
         "max_cost_ratio": 2.0,
-        "min_cost_increase_usd": 0.001
+        "min_cost_increase_usd": 0.001,
+        "max_new_cost_usd": 0.01
       }
     },
     "inputs": {

@@ -32,6 +32,7 @@ retry (``router/retry.py``).
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -44,6 +45,8 @@ from hagent_app.providers.errors import PriceUnknownError, ProviderError
 if TYPE_CHECKING:
     from hagent_app.agents.definition import AgentDefinition, AllowedModel
     from hagent_app.providers.prices import PriceTable, TokenUsage
+
+_LOG = logging.getLogger(__name__)
 
 # The call types that the guard checks. Embeddings are not handler models.
 GUARDED_CALL_TYPES = frozenset({"chat", "decision"})
@@ -151,6 +154,7 @@ def _check_price(
     try:
         rate_in, rate_out = _rates(prices, price_provider, entry.model, estimate)
     except PriceUnknownError as err:
+        _warn_unknown_price(price_provider, entry.model)
         raise GuardrailError(
             "price_unknown",
             f"{entry.provider}/{entry.model} has a price limit, but its price "
@@ -166,6 +170,28 @@ def _check_price(
                 f"{entry.provider}/{entry.model} costs {rate} USD per million "
                 f"{kind} tokens; the core allows {limit}",
             )
+
+
+# The models with a price limit whose price was unknown, logged once each.
+_UNKNOWN_PRICES: set[tuple[str, str]] = set()
+
+
+def _warn_unknown_price(price_provider: str, model: str) -> None:
+    """Log once per model that a price limit refuses calls for lack of a price.
+
+    For example the OpenRouter price list did not load yet. The rollback
+    does not count such a refusal as a pipeline failure.
+    """
+    key = (price_provider, model)
+    if key in _UNKNOWN_PRICES:
+        return
+    _UNKNOWN_PRICES.add(key)
+    _LOG.warning(
+        "guardrails: %s:%s has a price limit but no known price; handler calls "
+        "to it are refused until the price table knows it",
+        price_provider,
+        model,
+    )
 
 
 # The guard of the current task, or None outside the handler stage.
@@ -208,9 +234,9 @@ def check_call(  # noqa: PLR0913 - one call, described by its parts
     """Check one provider call against the current guard, if any.
 
     ``Meter.call`` calls it before the reservation. Raise ``GuardrailError``.
-    A call of another agent inside the guard (for example a sub-agent that
-    a handler calls) is under the same guard: its models are at most those
-    of the parent.
+    It checks the call against the current guard only. Sub-agents are the
+    job of task-51.5: it nests the guards (a call of a sub-agent must pass
+    the guard of the child and of the parent).
     """
     guard = current_guard.get()
     if guard is None or call_type not in GUARDED_CALL_TYPES:

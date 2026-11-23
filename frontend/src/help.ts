@@ -93,7 +93,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "guardrails.rollback.enabled": {
     label: "Roll back bad pipeline changes automatically",
-    help: "On: after the agent changes its pipeline, hagent compares the invocations after the change with the invocations before it. When failures, cost or fallback invocations rise past the limits below, hagent makes the last good pipeline version current again and tells the fallback why in its next invocation. Only invocations that pass the handlers count: not chat, Assist, reviews, wake-ups, tests or dry runs. Changes by the user are never rolled back. Off: hagent never rolls back the pipeline.",
+    help: "On: after the agent changes its pipeline, hagent compares the invocations after the change with the invocations before it. When failures, cost or fallback invocations rise past the limits below, hagent makes the last good pipeline version current again and tells the fallback why in its next invocation. Only invocations that pass the handlers count: not chat, Assist, reviews, wake-ups, tests or dry runs. Changes by the user, and manage changes that a person approved, are never rolled back. Off: hagent never rolls back the pipeline.",
   },
   "guardrails.rollback.window_seconds": {
     label: "Watch time after a change (seconds)",
@@ -120,6 +120,11 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Smallest cost rise that counts (USD)",
     help: "A rise in the mean cost per invocation that is smaller than this never causes a rollback, also when the cost ratio is high. 0 to 10.",
     example: "0.001",
+  },
+  "guardrails.rollback.max_new_cost_usd": {
+    label: "Largest new cost from zero (USD)",
+    help: "When the mean cost per invocation before the change is zero, for example for an agent with rules only, a cost ratio says nothing. hagent then rolls back only when the mean cost per invocation after the change is higher than this value. 0 to 10.",
+    example: "0.01",
   },
   "guardrails.sub_agent_depth": {
     label: "Sub-agent depth",

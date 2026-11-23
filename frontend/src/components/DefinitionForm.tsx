@@ -72,7 +72,8 @@ type RollbackPath =
   | "guardrails.rollback.max_failure_rate_increase"
   | "guardrails.rollback.max_fallback_rate_increase"
   | "guardrails.rollback.max_cost_ratio"
-  | "guardrails.rollback.min_cost_increase_usd";
+  | "guardrails.rollback.min_cost_increase_usd"
+  | "guardrails.rollback.max_new_cost_usd";
 /** The bounds of each limit of the automatic rollback (docs/api.md). */
 const ROLLBACK_LIMITS: readonly {
   path: RollbackPath;
@@ -102,6 +103,12 @@ const ROLLBACK_LIMITS: readonly {
   { path: "guardrails.rollback.max_cost_ratio", min: 1, max: 100, step: 0.5 },
   {
     path: "guardrails.rollback.min_cost_increase_usd",
+    min: 0,
+    max: 10,
+    step: 0.001,
+  },
+  {
+    path: "guardrails.rollback.max_new_cost_usd",
     min: 0,
     max: 10,
     step: 0.001,

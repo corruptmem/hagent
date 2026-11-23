@@ -129,6 +129,22 @@ async def test_a_price_limit_on_a_model_with_no_known_price_refuses(
     assert await _rows(env) == (0, 0)
 
 
+async def test_an_unknown_price_is_logged_once(
+    providers_env: StartEnv, caplog: pytest.LogCaptureFixture
+) -> None:
+    env = await providers_env(unknown_price_reserve_usd=0.01)
+    model = {"provider": "openrouter", "model": "vendor/unlogged"}
+    core = _core(guardrails__models=[{**model, "max_input_usd_per_mtok": 1}])
+    for _ in range(3):
+        with guarded("a1", core), pytest.raises(GuardrailError):
+            await env.component.decisions.decide(
+                _request("openrouter", "vendor/unlogged"), agent_id="a1"
+            )
+    logged = [r for r in caplog.records if "vendor/unlogged" in r.getMessage()]
+    assert len(logged) == 1
+    assert "no known price" in logged[0].getMessage()
+
+
 # ------------------------------------------------- model calls per invocation
 
 

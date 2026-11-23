@@ -106,6 +106,7 @@ export interface RollbackLimits {
   max_fallback_rate_increase: number;
   max_cost_ratio: number;
   min_cost_increase_usd: number;
+  max_new_cost_usd: number;
 }
 
 /**

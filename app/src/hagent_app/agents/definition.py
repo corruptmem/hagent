@@ -585,6 +585,9 @@ class RollbackLimits(_Model):
       after the change to the mean cost before it.
     - ``min_cost_increase_usd``: a cost rise smaller than this, per
       invocation, never causes a rollback.
+    - ``max_new_cost_usd``: when the mean cost before the change is zero
+      (for example a rule-only agent), the ratio does not apply; the rise
+      must pass this mean cost per invocation instead.
     """
 
     enabled: bool = True
@@ -594,6 +597,7 @@ class RollbackLimits(_Model):
     max_fallback_rate_increase: float = Field(default=0.3, ge=0, le=1)
     max_cost_ratio: float = Field(default=2.0, ge=1, le=100)
     min_cost_increase_usd: float = Field(default=0.001, ge=0, le=10)
+    max_new_cost_usd: float = Field(default=0.01, ge=0, le=10)
 
 
 class Guardrails(_Model):

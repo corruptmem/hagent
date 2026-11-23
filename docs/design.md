@@ -453,13 +453,21 @@ turn runs without it. The fallback model and the summary model are always
 allowed. Backtests and shadow runs check the allowlist and the price limits
 with a guard that counts no calls. Embedding calls are not handler model
 calls: knowledge search in a rule context makes them with the embedding
-model of the settings. A call of a sub-agent inside a handler is under the
-guard of the parent.
+model of the settings. Sub-agents are the job of task-51.5: it nests the
+guards, so that a call of a sub-agent must pass the guard of the child and
+of the parent.
 
 **Automatic rollback.** The app watches each pipeline change by an agent.
-A **watched version** is a version that an agent wrote less than
-`guardrails.rollback.window_seconds` ago, after the newest version of the
-user, the app or the migration. After each invocation result, the app
+A **watched version** is a version that the agent wrote with its `self`
+tools (author `agent`), after the newest version of the user, the app, the
+migration or a `manage` change. A person approved each `manage` change
+(author `agent:<ID>`), so the app treats it like a user change: it ends the
+watched versions and is never rolled back automatically. (Such a change on
+the agent itself still counts toward the daily change limit.) An agent
+version is settled, and no longer watched, when it is older than
+`guardrails.rollback.window_seconds` **and** had `min_invocations`
+invocations. A version of a low-traffic agent therefore stays watched until
+it has enough invocations. After each invocation result, the app
 checks the watched versions from the oldest to the newest. For each
 version, it compares two sets of invocations:
 
@@ -489,10 +497,14 @@ The app rolls back when one of these rises past its limit:
 
 - the **failure rate**: the share of invocations with a failed handler
   step, or an error of the handler stage. A step that failed because of a
-  budget, provider or database error does not count;
+  budget, provider or database error, or because the price of a
+  price-limited model is unknown, does not count;
 - the **fallback rate**: the share of invocations that go to the fallback;
 - the **mean cost** per invocation, by a ratio, and by more than
-  `min_cost_increase_usd`.
+  `min_cost_increase_usd`. When the mean cost before is zero (for example
+  a rule-only agent that adds its first model handler), the ratio does not
+  apply: the mean cost after must pass `max_new_cost_usd` (default USD
+  0.01 per invocation).
 
 A rate counts as risen only when the lower confidence bound of the rise
 (one-sided 95 %, two proportions) is above the limit. Normal variance in

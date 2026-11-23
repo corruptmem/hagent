@@ -119,6 +119,7 @@ every default value.
 | `guardrails.rollback.max_fallback_rate_increase` | number | 0.3 | 0 to 1. The largest rise in the share of invocations that go to the fallback. |
 | `guardrails.rollback.max_cost_ratio` | number | 2.0 | 1 to 100. The largest ratio of the mean cost per invocation after the change to the mean cost before it. |
 | `guardrails.rollback.min_cost_increase_usd` | number | 0.001 | 0 to 10. A rise of the mean cost per invocation below this never causes a rollback. |
+| `guardrails.rollback.max_new_cost_usd` | number | 0.01 | 0 to 10. When the mean cost before the change is zero, the ratio does not apply: the mean cost per invocation after the change must pass this value. |
 | `inputs.entities` | list of entity IDs | `[]` | |
 | `inputs.devices` | list of device IDs | `[]` | |
 | `outputs` | list of entity IDs | `[]` | |

@@ -7,9 +7,12 @@ the core (``guardrails.rollback``, ``agents/definition.py``).
 
 Terms:
 
-- **Watched version**: a pipeline version that the agent wrote (author
-  ``agent`` or ``agent:<ID>``) less than ``window_seconds`` ago, after the
-  newest version of the user, the app or the migration. At most
+- **Watched version**: a pipeline version that the agent wrote through its
+  ``self`` tools (author ``agent``), after the newest version of the user,
+  the app, the migration or a ``manage`` change (``agent:<ID>``, which a
+  person approved). An agent version is settled, and no longer watched,
+  when it is older than ``window_seconds`` and had ``min_invocations``
+  invocations inside its window; a low-traffic version stays watched. At most
   ``VERSION_LIMIT`` versions are read; when the limit runs out, the oldest
   version read counts as good.
 - **Last good version**: the newest version before the first watched
@@ -63,10 +66,13 @@ from hagent_app.agents.models import Agent
 from hagent_app.agents.pipeline import allowed_settings, config_errors
 from hagent_app.agents.store import find_agent
 from hagent_app.pipeline import store as pipeline
-from hagent_app.pipeline.store import PipelineError, is_agent_author
+from hagent_app.pipeline.store import PipelineError
 from hagent_app.router.models import NO_RULE_SOURCES
 from hagent_app.storage import transaction
 
+# The only author whose versions the app watches: the agent itself through
+# its self tools. A person approved each manage change (agent:<ID>).
+WATCHED_AUTHOR = "agent"
 # The most invocations of the baseline, and their oldest age.
 BASELINE_LIMIT = 200
 BASELINE_DAYS = 14
@@ -93,6 +99,7 @@ NOT_PIPELINE = frozenset(
 OUTSIDE_CAUSES = (
     "budget",
     "BudgetExceeded",
+    "price_unknown",
     "ProviderHTTPError",
     "ProviderResponseError",
     "MissingKeyError",
@@ -144,21 +151,38 @@ class Watched:
 
 
 def watched_versions(
-    conn: sqlite3.Connection, agent_id: str, window: timedelta, now: datetime
+    conn: sqlite3.Connection,
+    agent_id: str,
+    window: timedelta,
+    now: datetime,
+    min_invocations: int,
 ) -> Watched | None:
-    """The watched versions of the agent, or ``None`` if there are none."""
+    """The watched versions of the agent, or ``None`` if there are none.
+
+    The walk from the newest version stops at a version that is not the
+    agent's own (``user``, ``app``, ``migration``, or ``agent:<ID>``: a
+    person approved each ``manage`` change), and at an agent version that
+    is older than the window and had ``min_invocations`` invocations inside
+    the window. An older version with fewer invocations stays watched, so a
+    low-traffic agent is still checked.
+    """
     rows = conn.execute(
         "SELECT version, author, created_at FROM pipeline_versions"
         " WHERE agent_id = ? ORDER BY version DESC LIMIT ?",
         (agent_id, VERSION_LIMIT),
     ).fetchall()
-    if not rows or not is_agent_author(rows[0][1]):
+    if not rows or rows[0][1] != WATCHED_AUTHOR:
         return None
     watched: list[tuple[int, datetime]] = []
     before: int | None = None
     for version, author, created_at in rows:
         made = _parse(created_at)
-        if not is_agent_author(author) or now - made >= window:
+        settled = (
+            now - made >= window
+            and _count_in_window(conn, agent_id, int(version), made + window)
+            >= min_invocations
+        )
+        if author != WATCHED_AUTHOR or settled:
             before = int(version)
             break
         watched.append((int(version), made))
@@ -169,6 +193,21 @@ def watched_versions(
     if not watched:
         return None
     return Watched(before, tuple(reversed(watched)), int(rows[0][0]))
+
+
+def _count_in_window(
+    conn: sqlite3.Connection, agent_id: str, version: int, until: datetime
+) -> int:
+    """The counted invocations of a version that came inside its window.
+
+    Only these settle a version: a version that reaches ``min_invocations``
+    later is still checked before it counts as good.
+    """
+    rows = conn.execute(
+        f"{_SELECT} AND pipeline_version = ? AND created_at < ?",
+        (agent_id, json.dumps(sorted(NO_RULE_SOURCES)), version, until.isoformat()),
+    ).fetchall()
+    return sum(_counts(r) for r in rows)
 
 
 def _counts(row: sqlite3.Row) -> bool:
@@ -198,7 +237,8 @@ def _rates(rows: Iterable[sqlite3.Row]) -> Rates:
 
 
 _SELECT = (
-    "SELECT path, fallback_reason, handler_chain, cost_pusd FROM invocations"
+    "SELECT path, fallback_reason, handler_chain, cost_pusd, pipeline_version"
+    " FROM invocations"
     " WHERE agent_id = ? AND dry_run = 0"
     " AND status IN ('ok', 'fallback', 'error')"
     " AND source NOT IN (SELECT value FROM json_each(?))"
@@ -274,7 +314,16 @@ def rises(agent: Agent, before: Rates, after: Rates) -> list[str]:
             f"(limit +{limits.max_fallback_rate_increase:.0%})"
         )
     increase = after.mean_cost_usd - before.mean_cost_usd
-    if (
+    if before.mean_cost_usd == 0:
+        # No cost before (for example a rule-only agent): a ratio says
+        # nothing, so an absolute limit applies instead.
+        if increase > max(limits.min_cost_increase_usd, limits.max_new_cost_usd):
+            found.append(
+                f"the mean cost per invocation rose from 0 to "
+                f"{after.mean_cost_usd:.6f} USD (limit {limits.max_new_cost_usd:g} "
+                "USD from a zero cost)"
+            )
+    elif (
         after.mean_cost_usd > before.mean_cost_usd * limits.max_cost_ratio
         and increase > limits.min_cost_increase_usd
     ):
@@ -302,7 +351,7 @@ def evaluate(  # noqa: PLR0911 - one exit for each reason to stop
         if not limits.enabled:
             return None
         window = timedelta(seconds=limits.window_seconds)
-        watched = watched_versions(conn, agent_id, window, now)
+        watched = watched_versions(conn, agent_id, window, now, limits.min_invocations)
         if watched is None:
             return None
         current = watched.current

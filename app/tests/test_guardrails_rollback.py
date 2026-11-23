@@ -176,8 +176,8 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
 
 
 async def _changed_agent(env: Env, **changes: Any) -> tuple[Agent, str]:
-    """An agent with a good version 1 (one rule, 10 days old) and agent
-    versions 2 and 3 (12 hours old, inside the default one-day window)."""
+    """An agent with a good version 1 (one rule, 10 days old, by the user)
+    and agent versions 2 and 3 (12 hours old, inside the one-day window)."""
     agent = await env.agent(**changes)
     rule_id = await env.rule(agent, "a")
     await env.call(
@@ -187,6 +187,15 @@ async def _changed_agent(env: Env, **changes: Any) -> tuple[Agent, str]:
     assert (await env.current(agent))[0] == 3
     now = env.now
     await env.made(agent, {1: now - 10 * DAY, 2: now - 12 * HOUR, 3: now - 12 * HOUR})
+
+    def by_user(conn: Any) -> None:
+        conn.execute(
+            "UPDATE pipeline_versions SET author = 'user' WHERE agent_id = ?"
+            " AND version = 1",
+            (agent.id,),
+        )
+
+    await env.h.db.run(by_user)
     return agent, rule_id
 
 
@@ -417,6 +426,72 @@ async def test_budget_and_provider_outages_do_not_roll_back(env: Env) -> None:
     )
     assert await env.evaluate(agent) is None
     assert await env.rows(agent) == []
+
+
+async def test_a_low_traffic_version_stays_watched_after_the_window(
+    env: Env,
+) -> None:
+    agent, _ = await _changed_agent(env)
+    await env.made(agent, {2: env.now - 3 * DAY, 3: env.now - 3 * DAY})
+    await _good(env, agent, count=40)
+    await env.invocations(agent, 3, 10, at=env.now - 2 * DAY, failed=10)
+    # Older than the window, but too few invocations: still watched.
+    assert await env.evaluate(agent) is None
+    await env.invocations(agent, 3, 20, at=env.now - DAY, failed=20)
+    record = await env.evaluate(agent)
+    assert record is not None
+    assert record["target_version"] == 1
+
+
+async def test_a_first_model_cost_from_zero_needs_the_absolute_limit(
+    env: Env,
+) -> None:
+    """A rule-only agent (mean cost 0) that adds a model handler: no ratio,
+    the mean cost must pass max_new_cost_usd (USD 0.01)."""
+    agent, _ = await _changed_agent(env)
+    await _good(env, agent)
+    await _after(env, agent, 3, 30, cost_usd=0.005)
+    assert await env.evaluate(agent) is None
+    other, _ = await _changed_agent(env)
+    await _good(env, other)
+    await _after(env, other, 3, 30, cost_usd=0.02)
+    record = await env.evaluate(other)
+    assert record is not None
+    assert "from 0 to 0.020000 USD" in record["reason"]
+
+
+async def test_an_unknown_price_is_not_a_pipeline_failure(env: Env) -> None:
+    agent, _ = await _changed_agent(env)
+    await _good(env, agent)
+    await _after(
+        env,
+        agent,
+        3,
+        30,
+        failed=30,
+        path="rule",
+        reason="guardrail price_unknown: openai/x has a price limit, but its "
+        "price is not known",
+    )
+    assert await env.evaluate(agent) is None
+
+
+async def test_a_person_approved_manage_change_is_never_rolled_back(
+    env: Env,
+) -> None:
+    agent, _ = await _changed_agent(env)
+    await _good(env, agent)
+    await _after(env, agent, 3, 30, failed=30)
+
+    def manage_change(conn: Any) -> None:
+        conn.execute(
+            "UPDATE pipeline_versions SET author = ? WHERE agent_id = ?"
+            " AND version = 3",
+            (f"agent:{'a' * 32}", agent.id),
+        )
+
+    await env.h.db.run(manage_change)
+    assert await env.evaluate(agent) is None
 
 
 async def test_user_changes_ended_windows_and_a_core_off_switch(env: Env) -> None:
