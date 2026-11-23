@@ -18,8 +18,7 @@ Scope rules:
   notifications. Schedule specs are a timer or a cron schedule; the
   scheduler store also checks the definition limits (task-15). Rule specs
   have a strict model and scope checks (``rules/checks.py``, task-13).
-  The review tools read and move the agent's own next review only
-  (task-43).
+  The pipeline tools are in ``tools/pipeline_tools.py`` (task-51.1).
 """
 
 from __future__ import annotations

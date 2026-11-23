@@ -368,7 +368,7 @@ class GetAgent(ManageTool):
     name = "manage.get_agent"
     description = (
         "Read one agent: its current definition, version, private store and "
-        "the effective review prompt and summary instructions."
+        "the effective wake-up note (review_prompt) and summary instructions."
     )
     args_model = AgentArgs
 
