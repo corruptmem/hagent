@@ -375,6 +375,41 @@ async def test_the_router_guards_the_handlers_but_not_the_fallback_turn(
     assert seen_in_turn == [None]
 
 
+async def test_a_handler_stage_error_is_a_failed_step(tmp_path: Path) -> None:
+    """The trace, the fallback and the automatic rollback see it."""
+    from hagent_app.app import AppContext  # noqa: PLC0415
+    from hagent_app.config import Config  # noqa: PLC0415
+    from hagent_app.router import RouterComponent  # noqa: PLC0415
+    from hagent_app.turns import TurnResult  # noqa: PLC0415
+
+    class Broken:
+        async def try_rules(self, request: RuleRequest) -> RuleOutcome:
+            msg = "boom"
+            raise RuntimeError(msg)
+
+    class Turns:
+        history = None
+
+        async def run_turn(self, agent: Agent, turn: Any, **_: Any) -> TurnResult:
+            return TurnResult(turn_id="t1", status="ok", result="done")
+
+    async with harness(tmp_path) as h:
+        config = Config(ha_url=h.ha.url, ha_token=h.ha.token, data_dir=tmp_path)
+        ctx = AppContext(config, h.db, h.client, h.states, "test")
+        router = RouterComponent(Turns(), rules=Broken())  # type: ignore[arg-type]
+        await router.start(ctx)
+        try:
+            agent = await h.agent()
+            result = await router.invoke(InvocationRequest(agent.id, "invoke"))
+            row = await h.db.run(lambda c: router_store.get(c, result.invocation_id))
+        finally:
+            await router.stop()
+    assert row is not None
+    [step] = row["handler_chain"]
+    assert (step["handler_id"], step["outcome"]) == ("handler_stage", "failed")
+    assert "RuntimeError" in step["reason"]
+
+
 # ------------------------------------------------- pipeline changes per day
 
 

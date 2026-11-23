@@ -5,8 +5,8 @@
 -- the fallback:
 --
 -- - watched_version: the current pipeline version when the app found the
---   rise. first_version: the first version of the agent changes that the
---   app compared (the changes after the last good version).
+--   rise. first_version: the first version that the rollback reverted
+--   (the first version after the last good version).
 -- - target_version: the last good version. new_version: the version that
 --   the rollback wrote (author 'app'). It is NULL when the rollback was
 --   blocked.

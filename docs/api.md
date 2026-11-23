@@ -110,12 +110,12 @@ every default value.
 | `guardrails.models` | list of allowed models | `[]` | The **model allowlist**: the models that handlers of the pipeline may use. At most 50. An **allowed model** is `{"provider", "model", "max_input_usd_per_mtok", "max_output_usd_per_mtok"}`. The price limits are USD for one million tokens, 0 to 10,000, or `null` for no limit. Each provider and model at most once. The fallback model and the summary model are always allowed, also as a handler model (for example as the decision model). |
 | `guardrails.max_chain_depth` | integer | 10 | 1 to 50. The most handlers that run in one invocation. A handler whose match is false does not count. The next handler gets the step outcome `skipped`, and the fallback gets the invocation. |
 | `guardrails.max_model_calls` | integer | 10 | 0 to 200. The most model calls of handlers in one invocation. Each retry is a call. The fallback turn does not count. |
-| `guardrails.max_pipeline_changes_per_day` | integer | 50 | 0 to 1000. The most pipeline versions that the agent itself (author `agent`) makes in the last 24 hours. Changes by other agents through the `manage` tools, by the user and by the app do not count. |
+| `guardrails.max_pipeline_changes_per_day` | integer | 50 | 0 to 1000. The most pipeline versions that the agent itself makes in the last 24 hours: author `agent`, and `agent:<its own ID>` for its `manage` item tools on itself. Changes by other agents through the `manage` tools, by the user and by the app do not count. |
 | `guardrails.sub_agent_depth` | integer | 0 | 0 to 3. The nesting depth of sub-agents. 0: no sub-agents. |
 | `guardrails.rollback.enabled` | boolean | `true` | The automatic pipeline rollback (see "Automatic rollback"). |
 | `guardrails.rollback.window_seconds` | integer | 86400 | 600 to 2592000. How long the app watches an agent change of the pipeline. |
-| `guardrails.rollback.min_invocations` | integer | 10 | 1 to 1000. The fewest invocations after the change, and before it, that a comparison needs. |
-| `guardrails.rollback.max_failure_rate_increase` | number | 0.2 | 0 to 1. The largest rise in the share of invocations with a failed handler or a failed result. |
+| `guardrails.rollback.min_invocations` | integer | 30 | 1 to 1000. The fewest invocations of a changed version, and before it, that a comparison needs. The app also waits a quarter of `window_seconds`, and a rise counts only when its lower confidence bound passes the limit (design section 7.5). |
+| `guardrails.rollback.max_failure_rate_increase` | number | 0.2 | 0 to 1. The largest rise in the share of invocations with a failed handler step. Steps that failed for a budget, provider or database error do not count. |
 | `guardrails.rollback.max_fallback_rate_increase` | number | 0.3 | 0 to 1. The largest rise in the share of invocations that go to the fallback. |
 | `guardrails.rollback.max_cost_ratio` | number | 2.0 | 1 to 100. The largest ratio of the mean cost per invocation after the change to the mean cost before it. |
 | `guardrails.rollback.min_cost_increase_usd` | number | 0.001 | 0 to 10. A rise of the mean cost per invocation below this never causes a rollback. |
@@ -1037,7 +1037,9 @@ The app watches each pipeline change by an agent (design section 7.5). When
 failures, cost or fallback invocations rise past the limits of
 `guardrails.rollback`, the app makes the last good version current again.
 The rollback is a new version with the author `app` and the reason
-`automatic rollback of pipeline version(s) ... to version <n>: <rises>`.
+`automatic rollback of pipeline version(s) ... to version <n>: in version
+<k> <rises>`. `first_version` to `watched_version` are the versions that
+the rollback reverted; `target_version` is the last good version.
 The next fallback turn of the agent gets the reason in
 `data._pipeline.rollbacks`.
 
@@ -1049,7 +1051,7 @@ Returns the audit records, newest first:
 {"rollbacks": [{"id": 1, "agent_id": "<32 hex>", "watched_version": 7,
   "first_version": 6, "target_version": 5, "new_version": 8,
   "outcome": "rolled_back",
-  "reason": "automatic rollback of pipeline versions 6 to 7 to version 5: the failure rate rose from 0% to 60% (limit +20%)",
+  "reason": "automatic rollback of pipeline versions 6 to 7 to version 5: in version 7 the failure rate rose from 0% to 60% (limit +20%)",
   "metrics": {"before": {"invocations": 40, "failure_rate": 0.0,
                          "fallback_rate": 0.1, "mean_cost_usd": 0.0002},
               "after": {"invocations": 10, "failure_rate": 0.6,
@@ -1082,9 +1084,10 @@ A change takes effect from the next invocation: an invocation keeps the
 pipeline version that was current when it started.
 
 Each pipeline change by the agent itself counts toward
-`guardrails.max_pipeline_changes_per_day`. Past the limit, every `self`
-tool that changes the pipeline (the rule tools and the pipeline tools)
-returns the error `change_limit`, and the change does not happen.
+`guardrails.max_pipeline_changes_per_day`. Past the limit, every tool of
+the agent that changes its own pipeline (the rule tools and the pipeline
+tools of `self`, and the `manage` item tools on itself) returns the error
+`change_limit`, and the change does not happen.
 
 ## Workspaces
 

@@ -100,7 +100,7 @@ def record(
     )
     if new == config:
         return None
-    if author == "agent":
+    if author in own_authors(agent_id):
         _check_change_limit(conn, agent_id)
     number = version + 1
     conn.execute(
@@ -301,18 +301,26 @@ def is_agent_author(author: str) -> bool:
     return author == "agent" or author.startswith("agent:")
 
 
+def own_authors(agent_id: str) -> tuple[str, str]:
+    """The authors of a change by the agent itself.
+
+    ``agent`` through its ``self`` tools, and ``agent:<its own ID>`` through
+    its ``manage`` item tools on its own agent.
+    """
+    return "agent", f"agent:{agent_id}"
+
+
 def changes_since(conn: sqlite3.Connection, agent_id: str, since: str) -> int:
     """The number of versions that the agent itself made since ``since``.
 
-    The agent makes a version through its ``self`` tools (author
-    ``agent``). Versions of other agents (``agent:<ID>``, through the
-    ``manage`` tools, each under approval), the user, the app and the
-    migration do not count.
+    Versions of other agents (``agent:<other ID>``, through the ``manage``
+    tools, each under approval), the user, the app and the migration do not
+    count.
     """
     row = conn.execute(
         "SELECT COUNT(*) FROM pipeline_versions WHERE agent_id = ?"
-        " AND author = 'agent' AND created_at >= ?",
-        (agent_id, since),
+        " AND author IN (?, ?) AND created_at >= ?",
+        (agent_id, *own_authors(agent_id), since),
     ).fetchone()
     return int(row[0])
 

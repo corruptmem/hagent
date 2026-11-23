@@ -89,7 +89,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "guardrails.max_pipeline_changes_per_day": {
     label: "Maximum pipeline changes per day",
-    help: "The most pipeline versions that the agent itself makes in 24 hours. hagent refuses a change past the limit, and the change does not happen. Changes by the user, by other agents with the manage tools and by automatic rollbacks do not count. 0 refuses every change by an agent. 0 to 1000.",
+    help: "The most pipeline versions that the agent itself makes in 24 hours, also with its manage tools on itself. hagent refuses a change past the limit, and the change does not happen. Changes by the user, by other agents with the manage tools and by automatic rollbacks do not count. 0 refuses every change by an agent. 0 to 1000.",
   },
   "guardrails.rollback.enabled": {
     label: "Roll back bad pipeline changes automatically",
@@ -102,11 +102,11 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "guardrails.rollback.min_invocations": {
     label: "Invocations needed for a comparison",
-    help: "The fewest invocations after the change, and before it, that hagent needs before it compares them. A small number reacts fast but can roll back because of chance. 1 to 1000.",
+    help: "The fewest invocations of a changed pipeline version, and before it, that hagent needs before it compares them. hagent also waits a quarter of the watch time, and counts a rise only when it is clear beyond normal variance. A small number reacts fast but can miss a real rise. 1 to 1000.",
   },
   "guardrails.rollback.max_failure_rate_increase": {
     label: "Largest rise in failures",
-    help: "The largest rise in the share of invocations with a failed handler or a failed result, as a fraction. 0.2 means 20 percentage points, for example from 5% to 25%. 0 to 1.",
+    help: "The largest rise in the share of invocations with a failed handler, as a fraction. A handler that failed because the budget is spent or a provider is down does not count. 0.2 means 20 percentage points, for example from 5% to 25%. 0 to 1.",
   },
   "guardrails.rollback.max_fallback_rate_increase": {
     label: "Largest rise in fallback invocations",

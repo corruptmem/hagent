@@ -66,7 +66,13 @@ from hagent_app.router.models import (
 )
 from hagent_app.router.overlay import StateOverlay, sample_state
 from hagent_app.router.retry import RetryingModel, RetryPolicy
-from hagent_app.router.rules import NoRules, RuleOutcome, RuleRequest, RuleStage
+from hagent_app.router.rules import (
+    HandlerStep,
+    NoRules,
+    RuleOutcome,
+    RuleRequest,
+    RuleStage,
+)
 from hagent_app.turns.models import FollowUp, TurnInput, TurnRecord, TurnResult
 
 if TYPE_CHECKING:
@@ -714,9 +720,23 @@ class RouterComponent:
                     outcome = await self.rules.try_rules(
                         RuleRequest(job.id, agent, request, inputs)
                     )
-            except Exception:
+            except Exception as err:
                 _LOG.exception("the rule stage failed for invocation %s", job.id)
-                outcome = RuleOutcome(answered=False, reason="rule_error")
+                # One failed step, so that the trace, the fallback and the
+                # automatic rollback (task-51.4) see the handler-stage error.
+                outcome = RuleOutcome(
+                    answered=False,
+                    reason="rule_error",
+                    chain=(
+                        HandlerStep(
+                            "handler_stage",
+                            None,
+                            "failed",
+                            f"the handler stage failed ({type(err).__name__})",
+                            type="stage",
+                        ),
+                    ),
+                )
             job.chain = tuple(step.to_data() for step in outcome.chain)
             # The pipeline version that the stage read with the rules.
             job.pipeline_version = outcome.rules_version

@@ -49,14 +49,19 @@ from helpers.tools import Harness, harness, set_decision_model
 from helpers.wait import wait_until
 
 LUNA = {"provider": "openai", "model": "gpt-6-luna"}
-OLD = "2020-01-01T00:00:00+00:00"
-FAILED_CHAIN = json.dumps([{"handler_id": "r", "outcome": "failed", "reason": "x"}])
+DAY = timedelta(days=1)
+HOUR = timedelta(hours=1)
+
+
+def _chain(reason: str) -> str:
+    return json.dumps([{"handler_id": "r", "outcome": "failed", "reason": reason}])
 
 
 @dataclass
 class Env:
     h: Harness
     executor: ToolExecutor
+    now: datetime
     count: int = 0
 
     async def call(self, agent: Agent, tool: str, args: Mapping[str, Any]) -> Any:
@@ -80,14 +85,18 @@ class Env:
         created = await self.call(agent, "self.create", {"kind": "rule", "spec": spec})
         return str(created["id"])
 
-    async def age_versions(self, agent: Agent) -> None:
-        """Make every version of the agent older than its watch window."""
-        await self.h.db.run(
-            lambda c: c.execute(
-                "UPDATE pipeline_versions SET created_at = ? WHERE agent_id = ?",
-                (OLD, agent.id),
-            )
-        )
+    async def made(self, agent: Agent, times: Mapping[int, datetime]) -> None:
+        """Set the creation time of pipeline versions."""
+
+        def run(conn: Any) -> None:
+            for version, when in times.items():
+                conn.execute(
+                    "UPDATE pipeline_versions SET created_at = ?"
+                    " WHERE agent_id = ? AND version = ?",
+                    (when.isoformat(), agent.id, version),
+                )
+
+        await self.h.db.run(run)
 
     async def invocations(  # noqa: PLR0913
         self,
@@ -95,24 +104,28 @@ class Env:
         version: int,
         count: int,
         *,
+        at: datetime,
         failed: int = 0,
         fallback: int = 0,
         cost_usd: float = 0.0,
         source: str = "invoke",
         dry_run: bool = False,
+        reason: str = "match: bad template",
+        fallback_reason: str | None = None,
+        path: str | None = None,
     ) -> None:
-        """Add finished invocations of one pipeline version."""
+        """Add finished invocations of one pipeline version, from ``at`` on."""
 
         def run(conn: Any) -> None:
             for i in range(count):
                 self.count += 1
-                chain = FAILED_CHAIN if i < failed else "[]"
-                path = "agent_turn" if i < failed + fallback else "rule"
+                chain = _chain(reason) if i < failed else "[]"
+                way = path or ("agent_turn" if i < failed + fallback else "rule")
                 conn.execute(
                     "INSERT INTO invocations (id, agent_id, queue_key, source,"
                     " source_key, dry_run, request, created_at, status, path,"
-                    " cost_pusd, pipeline_version, handler_chain)"
-                    " VALUES (?, ?, ?, ?, ?, ?, '{}', ?, 'ok', ?, ?, ?, ?)",
+                    " fallback_reason, cost_pusd, pipeline_version, handler_chain)"
+                    " VALUES (?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, ?, ?)",
                     (
                         f"inv-{self.count}",
                         agent.id,
@@ -120,8 +133,10 @@ class Env:
                         source,
                         source,
                         int(dry_run),
-                        f"2026-01-01T00:00:{self.count:06d}",
-                        path,
+                        (at + timedelta(seconds=i)).isoformat(),
+                        "fallback" if way == "fallback" else "ok",
+                        way,
+                        fallback_reason,
                         int(cost_usd * 10**12),
                         version,
                         chain,
@@ -131,7 +146,8 @@ class Env:
         await self.h.db.run(run)
 
     async def evaluate(self, agent: Agent, now: datetime | None = None) -> Any:
-        return await self.h.db.run(lambda c: rollback.evaluate(c, agent.id, now))
+        when = now or self.now
+        return await self.h.db.run(lambda c: rollback.evaluate(c, agent.id, when))
 
     async def rows(self, agent: Agent) -> list[dict[str, Any]]:
         return await self.h.db.run(lambda c: rollback.list_rollbacks(c, agent.id))
@@ -156,20 +172,30 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
             replace(h.executor.env, agent_state=AgentStateStores({"rule": store})),
             h.audit,
         )
-        yield Env(h, executor)
+        yield Env(h, executor, datetime.now(UTC))
 
 
 async def _changed_agent(env: Env, **changes: Any) -> tuple[Agent, str]:
-    """An agent with a good version 1 (one rule) and agent versions 2 and 3."""
+    """An agent with a good version 1 (one rule, 10 days old) and agent
+    versions 2 and 3 (12 hours old, inside the default one-day window)."""
     agent = await env.agent(**changes)
     rule_id = await env.rule(agent, "a")
-    await env.age_versions(agent)
     await env.call(
         agent, "self.set_rule_state", {"rule_id": rule_id, "state": "shadow"}
     )
     await env.rule(agent, "b")
     assert (await env.current(agent))[0] == 3
+    now = env.now
+    await env.made(agent, {1: now - 10 * DAY, 2: now - 12 * HOUR, 3: now - 12 * HOUR})
     return agent, rule_id
+
+
+async def _good(env: Env, agent: Agent, version: int = 1, count: int = 40) -> None:
+    await env.invocations(agent, version, count, at=env.now - 5 * DAY)
+
+
+async def _after(env: Env, agent: Agent, version: int, count: int, **kw: Any) -> None:
+    await env.invocations(agent, version, count, at=env.now - 6 * HOUR, **kw)
 
 
 # ------------------------------------------------------------- detection
@@ -177,17 +203,18 @@ async def _changed_agent(env: Env, **changes: Any) -> tuple[Agent, str]:
 
 async def test_a_failure_rise_rolls_back_to_the_last_good_version(env: Env) -> None:
     agent, rule_id = await _changed_agent(env)
-    await env.invocations(agent, 1, 20)
-    await env.invocations(agent, 2, 4, failed=1)
-    await env.invocations(agent, 3, 8, failed=6)
+    await _good(env, agent)
+    await _after(env, agent, 3, 30, failed=18)
     record = await env.evaluate(agent)
     assert record is not None
     assert (record["outcome"], record["target_version"]) == ("rolled_back", 1)
+    # Version 2 had no invocations: it is not good, so the rollback reverts
+    # versions 2 and 3.
     assert (record["first_version"], record["watched_version"]) == (2, 3)
     assert record["new_version"] == 4
-    assert "the failure rate rose from 0% to 58%" in record["reason"]
-    assert record["metrics"]["after"]["invocations"] == 12
-    assert record["metrics"]["before"]["invocations"] == 20
+    assert "in version 3 the failure rate rose from 0% to 60%" in record["reason"]
+    assert record["metrics"]["after"]["invocations"] == 30
+    assert record["metrics"]["before"]["invocations"] == 40
     # The rollback is a new version by the app, with the content of v1.
     version, config = await env.current(agent)
     assert version == 4
@@ -200,27 +227,76 @@ async def test_a_failure_rise_rolls_back_to_the_last_good_version(env: Env) -> N
     assert len(await env.rows(agent)) == 1
 
 
+async def test_the_rollback_goes_back_only_to_before_the_first_bad_version(
+    env: Env,
+) -> None:
+    agent, _ = await _changed_agent(env)
+    await env.made(agent, {2: env.now - 20 * HOUR})
+    await _good(env, agent)
+    await env.invocations(agent, 2, 30, at=env.now - 18 * HOUR)
+    await _after(env, agent, 3, 30, failed=20)
+    record = await env.evaluate(agent)
+    assert record is not None
+    assert (record["target_version"], record["first_version"]) == (2, 3)
+
+
+async def test_a_bad_change_after_a_long_good_run_is_not_diluted(env: Env) -> None:
+    """Many good invocations of an earlier watched version do not hide the
+    newest bad change: each version is checked on its own invocations."""
+    agent, _ = await _changed_agent(env)
+    await env.made(agent, {2: env.now - 20 * HOUR})
+    await _good(env, agent, 1, 40)
+    await env.invocations(agent, 2, 500, at=env.now - 19 * HOUR)
+    await _after(env, agent, 3, 30, failed=15)
+    record = await env.evaluate(agent)
+    assert record is not None
+    assert (record["target_version"], record["watched_version"]) == (2, 3)
+
+
+async def test_the_version_limit_never_turns_the_check_off(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When the row limit runs out, the oldest row read counts as good."""
+    agent, rule_id = await _changed_agent(env)
+    for state in ("off", "shadow"):
+        await env.call(
+            agent, "self.set_rule_state", {"rule_id": rule_id, "state": state}
+        )
+    await env.rule(agent, "c")
+    assert (await env.current(agent))[0] == 6
+    recent = env.now - 12 * HOUR
+    await env.made(agent, dict.fromkeys(range(2, 7), recent))
+    await env.invocations(agent, 4, 40, at=env.now - 11 * HOUR)
+    await _after(env, agent, 6, 30, failed=20)
+    monkeypatch.setattr(rollback, "VERSION_LIMIT", 3)
+    record = await env.evaluate(agent)
+    assert record is not None
+    assert (record["target_version"], record["watched_version"]) == (4, 6)
+
+
 async def test_a_second_bad_change_after_a_rollback_is_caught(env: Env) -> None:
     """The baseline leaves out the invocations of the run that the app
     rolled back, so they cannot hide the rise of the next bad change."""
     agent, rule_id = await _changed_agent(env)
-    await env.invocations(agent, 1, 20)
-    await env.invocations(agent, 3, 12, failed=7)
+    await _good(env, agent)
+    await _after(env, agent, 3, 30, failed=18)
     first = await env.evaluate(agent)
     assert first is not None
     assert first["new_version"] == 4
-    await env.invocations(agent, 4, 15)
+    await env.invocations(agent, 4, 40, at=env.now - 5 * HOUR)
     await env.call(
         agent, "self.set_rule_state", {"rule_id": rule_id, "state": "shadow"}
     )
     assert (await env.current(agent))[0] == 5
-    # 30% failures: a rise of 30 points over the 35 good invocations. With
-    # the bad run in the baseline, the rise would be only 15 points.
-    await env.invocations(agent, 5, 10, failed=3)
-    second = await env.evaluate(agent)
+    later = env.now + DAY
+    await env.made(agent, {4: env.now - 5 * HOUR, 5: later - 12 * HOUR})
+    await env.invocations(agent, 5, 30, at=later - 6 * HOUR, failed=15)
+    # With the bad run in the baseline, the lower bound of the rise would
+    # stay under the limit.
+    second = await env.evaluate(agent, later)
     assert second is not None
     assert (second["first_version"], second["target_version"]) == (5, 4)
-    assert second["metrics"]["before"]["invocations"] == 35
+    assert second["metrics"]["before"]["invocations"] == 80
     assert second["metrics"]["before"]["failure_rate"] == 0.0
 
 
@@ -228,8 +304,8 @@ async def test_no_rollback_when_the_agent_already_undid_the_change(
     env: Env,
 ) -> None:
     agent, _ = await _changed_agent(env)
-    await env.invocations(agent, 1, 10)
-    await env.invocations(agent, 3, 10, failed=10)
+    await _good(env, agent)
+    await _after(env, agent, 3, 30, failed=30)
     # The agent rolls back itself (the service of self.rollback_pipeline).
     service = PipelineService()
     service.bind(env.h.db)
@@ -242,18 +318,18 @@ async def test_no_rollback_when_the_agent_already_undid_the_change(
 
 async def test_a_fallback_rise_rolls_back(env: Env) -> None:
     agent, _ = await _changed_agent(env)
-    await env.invocations(agent, 1, 10, fallback=1)
-    await env.invocations(agent, 3, 10, fallback=6)
+    await env.invocations(agent, 1, 40, at=env.now - 5 * DAY, fallback=4)
+    await _after(env, agent, 3, 30, fallback=21)
     record = await env.evaluate(agent)
     assert record is not None
-    assert "went to the fallback rose from 10% to 60%" in record["reason"]
+    assert "went to the fallback rose from 10% to 70%" in record["reason"]
     assert "failure rate" not in record["reason"]
 
 
 async def test_a_cost_rise_rolls_back(env: Env) -> None:
     agent, _ = await _changed_agent(env)
-    await env.invocations(agent, 1, 10, cost_usd=0.001)
-    await env.invocations(agent, 3, 10, cost_usd=0.005)
+    await env.invocations(agent, 1, 40, at=env.now - 5 * DAY, cost_usd=0.001)
+    await _after(env, agent, 3, 30, cost_usd=0.005)
     record = await env.evaluate(agent)
     assert record is not None
     assert "mean cost per invocation rose" in record["reason"]
@@ -261,33 +337,93 @@ async def test_a_cost_rise_rolls_back(env: Env) -> None:
 
 async def test_no_rollback_below_the_limits(env: Env) -> None:
     agent, _ = await _changed_agent(env)
-    await env.invocations(agent, 1, 10, failed=1, cost_usd=0.001)
-    # +10 points of failures, x1.5 cost: under the default limits.
-    await env.invocations(agent, 3, 10, failed=2, cost_usd=0.0015)
+    await env.invocations(agent, 1, 40, at=env.now - 5 * DAY, cost_usd=0.001)
+    await _after(env, agent, 3, 30, failed=3, cost_usd=0.0015)
     assert await env.evaluate(agent) is None
     # A large ratio of a tiny cost is below min_cost_increase_usd.
     other, _ = await _changed_agent(env)
-    await env.invocations(other, 1, 10, cost_usd=0.0)
-    await env.invocations(other, 3, 10, cost_usd=0.0005)
+    await _good(env, other)
+    await _after(env, other, 3, 30, cost_usd=0.0005)
     assert await env.evaluate(other) is None
     assert await env.rows(agent) == []
     assert (await env.current(agent))[0] == 3
 
 
-async def test_no_rollback_with_too_few_invocations(env: Env) -> None:
-    agent, _ = await _changed_agent(env, guardrails__rollback={"min_invocations": 5})
-    await env.invocations(agent, 1, 10)
-    await env.invocations(agent, 3, 4, failed=4)
+async def test_normal_variance_in_small_samples_does_not_roll_back(
+    env: Env,
+) -> None:
+    """3 of 40 before and 9 of 30 after is a rise of 22.5 points, over the
+    limit of 20, but the lower confidence bound is far below it."""
+    agent, _ = await _changed_agent(env)
+    await env.invocations(agent, 1, 40, at=env.now - 5 * DAY, failed=3)
+    await _after(env, agent, 3, 30, failed=9)
     assert await env.evaluate(agent) is None
-    await env.invocations(agent, 3, 1, failed=1)
+
+
+async def test_no_rollback_with_too_few_invocations(env: Env) -> None:
+    agent, _ = await _changed_agent(env)
+    await _good(env, agent)
+    await _after(env, agent, 3, 29, failed=29)
+    assert await env.evaluate(agent) is None
+    await _after(env, agent, 3, 1, failed=1)
     assert await env.evaluate(agent) is not None
+
+
+async def test_no_rollback_before_a_quarter_of_the_window(env: Env) -> None:
+    agent, _ = await _changed_agent(env)
+    await env.made(agent, {2: env.now - HOUR, 3: env.now - HOUR})
+    await _good(env, agent)
+    await env.invocations(agent, 3, 30, at=env.now - HOUR, failed=30)
+    assert await env.evaluate(agent) is None
+    assert await env.evaluate(agent, env.now + 6 * HOUR) is not None
+
+
+async def test_budget_and_provider_outages_do_not_roll_back(env: Env) -> None:
+    agent, _ = await _changed_agent(env)
+    await _good(env, agent)
+    # The budget is spent: decisions fail, and the fallback cannot run.
+    await _after(
+        env,
+        agent,
+        3,
+        30,
+        failed=30,
+        reason="the decision request failed: BudgetExceededError",
+        path="fallback",
+        fallback_reason="budget",
+    )
+    # The provider is down: the same with an unreachable provider.
+    await _after(
+        env,
+        agent,
+        3,
+        30,
+        failed=30,
+        reason="internal error (ProviderHTTPError); the app log has the detail",
+        path="fallback",
+        fallback_reason="provider_unreachable",
+    )
+    assert await env.evaluate(agent) is None
+    # A handler that fails for a provider reason, while a later handler
+    # answers, is no pipeline failure either.
+    await _after(
+        env,
+        agent,
+        3,
+        30,
+        failed=30,
+        reason="internal error (ModelHTTPError); the app log has the detail",
+        path="rule",
+    )
+    assert await env.evaluate(agent) is None
+    assert await env.rows(agent) == []
 
 
 async def test_user_changes_ended_windows_and_a_core_off_switch(env: Env) -> None:
     # A user change is never watched.
     agent, _ = await _changed_agent(env)
-    await env.invocations(agent, 1, 10)
-    await env.invocations(agent, 3, 10, failed=10)
+    await _good(env, agent)
+    await _after(env, agent, 3, 30, failed=30)
 
     def user_change(conn: Any) -> None:
         conn.execute(
@@ -300,24 +436,24 @@ async def test_user_changes_ended_windows_and_a_core_off_switch(env: Env) -> Non
     assert await env.evaluate(agent) is None
     # The watch window of the newest change is over.
     later, _ = await _changed_agent(env)
-    await env.invocations(later, 1, 10)
-    await env.invocations(later, 3, 10, failed=10)
-    assert await env.evaluate(later, datetime.now(UTC) + timedelta(days=2)) is None
+    await _good(env, later)
+    await _after(env, later, 3, 30, failed=30)
+    assert await env.evaluate(later, env.now + 2 * DAY) is None
     # The core turns the rollback off.
     off, _ = await _changed_agent(env, guardrails__rollback={"enabled": False})
-    await env.invocations(off, 1, 10)
-    await env.invocations(off, 3, 10, failed=10)
+    await _good(env, off)
+    await _after(env, off, 3, 30, failed=30)
     assert await env.evaluate(off) is None
 
 
 async def test_chat_review_tests_and_dry_runs_do_not_count(env: Env) -> None:
     agent, _ = await _changed_agent(env)
-    await env.invocations(agent, 1, 10)
+    await _good(env, agent)
     for source in ("chat", "assist", "review", "test"):
-        await env.invocations(agent, 3, 10, fallback=10, source=source)
-    await env.invocations(agent, 3, 10, failed=10, dry_run=True)
+        await _after(env, agent, 3, 30, fallback=30, source=source)
+    await _after(env, agent, 3, 30, failed=30, dry_run=True)
     assert await env.evaluate(agent) is None
-    await env.invocations(agent, 3, 10)
+    await _after(env, agent, 3, 30)
     assert await env.evaluate(agent) is None
 
 
@@ -327,10 +463,10 @@ async def test_the_rollback_leaves_out_a_model_that_the_core_forbids(
     agent = await env.agent(decision_model=LUNA)
     # Version 1: the decision model, by the user.
     assert (await env.current(agent))[0] == 1
-    await env.age_versions(agent)
     await env.rule(agent, "a")
-    await env.invocations(agent, 1, 10)
-    await env.invocations(agent, 2, 10, failed=10)
+    await env.made(agent, {1: env.now - 10 * DAY, 2: env.now - 12 * HOUR})
+    await _good(env, agent)
+    await _after(env, agent, 2, 30, failed=30)
     # The user removes the model from the allowlist.
     data = agent.definition.to_data()
     data["guardrails"]["models"] = []
@@ -421,8 +557,8 @@ async def running(env: Env, tmp_path: Path) -> AsyncIterator[Running]:
 async def test_the_next_fallback_turn_gets_the_reason_once(running: Running) -> None:
     env = running.env
     agent, _ = await _changed_agent(env)
-    await env.invocations(agent, 1, 10)
-    await env.invocations(agent, 3, 10, failed=10)
+    await _good(env, agent)
+    await _after(env, agent, 3, 30, failed=30)
     record = await running.guardrails.check(agent.id)
     assert record is not None
     assert running.changes == [(agent.id, 4)]
@@ -450,9 +586,10 @@ async def test_the_next_fallback_turn_gets_the_reason_once(running: Running) -> 
 async def test_a_router_result_starts_the_detection(running: Running) -> None:
     env = running.env
     agent, _ = await _changed_agent(env)
-    await env.invocations(agent, 1, 10)
-    await env.invocations(agent, 3, 9, failed=9)
-    # The router records one more failed invocation of the changed pipeline.
+    await _good(env, agent)
+    await _after(env, agent, 3, 29, fallback=29)
+    # The router records one more invocation of the changed pipeline that
+    # goes to the fallback (a failed turn): the 30th.
     running.turns.ok = False
     result = await running.router.invoke(
         InvocationRequest(agent.id, "invoke", text="x")
@@ -469,8 +606,8 @@ async def test_a_router_result_starts_the_detection(running: Running) -> None:
 async def test_the_route_lists_the_audit_records(running: Running) -> None:
     env = running.env
     agent, _ = await _changed_agent(env)
-    await env.invocations(agent, 1, 10)
-    await env.invocations(agent, 3, 10, failed=10)
+    await _good(env, agent)
+    await _after(env, agent, 3, 30, failed=30)
     await running.guardrails.check(agent.id)
     http = HttpServer(host="127.0.0.1", port=0)
     http.add_routes(running.guardrails.routes())
@@ -615,5 +752,51 @@ async def test_manage_changes_do_not_count_toward_the_change_limit(
             ).fetchone()[0]
         )
         assert rules == 3
+    finally:
+        await app.stop()
+
+
+async def test_manage_changes_on_its_own_agent_count_toward_the_limit(
+    fake_ha: FakeHA, tmp_path: Path
+) -> None:
+    """An agent cannot pass its daily limit through its manage item tools
+    on itself (author agent:<its own ID>)."""
+    populate(fake_ha)
+    config = Config(
+        ha_url=fake_ha.url, ha_token=fake_ha.token, data_dir=tmp_path, port=0
+    )
+    components = default_components()
+    app = App(config, components)
+    await app.start()
+    try:
+        tools = next(c for c in components if isinstance(c, ToolsComponent))
+        service = next(
+            c for c in components if isinstance(c, AgentsComponent)
+        ).service()
+        data = {
+            "name": "Self",
+            "instructions": "Work.",
+            "models": {"chat": {"provider": "openai", "model": "gpt-5-mini"}},
+            "tools": {"manage": True},
+            "guardrails": {"max_pipeline_changes_per_day": 1},
+        }
+        agent = await service.create(AgentDefinition.from_json(json.dumps(data)))
+        spec = {
+            "name": "a",
+            "match": "{{ true }}",
+            "action": {"type": "template", "template": "a"},
+        }
+
+        async def create(name: str) -> Any:
+            return await tools.executor().execute(
+                ToolContext(agent, invocation_id="inv-tool"),
+                "manage.create_agent_item",
+                {"agent_id": agent.id, "kind": "rule", "spec": {**spec, "name": name}},
+            )
+
+        first = await create("a")
+        assert first.ok, first.error
+        second = await create("b")
+        assert second.error_code == "change_limit"
     finally:
         await app.stop()

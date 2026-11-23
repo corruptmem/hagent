@@ -446,7 +446,7 @@ No tool and no handler can pass them.
 | Price limit | The same check. The price table gives the input and output rates of the model, in USD for one million tokens. | The app refuses a model with a higher rate (`price_limit`). It also refuses a model with a price limit but no known price (`price_unknown`). |
 | Model calls per invocation | The same check. A **guard** holds the core of the invocation and counts its handler model calls. Each retry is a call. | The app refuses the call (`model_call_limit`). The handler fails. |
 | Handler chain depth | The handler chain. Only handlers that run count. A handler whose match is false does not count. | The next handler does not run. Its step has the outcome `skipped` with the reason. The fallback gets the invocation. |
-| Pipeline changes per day | The pipeline store, in the transaction of each change. Versions by the agent itself (author `agent`) in the last 24 hours count. Changes by other agents through the `manage` tools (each under approval), the user and the app do not count. | The app refuses the change (`change_limit`), and nothing changes. |
+| Pipeline changes per day | The pipeline store, in the transaction of each change. Versions by the agent itself in the last 24 hours count: author `agent` (the `self` tools) and `agent:<its own ID>` (its `manage` item tools on itself). Changes by other agents through the `manage` tools (each under approval), the user and the app do not count. | The app refuses the change (`change_limit`), and nothing changes. |
 
 The router sets the guard only around the handler chain, so the fallback
 turn runs without it. The fallback model and the summary model are always
@@ -457,28 +457,46 @@ model of the settings. A call of a sub-agent inside a handler is under the
 guard of the parent.
 
 **Automatic rollback.** The app watches each pipeline change by an agent.
-After each invocation result, it compares two sets of invocations:
+A **watched version** is a version that an agent wrote less than
+`guardrails.rollback.window_seconds` ago, after the newest version of the
+user, the app or the migration. After each invocation result, the app
+checks the watched versions from the oldest to the newest. For each
+version, it compares two sets of invocations:
 
-- the **after set**: the invocations of the **watched run**, the newest
-  agent versions back to the last good version;
-- the **baseline**: the newest invocations before the watched run, at most
-  200. Invocations of a run that the app already rolled back do not
-  count, so that they cannot hide the rise of the next bad change.
+- the **after set**: the invocations of that version only, so that the
+  good invocations of earlier versions cannot hide a later bad change;
+- the **baseline**: the newest invocations of the versions before it, at
+  most 200 and at most 14 days older than the version. Invocations of a
+  run that the app already rolled back do not count, so that they cannot
+  hide the rise of the next bad change.
 
-The **last good version** is the newest version before the watched run: a
-version of the user, the app or the migration, or an agent version that
-passed its whole watch window (`guardrails.rollback.window_seconds`). Both
-sets count only invocations that pass the handler chain: not chat, Assist,
-reviews, wake-ups, tests or dry runs. A comparison needs
-`min_invocations` in each set.
+A version is checked when it is at least a quarter of the window old and
+each set holds `min_invocations` (default 30). Both sets count only
+invocations whose outcome the pipeline caused:
+
+- not chat, Assist, reviews, wake-ups, tests or dry runs;
+- not invocations that did not run;
+- not invocations whose fallback reason is a spent budget, an unreachable
+  provider, an unavailable runtime, or an app stop or restart.
+
+The **last good version** is the newest version before the first version
+that fails its check, that is not watched, or that passed its check. A
+watched version with too few invocations is not good, so a rollback goes
+back past it too. When the app reads its limit of 500 versions, the oldest
+version read counts as good, so the check never turns off.
 
 The app rolls back when one of these rises past its limit:
 
-- the **failure rate**: the share of invocations with a failed handler or
-  a failed result;
+- the **failure rate**: the share of invocations with a failed handler
+  step, or an error of the handler stage. A step that failed because of a
+  budget, provider or database error does not count;
 - the **fallback rate**: the share of invocations that go to the fallback;
 - the **mean cost** per invocation, by a ratio, and by more than
   `min_cost_increase_usd`.
+
+A rate counts as risen only when the lower confidence bound of the rise
+(one-sided 95 %, two proportions) is above the limit. Normal variance in
+small samples therefore never causes a rollback.
 
 The rollback makes the last good version current again, as a new version
 with the author `app`, in the same transaction as a new check. The app

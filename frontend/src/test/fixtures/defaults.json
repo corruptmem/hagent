@@ -20,7 +20,7 @@
       "rollback": {
         "enabled": true,
         "window_seconds": 86400,
-        "min_invocations": 10,
+        "min_invocations": 30,
         "max_failure_rate_increase": 0.2,
         "max_fallback_rate_increase": 0.3,
         "max_cost_ratio": 2.0,

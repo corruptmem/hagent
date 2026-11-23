@@ -2,26 +2,43 @@
 
 An agent changes its own pipeline. A bad change can make handlers fail,
 cost more, or pass more invocations to the fallback. The app watches each
-change by an agent and reverts it when one of these rises past a limit of
+change by the agent and reverts it when one of these rises past a limit of
 the core (``guardrails.rollback``, ``agents/definition.py``).
 
 Terms:
 
-- **Watched run**: the newest pipeline versions that agents wrote (author
-  ``agent`` or ``agent:<ID>``), back to the last good version. A version is
-  in the run if the next version came before the end of its watch window.
-- **Last good version**: the newest version before the watched run. It is
-  a version of the user, the app or the migration, or an agent version
-  that passed its whole watch window.
-- **After set**: the invocations of the watched run (``pipeline_version``
-  at or after the first version of the run).
-- **Baseline**: the newest invocations before the watched run, at most
-  ``BASELINE_LIMIT``. Invocations of a run that the app already rolled
-  back do not count.
+- **Watched version**: a pipeline version that the agent wrote (author
+  ``agent`` or ``agent:<ID>``) less than ``window_seconds`` ago, after the
+  newest version of the user, the app or the migration. At most
+  ``VERSION_LIMIT`` versions are read; when the limit runs out, the oldest
+  version read counts as good.
+- **Last good version**: the newest version before the first watched
+  version that failed, that is not watched or that passed its check. A
+  watched version with too few invocations for a check is not good: a
+  rollback after it goes back past it too.
+- **After set** of a watched version ``k``: the invocations of version
+  ``k`` only, so that a later bad change is not diluted by the good
+  invocations of earlier versions.
+- **Baseline** of ``k``: the newest invocations of the versions before
+  ``k``, at most ``BASELINE_LIMIT`` and at most ``BASELINE_DAYS`` older
+  than ``k``. Invocations of a run that the app already rolled back do not
+  count.
 
-Both sets count only invocations that pass the handler stage: no dry run,
-and no source of ``NO_RULE_SOURCES`` (chat, Assist, review and wake-up,
-test). A wake-up always goes to the fallback and would hide the real rate.
+The app checks the watched versions from the oldest to the newest. A
+version is checked when it is at least a quarter of the window old and
+both sets hold ``min_invocations``. Each set counts only invocations that
+pass the handler stage and whose outcome the pipeline caused:
+
+- no dry run, and no source of ``NO_RULE_SOURCES`` (chat, Assist, review
+  and wake-up, test): a wake-up always goes to the fallback;
+- no invocation that did not run (refused, busy, cancelled);
+- no invocation whose fallback reason is a spent budget, an unreachable
+  provider, an unavailable runtime or an app stop or restart.
+
+A **failure** is a handler step that failed, except when its reason names
+a budget, provider or database error. A rate counts as risen only when the
+lower confidence bound of the rise (one-sided 95 %, two proportions) is
+above the limit, so normal variance in small samples never rolls back.
 
 ``evaluate`` runs in one transaction. It reads the current version again,
 so two evaluations never roll back twice. A rollback writes a new version
@@ -35,7 +52,9 @@ the version still breaks the core.
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -48,11 +67,48 @@ from hagent_app.pipeline.store import PipelineError, is_agent_author
 from hagent_app.router.models import NO_RULE_SOURCES
 from hagent_app.storage import transaction
 
-# The most invocations of the baseline.
+# The most invocations of the baseline, and their oldest age.
 BASELINE_LIMIT = 200
+BASELINE_DAYS = 14
+# The most invocations of an after set.
+AFTER_LIMIT = 2000
 # The most versions that one evaluation reads.
 VERSION_LIMIT = 500
+# The one-sided 95 % quantile of the normal distribution.
+Z = 1.645
 PUSD = 10**12
+
+# Fallback reasons that the pipeline does not cause: such invocations do
+# not count.
+NOT_PIPELINE = frozenset(
+    {
+        "budget",
+        "provider_unreachable",
+        "runtime_unavailable",
+        "app_restart",
+        "app_stopped",
+    }
+)
+# Parts of a handler step reason that name a cause outside the pipeline.
+OUTSIDE_CAUSES = (
+    "budget",
+    "BudgetExceeded",
+    "ProviderHTTPError",
+    "ProviderResponseError",
+    "MissingKeyError",
+    "PriceUnknownError",
+    "ModelHTTPError",
+    "ModelAPIError",
+    "ModelRateLimitError",
+    "ModelUnavailableError",
+    "ModelServerError",
+    "ModelConnectionError",
+    "ModelRequestTimeout",
+    "TimeoutError",
+    "ConnectionError",
+    "OperationalError",
+    "DatabaseError",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,14 +134,19 @@ def _parse(text: str) -> datetime:
     return datetime.fromisoformat(text)
 
 
-def watched_run(
-    conn: sqlite3.Connection, agent_id: str, window: timedelta, now: datetime
-) -> tuple[int, int, int] | None:
-    """The watched run: (last good version, first version, current version).
+@dataclass(frozen=True, slots=True)
+class Watched:
+    """The watched versions, oldest first, and the version before them."""
 
-    ``None`` if there is nothing to watch: the current version is not an
-    agent version, its watch window is over, or no good version is known.
-    """
+    before: int
+    versions: tuple[tuple[int, datetime], ...]
+    current: int
+
+
+def watched_versions(
+    conn: sqlite3.Connection, agent_id: str, window: timedelta, now: datetime
+) -> Watched | None:
+    """The watched versions of the agent, or ``None`` if there are none."""
     rows = conn.execute(
         "SELECT version, author, created_at FROM pipeline_versions"
         " WHERE agent_id = ? ORDER BY version DESC LIMIT ?",
@@ -93,35 +154,55 @@ def watched_run(
     ).fetchall()
     if not rows or not is_agent_author(rows[0][1]):
         return None
-    current = int(rows[0][0])
-    if now - _parse(rows[0][2]) >= window:
-        return None
-    first = current
-    following = _parse(rows[0][2])
-    for version, author, created_at in rows[1:]:
+    watched: list[tuple[int, datetime]] = []
+    before: int | None = None
+    for version, author, created_at in rows:
         made = _parse(created_at)
-        if not is_agent_author(author) or following - made >= window:
-            return int(version), first, current
-        first = int(version)
-        following = made
-    if first == 1:
-        # Every version is an agent version: the empty pipeline is the last
-        # good version.
-        return 0, first, current
-    return None
+        if not is_agent_author(author) or now - made >= window:
+            before = int(version)
+            break
+        watched.append((int(version), made))
+    if before is None:
+        # Every version is an agent version (the empty pipeline, version 0,
+        # is good), or the row limit ran out (the oldest row read is good).
+        before = 0 if watched[-1][0] == 1 else watched.pop()[0]
+    if not watched:
+        return None
+    return Watched(before, tuple(reversed(watched)), int(rows[0][0]))
 
 
-_FILTER = (
-    " FROM invocations WHERE agent_id = ? AND dry_run = 0"
+def _counts(row: sqlite3.Row) -> bool:
+    """True if the invocation counts (see the module docstring)."""
+    return row["path"] is not None and row["fallback_reason"] not in NOT_PIPELINE
+
+
+def _failed(chain_text: str | None) -> bool:
+    for step in json.loads(chain_text or "[]"):
+        if step.get("outcome") != "failed":
+            continue
+        reason = str(step.get("reason") or "")
+        if not any(part in reason for part in OUTSIDE_CAUSES):
+            return True
+    return False
+
+
+def _rates(rows: Iterable[sqlite3.Row]) -> Rates:
+    kept = [r for r in rows if _counts(r)]
+    count = len(kept)
+    if count == 0:
+        return Rates(0, 0.0, 0.0, 0.0)
+    failed = sum(_failed(r["handler_chain"]) for r in kept)
+    fallback = sum(r["path"] in {"agent_turn", "fallback"} for r in kept)
+    cost = sum(int(r["cost_pusd"]) for r in kept)
+    return Rates(count, failed / count, fallback / count, cost / count / PUSD)
+
+
+_SELECT = (
+    "SELECT path, fallback_reason, handler_chain, cost_pusd FROM invocations"
+    " WHERE agent_id = ? AND dry_run = 0"
     " AND status IN ('ok', 'fallback', 'error')"
     " AND source NOT IN (SELECT value FROM json_each(?))"
 )
-_FAILED = (
-    "(status = 'error' OR path = 'fallback' OR EXISTS ("
-    "SELECT 1 FROM json_each(COALESCE(handler_chain, '[]'))"
-    " WHERE json_extract(value, '$.outcome') = 'failed'))"
-)
-_FALLBACK = "(path IN ('agent_turn', 'fallback'))"
 # The baseline leaves out the invocations of a run that the app already
 # rolled back: they were bad, and would hide the rise of a new bad change.
 _NOT_ROLLED_BACK = (
@@ -132,54 +213,61 @@ _NOT_ROLLED_BACK = (
 )
 
 
-def _rates(conn: sqlite3.Connection, query: str, params: tuple[Any, ...]) -> Rates:
-    row = conn.execute(
-        f"SELECT COUNT(*), COALESCE(SUM({_FAILED}), 0),"  # noqa: S608 - constant SQL
-        f" COALESCE(SUM({_FALLBACK}), 0), COALESCE(SUM(cost_pusd), 0)"
-        f" FROM ({query})",
-        params,
-    ).fetchone()
-    count = int(row[0])
-    if count == 0:
-        return Rates(0, 0.0, 0.0, 0.0)
-    return Rates(
-        count,
-        int(row[1]) / count,
-        int(row[2]) / count,
-        int(row[3]) / count / PUSD,
-    )
+def compare(
+    conn: sqlite3.Connection, agent_id: str, first: int, since: datetime
+) -> tuple[Rates, Rates]:
+    """The rates of the baseline and of the after set of version ``first``.
 
-
-def compare(conn: sqlite3.Connection, agent_id: str, first: int) -> tuple[Rates, Rates]:
-    """The rates of the baseline and of the after set."""
+    ``since`` is the oldest creation time of a baseline invocation.
+    """
     sources = json.dumps(sorted(NO_RULE_SOURCES))
-    columns = "SELECT status, path, handler_chain, cost_pusd"
     after = _rates(
-        conn,
-        f"{columns}{_FILTER} AND pipeline_version >= ?",
-        (agent_id, sources, first),
+        conn.execute(
+            f"{_SELECT} AND pipeline_version = ? ORDER BY created_at DESC LIMIT ?",
+            (agent_id, sources, first, AFTER_LIMIT),
+        ).fetchall()
     )
     before = _rates(
-        conn,
-        f"{columns}{_FILTER} AND pipeline_version < ?{_NOT_ROLLED_BACK}"
-        " ORDER BY created_at DESC LIMIT ?",
-        (agent_id, sources, first, BASELINE_LIMIT),
+        conn.execute(
+            f"{_SELECT} AND pipeline_version < ? AND created_at >= ?"
+            f"{_NOT_ROLLED_BACK} ORDER BY created_at DESC LIMIT ?",
+            (agent_id, sources, first, since.isoformat(), BASELINE_LIMIT),
+        ).fetchall()
     )
     return before, after
+
+
+def _risen(
+    before: float, n_before: int, after: float, n_after: int, limit: float
+) -> bool:
+    """True if the lower confidence bound of the rise is above ``limit``."""
+    spread = math.sqrt(after * (1 - after) / n_after + before * (1 - before) / n_before)
+    return after - before - Z * spread > limit
 
 
 def rises(agent: Agent, before: Rates, after: Rates) -> list[str]:
     """The limits that the after set passes. Empty if none."""
     limits = agent.definition.guardrails.rollback
     found: list[str] = []
-    rise = after.failure_rate - before.failure_rate
-    if rise > limits.max_failure_rate_increase:
+    n_before, n_after = before.invocations, after.invocations
+    if _risen(
+        before.failure_rate,
+        n_before,
+        after.failure_rate,
+        n_after,
+        limits.max_failure_rate_increase,
+    ):
         found.append(
             f"the failure rate rose from {before.failure_rate:.0%} to "
             f"{after.failure_rate:.0%} (limit +{limits.max_failure_rate_increase:.0%})"
         )
-    rise = after.fallback_rate - before.fallback_rate
-    if rise > limits.max_fallback_rate_increase:
+    if _risen(
+        before.fallback_rate,
+        n_before,
+        after.fallback_rate,
+        n_after,
+        limits.max_fallback_rate_increase,
+    ):
         found.append(
             f"the share of invocations that went to the fallback rose from "
             f"{before.fallback_rate:.0%} to {after.fallback_rate:.0%} "
@@ -200,7 +288,7 @@ def rises(agent: Agent, before: Rates, after: Rates) -> list[str]:
 def evaluate(  # noqa: PLR0911 - one exit for each reason to stop
     conn: sqlite3.Connection, agent_id: str, now: datetime | None = None
 ) -> dict[str, Any] | None:
-    """Check the watched run of the agent. Roll back if a rate rose too far.
+    """Check the watched versions of the agent. Roll back the first bad one.
 
     Return the new audit record, or ``None``. Run it outside a transaction:
     it opens its own.
@@ -213,10 +301,11 @@ def evaluate(  # noqa: PLR0911 - one exit for each reason to stop
         limits = agent.definition.guardrails.rollback
         if not limits.enabled:
             return None
-        run = watched_run(conn, agent_id, timedelta(seconds=limits.window_seconds), now)
-        if run is None:
+        window = timedelta(seconds=limits.window_seconds)
+        watched = watched_versions(conn, agent_id, window, now)
+        if watched is None:
             return None
-        good, first, current = run
+        current = watched.current
         seen = conn.execute(
             "SELECT 1 FROM pipeline_rollbacks WHERE agent_id = ?"
             " AND watched_version = ?",
@@ -224,29 +313,40 @@ def evaluate(  # noqa: PLR0911 - one exit for each reason to stop
         ).fetchone()
         if seen is not None:
             return None
-        before, after = compare(conn, agent_id, first)
-        if min(before.invocations, after.invocations) < limits.min_invocations:
-            return None
-        found = rises(agent, before, after)
-        if not found or _already_good(conn, agent, good):
-            return None
-        return _roll_back(
-            conn,
-            agent,
-            (good, first, current),
-            found=found,
-            before=before,
-            after=after,
-            now=now,
-        )
+        good = watched.before
+        for version, made in watched.versions:
+            if now - made < window / 4:
+                break  # this version and the newer ones are too young
+            before, after = compare(
+                conn, agent_id, version, made - timedelta(days=BASELINE_DAYS)
+            )
+            if min(before.invocations, after.invocations) < limits.min_invocations:
+                continue  # not checked: not good either
+            found = rises(agent, before, after)
+            if not found:
+                good = version
+                continue
+            if _already_good(conn, agent, good):
+                return None
+            # The rollback reverts every version after the last good one.
+            return _roll_back(
+                conn,
+                agent,
+                (good, good + 1, current),
+                found=[f"in version {version} {text}" for text in found],
+                before=before,
+                after=after,
+                now=now,
+            )
+        return None
 
 
 def _already_good(conn: sqlite3.Connection, agent: Agent, good: int) -> bool:
     """True if the current content is the content that a rollback would give.
 
     For example, the agent rolled its bad change back itself. Its own
-    rollback is an agent version, so the watched run still holds the bad
-    invocations, but there is nothing to change.
+    rollback is an agent version, so the watched versions still hold the
+    bad invocations, but there is nothing to change.
     """
     target = pipeline.config_of(conn, agent.id, good)
     if target is None:

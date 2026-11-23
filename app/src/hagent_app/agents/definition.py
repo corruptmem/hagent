@@ -574,7 +574,9 @@ class RollbackLimits(_Model):
     - ``window_seconds``: how long the app watches a change. A change that
       passes this time with no rollback is a good version.
     - ``min_invocations``: the fewest invocations after the change, and
-      before it, that the comparison needs.
+      before it, that the comparison needs. The app also waits a quarter of
+      the window after a change, and needs the lower confidence bound of
+      a rise to pass its limit.
     - ``max_failure_rate_increase``: the largest rise in the share of
       invocations with a failed handler or a failed result (0 to 1).
     - ``max_fallback_rate_increase``: the largest rise in the share of
@@ -587,7 +589,7 @@ class RollbackLimits(_Model):
 
     enabled: bool = True
     window_seconds: int = Field(default=86_400, ge=600, le=30 * 86_400)
-    min_invocations: int = Field(default=10, ge=1, le=1000)
+    min_invocations: int = Field(default=30, ge=1, le=1000)
     max_failure_rate_increase: float = Field(default=0.2, ge=0, le=1)
     max_fallback_rate_increase: float = Field(default=0.3, ge=0, le=1)
     max_cost_ratio: float = Field(default=2.0, ge=1, le=100)
