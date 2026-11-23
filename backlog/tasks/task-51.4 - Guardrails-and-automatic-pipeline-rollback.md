@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-22 23:42'
-updated_date: '2026-11-23 01:27'
+updated_date: '2026-11-23 11:26'
 labels:
   - feature
   - security
@@ -24,9 +24,9 @@ Read docs/decisions/2026-11-22-make-agents-self-configuring-with-skills-and-sub-
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each guardrail is enforced outside the agent with tests that an attempt past a limit is refused
-- [ ] #2 Rollback detection, revert, notification to the fallback and an audit record; limits configurable in the core with defaults and help text
-- [ ] #3 docs updated; mise run check passes
+- [x] #1 Each guardrail is enforced outside the agent with tests that an attempt past a limit is refused
+- [x] #2 Rollback detection, revert, notification to the fallback and an audit record; limits configurable in the core with defaults and help text
+- [x] #3 docs updated; mise run check passes
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -44,3 +44,42 @@ Scope: the 51.4 ACs only. Keep changes in a guardrail and rollback layer, so tha
 8. Notification: the router gives the next fallback turn data.pipeline_rollbacks through an optional hook; the hook marks the notice delivered after a turn that is not a dry run.
 9. API: GET /api/agents/{id}/pipeline/rollbacks (audit list). Frontend: types, form fields, help text, fixture. Docs: design 7.1, 10, 17; api.md. Merge task-51.1 (the brief wins over common3.md, which names impl2). mise run check.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Implementation (commits 0a338a0, 5efd1f1, 8e7e886, b30c10f, 892d77f; merge of task-51.1 in 8cc4cd3):
+- New package hagent_app/guardrails. runtime.py: InvocationGuard, the context variable current_guard, guarded() and check_call(). GuardrailError is a ProviderError that retryable() refuses (codes model_not_allowed, price_limit, price_unknown, model_call_limit).
+- Model allowlist, price limits and model calls per invocation: Meter.call calls check_call before the reservation, for call types chat and decision only. The router sets the guard around the handler stage only; the fallback turn runs without it. The rule stage turns a GuardrailError into a rule failure with the reason 'guardrail <code>: ...'.
+- Chain depth: the rule stage stops after max_chain_depth handlers that ran and adds one step with the new outcome skipped. The fallback gets skipped steps in _pipeline.handlers.
+- Pipeline changes per day: pipeline/store.record refuses a version by an agent past the limit (change_limit) in the writer transaction, so the change does not happen. PipelineService.rollback refuses a target that the current core forbids (store.check_core, agents/pipeline.config_errors).
+- Automatic rollback: guardrails.rollback in the core (enabled, window_seconds, min_invocations, max_failure_rate_increase, max_fallback_rate_increase, max_cost_ratio, min_cost_increase_usd) with defaults; stored definitions need no migration. guardrails/rollback.py compares the after set (the watched run of agent versions) with the baseline (up to 200 earlier invocations, without runs that the app already rolled back). A rise rolls back to the last good version (author app) in one transaction with an audit row in pipeline_rollbacks (migration 1330). GuardrailsComponent runs the check after each router result, gives pending notices to the next fallback turn under _pipeline.rollbacks (marked after a turn that ends ok, never on a dry run), and serves GET api/agents/{id}/pipeline/rollbacks.
+- Frontend: types, form fields with help text for guardrails.rollback, fixture, test. Docs: design 7.1, 7.4, new 7.5, 9, 17, 18; api.md fields, errors, the route and turn data; app/README.md.
+
+Conservative choices (no lead input possible):
+- The change limit is a rolling 24-hour window (no time-zone dependency) and counts versions by agent and agent:<ID>. User, app and migration versions do not count. A limit of 0 refuses every agent change.
+- no_match steps do not count toward max_chain_depth (match templates are cheap; agents with more than 10 rules keep working).
+- A price limit on a model with no known price refuses the call. The price check uses the tier of the call estimate.
+- Embedding calls are not handler model calls (knowledge search in a rule context uses the settings model).
+- Backtests and shadow runs run their decision calls under a guard that checks the allowlist and price limits but counts no calls. A nested guard of the same agent reuses the outer guard, so nothing resets the invocation counter.
+- A call of another agent inside the guard (51.5 sub-agents) is under the parent guard.
+- Only agent versions are watched; the app never rolls back a user change. The rollback skips a change that the agent already undid. The automatic rollback leaves out a forbidden decision model; a target that still breaks the core is recorded as blocked.
+- Notices sit under the reserved key _pipeline (from 51.1's review fixes), as _pipeline.rollbacks.
+- The brief says merge task-51.1, common3.md says impl2; I followed the brief.
+
+Hand-overs (proposed, not created): 51.3 must extend agents/pipeline.config_errors and allowed_settings for handler types with their own models (allowed_settings clears only decision_model today); new handler model calls are under the guard if they run inside the handler stage. 51.5 must carry the chain depth across nested sub-agents and enforce sub_agent_depth. 51.6 can show GET .../pipeline/rollbacks in the pipeline UI.
+
+Changes on the lead's message after the task-51.1 merge (commit 0f666ec):
+- The daily change limit now counts only versions by the agent itself (author agent). Manage changes by other agents (agent:<ID>, each under approval), the user and the app do not count. This replaces the earlier choice in these notes.
+- Copy-then-widen: manage.copy_agent refuses the caller's own agent (core_owned_by_user), so no agent makes a twin of itself that manage.update_agent could widen. test_agent_core.py lists copy_agent as refused. Residual risk: manage.create_agent can still build a similar agent from scratch; it is the admin agent's purpose and a person approves each manage change by default.
+- Review fix (892d77f): the baseline leaves out runs that the app already rolled back; a nested guard of the same agent reuses the outer guard; no rollback when the agent already undid the change.
+
+Validation on HEAD 0f666ec (task-51.1 head 0362019 merged): mise run check passed in the background run (exit 0: lint, typecheck 267 files, app tests 2105 passed / 4 skipped, integration 43 + 10 passed, integration mypy, frontend 340 passed). Rerun in the foreground as the lead asked: lint, typecheck, typecheck-integration, test-integration and frontend through mise; pytest in four foreground parts (392 + 302 + 434 + 977 = 2105 passed, 4 skipped), because the whole suite takes about 13 minutes and one tool call stops at 10. A first foreground lint failed only on pytest temp files under the worktree .tmp folder (TMPDIR); after their removal lint passed.
+Evidence per AC: AC1 test_guardrails.py (allowlist, fallback and summary models, price limit, unknown price, model call limit, nested guard, embeddings not counted, chain depth, no_match not counted, refused call is a rule failure, router guards only the handler stage, change limit, window, limit 0), test_guardrails_rollback.py::test_the_wired_router_limits_handler_model_calls, ::test_a_manual_rollback_refuses_a_version_that_the_core_forbids, test_backtest.py::test_decision_backtests_can_be_limited (backtest calls under the guard), test_agent_core.py (copy of self refused). AC2 test_guardrails_rollback.py (failure, fallback and cost rises; second bad change after a rollback; limits; too few invocations; user changes, ended window, switch off; excluded sources; forbidden settings left out; agent already undid; notice once, not on dry run, kept after a failed turn; listener; route), frontend AgentEditor.test.tsx 'sets the limits of the automatic rollback' and help.test.tsx. AC3 the check above; docs/design.md 7.1, 7.4, 7.5, 9, 17, 18, docs/api.md and app/README.md updated.
+<!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Enforced the guardrails of the core outside the agent and added the automatic pipeline rollback. The meter checks each chat and decision call of the handler stage against the model allowlist, the price limits and max_model_calls (GuardrailError, never retried); the router sets the guard only around the handlers, and backtests use a guard that counts no calls. The handler chain stops at max_chain_depth with a skipped step. The pipeline store refuses an agent's own changes past max_pipeline_changes_per_day (rolling 24 hours, author agent only), and any rollback refuses a version that the current core forbids. manage.copy_agent refuses a copy of the caller. guardrails.rollback in the core sets the limits; after each router result the app compares the invocations of the newest agent changes with a baseline, rolls back to the last good version as an app version, writes a pipeline_rollbacks audit row (migration 1330), gives the reason to the next fallback turn under _pipeline.rollbacks, and lists the rows at GET api/agents/{id}/pipeline/rollbacks. Form fields, help text, design 7.5 and api.md cover it. Verified with mise run check (2105 app tests, integration and frontend suites pass) and the tests named in the notes.
+<!-- SECTION:FINAL_SUMMARY:END -->
