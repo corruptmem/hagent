@@ -178,7 +178,16 @@ current_guard: ContextVar[InvocationGuard | None] = ContextVar(
 def guarded(
     agent_id: str, definition: AgentDefinition, *, count_calls: bool = True
 ) -> Iterator[InvocationGuard]:
-    """Run the block under the guardrails of the core. Yield the guard."""
+    """Run the block under the guardrails of the core. Yield the guard.
+
+    Inside an active guard of the same agent, yield that guard: a nested
+    block (for example a backtest step in the handler stage) never resets
+    the call counter of the invocation.
+    """
+    active = current_guard.get()
+    if active is not None and active.agent_id == agent_id:
+        yield active
+        return
     guard = InvocationGuard(agent_id, definition, count_calls=count_calls)
     token = current_guard.set(guard)
     try:

@@ -200,6 +200,46 @@ async def test_a_failure_rise_rolls_back_to_the_last_good_version(env: Env) -> N
     assert len(await env.rows(agent)) == 1
 
 
+async def test_a_second_bad_change_after_a_rollback_is_caught(env: Env) -> None:
+    """The baseline leaves out the invocations of the run that the app
+    rolled back, so they cannot hide the rise of the next bad change."""
+    agent, rule_id = await _changed_agent(env)
+    await env.invocations(agent, 1, 20)
+    await env.invocations(agent, 3, 12, failed=7)
+    first = await env.evaluate(agent)
+    assert first is not None
+    assert first["new_version"] == 4
+    await env.invocations(agent, 4, 15)
+    await env.call(
+        agent, "self.set_rule_state", {"rule_id": rule_id, "state": "shadow"}
+    )
+    assert (await env.current(agent))[0] == 5
+    # 30% failures: a rise of 30 points over the 35 good invocations. With
+    # the bad run in the baseline, the rise would be only 15 points.
+    await env.invocations(agent, 5, 10, failed=3)
+    second = await env.evaluate(agent)
+    assert second is not None
+    assert (second["first_version"], second["target_version"]) == (5, 4)
+    assert second["metrics"]["before"]["invocations"] == 35
+    assert second["metrics"]["before"]["failure_rate"] == 0.0
+
+
+async def test_no_rollback_when_the_agent_already_undid_the_change(
+    env: Env,
+) -> None:
+    agent, _ = await _changed_agent(env)
+    await env.invocations(agent, 1, 10)
+    await env.invocations(agent, 3, 10, failed=10)
+    # The agent rolls back itself (the service of self.rollback_pipeline).
+    service = PipelineService()
+    service.bind(env.h.db)
+    await service.rollback(agent.id, 1, reason="bad", author="agent")
+    assert (await env.current(agent))[0] == 4
+    assert await env.author(agent, 4) == "agent"
+    assert await env.evaluate(agent) is None
+    assert await env.rows(agent) == []
+
+
 async def test_a_fallback_rise_rolls_back(env: Env) -> None:
     agent, _ = await _changed_agent(env)
     await env.invocations(agent, 1, 10, fallback=1)

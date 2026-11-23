@@ -22,6 +22,7 @@ from hagent_app.backtest import BacktestComponent, BacktestOptions
 from hagent_app.backtest import records as backtest_records
 from hagent_app.backtest.runner import BacktestError
 from hagent_app.config import Config
+from hagent_app.guardrails.runtime import InvocationGuard, current_guard
 from hagent_app.http import HttpServer
 from hagent_app.inspection import queries as inspect_queries
 from hagent_app.providers.decisions import (
@@ -112,6 +113,7 @@ class FakeDecisions:
         self.db = db
         self.requests: list[DecisionRequest] = []
         self.invocations: list[str | None] = []
+        self.guards: list[InvocationGuard | None] = []
         self.probability = 0.9
         self.error: Exception | None = None
         self.cost_pusd = 1_000_000
@@ -122,6 +124,7 @@ class FakeDecisions:
         self.requests.append(request)
         invocation = current_invocation.get()
         self.invocations.append(invocation)
+        self.guards.append(current_guard.get())
         if self.error is not None:
             raise self.error
         now = datetime.now(UTC).isoformat()
@@ -783,6 +786,11 @@ async def test_decision_backtests_can_be_limited(env: Env) -> None:
     stats = await env.rule_stats(agent, rule_id)
     assert stats["versions"][0]["backtest"]["cost_usd"] == pytest.approx(2e-6)
     assert stats["versions"][0]["cost_usd"] == 0
+    # Each live backtest call runs under the guardrails of the core
+    # (task-51.4): the allowlist and the price limits, with no call count.
+    for guard in env.decisions.guards:
+        assert guard is not None
+        assert (guard.agent_id, guard.count_calls) == (agent.id, False)
 
 
 async def test_decision_backtests_have_a_default_limit(env: Env) -> None:

@@ -459,7 +459,8 @@ After each invocation result, it compares two sets of invocations:
 - the **after set**: the invocations of the **watched run**, the newest
   agent versions back to the last good version;
 - the **baseline**: the newest invocations before the watched run, at most
-  200.
+  200. Invocations of a run that the app already rolled back do not
+  count, so that they cannot hide the rise of the next bad change.
 
 The **last good version** is the newest version before the watched run: a
 version of the user, the app or the migration, or an agent version that
@@ -484,8 +485,9 @@ reason in the caller data (`_pipeline.rollbacks`). The app marks the notice
 as delivered when that turn ends without failure. If the current core
 forbids a setting of the last good version, the rollback leaves it out and
 says so. If the version still breaks the core, the app records a blocked
-rollback and changes nothing. The app never rolls back a change by the
-user.
+rollback and changes nothing. If the current content already equals the
+last good version (for example, the agent rolled back itself), the app does
+nothing. The app never rolls back a change by the user.
 
 ## 8. Tools and scopes
 

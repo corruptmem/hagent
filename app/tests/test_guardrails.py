@@ -162,6 +162,21 @@ async def test_the_model_calls_of_one_invocation_are_limited(
     assert guard.model_calls == 0
 
 
+async def test_a_nested_guard_of_the_same_agent_keeps_the_counter() -> None:
+    """A backtest step inside the handler stage cannot reset the count."""
+    core = _core(guardrails__max_model_calls=5)
+    with guarded("a1", core) as outer:
+        outer.model_calls = 4
+        with guarded("a1", core, count_calls=False) as inner:
+            assert inner is outer
+            assert current_guard.get() is outer
+        with guarded("a2", core, count_calls=False) as other:
+            assert other is not outer
+            assert current_guard.get() is other
+        assert current_guard.get() is outer
+    assert current_guard.get() is None
+
+
 async def test_embeddings_in_a_handler_are_not_handler_model_calls(
     providers_env: StartEnv,
 ) -> None:

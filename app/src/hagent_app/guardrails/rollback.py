@@ -16,7 +16,8 @@ Terms:
 - **After set**: the invocations of the watched run (``pipeline_version``
   at or after the first version of the run).
 - **Baseline**: the newest invocations before the watched run, at most
-  ``BASELINE_LIMIT``.
+  ``BASELINE_LIMIT``. Invocations of a run that the app already rolled
+  back do not count.
 
 Both sets count only invocations that pass the handler stage: no dry run,
 and no source of ``NO_RULE_SOURCES`` (chat, Assist, review and wake-up,
@@ -121,6 +122,14 @@ _FAILED = (
     " WHERE json_extract(value, '$.outcome') = 'failed'))"
 )
 _FALLBACK = "(path IN ('agent_turn', 'fallback'))"
+# The baseline leaves out the invocations of a run that the app already
+# rolled back: they were bad, and would hide the rise of a new bad change.
+_NOT_ROLLED_BACK = (
+    " AND NOT EXISTS (SELECT 1 FROM pipeline_rollbacks r"
+    " WHERE r.agent_id = invocations.agent_id AND r.outcome = 'rolled_back'"
+    " AND invocations.pipeline_version"
+    " BETWEEN r.first_version AND r.watched_version)"
+)
 
 
 def _rates(conn: sqlite3.Connection, query: str, params: tuple[Any, ...]) -> Rates:
@@ -152,7 +161,8 @@ def compare(conn: sqlite3.Connection, agent_id: str, first: int) -> tuple[Rates,
     )
     before = _rates(
         conn,
-        f"{columns}{_FILTER} AND pipeline_version < ? ORDER BY created_at DESC LIMIT ?",
+        f"{columns}{_FILTER} AND pipeline_version < ?{_NOT_ROLLED_BACK}"
+        " ORDER BY created_at DESC LIMIT ?",
         (agent_id, sources, first, BASELINE_LIMIT),
     )
     return before, after
@@ -218,7 +228,7 @@ def evaluate(  # noqa: PLR0911 - one exit for each reason to stop
         if min(before.invocations, after.invocations) < limits.min_invocations:
             return None
         found = rises(agent, before, after)
-        if not found:
+        if not found or _already_good(conn, agent, good):
             return None
         return _roll_back(
             conn,
@@ -229,6 +239,21 @@ def evaluate(  # noqa: PLR0911 - one exit for each reason to stop
             after=after,
             now=now,
         )
+
+
+def _already_good(conn: sqlite3.Connection, agent: Agent, good: int) -> bool:
+    """True if the current content is the content that a rollback would give.
+
+    For example, the agent rolled its bad change back itself. Its own
+    rollback is an agent version, so the watched run still holds the bad
+    invocations, but there is nothing to change.
+    """
+    target = pipeline.config_of(conn, agent.id, good)
+    if target is None:
+        return False
+    settings, _removed = allowed_settings(agent.definition, target.settings)
+    _number, now = pipeline.current(conn, agent.id)
+    return now == target.model_copy(update={"settings": settings})
 
 
 def _roll_back(  # noqa: PLR0913
