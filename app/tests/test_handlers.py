@@ -962,8 +962,49 @@ async def test_the_old_review_model_takes_over_its_review_schedule(
         )
         assert call == {"model": "x/review", "purpose": "handler"}
 
+        await _review_handler_ignores_other_invocations(
+            env, heating, handler["id"], item["id"], stored["spec"], review
+        )
+
     # A second start makes nothing new.
     async with app_env(fake_ha, tmp_path) as env:
         heating = await env.agents.get("a" * 32)
         pipeline = await env.ok(heating, "self.get_pipeline", {})
         assert len(pipeline["handlers"]) == 1
+
+
+async def _review_handler_ignores_other_invocations(  # noqa: PLR0913, PLR0917
+    env: Env,
+    heating: Agent,
+    handler_id: str,
+    item_id: str,
+    spec_text: str,
+    review: Script,
+) -> None:
+    # The handler matches only its own schedule item. Another schedule
+    # and a direct invocation pass it (no_match) and never call the old
+    # review model.
+    assert f"data.schedule.id == '{item_id}'" in spec_text
+    runs = review.runs
+    other = await env.ok(
+        heating,
+        "self.create",
+        {"kind": "schedule", "spec": {"type": "cron", "cron": "*/15 * * * *"}},
+    )
+    env.scheduler._clock = lambda: datetime(2026, 11, 24, 4, 15, tzinfo=UTC)
+    await env.scheduler.fire(f"item:{other['id']}")
+    _first, quarter = await _finished(env, heating, 2)
+    direct = await env.invoke(heating, "is it warm?")
+    for chain in (json.loads(quarter["handler_chain"]), list(direct.handler_chain)):
+        [step] = chain
+        assert (step["handler_id"], step["outcome"]) == (handler_id, "no_match")
+    assert quarter["path"] == "agent_turn"
+    assert direct.path == "agent_turn"
+    assert review.runs == runs
+    calls = await env.rows(
+        "SELECT COUNT(*) AS n FROM provider_calls WHERE model = 'x/review'"
+        " AND invocation_id IN (?, ?)",
+        quarter["id"],
+        direct.invocation_id,
+    )
+    assert calls == [{"n": 0}]

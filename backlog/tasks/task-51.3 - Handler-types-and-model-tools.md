@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-22 23:42'
-updated_date: '2026-11-23 10:52'
+updated_date: '2026-11-23 10:55'
 labels:
   - feature
 dependencies:
@@ -71,6 +71,8 @@ Review handover (lead request after the 51.1 review, commit b7218b2): pipeline/h
 Validation: mise run check passed on b7218b2 with task-51.1 (0362019) merged: ruff, mypy (264 files), app tests 2110 passed / 4 skipped (root-only sandbox), integration 43 + 10 passed, frontend 339 passed. Evidence per AC: AC1 test_handlers.py (answer with turn row, provider_calls purpose handler, rule_stats cost; decline and failure pass on; decision handler with own model; result schema; skills). AC2 test_tool_executor.py new out-of-scope cases for self.change_pipeline, self.ask_model, self.decide and model/decision specs (no call reaches HA, a store or the fake model caller), test_handlers.py change_pipeline atomicity and ask/decide. AC3 test_handlers.py backtest and shadow of model and decision handlers (dry-run writes stopped, live=false skipped); rule handler backtest/shadow tests stay green. AC4 docs/design.md 7.4, 10, 10.10, 14; docs/api.md; app/README.md; mise run check passes. Review loop end to end: test_an_agent_rebuilds_its_review_on_a_stronger_model; handover: test_the_old_review_model_takes_over_its_review_schedule.
 
 Proposed follow-ups (not created): scheduler could defer instead of skip a schedule run inside scheduling.min_interval_seconds; keep the reasoning effort of allowlist models; async skill check in the manage item tools; record and replay model-handler answers for cheap backtests; UI for handler types (51.6); guardrail enforcement (51.4).
+
+Handover scope proof: the handler match is {{ source == 'schedule' and data.schedule.id == '<migrated item ID>' }}. test_the_old_review_model_takes_over_its_review_schedule now also fires another 15-minute schedule and a direct invocation: both show no_match for the handler, go to the fallback, and make no call to the old review model.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
