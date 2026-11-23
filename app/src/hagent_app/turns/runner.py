@@ -15,8 +15,10 @@ router (task-12). It runs these steps:
    model receives at most ``tool_result_max_chars``.
 4. Run the Pydantic AI agent with the per-turn limits of the definition:
    maximum tool calls and maximum tokens. ``Caching`` adds provider cache
-   markers. ``TieredCompaction`` clears old tool results inside the turn
-   when the context is larger than ``compaction_target_tokens``.
+   markers. ``ToolResultCollapse`` (``collapse.py``) replaces each tool
+   result once with a fixed compact form, when it is no longer one of the
+   newest results. ``TieredCompaction`` clears old tool results inside the
+   turn when the context is larger than ``compaction_target_tokens``.
 5. Validate a structured result against its JSON schema. On a failure, the
    model gets one correction attempt.
 6. Record the result, the messages, the usage and each compaction. Add the
@@ -65,6 +67,7 @@ from pydantic_ai_harness.warn_on_cache_busts import WarnOnCacheBusts
 
 from hagent_app.agents.definition import ModelRef
 from hagent_app.agents.models import Agent
+from hagent_app.providers.breakpoints import collapse_keep, collapse_unverified
 from hagent_app.providers.errors import BudgetExceededError, ProviderError
 from hagent_app.providers.meter import current_purpose
 from hagent_app.settings.model import (
@@ -73,6 +76,7 @@ from hagent_app.settings.model import (
 )
 from hagent_app.tools import StateView, ToolContext, ToolExecutor
 from hagent_app.tools.base import ToolSpec, ToolUnavailableError
+from hagent_app.turns.collapse import CollapseLedger, ToolResultCollapse
 from hagent_app.turns.config import TurnsConfig
 from hagent_app.turns.entries import turn_entry
 from hagent_app.turns.epochs import (
@@ -137,6 +141,7 @@ class _TurnState:
     turn_id: str
     tool_calls: int = 0
     invalid_result: bool = False
+    collapse: CollapseLedger | None = None
 
 
 class TurnRunner:
@@ -162,6 +167,8 @@ class TurnRunner:
         # The ``tool_result_retention_days`` setting (task-37), or None.
         self.tool_result_retention: Callable[[], int | None] | None = None
         self._background: set[asyncio.Task[None]] = set()
+        # Agents whose skipped collapse is already in the log.
+        self._collapse_skipped: set[str] = set()
 
     async def run_turn(
         self, agent: Agent, turn: TurnInput, *, states: StateView | None = None
@@ -424,18 +431,31 @@ class TurnRunner:
         reducer.dry_run = turn.dry_run
         reducer.names = {model_tool_name(spec.name): spec.name for spec in specs}
         limits = ToolResultLimits(reducer=reducer)
+        model = self._model_for(
+            turn_model_ref(agent, turn),
+            agent.id,
+            cache_lifetime=definition.models.cache_lifetime,
+        )
+        early: list[AbstractCapability[None]] = []
+        if self._collapses(agent, model):
+            state.collapse = CollapseLedger()
+            early.append(
+                ToolResultCollapse(
+                    reducer=reducer,
+                    ledger=state.collapse,
+                    keep_full=definition.tool_results.keep_full,
+                )
+            )
         model_agent: ModelAgent[None, Any] = ModelAgent(
-            self._model_for(
-                turn_model_ref(agent, turn),
-                agent.id,
-                cache_lifetime=definition.models.cache_lifetime,
-            ),
+            model,
             instructions=prompt.instructions,
             tools=tools,
             output_type=output_type,
             # One correction attempt for a result that fails validation.
             retries={"tools": 1, "output": 1},
-            capabilities=[*self._capabilities(), limits],
+            # The collapse runs before TieredCompaction, so that the
+            # compaction measures the compacted context.
+            capabilities=[*early, *self._capabilities(), limits],
         )
         if validator is not None:
             check = validator
@@ -454,17 +474,48 @@ class TurnRunner:
                 state.invalid_result = False
                 return output
 
-        run = await model_agent.run(
-            user_prompt(prompt.user_prompt, turn, prompt.history),
-            usage_limits=UsageLimits(
-                request_limit=None,
-                tool_calls_limit=definition.budget.max_tool_calls,
-                total_tokens_limit=definition.budget.max_tokens,
-            ),
+        # The provider model moves its cache breakpoint for collapsed
+        # results (``providers/breakpoints.py``).
+        keep = collapse_keep.set(
+            definition.tool_results.keep_full if state.collapse is not None else None
         )
+        try:
+            run = await model_agent.run(
+                user_prompt(prompt.user_prompt, turn, prompt.history),
+                usage_limits=UsageLimits(
+                    request_limit=None,
+                    tool_calls_limit=definition.budget.max_tool_calls,
+                    total_tokens_limit=definition.budget.max_tokens,
+                ),
+            )
+        finally:
+            collapse_keep.reset(keep)
         if definition.result.type == "none" and turn.result_schema is None:
             return None
         return run.output
+
+    def _collapses(self, agent: Agent, model: Any) -> bool:
+        """True if the turn collapses tool results (``collapse.py``).
+
+        The runtime skips the collapse for a chat model whose prompt cache
+        form is not verified with it, unless the definition forces it. It
+        logs this once for each agent.
+        """
+        own = agent.definition.tool_results
+        if not own.collapse:
+            return False
+        reason = collapse_unverified(model)
+        if reason is None or own.collapse_unverified_providers:
+            return True
+        if agent.id not in self._collapse_skipped:
+            self._collapse_skipped.add(agent.id)
+            _LOG.info(
+                "agent %s: no early collapse of tool results, because %s; "
+                "set tool_results.collapse_unverified_providers to force it",
+                agent.id,
+                reason,
+            )
+        return False
 
     def result_policy(self, agent: Agent) -> ResultPolicy:
         """The large tool result limits of the agent (``tool_results.py``)."""
@@ -623,15 +674,38 @@ class TurnRunner:
             await self._history.add_compaction(
                 state.turn_id,
                 "in_turn",
-                {"cleared_tool_results": len(cleared), "tools": cleared},
+                {
+                    "strategy": "clear",
+                    "cleared_tool_results": len(cleared),
+                    "tools": cleared,
+                },
             )
+        recorded = messages
+        if state.collapse is not None:
+            collapsed = state.collapse.collapsed
+            if collapsed:
+                await self._history.add_compaction(
+                    state.turn_id,
+                    # Kind ``in_turn``: the database allows no new kind
+                    # without a migration. ``strategy`` tells them apart.
+                    "in_turn",
+                    {
+                        "strategy": "collapse",
+                        "collapsed_tool_results": len(collapsed),
+                        "tools": [entry.tool for entry in collapsed],
+                        "chars": sum(len(entry.original) for entry in collapsed),
+                        "kept_chars": sum(len(entry.compact) for entry in collapsed),
+                    },
+                )
+            # The trace keeps the full results.
+            recorded = state.collapse.restore(messages)
         await self._history.finish(
             state.turn_id,
             status=status,
             stop_reason=stop_reason,
             error=error,
             result=output,
-            messages_json=ModelMessagesTypeAdapter.dump_json(messages).decode(),
+            messages_json=ModelMessagesTypeAdapter.dump_json(recorded).decode(),
             usage=usage,
         )
         return TurnResult(

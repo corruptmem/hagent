@@ -27,6 +27,14 @@ Guardrails:
   invocation, so the trace and the invocation cost show it. The purpose is
   ``handler`` or ``ask``.
 
+A handler run does not use the early collapse of tool results of the
+fallback turn (``turns/collapse.py``, task-48): it has no history, at most
+``max_tool_calls`` tool calls, and each tool result is cut to
+``MAX_TOOL_RESULT_CHARS``, so its input stays small; and the compact forms
+need the workspace result files of the reducer, which a handler run does
+not write. The runtime guardrails (``guardrails/runtime.py``) apply to each
+of its model calls through the meter.
+
 A live handler run (``record=True``) also records a turn row with its tool
 calls (``turns`` table). ``input.handler`` marks it as a handler run. The
 trace of the invocation shows it, and the chain step names its turn ID. It

@@ -12,8 +12,13 @@ Terms:
   in the agent's analysis workspace under ``tool-results/<turn ID>/``. The
   workspace quota and path rules apply (``workspace/files.py``).
 - **Retention**: before each write, the runtime deletes the result folders
-  of turns older than the retention days, and the oldest folders until the
-  result files fit in their share of the workspace quota.
+  of other turns older than the retention days. Result files are part of
+  the least-recently-used eviction of the workspace (task-50,
+  ``workspace/usage.py``): a write that does not fit removes the least
+  recently used files, result files or not. The folder of the current
+  turn stays. With ``workspace.eviction`` ``off``, the old rule applies
+  instead: the runtime deletes the oldest result folders until the result
+  files fit in their share of the quota (``tool_result_quota_share``).
 - **Result mode**: the reserved optional argument ``result_mode`` of every
   model tool. ``auto`` (the default) follows the definition. ``full`` asks
   for the result as it is, up to the hard limit. ``file`` asks for the
@@ -72,6 +77,7 @@ from pydantic_ai_harness.tool_output_limits import (
 from hagent_app.agents.models import Agent
 from hagent_app.providers.meter import current_purpose
 from hagent_app.workspace.files import AgentWorkspace, WorkspaceError
+from hagent_app.workspace.usage import report
 
 __all__ = [
     "RESULT_DIR",
@@ -79,12 +85,14 @@ __all__ = [
     "RESULT_MODE_ARG",
     "SUMMARY_PURPOSE",
     "TOOL_SUMMARY_RULES",
+    "ReducedResult",
     "ResultPolicy",
     "ResultReducer",
     "SummaryOutcome",
     "ToolResultLimits",
     "model_summary",
     "plain_object_schema",
+    "result_status",
     "structural_summary",
     "structure",
     "with_result_mode",
@@ -101,6 +109,8 @@ RESULT_DIR = "tool-results"
 SUMMARY_PURPOSE = "tool_summary"
 READ_TOOL = "workspace__read"
 _FILE_PREVIEW_CHARS = 600
+# The start of a full result that the reducer keeps for the early collapse.
+_HEAD_CHARS = 2_000
 _ITEM_CHARS = 400
 _KEY_CHARS = 40
 _MAX_KEYS = 20
@@ -169,7 +179,8 @@ class ResultPolicy:
     ``threshold`` is the effective threshold, at most ``hard_limit``.
     ``summaries`` is ``tool_results.summaries`` of the definition. With it
     off, each call works as with ``result_mode`` ``full``.
-    ``retention_days`` and ``quota_share`` limit the result files.
+    ``retention_days`` limits the result files. ``quota_share`` limits them
+    only when the eviction of the workspace is ``off``.
     ``token_limit`` is ``budget.max_tokens`` of the definition: a summary
     run counts toward it.
     """
@@ -360,6 +371,12 @@ def _structural(parsed: _Parsed, text: str) -> str:
     return "\n".join(lines)
 
 
+def result_status(text: str) -> tuple[bool, str | None]:
+    """Whether a tool result reports a failure, and its error code."""
+    parsed = _analyse(text)
+    return parsed.failed, parsed.error_code
+
+
 def structure(text: str) -> str:
     """A one-line description of the shape of a result: keys, rows, lines."""
     return _structure(_analyse(text), text)
@@ -488,6 +505,26 @@ async def model_summary(  # noqa: PLR0913
 # --------------------------------------------------------------- reducer
 
 
+@dataclass(frozen=True, slots=True)
+class ReducedResult:
+    """What the reducer gave the model for one large result.
+
+    ``text`` is the text that the model received. ``path`` is the result
+    file, or ``None``. ``summary`` is the summary block with its marker
+    lines, or ``None``. ``head`` is the start of the full result. The
+    early collapse (``collapse.py``) builds its compact form from these
+    values, so it needs no new random marker.
+    """
+
+    text: str
+    chars: int
+    path: str | None
+    summary: str | None
+    head: str
+    error_code: str | None
+    failed: bool
+
+
 @dataclass(slots=True)
 class _Call:
     """The tool call that the capability reduces now."""
@@ -500,6 +537,36 @@ class _Call:
 
 
 _CURRENT: ContextVar[_Call | None] = ContextVar("hagent_tool_result_call", default=None)
+
+
+@dataclass(frozen=True, slots=True)
+class _Written:
+    """The outcome of a result file write.
+
+    ``pruned`` counts the result folders that the retention rule deleted.
+    ``evicted`` lists the files that the eviction removed to make room
+    (at most ``MAX_REPORTED``), and ``evicted_count`` counts all of them.
+    """
+
+    path: str | None
+    size: int
+    error: str | None
+    pruned: int = 0
+    evicted: list[str] = field(default_factory=list)
+    evicted_count: int = 0
+
+    def eviction_note(self) -> str:
+        """The text that tells the model which files the eviction removed."""
+        if not self.evicted_count:
+            return ""
+        names = ", ".join(json.dumps(p) for p in self.evicted[:10])
+        more = self.evicted_count - min(10, len(self.evicted))
+        rest = f" and {more} more" if more > 0 else ""
+        return (
+            f" To make room, the runtime evicted the least recently used "
+            f"workspace files: {names}{rest}. Pin a file, or put it under "
+            "keep/, to keep it."
+        )
 
 
 class ResultReducer:
@@ -534,6 +601,8 @@ class ResultReducer:
         self.record = record
         self.names = dict(names or {})
         self.dry_run = dry_run
+        # The reduced results of the turn, by tool call ID.
+        self.reduced: dict[str, ReducedResult] = {}
 
     def path_for(self, call: _Call) -> str:
         """The workspace path of the result file of a call.
@@ -561,6 +630,10 @@ class ResultReducer:
     def _can_read(self) -> bool:
         return self.agent.definition.tools.workspace
 
+    def read_hint(self, path: str) -> str:
+        """How the agent reads the result file at ``path``."""
+        return self._read_hint(path)
+
     def _read_hint(self, path: str) -> str:
         if self._can_read:
             return (
@@ -577,9 +650,12 @@ class ResultReducer:
         """Apply the retention rule before a write. Return the deleted folders.
 
         It deletes the result folders of other turns that are older than
-        ``retention_days``, then the oldest folders until the result files
-        and the new file fit in ``quota_share`` of the quota.
+        ``retention_days``. With eviction ``off`` only, it then deletes the
+        oldest folders until the result files and the new file fit in
+        ``quota_share`` of the quota. With eviction ``lru``, the write
+        itself makes room (``AgentWorkspace.write_bytes``).
         """
+        share = workspace.eviction == "off"
         listing = await workspace.listing()
         folders: dict[str, tuple[int, datetime]] = {}
         oldest = datetime.min.replace(tzinfo=UTC)
@@ -601,7 +677,7 @@ class ResultReducer:
         for name, (size, newest) in sorted(folders.items(), key=lambda i: i[1][1]):
             if name == self.turn_id:
                 continue
-            if newest >= cutoff and total + new_bytes <= budget:
+            if newest >= cutoff and (not share or total + new_bytes <= budget):
                 continue
             try:
                 await workspace.delete(f"{RESULT_DIR}/{name}")
@@ -611,37 +687,48 @@ class ResultReducer:
             removed += 1
         return removed
 
-    async def _write(
-        self, call: _Call, prepared: _Prepared
-    ) -> tuple[str | None, int, str | None, int]:
-        """Write the result file.
-
-        Return the path, the bytes, an error and the number of result
-        folders that the retention rule deleted.
-        """
+    async def _write(self, call: _Call, prepared: _Prepared) -> _Written:
+        """Write the result file. It never raises a workspace error."""
         data = prepared.body
         if self.dry_run:
-            return None, 0, "a test invocation keeps no file", 0
+            return _Written(None, 0, "a test invocation keeps no file")
         if self.workspace is None:
-            return None, 0, "the workspace is not available", 0
+            return _Written(None, 0, "the workspace is not available")
         workspace = self.workspace
         pruned = 0
         try:
             pruned = await self._prune(workspace, len(data))
             budget = int(workspace.quota_bytes * self.policy.quota_share)
-            if len(data) > budget:
+            if workspace.eviction == "off" and len(data) > budget:
                 error = (
                     f"result_share: the file needs {len(data)} bytes; result "
                     f"files may use {budget} bytes of the workspace quota"
                 )
-                return None, len(data), error, pruned
+                return _Written(None, len(data), error, pruned)
             path = self.path_for(call)
-            await workspace.write_bytes(path, data)
+            result = await workspace.write_bytes(
+                path, data, protect=[f"{RESULT_DIR}/{self.turn_id}"]
+            )
         except WorkspaceError as err:
-            return None, len(data), f"{err.code}: {err.message}", pruned
+            gone = report(list(err.evicted))
+            return _Written(
+                None,
+                len(data),
+                f"{err.code}: {err.message}",
+                pruned,
+                gone["evicted"],
+                gone["evicted_count"],
+            )
         except OSError as err:
-            return None, len(data), f"workspace_error: {err.strerror}", pruned
-        return path, len(data), None, pruned
+            return _Written(None, len(data), f"workspace_error: {err.strerror}", pruned)
+        return _Written(
+            path,
+            len(data),
+            None,
+            pruned,
+            list(result.get("evicted", [])),
+            int(result.get("evicted_count", 0)),
+        )
 
     def _no_room(self, call: _Call, text: str) -> str | None:
         """Why the turn has no tokens left for a summary run, or ``None``."""
@@ -715,7 +802,8 @@ class ResultReducer:
         if parsed.failed and action == "summary":
             # A failed call keeps its error code; it gets no summary call.
             action = "preview"
-        path, size, error, pruned = await self._write(call, prepared)
+        written = await self._write(call, prepared)
+        path, size, error = written.path, written.size, written.error
         detail: dict[str, Any] = {
             "tool": call.tool,
             "tool_call_id": call.tool_call_id,
@@ -724,7 +812,9 @@ class ResultReducer:
             "file": path,
             "file_bytes": size if path else None,
             "error": error,
-            "pruned_folders": pruned,
+            "pruned_folders": written.pruned,
+            "evicted": written.evicted,
+            "evicted_count": written.evicted_count,
         }
         failure = (
             f" The tool call failed with the error code {_key(parsed.error_code)}."
@@ -732,6 +822,7 @@ class ResultReducer:
             else ""
         )
         summary: str | None = None
+        block: str | None = None
         if path is None and not self.dry_run:
             note = (
                 f"\n[The runtime could not keep the full result in a workspace "
@@ -749,7 +840,7 @@ class ResultReducer:
             )
             header = (
                 f"[Large tool result. The full result has {len(text)} characters: "
-                f"{prepared.structure}.{failure} {where}]"
+                f"{prepared.structure}.{failure} {where}{written.eviction_note()}]"
             )
             if action == "summary":
                 summary, extra = await self._summary(call, text, parsed)
@@ -766,6 +857,7 @@ class ResultReducer:
                 )
                 room = max(0, hard - len(header) - len(lead) - len(marker) - 2)
                 body = lead + _clip(summary, room) + "\n" + marker
+                block = body
             elif action == "file":
                 body = "Preview:\n" + _head_tail(text, _FILE_PREVIEW_CHARS)
             else:
@@ -775,6 +867,16 @@ class ResultReducer:
             detail["action"] = action
         out = _clip(out, hard)
         detail["kept_chars"] = len(out)
+        if call.tool_call_id is not None:
+            self.reduced[call.tool_call_id] = ReducedResult(
+                text=out,
+                chars=len(text),
+                path=path,
+                summary=block,
+                head=text[:_HEAD_CHARS],
+                error_code=parsed.error_code,
+                failed=parsed.failed,
+            )
         call.recorded = True
         await self.record(detail, summary)
         return out

@@ -409,9 +409,14 @@ class WorkspaceConfig(_Model):
 
     ``quota_mb`` is the most data in MiB that the workspace can hold.
     ``None`` uses the ``workspace_quota_mb`` setting.
+
+    ``eviction`` (task-50): ``lru`` removes the least recently used files
+    before a write that would pass the quota or the entry limit. Pinned
+    files and files under ``keep/`` stay. ``off`` refuses such a write.
     """
 
     quota_mb: int | None = Field(default=None, ge=1, le=100_000)
+    eviction: Literal["lru", "off"] = "lru"
 
 
 class ToolResults(_Model):
@@ -425,11 +430,23 @@ class ToolResults(_Model):
     ``tool_result_threshold_chars`` setting. The hard limit caps it.
     ``retention_days``: the runtime deletes result files of turns older than
     this. ``None`` uses the ``tool_result_retention_days`` setting.
+    ``collapse`` turns on the early collapse of tool results inside a turn
+    (``turns/collapse.py``). Each tool result goes in full to the next
+    model request. When it is no longer one of the ``keep_full`` newest
+    results, later requests carry a fixed compact form instead. Off: each
+    request carries every earlier result as the model first received it.
+    The runtime skips the collapse for a chat model whose prompt cache form
+    is not verified with it (``providers/breakpoints.py``,
+    ``collapse_unverified``). ``collapse_unverified_providers`` forces the
+    collapse there too, for a live check.
     """
 
     summaries: bool = True
     threshold_chars: int | None = Field(default=None, ge=500, le=1_000_000)
     retention_days: int | None = Field(default=None, ge=1, le=365)
+    collapse: bool = True
+    keep_full: int = Field(default=1, ge=1, le=5)
+    collapse_unverified_providers: bool = False
 
 
 class SandboxLimits(_Model):

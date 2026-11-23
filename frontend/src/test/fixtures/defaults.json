@@ -99,12 +99,16 @@
       "instructions": null
     },
     "workspace": {
-      "quota_mb": null
+      "quota_mb": null,
+      "eviction": "lru"
     },
     "tool_results": {
       "summaries": true,
       "threshold_chars": null,
-      "retention_days": null
+      "retention_days": null,
+      "collapse": true,
+      "keep_full": 1,
+      "collapse_unverified_providers": false
     },
     "sandbox": {
       "cpu_seconds": null,

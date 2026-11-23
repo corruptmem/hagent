@@ -171,7 +171,9 @@ class WorkspaceCopy(_WorkspaceTool):
     name = "workspace.copy"
     description = (
         "Copy a file to another path in your workspace. It replaces a file "
-        "at the destination. The quota applies."
+        "at the destination. The quota applies: if the copy does not fit, "
+        "the least recently used unpinned files are evicted, and the result "
+        "lists them."
     )
     args_model = WorkspaceCopyArgs
     writes = True
@@ -190,6 +192,55 @@ class WorkspaceCopy(_WorkspaceTool):
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
         args: WorkspaceCopyArgs = prepared.payload
         return await workspace_of(ctx, env).copy(args.source, args.destination)
+
+
+class WorkspacePinArgs(Args):
+    """Arguments of ``workspace.pin`` and ``workspace.unpin``."""
+
+    path: WorkspacePath
+
+
+class WorkspacePin(_WorkspaceTool):
+    """Pin a workspace file or folder, so that eviction never removes it."""
+
+    name = "workspace.pin"
+    description = (
+        "Pin a file or a folder in your workspace. When the workspace is "
+        "full, a write removes the least recently used files; it never "
+        "removes a pinned path or anything under keep/. At most 100 pins."
+    )
+    args_model = WorkspacePinArgs
+    writes = True
+
+    async def authorize(
+        self, ctx: ToolContext, env: ToolEnv, args: WorkspacePinArgs
+    ) -> Prepared:
+        await check_target(ctx, env, args.path, must_exist=True)
+        return Prepared(args.model_dump(), args.path)
+
+    async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
+        return await workspace_of(ctx, env).pin(prepared.payload)
+
+
+class WorkspaceUnpin(_WorkspaceTool):
+    """Remove a path from the pin list of the workspace."""
+
+    name = "workspace.unpin"
+    description = (
+        "Unpin a file or a folder in your workspace, so that eviction can "
+        "remove it again. Files under keep/ stay pinned."
+    )
+    args_model = WorkspacePinArgs
+    writes = True
+
+    async def authorize(
+        self, ctx: ToolContext, env: ToolEnv, args: WorkspacePinArgs
+    ) -> Prepared:
+        await check_target(ctx, env, args.path)
+        return Prepared(args.model_dump(), args.path)
+
+    async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
+        return await workspace_of(ctx, env).unpin(prepared.payload)
 
 
 class SaveToStoreArgs(Args):
@@ -295,5 +346,7 @@ WORKSPACE_TOOLS: tuple[Tool, ...] = (
     WorkspaceDelete(),
     WorkspaceClear(),
     WorkspaceCopy(),
+    WorkspacePin(),
+    WorkspaceUnpin(),
     WorkspaceSaveToStore(),
 )

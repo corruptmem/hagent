@@ -11,6 +11,7 @@ import type {
   ReasoningEffort,
   ResultType,
   RetrievalMode,
+  WorkspaceEviction,
   StoreRef,
   ValidationIssue,
   WakeUpView,
@@ -48,6 +49,7 @@ import type { PickerOptions } from "./pickerOptions";
 const RESULT_TYPES: readonly ResultType[] = ["none", "text", "structured"];
 const HA_LEVELS: readonly HaLevel[] = ["none", "read", "control", "admin"];
 const RETRIEVAL: readonly RetrievalMode[] = ["off", "assist", "all"];
+const EVICTION: readonly WorkspaceEviction[] = ["lru", "off"];
 const CONCURRENCY: readonly ConcurrencyMode[] = [
   "queued",
   "single",
@@ -564,6 +566,19 @@ export function DefinitionForm({
               onChange={set("workspace.quota_mb")}
             />
           </Field>
+          <Field
+            path="workspace.eviction"
+            {...t("workspace.eviction")}
+            issues={is("workspace.eviction")}
+          >
+            <Select
+              path="workspace.eviction"
+              labels={DEFINITION_OPTIONS["workspace.eviction"]}
+              value={d.workspace.eviction}
+              options={EVICTION}
+              onChange={set("workspace.eviction")}
+            />
+          </Field>
         </div>
         <div className="row">
           <Checkbox
@@ -602,6 +617,33 @@ export function DefinitionForm({
               onChange={set("tool_results.retention_days")}
             />
           </Field>
+        </div>
+        <div className="row">
+          <Checkbox
+            path="tool_results.collapse"
+            {...c("tool_results.collapse")}
+            value={d.tool_results.collapse}
+            onChange={set("tool_results.collapse")}
+          />
+          <Field
+            path="tool_results.keep_full"
+            {...t("tool_results.keep_full")}
+            issues={is("tool_results.keep_full")}
+          >
+            <NumberInput
+              path="tool_results.keep_full"
+              value={d.tool_results.keep_full}
+              min={1}
+              max={5}
+              onChange={set("tool_results.keep_full")}
+            />
+          </Field>
+          <Checkbox
+            path="tool_results.collapse_unverified_providers"
+            {...c("tool_results.collapse_unverified_providers")}
+            value={d.tool_results.collapse_unverified_providers}
+            onChange={set("tool_results.collapse_unverified_providers")}
+          />
         </div>
         <Checkbox
           path="tools.sandbox"

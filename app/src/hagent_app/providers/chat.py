@@ -1,7 +1,9 @@
 """Chat model adapters (design section 16).
 
 Pydantic AI supplies the chat models: ``OpenAIResponsesModel`` for OpenAI
-and ``OpenRouterModel`` for OpenRouter. ``build_chat_model`` creates one with
+and ``OpenRouterModel`` for OpenRouter (``OpenRouterChatModel`` in
+``breakpoints.py`` moves the conversation cache breakpoint in a turn with
+collapsed tool results). ``build_chat_model`` creates one with
 the key from the ``KeySource``.
 
 ``MeteredModel`` wraps a chat model. Before each model request (also a
@@ -49,7 +51,6 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models import Model, ModelRequestParameters, StreamedResponse
 from pydantic_ai.models.openai import OpenAIResponsesModel
-from pydantic_ai.models.openrouter import OpenRouterModel
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.providers.openrouter import OpenRouterProvider
@@ -58,6 +59,7 @@ from pydantic_ai.tools import RunContext
 from pydantic_ai.usage import RequestUsage
 from pydantic_core import to_json
 
+from hagent_app.providers.breakpoints import OpenRouterChatModel
 from hagent_app.providers.cache import CacheUse
 from hagent_app.providers.config import KeySource, Provider, ProvidersConfig
 from hagent_app.providers.errors import MissingKeyError
@@ -102,7 +104,7 @@ def build_chat_model(  # noqa: PLR0913
     client = AsyncOpenAI(
         base_url=base_url, api_key=key.reveal(), http_client=http_client, max_retries=0
     )
-    return OpenRouterModel(
+    return OpenRouterChatModel(
         model, provider=OpenRouterProvider(openai_client=client), settings=settings
     )
 
@@ -180,8 +182,11 @@ class MeteredModel(WrapperModel):
         cache: CacheUse | None = None,
         reasoning_effort: str | None = None,
         reasoning_effort_sent: bool = False,
+        cache_form: str | None = None,
     ) -> None:
         super().__init__(wrapped)
+        # The request form of the cache table entry (``cache.py``), or None.
+        self.cache_form = cache_form
         self.reasoning_effort = reasoning_effort
         self.reasoning_effort_sent = reasoning_effort_sent
         self._meter = meter

@@ -185,7 +185,11 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "workspace.quota_mb": {
     label: "Workspace quota (MiB)",
-    help: "The most data that the workspace of the agent can hold. A write that would pass the quota fails and writes nothing. Empty: the default workspace quota of the settings. 1 to 100,000.",
+    help: "The most data that the workspace of the agent can hold. When a write would pass the quota, the eviction setting decides what happens. Empty: the default workspace quota of the settings. 1 to 100,000.",
+  },
+  "workspace.eviction": {
+    label: "When the workspace is full",
+    help: "lru: before a write that would pass the quota or the entry limit, the app deletes the least recently used files until the write fits. It never deletes pinned files, files under keep/ or the file that it writes. The agent gets the list of deleted files. off: such a write fails and writes nothing, and the agent must delete files itself.",
   },
   "tools.sandbox": {
     label: "Let the agent run code in a sandbox",
@@ -238,6 +242,18 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   "tool_results.retention_days": {
     label: "Keep result files (days)",
     help: "The app deletes the result files of large tool results (tool-results/ in the workspace) after this many days. It also deletes the oldest result files when they would use more than a quarter of the workspace quota. Your own workspace files are never deleted. Empty: the default of the settings. 1 to 365.",
+  },
+  "tool_results.collapse": {
+    label: "Collapse earlier tool results",
+    help: "On: inside one turn, each tool result goes in full to the next model request. After that, later requests carry a short fixed form of it: the tool name, the arguments in short, ok or the error code, the summary or the start of the result, and the workspace file of a large result. The agent can read that file again. The short form never changes again, so the provider prompt cache keeps working and each request costs fewer tokens. The trace keeps the full results. Off: each request carries every earlier result in full.",
+  },
+  "tool_results.keep_full": {
+    label: "Tool results kept in full",
+    help: "How many of the newest tool results stay in full when collapse is on, 1 to 5. The results of the newest step always stay in full for one request. 1 keeps the cache best: each later request starts with the same text as the request before it. A larger value keeps more detail, but each request sends more tokens and the provider cache writes more, because the cache breakpoint must stay before the oldest result in full.",
+  },
+  "tool_results.collapse_unverified_providers": {
+    label: "Collapse with unverified cache forms",
+    help: "The app skips the collapse when the chat model uses a provider prompt cache form that is not verified with it: OpenAI GPT-5.6 and later (direct or through OpenRouter), and OpenRouter routes that keep the cache breakpoint on the newest result (Gemini). There, the collapse could make the cache write the whole turn again on each request. On: collapse there too. Use it only for a live check of the cache reads and writes in the provider calls of the trace.",
   },
   "tools.ha.level": {
     label: "Home Assistant access",
@@ -416,6 +432,10 @@ export const DEFINITION_OPTIONS = {
     fixed: "fixed: the fixed result",
     no_change: "no_change: empty result",
     error: "error",
+  },
+  "workspace.eviction": {
+    lru: "lru: delete the least recently used files",
+    off: "off: refuse the write",
   },
   reasoning_effort: {
     "": "Provider default",
@@ -878,7 +898,11 @@ export const TERMS = {
   },
   "workspace.quota": {
     name: "Quota",
-    text: "The most data that the workspace can hold. It comes from the definition of the agent, or else from the default workspace quota of the settings. A tool write that would pass it fails and writes nothing.",
+    text: "The most data that the workspace can hold. It comes from the definition of the agent, or else from the default workspace quota of the settings. With eviction lru (the default), a write that would pass it first deletes the least recently used files that are not pinned. With eviction off, the write fails and writes nothing.",
+  },
+  "workspace.last_used": {
+    name: "Last used",
+    text: "The latest read or write of the file. The app records its own reads and writes (agent tools, previews, downloads). For sandbox code it uses the file times, which can be up to one day old. When the workspace is full, the file with the oldest time goes first. Pin a file or a folder, or put it under keep/, to keep it.",
   },
   "activity.rule_share": {
     name: "Answered by rules",
@@ -890,7 +914,7 @@ export const TERMS = {
   },
   "workspace.entries": {
     name: "Entries",
-    text: "The number of files and folders in the whole workspace. A write that would pass the entry limit of the settings fails and writes nothing.",
+    text: "The number of files and folders in the whole workspace. With eviction lru (the default), a write that would pass the entry limit of the settings first deletes the least recently used files that are not pinned. With eviction off, the write fails and writes nothing.",
   },
   "workspace.turns": {
     name: "Tool results",

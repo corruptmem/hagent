@@ -466,7 +466,7 @@ requires-dist = [
     { name = "jsonschema", specifier = "==4.26.0" },
     { name = "pydantic", specifier = ">=2.14.3" },
     { name = "pydantic-ai-harness", specifier = "==0.68.0" },
-    { name = "pydantic-ai-slim", extras = ["openai", "openrouter"], specifier = ">=2.68" },
+    { name = "pydantic-ai-slim", extras = ["openai", "openrouter"], specifier = ">=2.68,<2.69" },
     { name = "pypdf", specifier = ">=7.1.0" },
     { name = "python-slugify", specifier = ">=8" },
     { name = "pyyaml", specifier = ">=6.0.3" },

@@ -269,6 +269,9 @@ class ProvidersComponent:
             agent_id=agent_id,
             max_output_tokens=self._config.chat_max_output_tokens,
             cache=use,
+            cache_form=entry.form
+            if (entry := self.cache_table.entry(provider, model))
+            else None,
             reasoning_effort=reasoning_effort,
             reasoning_effort_sent=reasoning_effort is not None
             and effort_applies(inner),

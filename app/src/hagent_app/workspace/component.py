@@ -187,6 +187,8 @@ class WorkspacesComponent:
             self._unsubscribe = None
         for task in list(self._tasks):
             await asyncio.gather(task, return_exceptions=True)
+        if self.handle.workspaces is not None:
+            await self.handle.workspaces.flush()
         self.handle.workspaces = None
 
     def _publish(self, agent_id: str) -> None:
@@ -221,6 +223,8 @@ class WorkspacesComponent:
             web.get(base + "/files/{path:.+}", self._read),
             web.delete(base + "/files/{path:.+}", self._delete),
             web.get(base + "/download/{path:.+}", self._download),
+            web.put(base + "/pins/{path:.+}", self._pin),
+            web.delete(base + "/pins/{path:.+}", self._unpin),
         ]
 
     async def _agent(self, request: web.Request) -> Agent:
@@ -300,6 +304,7 @@ class WorkspacesComponent:
             raise ApiError(400, "workspace_path", str(err)) from err
         except WorkspaceError as err:
             _raise_workspace(err)
+        await workspace.note_use(path)
         try:
             # check_path permits only plain characters, so the name needs no
             # escape inside the quotes.
@@ -345,6 +350,30 @@ class WorkspacesComponent:
         except WorkspaceError as err:
             status = _ERROR_STATUS.get(err.code, 400)
             raise ApiError(status, err.code, err.message) from err
+        return web.json_response(result)
+
+    async def _pin(self, request: web.Request) -> web.Response:
+        workspace = await self._workspace(request)
+        path = request.match_info["path"]
+        try:
+            check_path(path)
+            result = await workspace.pin(path)
+        except ValueError as err:
+            raise ApiError(400, "workspace_path", str(err)) from err
+        except WorkspaceError as err:
+            _raise_workspace(err)
+        return web.json_response(result)
+
+    async def _unpin(self, request: web.Request) -> web.Response:
+        workspace = await self._workspace(request)
+        path = request.match_info["path"]
+        try:
+            check_path(path)
+            result = await workspace.unpin(path)
+        except ValueError as err:
+            raise ApiError(400, "workspace_path", str(err)) from err
+        except WorkspaceError as err:
+            _raise_workspace(err)
         return web.json_response(result)
 
     async def _clear(self, request: web.Request) -> web.Response:

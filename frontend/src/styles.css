@@ -1838,6 +1838,14 @@ summary {
   white-space: nowrap;
 }
 
+.ws .ws-table .ws-actions {
+  white-space: nowrap;
+}
+
+.ws .ws-table .ws-actions button + button {
+  margin-left: var(--hg-space-1);
+}
+
 .ws .ws-table tr.ws-day th {
   padding-top: var(--hg-space-3);
   background: var(--hg-color-surface-sunken);

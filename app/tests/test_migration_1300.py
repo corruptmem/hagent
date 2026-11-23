@@ -430,3 +430,19 @@ def test_the_unused_review_model_is_noted(migrated: sqlite3.Connection) -> None:
     assert "review model" not in same
     # Logged once: the notice is gone after the first start.
     assert take_review_model_notice(migrated) == []
+
+
+def test_the_tool_result_collapse_settings_stay(tmp_path: Path) -> None:
+    """A definition of app 0.3.10 (task-48) keeps tool_results.collapse,
+    keep_full and collapse_unverified_providers in the core."""
+    conn = _db_at_1170(tmp_path)
+    collapse = {
+        "collapse": False,
+        "keep_full": 3,
+        "collapse_unverified_providers": True,
+    }
+    _agent(conn, "f" * 32, [_old(name="Collapse", tool_results=collapse)])
+    migrate(conn)
+    results = _definition(conn, "f" * 32, 1).tool_results
+    assert (results.collapse, results.keep_full) == (False, 3)
+    assert results.collapse_unverified_providers is True

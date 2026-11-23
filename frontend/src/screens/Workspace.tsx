@@ -111,6 +111,15 @@ export function Workspace({
       await client.invalidateQueries({ queryKey: keys.workspace(agentId) });
     },
   });
+  const pin = useMutation({
+    mutationFn: async (entry: WorkspaceFolderEntry) => {
+      if (entry.pinned) await api.unpinWorkspacePath(agentId, entry.path);
+      else await api.pinWorkspacePath(agentId, entry.path);
+    },
+    onSuccess: async () => {
+      await client.invalidateQueries({ queryKey: keys.workspace(agentId) });
+    },
+  });
   const ask = (next: Pending) => {
     remove.reset();
     setPending(next);
@@ -180,7 +189,11 @@ export function Workspace({
                   onDelete={(p) => {
                     ask({ kind: "file", path: p });
                   }}
+                  onPin={(entry) => {
+                    pin.mutate(entry);
+                  }}
                 />
+                <ErrorMessage error={pin.error} />
                 {head.listing_truncated ? (
                   <p className="warning-box" role="note">
                     {NOTES.workspaceListingCapped(head.count.toLocaleString())}
@@ -345,6 +358,7 @@ function Entries({
   onSort,
   onOpen,
   onDelete,
+  onPin,
 }: {
   path: string;
   entries: WorkspaceFolderEntry[];
@@ -353,6 +367,7 @@ function Entries({
   onSort: (column: WorkspaceSort) => void;
   onOpen: (entry: WorkspaceFolderEntry) => void;
   onDelete: (path: string) => void;
+  onPin: (entry: WorkspaceFolderEntry) => void;
 }) {
   const turns = path === RESULT_DIR;
   // The tool-results folder groups its turns by day when it sorts by time.
@@ -383,6 +398,13 @@ function Entries({
       className: "ws-time",
       cell: (entry) => readableTime(entry.modified),
     },
+    {
+      id: "last_used",
+      label: "Last used",
+      className: "ws-time",
+      about: <Explain term="workspace.last_used" />,
+      cell: (entry) => (entry.last_used ? readableTime(entry.last_used) : ""),
+    },
   ];
   return (
     <FolderTable
@@ -401,19 +423,42 @@ function Entries({
           : undefined
       }
       actions={(entry) => (
-        <button
-          type="button"
-          className="danger"
-          disabled={!entry.addressable}
-          aria-label={`Delete ${entry.path}`}
-          onClick={() => {
-            onDelete(entry.path);
-          }}
-        >
-          Delete
-        </button>
+        <span className="ws-actions">
+          {canPin(entry) ? (
+            <button
+              type="button"
+              aria-label={`${entry.pinned ? "Unpin" : "Pin"} ${entry.path}`}
+              onClick={() => {
+                onPin(entry);
+              }}
+            >
+              {entry.pinned ? "Unpin" : "Pin"}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="danger"
+            disabled={!entry.addressable}
+            aria-label={`Delete ${entry.path}`}
+            onClick={() => {
+              onDelete(entry.path);
+            }}
+          >
+            Delete
+          </button>
+        </span>
       )}
     />
+  );
+}
+
+/** Entries under keep/ are always pinned: no pin action for them. */
+function canPin(entry: WorkspaceFolderEntry): boolean {
+  const kept = entry.path === "keep" || entry.path.startsWith("keep/");
+  return (
+    entry.addressable &&
+    !kept &&
+    (entry.kind === "dir" || entry.kind === "file")
   );
 }
 
@@ -453,6 +498,7 @@ function NameCell({
         </span>
       )}
       {turn ? <code className="ws-turn-id">{entry.name}</code> : null}
+      {entry.pinned ? <span className="badge">pinned</span> : null}
       {entry.addressable ? null : (
         <small className="help">
           {NOTES.workspaceNotAddressable(entry.name)}

@@ -247,7 +247,7 @@ API keys. An agent with the `manage` group can change the other settings.
 | Wake-up note | Optional. The request text of each wake-up and review turn of this agent (section 14). It replaces the review prompt. |
 | Summary instructions | Optional. The instructions of the summary model for this agent (section 13.1). |
 | Workspace quota | Optional. The most data that the analysis workspace of the agent can hold. Not set: the default quota of the settings (section 13.5). |
-| Large tool results | Automatic summaries on (default) or off, and an optional threshold in characters. Not set: the default threshold of the settings (section 13.6). |
+| Large tool results | Automatic summaries on (default) or off, and an optional threshold in characters. Not set: the default threshold of the settings (section 13.6). Early collapse of tool results inside a turn on (default) or off, and the number of newest results that stay in full (default 1). |
 | Sandbox limits | Optional. CPU time, wall time, memory, processes, output and runs per turn of the code sandbox. Each value not set: the default sandbox limits of the settings (section 19.1). |
 | Skills | Optional. Up to 20 fallback skills by name and an optional version: the skills of the fallback, part of the core. The runtime loads them into each turn (section 13.7). |
 
@@ -1381,6 +1381,14 @@ The model ends the run with the output tool `answer` (the result) or
 and the reason goes to the fallback in `data.handlers`. The result
 template, the writes and the cache of section 10.1 apply to the answer.
 
+A handler run does not use the early collapse of tool results (section
+13.6). The run is short and bounded: at most `max_tool_calls` tool calls
+(default 10), and each tool result goes to the model cut to 20,000
+characters. So its input cannot grow the way a long review turn does, and
+the compact forms would need the result files of the workspace reducer,
+which a handler run does not write. The guardrails of section 7.5 apply to
+each of its model calls.
+
 **Guardrails.**
 
 - Each tool call goes through the tool executor with the scope of the
@@ -1565,9 +1573,11 @@ compaction in three places:
 
 - **Inside an agent turn.** A tool loop can collect large tool results. The
   runtime keeps a large tool result in a workspace file and gives the model
-  a summary (section 13.6). History keeps the full result. When the turn
-  reaches a token limit, a compaction strategy compacts the older part of
-  the turn.
+  a summary (section 13.6). History keeps the full result. Each tool
+  result goes in full to the next model request only. After that, the
+  runtime replaces it once with a fixed compact form (early collapse,
+  section 13.6). When the turn reaches a token limit, a compaction
+  strategy compacts the older part of the turn.
 - **Across turns.** Each agent has one append-only history in epochs (see
   below). When an epoch ends, the summary model in the definition compacts
   it into a summary.
@@ -1976,17 +1986,120 @@ The rules:
 **Quota.** The quota comes from `workspace.quota_mb` of the definition, or
 else from the `workspace_quota_mb` setting (default 100 MiB). A write
 counts the regular files on disk, so it also counts files that another
-process wrote. A per-agent lock holds the check and the write together. A
-write that would pass the quota fails with `workspace_quota` and writes
-nothing.
+process wrote. A per-agent lock holds the check and the write together.
+What happens to a write that would pass the quota depends on the eviction
+setting (see "Eviction" below). With eviction `off`, such a write fails
+with `workspace_quota` and writes nothing.
 
 The quota counts bytes only. Folders and empty files use no bytes, so the
 `workspace_max_entries` setting (default 10,000) limits the entries too.
-A write that would pass the limit fails with `workspace_entries`. The walk
+A write that would pass the limit evicts files first with eviction `lru`.
+If it still does not fit, or with `off`, it fails with
+`workspace_entries`. The walk
 of each write stops at the limit, so the limit also bounds its cost for
 content that the app writes. The walk reads each folder as a whole, so a
 folder that other code fills with more entries still costs more. A write
 creates its folders only after both checks pass.
+
+**Eviction.** Terms:
+
+- **Last use**: the latest read or write of a file. It is the largest of
+  three times: the last app use in the use index, the modification time
+  (mtime) and the access time (atime) of the file. A time in the future
+  counts as now. For a symlink or another entry that is not a regular
+  file, only the mtime counts.
+- **Use index**: one small JSON file for each agent, at
+  `<data folder>/workspace-index/<agent ID>.json`. It is outside the
+  workspace, so sandbox code cannot change it. It holds the last app use
+  of each path and the pin list.
+- **Pinned path**: a file or folder that eviction never removes. The
+  folder `keep/` at the top of the workspace is always pinned. The pin
+  list holds at most 100 other paths. A pinned folder pins its content.
+- **Relatime**: the default atime rule of Linux. The kernel updates the
+  atime of a read only if the old atime is older than the mtime or older
+  than 24 hours.
+
+`workspace.eviction` of the definition selects the rule: `lru` (the
+default) or `off`. With `lru`, a write that would pass the quota or the
+entry limit first removes the least recently used files until it fits.
+This applies to every app write: `output_file`, `workspace.copy`, result
+files of large tool results (section 13.6) and the other workspace
+writes. Eviction never removes:
+
+- the file of the write, and the source of a copy;
+- a pinned path, or anything under `keep/`;
+- the result folder of the current turn (for a result file);
+- anything outside the workspace.
+
+If the files that eviction may remove are not enough, it removes nothing
+and the write fails with `workspace_quota` or `workspace_entries`. A
+write that evicted files lists them in `evicted` (at most 50 paths, each
+cut to 200 characters) and `evicted_count`, so the agent learns what
+went. If the write fails after the eviction (for example, the disk is
+full), the error message names the evicted files too, and the app updates
+the use index and the listeners. A result file tells the
+model the same in its header. Eviction also removes a folder that it
+leaves empty, but never a folder of the write or a pinned folder.
+
+Eviction runs under the per-agent lock. The sandbox holds the same lock
+for a whole run, so eviction never runs while sandbox code uses the
+files. Eviction walks the workspace with the same descriptor chain as the
+other operations and follows no symlink. It removes a symlink itself,
+never its target. It skips entries on another file system. Before each
+removal, it opens the folders again with `O_NOFOLLOW` and checks that the
+entry is still the same inode. The walk stops after twice the entry limit.
+A folder that the walk cannot read also stops it. An incomplete walk
+cannot be planned, so the write fails as with `off`, and the use index
+keeps its records.
+
+Sandbox runs (section 19.1):
+
+- After each run, the app records every new or changed file of the run as
+  used now. Sandbox code can give fresh files old times (`tar -x`,
+  `unzip`, `cp -p`, `rsync -a`, `touch -d`), so the file times alone would
+  make them look old.
+- A run that passes the quota or the entry limit still stops. Then, still
+  under the lock, the app evicts files until the workspace is back under
+  both limits. When the quota watch stopped the run, the files of that
+  run go first, so one runaway run cannot empty the workspace. When the
+  run ended over a limit for another reason, its files go only after
+  every other file. The run result lists the evicted paths.
+- A run that starts in a workspace that is over a limit already (for
+  example after a person lowered the quota) first evicts files until it
+  has room.
+
+**Last use: rule and limits.** The app records its own reads and writes:
+`workspace.read`, `workspace.save_to_store`, previews, downloads, copies
+(source and destination) and every write. The app cannot see a read by
+sandbox code, so the mtime and the atime cover that access. These limits
+apply:
+
+- With relatime, a sandbox read that repeats within a day does not move
+  the atime. The last use of such a file can be up to 24 hours too old.
+- A file system mounted with `noatime` gives no read times at all. Then
+  only a sandbox write (mtime) counts.
+- The app saves the use index at most every 30 seconds after reads and
+  writes, and at stop. A crash can lose the use times of those seconds.
+  A pin, an unpin, a delete and a clear save it at once and sync the file
+  and its folder to disk, so that a pin survives a power loss.
+- A use index file that does not parse moves aside to
+  `<agent ID>.json.corrupt-<time>`, with a warning in the log. Its pins
+  stay in that file for a person to restore. A file that the app cannot
+  read stays as it is: the app does not save the index until the next
+  start.
+- The index keeps at most one record for each entry that the workspace can
+  hold. A delete, a clear and an eviction remove the records and pins of
+  the paths that go. A complete eviction walk also drops the records and
+  the pins of paths that no longer exist, for example after sandbox code
+  renamed or deleted them. The app deletes the index with the agent,
+  without a read of it. At start, it removes the temporary files of saves
+  that a crash cut.
+
+The tools `workspace.pin` and `workspace.unpin` change the pin list. A pin
+needs an existing path. The management UI shows the last use and the
+pinned state of each entry, and can pin and unpin. The base prompt of an
+agent with the workspace tool group has one line that names the eviction
+rule, `keep/` and the pins.
 
 A killed write can leave a temporary file. Temporary files do not count.
 The next write removes them under the lock, and the app removes all of
@@ -2090,13 +2203,23 @@ model. Each large tool result then goes to that provider too.
 
 **Retention.** Before each write, the runtime deletes the result folders of
 other turns that are older than `tool_results.retention_days` of the
-definition, else the `tool_result_retention_days` setting (default 7). It
-then deletes the oldest result folders until the result files and the new
-file fit in `tool_result_quota_share` of the workspace quota (an app
-option, default 0.25). A result file larger than that share is not written:
-the model gets the cut result with the reason `result_share`. The rule
-never deletes other workspace files, so the result files cannot fill the
-space that the agent needs for its own files.
+definition, else the `tool_result_retention_days` setting (default 7).
+
+Result files are part of the least-recently-used eviction of the
+workspace (section 13.5). A result file write that does not fit evicts
+the least recently used files, result files or other files. The result
+folder of the current turn stays. The header of the result tells the model
+which files went.
+
+With `workspace.eviction` `off`, the old share rule applies instead. The
+runtime deletes the oldest result folders until the result files and the
+new file fit in `tool_result_quota_share` of the workspace quota (an app
+option, default 0.25). A result file larger than that share is not
+written: the model gets the cut result with the reason `result_share`.
+
+Migration of `tool_result_quota_share`: the option stays valid in the
+`turns` section, so an existing `options.json` still loads. It now
+applies only to agents with eviction `off`. With `lru`, it has no effect.
 
 **Fallbacks.**
 
@@ -2140,6 +2263,79 @@ Harness. It has one size band for each way to reduce a result. Each band
 has a `Summarize` action with a custom function, which writes the file and
 builds the text. A `Truncate` at the hard limit is the fallback of each
 band.
+
+**Early collapse.** A long turn (a review can make 60 to 90 model requests)
+sends every earlier tool result again on each request. The input tokens
+then grow with the square of the number of steps. So the runtime collapses
+each tool result once and early. The first model request after a result
+arrives carries it in full. When the result is no longer one of the newest
+`tool_results.keep_full` results (default 1), later requests carry a
+compact form: the tool name, the arguments in short, `ok` or the error
+code, the size, the result file with the read hint (when there is one),
+and the summary block of a large result or else a bounded head of the
+result. The compact form is a pure function of the result and the values
+that the reducer recorded. It uses no new random value. A collapsed result
+never changes again, so the earlier part of the conversation stays
+byte-identical, and the provider prompt cache keeps the prefix. A sliding
+window that rewrites older results on each request would stop the cache
+from working (section 13.2).
+
+The runtime writes the compact forms back to the message history of the
+run, like `ClearToolResults`. So `TieredCompaction` measures the compacted
+context. The tool call records and the recorded messages keep the full
+results. A compaction of kind `in_turn` with the strategy `collapse`
+records the collapsed results and their sizes. Compaction across turns
+(epochs) does not change.
+
+**Cache breakpoints.** A breakpoint is a cache mark on a content block of
+an Anthropic request. The provider writes a cache entry for the prefix up
+to each breakpoint, and a later request reads an entry only when its own
+prefix up to a breakpoint (or up to about 20 blocks before it) is
+byte-identical. Pydantic AI puts the conversation breakpoint on the last
+message (`openrouter_cache_messages`), which is the newest full result.
+After the collapse, no entry matches it, and each request writes the whole
+turn again. So in a collapsed turn, `OpenRouterChatModel`
+(`providers/breakpoints.py`) puts this moving breakpoint on the last user
+or tool message before the assistant message that called the oldest result
+still in full. That message is in its final form, so the next request
+reads the entry back. The newest step goes uncached, once. The breakpoints
+after the tools, after the instructions and after the history stay. A step
+with more than 20 blocks also keeps the breakpoint of the previous request,
+because Bedrock looks back only about 20 blocks. A larger `keep_full`
+moves the breakpoint back and so writes and sends more.
+
+OpenAI (Responses API, GPT-5.6 and later) places an implicit breakpoint
+itself, and Pydantic AI adds explicit breakpoints after the instructions
+and after the history. A `function_call_output` item goes as a string and
+carries no breakpoint. The OpenAI SDK types allow a breakpoint on an
+`input_text` item in the list form of the output, but no source says
+whether OpenAI matches a prefix only at breakpoints, or whether the mark
+or the list form changes the cache key. So the app sends no breakpoint
+there. The meter records the cache-read and cache-write tokens of each
+request, and Pydantic AI records the OpenAI prompt cache diagnostics in
+the response details, so a live turn shows whether the prefix is reused.
+
+**Unverified cache forms.** The runtime skips the collapse when the chat
+model of the turn uses a cache form that no live turn has verified with
+it: the `openai_ttl` form (OpenAI GPT-5.6 and later, direct or through
+OpenRouter), and an OpenRouter route that keeps the Pydantic AI placement
+(no trailing breakpoints, for example Gemini). It logs this once for each
+agent. The Anthropic form (above) and the OpenAI retention form (no
+cache-write charge, any-prefix matching) collapse. The definition field
+`tool_results.collapse_unverified_providers` forces the collapse for a live
+check.
+
+**Measured effect.** A test with a fake provider measured a turn of 80
+steps with results of about 3,500 characters each:
+
+- Collapse cut the sent characters from 11.9 million to 3.1 million.
+- With any-prefix matching (the older OpenAI model), the cache reads fell
+  by 76 percent, and the cache writes rose by 20 percent: each result is
+  written once in full and once more in its compact form.
+- With breakpoint-only matching (Anthropic), the cache writes fell from
+  293,000 to 69,000 characters and the weighted input cost (reads 0.1,
+  writes 1.25, uncached 1) by 57 percent. With the breakpoint on the last
+  message instead, the cost rose by 147 percent.
 
 **Trace.** The tool call record keeps the full result. A compaction of kind
 `tool_result_cut` records the action (`summary`, `preview`, `file` or
@@ -2724,8 +2920,12 @@ tested the design below in a container with the Supervisor settings.
   too: a folder keeps its blocks after its entries are deleted. The seccomp filter also refuses `fallocate` with a mode. The
   file size rlimit is the free quota at the start, at most 64 MiB. While the code runs, the app counts the workspace about every
   0.5 s and stops the run at the quota or the entry limit. Code can pass a
-  limit between two counts. Then the files stay, the result says so, and
-  new runs and tool writes fail until the agent deletes files. Every walk
+  limit between two counts. With `workspace.eviction` `lru`, the app then
+  evicts the least recently used files until the workspace is back under
+  both limits. The run's own new and changed files go last (section 13.5).
+  With `off`, or when eviction cannot free enough, the files stay, the
+  result says so, and new runs and tool writes fail until the agent
+  deletes files. Every walk
   of the workspace stops at a bound, because code can make many empty
   files. Hard links: the sandbox sees only its workspace and the read-only
   root file system, so a link can only point to a file that it can read
@@ -2789,8 +2989,11 @@ tested the design below in a container with the Supervisor settings.
   process of the user. So the sandbox is then unavailable, unless the
   environment variable `HAGENT_SANDBOX_SAME_UID` is `1`. The status shows
   `mode` `same_uid`.
-- Recovery: `workspace.clear` deletes every entry of the workspace, so an
-  agent can recover from a run that passed the quota or the entry limit.
+- Recovery: eviction (section 13.5) brings the workspace back under its
+  limits after a run. `workspace.clear` deletes every entry of the
+  workspace, so an agent can also recover when eviction is off.
+- Scratch runs use no eviction: their folder is new and goes away after
+  the run.
 - Scratch runs (task-38): a python rule (section 10.8) runs in a new empty
   folder under `sandbox-rules` in the data folder, with the outer UID of
   the agent. The app deletes the folder after the run, and deletes
