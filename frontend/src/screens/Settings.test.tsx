@@ -189,7 +189,7 @@ describe("settings", () => {
       return call.method === "PATCH" ? ok(makeSettings()) : undefined;
     });
     await openSettings();
-    const review = screen.getByLabelText<HTMLTextAreaElement>("Review prompt");
+    const review = screen.getByLabelText<HTMLTextAreaElement>("Wake-up note");
     // Not set: the field shows the built-in default, read-only.
     expect(review.value).toBe("Built-in review prompt.");
     expect(review).toHaveAttribute("readonly");

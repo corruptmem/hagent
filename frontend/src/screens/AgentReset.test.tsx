@@ -14,7 +14,7 @@ import { renderApp } from "../test/render";
 
 const ok = (body: unknown) => ({ status: 200, body });
 
-/** The agent with changed recall settings and a changed review flag. */
+/** The agent with changed recall settings and a changed wake-up. */
 function changedAgent(change: Partial<Agent> = {}): Agent {
   const agent = makeAgent();
   return {
@@ -22,7 +22,7 @@ function changedAgent(change: Partial<Agent> = {}): Agent {
     definition: {
       ...agent.definition,
       retrieval: { ...agent.definition.retrieval, mode: "all" },
-      review: { ...agent.definition.review, enabled: false },
+      wake_up: { ...agent.definition.wake_up, min_interval_seconds: 7200 },
     },
     ...change,
   };
@@ -61,7 +61,7 @@ describe("agent defaults", () => {
     });
     expect(
       screen.getByRole("button", {
-        name: "Reset Run scheduled reviews to default",
+        name: "Reset Minimum wake-up (seconds) to default",
       }),
     ).toBeInTheDocument();
     expect(
@@ -90,7 +90,7 @@ describe("agent defaults", () => {
       definition: AgentDefinition;
     };
     expect(put.definition.retrieval.mode).toBe("off");
-    expect(put.definition.review.enabled).toBe(false);
+    expect(put.definition.wake_up.min_interval_seconds).toBe(7200);
   });
 
   it("resets a section of the form", async () => {
@@ -107,10 +107,10 @@ describe("agent defaults", () => {
     expect(screen.getByLabelText("Automatic search before a turn")).toHaveValue(
       "off",
     );
-    // The review section keeps its change.
+    // The scheduling section keeps its change.
     expect(
       screen.getByRole("button", {
-        name: "Reset Run scheduled reviews to default",
+        name: "Reset Minimum wake-up (seconds) to default",
       }),
     ).toBeInTheDocument();
   });
@@ -224,24 +224,24 @@ describe("agent defaults", () => {
       ...base,
       definition: {
         ...base.definition,
-        review: { ...base.definition.review, prompt: "Own prompt." },
+        wake_up: { ...base.definition.wake_up, note: "Own prompt." },
       },
     };
     api(agent);
     renderApp(`/agents/${AGENT_ID}`);
     await userEvent.click(
       await screen.findByRole("button", {
-        name: "Reset Review prompt to default",
+        name: "Reset Wake-up note to default",
       }),
     );
     expect(screen.getByRole("dialog")).toHaveTextContent(
-      "review.prompt: Own prompt. → the inherited text",
+      "wake_up.note: Own prompt. → the inherited text",
     );
     await userEvent.click(
       within(screen.getByRole("dialog")).getByRole("button", { name: "Reset" }),
     );
     expect(
-      screen.queryByRole("button", { name: "Reset Review prompt to default" }),
+      screen.queryByRole("button", { name: "Reset Wake-up note to default" }),
     ).toBeNull();
   });
 });

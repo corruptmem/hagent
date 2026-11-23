@@ -257,10 +257,10 @@ describe("schedules", () => {
     expect(rows[0]).toHaveTextContent("0 * * * *");
     expect(rows[1]).toHaveTextContent("never");
     expect(rows[1]).toHaveTextContent("no");
-    expect(screen.getByLabelText("Reviews")).toHaveTextContent("last review");
+    expect(screen.getByLabelText("Wake-ups")).toHaveTextContent("last wake-up");
   });
 
-  it("shows the review schedule, the next review and its brief", async () => {
+  it("shows the minimum wake-up of each agent", async () => {
     fakeApi((call) =>
       call.path.startsWith("/api/inspect/schedules")
         ? {
@@ -270,25 +270,18 @@ describe("schedules", () => {
               reviews: [],
               runs: [],
               events: [],
-              review_schedules: [
+              wake_ups: [
                 {
                   agent_id: AGENT_ID,
-                  enabled: true,
-                  mode: "flexible",
-                  default_interval_seconds: 86400,
-                  min_interval_seconds: 3600,
-                  max_interval_seconds: 259200,
-                  next_review_at: "2026-11-23T10:00:00+00:00",
-                  reason: "agent",
-                  set_at: "2026-11-22T10:00:00+00:00",
-                  brief: { note: "watch the boiler", data: { limit: 21 } },
+                  min_interval_seconds: 86400,
+                  last_fallback_at: "2026-11-22T10:00:00+00:00",
+                  next_wake_up_at: "2026-11-23T10:00:00+00:00",
                 },
                 {
                   agent_id: "b".repeat(32),
-                  enabled: true,
-                  mode: "cron",
-                  cron: "0 4 * * *",
-                  next_review_at: "2026-11-23T04:00:00+00:00",
+                  min_interval_seconds: null,
+                  last_fallback_at: null,
+                  next_wake_up_at: null,
                 },
               ],
             },
@@ -296,14 +289,10 @@ describe("schedules", () => {
         : undefined,
     );
     renderApp("/inspect/schedules");
-    const table = await screen.findByRole("table", { name: "Review schedule" });
+    const table = await screen.findByRole("table", { name: "Minimum wake-up" });
     const rows = within(table).getAllByRole("row").slice(1);
-    expect(rows[0]).toHaveTextContent("flexible: every 1 d");
-    expect(rows[0]).toHaveTextContent("agent can set 1 h to 3 d");
-    expect(rows[0]).toHaveTextContent("set by the agent");
-    expect(rows[0]).toHaveTextContent("watch the boiler");
-    expect(rows[0]).toHaveTextContent("21");
-    expect(rows[1]).toHaveTextContent("cron 0 4 * * *");
+    expect(rows[0]).toHaveTextContent("after 1 d with no fallback invocation");
+    expect(rows[1]).toHaveTextContent("off");
     expect(rows[1]).toHaveTextContent("none");
     expect(screen.getByText("No schedules or subscriptions.")).toBeVisible();
   });

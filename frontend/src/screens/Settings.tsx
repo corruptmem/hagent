@@ -1832,7 +1832,7 @@ const PROMPT_FIELDS: readonly PromptName[] = [
   "summary_instructions",
 ];
 
-/** The review prompt and the summary instructions of all agents (task-26). */
+/** The wake-up note and the summary instructions of all agents (task-26). */
 function PromptSettings({ data }: { data: SettingsResponse }) {
   const patch = usePatch();
   const [values, setValues] = useState<Record<PromptName, string | null>>({

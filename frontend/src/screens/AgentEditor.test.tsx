@@ -27,7 +27,7 @@ describe("agent editor", () => {
     // The fixture is the output of GET api/agents/defaults (a Python test
     // keeps it equal), so this list holds every field of section 7.1.
     expect(paths).toContain("tools.ha.scope.labels");
-    expect(paths).toContain("review.cron");
+    expect(paths).toContain("wake_up.min_interval_seconds");
     const missing = paths.filter(
       (p) => !container.querySelector(`[data-path="${p}"]`),
     );
@@ -285,33 +285,30 @@ describe("agent editor", () => {
     });
   });
 
-  it("sets the flexible review mode and its intervals", async () => {
+  it("sets the minimum wake-up and the guardrails", async () => {
     const api = fakeApi((call) =>
       call.method === "PUT"
         ? { status: 200, body: makeAgent({ version: 3 }) }
         : undefined,
     );
     renderApp(`/agents/${AGENT_ID}`);
-    const mode = await screen.findByLabelText("Review mode");
-    const low = screen.getByLabelText("Minimum review interval (seconds)");
-    expect(low).toBeDisabled();
-    expect(screen.getByLabelText("Review schedule (cron)")).toBeEnabled();
-    await userEvent.selectOptions(mode, "flexible");
-    expect(low).toBeEnabled();
-    expect(screen.getByLabelText("Review schedule (cron)")).toBeDisabled();
-    await userEvent.clear(low);
-    await userEvent.type(low, "1800");
+    const wake = await screen.findByLabelText("Minimum wake-up (seconds)");
+    expect(wake).toHaveValue(null);
+    expect(wake).toHaveAttribute("placeholder", "No wake-up");
+    await userEvent.type(wake, "7200");
+    const depth = screen.getByLabelText("Maximum handlers per call");
+    await userEvent.clear(depth);
+    await userEvent.type(depth, "4");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => {
       expect(putBody(api.calls)).toBeDefined();
     });
-    const review = putBody(api.calls)?.definition.review;
-    expect(review?.mode).toBe("flexible");
-    expect(review?.min_interval_seconds).toBe(1800);
-    expect(review?.default_interval_seconds).toBe(86400);
+    const body = putBody(api.calls)?.definition;
+    expect(body?.wake_up.min_interval_seconds).toBe(7200);
+    expect(body?.guardrails.max_chain_depth).toBe(4);
   });
 
-  it("shows the saved next review and its brief", async () => {
+  it("shows the saved minimum wake-up", async () => {
     fakeApi((call) =>
       call.path.startsWith("/api/inspect/schedules")
         ? {
@@ -319,17 +316,12 @@ describe("agent editor", () => {
             body: {
               items: [],
               reviews: [],
-              review_schedules: [
+              wake_ups: [
                 {
                   agent_id: AGENT_ID,
-                  enabled: true,
-                  mode: "flexible",
-                  default_interval_seconds: 86400,
-                  min_interval_seconds: 3600,
-                  max_interval_seconds: 259200,
-                  next_review_at: "2026-11-23T10:00:00+00:00",
-                  reason: "agent",
-                  brief: { note: "watch the boiler" },
+                  min_interval_seconds: 86400,
+                  last_fallback_at: "2026-11-22T10:00:00+00:00",
+                  next_wake_up_at: "2026-11-23T10:00:00+00:00",
                 },
               ],
             },
@@ -337,40 +329,18 @@ describe("agent editor", () => {
         : undefined,
     );
     renderApp(`/agents/${AGENT_ID}`);
-    const status = await screen.findByLabelText("Saved review schedule");
-    expect(status).toHaveTextContent("flexible: every 1 d");
-    expect(status).toHaveTextContent("set by the agent");
-    expect(status).toHaveTextContent("watch the boiler");
+    const status = await screen.findByLabelText("Saved minimum wake-up");
+    expect(status).toHaveTextContent("after 1 d with no fallback invocation");
+    expect(status).toHaveTextContent("Next wake-up");
   });
 
-  it("sets the review model", async () => {
-    const api = fakeApi((call) =>
-      call.method === "PUT"
-        ? { status: 200, body: makeAgent({ version: 3 }) }
-        : undefined,
-    );
+  it("has no review or decision model any more", async () => {
+    fakeApi(() => undefined);
     renderApp(`/agents/${AGENT_ID}`);
-    const toggle = await screen.findByLabelText("Review model: set");
-    expect(toggle).not.toBeChecked();
-    expect(
-      screen.getByText(/When it is not set, review turns use the chat model/),
-    ).toBeInTheDocument();
-    await userEvent.click(toggle);
-    await userEvent.selectOptions(
-      screen.getByLabelText("Review model: provider"),
-      "openrouter",
-    );
-    await userEvent.type(
-      screen.getByLabelText("Review model: model name"),
-      "vendor/strong-model",
-    );
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => {
-      expect(putBody(api.calls)?.definition.models.review).toEqual({
-        provider: "openrouter",
-        model: "vendor/strong-model",
-      });
-    });
+    await screen.findByLabelText("Fallback model: model name");
+    expect(screen.queryByLabelText(/Review model/)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Decision model/)).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Allowed models (JSON)")).toBeInTheDocument();
   });
 
   it("turns on the manage tools, with help text", async () => {
@@ -423,7 +393,7 @@ describe("agent editor", () => {
       ]);
     });
     // Another chat model changes the list.
-    const model = screen.getByLabelText("Chat model: model name");
+    const model = screen.getByLabelText("Fallback model: model name");
     await userEvent.clear(model);
     await userEvent.type(model, "gpt-6-luna");
     expect(
@@ -465,7 +435,7 @@ describe("agent editor", () => {
     );
     renderApp(`/agents/${AGENT_ID}`);
     const select = await screen.findByLabelText("Prompt cache lifetime");
-    const model = screen.getByLabelText("Chat model: model name");
+    const model = screen.getByLabelText("Fallback model: model name");
     await userEvent.clear(model);
     await userEvent.type(model, "gpt-6-luna");
     await userEvent.selectOptions(select, "12h");
@@ -503,29 +473,16 @@ describe("agent editor", () => {
     expect(chat).toHaveAccessibleDescription(
       expect.stringContaining("How much the chat model thinks"),
     );
-    // The decision model takes no effort; the other slots show the field
-    // only when the model is set.
-    expect(screen.queryByLabelText(/Decision.*effort/)).not.toBeInTheDocument();
+    // The summary slot shows the field only when the model is set.
     expect(
-      screen.queryByLabelText("Review reasoning effort"),
+      screen.queryByLabelText("Summary reasoning effort"),
     ).not.toBeInTheDocument();
     // With no chat effort, a newly set model starts with no effort.
-    await userEvent.click(screen.getByLabelText("Review model: set"));
-    expect(screen.getByLabelText("Review reasoning effort")).toHaveValue("");
-    await userEvent.click(screen.getByLabelText("Review model: set"));
+    await userEvent.click(screen.getByLabelText("Summary model: set"));
+    expect(screen.getByLabelText("Summary reasoning effort")).toHaveValue("");
+    await userEvent.click(screen.getByLabelText("Summary model: set"));
     await userEvent.selectOptions(chat, "low");
     // "Set" copies the chat effort that the unset model used (review N3).
-    await userEvent.click(screen.getByLabelText("Review model: set"));
-    await userEvent.type(
-      screen.getByLabelText("Review model: model name"),
-      "strong-model",
-    );
-    const review = screen.getByLabelText("Review reasoning effort");
-    expect(review).toHaveValue("low");
-    expect(review).toHaveAccessibleDescription(
-      expect.stringContaining("How much the review model thinks"),
-    );
-    await userEvent.selectOptions(review, "high");
     await userEvent.click(screen.getByLabelText("Summary model: set"));
     await userEvent.type(
       screen.getByLabelText("Summary model: model name"),
@@ -538,63 +495,9 @@ describe("agent editor", () => {
     await waitFor(() => {
       expect(putBody(api.calls)?.definition.models).toMatchObject({
         chat: { reasoning_effort: "low" },
-        review: { model: "strong-model", reasoning_effort: "high" },
         summary: { model: "small-model", reasoning_effort: "low" },
-        decision: null,
       });
     });
-  });
-
-  it("clears the review model", async () => {
-    const agent = makeAgent();
-    const withReview = makeAgent({
-      definition: {
-        ...agent.definition,
-        models: {
-          ...agent.definition.models,
-          review: { provider: "openai", model: "strong-model" },
-        },
-      },
-    });
-    const api = fakeApi((call) => {
-      if (call.method === "PUT") {
-        return { status: 200, body: makeAgent({ version: 3 }) };
-      }
-      return call.method === "GET" && call.path === `/api/agents/${AGENT_ID}`
-        ? { status: 200, body: withReview }
-        : undefined;
-    });
-    renderApp(`/agents/${AGENT_ID}`);
-    expect(await screen.findByDisplayValue("strong-model")).toBeInTheDocument();
-    await userEvent.click(screen.getByLabelText("Review model: set"));
-    expect(
-      screen.queryByLabelText("Review model: model name"),
-    ).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => {
-      expect(putBody(api.calls)?.definition.models.review).toBeNull();
-    });
-  });
-
-  it("loads a definition without a review model", async () => {
-    const models: Partial<AgentDefinition["models"]> = { ...DEFAULTS.models };
-    delete models.review;
-    fakeApi((call) =>
-      call.method === "GET" && call.path === `/api/agents/${AGENT_ID}`
-        ? {
-            status: 200,
-            body: makeAgent({
-              definition: {
-                ...makeAgent().definition,
-                models: models as AgentDefinition["models"],
-              },
-            }),
-          }
-        : undefined,
-    );
-    renderApp(`/agents/${AGENT_ID}`);
-    const toggle = await screen.findByLabelText("Review model: set");
-    expect(toggle).not.toBeChecked();
   });
 
   it("shows the inherited prompts, sets one and clears the other", async () => {
@@ -626,7 +529,7 @@ describe("agent editor", () => {
     });
     renderApp(`/agents/${AGENT_ID}`);
     const review =
-      await screen.findByLabelText<HTMLTextAreaElement>("Review prompt");
+      await screen.findByLabelText<HTMLTextAreaElement>("Wake-up note");
     await waitFor(() => {
       expect(review.value).toBe("Settings review.");
     });
@@ -658,7 +561,7 @@ describe("agent editor", () => {
       expect(putBody(api.calls)).toBeDefined();
     });
     const body = putBody(api.calls);
-    expect(body?.definition.review.prompt).toBe(
+    expect(body?.definition.wake_up.note).toBe(
       "Settings review. Also check the schedules.",
     );
     expect(body?.definition.summary.instructions).toBeNull();

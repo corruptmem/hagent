@@ -24,10 +24,10 @@ export function setPath<T>(value: T, path: string, next: unknown): T {
 /**
  * The leaf paths of a definition: each value that is not a plain object.
  * Lists, null and the free-form objects (`result.schema`,
- * `fallback.value`) are leaves.
+ * `on_failure.value`) are leaves.
  */
 export function leafPaths(value: unknown, prefix = ""): string[] {
-  const freeForm = new Set(["result.schema", "fallback.value"]);
+  const freeForm = new Set(["result.schema", "on_failure.value"]);
   if (
     value === null ||
     typeof value !== "object" ||

@@ -8,10 +8,16 @@
         "model": "gpt-5-mini",
         "reasoning_effort": null
       },
-      "decision": null,
       "summary": null,
-      "review": null,
       "cache_lifetime": null
+    },
+    "skills": [],
+    "guardrails": {
+      "models": [],
+      "max_chain_depth": 10,
+      "max_model_calls": 10,
+      "max_pipeline_changes_per_day": 50,
+      "sub_agent_depth": 0
     },
     "inputs": {
       "entities": [],
@@ -66,7 +72,7 @@
       "mode": "queued",
       "queue_size": 10
     },
-    "fallback": {
+    "on_failure": {
       "mode": "last_result",
       "value": null
     },
@@ -75,14 +81,9 @@
       "max_schedules": 20,
       "debounce_seconds": 5.0
     },
-    "review": {
-      "enabled": true,
-      "mode": "cron",
-      "cron": "0 4 * * *",
-      "default_interval_seconds": 86400,
-      "min_interval_seconds": 3600,
-      "max_interval_seconds": 259200,
-      "prompt": null
+    "wake_up": {
+      "min_interval_seconds": null,
+      "note": null
     },
     "summary": {
       "instructions": null
@@ -107,7 +108,7 @@
   },
   "prompts": {
     "review_prompt": {
-      "text": "This is a review turn. Check that your rules, schedules and store files still serve your current instructions. Do these steps:\n\n1. Read the statistics of your rules: how often each rule answered, failed or passed the invocation on to an agent turn.\n2. Read your recent history: what you did, the results, errors and corrections from the user.\n3. Compare your rules, schedules, subscriptions and store files with your current instructions. Find what is wrong, missing, out of date or not used.\n4. Change, add or remove rules, schedules and store files where necessary. Do not make a change that the evidence does not support.\n5. Return a short report: what you checked, what you changed and why, and the open items for the next review.",
+      "text": "This is a wake-up turn: you had no invocation for your minimum wake-up interval, or a review was asked for. Check that your pipeline (your rule handlers), schedules and store files still serve your current instructions. Do these steps:\n\n1. Read the statistics of your rules: how often each rule answered, failed or passed the invocation on to the next handler or to you.\n2. Read your recent history: what you did, the results, errors and corrections from the user.\n3. Compare your rules, schedules, subscriptions and store files with your current instructions. Find what is wrong, missing, out of date or not used.\n4. Change, add or remove rules, schedules and store files where necessary. Do not make a change that the evidence does not support.\n5. Return a short report: what you checked, what you changed and why, and the open items for the next wake-up.",
       "level": "default"
     },
     "summary_instructions": {

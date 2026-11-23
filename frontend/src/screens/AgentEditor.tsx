@@ -80,13 +80,13 @@ function Editor({ initial, defaults, agent, onReload }: EditorProps) {
   const storeList = useQuery(storesQuery());
   // The prompt texts that apply when the definition sets none.
   const newAgentDefaults = useQuery(defaultsQuery());
-  // The saved review schedule and next review of an existing agent.
+  // The saved minimum wake-up and its next time of an existing agent.
   const schedules = useQuery({
     ...schedulesQuery(agent?.id ?? ""),
     enabled: agent !== null,
   });
-  const savedReview = schedules.data?.review_schedules?.find(
-    (r) => r.agent_id === agent?.id,
+  const savedWakeUp = schedules.data?.wake_ups?.find(
+    (w) => w.agent_id === agent?.id,
   );
   const stores = storeList.isError
     ? undefined
@@ -217,7 +217,7 @@ function Editor({ initial, defaults, agent, onReload }: EditorProps) {
             if (path === "budget.daily_usd" && value === null)
               return "the settings default";
             if (
-              (path === "review.prompt" || path === "summary.instructions") &&
+              (path === "wake_up.note" || path === "summary.instructions") &&
               value === null
             )
               return "the inherited text";
@@ -242,7 +242,7 @@ function Editor({ initial, defaults, agent, onReload }: EditorProps) {
           options={pickerOptions(catalog.data)}
           privateStore={agent?.private_store ?? null}
           inheritedPrompts={newAgentDefaults.data?.prompts}
-          nextReview={savedReview}
+          wakeUp={savedWakeUp}
           {...(stores ? { stores } : {})}
           {...(cacheLifetimes.data
             ? { cacheLifetimes: cacheLifetimes.data }

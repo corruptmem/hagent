@@ -11,10 +11,9 @@ import type {
   ReasoningEffort,
   ResultType,
   RetrievalMode,
-  ReviewMode,
-  ReviewSchedule,
   StoreRef,
   ValidationIssue,
+  WakeUpView,
 } from "../api/types";
 import { getPath, issuesFor, setPath } from "../definition";
 import {
@@ -29,8 +28,11 @@ import {
   TextInput,
 } from "./fields";
 import { FormSection } from "./defaults";
-import { ReviewBrief } from "../screens/inspect/reviews";
-import { nextReview, reviewSchedule } from "../screens/inspect/reviewText";
+import {
+  lastFallback,
+  nextWakeUp,
+  wakeUpText,
+} from "../screens/inspect/reviewText";
 import { fieldProps, helpId } from "./helpProps";
 import {
   DEFINITION_FIELDS,
@@ -51,19 +53,18 @@ const CONCURRENCY: readonly ConcurrencyMode[] = [
   "restart",
   "parallel",
 ];
-const REVIEW_MODES: readonly ReviewMode[] = ["cron", "flexible"];
-type IntervalPath =
-  | "review.default_interval_seconds"
-  | "review.min_interval_seconds"
-  | "review.max_interval_seconds";
-
-/** The key in the review section of an interval field path. */
-function intervalKey(
-  path: IntervalPath,
-):
-  "default_interval_seconds" | "min_interval_seconds" | "max_interval_seconds" {
-  return path.slice("review.".length) as ReturnType<typeof intervalKey>;
-}
+type LimitPath =
+  | "guardrails.max_chain_depth"
+  | "guardrails.max_model_calls"
+  | "guardrails.max_pipeline_changes_per_day"
+  | "guardrails.sub_agent_depth";
+/** The bounds of each recursion limit of the guardrails (docs/api.md). */
+const LIMITS: readonly { path: LimitPath; min: number; max: number }[] = [
+  { path: "guardrails.max_chain_depth", min: 1, max: 50 },
+  { path: "guardrails.max_model_calls", min: 0, max: 200 },
+  { path: "guardrails.max_pipeline_changes_per_day", min: 0, max: 1000 },
+  { path: "guardrails.sub_agent_depth", min: 0, max: 3 },
+];
 const FALLBACK: readonly FallbackMode[] = [
   "last_result",
   "fixed",
@@ -226,8 +227,8 @@ interface DefinitionFormProps {
   onJsonValidity: (path: string, valid: boolean) => void;
   /** The prompt texts that apply when the definition sets none. */
   inheritedPrompts?: Prompts | undefined;
-  /** The saved review schedule and next review of the agent (task-43). */
-  nextReview?: ReviewSchedule | undefined;
+  /** The saved minimum wake-up of the agent and its next time. */
+  wakeUp?: WakeUpView | undefined;
 }
 
 /** The help module entry of a definition field. */
@@ -248,7 +249,7 @@ export function DefinitionForm({
   cacheLifetimes,
   onJsonValidity,
   inheritedPrompts,
-  nextReview: saved,
+  wakeUp: saved,
 }: DefinitionFormProps) {
   const set = (path: string) => (value: unknown) => {
     onChange(setPath(d, path, value));
@@ -280,7 +281,7 @@ export function DefinitionForm({
   );
   // The reasoning effort field of a model that is set.
   const effort = (
-    slot: "chat" | "summary" | "review",
+    slot: "chat" | "summary",
     ref: ModelRef | null | undefined,
   ) => {
     if (!ref) return null;
@@ -337,19 +338,6 @@ export function DefinitionForm({
         </Field>
         {effort("chat", d.models.chat)}
         <Field
-          path="models.decision"
-          {...t("models.decision")}
-          issues={is("models.decision")}
-        >
-          <ModelField
-            path="models.decision"
-            label={text("models.decision").label}
-            value={d.models.decision}
-            onChange={set("models.decision")}
-            optional
-          />
-        </Field>
-        <Field
           path="models.summary"
           {...t("models.summary")}
           issues={is("models.summary")}
@@ -360,27 +348,11 @@ export function DefinitionForm({
             value={d.models.summary}
             onChange={set("models.summary")}
             optional
-            emptyLabel="Chat model"
+            emptyLabel="Fallback model"
             inheritedEffort={d.models.chat.reasoning_effort ?? null}
           />
         </Field>
         {effort("summary", d.models.summary)}
-        <Field
-          path="models.review"
-          {...t("models.review")}
-          issues={is("models.review")}
-        >
-          <ModelField
-            path="models.review"
-            label={text("models.review").label}
-            value={d.models.review ?? null}
-            onChange={set("models.review")}
-            optional
-            emptyLabel="Chat model"
-            inheritedEffort={d.models.chat.reasoning_effort ?? null}
-          />
-        </Field>
-        {effort("review", d.models.review)}
         <Field
           path="models.cache_lifetime"
           {...t("models.cache_lifetime")}
@@ -392,6 +364,42 @@ export function DefinitionForm({
             onChange={set("models.cache_lifetime")}
           />
         </Field>
+        <Field path="skills" {...t("skills")} issues={is("skills")}>
+          <JsonField
+            path="skills"
+            value={d.skills}
+            onChange={set("skills")}
+            onValidity={onJsonValidity}
+          />
+        </Field>
+      </FormSection>
+
+      <FormSection legend={SECTION.guardrails} paths={["guardrails"]}>
+        <Field
+          path="guardrails.models"
+          {...t("guardrails.models")}
+          issues={is("guardrails.models")}
+        >
+          <JsonField
+            path="guardrails.models"
+            value={d.guardrails.models}
+            onChange={set("guardrails.models")}
+            onValidity={onJsonValidity}
+          />
+        </Field>
+        <div className="row">
+          {LIMITS.map(({ path, min, max }) => (
+            <Field key={path} path={path} {...t(path)} issues={is(path)}>
+              <NumberInput
+                path={path}
+                value={getPath(d, path) as number}
+                min={min}
+                max={max}
+                onChange={set(path)}
+              />
+            </Field>
+          ))}
+        </div>
       </FormSection>
 
       <FormSection legend={SECTION.io} paths={["inputs", "outputs", "result"]}>
@@ -755,7 +763,7 @@ export function DefinitionForm({
 
       <FormSection
         legend={SECTION.limits}
-        paths={["assist", "budget", "concurrency", "fallback"]}
+        paths={["assist", "budget", "concurrency", "on_failure"]}
       >
         <Checkbox
           path="assist.enabled"
@@ -834,53 +842,45 @@ export function DefinitionForm({
           </Field>
         </div>
         <Field
-          path="fallback.mode"
-          {...t("fallback.mode")}
-          issues={is("fallback.mode")}
+          path="on_failure.mode"
+          {...t("on_failure.mode")}
+          issues={is("on_failure.mode")}
         >
           <Select
-            path="fallback.mode"
-            labels={DEFINITION_OPTIONS["fallback.mode"]}
-            value={d.fallback.mode}
+            path="on_failure.mode"
+            labels={DEFINITION_OPTIONS["on_failure.mode"]}
+            value={d.on_failure.mode}
             options={FALLBACK}
             onChange={(mode) => {
-              onJsonValidity("fallback.value", true);
+              onJsonValidity("on_failure.value", true);
               onChange(
-                setPath(d, "fallback", {
+                setPath(d, "on_failure", {
                   mode,
-                  value: mode === "fixed" ? d.fallback.value : null,
+                  value: mode === "fixed" ? d.on_failure.value : null,
                 }),
               );
             }}
           />
         </Field>
         <Field
-          path="fallback.value"
-          {...t("fallback.value")}
-          issues={is("fallback.value")}
+          path="on_failure.value"
+          {...t("on_failure.value")}
+          issues={is("on_failure.value")}
         >
           <JsonField
-            key={`fallback-${d.fallback.mode}`}
-            path="fallback.value"
-            value={d.fallback.value}
-            onChange={set("fallback.value")}
+            key={`on-failure-${d.on_failure.mode}`}
+            path="on_failure.value"
+            value={d.on_failure.value}
+            onChange={set("on_failure.value")}
             onValidity={onJsonValidity}
-            disabled={d.fallback.mode !== "fixed"}
+            disabled={d.on_failure.mode !== "fixed"}
           />
         </Field>
       </FormSection>
 
       <FormSection
         legend={SECTION.scheduling}
-        paths={[
-          "scheduling",
-          "review.enabled",
-          "review.mode",
-          "review.cron",
-          "review.default_interval_seconds",
-          "review.min_interval_seconds",
-          "review.max_interval_seconds",
-        ]}
+        paths={["scheduling", "wake_up.min_interval_seconds"]}
       >
         <div className="row">
           <Field
@@ -924,89 +924,46 @@ export function DefinitionForm({
             />
           </Field>
         </div>
-        <Checkbox
-          path="review.enabled"
-          {...c("review.enabled")}
-          value={d.review.enabled}
-          onChange={set("review.enabled")}
-        />
         <Field
-          path="review.mode"
-          {...t("review.mode")}
-          issues={is("review.mode")}
+          path="wake_up.min_interval_seconds"
+          {...t("wake_up.min_interval_seconds")}
+          issues={is("wake_up.min_interval_seconds")}
         >
-          <Select
-            path="review.mode"
-            labels={DEFINITION_OPTIONS["review.mode"]}
-            value={d.review.mode}
-            options={REVIEW_MODES}
-            onChange={set("review.mode")}
+          <OptionalNumberInput
+            path="wake_up.min_interval_seconds"
+            value={d.wake_up.min_interval_seconds}
+            min={300}
+            max={2592000}
+            placeholder="No wake-up"
+            onChange={set("wake_up.min_interval_seconds")}
           />
         </Field>
-        <Field
-          path="review.cron"
-          {...t("review.cron")}
-          issues={is("review.cron")}
-        >
-          <TextInput
-            path="review.cron"
-            value={d.review.cron}
-            onChange={set("review.cron")}
-            disabled={d.review.mode !== "cron"}
-          />
-        </Field>
-        <div className="row">
-          {(
-            [
-              "review.default_interval_seconds",
-              "review.min_interval_seconds",
-              "review.max_interval_seconds",
-            ] as const satisfies readonly IntervalPath[]
-          ).map((path) => (
-            <Field key={path} path={path} {...t(path)} issues={is(path)}>
-              <NumberInput
-                path={path}
-                value={d.review[intervalKey(path)]}
-                min={300}
-                max={2592000}
-                onChange={set(path)}
-                disabled={d.review.mode !== "flexible"}
-              />
-            </Field>
-          ))}
-        </div>
         {saved ? (
-          <dl className="review-status" aria-label="Saved review schedule">
-            <dt>Saved schedule</dt>
-            <dd>{reviewSchedule(saved)}</dd>
-            <dt>Next review</dt>
-            <dd>{nextReview(saved)}</dd>
-            {saved.mode === "flexible" ? (
-              <>
-                <dt>Brief</dt>
-                <dd>
-                  <ReviewBrief review={saved} />
-                </dd>
-              </>
-            ) : null}
+          <dl className="review-status" aria-label="Saved minimum wake-up">
+            <dt>Saved wake-up</dt>
+            <dd>{wakeUpText(saved)}</dd>
+            <dt>Last fallback invocation</dt>
+            <dd>{lastFallback(saved)}</dd>
+            <dt>Next wake-up</dt>
+            <dd>{nextWakeUp(saved)}</dd>
           </dl>
         ) : null}
       </FormSection>
 
       <FormSection
         legend={SECTION.prompts}
-        paths={["review.prompt", "summary.instructions"]}
+        paths={["wake_up.note", "summary.instructions"]}
       >
         <Field
-          path="review.prompt"
-          {...t("review.prompt")}
-          issues={is("review.prompt")}
+          path="wake_up.note"
+          {...t("wake_up.note")}
+          issues={is("wake_up.note")}
         >
           <PromptField
-            path="review.prompt"
-            value={d.review.prompt}
+            path="wake_up.note"
+            value={d.wake_up.note}
             inherited={inheritedPrompts?.review_prompt}
-            onChange={set("review.prompt")}
+            onChange={set("wake_up.note")}
           />
         </Field>
         <Field

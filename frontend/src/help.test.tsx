@@ -147,11 +147,6 @@ describe("help text of the reasoning effort fields", () => {
                 models: {
                   ...agent.definition.models,
                   summary: { provider: "openai", model: "small-model" },
-                  review: {
-                    provider: "openrouter",
-                    model: "x/strong",
-                    reasoning_effort: "high",
-                  },
                 },
               },
             }),

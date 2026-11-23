@@ -34,18 +34,14 @@ export interface FieldText {
 }
 
 /**
- * The reasoning effort of the summary and review models (task-40). They
- * show only when the model is set, so they are not in the defaults, and
- * `DEFINITION_FIELDS` cannot hold them.
+ * The reasoning effort of the summary model (task-40). It shows only when
+ * the model is set, so it is not in the defaults, and `DEFINITION_FIELDS`
+ * cannot hold it.
  */
 export const MODEL_EFFORT_FIELDS = {
   "models.summary.reasoning_effort": {
     label: "Summary reasoning effort",
     help: "How much the summary model thinks before it writes a summary: minimal, low, medium or high. A summary usually needs little reasoning. When you set the summary model, this field starts with the chat effort. When it is not set, hagent sends no effort and the provider default applies.",
-  },
-  "models.review.reasoning_effort": {
-    label: "Review reasoning effort",
-    help: "How much the review model thinks in a review turn: minimal, low, medium or high. A review can need more reasoning than a frequent turn. When you set the review model, this field starts with the chat effort. When it is not set, hagent sends no effort and the provider default applies.",
   },
 } satisfies Record<string, FieldText>;
 
@@ -66,33 +62,51 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   instructions: {
     label: "Instructions",
-    help: "What the agent is for and how it must work, in plain text. The agent reads this text in each turn. A change starts a new history epoch and queues one review turn. A history epoch is one part of the agent history. When an epoch starts, the summary model writes a summary of the old history, and that call costs money.",
+    help: "The fallback instructions: what the agent is for and how it must work, in plain text. The agent reads this text in each agent turn. The agent cannot change it. A change starts a new history epoch and queues one review turn. A history epoch is one part of the agent history. When an epoch starts, the summary model writes a summary of the old history, and that call costs money.",
   },
   "models.chat": {
-    label: "Chat model",
-    help: "The model for the agent turns of all sources. Review turns use the review model when it is set. Select the provider and type the model name.",
+    label: "Fallback model",
+    help: "The model of every agent turn. An invocation that no handler of the pipeline answers goes to this model, also wake-ups and reviews. Select the provider and type the model name.",
     example: "openai · gpt-5-mini",
-  },
-  "models.decision": {
-    label: "Decision model (for rules)",
-    help: "A model that returns typed answers with probabilities, not text. Only rules with a decision action use it. It takes no reasoning effort. When it is not set, the agent cannot make a decision rule. A change of decision model needs a new backtest, because the probabilities differ between models.",
-    example: "openai · gpt-6-luna",
   },
   "models.summary": {
     label: "Summary model",
     help: "The model that writes the summary of the old history when a new epoch starts. A low-cost model is usually sufficient. When it is not set, the agent uses the chat model with the chat reasoning effort.",
   },
-  "models.review": {
-    label: "Review model",
-    help: "The model for review turns. Use it to give reviews a stronger model than the frequent turns. When it is not set, review turns use the chat model with the chat reasoning effort.",
+  skills: {
+    label: "Fallback skills (JSON)",
+    help: "The skills of the skill library that the fallback loads, as a JSON list. Each item has a name (lower-case letters, digits and hyphens) and an optional version number. Without a version, the agent uses the latest version. At most 50.",
+    example: '[{"name": "heating-review", "version": 2}]',
+  },
+  "guardrails.models": {
+    label: "Allowed models (JSON)",
+    help: "The models that the handlers of the pipeline may use, as a JSON list. For example, the decision model of the decision rules must be in this list. Each item has a provider, a model and optional price limits in USD for one million input and output tokens. The fallback model and the summary model are always allowed. The agent cannot change this list.",
+    example:
+      '[{"provider": "openai", "model": "gpt-6-luna", "max_input_usd_per_mtok": 2}]',
+  },
+  "guardrails.max_chain_depth": {
+    label: "Maximum handlers per call",
+    help: "The most handlers that one invocation passes before it goes to the fallback. 1 to 50.",
+  },
+  "guardrails.max_model_calls": {
+    label: "Maximum handler model calls per call",
+    help: "The most model calls that the handlers of the pipeline make in one invocation. 0 to 200.",
+  },
+  "guardrails.max_pipeline_changes_per_day": {
+    label: "Maximum pipeline changes per day",
+    help: "The most pipeline versions that the agent itself makes in one day. 0 to 1000.",
+  },
+  "guardrails.sub_agent_depth": {
+    label: "Sub-agent depth",
+    help: "How deep the agent can nest sub-agents. 0: the agent cannot create sub-agents. 0 to 3.",
   },
   "models.chat.reasoning_effort": {
     label: "Chat reasoning effort",
-    help: "How much the chat model thinks before it answers: minimal, low, medium or high. More effort gives more reasoning tokens, which cost the output price. When it is not set, the provider default applies. An OpenAI model without reasoning gets no effort. When a model does not accept a level, hagent sends the nearest level. For example, OpenRouter gets minimal as low. An unset summary or review model uses this effort.",
+    help: "How much the chat model thinks before it answers: minimal, low, medium or high. More effort gives more reasoning tokens, which cost the output price. When it is not set, the provider default applies. An OpenAI model without reasoning gets no effort. When a model does not accept a level, hagent sends the nearest level. For example, OpenRouter gets minimal as low. An unset summary model uses this effort.",
   },
   "models.cache_lifetime": {
     label: "Prompt cache lifetime",
-    help: "How long the provider keeps the prompt cache of the chat model. A longer lifetime keeps the cache warm between runs, but a cache write can cost more. The list shows only the lifetimes that the chat model supports, with the price effect of each. When it is not set, the agent uses the default cache lifetime of the settings, if the chat model supports it. Else the provider default applies. The summary and review models use the same lifetime where they support it.",
+    help: "How long the provider keeps the prompt cache of the chat model. A longer lifetime keeps the cache warm between runs, but a cache write can cost more. The list shows only the lifetimes that the chat model supports, with the price effect of each. When it is not set, the agent uses the default cache lifetime of the settings, if the chat model supports it. Else the provider default applies. The summary model uses the same lifetime where it supports it.",
   },
   "inputs.entities": {
     label: "Input entities",
@@ -285,11 +299,11 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Maximum waiting calls",
     help: "The number of calls that can wait in the queued mode. When the queue is full, a new call fails. 1 to 100.",
   },
-  "fallback.mode": {
+  "on_failure.mode": {
     label: "Result when the agent cannot run",
-    help: "The result when the agent cannot run an agent turn: the budget is spent, the provider is not reachable, the turn reaches a limit, or the turn fails. last_result: the last result from the same source, with no new writes. fixed: the fixed result below. no_change: an empty result and no writes. error: an error to the caller.",
+    help: "The result when the fallback cannot run an agent turn: the budget is spent, the provider is not reachable, the turn reaches a limit, or the turn fails. last_result: the last result from the same source, with no new writes. fixed: the fixed result below. no_change: an empty result and no writes. error: an error to the caller.",
   },
-  "fallback.value": {
+  "on_failure.value": {
     label: "Fixed result (JSON)",
     help: "Only for the fixed mode. Any JSON value. The app applies its writes, if the result has writes.",
     example: '{"temperature": 20}',
@@ -306,37 +320,14 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Wait time for event changes (seconds)",
     help: "After an event or a state change, a subscription waits for this time and collects more changes. Then it starts one invocation with all of them. A subscription can set a longer time, but not a shorter one. 0 to 3600.",
   },
-  "review.enabled": {
-    label: "Run scheduled reviews",
-    help: "On: the agent gets a review turn on the review schedule. In a review turn, the agent checks its rules, schedules and store files against its instructions. Off: no scheduled reviews. The agent still gets one review turn after a change of its instructions.",
-  },
-  "review.mode": {
-    label: "Review mode",
-    help: "cron: the review runs on the cron schedule below. flexible: the next review is due after the default interval from the last review. The agent can move its next review to a time between the minimum and the maximum interval from now, with a brief (a note and data) that the next review receives. Each review sets the next one to the default interval again.",
-  },
-  "review.cron": {
-    label: "Review schedule (cron)",
-    help: "When the scheduled review runs in mode cron, as a cron expression in the local time of the app. Five fields: minute, hour, day of month, month, day of week. Mode flexible does not use it.",
-    example: "0 4 * * *  (each day at 04:00)",
-  },
-  "review.default_interval_seconds": {
-    label: "Default review interval (seconds)",
-    help: "Mode flexible only. The time from one review to the next when the agent does not set another time. 300 to 2,592,000 (30 days). It must be between the minimum and the maximum interval.",
+  "wake_up.min_interval_seconds": {
+    label: "Minimum wake-up (seconds)",
+    help: "If the fallback had no invocation for this time, the app invokes it once with a wake-up turn. An invocation that a rule answers does not count. In a wake-up turn, the agent checks its pipeline, schedules and store files against its instructions. Empty: no wake-up. The app sets no value for you. 300 to 2,592,000 (30 days).",
     example: "86400  (one day)",
   },
-  "review.min_interval_seconds": {
-    label: "Minimum review interval (seconds)",
-    help: "Mode flexible only. The earliest time from now to which the agent can move its next review. A shorter request moves to this bound, or fails if the agent asks for that. An extra review timer of the agent runs only if the last review is at least this long ago. 300 to 2,592,000.",
-    example: "3600  (one hour)",
-  },
-  "review.max_interval_seconds": {
-    label: "Maximum review interval (seconds)",
-    help: "Mode flexible only. The latest time from now to which the agent can move its next review, and never later than this long after the last review. So a review runs at least once in each maximum interval while the app runs. A longer request moves to this bound, or fails if the agent asks for that. 300 to 2,592,000.",
-    example: "259200  (three days)",
-  },
-  "review.prompt": {
-    label: "Review prompt",
-    help: "The request text of each review turn. When it is not set, the agent uses the review prompt of the settings, or else the built-in text.",
+  "wake_up.note": {
+    label: "Wake-up note",
+    help: "The request text of each wake-up and review turn. When it is not set, the agent uses the wake-up note of the settings, or else the built-in text.",
   },
   "summary.instructions": {
     label: "Summary instructions",
@@ -353,7 +344,8 @@ export const DEFINITION_SECTIONS = {
   knowledge: "Knowledge",
   approval: "Approval",
   limits: "Assist, budget and limits",
-  scheduling: "Scheduling and review",
+  guardrails: "Guardrails",
+  scheduling: "Scheduling and wake-up",
   prompts: "Prompts",
 } as const;
 
@@ -381,11 +373,7 @@ export const DEFINITION_OPTIONS = {
     restart: "restart: cancel the current call",
     parallel: "parallel: run both",
   },
-  "review.mode": {
-    cron: "cron: a fixed cron schedule",
-    flexible: "flexible: a default interval that the agent can move",
-  },
-  "fallback.mode": {
+  "on_failure.mode": {
     last_result: "last_result: the last result",
     fixed: "fixed: the fixed result",
     no_change: "no_change: empty result",
@@ -521,8 +509,8 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     example: "openrouter · typesafe/jev-1.14",
   },
   review_prompt: {
-    label: "Review prompt",
-    help: "The request text of each review turn of all agents. An agent definition can replace it for one agent.",
+    label: "Wake-up note",
+    help: "The request text of each wake-up and review turn of all agents. An agent definition can replace it for one agent (wake-up note).",
   },
   summary_instructions: {
     label: "Summary instructions",
@@ -723,9 +711,9 @@ export const INTROS = {
     all: "One rule with its versions, statistics, backtests, trials and shadow runs. Turn the rule off or on, put it in shadow (it runs next to the agent turn with no effect), delete it, or roll it back to an earlier version.",
   },
   schedules: {
-    all: "The timers, cron schedules and event subscriptions that the agents set, and when each one last ran. The review schedule of each agent is here too.",
+    all: "The timers, cron schedules and event subscriptions that the agents set, and when each one last ran. The minimum wake-up of each agent is here too.",
     agent:
-      "The timers, cron schedules and event subscriptions that this agent set, and when each one last ran. The review schedule of the agent is here too.",
+      "The timers, cron schedules and event subscriptions that this agent set, and when each one last ran. The minimum wake-up of the agent is here too.",
   },
   permissions: {
     all: "The effective scope of an agent, resolved to entity IDs, its tools, and the calls that the scope check denied.",
@@ -800,11 +788,11 @@ export const TERMS = {
   },
   "invocation.source": {
     name: "Source",
-    text: "What started the invocation. invoke: an automation called hagent.invoke. ai_task and ai_task_evaluate: an HA AI Task action. schedule: a timer or cron schedule of the agent. event: an event subscription of the agent. review: a review turn. assist: an Assist conversation. chat: the Chat tab. test: the Test tab.",
+    text: "What started the invocation. invoke: an automation called hagent.invoke. ai_task and ai_task_evaluate: an HA AI Task action. schedule: a timer or cron schedule of the agent. event: an event subscription of the agent. review: a wake-up or review turn of the fallback. assist: an Assist conversation. chat: the Chat tab. test: the Test tab.",
   },
   "invocation.path": {
     name: "Path",
-    text: "How the agent answered. rule: a rule answered, with no agent turn. agent_turn: the model answered in an agent turn. fallback: the agent could not run a turn, so the fallback result of the definition applied.",
+    text: "How the agent answered. rule: a rule answered, with no agent turn. agent_turn: the model answered in an agent turn. fallback: the fallback could not run a turn, so the on-failure result of the definition applied.",
   },
   "invocation.result": {
     name: "Result",
@@ -902,9 +890,9 @@ export const TERMS = {
     name: "Previous version",
     text: "For an admin change, the app saves the item before the change. Use it to restore the item in HA.",
   },
-  "review.next": {
-    name: "Next review",
-    text: "When the next review of the agent runs. In mode flexible, the reason says who set the time: default (the last review plus the default interval) or agent (the agent moved it with self.set_next_review). The brief is the note and data that the next review receives.",
+  "wake.next": {
+    name: "Next wake-up",
+    text: "When the app invokes the fallback of the agent if it has no other fallback invocation before then: the last fallback invocation plus the minimum wake-up interval. An invocation that a rule answers does not move it.",
   },
   "schedule.kind": {
     name: "Kind",
@@ -1027,7 +1015,7 @@ export const NOTES = {
   chatMoreTools:
     "This turn made more tool calls. Show them all. Each tool call opens to show its arguments and its result.",
   chatActions:
-    "A review runs the review prompt of the agent now. A compaction starts a new history epoch: the summary model replaces the history with a summary, and keeps the latest conversation messages in full. Both count against the budget of the agent.",
+    "A review runs the wake-up note of the agent now. A compaction starts a new history epoch: the summary model replaces the history with a summary, and keeps the latest conversation messages in full. Both count against the budget of the agent.",
   resetKeep:
     "The private store always stays attached. The reset never deletes a store or its items.",
   resetRules:

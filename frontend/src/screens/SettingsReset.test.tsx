@@ -405,7 +405,7 @@ describe("settings defaults", () => {
       }),
     ).toBeNull();
     await userEvent.click(
-      screen.getByRole("button", { name: "Reset Review prompt to default" }),
+      screen.getByRole("button", { name: "Reset Wake-up note to default" }),
     );
     expect(dialog()).toHaveTextContent(
       "review_prompt: Own review prompt. → the built-in text",

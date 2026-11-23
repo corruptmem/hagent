@@ -10,7 +10,7 @@ export interface ModelRef {
   reasoning_effort?: ReasoningEffort | null;
 }
 
-/** A reasoning effort of a chat, summary or review model (design section 16). */
+/** A reasoning effort of a chat or summary model (design section 16). */
 export type ReasoningEffort = "minimal" | "low" | "medium" | "high";
 export const REASONING_EFFORTS: readonly ReasoningEffort[] = [
   "minimal",
@@ -23,6 +23,23 @@ export const REASONING_EFFORTS: readonly ReasoningEffort[] = [
 export interface DecisionModelRef {
   provider: Provider;
   model: string;
+}
+
+/** One entry of the model allowlist of the core (task-51.1). */
+export interface AllowedModel {
+  provider: Provider;
+  model: string;
+  /** USD for one million input tokens; null: no limit. */
+  max_input_usd_per_mtok?: number | null;
+  /** USD for one million output tokens; null: no limit. */
+  max_output_usd_per_mtok?: number | null;
+}
+
+/** A reference to a skill of the skill library (task-51.1). */
+export interface SkillRef {
+  name: string;
+  /** null: the latest version. */
+  version?: number | null;
 }
 
 /** A prompt cache lifetime (design section 16). */
@@ -84,19 +101,31 @@ export interface KnowledgeAttachment {
 export type ResultType = "none" | "text" | "structured";
 export type RetrievalMode = "off" | "assist" | "all";
 export type ConcurrencyMode = "queued" | "single" | "restart" | "parallel";
+/** The on-failure result mode (design section 9.7). */
 export type FallbackMode = "last_result" | "fixed" | "no_change" | "error";
-/** The review mode (design section 14, task-43). */
-export type ReviewMode = "cron" | "flexible";
 
+/**
+ * One version of the core of an agent (design section 7.1). The agent owns
+ * its pipeline apart from it (see Pipeline).
+ */
 export interface AgentDefinition {
   name: string;
+  /** The fallback instructions. */
   instructions: string;
   models: {
+    /** The fallback model. */
     chat: ModelRef;
-    decision: DecisionModelRef | null;
     summary: ModelRef | null;
-    review: ModelRef | null;
     cache_lifetime: CacheLifetime | null;
+  };
+  /** The fallback skills. */
+  skills: SkillRef[];
+  guardrails: {
+    models: AllowedModel[];
+    max_chain_depth: number;
+    max_model_calls: number;
+    max_pipeline_changes_per_day: number;
+    sub_agent_depth: number;
   };
   inputs: { entities: string[]; devices: string[] };
   outputs: string[];
@@ -121,21 +150,14 @@ export interface AgentDefinition {
     max_tokens: number;
   };
   concurrency: { mode: ConcurrencyMode; queue_size: number };
-  fallback: { mode: FallbackMode; value: unknown };
+  on_failure: { mode: FallbackMode; value: unknown };
   scheduling: {
     min_interval_seconds: number;
     max_schedules: number;
     debounce_seconds: number;
   };
-  review: {
-    enabled: boolean;
-    mode: ReviewMode;
-    cron: string;
-    default_interval_seconds: number;
-    min_interval_seconds: number;
-    max_interval_seconds: number;
-    prompt: string | null;
-  };
+  /** min_interval_seconds null: no wake-up. note null: the inherited text. */
+  wake_up: { min_interval_seconds: number | null; note: string | null };
   summary: { instructions: string | null };
   /** quota_mb null: the workspace_quota_mb setting. */
   workspace: { quota_mb: number | null };
@@ -172,7 +194,8 @@ export interface SandboxStatus {
   min_free_disk_mb: number;
 }
 
-// The review prompt and the summary instructions (docs/api.md, "Prompts").
+// The wake-up note (named review_prompt) and the summary instructions
+// (docs/api.md, "Prompts").
 export type PromptName = "review_prompt" | "summary_instructions";
 export type PromptLevel = "agent" | "settings" | "default";
 
@@ -904,30 +927,19 @@ export interface ScheduleItem {
   } | null;
 }
 
-/** The review schedule of one agent and its next review (task-43). */
-export interface ReviewSchedule {
+/** The minimum wake-up of one agent (design section 14, task-51.1). */
+export interface WakeUpView {
   agent_id: string;
-  enabled: boolean;
-  mode: ReviewMode;
-  next_review_at: string | null;
-  cron?: string;
-  default_interval_seconds?: number;
-  min_interval_seconds?: number;
-  max_interval_seconds?: number;
-  /** default: the last review plus the default; agent: the agent set it. */
-  reason?: "default" | "agent";
-  set_at?: string;
-  /** The last review that fired, started or was skipped. */
-  last_review_at?: string;
-  /** The last review plus the maximum interval: no next review is later. */
-  latest_at?: string;
-  brief?: { note?: string; data?: unknown } | null;
+  /** null: the agent has no wake-up. */
+  min_interval_seconds: number | null;
+  last_fallback_at: string | null;
+  next_wake_up_at: string | null;
 }
 
 export interface Schedules {
   items: ScheduleItem[];
   reviews: (ScheduleRun & { agent_id: string })[];
-  review_schedules?: ReviewSchedule[];
+  wake_ups?: WakeUpView[];
 }
 
 export interface CostTotals extends BilledTokens {

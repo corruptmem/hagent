@@ -7,8 +7,7 @@ import { ErrorMessage } from "../../components/ErrorMessage";
 import { AgentLink, AgentSelect, Json } from "./common";
 import { useAgentFilter } from "./scope";
 import { useAgentNames, when } from "./format";
-import { ReviewBrief } from "./reviews";
-import { nextReview, reviewSchedule } from "./reviewText";
+import { lastFallback, nextWakeUp, wakeUpText } from "./reviewText";
 import { EmptyState, Loading, TableWrap } from "../../components/ui";
 
 function lastActivity(item: ScheduleItem): string {
@@ -68,30 +67,28 @@ export function Schedules() {
           </table>
         </TableWrap>
       )}
-      {data.data && (data.data.review_schedules ?? []).length > 0 ? (
+      {data.data && (data.data.wake_ups ?? []).length > 0 ? (
         <>
-          <h3>Review schedule</h3>
+          <h3>Minimum wake-up</h3>
           <TableWrap>
-            <table className="data" aria-label="Review schedule">
+            <table className="data" aria-label="Minimum wake-up">
               <thead>
                 <tr>
                   <th>Agent</th>
-                  <th>Schedule</th>
-                  <ExplainedHeader label="Next review" term="review.next" />
-                  <th>Brief</th>
+                  <th>Wake-up</th>
+                  <th>Last fallback invocation</th>
+                  <ExplainedHeader label="Next wake-up" term="wake.next" />
                 </tr>
               </thead>
               <tbody>
-                {(data.data.review_schedules ?? []).map((r) => (
-                  <tr key={r.agent_id}>
+                {(data.data.wake_ups ?? []).map((w) => (
+                  <tr key={w.agent_id}>
                     <td>
-                      <AgentLink agentId={r.agent_id} tab="schedules" />
+                      <AgentLink agentId={w.agent_id} tab="schedules" />
                     </td>
-                    <td>{reviewSchedule(r)}</td>
-                    <td>{nextReview(r)}</td>
-                    <td>
-                      <ReviewBrief review={r} />
-                    </td>
+                    <td>{wakeUpText(w)}</td>
+                    <td>{lastFallback(w)}</td>
+                    <td>{nextWakeUp(w)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -101,11 +98,11 @@ export function Schedules() {
       ) : null}
       {data.data && data.data.reviews.length > 0 ? (
         <>
-          <h3>Reviews</h3>
-          <ul aria-label="Reviews">
+          <h3>Wake-ups</h3>
+          <ul aria-label="Wake-ups">
             {data.data.reviews.map((r) => (
               <li key={r.agent_id}>
-                {agentName(r.agent_id)}: last review {when(r.at)} ({r.status})
+                {agentName(r.agent_id)}: last wake-up {when(r.at)} ({r.status})
               </li>
             ))}
           </ul>

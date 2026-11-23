@@ -87,17 +87,12 @@ function inspectReply(
       return ok({
         items: [],
         reviews: [],
-        review_schedules: [
+        wake_ups: [
           {
             agent_id: AGENT_ID,
-            enabled: true,
-            mode: "flexible",
-            default_interval_seconds: 86400,
-            min_interval_seconds: 3600,
-            max_interval_seconds: 259200,
-            next_review_at: "2026-11-23T10:00:00+00:00",
-            reason: "default",
-            brief: null,
+            min_interval_seconds: 86400,
+            last_fallback_at: null,
+            next_wake_up_at: "2026-11-23T10:00:00+00:00",
           },
         ],
       });
@@ -199,12 +194,11 @@ describe("inspect tabs on the agent view", () => {
     },
   );
 
-  it("the schedules tab shows the review schedule of the agent", async () => {
+  it("the schedules tab shows the minimum wake-up of the agent", async () => {
     const api = fakeApi(inspectReply);
     renderApp(`/agents/${AGENT_ID}/schedules`);
-    const table = await screen.findByRole("table", { name: "Review schedule" });
-    expect(table).toHaveTextContent("flexible: every 1 d");
-    expect(table).toHaveTextContent("default interval");
+    const table = await screen.findByRole("table", { name: "Minimum wake-up" });
+    expect(table).toHaveTextContent("after 1 d with no fallback invocation");
     expect(hasAgentFilter(api.calls, "/api/inspect/schedules")).toBe(true);
   });
 
