@@ -1,11 +1,11 @@
 ---
 id: TASK-51.2
 title: 'Skill library: storage, Agent Skills format, imports and agent-written skills'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-22 23:42'
-updated_date: '2026-11-23 01:02'
+updated_date: '2026-11-23 01:03'
 labels:
   - feature
 dependencies: []
@@ -71,6 +71,8 @@ Evidence:
 Security review round 1: fixed findings 1-6 (tar.gz bounded gunzip and tar header limit, ASCII hosts, NAT64/6to4/IPv4-compatible/Teredo address handling, clean zip and YAML errors, source line first in the prompt block, skill text in skill.write approval requests). Commits decff0b, 0b8534a, 2be9c51, 772115a. Image build and mise run smoke-app passed (smoke test passed, exit 0); the image has git 2.47.3.
 
 Security review finding 7: Git import reads at most 20 MiB of blob data (running total, too_large); the curl pin holds every checked address, IPv4 first (verified locally that git passes a comma list to libcurl and curl tries each address). Design doc claims on archive limits and the Git pin corrected. Commit 1096982. Final: git merge impl2 (already up to date); mise run check exit 0 (app 2050 passed, 4 skipped; frontend 341 passed; integration 43 + 10 passed). A first run had one timing failure in Markdown.test.tsx ('renders many backticks quickly', 754.9 ms > 750 ms) under parallel load; that file is not changed by this task, and the rerun passed. smoke-app passed again (46 PASS, exit 0).
+
+Independent security review: one must-fix (tar.gz header memory bomb) and six optional findings, all fixed with tests. Merged into impl2 (fast-forward to bc7efe1, the commit whose mise check and smoke-app passed). Upgrade test on the latest real backup: migration 1310 applied, 38,982 rows unchanged, fk and integrity ok. Released in app 0.3.8.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
