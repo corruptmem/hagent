@@ -208,12 +208,10 @@ An agent can read its own definition. Only the `manage` change tools
 write to a definition. No agent can change its own core (ADR 2026-11-22):
 `manage.update_agent` and `manage.delete_agent` refuse the calling agent
 with `core_owned_by_user`. `manage.change_settings` refuses each setting
-that supplies part of the effective core of the calling agent: a default
-that a core field does not override (for example the default agent budget
-when the definition sets no budget), the installation budget, the sandbox
-ceiling, the price overrides and the approval settings. An agent therefore
-cannot widen its own scope, outputs, store access, budget or other
-guardrails through any tool. An agent with the `manage` group can still
+that would widen a limit of the calling agent: the installation budget,
+the sandbox ceiling, and the default agent budget when the definition sets
+no budget of its own. An agent therefore cannot widen its own scope,
+outputs, store access, budget or other guardrails through any tool. An agent with the `manage` group can still
 change the definitions of other agents. The approval settings decide
 whether such a change waits for a person (section 8).
 
@@ -518,17 +516,15 @@ transaction. The app records each change in `manage_changes`: the acting
 agent, the target and its new version, and for an approved call the
 approval request and the approver.
 
-The change tools have no other limits. They can change any agent, also the
-calling agent, its approval settings and tool scopes, and the
-installation settings, for example the approvers. Approval is the only
-gate. The approval of `manage.update_agent` (or `manage.*`) protects the
-approval list itself. The executor checks the definition of the
-invocation, so a call that removes an approval waits for approval when the
-current definition asks for it. The change takes effect only after the
-accept, and only for later invocations. If the definition requires
-approval for another tool but not for `manage.update_agent`, the agent can
-remove that approval without asking. The help text of the approval field
-states this.
+The change tools have one more limit: no agent changes its own core, and
+no agent changes a setting that widens one of its own limits (section 7).
+They can change any other agent, with its approval settings and tool
+scopes, and the installation settings, for example the approvers. Apart
+from that, approval is the only gate. An agent cannot remove its own
+approvals, because that is a change of its own core. The executor checks
+the definition of the invocation, so a change of another agent waits for
+approval when the current definition asks for it. The change takes effect
+only after the accept, and only for later invocations of that agent.
 
 **`workspace`** — the analysis workspace of the agent (section 13.5): list,
 read (clipped), copy and delete workspace files, and save a text file to a

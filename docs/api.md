@@ -121,7 +121,7 @@ every default value.
 | `tools.self` | true or false | `false` | |
 | `tools.knowledge` | true or false | `true` | |
 | `tools.memory` | true or false | `true` | |
-| `tools.manage` | true or false | `false` | Read and change the management data of the whole installation (design section 8): agents (also this one), rules, schedules and subscriptions of any agent, knowledge stores and files, and the settings except API keys. The `ha` level does not limit it. |
+| `tools.manage` | true or false | `false` | Read and change the management data of the whole installation (design section 8): other agents (no agent changes its own core), rules, schedules and subscriptions of any agent, knowledge stores and files, and the settings except API keys. The `ha` level does not limit it. |
 | `tools.workspace` | true or false | `false` | The workspace tools and the `output_file` argument of the data tools (see "Workspaces"). |
 | `tools.sandbox` | true or false | `false` | `sandbox.run`: bash and Python code in the isolated sandbox (see "Code sandbox"). It needs `tools.workspace`. |
 | `tools.ha.level` | `none`, `read`, `control` or `admin` | `none` | |

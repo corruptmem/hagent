@@ -572,6 +572,12 @@ class DryRunEvaluator:
         if ref is None:
             msg = "the pipeline has no decision model (settings.decision_model)"
             raise RuleFailure(msg)
+        if not agent.definition.guardrails.allows(ref.provider, ref.model):
+            msg = (
+                f"the decision model {ref.provider}/{ref.model} is not in the "
+                "model allowlist of the core"
+            )
+            raise RuleFailure(msg)
         request = DecisionRequest(
             model=DecisionModel(ref.provider, ref.model),
             values=decision_values(

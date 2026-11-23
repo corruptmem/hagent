@@ -349,34 +349,17 @@ def _own_core(ctx: ToolContext, agent_id: str) -> None:
 
 
 def inherited_core_settings(definition: AgentDefinition) -> frozenset[str]:
-    """The settings that supply part of the effective core of the agent.
+    """The settings that would widen a guardrail of the agent's own core.
 
-    A core field that is not set takes its value from the settings, for
-    example the default agent budget. Some settings limit every agent: the
-    installation budget, the sandbox ceiling, the price overrides (they set
-    the cost that budgets count) and the approval settings (who approves).
-    A change of one of them by the agent itself would change its own core.
+    The ADR rule is that the agent cannot widen a guardrail. The settings
+    that set a limit of the agent are the installation budget, the sandbox
+    ceiling, and the default agent budget when the definition sets no
+    budget of its own. Other settings (prompts, cache, quotas) widen no
+    limit, and a person approves each ``manage`` change by default.
     """
-    names = {
-        "installation_daily_budget_usd",
-        "sandbox_limits",
-        "price_overrides",
-        "approvals",
-    }
+    names = {"installation_daily_budget_usd", "sandbox_limits"}
     if definition.budget.daily_usd is None:
         names.add("agent_daily_budget_usd")
-    if definition.wake_up.note is None:
-        names.add("review_prompt")
-    if definition.summary.instructions is None:
-        names.add("summary_instructions")
-    if definition.workspace.quota_mb is None:
-        names.add("workspace_quota_mb")
-    if definition.tool_results.threshold_chars is None:
-        names.add("tool_result_threshold_chars")
-    if definition.tool_results.retention_days is None:
-        names.add("tool_result_retention_days")
-    if definition.models.cache_lifetime is None:
-        names.add("default_cache_lifetime")
     return frozenset(names)
 
 
@@ -764,7 +747,7 @@ class ChangeSettings(ManageChangeTool):
         if own:
             raise ScopeDeniedError(
                 "core_owned_by_user",
-                f"these settings supply part of your own core: {', '.join(own)}; "
+                f"these settings set a limit of your own core: {', '.join(own)}; "
                 "a person changes them in the management UI",
             )
         _no_cut_text(args.changes, "changes")

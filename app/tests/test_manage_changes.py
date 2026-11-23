@@ -11,8 +11,8 @@ each change tool through the wired executor. They prove:
 - a held call stores a diff, runs exactly the payload of that diff after an
   accept, and records the approver;
 - a target that changes during the approval fails with ``approval_stale``;
-- a change that removes the approval of the calling agent needs approval
-  itself, and it does not take effect for the call that makes it.
+- no agent changes its own core (task-51.1): a change of the calling
+  agent's own definition is refused before any approval request.
 """
 
 from __future__ import annotations
@@ -81,7 +81,13 @@ class Running:
         return await self.agents.create(AgentDefinition.from_json(json.dumps(data)))
 
     async def admin(self, **changes: Any) -> Agent:
+        """An agent with the manage group and a budget of its own.
+
+        The own budget keeps the default agent budget of the settings out of
+        its core, so the settings tests can change it (task-51.1).
+        """
         changes.setdefault("name", "Admin")
+        changes.setdefault("budget__daily_usd", 1.0)
         return await self.agent(tools__manage=True, **changes)
 
     async def call(
@@ -455,16 +461,17 @@ async def test_copy_enable_and_delete_agent(running: Running) -> None:
     assert actions == ["agent.copy", "agent.disable", "agent.delete"]
 
 
-async def test_agent_can_change_itself(running: Running) -> None:
-    """No hard limits: the agent can change its own definition."""
+async def test_agent_cannot_change_itself(running: Running) -> None:
+    """Task-51.1: the core belongs to the user, also for a manage agent."""
     admin = await running.admin()
     result = await running.call(
         admin,
         "manage.update_agent",
         {"agent_id": admin.id, "base_version": 1, "changes": {"name": "Admin 2"}},
     )
-    assert result.ok, result.error
-    assert (await running.agents.get(admin.id)).name == "Admin 2"
+    assert result.error_code == "core_owned_by_user"
+    assert (await running.agents.get(admin.id)).name == "Admin"
+    assert await running.changes() == []
 
 
 async def test_read_text_reads_a_long_field_in_full(running: Running) -> None:
@@ -976,11 +983,10 @@ async def test_settings_change_during_the_approval_is_stale(running: Running) ->
     assert running.settings.service().stored("agent_daily_budget_usd") == 5
 
 
-async def test_removing_own_approval_needs_approval(running: Running) -> None:
-    """The call that removes the approval is held by the current definition.
+async def test_removing_own_approval_is_refused(running: Running) -> None:
+    """Task-51.1: an agent cannot remove its own approval, also with approval.
 
-    The change takes effect only after the accept. The calling invocation
-    keeps its definition snapshot: its next call still needs approval.
+    The refusal comes before the approval gate: no request waits.
     """
     admin = await running.admin(approval={"tools": ["manage.update_agent"]})
     weaken = {
@@ -988,30 +994,19 @@ async def test_removing_own_approval_needs_approval(running: Running) -> None:
         "base_version": 1,
         "changes": {"approval": {"tools": []}},
     }
-    task, record, _ = await _held_update(running, admin, weaken)
-    assert (await running.agents.get(admin.id)).definition.approval.tools == (
-        "manage.update_agent",
-    )
-    await running.answer(record, "reject")
-    assert (await task).error_code == "approval_rejected"
-    assert (await running.agents.get(admin.id)).version == 1
-
     invocation_id = await running.chat_invocation(admin)
-    ctx = ToolContext(admin, invocation_id=invocation_id, source="chat")
-    executor = running.tools.executor()
-    first = asyncio.create_task(executor.execute(ctx, "manage.update_agent", weaken))
-    record = await running.pending()
-    await running.answer(record)
-    assert (await first).ok
-    assert (await running.agents.get(admin.id)).definition.approval.tools == ()
-    # The same invocation still runs with the old snapshot: approval holds.
-    rename = {"agent_id": admin.id, "base_version": 2, "changes": {"name": "Z"}}
-    second = asyncio.create_task(executor.execute(ctx, "manage.update_agent", rename))
-    record = await running.pending()
-    await running.answer(record)
-    # The definition of the caller changed during the invocation.
-    assert (await second).error_code == "approval_stale"
-    assert (await running.agents.get(admin.id)).name == "Admin"
+    result = await running.call(
+        admin,
+        "manage.update_agent",
+        weaken,
+        invocation_id=invocation_id,
+        source="chat",
+    )
+    assert result.error_code == "core_owned_by_user"
+    assert await running.approvals.service().list_requests(status="pending") == []
+    current = await running.agents.get(admin.id)
+    assert current.definition.approval.tools == ("manage.update_agent",)
+    assert current.version == 1
 
 
 def test_plan_is_frozen() -> None:

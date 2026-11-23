@@ -12,8 +12,9 @@ registry:
   group on and no approval. The definition version of the caller never
   changes, and the tools that would change it refuse with
   ``core_owned_by_user``.
-- ``manage.change_settings`` refuses each setting that supplies part of
-  the caller's effective core (for example the default agent budget).
+- ``manage.change_settings`` refuses each setting that would widen a limit
+  of the caller's core (the default agent budget when the core sets no
+  budget, the installation budget and the sandbox ceiling).
 """
 
 from __future__ import annotations
@@ -87,7 +88,8 @@ def test_every_tool_is_classified() -> None:
 
 
 async def test_no_tool_changes_the_callers_own_core(running: Running) -> None:  # noqa: F811
-    agent = await running.admin()
+    # No budget of its own: the default agent budget feeds its core.
+    agent = await running.admin(budget__daily_usd=None)
     assert agent.private_store is not None
     created = await running.call(
         agent,
@@ -143,11 +145,15 @@ async def test_another_agents_core_can_still_change(running: Running) -> None:  
 async def test_settings_that_feed_the_callers_core_are_refused(
     running: Running,  # noqa: F811
 ) -> None:
-    admin = await running.admin()
+    admin = await running.admin(budget__daily_usd=None)
     names = inherited_core_settings(admin.definition)
     # A budget of its own: the default agent budget no longer feeds it.
     assert "agent_daily_budget_usd" in names
-    assert {"installation_daily_budget_usd", "approvals", "sandbox_limits"} <= names
+    assert names == {
+        "agent_daily_budget_usd",
+        "installation_daily_budget_usd",
+        "sandbox_limits",
+    }
     for name in sorted(names):
         result = await running.call(
             admin, "manage.change_settings", {"changes": {name: None}}

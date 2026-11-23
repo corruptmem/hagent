@@ -262,7 +262,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "approval.tools": {
     label: "Tools that need approval",
-    help: "Each call of these tools waits until an approver accepts it. The settings name the approvers. A group name, or the group name with .*, covers each tool of the group. The tool group must be on. For an agent with the manage tools, approval for manage.update_agent (or manage.*) also protects this list. Without it, the agent can remove an approval from its own definition without asking.",
+    help: "Each call of these tools waits until an approver accepts it. The settings name the approvers. A group name, or the group name with .*, covers each tool of the group. The tool group must be on. No agent can change this list in its own definition: a person owns it. For an agent with the manage tools, approval for manage.update_agent (or manage.*) protects its changes to other agents.",
     example: "ha, self.*, manage.update_agent",
   },
   "approval.services": {

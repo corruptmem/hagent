@@ -29,6 +29,8 @@ from hagent_app.app import App, default_components
 from hagent_app.config import Config
 from hagent_app.http import HttpServer
 from hagent_app.pipeline.component import PipelineComponent
+from hagent_app.router import InvocationRequest, RouterComponent
+from hagent_app.router import store as router_store
 from hagent_app.tools import ToolContext, ToolResult, ToolsComponent
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
@@ -40,7 +42,7 @@ DECISION = {"provider": "openai", "model": "gpt-6-luna"}
 def _rule(name: str) -> dict[str, Any]:
     return {
         "name": name,
-        "match": "{{ source == 'automation' }}",
+        "match": "{{ source == 'invoke' }}",
         "action": {"type": "template", "template": name},
     }
 
@@ -51,6 +53,7 @@ class Env:
     agents: AgentService
     client: TestClient[Any, Any]
     db: Any
+    router: RouterComponent
 
     async def agent(self, **changes: Any) -> Agent:
         changes.setdefault("tools__self", True)
@@ -108,6 +111,7 @@ async def env(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Env]:
                 _component(components, AgentsComponent).service(),
                 client,
                 ctx.db,
+                _component(components, RouterComponent),
             )
     finally:
         await app.stop()
@@ -300,3 +304,36 @@ async def test_the_api_reads_diffs_and_rolls_back(env: Env) -> None:
     assert status == 404
     status, data = await env.api("GET", f"/api/agents/{'0' * 32}/pipeline")
     assert (status, data["error"]["code"]) == (404, "agent_not_found")
+
+
+async def test_the_wired_router_runs_the_handler_chain(env: Env) -> None:
+    """Task-51.1 AC 3 in the default components: router, backtest wrapper,
+    rules component and rule engine keep the chain."""
+    agent = await env.agent()
+    declines = {**_rule("first"), "action": {"type": "template", "template": "decline"}}
+    first = str(
+        (await env.ok(agent, "self.create", {"kind": "rule", "spec": declines}))["id"]
+    )
+    second = str(
+        (await env.ok(agent, "self.create", {"kind": "rule", "spec": _rule("second")}))[
+            "id"
+        ]
+    )
+    for rule_id in (first, second):
+        await env.ok(
+            agent,
+            "self.set_enabled",
+            {"kind": "rule", "item_id": rule_id, "enabled": True},
+        )
+    result = await env.router.invoke(InvocationRequest(agent.id, "invoke"))
+    assert (result.status, result.path, result.result) == ("ok", "rule", "second")
+    assert result.rule_id == second
+    row = await env.db.run(lambda c: router_store.get(c, result.invocation_id))
+    assert row is not None
+    assert [(s["handler_id"], s["outcome"]) for s in row["handler_chain"]] == [
+        (first, "declined"),
+        (second, "answered"),
+    ]
+    assert row["handler_chain"][0]["reason"] == "the action declined"
+    snapshot = await env.agents.get(agent.id)
+    assert row["pipeline_version"] == snapshot.pipeline_version
