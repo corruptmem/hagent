@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-22 23:42'
-updated_date: '2026-11-23 10:55'
+updated_date: '2026-11-23 11:33'
 labels:
   - feature
 dependencies:
@@ -73,6 +73,14 @@ Validation: mise run check passed on b7218b2 with task-51.1 (0362019) merged: ru
 Proposed follow-ups (not created): scheduler could defer instead of skip a schedule run inside scheduling.min_interval_seconds; keep the reasoning effort of allowlist models; async skill check in the manage item tools; record and replay model-handler answers for cheap backtests; UI for handler types (51.6); guardrail enforcement (51.4).
 
 Handover scope proof: the handler match is {{ source == 'schedule' and data.schedule.id == '<migrated item ID>' }}. test_the_old_review_model_takes_over_its_review_schedule now also fires another 15-minute schedule and a direct invocation: both show no_match for the handler, go to the fallback, and make no call to the old review model.
+
+Review round (commits 9127697, fa8911b):
+- Scheduler: a too-soon schedule run waits instead of being skipped. One waiting run per item (further fires join it: earliest due, missed_count adds up); earliest due first per agent; skipped_min_interval when the item's next regular due comes before the slot; recorded as deferred (migration 1320 rebuilds scheduler_runs for the new status); timers kept until the waiting run fires; the waiting run goes through _fire_item again. In memory only: a restart drops it (documented). Tests: test_scheduler.py two_crons_in_the_same_minute_both_run, waiting_runs_go_in_the_order_of_their_due_times, a_run_whose_next_regular_run_comes_first_does_not_wait, a_waiting_timer_is_kept_until_it_runs.
+- Model-call backtests: default 20 cases (backtest.model_cases), hard maximum 50 (max_model_cases), budget check before the start (budget_too_low, HTTP 402), result reports sampled and case_limit. Shadow runs of model-call handlers use the trial sample rate. Tests: test_a_model_handler_backtest_samples_few_cases_within_the_budget, test_model_handler_shadow_runs_use_the_trial_sample_rate.
+- A model-call handler that wrote and then declines or fails stops the chain (PartialWriteError; the reason names the writing tools). Tests: wrote_and_declined, wrote_and_hit_a_limit.
+- self.change_pipeline has approval_refs of the rule tools. Tests: test_tool_executor change_pipeline_needs_the_approval_of_the_rule_tools; test_handlers change_pipeline_follows_the_approval_rules (denied in the rule stage).
+- Protected handed-over review schedule (the agent cannot self.update its cadence; manage tools can). A failed handover keeps the notice for the next start. Docs: design 12, 10.10, 14; api.md; README.
+Validation: mise run check passed on fa8911b (ruff, mypy 264 files, app 2120 passed / 4 skipped, integration 43 + 10, frontend 339). A first run had one teardown error in integration test_invoke_fails_at_once_when_the_link_drops (asyncio server race; the integration code is unchanged); the rerun of the integration suite and of the full check passed.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
