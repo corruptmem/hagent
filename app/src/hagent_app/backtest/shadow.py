@@ -34,9 +34,11 @@ Steps:
    ``rule_shadow_runs``. A run with no match writes no row.
 
 Cost and budget: a template rule costs nothing. A decision rule can send
-one decision request for each run, and a python rule starts one sandbox
-run. Before such a run, the runner reads the budget. If the agent budget or
-the installation budget is spent, the run ends with the status ``budget``.
+one decision request for each run, a python rule starts one sandbox run,
+and a model-call handler makes one model run (with its tool calls on a
+dry-run context, so that no write happens). Before such a run, the
+runner reads the budget. If the agent budget or the installation budget is
+spent, the run ends with the status ``budget``.
 The shadow run ID is the current invocation of its task, so that its
 provider calls carry it and its cost is exact. One shadow run at a time
 runs for each rule. A match during a run of the same rule gets no run.
@@ -65,7 +67,7 @@ from hagent_app.providers.errors import BudgetExceededError
 from hagent_app.providers.meter import current_invocation
 from hagent_app.router import store as invocations
 from hagent_app.router.rules import RuleRequest
-from hagent_app.rules.spec import DecisionAction, PythonAction, RuleSpec
+from hagent_app.rules.spec import DecisionAction, ModelAction, PythonAction, RuleSpec
 from hagent_app.rules.store import MAX_SHADOW_RULES, ActiveRule
 from hagent_app.rules.templates import ScopedStates
 from hagent_app.storage import Database
@@ -183,7 +185,7 @@ class ShadowRunner:
         case = Case(request.invocation_id, found.at.isoformat(), "error")
         case.agent_result = result
         matched = False
-        costly = isinstance(spec.action, (DecisionAction, PythonAction))
+        costly = isinstance(spec.action, (DecisionAction, PythonAction, ModelAction))
 
         async def after_match() -> str | None:
             # The match is free. The budget check runs only after a match,

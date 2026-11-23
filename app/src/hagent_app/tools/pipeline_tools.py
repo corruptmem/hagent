@@ -76,7 +76,8 @@ class SelfGetPipeline(Tool):
     group = "self"
     description = (
         "Read your pipeline: the current version, its handlers in order "
-        "(each rule with its version and state), the settings (the decision "
+        "(each with its version and state; 'handlers' adds the type: rule, "
+        "decision or model, the name and the model), the settings (the decision "
         "model of your decision rules), your schedules and subscriptions, "
         "and your minimum wake-up. 'core' shows the parts of your core that "
         "limit the pipeline (read only): the model allowlist and the other "
