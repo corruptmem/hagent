@@ -29,6 +29,11 @@ export const keys = {
   catalog: ["catalog"] as const,
   haUsers: ["ha", "users"] as const,
   knowledge: ["knowledge"] as const,
+  skills: ["skills"] as const,
+  skillList: (owner: string) => ["skills", "list", owner] as const,
+  skill: (id: string) => ["skills", id] as const,
+  skillVersion: (id: string, version: number) =>
+    ["skills", id, "versions", version] as const,
   stores: ["knowledge", "stores"] as const,
   store: (id: string) => ["knowledge", "stores", id] as const,
   items: (id: string) => ["knowledge", "stores", id, "items"] as const,
@@ -179,6 +184,21 @@ export const catalogQuery = () =>
     queryKey: keys.catalog,
     queryFn: api.catalog,
     staleTime: 30_000,
+  });
+
+export const skillsQuery = (owner = "") =>
+  queryOptions({
+    queryKey: keys.skillList(owner),
+    queryFn: () => api.listSkills(owner || undefined),
+  });
+
+export const skillQuery = (id: string) =>
+  queryOptions({ queryKey: keys.skill(id), queryFn: () => api.getSkill(id) });
+
+export const skillVersionQuery = (id: string, version: number) =>
+  queryOptions({
+    queryKey: keys.skillVersion(id, version),
+    queryFn: () => api.getSkillVersion(id, version),
   });
 
 export const storesQuery = () =>

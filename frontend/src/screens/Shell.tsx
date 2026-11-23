@@ -34,6 +34,9 @@ export function Shell() {
             <Link to="/knowledge" activeProps={{ className: "active" }}>
               Knowledge
             </Link>
+            <Link to="/skills" activeProps={{ className: "active" }}>
+              Skills
+            </Link>
             <Link to="/inspect" activeProps={{ className: "active" }}>
               Inspect
             </Link>

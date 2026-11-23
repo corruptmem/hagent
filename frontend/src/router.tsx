@@ -18,6 +18,8 @@ import { Versions } from "./screens/Versions";
 import { Settings } from "./screens/Settings";
 import { KnowledgeList } from "./screens/knowledge/KnowledgeList";
 import { StoreView } from "./screens/knowledge/StoreView";
+import { SkillView } from "./screens/skills/SkillView";
+import { SkillsList } from "./screens/skills/SkillsList";
 import { InspectShell } from "./screens/inspect/common";
 import { Invocations } from "./screens/inspect/Invocations";
 import { Trace } from "./screens/inspect/Trace";
@@ -237,6 +239,21 @@ const agentApprovalRoute = createRoute({
   },
 });
 
+const skillsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/skills",
+  component: SkillsList,
+});
+
+const skillRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/skills/$skillId",
+  component: function SkillPage() {
+    const { skillId } = skillRoute.useParams();
+    return <SkillView key={skillId} skillId={skillId} />;
+  },
+});
+
 const knowledgeRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/knowledge",
@@ -404,6 +421,8 @@ export const routeTree = rootRoute.addChildren([
   ]),
   knowledgeRoute,
   storeRoute,
+  skillsRoute,
+  skillRoute,
   inspectRoute.addChildren([
     inspectIndexRoute,
     invocationsRoute,

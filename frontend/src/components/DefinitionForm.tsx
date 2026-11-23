@@ -39,6 +39,7 @@ import {
   MODEL_EFFORT_FIELDS,
 } from "../help";
 import { KnowledgeEditor } from "./KnowledgeEditor";
+import { SkillsEditor } from "./SkillsEditor";
 import { Picker, type PickerOption } from "./Picker";
 import type { PickerOptions } from "./pickerOptions";
 
@@ -78,6 +79,7 @@ const TOOL_GROUPS = [
   "manage",
   "workspace",
   "sandbox",
+  "skill",
 ] as const;
 // The manage tools that change data (task-31.2). Each can need approval
 // alone, for example manage.update_agent.
@@ -465,6 +467,12 @@ export function DefinitionForm({
           value={d.tools.manage}
           onChange={set("tools.manage")}
         />
+        <Checkbox
+          path="tools.skill"
+          {...c("tools.skill")}
+          value={d.tools.skill}
+          onChange={set("tools.skill")}
+        />
         <div className="row">
           <Checkbox
             path="tools.workspace"
@@ -714,8 +722,15 @@ export function DefinitionForm({
 
       <FormSection
         legend={SECTION.knowledge}
-        paths={["knowledge", "retrieval"]}
+        paths={["knowledge", "retrieval", "skills"]}
       >
+        <Field path="skills" {...t("skills")} issues={is("skills")}>
+          <SkillsEditor
+            path="skills"
+            value={d.skills}
+            onChange={set("skills")}
+          />
+        </Field>
         <Field path="knowledge" {...t("knowledge")} issues={is("knowledge")}>
           <KnowledgeEditor
             path="knowledge"

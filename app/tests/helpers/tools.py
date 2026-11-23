@@ -19,6 +19,7 @@ from hagent_app.sandbox.service import (
     SandboxUnavailableError,
     effective_limits,
 )
+from hagent_app.skills.service import SkillLibrary
 from hagent_app.storage import Database
 from hagent_app.tools import AuditLog, HARegistry, ToolContext, ToolExecutor, ToolResult
 from hagent_app.tools.base import Prepared, ToolEnv
@@ -315,6 +316,51 @@ class FakeSandbox:
         return dict(self.scratch_result)
 
 
+class SpySkills:
+    """The real skill library, with a record of each content read and write.
+
+    ``resolve`` and ``visible`` are the scope lookups: they read only the
+    skills in the owner chain of the agent. ``read_version`` and
+    ``agent_write`` touch skill content, so ``calls`` records them.
+    """
+
+    def __init__(self, library: SkillLibrary) -> None:
+        self.library = library
+        self.calls: list[tuple[Any, ...]] = []
+
+    async def visible(self, agent_id: str) -> Sequence[Any]:
+        return await self.library.visible(agent_id)
+
+    async def resolve(self, agent_id: str, name: str) -> Any | None:
+        return await self.library.resolve(agent_id, name)
+
+    async def read_version(self, skill_id: str, version: int | None) -> Any | None:
+        self.calls.append(("skill.read_version", skill_id, version))
+        return await self.library.read_version(skill_id, version)
+
+    async def agent_write(  # noqa: PLR0913
+        self,
+        agent_id: str,
+        name: str,
+        description: str,
+        body: str,
+        files: Mapping[str, str] | None = None,
+        *,
+        note: str = "",
+        base_version: int | None = None,
+    ) -> tuple[Any, bool]:
+        self.calls.append(("skill.agent_write", agent_id, name))
+        return await self.library.agent_write(
+            agent_id,
+            name,
+            description,
+            body,
+            files,
+            note=note,
+            base_version=base_version,
+        )
+
+
 class RecordingGate:
     """An approval gate that answers with a fixed value."""
 
@@ -346,6 +392,7 @@ class Harness:
     workspaces: Workspaces | None = None
     sandbox: FakeSandbox = field(default_factory=FakeSandbox)
     reviews: FakeReviews = field(default_factory=FakeReviews)
+    skills: SpySkills | None = None
 
     def workspace_files(self) -> list[str]:
         """Every file and link below the workspaces folder (all agents)."""
@@ -385,6 +432,7 @@ class Harness:
             + self.manage.calls
             + self.sandbox.calls
             + self.reviews.calls
+            + (self.skills.calls if self.skills is not None else [])
         )
 
     def reset(self) -> None:
@@ -396,6 +444,8 @@ class Harness:
         self.manage.calls.clear()
         self.sandbox.calls.clear()
         self.reviews.calls.clear()
+        if self.skills is not None:
+            self.skills.calls.clear()
 
 
 @asynccontextmanager
@@ -422,6 +472,7 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
             )
             # A 1 MiB default quota, so that a test can pass it.
             workspaces = Workspaces(tmp_path / "workspaces", lambda: 1)
+            skills = SpySkills(SkillLibrary(db))
             env = ToolEnv(
                 ha=client,
                 states=states,
@@ -433,6 +484,7 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
                 manage=cast("ManageReader", manage),
                 workspaces=workspaces,
                 sandbox=sandbox,
+                skills=skills,
             )
             audit = AuditLog(db)
             executor = ToolExecutor(env, audit, **executor_options)
@@ -452,6 +504,7 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
                 workspaces,
                 sandbox,
                 reviews,
+                skills,
             )
         finally:
             await registry.stop()
