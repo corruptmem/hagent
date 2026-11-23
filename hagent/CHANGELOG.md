@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.10
+
+- Tool results collapse early within a turn: each result goes in full on
+  the next model request only, then a fixed short form (tool, arguments,
+  status, summary and the workspace path of the full result) replaces it.
+  Long turns stay small. For Anthropic through OpenRouter, the cache
+  breakpoint moves to the newest collapsed result, so the newest full
+  result is never written to the cache. The collapse is skipped for cache
+  forms that are not yet verified (OpenAI models with explicit cache
+  lifetimes, and routes without trailing breakpoints); the definition
+  setting `tool_results.collapse_unverified_providers` forces it for a live
+  check. New settings `tool_results.collapse` and `tool_results.keep_full`.
+
 ## 0.3.9
 
 - Agent workspaces evict the least recently used files when a write would

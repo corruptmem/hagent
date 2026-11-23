@@ -3,11 +3,11 @@ id: TASK-48
 title: >-
   Collapse tool results early within a turn to keep the context small and
   cacheable
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-22 20:36'
-updated_date: '2026-11-23 11:45'
+updated_date: '2026-11-23 11:46'
 labels:
   - feature
 dependencies: []
@@ -89,6 +89,8 @@ Review round 2 fixes:
 - Tests: test_openai_ttl_form_skips_the_collapse_unless_forced (full history unchanged, each request extends the last; forced: collapsed), test_skipped_collapse_is_logged_once_per_agent, test_unverified_cache_forms_of_the_provider_models (six real provider models).
 - Optional items: a pin comment in app/pyproject.toml; a wire test with a tool retry. The retry test found a mismatch: the wire breakpoint counted a retry prompt as a tool message, the collapse did not. A retry prompt of a tool call now counts as one of the newest results in the collapse too (it never collapses).
 - Checks after git merge impl2 (0.3.9): lint, typecheck, typecheck-integration, test-integration (43 + 10), frontend (342) pass; pytest in 6 foreground parts over all 69 files: 2,132 passed, 4 skipped.
+
+Independent review (two rounds): Anthropic breakpoint must-fix fixed and verified correct; OpenAI openai_ttl and OpenRouter routes without trailing breakpoints are gated (collapse skipped and logged) until a live check, with tool_results.collapse_unverified_providers to force it; retry mismatch found by a new wire test and fixed. Merged into impl2 (fast-forward to a390f4a, whose checks passed: app 2132, frontend 342). smoke-app passed. No migration. Released in app 0.3.10.
 <!-- SECTION:NOTES:END -->
 
 ## Comments
