@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-22 20:36'
-updated_date: '2026-11-22 21:33'
+updated_date: '2026-11-23 11:45'
 labels:
   - feature
 dependencies: []
@@ -82,6 +82,13 @@ Review round 1 fixes:
   - 80 steps: off written 292,871, cost 1,525,808; on with end breakpoint written 3,009,121, cost 3,771,633 (+147%); on with moving breakpoint written 69,201, cost 653,158 (-57%).
   So AC5 now holds for Anthropic: sent and cache-written tokens fall. With any-prefix matching (older OpenAI model), writes still rise by about 20 percent while reads fall by 76 percent.
 - 4: keep_full is capped at 1 to 5; help text and docs say a larger value sends and writes more.
+
+Review round 2 fixes:
+- MUST-FIX: the runner skips the collapse when collapse_unverified (providers/breakpoints.py) names a reason for the turn model: the openai_ttl form (cache table form on MeteredModel.cache_form, or the profile flag openai_supports_prompt_cache_breakpoints; direct OpenAI and OpenRouter openai/ routes), or an OpenRouter route with cache_control but without trailing breakpoints (Gemini). It logs this once per agent at info. Anthropic (OpenRouterChatModel), openai_retention and routes without breakpoints (for example deepseek) collapse.
+- New definition field tool_results.collapse_unverified_providers (default false) forces the collapse for a live check; form checkbox, help text, docs/api.md and design 13.6.
+- Tests: test_openai_ttl_form_skips_the_collapse_unless_forced (full history unchanged, each request extends the last; forced: collapsed), test_skipped_collapse_is_logged_once_per_agent, test_unverified_cache_forms_of_the_provider_models (six real provider models).
+- Optional items: a pin comment in app/pyproject.toml; a wire test with a tool retry. The retry test found a mismatch: the wire breakpoint counted a retry prompt as a tool message, the collapse did not. A retry prompt of a tool call now counts as one of the newest results in the collapse too (it never collapses).
+- Checks after git merge impl2 (0.3.9): lint, typecheck, typecheck-integration, test-integration (43 + 10), frontend (342) pass; pytest in 6 foreground parts over all 69 files: 2,132 passed, 4 skipped.
 <!-- SECTION:NOTES:END -->
 
 ## Comments
