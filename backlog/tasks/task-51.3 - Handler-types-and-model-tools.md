@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-22 23:42'
-updated_date: '2026-11-23 01:59'
+updated_date: '2026-11-23 10:52'
 labels:
   - feature
 dependencies:
@@ -23,10 +23,10 @@ Read docs/decisions/2026-11-22-make-agents-self-configuring-with-skills-and-sub-
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Model-call and decision-model handlers with answer/decline semantics, budget accounting and trace entries
-- [ ] #2 Tools: pipeline change, ask model, decide, with scope and allowlist checks; out-of-scope tests prove nothing reaches HA, a store or a disallowed model
-- [ ] #3 Backtest and shadow work for every handler type
-- [ ] #4 docs updated; mise run check passes
+- [x] #1 Model-call and decision-model handlers with answer/decline semantics, budget accounting and trace entries
+- [x] #2 Tools: pipeline change, ask model, decide, with scope and allowlist checks; out-of-scope tests prove nothing reaches HA, a store or a disallowed model
+- [x] #3 Backtest and shadow work for every handler type
+- [x] #4 docs updated; mise run check passes
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -65,4 +65,16 @@ Conservative choices:
 - Schedules that fire within scheduling.min_interval_seconds of the last schedule run are still skipped (section 12). The recipe uses an offset cron minute (5 */6 * * * next to */15 * * * *) instead of changing the scheduler.
 - Guardrail enforcement of max_model_calls, max_chain_depth and price limits stays with task-51.4.
 - manage.create_agent_item / update_agent_item run the sync spec checks (model, tools) for the target agent but not the async skill check; a missing skill then shows as 'Not available' in the handler prompt.
+
+Review handover (lead request after the 51.1 review, commit b7218b2): pipeline/handover.py runs once at start in PipelineComponent.start, before the migration 1300 notice is logged and deleted. It reads the notice migration_1300_unused_review_models (agent ID and provider/model of each live agent whose review model differed from its chat model; no extra field from 51.1 was needed). For each such agent that still has its migrated review schedule item (cron, review: true, the note of migration 1300), in one transaction: an active model-call handler at the first position (old review model, effective wake-up note as instructions, tools ['*'] = every tool of the core at run time, limits from the core budget, timeout 1800 s, match data.schedule.id == the item), the schedule item loses review: true (the source review never reaches handlers) and keeps its cron, and a pipeline version with author migration. A second start makes nothing. Limitation: the reasoning effort of the old review model is lost (the allowlist entry and the notice have none). If the handler fails or declines, the schedule invocation goes to the fallback with the reason. Test: test_handlers.py::test_the_old_review_model_takes_over_its_review_schedule (old-shaped database, migrations, app start, schedule fire runs on the old review model). New option tools ['*'] on model actions: test_a_handler_with_all_tools_gets_every_tool_of_the_core.
+
+Validation: mise run check passed on b7218b2 with task-51.1 (0362019) merged: ruff, mypy (264 files), app tests 2110 passed / 4 skipped (root-only sandbox), integration 43 + 10 passed, frontend 339 passed. Evidence per AC: AC1 test_handlers.py (answer with turn row, provider_calls purpose handler, rule_stats cost; decline and failure pass on; decision handler with own model; result schema; skills). AC2 test_tool_executor.py new out-of-scope cases for self.change_pipeline, self.ask_model, self.decide and model/decision specs (no call reaches HA, a store or the fake model caller), test_handlers.py change_pipeline atomicity and ask/decide. AC3 test_handlers.py backtest and shadow of model and decision handlers (dry-run writes stopped, live=false skipped); rule handler backtest/shadow tests stay green. AC4 docs/design.md 7.4, 10, 10.10, 14; docs/api.md; app/README.md; mise run check passes. Review loop end to end: test_an_agent_rebuilds_its_review_on_a_stronger_model; handover: test_the_old_review_model_takes_over_its_review_schedule.
+
+Proposed follow-ups (not created): scheduler could defer instead of skip a schedule run inside scheduling.min_interval_seconds; keep the reasoning effort of allowlist models; async skill check in the manage item tools; record and replay model-handler answers for cheap backtests; UI for handler types (51.6); guardrail enforcement (51.4).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Added handler types to the agent-owned pipeline as action types of the versioned handler record: model-call handlers (model action: own allowed model, instructions, skills, tools or ['*'], include, limits; the model answers or declines through output tools) and decision-model handlers (decision action with its own allowed model). Model calls run through pipeline/models.py with the agent scope, count towards the agent budget (purpose handler) and appear in the trace as a turn row named by the chain step. New self tools: self.change_pipeline (several handler changes as one atomic pipeline version), self.ask_model and self.decide, with allowlist checks before any call. Backtests and shadow runs work for every handler type on a dry-run context. An agent can rebuild a periodic review on a stronger model (schedule + model-call handler; recipe in design section 14), and at the first start after the upgrade the app hands each old review model over to a scheduled model-call handler. Verified with mise run check (all suites pass) and tests in test_handlers.py and test_tool_executor.py.
+<!-- SECTION:FINAL_SUMMARY:END -->
