@@ -30,7 +30,7 @@ import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from hagent_app.agents.pipeline import (
@@ -38,12 +38,15 @@ from hagent_app.agents.pipeline import (
     PipelineConfig,
     PipelineSettings,
     RuleHandler,
+    config_errors,
 )
 from hagent_app.tools.stores import StoreError
 
 change_author: ContextVar[str] = ContextVar("pipeline_change_author", default="agent")
 
 MAX_REASON = 500
+# The window of guardrails.max_pipeline_changes_per_day (task-51.4).
+CHANGE_WINDOW = timedelta(hours=24)
 
 
 class PipelineError(StoreError):
@@ -113,6 +116,8 @@ def record(
     )
     if new == config:
         return None
+    if is_agent_author(author):
+        _check_change_limit(conn, agent_id)
     number = version + 1
     conn.execute(
         "INSERT INTO pipeline_versions (agent_id, version, config, reason, author,"
@@ -222,15 +227,20 @@ def diff(old: PipelineConfig, new: PipelineConfig) -> dict[str, Any]:
     }
 
 
-def rollback(
+def rollback(  # noqa: PLR0913 - keyword-only options
     conn: sqlite3.Connection,
     agent_id: str,
     version: int,
     *,
     reason: str,
     author: str,
+    settings: PipelineSettings | None = None,
 ) -> dict[str, Any]:
     """Make the content of an older version current again. Raise ``PipelineError``.
+
+    ``settings`` replaces the settings of the target version. The automatic
+    rollback uses it to leave out a setting that the current core forbids
+    (task-51.4). The caller checks the core (``check_core``).
 
     Each rule of the target version gets back its position, current version
     and state, and a deleted rule comes back. A rule that the target
@@ -277,6 +287,8 @@ def rollback(
     text = f"rollback to version {version}"
     if reason.strip():
         text += f": {reason.strip()}"
+    if settings is not None:
+        target = target.model_copy(update={"settings": settings})
     new_number = record(
         conn, agent_id, reason=text, author=author, settings=target.settings
     )
@@ -300,14 +312,59 @@ def change_settings(
     return record(conn, agent_id, reason=reason, author=author, settings=settings)
 
 
-def changes_since(conn: sqlite3.Connection, agent_id: str, since: str) -> int:
-    """The number of versions that the agent itself made since ``since``.
+def is_agent_author(author: str) -> bool:
+    """True for a change by an agent: ``agent`` or ``agent:<ID>``."""
+    return author == "agent" or author.startswith("agent:")
 
-    Task-51.4 uses it for the limit on pipeline changes per day.
+
+def changes_since(conn: sqlite3.Connection, agent_id: str, since: str) -> int:
+    """The number of versions that agents made since ``since``.
+
+    An agent makes a version through the ``self`` tools (author ``agent``)
+    or through the ``manage`` tools of another agent (``agent:<ID>``).
+    Versions of the user, the app and the migration do not count.
     """
     row = conn.execute(
         "SELECT COUNT(*) FROM pipeline_versions WHERE agent_id = ?"
-        " AND author = 'agent' AND created_at >= ?",
+        " AND (author = 'agent' OR author LIKE 'agent:%') AND created_at >= ?",
         (agent_id, since),
     ).fetchone()
     return int(row[0])
+
+
+def _check_change_limit(conn: sqlite3.Connection, agent_id: str) -> None:
+    """Refuse a change past ``guardrails.max_pipeline_changes_per_day``.
+
+    "Per day" is the last 24 hours (a rolling window), so that the limit
+    does not depend on the time zone. Raise ``PipelineError``
+    (``change_limit``). The caller's transaction then undoes the change.
+    """
+    from hagent_app.agents.store import find_agent  # noqa: PLC0415 - import cycle
+
+    agent = find_agent(conn, agent_id)
+    if agent is None:
+        return
+    limit = agent.definition.guardrails.max_pipeline_changes_per_day
+    since = (datetime.now(UTC) - CHANGE_WINDOW).isoformat()
+    made = changes_since(conn, agent_id, since)
+    if made >= limit:
+        raise PipelineError(
+            "change_limit",
+            f"guardrail max_pipeline_changes_per_day: agents made {made} "
+            f"pipeline changes in the last 24 hours; the core allows {limit}",
+        )
+
+
+def check_core(conn: sqlite3.Connection, agent_id: str, config: PipelineConfig) -> None:
+    """Refuse a configuration that the current core forbids (``not_allowed``)."""
+    from hagent_app.agents.store import find_agent  # noqa: PLC0415 - import cycle
+
+    agent = find_agent(conn, agent_id)
+    if agent is None:
+        raise PipelineError("agent_not_found", "the agent does not exist")
+    errors = config_errors(agent.definition, config)
+    if errors:
+        raise PipelineError(
+            "not_allowed",
+            "the current core forbids this version: " + "; ".join(errors),
+        )

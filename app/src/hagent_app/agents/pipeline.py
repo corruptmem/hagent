@@ -82,11 +82,37 @@ def settings_errors(
     A model of a handler must be in the model allowlist of the core
     (design section 7.1). The fallback model is always allowed.
     """
+    from hagent_app.guardrails.runtime import model_allowed  # noqa: PLC0415 - cycle
+
     errors: list[str] = []
     ref = settings.decision_model
-    if ref is not None and not definition.guardrails.allows(ref.provider, ref.model):
+    if ref is not None and not model_allowed(definition, ref.provider, ref.model):
         errors.append(
             f"decision_model: {ref.provider}/{ref.model} is not in the model "
             "allowlist of the core (guardrails.models)"
         )
     return errors
+
+
+def config_errors(definition: AgentDefinition, config: PipelineConfig) -> list[str]:
+    """The guardrail errors of a whole pipeline configuration against the core.
+
+    A rollback checks its target with it, so that a rollback never restores
+    a model that the current core forbids (task-51.4). A handler type with
+    its own model adds its check here.
+    """
+    return settings_errors(definition, config.settings)
+
+
+def allowed_settings(
+    definition: AgentDefinition, settings: PipelineSettings
+) -> tuple[PipelineSettings, list[str]]:
+    """The settings without each model that the core forbids, and the errors.
+
+    The automatic rollback uses it: it restores an older version, but never
+    a model that the current core forbids (task-51.4).
+    """
+    errors = settings_errors(definition, settings)
+    if not errors:
+        return settings, []
+    return settings.model_copy(update={"decision_model": None}), errors

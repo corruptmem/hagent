@@ -40,6 +40,9 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 
+# A module import, not a name import: guardrails.runtime imports the
+# providers package, which imports this module (an import cycle).
+from hagent_app.guardrails import runtime as guardrails_runtime
 from hagent_app.providers.cache import CacheUse
 from hagent_app.providers.config import KeySource, ProvidersConfig, redact
 from hagent_app.providers.errors import BudgetExceededError, PriceUnknownError
@@ -293,7 +296,20 @@ class Meter:
     async def call(
         self, spec: CallSpec, estimate: TokenUsage
     ) -> AsyncIterator[MeteredCall]:
-        """Reserve, run the block, then record the call. See the module docstring."""
+        """Reserve, run the block, then record the call. See the module docstring.
+
+        Inside the handler stage, the guardrails of the core check the call
+        first (``guardrails/runtime.py``). A refused call raises
+        ``GuardrailError`` before the reservation and leaves no record.
+        """
+        guardrails_runtime.check_call(
+            spec.call_type,
+            spec.provider,
+            spec.model,
+            price_provider=spec.price_provider,
+            estimate=estimate,
+            prices=self.prices,
+        )
         amount, priced = self.estimate(spec, estimate)
         reservation = await self.reserve(spec, amount, priced)
         call = MeteredCall(

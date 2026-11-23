@@ -116,10 +116,17 @@ class PipelineService:
     async def rollback(
         self, agent_id: str, version: int, *, reason: str, author: str
     ) -> dict[str, Any]:
-        """Make an older version current again (``store.rollback``)."""
+        """Make an older version current again (``store.rollback``).
+
+        The target must pass the guardrails of the current core: a rollback
+        never restores a model that the core no longer allows (task-51.4).
+        """
 
         def run(conn: Any) -> dict[str, Any]:
             with transaction(conn):
+                target = store.config_of(conn, agent_id, version)
+                if target is not None:
+                    store.check_core(conn, agent_id, target)
                 return store.rollback(
                     conn, agent_id, version, reason=reason, author=author
                 )

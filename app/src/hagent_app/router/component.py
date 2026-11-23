@@ -40,6 +40,7 @@ from hagent_app.agents import Agent, AgentDefinition, AgentReader
 from hagent_app.agents.models import AgentNotFoundError, DefinitionInvalidError
 from hagent_app.agents.prompts import PromptSettings, effective_prompt
 from hagent_app.agents.service import DefinitionCheck
+from hagent_app.guardrails.runtime import guarded
 from hagent_app.http.errors import ApiError
 from hagent_app.providers.meter import current_invocation
 from hagent_app.providers.prices import from_pusd
@@ -116,6 +117,28 @@ def _agent_refusal(agent: Agent, request: InvocationRequest) -> tuple[str, str] 
 
 type Mode = Literal["queued", "single", "restart", "parallel"]
 type ResultListener = Callable[[InvocationResult], None]
+
+
+class FallbackNotices(Protocol):
+    """Notices that the app gives the next fallback turn of an agent.
+
+    The router puts ``pending`` into the turn data under ``key``. After a
+    turn that ran (not a dry run, not failed), it calls ``delivered``.
+    """
+
+    key: str
+
+    async def pending(self, agent_id: str) -> list[dict[str, Any]]:
+        """The notices that wait for the agent."""
+        ...
+
+    async def delivered(
+        self, agent_id: str, notices: list[dict[str, Any]], invocation_id: str
+    ) -> None:
+        """Record that the fallback turn of ``invocation_id`` got them."""
+        ...
+
+
 type ActivityListener = Callable[[str, int], None]
 
 # Stop reasons of an agent turn -> fallback reasons (design section 9.7).
@@ -258,6 +281,9 @@ class RouterComponent:
         # The outside check of a definition save (task-29: the cache
         # lifetime). A test invocation with a draft runs it too.
         self.definition_check: DefinitionCheck | None = None
+        # The notices for the next fallback turn (task-51.4: the automatic
+        # pipeline rollback), or None.
+        self.fallback_notices: FallbackNotices | None = None
         self._ctx: AppContext | None = None
         self._reader: AgentReader | None = None
         self._config = RouterConfig()
@@ -676,9 +702,12 @@ class RouterComponent:
         outcome: RuleOutcome | None = None
         if request.source not in NO_RULE_SOURCES:
             try:
-                outcome = await self.rules.try_rules(
-                    RuleRequest(job.id, agent, request, inputs)
-                )
+                # The guardrails of the core check each model call of the
+                # handlers (task-51.4). The fallback turn runs without them.
+                with guarded(agent.id, agent.definition):
+                    outcome = await self.rules.try_rules(
+                        RuleRequest(job.id, agent, request, inputs)
+                    )
             except Exception:
                 _LOG.exception("the rule stage failed for invocation %s", job.id)
                 outcome = RuleOutcome(answered=False, reason="rule_error")
@@ -701,12 +730,17 @@ class RouterComponent:
         rule_detail = outcome.detail if outcome else None
         data = self._turn_data(agent, request)
         unanswered = [
-            step for step in job.chain if step["outcome"] in {"declined", "failed"}
+            step
+            for step in job.chain
+            if step["outcome"] in {"declined", "failed", "skipped"}
         ]
         if unanswered:
             # The fallback receives the reason of each handler that declined
             # or failed (ADR 2026-11-22).
             data["handlers"] = unanswered
+        notices = await self._notices(agent.id, job)
+        if notices and self.fallback_notices is not None:
+            data[self.fallback_notices.key] = notices
         try:
             turn = await self._turns.run_turn(
                 agent,
@@ -738,6 +772,8 @@ class RouterComponent:
             )
         job.turn = turn
         self._turn_finished(job, turn)
+        if turn.ok and notices:
+            await self._notices_delivered(agent.id, notices, job.id)
         if turn.ok:
             return await self._finish(
                 self._result(
@@ -761,6 +797,25 @@ class RouterComponent:
             rule_version=rule_version,
             rule_detail=rule_detail,
         )
+
+    async def _notices(self, agent_id: str, job: _Job) -> list[dict[str, Any]]:
+        """The pending notices for the fallback turn. None for a dry run."""
+        if self.fallback_notices is None or job.dry_run:
+            return []
+        try:
+            return await self.fallback_notices.pending(agent_id)
+        except Exception:
+            _LOG.exception("cannot read the fallback notices of %s", agent_id)
+            return []
+
+    async def _notices_delivered(
+        self, agent_id: str, notices: list[dict[str, Any]], invocation_id: str
+    ) -> None:
+        assert self.fallback_notices is not None  # noqa: S101 - notices came from it
+        try:
+            await self.fallback_notices.delivered(agent_id, notices, invocation_id)
+        except Exception:
+            _LOG.exception("cannot mark the fallback notices of %s", agent_id)
 
     def _turn_finished(self, job: _Job, turn: TurnResult | None) -> None:
         """Tell the rule stage that the agent turn ended (design 10.9).

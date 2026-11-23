@@ -41,6 +41,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from hagent_app.agents import Agent
+from hagent_app.guardrails.runtime import GuardrailError, model_allowed
 from hagent_app.providers.decisions import (
     ChoiceAnswer,
     ChoiceQuestion,
@@ -272,7 +273,11 @@ class RuleEngine:
         chain: list[HandlerStep] = []
         last: RuleOutcome | None = None
         run = _Run(request, engine, ctx, executor)
+        depth = agent.definition.guardrails.max_chain_depth
         for rule in rules:
+            if sum(step.outcome != "no_match" for step in chain) >= depth:
+                chain.append(_depth_step(rule, depth))
+                break
             try:
                 spec = RuleSpec.model_validate(rule.spec)
                 matched = is_true(await engine.render_value(spec.match, variables))
@@ -510,7 +515,7 @@ class RuleEngine:
         if ref is None:
             msg = "the pipeline has no decision model (settings.decision_model)"
             raise RuleFailure(msg)
-        if not agent.definition.guardrails.allows(ref.provider, ref.model):
+        if not model_allowed(agent.definition, ref.provider, ref.model):
             msg = (
                 f"the decision model {ref.provider}/{ref.model} is not in the "
                 "model allowlist of the core"
@@ -537,6 +542,10 @@ class RuleEngine:
                 break
             except asyncio.CancelledError:
                 raise
+            except GuardrailError as err:
+                # A guardrail of the core refused the call: a rule failure
+                # with the reason, not a decline (task-51.4).
+                raise RuleFailure(str(err)) from err
             except Exception as err:
                 if attempt < self._retry.attempts and retryable(err):
                     await self._sleep(self._retry.delay(attempt))
@@ -548,6 +557,17 @@ class RuleEngine:
         return {
             q.name: answer_data(result.answers.get(q.name)) for q in action.questions
         }
+
+
+def _depth_step(rule: ActiveRule, depth: int) -> HandlerStep:
+    """The step of the first handler that the chain depth limit skips."""
+    return HandlerStep(
+        rule.id,
+        rule.version,
+        "skipped",
+        f"guardrail max_chain_depth: {depth} handlers ran; this handler and "
+        "the next ones did not run",
+    )
 
 
 def _step(outcome: RuleOutcome) -> HandlerStep:

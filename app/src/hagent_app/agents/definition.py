@@ -540,7 +540,8 @@ class AllowedModel(_Model):
     """One model that the pipeline of the agent may use (a guardrail).
 
     The price limits are in USD for one million tokens. ``None`` sets no
-    limit. Task-51.4 enforces them at runtime.
+    limit. ``guardrails/runtime.py`` enforces them for each handler model
+    call. A limit on a model with no known price refuses the call.
     """
 
     provider: Literal["openai", "openrouter"]
@@ -559,6 +560,40 @@ def _distinct_models(
     return values
 
 
+class RollbackLimits(_Model):
+    """The limits of the automatic pipeline rollback (task-51.4).
+
+    After an agent changes its pipeline, the app compares the invocations
+    of the changed pipeline with the invocations before the change. It
+    counts only invocations that pass the handler stage (not chat, Assist,
+    reviews, wake-ups, tests or dry runs). When a rate rises past its limit,
+    the app makes the last good pipeline version current again and tells
+    the fallback the reason in its next invocation.
+
+    - ``enabled``: false turns the automatic rollback off.
+    - ``window_seconds``: how long the app watches a change. A change that
+      passes this time with no rollback is a good version.
+    - ``min_invocations``: the fewest invocations after the change, and
+      before it, that the comparison needs.
+    - ``max_failure_rate_increase``: the largest rise in the share of
+      invocations with a failed handler or a failed result (0 to 1).
+    - ``max_fallback_rate_increase``: the largest rise in the share of
+      invocations that go to the fallback (0 to 1).
+    - ``max_cost_ratio``: the largest ratio of the mean cost per invocation
+      after the change to the mean cost before it.
+    - ``min_cost_increase_usd``: a cost rise smaller than this, per
+      invocation, never causes a rollback.
+    """
+
+    enabled: bool = True
+    window_seconds: int = Field(default=86_400, ge=600, le=30 * 86_400)
+    min_invocations: int = Field(default=10, ge=1, le=1000)
+    max_failure_rate_increase: float = Field(default=0.2, ge=0, le=1)
+    max_fallback_rate_increase: float = Field(default=0.3, ge=0, le=1)
+    max_cost_ratio: float = Field(default=2.0, ge=1, le=100)
+    min_cost_increase_usd: float = Field(default=0.001, ge=0, le=10)
+
+
 class Guardrails(_Model):
     """The limits of the core that the agent cannot change (design 7.1).
 
@@ -572,8 +607,10 @@ class Guardrails(_Model):
       agent makes in one day.
     - ``sub_agent_depth``: the nesting depth of sub-agents. 0 means that
       the agent cannot create sub-agents.
+    - ``rollback``: the limits of the automatic pipeline rollback.
 
-    The schema checks the values. Task-51.4 enforces the limits.
+    The app enforces the limits outside the agent (task-51.4,
+    ``guardrails/``). Task-51.5 enforces ``sub_agent_depth``.
     """
 
     models: Annotated[
@@ -583,6 +620,7 @@ class Guardrails(_Model):
     max_model_calls: int = Field(default=10, ge=0, le=200)
     max_pipeline_changes_per_day: int = Field(default=50, ge=0, le=1000)
     sub_agent_depth: int = Field(default=0, ge=0, le=3)
+    rollback: RollbackLimits = RollbackLimits()
 
     def allows(self, provider: str, model: str) -> bool:
         """True if the allowlist names the model."""

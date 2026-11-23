@@ -45,6 +45,7 @@ from pydantic import ValidationError
 from hagent_app.agents import Agent
 from hagent_app.backtest.records import item_key, request_key
 from hagent_app.backtest.store import Case
+from hagent_app.guardrails.runtime import GuardrailError, guarded, model_allowed
 from hagent_app.ha import State
 from hagent_app.providers.decisions import (
     DecisionClient,
@@ -572,7 +573,7 @@ class DryRunEvaluator:
         if ref is None:
             msg = "the pipeline has no decision model (settings.decision_model)"
             raise RuleFailure(msg)
-        if not agent.definition.guardrails.allows(ref.provider, ref.model):
+        if not model_allowed(agent.definition, ref.provider, ref.model):
             msg = (
                 f"the decision model {ref.provider}/{ref.model} is not in the "
                 "model allowlist of the core"
@@ -600,7 +601,13 @@ class DryRunEvaluator:
             msg = "no recorded decision, and the live limit is reached"
             raise SkipCase(msg)
         case.decision = "live"
-        result = await self._decisions().decide(request, agent_id=agent.id)
+        # The allowlist and the price limits of the core hold for backtests
+        # and shadow runs too. They have no invocation to count calls for.
+        try:
+            with guarded(agent.id, agent.definition, count_calls=False):
+                result = await self._decisions().decide(request, agent_id=agent.id)
+        except GuardrailError as err:
+            raise RuleFailure(str(err)) from err
         return {
             q.name: answer_data(result.answers.get(q.name)) for q in action.questions
         }

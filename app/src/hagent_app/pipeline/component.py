@@ -29,6 +29,7 @@ _STATUS = {
     "missing_rule": 409,
     "agent_not_found": 404,
     "not_allowed": 422,
+    "change_limit": 429,
     "invalid_settings": 422,
     "unavailable": 503,
 }

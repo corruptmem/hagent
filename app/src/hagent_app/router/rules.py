@@ -35,7 +35,9 @@ class RuleRequest:
     inputs: Mapping[str, Any] = field(default_factory=dict)
 
 
-type StepOutcome = Literal["answered", "declined", "failed", "no_match"]
+# ``skipped``: the handler did not run, because the chain reached the
+# max_chain_depth guardrail of the core (task-51.4).
+type StepOutcome = Literal["answered", "declined", "failed", "no_match", "skipped"]
 
 
 @dataclass(frozen=True, slots=True)
