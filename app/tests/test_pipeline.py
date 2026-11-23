@@ -337,3 +337,33 @@ async def test_the_wired_router_runs_the_handler_chain(env: Env) -> None:
     assert row["handler_chain"][0]["reason"] == "the action declined"
     snapshot = await env.agents.get(agent.id)
     assert row["pipeline_version"] == snapshot.pipeline_version
+
+
+async def test_a_rollback_refuses_settings_that_the_core_now_forbids(
+    env: Env,
+) -> None:
+    """Review fix: the core narrowed its allowlist after the old version."""
+    agent = await env.agent(guardrails__models=[DECISION])
+    await env.ok(
+        agent,
+        "self.set_pipeline_settings",
+        {"decision_model": DECISION, "reason": "decision rules"},
+    )
+    await env.ok(
+        agent, "self.set_pipeline_settings", {"decision_model": None, "reason": "off"}
+    )
+    snapshot = await env.agents.get(agent.id)
+    data = snapshot.definition.to_data()
+    data["guardrails"]["models"] = []
+    await env.agents.update(agent.id, AgentDefinition.from_json(json.dumps(data)))
+    refused = await env.call(
+        agent, "self.rollback_pipeline", {"version": 1, "reason": "back"}
+    )
+    assert refused.error_code == "not_allowed"
+    status, body = await env.api(
+        "POST", f"/api/agents/{agent.id}/pipeline/versions/1/rollback"
+    )
+    assert (status, body["error"]["code"]) == (422, "not_allowed")
+    current = await env.ok(agent, "self.get_pipeline", {})
+    assert current["version"] == 2
+    assert current["config"]["settings"]["decision_model"] is None

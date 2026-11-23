@@ -5,7 +5,7 @@
   in a background task (``rollback.evaluate``).
 - It gives the router the pending rollback notices for the next fallback
   turn (``FallbackNotices``), under the turn data key
-  ``pipeline_rollbacks``.
+  ``_pipeline.rollbacks``.
 - It serves ``GET /api/agents/{id}/pipeline/rollbacks``: the audit records
   (``docs/api.md``).
 
@@ -50,7 +50,7 @@ class GuardrailsComponent:
     """Runs the automatic rollback and serves its audit records."""
 
     name = "guardrails"
-    key = "pipeline_rollbacks"
+    key = "rollbacks"
 
     def __init__(
         self,

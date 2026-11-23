@@ -353,11 +353,20 @@ def inherited_core_settings(definition: AgentDefinition) -> frozenset[str]:
 
     The ADR rule is that the agent cannot widen a guardrail. The settings
     that set a limit of the agent are the installation budget, the sandbox
-    ceiling, and the default agent budget when the definition sets no
-    budget of its own. Other settings (prompts, cache, quotas) widen no
-    limit, and a person approves each ``manage`` change by default.
+    ceiling, the price overrides (the cost that budgets count), the
+    approval settings (who approves held calls), and the default agent
+    budget when the definition sets no budget of its own. Other settings
+    (prompts, cache, quotas) widen no limit, and a person approves each
+    ``manage`` change by default.
     """
-    names = {"installation_daily_budget_usd", "sandbox_limits"}
+    names = {
+        "installation_daily_budget_usd",
+        "sandbox_limits",
+        # Lower prices let every budget buy more; other approvers can let
+        # held calls of the agent through.
+        "price_overrides",
+        "approvals",
+    }
     if definition.budget.daily_usd is None:
         names.add("agent_daily_budget_usd")
     return frozenset(names)

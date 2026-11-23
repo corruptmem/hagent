@@ -15,7 +15,7 @@ from aiohttp import web
 from hagent_app.backtest import store
 from hagent_app.backtest.runner import BacktestError, BacktestOptions
 from hagent_app.http.errors import ApiError, read_json
-from hagent_app.pipeline import store as pipeline
+from hagent_app.pipeline.author import authored
 from hagent_app.rules.templates import TemplateError, check_template
 from hagent_app.tools.stores import StoreError
 
@@ -158,7 +158,7 @@ class RulesApi:
         assert component.rules is not None  # noqa: S101 - set when running
         rule_id = request.match_info["rule_id"]
         try:
-            with pipeline.authored("user"):
+            with authored("user"):
                 result = await component.rules.store.rollback(
                     agent.id, rule_id, version
                 )
@@ -193,7 +193,7 @@ class RulesApi:
         component = self._component()
         assert component.rules is not None  # noqa: S101 - set when running
         try:
-            with pipeline.authored("user"):
+            with authored("user"):
                 await component.rules.store.set_state(agent.id, rule_id, state)
         except StoreError as err:
             if err.code == "too_many_shadow_rules":
@@ -213,7 +213,7 @@ class RulesApi:
         component = self._component()
         assert component.rules is not None  # noqa: S101 - set when running
         try:
-            with pipeline.authored("user"):
+            with authored("user"):
                 await component.rules.store.delete(agent.id, "rule", rule_id)
         except StoreError as err:
             raise ApiError(404, "rule_not_found", err.message) from err

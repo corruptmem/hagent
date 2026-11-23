@@ -389,22 +389,22 @@ async def test_the_next_fallback_turn_gets_the_reason_once(running: Running) -> 
     # A dry run does not get the notice.
     dry = await running.router.test(agent.id, text="x")
     assert dry.result.path == "agent_turn"
-    assert "pipeline_rollbacks" not in running.turns.data[-1]
+    assert "rollbacks" not in running.turns.data[-1].get("_pipeline", {})
     # A failed turn gets it, but does not use it up.
     running.turns.ok = False
     await running.router.invoke(InvocationRequest(agent.id, "invoke", text="x"))
-    assert running.turns.data[-1]["pipeline_rollbacks"][0]["id"] == record["id"]
+    assert running.turns.data[-1]["_pipeline"]["rollbacks"][0]["id"] == record["id"]
     running.turns.ok = True
     result = await running.router.invoke(
         InvocationRequest(agent.id, "invoke", text="x")
     )
-    [notice] = running.turns.data[-1]["pipeline_rollbacks"]
+    [notice] = running.turns.data[-1]["_pipeline"]["rollbacks"]
     assert notice["reason"] == record["reason"]
     assert (notice["target_version"], notice["new_version"]) == (1, 4)
     [row] = await env.rows(agent)
     assert row["notified_invocation"] == result.invocation_id
     await running.router.invoke(InvocationRequest(agent.id, "invoke", text="x"))
-    assert "pipeline_rollbacks" not in running.turns.data[-1]
+    assert "rollbacks" not in running.turns.data[-1].get("_pipeline", {})
 
 
 async def test_a_router_result_starts_the_detection(running: Running) -> None:

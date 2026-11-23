@@ -755,6 +755,33 @@ async def test_a_refused_invocation_is_recorded(home: FakeHA, tmp_path: Path) ->
 # ------------------------------------------------------------- AC 6
 
 
+async def test_a_bad_schedule_item_never_stops_the_others(
+    home: FakeHA, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Review fix: an item whose trigger fails is skipped and logged."""
+    async with scheduler_env(home, tmp_path) as env:
+        agent = await env.agent(**READ_HALL)
+        good = await env.create(
+            agent, "schedule", {"type": "cron", "cron": "0 4 * * *"}
+        )
+
+        def plant(conn: Any) -> None:
+            sched_store.insert_item(
+                conn,
+                agent_id=agent.id,
+                kind="schedule",
+                spec={"type": "cron", "cron": "*/60 * * * *", "review": True},
+                run_at=None,
+                limit=100,
+                now=datetime.now(UTC).isoformat(),
+            )
+
+        await env.ctx.db.run(plant)
+    async with scheduler_env(home, tmp_path) as env:
+        assert env.job(f"item:{good}") is not None
+        assert "its trigger fails" in caplog.text
+
+
 def _wake_due(env: Env, agent: Agent) -> datetime:
     job = env.job(f"wake:{agent.id}")
     assert job is not None

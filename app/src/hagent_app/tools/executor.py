@@ -30,6 +30,7 @@ for a denial or a tool error: it returns a ``ToolResult`` for the model.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
@@ -39,6 +40,7 @@ from pydantic import ValidationError
 
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.ha.client import HAError
+from hagent_app.pipeline.author import authored
 from hagent_app.tools.audit import AuditCall, AuditLog
 from hagent_app.tools.base import (
     Prepared,
@@ -65,6 +67,12 @@ from hagent_app.tools.stores import StoreError
 from hagent_app.tools.workspace_tools import WORKSPACE_TOOLS
 
 _LOG = logging.getLogger(__name__)
+
+
+def _author_of(tool: Tool) -> contextlib.AbstractContextManager[None]:
+    """The pipeline author of a tool run: ``agent`` for a self tool."""
+    return authored("agent") if tool.group == "self" else contextlib.nullcontext()
+
 
 ALL_TOOLS: tuple[Tool, ...] = (
     HA_TOOLS
@@ -222,7 +230,7 @@ class ToolExecutor:
             if tool.available(definition)
         ]
 
-    async def execute(  # noqa: PLR0911, PLR0912 - one linear pipeline
+    async def execute(  # noqa: PLR0911, PLR0912, PLR0915 - one linear pipeline
         self, ctx: ToolContext, name: str, arguments: Mapping[str, Any]
     ) -> ToolResult:
         """Run one tool call. Never raise for a denial or a tool error."""
@@ -315,7 +323,11 @@ class ToolExecutor:
                 )
 
         try:
-            data = await tool.run(ctx, self._env, prepared)
+            # A self tool changes the agent's own pipeline: the agent is the
+            # author of the pipeline version (task-51.1). Other callers keep
+            # their own author (the manage writer sets agent:<ID>).
+            with _author_of(tool):
+                data = await tool.run(ctx, self._env, prepared)
         except asyncio.CancelledError:
             # HA can have acted already. Record the end, then stop.
             await asyncio.shield(

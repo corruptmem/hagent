@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-22 23:42'
-updated_date: '2026-11-23 01:21'
+updated_date: '2026-11-23 01:54'
 labels:
   - feature
   - architecture
@@ -79,6 +79,12 @@ Merge of impl2 (8fad39e) brought task-51.2. Its SkillRef and skills field (max 2
 Validation: mise run check passes after the merge (ruff, mypy 260 files, app tests 2063 passed / 4 skipped, integration 43 + 10 passed, frontend 339 passed). Evidence per AC: AC1 test_agent_definition.py (core fields), test_agent_core.py (registry walk, own core refused). AC2 test_pipeline.py (versions with reason and author, diff, rollback via tools and API, states). AC3 test_rules.py (chain), test_router.py (fallback gets reasons, record), test_pipeline.py::test_the_wired_router_runs_the_handler_chain, test_scheduler.py wake-up tests. AC4 test_migration_1300.py. AC5 docs/design.md sections 3, 7 (incl. new 7.4), 9, 10, 12, 14, 16 and docs/api.md updated.
 
 Proposed follow-ups (not created): move tool_results, summary instructions and models.summary to pipeline settings; a pipeline change tool for handlers (51.3); runtime enforcement of all guardrails (51.4); UI for pipeline history and rollback (51.6); optional version history for schedules and subscriptions.
+
+Lead decision (option 2, 52c29a9): migration 1300 also gives each live agent with reviews on a cron schedule item with review: true at its old cadence. Mode cron keeps its expression. Mode flexible maps default_interval_seconds to cron: whole days -> 0 4 * * * or 0 4 */n * *; whole hours under a day -> 0 */n * * *; whole minutes under an hour -> */n * * * *; other values round. The scheduler has no interval schedule type, so every item is cron. The review turns get the wake-up note (the old prompt). test_migration_1300.py::test_the_old_review_loop_becomes_a_review_schedule covers both modes and checks that each spec passes CronScheduleSpec and cron_trigger.
+
+Review fixes, round 1 (3c9bf0d): a partial write ends the handler chain (PartialWriteError, RuleOutcome.stop); a rollback refuses settings that the current core forbids (not_allowed); manage.change_settings also refuses price_overrides and approvals; stub tools self.get_next_review and self.set_next_review answer tool_removed for agents whose instructions name them; an unused review model is named in the pipeline version 1 reason and logged once (app_info notice).
+Review fixes, round 2 (41453af): migration 1300 rounds a flexible interval and moves up a unit at 60 min or 24 h (tests for 3590 and 85000 s), and the approximation is documented. SchedulerComponent._wanted skips and logs an item whose trigger fails (test). The review-model notice appears only when the review model differed from the chat model, and names the hand-over to 51.3. RuleStore.active_set reads the rules, the pipeline version and the settings at once; the decision model comes from that read, and invocations record that version (RuleOutcome.rules_version). The fallback and summary models are implicitly allowed (AgentDefinition.allows_model). Handler reasons go to data._pipeline.handlers, redacted, and the key is reserved. change_author defaults to app; the executor sets agent for self tools (pipeline/author.py).
+Check: mise run check: lint, mypy, integration and frontend pass; app tests 2074 passed, 4 skipped, 1 failed. The failure was test_approvals.py::test_cancelled_turn_clears_and_ignores_later_accept, a timing test of the approval clear notification. It passed 3 of 3 alone, and its whole file passed 2 of 2. This task does not touch that code path.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

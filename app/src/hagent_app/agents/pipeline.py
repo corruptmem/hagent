@@ -80,13 +80,12 @@ def settings_errors(
     """The guardrail errors of pipeline settings against the core.
 
     A model of a handler must be in the model allowlist of the core
-    (design section 7.1). The fallback model is always allowed.
+    (design section 7.1). The fallback and summary models are always
+    allowed (``AgentDefinition.allows_model``).
     """
-    from hagent_app.guardrails.runtime import model_allowed  # noqa: PLC0415 - cycle
-
     errors: list[str] = []
     ref = settings.decision_model
-    if ref is not None and not model_allowed(definition, ref.provider, ref.model):
+    if ref is not None and not definition.allows_model(ref.provider, ref.model):
         errors.append(
             f"decision_model: {ref.provider}/{ref.model} is not in the model "
             "allowlist of the core (guardrails.models)"

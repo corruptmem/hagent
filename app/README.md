@@ -763,10 +763,12 @@ error codes are stable: `agent_not_found`, `agent_off`, `busy`,
 5. The rule stage runs the handler chain: the active rule handlers in
    order, until one answers. A handler that does not match, declines or
    fails passes the invocation on. Review, Assist, chat and test
-   invocations skip it.
+   invocations skip it. The router runs it under a guard of the core
+   (`guardrails/runtime.py`), and the chain stops at `max_chain_depth`.
 6. No handler answered: the router runs an agent turn (the fallback). The
-   turn data holds `handlers`: each step that declined or failed, with its
-   reason. If the turn returns no result, or cannot start, the router
+   turn data holds `_pipeline.handlers` (redacted): each step that
+   declined, failed or was skipped, with its reason, and
+   `_pipeline.rollbacks`: the pending automatic rollbacks (task-51.4). If the turn returns no result, or cannot start, the router
    applies `on_failure` of the definition (the response path stays
    `fallback`).
 7. The router sums the cost of the provider calls of the invocation, and
@@ -1165,13 +1167,37 @@ so an invocation keeps it to the end.
   changed. `RuleStore` calls it in the transaction of each rule write.
   `rollback` sets the rule tables back to an older version and records it.
 - `change_author` is a context variable with the author of a change. The
-  rule store reads it before `Database.run`. The `manage` writer sets
-  `agent:<ID>`, the rule routes set `user`, and the default is `agent`.
+  rule store reads it before `Database.run`. The tool executor sets
+  `agent` for each `self` tool, the `manage` writer sets `agent:<ID>`, the
+  rule routes set `user`, and the default is `app`.
 - `PipelineService` serves the tools (`ToolsComponent.pipeline`) and the
   routes of `PipelineComponent` (`api/agents/{id}/pipeline`). It checks
   the pipeline settings against the model allowlist of the live core in
   the write transaction.
 - `tools/pipeline_tools.py`: the `self` pipeline tools.
+- `record` refuses a version by an agent past
+  `guardrails.max_pipeline_changes_per_day` (the last 24 hours) with
+  `change_limit`. `check_core` refuses a rollback target that the current
+  core forbids.
+
+## Guardrails
+
+The `guardrails` package enforces the core outside the agent (task-51.4,
+design section 7.5).
+
+- `runtime.py`: `InvocationGuard` and the context variable
+  `current_guard`. The router sets a guard around the handler stage;
+  backtests set one that counts no calls. `Meter.call` calls
+  `check_call` before each reservation: a chat or decision call needs a
+  model that the core allows, a rate under its price limit, and a free
+  slot of `max_model_calls`. Else it raises `GuardrailError`, which the
+  retry policy never retries.
+- `rollback.py`: the detection on the `invocations` table, the revert
+  through `pipeline/store.rollback` (author `app`) and the audit rows of
+  `pipeline_rollbacks` (migration `1330`), which are also the notices.
+- `component.py`: `GuardrailsComponent`. A router result listener runs the
+  detection in a background task. It is the `fallback_notices` hook of
+  the router, and it serves `GET api/agents/{id}/pipeline/rollbacks`.
 
 ## Schedules and subscriptions
 
@@ -1431,6 +1457,7 @@ range of your area:
 | 0900–0999 | Approvals | task-16 |
 | 1000–1099 | Settings | task-20 |
 | 1300–1309 | Agent core and pipeline | task-51.1 |
+| 1330–1339 | Guardrails and automatic rollback | task-51.4 |
 
 The ranges do not set the merge order. Version 0100 can merge before version
 0002. The runner therefore applies every version that is not in the

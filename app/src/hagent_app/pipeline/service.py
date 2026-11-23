@@ -118,8 +118,11 @@ class PipelineService:
     ) -> dict[str, Any]:
         """Make an older version current again (``store.rollback``).
 
-        The target must pass the guardrails of the current core: a rollback
-        never restores a model that the core no longer allows (task-51.4).
+        The target version must pass the guardrails of the current core
+        (``store.check_core``): the core can have changed since that version
+        (for example a narrower model allowlist). A rollback never restores
+        a model that the core no longer allows. The check reads the core in
+        the write transaction. Raise ``PipelineError`` ``not_allowed``.
         """
 
         def run(conn: Any) -> dict[str, Any]:

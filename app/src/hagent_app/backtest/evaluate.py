@@ -45,7 +45,7 @@ from pydantic import ValidationError
 from hagent_app.agents import Agent
 from hagent_app.backtest.records import item_key, request_key
 from hagent_app.backtest.store import Case
-from hagent_app.guardrails.runtime import GuardrailError, guarded, model_allowed
+from hagent_app.guardrails.runtime import GuardrailError, guarded
 from hagent_app.ha import State
 from hagent_app.providers.decisions import (
     DecisionClient,
@@ -573,7 +573,7 @@ class DryRunEvaluator:
         if ref is None:
             msg = "the pipeline has no decision model (settings.decision_model)"
             raise RuleFailure(msg)
-        if not model_allowed(agent.definition, ref.provider, ref.model):
+        if not agent.definition.allows_model(ref.provider, ref.model):
             msg = (
                 f"the decision model {ref.provider}/{ref.model} is not in the "
                 "model allowlist of the core"

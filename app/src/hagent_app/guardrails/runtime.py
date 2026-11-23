@@ -67,13 +67,9 @@ def model_allowed(definition: AgentDefinition, provider: str, model: str) -> boo
 
     The fallback model and the summary model are always allowed. Other
     models must be in the allowlist of the core (``guardrails.models``).
+    ``AgentDefinition.allows_model`` holds the rule.
     """
-    key = (provider, model)
-    chat = definition.models.chat
-    summary = definition.models.summary_model
-    if key in {(chat.provider, chat.model), (summary.provider, summary.model)}:
-        return True
-    return definition.guardrails.allows(provider, model)
+    return definition.allows_model(provider, model)
 
 
 def allowlist_entry(

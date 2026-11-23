@@ -211,8 +211,9 @@ write to a definition. No agent can change its own core (ADR 2026-11-22):
 `manage.update_agent` and `manage.delete_agent` refuse the calling agent
 with `core_owned_by_user`. `manage.change_settings` refuses each setting
 that would widen a limit of the calling agent: the installation budget,
-the sandbox ceiling, and the default agent budget when the definition sets
-no budget of its own. An agent therefore cannot widen its own scope,
+the sandbox ceiling, the price overrides (the cost that budgets count),
+the approval settings (who approves held calls), and the default agent
+budget when the definition sets no budget of its own. An agent therefore cannot widen its own scope,
 outputs, store access, budget or other guardrails through any tool. An agent with the `manage` group can still
 change the definitions of other agents. The approval settings decide
 whether such a change waits for a person (section 8).
@@ -226,7 +227,7 @@ API keys. An agent with the `manage` group can change the other settings.
 |---|---|
 | Name and instructions | What the agent is for, in plain text. The instructions are the fallback instructions. |
 | Models | The fallback model (`models.chat`), and an optional low-cost model for compaction summaries. The summary model defaults to the fallback model. Each model has a provider and an optional reasoning effort (section 16). The decision model of rule handlers is a pipeline setting (section 7.4). |
-| Guardrails | The model allowlist: the models that handlers may use, each with optional input and output price limits. The fallback model and the summary model are always allowed. The recursion limits: the handler chain depth (default 10), the model calls of handlers in one invocation (default 10), the pipeline changes in one day (default 50), and the nesting depth of sub-agents (default 0). The limits of the automatic pipeline rollback. The app enforces them outside the agent (section 7.5). The budget, scopes and approval rules are guardrails too. |
+| Guardrails | The model allowlist: the models that handlers may use, each with optional input and output price limits. The fallback model and the summary model are always allowed, also as handler models. The recursion limits: the handler chain depth (default 10), the model calls of handlers in one invocation (default 10), the pipeline changes in one day (default 50), and the nesting depth of sub-agents (default 0). The limits of the automatic pipeline rollback. The app enforces them outside the agent (section 7.5). The budget, scopes and approval rules are guardrails too. |
 | Inputs | Entities or devices whose current values go into every invocation. |
 | Outputs | Entities that the agent may set. |
 | Result type | `none`, `text`, or `structured` with a JSON schema. |
@@ -418,7 +419,8 @@ version and state, and a deleted rule comes back. A rule that the target
 version does not hold is deleted; its versions and statistics stay, so a
 later rollback can bring it back. The settings come back too. A rollback
 never restores a model that the current core forbids: the app refuses a
-target version that breaks the current core (section 7.5).
+target version that breaks the current core, for example a decision model
+that the allowlist no longer holds (section 7.5).
 
 The agent reads, compares and rolls back its pipeline, and changes its
 settings, with the `self` pipeline tools. The user reads, compares and
@@ -478,7 +480,7 @@ The rollback makes the last good version current again, as a new version
 with the author `app`, in the same transaction as a new check. The app
 writes an audit record (table `pipeline_rollbacks`, migration 1330) with the
 reason and the rates. The next fallback turn that is not a dry run gets the
-reason in the caller data (`pipeline_rollbacks`). The app marks the notice
+reason in the caller data (`_pipeline.rollbacks`). The app marks the notice
 as delivered when that turn ends without failure. If the current core
 forbids a setting of the last good version, the rollback leaves it out and
 says so. If the version still breaks the core, the app records a blocked
@@ -817,12 +819,17 @@ The router handles each invocation in this sequence:
 4. It runs the **handler chain**: the active handlers of the pipeline, in
    the order that the agent set (section 7.4). A handler that does not
    match, declines or fails passes the invocation to the next handler. The
-   first handler that answers ends the chain (section 10).
+   first handler that answers ends the chain (section 10). A rule that
+   fails after it made a write also ends the chain: the next handler never
+   writes on top of a part of an answer. The fallback then gets the
+   invocation, and the reason names the writes that the rule made.
 5. If no handler answers, the fallback gets the invocation: the router
    starts an agent turn. The turn receives each handler that declined,
    failed or was skipped, with its reason, in the caller data
-   (`handlers`), and each pending automatic rollback
-   (`pipeline_rollbacks`, section 7.5). If the router
+   (`_pipeline.handlers`), and each pending automatic rollback
+   (`_pipeline.rollbacks`, section 7.5). The key is reserved: the router
+   removes a value that a caller sends. The reasons pass the
+   approval-secret redaction. If the router
    cannot run an agent turn, it returns the on-failure result (section
    9.7).
 6. It records the invocation, the path, the result, the cost, the version of
@@ -2188,7 +2195,13 @@ definition: reviews off gives no wake-up; mode `cron` gives a minimum
 wake-up of 86,400 seconds, whatever the cron expression was; mode
 `flexible` gives its maximum interval, which keeps the old guarantee of one
 review in each maximum interval; the review prompt becomes the wake-up
-note; the review model becomes an entry of the model allowlist. The table
+note; the review model becomes an entry of the model allowlist. Each live
+agent with reviews on also gets a cron schedule item with `review: true`
+at its old cadence: the cron expression of mode `cron`, or a cron
+expression for the default interval of mode `flexible`. A fallback that
+answers often never reaches its wake-up interval, so without this item it
+would lose its review turns. The migration makes the item, so it works
+without the `self` group. The agent owns it and can change or delete it. The table
 `review_next`, the flexible review mode and the tools
 `self.get_next_review` and `self.set_next_review` are gone.
 

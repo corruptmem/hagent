@@ -153,6 +153,8 @@ async def test_settings_that_feed_the_callers_core_are_refused(
         "agent_daily_budget_usd",
         "installation_daily_budget_usd",
         "sandbox_limits",
+        "price_overrides",
+        "approvals",
     }
     for name in sorted(names):
         result = await running.call(

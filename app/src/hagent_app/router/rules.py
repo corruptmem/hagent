@@ -82,6 +82,8 @@ class RuleOutcome:
     - ``detail``: the text of the decline reason or the error, for the
       invocation record.
     - ``chain``: each handler that the invocation passed, in order.
+    - ``stop``: true when the chain ended before the last handler because
+      a rule failed after it made writes. The fallback gets the invocation.
     """
 
     answered: bool
@@ -92,6 +94,7 @@ class RuleOutcome:
     reason: str | None = None
     detail: str | None = None
     chain: tuple[HandlerStep, ...] = ()
+    stop: bool = False
 
 
 NO_RULE_MATCHED = RuleOutcome(answered=False, reason="no_rule_matched")
