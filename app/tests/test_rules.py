@@ -36,7 +36,7 @@ from hagent_app.tools.scope import ScopeDeniedError
 from hagent_app.tools.stores import StoreError
 from hagent_app.turns.history import TurnHistory
 from helpers.fake_ha import FakeCommandError
-from helpers.tools import Harness, harness
+from helpers.tools import Harness, harness, set_decision_model
 from helpers.wait import wait_until
 
 READ_HALL = {"tools__ha": {"level": "read", "scope": {"entities": ["light.hall"]}}}
@@ -1061,3 +1061,58 @@ async def test_rule_writes_reach_the_own_write_observer(env: Env) -> None:
     assert [e[0] for e in observer.events] == ["started", "finished"]
     assert observer.events[0] == ("started", agent.id)
     assert observer.events[1][1] is not None
+
+
+async def test_the_stage_uses_one_pipeline_version_for_rules_and_model(
+    env: Env,
+) -> None:
+    """Review fix: the rules and the decision model come from the pipeline
+    version that the stage reads, also with a stale agent snapshot; the
+    outcome names that version."""
+    env.decisions.answers = {"cold": YesNoAnswer("cold", 0.9)}
+    stale = await env.agent(guardrails__models=[DECISION])
+    assert stale.pipeline.settings.decision_model is None
+    fresh = await set_decision_model(env.h.db, stale.id, DECISION)
+    await env.rule(
+        fresh,
+        action={
+            "type": "decision",
+            "questions": [{"type": "yes_no", "name": "cold", "text": "Cold?"}],
+        },
+        result="{{ 'heat' if output.cold.probability > 0.5 else 'off' }}",
+    )
+    current = await env.h.agents.get(stale.id)
+    outcome = await env.invoke(stale)
+    assert outcome.answered, outcome
+    assert outcome.result == "heat"
+    assert outcome.rules_version == current.pipeline_version
+    [request] = env.decisions.requests
+    assert request.model.model == "gpt-6-luna"
+
+
+async def test_the_fallback_model_needs_no_allowlist_entry(env: Env) -> None:
+    """The fallback and summary models are allowed for handlers too."""
+    agent = await env.agent(guardrails__models=[])
+    chat = agent.definition.models.chat
+    assert agent.definition.allows_model(chat.provider, chat.model)
+    assert not agent.definition.allows_model("openai", "gpt-6-luna")
+
+
+async def test_the_author_is_app_unless_a_tool_sets_it(env: Env) -> None:
+    """Review fix: a rule write outside a tool is by the app; a self tool
+    write is by the agent."""
+    agent = await env.agent()
+    await env.store.create(agent.id, "rule", rule_args()["spec"])
+    await env.rule(agent, activate=False)
+
+    def authors(conn: Any) -> list[str]:
+        return [
+            r[0]
+            for r in conn.execute(
+                "SELECT author FROM pipeline_versions WHERE agent_id = ?"
+                " ORDER BY version",
+                (agent.id,),
+            )
+        ]
+
+    assert await env.h.db.run(authors) == ["app", "agent"]

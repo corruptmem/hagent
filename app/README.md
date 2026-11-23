@@ -765,7 +765,7 @@ error codes are stable: `agent_not_found`, `agent_off`, `busy`,
    fails passes the invocation on. Review, Assist, chat and test
    invocations skip it.
 6. No handler answered: the router runs an agent turn (the fallback). The
-   turn data holds `handlers`: each step that declined or failed, with its
+   turn data holds `_pipeline.handlers` (redacted): each step that declined or failed, with its
    reason. If the turn returns no result, or cannot start, the router
    applies `on_failure` of the definition (the response path stays
    `fallback`).
@@ -1165,8 +1165,9 @@ so an invocation keeps it to the end.
   changed. `RuleStore` calls it in the transaction of each rule write.
   `rollback` sets the rule tables back to an older version and records it.
 - `change_author` is a context variable with the author of a change. The
-  rule store reads it before `Database.run`. The `manage` writer sets
-  `agent:<ID>`, the rule routes set `user`, and the default is `agent`.
+  rule store reads it before `Database.run`. The tool executor sets
+  `agent` for each `self` tool, the `manage` writer sets `agent:<ID>`, the
+  rule routes set `user`, and the default is `app`.
 - `PipelineService` serves the tools (`ToolsComponent.pipeline`) and the
   routes of `PipelineComponent` (`api/agents/{id}/pipeline`). It checks
   the pipeline settings against the model allowlist of the live core in

@@ -77,6 +77,9 @@ if TYPE_CHECKING:
 
 _LOG = logging.getLogger(__name__)
 
+# The reserved key of the turn data for the handler chain (task-51.1).
+PIPELINE_KEY = "_pipeline"
+
 
 def _router_config(config: Config) -> RouterConfig:
     """The ``router`` options. Ignore an option that an earlier version had."""
@@ -168,6 +171,8 @@ class _Job:
     follow_up: bool = False
     # The handler chain of the invocation (``HandlerStep.to_data``).
     chain: tuple[dict[str, Any], ...] = ()
+    # The pipeline version that the rule stage read, if it ran.
+    pipeline_version: int | None = None
 
 
 @dataclass(eq=False, slots=True)
@@ -683,6 +688,8 @@ class RouterComponent:
                 _LOG.exception("the rule stage failed for invocation %s", job.id)
                 outcome = RuleOutcome(answered=False, reason="rule_error")
             job.chain = tuple(step.to_data() for step in outcome.chain)
+            # The pipeline version that the stage read with the rules.
+            job.pipeline_version = outcome.rules_version
             if outcome.answered:
                 return await self._finish(
                     self._result(
@@ -700,13 +707,20 @@ class RouterComponent:
         # Why the rule declined or failed, for the trace (design 10.4).
         rule_detail = outcome.detail if outcome else None
         data = self._turn_data(agent, request)
+        # The fallback receives the reason of each handler that declined or
+        # failed (ADR 2026-11-22), under the reserved key ``_pipeline``. A
+        # caller cannot supply that key. A reason can quote rule output, so
+        # it passes the approval-secret redaction first.
+        from hagent_app.scheduler.redact import redact  # noqa: PLC0415 - cycle
+
+        data.pop(PIPELINE_KEY, None)
         unanswered = [
-            step for step in job.chain if step["outcome"] in {"declined", "failed"}
+            redact(step)
+            for step in job.chain
+            if step["outcome"] in {"declined", "failed"}
         ]
         if unanswered:
-            # The fallback receives the reason of each handler that declined
-            # or failed (ADR 2026-11-22).
-            data["handlers"] = unanswered
+            data[PIPELINE_KEY] = {"handlers": unanswered}
         try:
             turn = await self._turns.run_turn(
                 agent,
@@ -850,7 +864,11 @@ class RouterComponent:
             status=status,
             agent_version=None if agent is None else agent.version,
             dry_run=job.dry_run,
-            pipeline_version=None if agent is None else agent.pipeline_version,
+            pipeline_version=(
+                job.pipeline_version
+                if job.pipeline_version is not None
+                else (None if agent is None else agent.pipeline_version)
+            ),
             handler_chain=job.chain,
             **fields,
         )

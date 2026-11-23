@@ -41,6 +41,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from hagent_app.agents import Agent
+from hagent_app.agents.pipeline import PipelineSettings
 from hagent_app.providers.decisions import (
     ChoiceAnswer,
     ChoiceQuestion,
@@ -222,6 +223,8 @@ class _Run:
     engine: TemplateEngine
     ctx: ToolContext
     executor: ToolExecutor
+    # The pipeline settings of the version that the stage read.
+    settings: PipelineSettings
 
 
 @dataclass(frozen=True, slots=True)
@@ -269,9 +272,10 @@ class RuleEngine:
         rule that declined or failed.
         """
         agent = request.agent
-        rules = await self._store.active_rules(agent.id)
+        active = await self._store.active_set(agent.id)
+        rules = active.rules
         if not rules:
-            return NO_RULE_MATCHED
+            return replace(NO_RULE_MATCHED, rules_version=active.pipeline_version)
         executor = self._executor().without_approval()
         env = executor.env
         view = self.scoped_states(agent, env.states, env.registry.last())
@@ -287,7 +291,7 @@ class RuleEngine:
         }
         chain: list[HandlerStep] = []
         last: RuleOutcome | None = None
-        run = _Run(request, engine, ctx, executor)
+        run = _Run(request, engine, ctx, executor, active.settings)
         for rule in rules:
             try:
                 spec = RuleSpec.model_validate(rule.spec)
@@ -303,9 +307,17 @@ class RuleEngine:
             chain.append(_step(outcome))
             if outcome.answered or outcome.stop:
                 # A rule that wrote a part of its answer ends the chain.
-                return replace(outcome, chain=tuple(chain))
+                return replace(
+                    outcome,
+                    chain=tuple(chain),
+                    rules_version=active.pipeline_version,
+                )
             last = outcome
-        return replace(last or NO_RULE_MATCHED, chain=tuple(chain))
+        return replace(
+            last or NO_RULE_MATCHED,
+            chain=tuple(chain),
+            rules_version=active.pipeline_version,
+        )
 
     @staticmethod
     def scoped_states(
@@ -537,19 +549,29 @@ class RuleEngine:
             except ScriptDeclined as err:
                 msg = f"python: {err}"
                 raise _Declined(msg) from err
-        answers = await self._decide(request.agent, spec.action, variables)
+        answers = await self._decide(
+            request.agent, run.settings, spec.action, variables
+        )
         variables["answers"] = answers
         return answers
 
     async def _decide(
-        self, agent: Agent, action: DecisionAction, variables: Mapping[str, Any]
+        self,
+        agent: Agent,
+        settings: PipelineSettings,
+        action: DecisionAction,
+        variables: Mapping[str, Any],
     ) -> dict[str, Any]:
-        """Send one decision request. Decline if it fails after the retries."""
-        ref = agent.pipeline.settings.decision_model
+        """Send one decision request. Decline if it fails after the retries.
+
+        ``settings`` are those of the pipeline version that the stage read
+        with the rules, so the rules and the decision model always match.
+        """
+        ref = settings.decision_model
         if ref is None:
             msg = "the pipeline has no decision model (settings.decision_model)"
             raise RuleFailure(msg)
-        if not agent.definition.guardrails.allows(ref.provider, ref.model):
+        if not agent.definition.allows_model(ref.provider, ref.model):
             msg = (
                 f"the decision model {ref.provider}/{ref.model} is not in the "
                 "model allowlist of the core"

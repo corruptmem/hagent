@@ -227,7 +227,7 @@ API keys. An agent with the `manage` group can change the other settings.
 |---|---|
 | Name and instructions | What the agent is for, in plain text. The instructions are the fallback instructions. |
 | Models | The fallback model (`models.chat`), and an optional low-cost model for compaction summaries. The summary model defaults to the fallback model. Each model has a provider and an optional reasoning effort (section 16). The decision model of rule handlers is a pipeline setting (section 7.4). |
-| Guardrails | The model allowlist: the models that handlers may use, each with optional input and output price limits. The fallback model and the summary model are always allowed. The recursion limits: the handler chain depth (default 10), the model calls of handlers in one invocation (default 10), the pipeline changes in one day (default 50), and the nesting depth of sub-agents (default 0). Task-51.4 enforces them at runtime. The budget, scopes and approval rules are guardrails too. |
+| Guardrails | The model allowlist: the models that handlers may use, each with optional input and output price limits. The fallback model and the summary model are always allowed, also as handler models. The recursion limits: the handler chain depth (default 10), the model calls of handlers in one invocation (default 10), the pipeline changes in one day (default 50), and the nesting depth of sub-agents (default 0). Task-51.4 enforces them at runtime. The budget, scopes and approval rules are guardrails too. |
 | Inputs | Entities or devices whose current values go into every invocation. |
 | Outputs | Entities that the agent may set. |
 | Result type | `none`, `text`, or `structured` with a JSON schema. |
@@ -770,7 +770,9 @@ The router handles each invocation in this sequence:
    invocation, and the reason names the writes that the rule made.
 5. If no handler answers, the fallback gets the invocation: the router
    starts an agent turn. The turn receives each handler that declined or
-   failed, with its reason, in the caller data (`handlers`). If the router
+   failed, with its reason, in the caller data (`_pipeline.handlers`). The
+   key is reserved: the router removes a value that a caller sends. The
+   reasons pass the approval-secret redaction. If the router
    cannot run an agent turn, it returns the on-failure result (section
    9.7).
 6. It records the invocation, the path, the result, the cost, the version of

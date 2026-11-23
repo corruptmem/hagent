@@ -667,6 +667,17 @@ class AgentDefinition(_Model):
             raise ValueError(msg)
         return self
 
+    def allows_model(self, provider: str, model: str) -> bool:
+        """True if a handler may use the model (design section 7.1).
+
+        The model allowlist names it, or it is the fallback model or the
+        summary model of the core: those two need no allowlist entry.
+        """
+        if self.guardrails.allows(provider, model):
+            return True
+        own = [self.models.chat, self.models.summary_model]
+        return any(m.provider == provider and m.model == model for m in own)
+
     def to_json(self) -> str:
         """The canonical JSON text, with field aliases."""
         return self.model_dump_json(by_alias=True)

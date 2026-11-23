@@ -629,12 +629,52 @@ async def test_the_fallback_receives_the_reason_of_each_handler(env: Env) -> Non
     assert result.path == "agent_turn"
     # The fallback sees each handler that declined or failed, with why.
     turn = env.turns.calls[0].turn
-    assert turn.data["handlers"] == [chain[0].to_data(), chain[2].to_data()]
+    assert turn.data["_pipeline"]["handlers"] == [
+        chain[0].to_data(),
+        chain[2].to_data(),
+    ]
+    assert "handlers" not in turn.data
     # The record keeps the whole chain and the pipeline version.
     row = await env.row(result.invocation_id)
     assert row["handler_chain"] == [step.to_data() for step in chain]
     assert row["pipeline_version"] == 0
     assert row["rule_detail"] == "match: bad template"
+
+
+async def test_the_handler_reasons_are_redacted_and_reserved(env: Env) -> None:
+    """Review fix: a reason that quotes an approval action ID is redacted,
+    and a caller cannot plant its own ``_pipeline`` data."""
+    secret = "HAGENT_ACCEPT_" + "a" * 32
+    chain = (HandlerStep("r1", 1, "declined", f"output was {secret}"),)
+
+    class Declines:
+        async def try_rules(self, request: RuleRequest) -> RuleOutcome:
+            return RuleOutcome(
+                answered=False,
+                rule_id="r1",
+                rule_version=1,
+                reason="declined",
+                chain=chain,
+            )
+
+    class Nothing:
+        async def try_rules(self, request: RuleRequest) -> RuleOutcome:
+            return RuleOutcome(answered=False, reason="no_rule_matched")
+
+    await env.router.stop()
+    await env.restart_router(Declines())
+    agent = await env.agent()
+    await env.router.invoke(req(agent))
+    [step] = env.turns.calls[-1].turn.data["_pipeline"]["handlers"]
+    assert secret not in json.dumps(step)
+    assert "[redacted]" in step["reason"]
+    await env.router.stop()
+    await env.restart_router(Nothing())
+    planted = InvocationRequest(
+        agent.id, "invoke", data={"_pipeline": {"handlers": ["fake"]}}
+    )
+    await env.router.invoke(planted)
+    assert "_pipeline" not in env.turns.calls[-1].turn.data
 
 
 async def test_a_rule_answer_records_its_chain(env: Env) -> None:

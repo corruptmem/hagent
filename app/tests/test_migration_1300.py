@@ -211,12 +211,25 @@ def migrated(tmp_path: Path) -> sqlite3.Connection:
 
     # More review cadences: a custom cron, and flexible intervals that are
     # whole hours, whole days, whole minutes, and not whole.
-    _agent(conn, "e" * 32, [_old(name="Cron", review__cron="*/30 6-22 * * 1-5")])
+    # Its review model is the chat model: no notice.
+    _agent(
+        conn,
+        "e" * 32,
+        [
+            _old(
+                name="Cron",
+                review__cron="*/30 6-22 * * 1-5",
+                models__review={"provider": "openai", "model": "gpt-5-mini"},
+            )
+        ],
+    )
     for agent_id, seconds in (
         ("1" * 32, 21_600),
         ("2" * 32, 2 * 86_400),
         ("3" * 32, 900),
         ("4" * 32, 5_400),
+        ("5" * 32, 3_590),
+        ("6" * 32, 85_000),
     ):
         _agent(
             conn,
@@ -248,7 +261,7 @@ def test_every_stored_definition_is_a_valid_core(
     rows = migrated.execute(
         "SELECT agent_id, version, definition FROM agent_versions"
     ).fetchall()
-    assert len(rows) == 11
+    assert len(rows) == 13
     for _agent_id, _version, text in rows:
         data = json.loads(text)
         assert "review" not in data
@@ -373,6 +386,9 @@ def test_the_old_review_loop_becomes_a_review_schedule(
         "2" * 32: ["0 4 */2 * *"],  # flexible, two days
         "3" * 32: ["*/15 * * * *"],  # flexible, 900 seconds
         "4" * 32: ["0 */2 * * *"],  # flexible, 5400 seconds rounds to 2 h
+        # Rounding moves up a unit, never to */60 minutes or */24 hours.
+        "5" * 32: ["0 */1 * * *"],  # flexible, 3590 seconds
+        "6" * 32: ["0 4 * * *"],  # flexible, 85000 seconds
     }
     # Reviews off (c) and the deleted agent (d) get no item.
     for found in items.values():
@@ -401,10 +417,15 @@ def test_the_unused_review_model_is_noted(migrated: sqlite3.Connection) -> None:
         "SELECT reason FROM pipeline_versions WHERE agent_id = ?", ("a" * 32,)
     ).fetchone()[0]
     assert "the review model openrouter/x/review is no longer used" in reason
+    assert "until a scheduled model-call handler" in reason
     entries = take_review_model_notice(migrated)
     assert {(e["agent_id"], e["model"]) for e in entries} == {
         ("a" * 32, "openrouter/x/review"),
         ("b" * 32, "openai/gpt-6-luna"),
     }
+    same = migrated.execute(
+        "SELECT reason FROM pipeline_versions WHERE agent_id = ?", ("e" * 32,)
+    ).fetchone()[0]
+    assert "review model" not in same
     # Logged once: the notice is gone after the first start.
     assert take_review_model_notice(migrated) == []

@@ -73,9 +73,9 @@ class PipelineComponent:
         self.service.bind(ctx.db)
         for entry in await ctx.db.run(take_review_model_notice):
             _LOG.warning(
-                "agent %s (%s): the review model %s is no longer used; every "
-                "turn uses the fallback model (models.chat). Add it to "
-                "guardrails.models if a handler needs it",
+                "agent %s (%s): the review model %s is no longer used; review "
+                "turns use the fallback model (models.chat) until a scheduled "
+                "model-call handler (task-51.3) takes them over",
                 entry.get("name"),
                 entry.get("agent_id"),
                 entry.get("model"),

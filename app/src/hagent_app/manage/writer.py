@@ -39,7 +39,7 @@ from pydantic import ValidationError
 
 from hagent_app.agents.models import Agent, AgentError
 from hagent_app.agents.store import diff_definitions, flatten_paths, parse_definition
-from hagent_app.pipeline import store as pipeline
+from hagent_app.pipeline.author import authored
 from hagent_app.scheduler import store as scheduler_store
 from hagent_app.settings.api import apply_settings_change
 from hagent_app.settings.model import Actor, parse_patch
@@ -893,7 +893,7 @@ class ManageWriterComponent:
         elif plan.target_kind in {"rule", "schedule", "subscription"}:
             # A rule change records a pipeline version of the owner, with
             # the calling agent as the author (task-51.1).
-            with pipeline.authored(f"agent:{record.actor_agent_id}"):
+            with authored(f"agent:{record.actor_agent_id}"):
                 result, target_id, version = await self._apply_item(plan)
         elif plan.target_kind in {"store", "file"}:
             result, target_id, version = await self._apply_knowledge(plan, record)

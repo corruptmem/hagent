@@ -18,18 +18,14 @@ thread. The caller supplies the transaction where a function says so.
 **Authors.** ``author`` names who made a change: ``agent`` (the agent
 itself, through the ``self`` tools), ``agent:<ID>`` (another agent, through
 the ``manage`` tools), ``user`` (the management UI), ``migration`` or
-``app``. The context variable ``change_author`` carries it from the caller
-to the rule store. Read it before ``Database.run``: the worker thread does
-not see context variables.
+``app`` (the default). ``pipeline/author.py`` holds the context variable
+that carries it to the rule store.
 """
 
 from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterator
-from contextlib import contextmanager
-from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
 
@@ -41,8 +37,6 @@ from hagent_app.agents.pipeline import (
 )
 from hagent_app.tools.stores import StoreError
 
-change_author: ContextVar[str] = ContextVar("pipeline_change_author", default="agent")
-
 MAX_REASON = 500
 
 
@@ -52,16 +46,6 @@ class PipelineError(StoreError):
     It is a ``StoreError``, so the tool executor returns the code to the
     model.
     """
-
-
-@contextmanager
-def authored(author: str) -> Iterator[None]:
-    """Set ``change_author`` for the block."""
-    token = change_author.set(author)
-    try:
-        yield
-    finally:
-        change_author.reset(token)
 
 
 def _now() -> str:
