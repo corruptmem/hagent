@@ -25,6 +25,7 @@ from hagent_app.tools.stores import (
     HistoryStore,
     KnowledgeStore,
     ReviewStore,
+    SkillAccess,
 )
 
 if TYPE_CHECKING:
@@ -47,7 +48,8 @@ class ToolsComponent:
     ``manage_writer``, the write path of the ``manage`` change tools.
     Task-35 sets ``workspaces``, the analysis workspace of each agent.
     Task-36 sets ``sandbox``, the code sandbox. Task-43 sets ``reviews``,
-    the review schedule of the ``self`` review tools.
+    the review schedule of the ``self`` review tools. Task-51.2 sets
+    ``skills``, the skill library of the ``skill`` tools and the prompt.
     """
 
     name = "tools"
@@ -65,6 +67,7 @@ class ToolsComponent:
         self.manage_writer: ManageWriter | None = None
         self.workspaces: WorkspaceSource | None = None
         self.sandbox: SandboxSource | None = None
+        self.skills: SkillAccess | None = None
         self.registry: HARegistry | None = None
         # The narrow view of the registry for other components.
         self.registry_handle = RegistryHandle()
@@ -106,6 +109,7 @@ class ToolsComponent:
             manage_writer=self.manage_writer,
             workspaces=self.workspaces,
             sandbox=self.sandbox,
+            skills=self.skills,
         )
         self._executor = ToolExecutor(env, self.audit, approval=self.approval)
         await self.registry.start()
