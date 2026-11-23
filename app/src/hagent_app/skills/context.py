@@ -6,7 +6,8 @@ agent ID of the invocation, so the prompt holds only skills in the owner
 chain of the agent. A reference to any other skill gives a "not available"
 line and no text.
 
-Each skill goes into a fenced block with a line that names its source:
+Each skill goes into a fenced block. A line before the block names its
+source. All skill text, also the description, is inside the block:
 
 - A shared skill that the operator wrote is part of the instructions.
 - A skill from the internet (URL or Git import) or from an agent is
@@ -116,11 +117,12 @@ async def build_skill_context(
             continue
         skill = found.skill
         identity.append(f"{skill.id}:{version.version}:{version.sha256}")
+        # The source line comes first. The description is skill text too,
+        # so it stays inside the fenced block (in the front matter).
         sections += [
             "",
             f"## Skill {skill.name} (version {version.version})",
             "",
-            f"Description: {' '.join(version.description.split())}",
             trust_line(skill),
             "",
             fenced(version.text),
