@@ -551,7 +551,8 @@ async def test_no_mode_passes_the_hard_limit(h: Harness, mode: str, size: int) -
 async def test_full_quota_falls_back_to_the_cut_result_and_says_so(
     h: Harness,
 ) -> None:
-    agent = await make_agent(h)
+    # Eviction off: the refuse-on-full rule (task-50 keeps it as an option).
+    agent = await make_agent(h, workspace__eviction="off")
     assert h.workspaces is not None
     workspace = h.workspaces.for_agent(agent)
     # The harness quota is 1 MiB. Fill all but 1000 bytes.
@@ -947,7 +948,8 @@ async def test_m3_retention_deletes_old_result_folders(h: Harness) -> None:
 async def test_m3_result_files_stay_within_their_share_of_the_quota(
     h: Harness,
 ) -> None:
-    agent = await make_agent(h)
+    # The share applies only with eviction off (task-50).
+    agent = await make_agent(h, workspace__eviction="off")
     assert h.workspaces is not None
     workspace = h.workspaces.for_agent(agent)
     share = workspace.quota_bytes // 4
@@ -972,6 +974,65 @@ async def test_m3_result_files_stay_within_their_share_of_the_quota(
     [seen_text] = returns(chat.calls[1])
     assert "result_share" in seen_text
     assert len(seen_text) <= 8_000
+
+
+async def test_lru_evicts_old_files_for_a_result_file_and_tells_the_model(
+    h: Harness,
+) -> None:
+    agent = await make_agent(h)
+    assert h.workspaces is not None
+    workspace = h.workspaces.for_agent(agent)
+    assert workspace.eviction == "lru"
+    await workspace.write_bytes("keep/notes.txt", b"k" * 1000)
+    await workspace.write_bytes("filler.bin", b"0" * (workspace.quota_bytes - 20_000))
+    old = time.time() - 3600
+    os.utime(workspace.root / "filler.bin", (old, old))
+    workspace.index.touch("filler.bin", old)
+    serve(h, {"text": "x" * 20_000})
+    chat = Script(replies=[read_call(agent), text("done")])
+    result = await make_runner(h, Models(chat, Script(default=text("S")))).run_turn(
+        agent, TurnInput("invoke", now=NOW)
+    )
+    assert result.ok, result.error
+    [seen_text] = returns(chat.calls[1])
+    assert "evicted the least recently used" in seen_text
+    assert '"filler.bin"' in seen_text
+    assert len(seen_text) <= 8_000
+    assert len(result_files(h, agent)) == 1
+    assert (workspace.root / "keep" / "notes.txt").exists()
+    assert not (workspace.root / "filler.bin").exists()
+    [entry] = cuts(await record_of(h, result.turn_id))
+    assert entry.detail["evicted"] == ["filler.bin"]
+    assert entry.detail["evicted_count"] == 1
+
+
+async def test_lru_has_no_result_share(h: Harness) -> None:
+    # With eviction on, a result file larger than the old share is written.
+    agent = await make_agent(h)
+    assert h.workspaces is not None
+    share = h.workspaces.for_agent(agent).quota_bytes // 4
+    serve(h, {"text": "x" * (share + 10)})
+    chat = Script(replies=[read_call(agent, "c9"), text("done")])
+    result = await make_runner(h, Models(chat, Script(default=text("S")))).run_turn(
+        agent, TurnInput("invoke", now=NOW)
+    )
+    assert result.ok, result.error
+    [seen_text] = returns(chat.calls[1])
+    assert "result_share" not in seen_text
+    assert len(result_files(h, agent)) == 1
+
+
+async def test_lru_keeps_the_retention_purge(h: Harness) -> None:
+    agent = await make_agent(h)
+    _old_folder(h, agent, "a" * 32, 1000, age_days=30)
+    serve(h, {"text": "x" * 20_000})
+    chat = Script(replies=[read_call(agent), text("done")])
+    result = await make_runner(h, Models(chat, Script(default=text("S")))).run_turn(
+        agent, TurnInput("invoke", now=NOW)
+    )
+    assert result.ok, result.error
+    folders = {f.split("/")[2] for f in result_files(h, agent)}
+    assert folders == {result.turn_id}
 
 
 async def test_m3_retention_comes_from_definition_then_settings(h: Harness) -> None:

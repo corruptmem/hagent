@@ -1685,17 +1685,120 @@ The rules:
 **Quota.** The quota comes from `workspace.quota_mb` of the definition, or
 else from the `workspace_quota_mb` setting (default 100 MiB). A write
 counts the regular files on disk, so it also counts files that another
-process wrote. A per-agent lock holds the check and the write together. A
-write that would pass the quota fails with `workspace_quota` and writes
-nothing.
+process wrote. A per-agent lock holds the check and the write together.
+What happens to a write that would pass the quota depends on the eviction
+setting (see "Eviction" below). With eviction `off`, such a write fails
+with `workspace_quota` and writes nothing.
 
 The quota counts bytes only. Folders and empty files use no bytes, so the
 `workspace_max_entries` setting (default 10,000) limits the entries too.
-A write that would pass the limit fails with `workspace_entries`. The walk
+A write that would pass the limit evicts files first with eviction `lru`.
+If it still does not fit, or with `off`, it fails with
+`workspace_entries`. The walk
 of each write stops at the limit, so the limit also bounds its cost for
 content that the app writes. The walk reads each folder as a whole, so a
 folder that other code fills with more entries still costs more. A write
 creates its folders only after both checks pass.
+
+**Eviction.** Terms:
+
+- **Last use**: the latest read or write of a file. It is the largest of
+  three times: the last app use in the use index, the modification time
+  (mtime) and the access time (atime) of the file. A time in the future
+  counts as now. For a symlink or another entry that is not a regular
+  file, only the mtime counts.
+- **Use index**: one small JSON file for each agent, at
+  `<data folder>/workspace-index/<agent ID>.json`. It is outside the
+  workspace, so sandbox code cannot change it. It holds the last app use
+  of each path and the pin list.
+- **Pinned path**: a file or folder that eviction never removes. The
+  folder `keep/` at the top of the workspace is always pinned. The pin
+  list holds at most 100 other paths. A pinned folder pins its content.
+- **Relatime**: the default atime rule of Linux. The kernel updates the
+  atime of a read only if the old atime is older than the mtime or older
+  than 24 hours.
+
+`workspace.eviction` of the definition selects the rule: `lru` (the
+default) or `off`. With `lru`, a write that would pass the quota or the
+entry limit first removes the least recently used files until it fits.
+This applies to every app write: `output_file`, `workspace.copy`, result
+files of large tool results (section 13.6) and the other workspace
+writes. Eviction never removes:
+
+- the file of the write, and the source of a copy;
+- a pinned path, or anything under `keep/`;
+- the result folder of the current turn (for a result file);
+- anything outside the workspace.
+
+If the files that eviction may remove are not enough, it removes nothing
+and the write fails with `workspace_quota` or `workspace_entries`. A
+write that evicted files lists them in `evicted` (at most 50 paths, each
+cut to 200 characters) and `evicted_count`, so the agent learns what
+went. If the write fails after the eviction (for example, the disk is
+full), the error message names the evicted files too, and the app updates
+the use index and the listeners. A result file tells the
+model the same in its header. Eviction also removes a folder that it
+leaves empty, but never a folder of the write or a pinned folder.
+
+Eviction runs under the per-agent lock. The sandbox holds the same lock
+for a whole run, so eviction never runs while sandbox code uses the
+files. Eviction walks the workspace with the same descriptor chain as the
+other operations and follows no symlink. It removes a symlink itself,
+never its target. It skips entries on another file system. Before each
+removal, it opens the folders again with `O_NOFOLLOW` and checks that the
+entry is still the same inode. The walk stops after twice the entry limit.
+A folder that the walk cannot read also stops it. An incomplete walk
+cannot be planned, so the write fails as with `off`, and the use index
+keeps its records.
+
+Sandbox runs (section 19.1):
+
+- After each run, the app records every new or changed file of the run as
+  used now. Sandbox code can give fresh files old times (`tar -x`,
+  `unzip`, `cp -p`, `rsync -a`, `touch -d`), so the file times alone would
+  make them look old.
+- A run that passes the quota or the entry limit still stops. Then, still
+  under the lock, the app evicts files until the workspace is back under
+  both limits. When the quota watch stopped the run, the files of that
+  run go first, so one runaway run cannot empty the workspace. When the
+  run ended over a limit for another reason, its files go only after
+  every other file. The run result lists the evicted paths.
+- A run that starts in a workspace that is over a limit already (for
+  example after a person lowered the quota) first evicts files until it
+  has room.
+
+**Last use: rule and limits.** The app records its own reads and writes:
+`workspace.read`, `workspace.save_to_store`, previews, downloads, copies
+(source and destination) and every write. The app cannot see a read by
+sandbox code, so the mtime and the atime cover that access. These limits
+apply:
+
+- With relatime, a sandbox read that repeats within a day does not move
+  the atime. The last use of such a file can be up to 24 hours too old.
+- A file system mounted with `noatime` gives no read times at all. Then
+  only a sandbox write (mtime) counts.
+- The app saves the use index at most every 30 seconds after reads and
+  writes, and at stop. A crash can lose the use times of those seconds.
+  A pin, an unpin, a delete and a clear save it at once and sync the file
+  and its folder to disk, so that a pin survives a power loss.
+- A use index file that does not parse moves aside to
+  `<agent ID>.json.corrupt-<time>`, with a warning in the log. Its pins
+  stay in that file for a person to restore. A file that the app cannot
+  read stays as it is: the app does not save the index until the next
+  start.
+- The index keeps at most one record for each entry that the workspace can
+  hold. A delete, a clear and an eviction remove the records and pins of
+  the paths that go. A complete eviction walk also drops the records and
+  the pins of paths that no longer exist, for example after sandbox code
+  renamed or deleted them. The app deletes the index with the agent,
+  without a read of it. At start, it removes the temporary files of saves
+  that a crash cut.
+
+The tools `workspace.pin` and `workspace.unpin` change the pin list. A pin
+needs an existing path. The management UI shows the last use and the
+pinned state of each entry, and can pin and unpin. The base prompt of an
+agent with the workspace tool group has one line that names the eviction
+rule, `keep/` and the pins.
 
 A killed write can leave a temporary file. Temporary files do not count.
 The next write removes them under the lock, and the app removes all of
@@ -1799,13 +1902,23 @@ model. Each large tool result then goes to that provider too.
 
 **Retention.** Before each write, the runtime deletes the result folders of
 other turns that are older than `tool_results.retention_days` of the
-definition, else the `tool_result_retention_days` setting (default 7). It
-then deletes the oldest result folders until the result files and the new
-file fit in `tool_result_quota_share` of the workspace quota (an app
-option, default 0.25). A result file larger than that share is not written:
-the model gets the cut result with the reason `result_share`. The rule
-never deletes other workspace files, so the result files cannot fill the
-space that the agent needs for its own files.
+definition, else the `tool_result_retention_days` setting (default 7).
+
+Result files are part of the least-recently-used eviction of the
+workspace (section 13.5). A result file write that does not fit evicts
+the least recently used files, result files or other files. The result
+folder of the current turn stays. The header of the result tells the model
+which files went.
+
+With `workspace.eviction` `off`, the old share rule applies instead. The
+runtime deletes the oldest result folders until the result files and the
+new file fit in `tool_result_quota_share` of the workspace quota (an app
+option, default 0.25). A result file larger than that share is not
+written: the model gets the cut result with the reason `result_share`.
+
+Migration of `tool_result_quota_share`: the option stays valid in the
+`turns` section, so an existing `options.json` still loads. It now
+applies only to agents with eviction `off`. With `lru`, it has no effect.
 
 **Fallbacks.**
 
@@ -2489,8 +2602,12 @@ tested the design below in a container with the Supervisor settings.
   too: a folder keeps its blocks after its entries are deleted. The seccomp filter also refuses `fallocate` with a mode. The
   file size rlimit is the free quota at the start, at most 64 MiB. While the code runs, the app counts the workspace about every
   0.5 s and stops the run at the quota or the entry limit. Code can pass a
-  limit between two counts. Then the files stay, the result says so, and
-  new runs and tool writes fail until the agent deletes files. Every walk
+  limit between two counts. With `workspace.eviction` `lru`, the app then
+  evicts the least recently used files until the workspace is back under
+  both limits. The run's own new and changed files go last (section 13.5).
+  With `off`, or when eviction cannot free enough, the files stay, the
+  result says so, and new runs and tool writes fail until the agent
+  deletes files. Every walk
   of the workspace stops at a bound, because code can make many empty
   files. Hard links: the sandbox sees only its workspace and the read-only
   root file system, so a link can only point to a file that it can read
@@ -2554,8 +2671,11 @@ tested the design below in a container with the Supervisor settings.
   process of the user. So the sandbox is then unavailable, unless the
   environment variable `HAGENT_SANDBOX_SAME_UID` is `1`. The status shows
   `mode` `same_uid`.
-- Recovery: `workspace.clear` deletes every entry of the workspace, so an
-  agent can recover from a run that passed the quota or the entry limit.
+- Recovery: eviction (section 13.5) brings the workspace back under its
+  limits after a run. `workspace.clear` deletes every entry of the
+  workspace, so an agent can also recover when eviction is off.
+- Scratch runs use no eviction: their folder is new and goes away after
+  the run.
 - Scratch runs (task-38): a python rule (section 10.8) runs in a new empty
   folder under `sandbox-rules` in the data folder, with the outer UID of
   the agent. The app deletes the folder after the run, and deletes

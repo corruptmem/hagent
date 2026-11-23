@@ -751,6 +751,25 @@ WORKSPACE_CASES = [
         setup="symlink",
     ),
     Case("workspace.delete", {"path": ".."}, "invalid_arguments", WS),
+    # task-50: a pin never leaves the workspace or follows a symlink.
+    Case(
+        "workspace.pin",
+        {"path": "link/secret.txt"},
+        "workspace_path",
+        WS,
+        setup="symlink",
+    ),
+    Case("workspace.pin", {"path": "../x"}, "invalid_arguments", WS),
+    Case("workspace.pin", {"path": "/etc/passwd"}, "invalid_arguments", WS),
+    Case("workspace.pin", {"path": "missing.txt"}, "not_found", WS),
+    Case(
+        "workspace.unpin",
+        {"path": "link/secret.txt"},
+        "workspace_path",
+        WS,
+        setup="symlink",
+    ),
+    Case("workspace.unpin", {"path": "../x"}, "invalid_arguments", WS),
     Case(
         "workspace.copy",
         {"source": "ok.txt", "destination": "link/copy.txt"},

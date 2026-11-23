@@ -411,9 +411,14 @@ class WorkspaceConfig(_Model):
 
     ``quota_mb`` is the most data in MiB that the workspace can hold.
     ``None`` uses the ``workspace_quota_mb`` setting.
+
+    ``eviction`` (task-50): ``lru`` removes the least recently used files
+    before a write that would pass the quota or the entry limit. Pinned
+    files and files under ``keep/`` stay. ``off`` refuses such a write.
     """
 
     quota_mb: int | None = Field(default=None, ge=1, le=100_000)
+    eviction: Literal["lru", "off"] = "lru"
 
 
 class ToolResults(_Model):

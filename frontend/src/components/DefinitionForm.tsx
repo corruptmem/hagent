@@ -11,6 +11,7 @@ import type {
   ReasoningEffort,
   ResultType,
   RetrievalMode,
+  WorkspaceEviction,
   ReviewMode,
   ReviewSchedule,
   StoreRef,
@@ -46,6 +47,7 @@ import type { PickerOptions } from "./pickerOptions";
 const RESULT_TYPES: readonly ResultType[] = ["none", "text", "structured"];
 const HA_LEVELS: readonly HaLevel[] = ["none", "read", "control", "admin"];
 const RETRIEVAL: readonly RetrievalMode[] = ["off", "assist", "all"];
+const EVICTION: readonly WorkspaceEviction[] = ["lru", "off"];
 const CONCURRENCY: readonly ConcurrencyMode[] = [
   "queued",
   "single",
@@ -493,6 +495,19 @@ export function DefinitionForm({
               max={100000}
               placeholder="Settings default"
               onChange={set("workspace.quota_mb")}
+            />
+          </Field>
+          <Field
+            path="workspace.eviction"
+            {...t("workspace.eviction")}
+            issues={is("workspace.eviction")}
+          >
+            <Select
+              path="workspace.eviction"
+              labels={DEFINITION_OPTIONS["workspace.eviction"]}
+              value={d.workspace.eviction}
+              options={EVICTION}
+              onChange={set("workspace.eviction")}
             />
           </Field>
         </div>

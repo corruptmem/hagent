@@ -230,13 +230,15 @@ async def write_output(
     """Write the file and return the summary for the model.
 
     A dry run (a test invocation) writes no file. The summary then says
-    ``written: false``.
+    ``written: false``. If the write evicted files (task-50), the summary
+    lists them in ``evicted``.
     """
     summary: dict[str, Any] = {"output_file": path, **encoded.summary}
     summary["bytes"] = len(encoded.data)
     if ctx.dry_run:
         return {**summary, "written": False, "dry_run": True}
     result = await workspace_of(ctx, env).write_bytes(path, encoded.data)
+    summary.update({k: result[k] for k in ("evicted", "evicted_count") if k in result})
     return {**summary, "written": True, "workspace_used_bytes": result["used_bytes"]}
 
 

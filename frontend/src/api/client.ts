@@ -218,6 +218,16 @@ export const api = {
   /** The relative download URL of a workspace file (an attachment). */
   workspaceDownloadUrl: (id: string, path: string) =>
     appUrl(`${agentPath(id)}/workspace/download/${itemPath(path)}`).toString(),
+  pinWorkspacePath: (id: string, path: string) =>
+    request<{ pins: string[] }>(
+      "PUT",
+      `${agentPath(id)}/workspace/pins/${itemPath(path)}`,
+    ),
+  unpinWorkspacePath: (id: string, path: string) =>
+    request<{ pins: string[] }>(
+      "DELETE",
+      `${agentPath(id)}/workspace/pins/${itemPath(path)}`,
+    ),
   clearWorkspace: (id: string) =>
     request<{ cleared: boolean; entries: number }>(
       "DELETE",

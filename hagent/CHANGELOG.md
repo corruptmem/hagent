@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.9
+
+- Agent workspaces evict the least recently used files when a write would
+  pass the quota or the entry limit, instead of refusing the write. Files
+  under `keep/`, pinned files, the file being written and the current
+  turn's tool results are never evicted. A write that evicted files lists
+  them. New tools `workspace.pin` and `workspace.unpin`, pin routes, and a
+  Last used column and pin action in the workspace explorer. The
+  definition setting `workspace.eviction` (`lru` or `off`) keeps the old
+  behaviour when set to `off`.
+
 ## 0.3.8
 
 - Skill library: skills in the Agent Skills format (`SKILL.md`) with

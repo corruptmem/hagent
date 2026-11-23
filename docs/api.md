@@ -149,6 +149,7 @@ every default value.
 | `review.prompt` | text or `null` | `null` | 1 to 20,000 characters, not blank. The request text of each review turn. `null` uses the review prompt of the settings, or else the built-in default (see "Prompts"). |
 | `summary.instructions` | text or `null` | `null` | 1 to 20,000 characters, not blank. The instructions of the summary model. `null` uses the summary instructions of the settings, or else the built-in default (see "Prompts"). |
 | `workspace.quota_mb` | integer or `null` | `null` | 1 to 100,000. The quota of the agent workspace in MiB. `null` uses `workspace_quota_mb` of the settings (see "Workspaces"). |
+| `workspace.eviction` | `lru` or `off` | `lru` | `lru`: a write that would pass the quota or the entry limit first evicts the least recently used files that are not pinned (see "Eviction"). `off`: such a write fails and writes nothing. |
 | `tool_results.summaries` | true or false | `true` | Automatic summaries of large tool results (see "Large tool results"). `false`: the model receives each result in full, up to the hard limit. |
 | `tool_results.threshold_chars` | integer or `null` | `null` | 500 to 1,000,000. A tool result larger than this many characters gets a summary and a result file. `null` uses `tool_result_threshold_chars` of the settings. The hard limit caps it. |
 | `tool_results.retention_days` | integer or `null` | `null` | 1 to 365. The app deletes result files of turns older than this. `null` uses `tool_result_retention_days` of the settings. |
@@ -950,13 +951,15 @@ Terms:
   file system (`workspace_path`).
 - **Quota**: the most data in MiB that the regular files of the workspace
   can hold. The definition sets it (`workspace.quota_mb`), or else the
-  `workspace_quota_mb` setting. A write that would pass the quota fails
-  with `workspace_quota` and writes nothing.
+  `workspace_quota_mb` setting. A write that would pass the quota evicts
+  files first (`workspace.eviction` `lru`, see "Eviction"). If it still
+  does not fit, or with eviction `off`, it fails with `workspace_quota`
+  and writes nothing.
 - **Entry limit**: the most entries (files, folders and other entries)
   that the workspace can hold. The `workspace_max_entries` setting sets it
-  (default 10,000). A write that would pass it fails with
-  `workspace_entries` and writes nothing. A refused write creates no
-  folder.
+  (default 10,000). A write that would pass it evicts files first, as for
+  the quota. Else it fails with `workspace_entries` and writes nothing. A
+  refused write creates no folder.
 
 The app deletes the workspace when the agent is deleted. At start, it also
 deletes the workspace of each agent that no longer exists, and the
@@ -968,6 +971,54 @@ configuration asks the HA backup to leave the workspaces out
 (`backup_exclude`). To keep a file, an agent saves it to a knowledge store
 with `workspace.save_to_store`.
 
+### Eviction
+
+Design section 13.5 describes the rule. Terms:
+
+- **Last use**: the latest read or write of a file: the largest of the
+  last app use, the mtime and the atime. The app records its own reads
+  and writes (tools, previews, downloads). For sandbox code it has only
+  the file times, which can be up to one day old (relatime).
+- **Pinned**: a path that eviction never removes. `keep/` and everything
+  under it is always pinned. The pin list holds at most 100 other paths.
+  A pinned folder pins its content.
+
+With `workspace.eviction` `lru`, an app write that would pass the quota or
+the entry limit first removes the least recently used files until it
+fits. It never removes the file of the write, the source of a copy, a
+pinned path, the result folder of the current turn, or anything outside
+the workspace. If that is not enough, it removes nothing and the write
+fails. A result that evicted files has `evicted` (at most 50 paths, each
+cut to 200 characters) and `evicted_count`. If the call fails after an
+eviction, the error message names the evicted files.
+
+Around sandbox runs: the app records the new and changed files of each
+run as used now, also when the code gave them old times. After a run that
+passed a limit, the app evicts files until the workspace fits again. When
+the quota watch stopped the run, the files of that run go first; else they
+go last. A run that starts over a limit evicts files first. The run result
+has `evicted` and `evicted_count` too.
+
+### Pin a path
+
+`PUT api/agents/{id}/workspace/pins/{path}` pins a file or folder.
+`DELETE api/agents/{id}/workspace/pins/{path}` unpins it. Encode each part
+of the path. Both return the pin list:
+
+```json
+{"pinned": "data/kitchen.csv", "changed": true, "by": "pin",
+ "pins": ["data/kitchen.csv"]}
+```
+
+The delete returns `unpinned`, `changed` and `pins`. A pin needs an
+existing path: `404` with `not_found` otherwise. A path under `keep/` is
+pinned already: the put returns `"by": "keep"` and changes nothing, and
+the delete returns `400` with `workspace_path`. More than 100 pins give
+`400` with `too_many_pins`. A path that is not permitted or passes through
+a symlink gives `400` with `workspace_path`. The app drops the pin of a
+path that sandbox code renamed or deleted, at the next complete eviction
+walk.
+
 ### List the workspace
 
 `GET api/agents/{id}/workspace` returns the entries of the workspace:
@@ -978,17 +1029,24 @@ with `workspace.save_to_store`.
     {"path": "data", "kind": "dir", "size": 0,
      "modified": "2026-11-20T10:00:00+00:00"},
     {"path": "data/kitchen.csv", "kind": "file", "size": 2048,
-     "modified": "2026-11-20T10:00:00+00:00"}
+     "modified": "2026-11-20T10:00:00+00:00",
+     "last_used": "2026-11-21T08:00:00+00:00", "pinned": false}
   ],
   "count": 2,
   "truncated": false,
   "used_bytes": 2048,
   "quota_bytes": 104857600,
   "max_entries": 10000,
+  "eviction": "lru",
+  "pins": [],
   "quota_mb": 100,
   "quota_source": "settings"
 }
 ```
+
+Each entry has `last_used` (files only, else `null`) and `pinned`.
+`eviction` is the eviction rule of the definition, and `pins` is the pin
+list (see "Eviction").
 
 `kind` is `file`, `dir`, `symlink` or `other` (a FIFO, a socket or a
 device). The app lists at most 5000 entries, sorted by path. `truncated` is
@@ -1015,7 +1073,8 @@ entries of the folder only.
      "entries": 3, "total_bytes": 48211, "addressable": true},
     {"name": "notes.md", "path": "tool-results/notes.md", "kind": "file",
      "size": 120, "modified": "2026-11-20T09:00:00+00:00",
-     "addressable": true}
+     "addressable": true, "last_used": "2026-11-21T08:00:00+00:00",
+     "pinned": false}
   ],
   "count": 2,
   "offset": 0,
@@ -1031,16 +1090,20 @@ entries of the folder only.
   "workspace_entries": 6,
   "quota_bytes": 104857600,
   "max_entries": 10000,
+  "eviction": "lru",
+  "pins": [],
   "quota_mb": 100,
   "quota_source": "settings"
 }
 ```
 
+Each entry has `last_used` and `pinned` as in the full list.
+
 Query parameters:
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `sort` | `name` | `name` (no case), `size` or `modified`. A folder sorts by its `total_bytes`. |
+| `sort` | `name` | `name` (no case), `size`, `modified` or `last_used`. A folder sorts by its `total_bytes`. |
 | `order` | `asc` | `asc` or `desc`. |
 | `offset` | 0 | The first entry of the page. |
 | `limit` | 200 | The most entries of the page, 1 to 1000. |
@@ -1217,7 +1280,8 @@ The extension of `output_file` selects the format:
 In a CSV file, a nested value goes into its cell as JSON text. The summary
 holds `output_file`, `format`, `bytes`, `rows`, `columns` or `keys`,
 `time_range` (`start` and `end`, or `null`), `written` and
-`workspace_used_bytes`.
+`workspace_used_bytes`. If the write evicted files, it also holds
+`evicted` and `evicted_count`.
 
 Each tool keeps its scope check. The tool checks `output_file` only after
 the scope check: the format, then the `workspace` tool group
@@ -1235,7 +1299,9 @@ the invocation agent. No tool takes an agent ID.
 | `workspace.list` | no | The entries, the used bytes and the quota. |
 | `workspace.read` | no | At most `max_bytes` bytes (default 20,000, at most 100,000) from `offset` (at most 104,857,600,000, the highest quota). A clipped read ends at a line break and gives `next_offset`. |
 | `workspace.delete` | yes | Delete a file, a symlink or a folder with its content. |
-| `workspace.copy` | yes | Copy a file to another workspace path, in parts of 1 MiB. The quota and the entry limit apply. |
+| `workspace.copy` | yes | Copy a file to another workspace path, in parts of 1 MiB. The quota and the entry limit apply. With eviction `lru`, the result lists the evicted files (`evicted`, `evicted_count`); the source never goes. |
+| `workspace.pin` | yes | Pin an existing file or folder, so that eviction never removes it. At most 100 pins. A path under `keep/` is pinned already. |
+| `workspace.unpin` | yes | Remove a path from the pin list. Paths under `keep/` stay pinned. |
 | `workspace.clear` | yes | Delete every entry of the workspace. For example after a sandbox run that passed the quota or the entry limit. |
 | `workspace.save_to_store` | yes | Save a UTF-8 text file of at most 200,000 characters to a knowledge store, as `knowledge.write` with mode `create` or `append`. It needs a `read_write` attachment and the `knowledge` tool group. Approval rules for `knowledge` and `knowledge.write` also apply to it. The check reads the file. The request holds `content_sha256` and `content_chars` of the text, and the call writes that text. If the file changes during an approval, the call fails with `approval_stale`. |
 
@@ -1255,9 +1321,15 @@ Design section 13.6 describes this behaviour. Terms:
 When a tool result is larger than the threshold, the app writes the result
 file and gives the model a header and a summary. The file is indented JSON,
 ASCII only. Before each write, the app deletes result folders of turns
-older than the retention days, and the oldest folders until the result
-files fit in `tool_result_quota_share` of the quota (`turns` option,
-default 0.25). A larger file is not written (`result_share`). The header
+older than the retention days. Result files are part of the workspace
+eviction (see "Eviction"): a write that does not fit evicts the least
+recently used files, and the header names them. The folder of the current
+turn stays. With eviction `off` only, the app also deletes the oldest
+result folders until the result files fit in `tool_result_quota_share` of
+the quota (`turns` option, default 0.25), and a larger file is not written
+(`result_share`). The option stays valid for existing `options.json`
+files; with `lru` it has no effect. The compaction record of a cut has
+`evicted` and `evicted_count`. The header
 quotes and clips each key, and the summary is between two lines with a
 random marker. A failed tool call keeps its error code in the header and
 gets no summary. The summary run counts toward `budget.max_tokens` of the
@@ -1422,9 +1494,16 @@ the matching error text (for example `MemoryError`). These limits make a
 system call fail; they do not stop the run. The code can write any text,
 so `limit_hint` is only a hint.
 
-After a run that passes the quota or the entry limit, the files stay, and
-`notes` says so. New runs and tool writes then fail until the agent
-deletes files (`workspace.delete` or `workspace.clear`). The changed-file
+After a run that passes the quota or the entry limit, the run still
+stops. With `workspace.eviction` `lru`, the app then evicts the least
+recently used files until the workspace fits again. When the quota watch
+stopped the run, the files that the run made or changed go first;
+otherwise they go last. The result then has `evicted` (at most 50 paths)
+and `evicted_count`, and `notes` says so. `changed` still lists the
+changes of the run itself, and `used_bytes` is the use after the
+eviction. With eviction `off`, or when eviction cannot free enough, the
+files stay, and `notes` says so. New runs and tool writes then fail until
+the agent deletes files (`workspace.delete` or `workspace.clear`). The changed-file
 lists hold at most 200 entries each. A name that is not UTF-8 shows its
 bytes as `\xNN` escapes.
 
