@@ -13,7 +13,9 @@ Terms:
   results up to this count stay in full.
 
 The rule: each tool result goes in full to the first model request after
-it arrives. The results of the newest request always stay in full, also
+it arrives. A retry prompt of a tool call (a tool message without a result)
+counts as one of the newest results but never collapses. The results of
+the newest request always stay in full, also
 when one step makes more parallel calls than the keep count. When a result
 is no longer one of the newest ``keep_full`` results, it collapses for good.
 
@@ -51,6 +53,7 @@ from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
     ModelResponse,
+    RetryPromptPart,
     ToolCallPart,
     ToolReturnPart,
 )
@@ -215,27 +218,34 @@ class ToolResultCollapse(AbstractCapability[None]):
     def collapse(self, messages: list[ModelMessage]) -> list[ModelMessage]:
         """The messages with each due result collapsed. The same list if
         nothing changes."""
-        returns: list[tuple[int, int, ToolReturnPart]] = []
+        # Each tool message of the provider request takes a slot: a result,
+        # or a retry prompt of a tool call. A retry prompt never collapses,
+        # but it counts toward the newest slots, as for the cache
+        # breakpoint (``providers/breakpoints.py``).
+        slots: list[tuple[int, int, ToolReturnPart | None]] = []
         for index, message in enumerate(messages):
             if isinstance(message, ModelRequest):
-                returns += [
-                    (index, part_index, part)
-                    for part_index, part in enumerate(message.parts)
-                    if _plain_return(part)
-                ]
+                for part_index, part in enumerate(message.parts):
+                    if _plain_return(part):
+                        slots.append((index, part_index, part))
+                    elif isinstance(part, RetryPromptPart) and part.tool_name:
+                        slots.append((index, part_index, None))
         newest = len(messages) - 1
-        keep = max(self.keep_full, sum(1 for i, _, _ in returns if i == newest))
-        due = returns[: max(0, len(returns) - keep)]
-        due = [item for item in due if (item[0], item[1]) not in self.ledger.decided]
+        keep = max(self.keep_full, sum(1 for i, _, _ in slots if i == newest))
+        due = [
+            (index, part_index, slot)
+            for index, part_index, slot in slots[: max(0, len(slots) - keep)]
+            if slot is not None and (index, part_index) not in self.ledger.decided
+        ]
         if not due:
             return messages
         calls = self._calls(messages)
         updates: dict[int, dict[int, ToolReturnPart]] = {}
-        for index, part_index, part in due:
-            entry = self._decide(part, calls.get((index, part.tool_call_id)))
+        for index, part_index, due_part in due:
+            entry = self._decide(due_part, calls.get((index, due_part.tool_call_id)))
             self.ledger.decided[(index, part_index)] = entry
             if entry.changed:
-                new_part = replace(part, content=entry.compact)
+                new_part = replace(due_part, content=entry.compact)
                 updates.setdefault(index, {})[part_index] = new_part
         if not updates:
             return messages

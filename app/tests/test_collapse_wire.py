@@ -22,7 +22,7 @@ from hagent_app.providers.breakpoints import (
 from hagent_app.turns.collapse import CollapseLedger, ToolResultCollapse
 from helpers.fake_providers import Reply, fixture, route
 from helpers.providers_env import ProvidersEnv
-from pydantic_ai import Agent, CachePoint
+from pydantic_ai import Agent, CachePoint, ModelRetry
 from pydantic_ai.capabilities import Caching
 from pydantic_ai.models._prompt_cache import LOOKBACK_SAFE_BLOCKS
 
@@ -33,10 +33,15 @@ RESULT_CHARS = 3_000
 # Usage that the fake provider reports, so the meter has values to record.
 CACHE_READ = 1_000
 CACHE_WRITE = 200
+# The tool call that fails with a retry prompt (step 3 of a retry turn).
+RETRY_CALL = 900
 
 
 def look(i: int) -> str:
-    """Return a long result."""
+    """Return a long result. Call 900 asks the model to try again."""
+    if i == RETRY_CALL:
+        msg = "try again with another i"
+        raise ModelRetry(msg)
     return f"result {i} " + "x" * RESULT_CHARS
 
 
@@ -96,13 +101,21 @@ async def run_turn(  # noqa: PLR0913 - keyword-only options
     collapse: bool = True,
     width: int = 1,
     lifetime: str | None = None,
+    retry: bool = False,
 ) -> list[dict[str, Any]]:
-    """Run a turn of ``STEPS`` tool steps and return the request bodies."""
+    """Run a turn of ``STEPS`` tool steps and return the request bodies.
+
+    With ``retry``, step 3 fails with a retry prompt (a tool message
+    without a result) and the turn has one more step.
+    """
     if provider == "openai":
         replies = [openai_reply(i) for i in range(STEPS)] + [openai_reply(None)]
         env.fake.reply(route("openai", "/responses"), *replies)
     else:
-        replies = [openrouter_reply(i, width) for i in range(STEPS)]
+        calls = list(range(STEPS))
+        if retry:
+            calls.insert(2, 9)
+        replies = [openrouter_reply(i, width) for i in calls]
         replies.append(openrouter_reply(None))
         env.fake.reply(route("openrouter", "/chat/completions"), *replies)
     metered = env.component.chat_model(
@@ -179,13 +192,19 @@ def full_tool_messages(messages: list[dict[str, Any]]) -> list[int]:
 # ------------------------------------------- OpenRouter Anthropic form
 
 
-@pytest.mark.parametrize("lifetime", [None, "1h"])
+@pytest.mark.parametrize(
+    ("lifetime", "retry"), [(None, False), ("1h", False), (None, True)]
+)
 async def test_anthropic_breakpoint_stays_on_bytes_that_the_next_request_repeats(
-    providers_env: StartEnv, lifetime: str | None
+    providers_env: StartEnv, lifetime: str | None, retry: bool
 ) -> None:
     env = await providers_env()
-    bodies = await run_turn(env, "openrouter", ANTHROPIC, lifetime=lifetime)
-    assert len(bodies) == STEPS + 1
+    bodies = await run_turn(
+        env, "openrouter", ANTHROPIC, lifetime=lifetime, retry=retry
+    )
+    assert len(bodies) == STEPS + 1 + int(retry)
+    if retry:
+        assert "try again with another i" in json.dumps(bodies[3]["messages"][-1])
     requests = [b["messages"] for b in bodies]
     for n in range(len(requests) - 1):
         now, after = requests[n], requests[n + 1]
@@ -206,7 +225,9 @@ async def test_anthropic_breakpoint_stays_on_bytes_that_the_next_request_repeats
         assert reach, (n, written, marked(after))
         # The newest full result comes after the last breakpoint.
         full = full_tool_messages(after)
-        assert full and min(full) > marked(after)[-1]
+        assert all(i > marked(after)[-1] for i in full)
+        if after[-1].get("role") == "tool" and not retry:
+            assert len(after) - 1 in full
         # At most four breakpoints, also with the tools and instructions.
         text = json.dumps(bodies[n + 1])
         assert text.count("cache_control") <= 4

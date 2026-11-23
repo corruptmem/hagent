@@ -203,6 +203,10 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Tool results kept in full",
     help: "How many of the newest tool results stay in full when collapse is on, 1 to 5. The results of the newest step always stay in full for one request. 1 keeps the cache best: each later request starts with the same text as the request before it. A larger value keeps more detail, but each request sends more tokens and the provider cache writes more, because the cache breakpoint must stay before the oldest result in full.",
   },
+  "tool_results.collapse_unverified_providers": {
+    label: "Collapse with unverified cache forms",
+    help: "The app skips the collapse when the chat model uses a provider prompt cache form that is not verified with it: OpenAI GPT-5.6 and later (direct or through OpenRouter), and OpenRouter routes that keep the cache breakpoint on the newest result (Gemini). There, the collapse could make the cache write the whole turn again on each request. On: collapse there too. Use it only for a live check of the cache reads and writes in the provider calls of the trace.",
+  },
   "tools.ha.level": {
     label: "Home Assistant access",
     help: "none: no HA tools. The agent sees only its inputs, and can set its outputs. read: read the states, history and statistics of the entities in the scope, find entities by description, and call a short list of data-only services (for example weather.get_forecasts) on them. control: read, and call services on the entities in the scope. admin: full access to all of HA, also changes to automations, scripts, helpers, scenes and dashboards. admin has no scope, because an automation runs with full rights. A change starts a new history epoch.",

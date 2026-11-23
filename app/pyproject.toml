@@ -9,6 +9,8 @@ dependencies = [
     "pyyaml>=6.0.3",
     "genai-prices>=0.2.3",
     "httpx2>=2.16",
+    # providers/breakpoints.py overrides private OpenRouterModel methods: a
+    # version bump must pass tests/test_collapse_wire.py.
     "pydantic-ai-slim[openai,openrouter]>=2.68,<2.69",
     "python-slugify>=8",
     "sqlite-vec==0.1.9",

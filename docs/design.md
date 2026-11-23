@@ -1901,6 +1901,16 @@ there. The meter records the cache-read and cache-write tokens of each
 request, and Pydantic AI records the OpenAI prompt cache diagnostics in
 the response details, so a live turn shows whether the prefix is reused.
 
+**Unverified cache forms.** The runtime skips the collapse when the chat
+model of the turn uses a cache form that no live turn has verified with
+it: the `openai_ttl` form (OpenAI GPT-5.6 and later, direct or through
+OpenRouter), and an OpenRouter route that keeps the Pydantic AI placement
+(no trailing breakpoints, for example Gemini). It logs this once for each
+agent. The Anthropic form (above) and the OpenAI retention form (no
+cache-write charge, any-prefix matching) collapse. The definition field
+`tool_results.collapse_unverified_providers` forces the collapse for a live
+check.
+
 **Measured effect.** A test with a fake provider measured a turn of 80
 steps with results of about 3,500 characters each:
 

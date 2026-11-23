@@ -67,7 +67,7 @@ from pydantic_ai_harness.warn_on_cache_busts import WarnOnCacheBusts
 
 from hagent_app.agents.definition import ModelRef
 from hagent_app.agents.models import Agent
-from hagent_app.providers.breakpoints import collapse_keep
+from hagent_app.providers.breakpoints import collapse_keep, collapse_unverified
 from hagent_app.providers.errors import BudgetExceededError, ProviderError
 from hagent_app.providers.meter import current_purpose
 from hagent_app.settings.model import (
@@ -170,6 +170,8 @@ class TurnRunner:
         # The ``tool_result_retention_days`` setting (task-37), or None.
         self.tool_result_retention: Callable[[], int | None] | None = None
         self._background: set[asyncio.Task[None]] = set()
+        # Agents whose skipped collapse is already in the log.
+        self._collapse_skipped: set[str] = set()
 
     async def run_turn(
         self, agent: Agent, turn: TurnInput, *, states: StateView | None = None
@@ -432,8 +434,13 @@ class TurnRunner:
         reducer.dry_run = turn.dry_run
         reducer.names = {model_tool_name(spec.name): spec.name for spec in specs}
         limits = ToolResultLimits(reducer=reducer)
+        model = self._model_for(
+            turn_model_ref(agent, turn),
+            agent.id,
+            cache_lifetime=definition.models.cache_lifetime,
+        )
         early: list[AbstractCapability[None]] = []
-        if definition.tool_results.collapse:
+        if self._collapses(agent, model):
             state.collapse = CollapseLedger()
             early.append(
                 ToolResultCollapse(
@@ -443,11 +450,7 @@ class TurnRunner:
                 )
             )
         model_agent: ModelAgent[None, Any] = ModelAgent(
-            self._model_for(
-                turn_model_ref(agent, turn),
-                agent.id,
-                cache_lifetime=definition.models.cache_lifetime,
-            ),
+            model,
             instructions=prompt.instructions,
             tools=tools,
             output_type=output_type,
@@ -493,6 +496,29 @@ class TurnRunner:
         if definition.result.type == "none" and turn.result_schema is None:
             return None
         return run.output
+
+    def _collapses(self, agent: Agent, model: Any) -> bool:
+        """True if the turn collapses tool results (``collapse.py``).
+
+        The runtime skips the collapse for a chat model whose prompt cache
+        form is not verified with it, unless the definition forces it. It
+        logs this once for each agent.
+        """
+        own = agent.definition.tool_results
+        if not own.collapse:
+            return False
+        reason = collapse_unverified(model)
+        if reason is None or own.collapse_unverified_providers:
+            return True
+        if agent.id not in self._collapse_skipped:
+            self._collapse_skipped.add(agent.id)
+            _LOG.info(
+                "agent %s: no early collapse of tool results, because %s; "
+                "set tool_results.collapse_unverified_providers to force it",
+                agent.id,
+                reason,
+            )
+        return False
 
     def result_policy(self, agent: Agent) -> ResultPolicy:
         """The large tool result limits of the agent (``tool_results.py``)."""

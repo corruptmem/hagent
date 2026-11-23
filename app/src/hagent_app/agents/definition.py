@@ -432,6 +432,10 @@ class ToolResults(_Model):
     model request. When it is no longer one of the ``keep_full`` newest
     results, later requests carry a fixed compact form instead. Off: each
     request carries every earlier result as the model first received it.
+    The runtime skips the collapse for a chat model whose prompt cache form
+    is not verified with it (``providers/breakpoints.py``,
+    ``collapse_unverified``). ``collapse_unverified_providers`` forces the
+    collapse there too, for a live check.
     """
 
     summaries: bool = True
@@ -439,6 +443,7 @@ class ToolResults(_Model):
     retention_days: int | None = Field(default=None, ge=1, le=365)
     collapse: bool = True
     keep_full: int = Field(default=1, ge=1, le=5)
+    collapse_unverified_providers: bool = False
 
 
 class SandboxLimits(_Model):

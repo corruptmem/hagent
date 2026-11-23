@@ -182,8 +182,11 @@ class MeteredModel(WrapperModel):
         cache: CacheUse | None = None,
         reasoning_effort: str | None = None,
         reasoning_effort_sent: bool = False,
+        cache_form: str | None = None,
     ) -> None:
         super().__init__(wrapped)
+        # The request form of the cache table entry (``cache.py``), or None.
+        self.cache_form = cache_form
         self.reasoning_effort = reasoning_effort
         self.reasoning_effort_sent = reasoning_effort_sent
         self._meter = meter

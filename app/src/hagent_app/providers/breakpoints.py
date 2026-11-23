@@ -48,14 +48,16 @@ from typing import Any, cast
 
 from openai.types import chat
 from pydantic_ai.messages import ModelMessage
-from pydantic_ai.models import ModelRequestParameters
+from pydantic_ai.models import Model, ModelRequestParameters
 from pydantic_ai.models._prompt_cache import LOOKBACK_SAFE_BLOCKS
 from pydantic_ai.models.openrouter import OpenRouterModel
+from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.settings import ModelSettings
 
 __all__ = [
     "OpenRouterChatModel",
     "collapse_keep",
+    "collapse_unverified",
     "moving_breakpoint",
     "previous_breakpoint",
 ]
@@ -63,6 +65,45 @@ __all__ = [
 # The keep count of the running turn when it collapses tool results, else
 # None. The turn runner sets it around the agent run.
 collapse_keep: ContextVar[int | None] = ContextVar("hagent_collapse_keep", default=None)
+
+
+def collapse_unverified(model: Model) -> str | None:
+    """Why the early collapse is not verified for the requests of ``model``.
+
+    ``None`` when it is verified: the Anthropic form through
+    ``OpenRouterChatModel``, the OpenAI retention form (no cache-write
+    charge), implicit caching without breakpoints, and test models.
+
+    - The ``openai_ttl`` form (OpenAI GPT-5.6 and later, direct or through
+      OpenRouter) caches at implicit and explicit breakpoints. No live turn
+      has shown yet that a collapsed turn reads its prefix back there.
+    - An OpenRouter route with breakpoints but without trailing breakpoints
+      (Gemini) keeps the Pydantic AI placement, so its moving breakpoint is
+      on the newest full result.
+    """
+    form = getattr(model, "cache_form", None)
+    inner = model
+    while isinstance(inner, WrapperModel):
+        form = form or getattr(inner, "cache_form", None)
+        inner = inner.wrapped
+    profile = inner.profile
+    if form == "openai_ttl" or profile.get(
+        "openai_supports_prompt_cache_breakpoints", False
+    ):
+        return (
+            "the openai_ttl prompt cache form (implicit and explicit "
+            "breakpoints) is not verified with collapsed tool results"
+        )
+    if (
+        isinstance(inner, OpenRouterModel)
+        and profile.get("openrouter_supports_cache_control", False)
+        and not profile.get("openrouter_supports_trailing_cache_control", True)
+    ):
+        return (
+            "this OpenRouter route keeps the Pydantic AI cache breakpoint "
+            "on the newest full result"
+        )
+    return None
 
 
 def moving_breakpoint(messages: Sequence[Mapping[str, Any]], keep: int) -> int | None:

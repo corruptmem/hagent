@@ -554,6 +554,12 @@ export function DefinitionForm({
               onChange={set("tool_results.keep_full")}
             />
           </Field>
+          <Checkbox
+            path="tool_results.collapse_unverified_providers"
+            {...c("tool_results.collapse_unverified_providers")}
+            value={d.tool_results.collapse_unverified_providers}
+            onChange={set("tool_results.collapse_unverified_providers")}
+          />
         </div>
         <Checkbox
           path="tools.sandbox"

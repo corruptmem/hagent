@@ -150,6 +150,8 @@ export interface AgentDefinition {
     collapse: boolean;
     /** The newest tool results that stay in full, 1 to 5. */
     keep_full: number;
+    /** Collapse also with a prompt cache form that is not verified. */
+    collapse_unverified_providers: boolean;
   };
   /** Each null: the sandbox_limits setting, else the built-in default. */
   sandbox: SandboxLimits<number | null>;

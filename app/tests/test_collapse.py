@@ -10,15 +10,17 @@ from __future__ import annotations
 
 import itertools
 import json
+import logging
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 from hagent_app.agents import Agent
-from hagent_app.providers.breakpoints import moving_breakpoint
-from hagent_app.turns import TurnHistory, TurnInput, TurnResult
+from hagent_app.agents.definition import ModelRef
+from hagent_app.providers.breakpoints import collapse_unverified, moving_breakpoint
+from hagent_app.turns import TurnHistory, TurnInput, TurnResult, TurnRunner
 from hagent_app.turns.collapse import (
     HEAD_CHARS,
     CollapsedResult,
@@ -27,6 +29,7 @@ from hagent_app.turns.collapse import (
 )
 from hagent_app.turns.runner import PLACEHOLDER, model_tool_name
 from hagent_app.turns.tool_results import ReducedResult
+from helpers.providers_env import ProvidersEnv
 from helpers.tools import Harness, harness
 from pydantic_ai.messages import (
     ModelMessage,
@@ -36,6 +39,8 @@ from pydantic_ai.messages import (
     ToolCallPart,
     ToolReturnPart,
 )
+from pydantic_ai.models import Model
+from pydantic_ai.models.wrapper import WrapperModel
 from test_tool_results import ROWS, make_agent, make_runner, returns
 from test_turns import NOW, Call, Models, Reply, Script, text, tool
 
@@ -582,3 +587,91 @@ async def test_history_entry_is_the_same_with_and_without_collapse(
         # The heading line holds the turn ID and the time.
         texts.append(entry.text.split("\n", 1)[1])
     assert texts[0] == texts[1]
+
+
+# ------------------------------------------------- unverified cache forms
+
+
+class TtlModel(WrapperModel):
+    """A test chat model that reports the ``openai_ttl`` cache form."""
+
+    cache_form = "openai_ttl"
+
+
+class TtlModels(Models):
+    def __call__(
+        self, ref: ModelRef, agent_id: str, /, *, cache_lifetime: str | None = None
+    ) -> Model:
+        model = super().__call__(ref, agent_id, cache_lifetime=cache_lifetime)
+        return model if ref.model == "summary-model" else TtlModel(model)
+
+
+@pytest.mark.parametrize("force", [False, True])
+async def test_openai_ttl_form_skips_the_collapse_unless_forced(
+    h: Harness, caplog: pytest.LogCaptureFixture, force: bool
+) -> None:
+    agent = await make_agent(h, tool_results__collapse_unverified_providers=force)
+    serve_rows(h)
+    caplog.set_level(logging.INFO, logger="hagent_app.turns.runner")
+    runner = make_runner(h, Models(Script()))
+    for _ in range(2):
+        chat = Script(replies=[*reads(agent, 3), text("done")])
+        result = await runner.__class__(
+            runner._executor,
+            TurnHistory(h.db),
+            TtlModels(chat),
+        ).run_turn(agent, TurnInput("invoke", now=NOW))
+        assert result.ok, result.error
+        seen = bodies(chat)
+        collapsed = any(r.startswith(COLLAPSED) for r in returns(chat.calls[-1]))
+        if force:
+            assert collapsed
+        else:
+            # The full history goes unchanged: each request extends the last.
+            assert not collapsed
+            for n in range(len(seen) - 1):
+                assert seen[n + 1][: len(seen[n])] == seen[n]
+    skipped = [r for r in caplog.records if "no early collapse" in r.getMessage()]
+    assert len(skipped) == (0 if force else 2)
+
+
+async def test_skipped_collapse_is_logged_once_per_agent(
+    h: Harness, caplog: pytest.LogCaptureFixture
+) -> None:
+    agent = await make_agent(h)
+    serve_rows(h)
+    caplog.set_level(logging.INFO, logger="hagent_app.turns.runner")
+    chat = Script(default=text("done"))
+    runner = TurnRunner(lambda: h.executor, TurnHistory(h.db), TtlModels(chat))
+    for _ in range(3):
+        result = await runner.run_turn(agent, TurnInput("invoke", now=NOW))
+        assert result.ok, result.error
+    skipped = [r for r in caplog.records if "no early collapse" in r.getMessage()]
+    assert len(skipped) == 1
+    assert "openai_ttl" in skipped[0].getMessage()
+
+
+@pytest.mark.parametrize(
+    ("provider", "model", "verified"),
+    [
+        ("openrouter", "anthropic/claude-sonnet-4.6", True),
+        ("openai", "gpt-5-mini", True),
+        ("openrouter", "deepseek/deepseek-chat", True),
+        ("openai", "gpt-6-luna", False),
+        ("openrouter", "openai/gpt-5.6-sol", False),
+        ("openrouter", "google/gemini-2.5-pro", False),
+    ],
+)
+async def test_unverified_cache_forms_of_the_provider_models(
+    providers_env: Callable[..., Awaitable[ProvidersEnv]],
+    provider: str,
+    model: str,
+    verified: bool,
+) -> None:
+    env = await providers_env()
+    chat = env.component.chat_model(
+        provider,  # type: ignore[arg-type]
+        model,
+        agent_id="a1",
+    )
+    assert (collapse_unverified(chat) is None) == verified
