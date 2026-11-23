@@ -519,3 +519,61 @@ def app_db(app: App) -> Any:
     ctx = app.ctx
     assert ctx is not None
     return ctx.db
+
+
+async def test_the_change_limit_holds_for_the_manage_tools(
+    fake_ha: FakeHA, tmp_path: Path
+) -> None:
+    """Another agent changes the pipeline through the manage tools: the
+    change counts, and past the limit the store refuses it."""
+    populate(fake_ha)
+    config = Config(
+        ha_url=fake_ha.url, ha_token=fake_ha.token, data_dir=tmp_path, port=0
+    )
+    components = default_components()
+    app = App(config, components)
+    await app.start()
+    try:
+        tools = next(c for c in components if isinstance(c, ToolsComponent))
+        service = next(
+            c for c in components if isinstance(c, AgentsComponent)
+        ).service()
+
+        def core(name: str, **extra: Any) -> AgentDefinition:
+            data = {
+                "name": name,
+                "instructions": "Work.",
+                "models": {"chat": {"provider": "openai", "model": "gpt-5-mini"}},
+                **extra,
+            }
+            return AgentDefinition.from_json(json.dumps(data))
+
+        target = await service.create(
+            core("Target", guardrails={"max_pipeline_changes_per_day": 1})
+        )
+        admin = await service.create(core("Admin", tools={"manage": True}))
+        spec = {
+            "name": "a",
+            "match": "{{ true }}",
+            "action": {"type": "template", "template": "a"},
+        }
+
+        async def create(name: str) -> Any:
+            return await tools.executor().execute(
+                ToolContext(admin, invocation_id="inv-tool"),
+                "manage.create_agent_item",
+                {"agent_id": target.id, "kind": "rule", "spec": {**spec, "name": name}},
+            )
+
+        first = await create("a")
+        assert first.ok, first.error
+        second = await create("b")
+        assert second.error_code == "change_limit"
+        rules = await app_db(app).run(
+            lambda c: c.execute(
+                "SELECT COUNT(*) FROM rules WHERE agent_id = ?", (target.id,)
+            ).fetchone()[0]
+        )
+        assert rules == 1
+    finally:
+        await app.stop()

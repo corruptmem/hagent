@@ -226,7 +226,7 @@ API keys. An agent with the `manage` group can change the other settings.
 |---|---|
 | Name and instructions | What the agent is for, in plain text. The instructions are the fallback instructions. |
 | Models | The fallback model (`models.chat`), and an optional low-cost model for compaction summaries. The summary model defaults to the fallback model. Each model has a provider and an optional reasoning effort (section 16). The decision model of rule handlers is a pipeline setting (section 7.4). |
-| Guardrails | The model allowlist: the models that handlers may use, each with optional input and output price limits. The fallback model and the summary model are always allowed. The recursion limits: the handler chain depth (default 10), the model calls of handlers in one invocation (default 10), the pipeline changes in one day (default 50), and the nesting depth of sub-agents (default 0). Task-51.4 enforces them at runtime. The budget, scopes and approval rules are guardrails too. |
+| Guardrails | The model allowlist: the models that handlers may use, each with optional input and output price limits. The fallback model and the summary model are always allowed. The recursion limits: the handler chain depth (default 10), the model calls of handlers in one invocation (default 10), the pipeline changes in one day (default 50), and the nesting depth of sub-agents (default 0). The limits of the automatic pipeline rollback. The app enforces them outside the agent (section 7.5). The budget, scopes and approval rules are guardrails too. |
 | Inputs | Entities or devices whose current values go into every invocation. |
 | Outputs | Entities that the agent may set. |
 | Result type | `none`, `text`, or `structured` with a JSON schema. |
@@ -416,7 +416,9 @@ A **rollback** makes the content of an older version current again, as a
 new version. Each rule of the target version gets back its order, rule
 version and state, and a deleted rule comes back. A rule that the target
 version does not hold is deleted; its versions and statistics stay, so a
-later rollback can bring it back. The settings come back too.
+later rollback can bring it back. The settings come back too. A rollback
+never restores a model that the current core forbids: the app refuses a
+target version that breaks the current core (section 7.5).
 
 The agent reads, compares and rolls back its pipeline, and changes its
 settings, with the `self` pipeline tools. The user reads, compares and
@@ -427,6 +429,61 @@ current when it started, and the invocation record stores that version.
 Schedules and subscriptions are agent-owned too. They stay live scheduler
 state without versions, because timers come and go with each use. The
 pipeline view lists them.
+
+### 7.5 Guardrails at runtime and automatic rollback
+
+The app enforces the guardrails of the core outside the agent (task-51.4).
+No tool and no handler can pass them.
+
+| Guardrail | Where the app enforces it | What happens past the limit |
+|---|---|---|
+| Model allowlist | The meter, before the cost reservation of each chat or decision call of a handler. | The app refuses the call before it reaches the provider. The handler fails with the reason `guardrail model_not_allowed`. |
+| Price limit | The same check. The price table gives the input and output rates of the model, in USD for one million tokens. | The app refuses a model with a higher rate (`price_limit`). It also refuses a model with a price limit but no known price (`price_unknown`). |
+| Model calls per invocation | The same check. A **guard** holds the core of the invocation and counts its handler model calls. Each retry is a call. | The app refuses the call (`model_call_limit`). The handler fails. |
+| Handler chain depth | The handler chain. Only handlers that run count. A handler whose match is false does not count. | The next handler does not run. Its step has the outcome `skipped` with the reason. The fallback gets the invocation. |
+| Pipeline changes per day | The pipeline store, in the transaction of each change. Versions by agents (`agent` and `agent:<ID>`) in the last 24 hours count. | The app refuses the change (`change_limit`), and nothing changes. |
+
+The router sets the guard only around the handler chain, so the fallback
+turn runs without it. The fallback model and the summary model are always
+allowed. Backtests and shadow runs check the allowlist and the price limits
+with a guard that counts no calls. Embedding calls are not handler model
+calls: knowledge search in a rule context makes them with the embedding
+model of the settings. A call of a sub-agent inside a handler is under the
+guard of the parent.
+
+**Automatic rollback.** The app watches each pipeline change by an agent.
+After each invocation result, it compares two sets of invocations:
+
+- the **after set**: the invocations of the **watched run**, the newest
+  agent versions back to the last good version;
+- the **baseline**: the newest invocations before the watched run, at most
+  200.
+
+The **last good version** is the newest version before the watched run: a
+version of the user, the app or the migration, or an agent version that
+passed its whole watch window (`guardrails.rollback.window_seconds`). Both
+sets count only invocations that pass the handler chain: not chat, Assist,
+reviews, wake-ups, tests or dry runs. A comparison needs
+`min_invocations` in each set.
+
+The app rolls back when one of these rises past its limit:
+
+- the **failure rate**: the share of invocations with a failed handler or
+  a failed result;
+- the **fallback rate**: the share of invocations that go to the fallback;
+- the **mean cost** per invocation, by a ratio, and by more than
+  `min_cost_increase_usd`.
+
+The rollback makes the last good version current again, as a new version
+with the author `app`, in the same transaction as a new check. The app
+writes an audit record (table `pipeline_rollbacks`, migration 1330) with the
+reason and the rates. The next fallback turn that is not a dry run gets the
+reason in the caller data (`pipeline_rollbacks`). The app marks the notice
+as delivered when that turn ends without failure. If the current core
+forbids a setting of the last good version, the rollback leaves it out and
+says so. If the version still breaks the core, the app records a blocked
+rollback and changes nothing. The app never rolls back a change by the
+user.
 
 ## 8. Tools and scopes
 
@@ -762,8 +819,10 @@ The router handles each invocation in this sequence:
    match, declines or fails passes the invocation to the next handler. The
    first handler that answers ends the chain (section 10).
 5. If no handler answers, the fallback gets the invocation: the router
-   starts an agent turn. The turn receives each handler that declined or
-   failed, with its reason, in the caller data (`handlers`). If the router
+   starts an agent turn. The turn receives each handler that declined,
+   failed or was skipped, with its reason, in the caller data
+   (`handlers`), and each pending automatic rollback
+   (`pipeline_rollbacks`, section 7.5). If the router
    cannot run an agent turn, it returns the on-failure result (section
    9.7).
 6. It records the invocation, the path, the result, the cost, the version of
@@ -2316,6 +2375,10 @@ keys to HA and never writes them to logs.
 - Before each model call, the runtime reserves the expected cost against the
   budget, so that parallel turns cannot spend more than the budget.
 - Limits on self-scheduled invocations prevent runaway cost.
+- The guardrails of the core limit the models of the handlers, their price
+  per token and the model calls of one invocation (section 7.5).
+- The app rolls back a pipeline change that raises the mean cost per
+  invocation past the limit of the core (section 7.5).
 - Cost sensors in HA show the cost per agent per day.
 
 ## 18. Failure handling
@@ -2331,6 +2394,8 @@ keys to HA and never writes them to logs.
 | A rule fails. | The runtime records the error against the rule, and starts an agent turn. |
 | A service call fails. | The tool returns the error to the model. |
 | The budget is spent. | Rules continue. Agent turns return the fallback until the next day. |
+| A guardrail refuses a handler model call. | The handler fails with the reason. The next handler, and at the end the fallback, gets the invocation (section 7.5). |
+| A pipeline change raises failures, cost or fallback invocations. | The app rolls back to the last good version and tells the fallback why (section 7.5). |
 
 ## 19. Security
 

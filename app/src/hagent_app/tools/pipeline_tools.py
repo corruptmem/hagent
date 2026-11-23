@@ -61,7 +61,11 @@ class SelfGetPipeline(Tool):
         "and your minimum wake-up. 'core' shows the parts of your core that "
         "limit the pipeline (read only): the model allowlist and the other "
         "guardrails. An invocation passes the handlers in order; the first "
-        "that answers ends it; the rest goes to you."
+        "that answers ends it; the rest goes to you. The app enforces the "
+        "guardrails: it refuses a handler model call outside the allowlist "
+        "or its limits, and pipeline changes past your daily limit. It rolls "
+        "back a change that raises failures, cost or fallback invocations; "
+        "your next turn then gets the reason in pipeline_rollbacks."
     )
     args_model = NoArgs
 

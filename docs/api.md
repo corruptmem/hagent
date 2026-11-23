@@ -108,10 +108,17 @@ every default value.
 | `models.summary` | model or `null` | `null` | `null` means: use `models.chat`, with its `reasoning_effort`. |
 | `models.cache_lifetime` | cache lifetime or `null` | `null` | The prompt cache lifetime of the chat model. `null` uses `default_cache_lifetime` of the settings where the model supports it, else the provider default. A save refuses a lifetime that the lifetime table does not list for `models.chat` (see "Cache lifetimes"). |
 | `guardrails.models` | list of allowed models | `[]` | The **model allowlist**: the models that handlers of the pipeline may use. At most 50. An **allowed model** is `{"provider", "model", "max_input_usd_per_mtok", "max_output_usd_per_mtok"}`. The price limits are USD for one million tokens, 0 to 10,000, or `null` for no limit. Each provider and model at most once. The fallback model and the summary model are always allowed. |
-| `guardrails.max_chain_depth` | integer | 10 | 1 to 50. The most handlers that one invocation passes. |
-| `guardrails.max_model_calls` | integer | 10 | 0 to 200. The most model calls of handlers in one invocation. |
-| `guardrails.max_pipeline_changes_per_day` | integer | 50 | 0 to 1000. The most pipeline versions that the agent makes in one day. |
+| `guardrails.max_chain_depth` | integer | 10 | 1 to 50. The most handlers that run in one invocation. A handler whose match is false does not count. The next handler gets the step outcome `skipped`, and the fallback gets the invocation. |
+| `guardrails.max_model_calls` | integer | 10 | 0 to 200. The most model calls of handlers in one invocation. Each retry is a call. The fallback turn does not count. |
+| `guardrails.max_pipeline_changes_per_day` | integer | 50 | 0 to 1000. The most pipeline versions that agents (author `agent` or `agent:<ID>`) make for this agent in the last 24 hours. |
 | `guardrails.sub_agent_depth` | integer | 0 | 0 to 3. The nesting depth of sub-agents. 0: no sub-agents. |
+| `guardrails.rollback.enabled` | boolean | `true` | The automatic pipeline rollback (see "Automatic rollback"). |
+| `guardrails.rollback.window_seconds` | integer | 86400 | 600 to 2592000. How long the app watches an agent change of the pipeline. |
+| `guardrails.rollback.min_invocations` | integer | 10 | 1 to 1000. The fewest invocations after the change, and before it, that a comparison needs. |
+| `guardrails.rollback.max_failure_rate_increase` | number | 0.2 | 0 to 1. The largest rise in the share of invocations with a failed handler or a failed result. |
+| `guardrails.rollback.max_fallback_rate_increase` | number | 0.3 | 0 to 1. The largest rise in the share of invocations that go to the fallback. |
+| `guardrails.rollback.max_cost_ratio` | number | 2.0 | 1 to 100. The largest ratio of the mean cost per invocation after the change to the mean cost before it. |
+| `guardrails.rollback.min_cost_increase_usd` | number | 0.001 | 0 to 10. A rise of the mean cost per invocation below this never causes a rollback. |
 | `inputs.entities` | list of entity IDs | `[]` | |
 | `inputs.devices` | list of device IDs | `[]` | |
 | `outputs` | list of entity IDs | `[]` | |
@@ -961,6 +968,7 @@ Errors of the pipeline routes:
 | 404 | `agent_not_found` | The agent does not exist, or the user deleted it. |
 | 404 | `unknown_version` | The pipeline has no version with this number. |
 | 409 | `missing_rule` | A rule version of the target version does not exist. |
+| 422 | `not_allowed` | The current core forbids the target version, for example its decision model is no longer in `guardrails.models`. |
 
 ### Read the pipeline
 
@@ -1016,7 +1024,42 @@ it back. The settings come back too. The rollback is a new version with the
 author `user` and the reason `rollback to version <n>: <reason>`. Returns
 `{"version", "rolled_back_to", "changed", "diff"}`. `changed` is false if
 the current content was already the same. The app sends the change events
-`pipeline` and `rules`.
+`pipeline` and `rules`. A rollback never restores a model that the current
+core forbids: the route then returns 422 `not_allowed`.
+
+### Automatic rollback
+
+The app watches each pipeline change by an agent (design section 7.5). When
+failures, cost or fallback invocations rise past the limits of
+`guardrails.rollback`, the app makes the last good version current again.
+The rollback is a new version with the author `app` and the reason
+`automatic rollback of pipeline version(s) ... to version <n>: <rises>`.
+The next fallback turn of the agent gets the reason in
+`data.pipeline_rollbacks`.
+
+`GET api/agents/{id}/pipeline/rollbacks?limit=100`
+
+Returns the audit records, newest first:
+
+```json
+{"rollbacks": [{"id": 1, "agent_id": "<32 hex>", "watched_version": 7,
+  "first_version": 6, "target_version": 5, "new_version": 8,
+  "outcome": "rolled_back",
+  "reason": "automatic rollback of pipeline versions 6 to 7 to version 5: the failure rate rose from 0% to 60% (limit +20%)",
+  "metrics": {"before": {"invocations": 40, "failure_rate": 0.0,
+                         "fallback_rate": 0.1, "mean_cost_usd": 0.0002},
+              "after": {"invocations": 10, "failure_rate": 0.6,
+                        "fallback_rate": 0.6, "mean_cost_usd": 0.0009}},
+  "created_at": "...", "notified_at": null, "notified_invocation": null}]}
+```
+
+- `outcome` is `rolled_back`, or `blocked` when the app could not restore
+  the target (for example, the current core forbids it). `new_version` is
+  then `null`.
+- `notified_at` and `notified_invocation` name the fallback turn that got
+  the notice. `null` while the notice waits.
+- `limit` is 1 to 1000. Errors: 400 `invalid_query`, 404
+  `agent_not_found`.
 
 ### Pipeline tools
 
@@ -1028,11 +1071,17 @@ invocation.
 | `self.get_pipeline` | none | "Read the pipeline", and `core` with the read-only `guardrails`, `wake_up` and `skills` of the core. |
 | `self.pipeline_history` | `limit` (1 to 200, default 20) | `{"versions": [...]}` as "List pipeline versions". |
 | `self.diff_pipeline` | `from_version`, `to_version` (optional) | As "Compare two pipeline versions". |
-| `self.rollback_pipeline` | `version`, `reason` (1 to 500 characters) | As "Roll the pipeline back", with the author `agent`. |
+| `self.rollback_pipeline` | `version`, `reason` (1 to 500 characters) | As "Roll the pipeline back", with the author `agent`. Error `not_allowed` when the current core forbids the target version. |
 | `self.set_pipeline_settings` | `decision_model` (or `null`), `reason` | `{"version", "changed", "settings"}`. Error `model_not_allowed` before the store when the model is not in the allowlist of the invocation's core, and `not_allowed` when the current core no longer allows it. |
 
 A change takes effect from the next invocation: an invocation keeps the
 pipeline version that was current when it started.
+
+Each pipeline change by an agent counts toward
+`guardrails.max_pipeline_changes_per_day`. Past the limit, every tool that
+changes the pipeline (the rule tools of `self`, the pipeline tools and the
+`manage` item tools) returns the error `change_limit`, and the change does
+not happen.
 
 ## Workspaces
 
@@ -3110,10 +3159,14 @@ that is too long.
   Read its spec with "Read a version" in "Rules".
 - `invocation.handler_chain` lists each handler that the invocation passed,
   in order: `{"handler_id", "type", "version", "outcome", "reason"}`.
-  `outcome` is `answered`, `declined`, `failed` or `no_match`. `reason` is
-  the decline reason or the error, if any (task-51.1). An invocation that
-  no handler answered goes to the fallback; its turn receives the declined
-  and failed steps in `data.handlers`. `invocation.pipeline_version` is
+  `outcome` is `answered`, `declined`, `failed`, `no_match` or `skipped`
+  (the chain reached `guardrails.max_chain_depth`). `reason` is the decline
+  reason or the error, if any (task-51.1). A handler model call that a
+  guardrail refuses fails the handler with the reason `guardrail <code>:
+  ...` (task-51.4). An invocation that no handler answered goes to the
+  fallback; its turn receives the declined, failed and skipped steps in
+  `data.handlers`, and pending automatic rollbacks in
+  `data.pipeline_rollbacks`. `invocation.pipeline_version` is
   the pipeline version that the invocation used.
 - `invocation.rule_detail` is the decline reason or the error of that rule,
   or `null` when the rule answered or no rule matched. The app replaces
