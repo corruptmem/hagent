@@ -1,11 +1,11 @@
 ---
 id: TASK-50
 title: LRU eviction for agent workspaces
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-22 20:40'
-updated_date: '2026-11-22 21:42'
+updated_date: '2026-11-23 11:17'
 labels:
   - feature
 dependencies: []
@@ -70,6 +70,8 @@ Review round 1 fixes (after merge of impl2 with task-49: the Last used column, p
 9. pin() under keep/ returns the same shape (pinned, changed, by, pins). The agent base prompt (scopes) has one workspace line about eviction, keep/ and pins.
 Follow-ups done: a run that starts over a limit evicts first; sweep removes left-over .<agent>.json.* temp files at start.
 Tests: 13 new tests in test_workspace_eviction.py; real bwrap tests test_lru_after_a_runaway_run_evicts_the_runs_own_files_first, test_files_that_a_run_unpacks_with_old_times_count_as_used_now and test_a_run_evicts_first_when_the_workspace_is_already_full passed locally.
+
+Independent review: one must-fix (sandbox-set timestamps) and optional findings, all fixed with tests (bd1c61f). Merged into impl2 (fast-forward to 432ffac, whose mise run check passed: app 2098, frontend 342). smoke-app passed. No migration. Released in app 0.3.9.
 <!-- SECTION:NOTES:END -->
 
 ## Comments
