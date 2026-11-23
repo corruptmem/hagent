@@ -22,6 +22,8 @@
 -- A live database can have migration 1310 (task-51.2) before this one. The
 -- runner then applies 1300 after 1310; this file does not depend on 1310.
 -- 5. review_next (migration 1160) goes: the flexible review is gone.
+-- 6. Each live agent with reviews on gets a cron schedule item with
+--    review: true at its old cadence (see below).
 
 CREATE TABLE pipeline_versions (
     agent_id TEXT NOT NULL REFERENCES agents (id),
@@ -62,6 +64,60 @@ SELECT
     strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')
 FROM agents a
 JOIN agent_versions v ON v.agent_id = a.id AND v.version = a.current_version;
+
+-- The old review loop stays as a schedule item that the agent owns: each
+-- live agent with reviews on gets one cron schedule with review: true, so
+-- the fallback keeps its review turns also when frequent invocations keep
+-- the minimum wake-up from firing. The scheduler, not a tool, made it, so it
+-- works without the self group. The agent can change or delete it. The
+-- review turns get the wake-up note (the old review prompt) as their text.
+-- Mode cron keeps its expression. Mode flexible becomes a cron expression
+-- for default_interval_seconds: whole days -> daily at 04:00 or every n
+-- days; whole hours under a day -> every n hours; whole minutes under an
+-- hour -> every n minutes; other values round to the nearest unit.
+INSERT INTO scheduler_items (id, agent_id, kind, spec, enabled, run_at,
+    created_at, updated_at)
+SELECT
+    lower(hex(randomblob(16))),
+    r.agent_id,
+    'schedule',
+    json_object(
+        'type', 'cron',
+        'cron', CASE
+            WHEN r.mode != 'flexible' THEN r.cron
+            WHEN r.i % 86400 = 0 AND r.i / 86400 = 1 THEN '0 4 * * *'
+            WHEN r.i % 86400 = 0 THEN '0 4 */' || (r.i / 86400) || ' * *'
+            WHEN r.i % 3600 = 0 AND r.i < 86400
+                THEN '0 */' || (r.i / 3600) || ' * * *'
+            WHEN r.i % 60 = 0 AND r.i < 3600
+                THEN '*/' || (r.i / 60) || ' * * * *'
+            WHEN r.i >= 86400
+                THEN '0 4 */' || CAST(round(r.i / 86400.0) AS INTEGER) || ' * *'
+            WHEN r.i >= 3600
+                THEN '0 */' || CAST(round(r.i / 3600.0) AS INTEGER) || ' * * *'
+            ELSE '*/' || CAST(round(r.i / 60.0) AS INTEGER) || ' * * * *'
+        END,
+        'review', json('true'),
+        'note', 'The review schedule of the old definition (migration 1300).'
+    ),
+    1,
+    NULL,
+    strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now'),
+    strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')
+FROM (
+    SELECT
+        a.id AS agent_id,
+        COALESCE(json_extract(v.definition, '$.review.mode'), 'cron') AS mode,
+        COALESCE(json_extract(v.definition, '$.review.cron'), '0 4 * * *') AS cron,
+        COALESCE(
+            json_extract(v.definition, '$.review.default_interval_seconds'), 86400
+        ) AS i
+    FROM agents a
+    JOIN agent_versions v ON v.agent_id = a.id AND v.version = a.current_version
+    WHERE a.deleted_at IS NULL
+        AND json_type(v.definition, '$.wake_up') IS NULL
+        AND json_extract(v.definition, '$.review.enabled') IS NOT 0
+) r;
 
 -- The model allowlist from the decision and review models.
 CREATE TEMP TABLE core_1300 (

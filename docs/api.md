@@ -200,6 +200,7 @@ and the built-in copy of the admin agent.
 | `review.prompt` | `wake_up.note`. |
 | `fallback` | `on_failure`. |
 | the rules of the agent | The rule handlers of pipeline version 1, in their order, versions and states. |
+| reviews on (a live agent) | Also a cron schedule item with `review: true` at the old cadence, owned by the agent: mode `cron` keeps its expression; mode `flexible` gets a cron expression for `review.default_interval_seconds` (whole days: daily at 04:00 or every n days; whole hours under a day: every n hours, for example 21,600 gives `0 */6 * * *`; whole minutes under an hour: every n minutes; other values round to the nearest unit). The migration makes it, so it works without `tools.self`. The agent can change or delete it with the `self` tools. Its review turns get the wake-up note. |
 
 The table `review_next` and the tools `self.get_next_review` and
 `self.set_next_review` are gone. An approval request that holds a patch

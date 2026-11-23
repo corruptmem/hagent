@@ -22,6 +22,7 @@ from __future__ import annotations
 import copy
 import json
 import sqlite3
+from datetime import UTC
 from pathlib import Path
 from typing import Any
 
@@ -29,8 +30,10 @@ import pytest
 from hagent_app.agents.definition import AgentDefinition, DecisionModelRef
 from hagent_app.agents.pipeline import PipelineConfig
 from hagent_app.agents.store import find_agent, find_version
+from hagent_app.scheduler.cron import cron_trigger
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
+from hagent_app.tools.store_tools import CronScheduleSpec
 
 OLD = json.loads(
     (
@@ -202,8 +205,31 @@ def migrated(tmp_path: Path) -> sqlite3.Connection:
     )
     _agent(conn, "c" * 32, [admin], builtin=admin)
 
-    gone = _old(name="Old", review__enabled=False)
+    gone = _old(name="Old", review__enabled=True)
     _agent(conn, "d" * 32, [gone], deleted=True)
+
+    # More review cadences: a custom cron, and flexible intervals that are
+    # whole hours, whole days, whole minutes, and not whole.
+    _agent(conn, "e" * 32, [_old(name="Cron", review__cron="*/30 6-22 * * 1-5")])
+    for agent_id, seconds in (
+        ("1" * 32, 21_600),
+        ("2" * 32, 2 * 86_400),
+        ("3" * 32, 900),
+        ("4" * 32, 5_400),
+    ):
+        _agent(
+            conn,
+            agent_id,
+            [
+                _old(
+                    name=f"Flexible {seconds}",
+                    review__mode="flexible",
+                    review__default_interval_seconds=seconds,
+                    review__min_interval_seconds=300,
+                    review__max_interval_seconds=30 * 86_400,
+                )
+            ],
+        )
 
     assert migrate(conn) == [1300]
     return conn
@@ -221,7 +247,7 @@ def test_every_stored_definition_is_a_valid_core(
     rows = migrated.execute(
         "SELECT agent_id, version, definition FROM agent_versions"
     ).fetchall()
-    assert len(rows) == 6
+    assert len(rows) == 11
     for _agent_id, _version, text in rows:
         data = json.loads(text)
         assert "review" not in data
@@ -262,7 +288,8 @@ def test_the_review_settings_map_to_the_minimum_wake_up(
     assert lights.wake_up.note is None
     # Reviews off: no wake-up.
     assert _definition(migrated, "c" * 32, 1).wake_up.min_interval_seconds is None
-    assert _definition(migrated, "d" * 32, 1).wake_up.min_interval_seconds is None
+    # A deleted agent with reviews on: converted too (it gets no schedule).
+    assert _definition(migrated, "d" * 32, 1).wake_up.min_interval_seconds == 86_400
     tables = {
         r[0]
         for r in migrated.execute("SELECT name FROM sqlite_master WHERE type='table'")
@@ -318,6 +345,47 @@ def test_the_rules_become_rule_handlers_and_decision_rules_keep_their_model(
     # The rule tables keep every row.
     assert migrated.execute("SELECT COUNT(*) FROM rule_versions").fetchone()[0] == 8
     assert migrated.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def _review_items(conn: sqlite3.Connection) -> dict[str, list[dict[str, Any]]]:
+    items: dict[str, list[dict[str, Any]]] = {}
+    for agent_id, kind, spec, enabled, run_at in conn.execute(
+        "SELECT agent_id, kind, spec, enabled, run_at FROM scheduler_items"
+    ):
+        assert (kind, enabled, run_at) == ("schedule", 1, None)
+        items.setdefault(agent_id, []).append(json.loads(spec))
+    return items
+
+
+def test_the_old_review_loop_becomes_a_review_schedule(
+    migrated: sqlite3.Connection,
+) -> None:
+    """Each live agent with reviews on keeps its cadence as a cron schedule
+    with review: true (no self group needed); the wake-up stays too."""
+    items = _review_items(migrated)
+    crons = {agent_id: [i["cron"] for i in found] for agent_id, found in items.items()}
+    assert crons == {
+        "a" * 32: ["0 4 * * *"],  # mode cron, the default expression
+        "b" * 32: ["0 */2 * * *"],  # flexible, 7200 seconds
+        "e" * 32: ["*/30 6-22 * * 1-5"],  # mode cron, its own expression
+        "1" * 32: ["0 */6 * * *"],  # flexible, 21600 seconds
+        "2" * 32: ["0 4 */2 * *"],  # flexible, two days
+        "3" * 32: ["*/15 * * * *"],  # flexible, 900 seconds
+        "4" * 32: ["0 */2 * * *"],  # flexible, 5400 seconds rounds to 2 h
+    }
+    # Reviews off (c) and the deleted agent (d) get no item.
+    for found in items.values():
+        [spec] = found
+        assert spec["type"] == "cron"
+        assert spec["review"] is True
+        # The spec passes the check of the self tools, and the scheduler
+        # can build its trigger.
+        assert CronScheduleSpec.model_validate(spec).review is True
+        cron_trigger(spec["cron"], UTC)
+    # The review turns get the old review prompt as the wake-up note.
+    heating = _definition(migrated, "a" * 32, 3)
+    assert heating.wake_up.note == "Check the heating rules."
+    assert heating.wake_up.min_interval_seconds == 86_400
 
 
 def test_invocations_get_the_pipeline_columns(migrated: sqlite3.Connection) -> None:

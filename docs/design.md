@@ -2129,7 +2129,13 @@ definition: reviews off gives no wake-up; mode `cron` gives a minimum
 wake-up of 86,400 seconds, whatever the cron expression was; mode
 `flexible` gives its maximum interval, which keeps the old guarantee of one
 review in each maximum interval; the review prompt becomes the wake-up
-note; the review model becomes an entry of the model allowlist. The table
+note; the review model becomes an entry of the model allowlist. Each live
+agent with reviews on also gets a cron schedule item with `review: true`
+at its old cadence: the cron expression of mode `cron`, or a cron
+expression for the default interval of mode `flexible`. A fallback that
+answers often never reaches its wake-up interval, so without this item it
+would lose its review turns. The migration makes the item, so it works
+without the `self` group. The agent owns it and can change or delete it. The table
 `review_next`, the flexible review mode and the tools
 `self.get_next_review` and `self.set_next_review` are gone.
 
