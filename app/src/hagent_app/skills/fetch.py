@@ -49,6 +49,8 @@ FETCH_SECONDS = 30.0
 GIT_SECONDS = 90.0
 _REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/\-]{0,199}$")
 _GIT_OUTPUT_MAX = 4000
+_LABEL = r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?"
+_HOST = re.compile(rf"^(?=.{{1,253}}$){_LABEL}(\.{_LABEL})*\.?$")
 
 
 class FetchError(Exception):
@@ -63,17 +65,45 @@ class FetchError(Exception):
 def check_address(address: str, *, allow_private: bool = False) -> None:
     """Refuse an IP address that is not public."""
     try:
-        ip = ipaddress.ip_address(address.split("%", 1)[0])
+        parsed = ipaddress.ip_address(address.split("%", 1)[0])
     except ValueError as err:
         msg = f"not an IP address: {address!r}"
         raise FetchError(msg, "address_refused") from err
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
+    ip: ipaddress.IPv4Address | ipaddress.IPv6Address | None = parsed
+    if isinstance(parsed, ipaddress.IPv6Address):
+        ip = _embedded(parsed)
     if allow_private:
         return
-    if not ip.is_global or ip.is_multicast:
-        msg = f"the address {ip} is not a public address"
+    if ip is None or not ip.is_global or ip.is_multicast:
+        msg = f"the address {address} is not a public address"
         raise FetchError(msg, "address_refused")
+
+
+_NAT64 = ipaddress.IPv6Network("64:ff9b::/96")
+_NAT64_LOCAL = ipaddress.IPv6Network("64:ff9b:1::/48")
+_IPV4_COMPATIBLE = ipaddress.IPv6Network("::/96")
+
+
+def _embedded(
+    ip: ipaddress.IPv6Address,
+) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """The address to check for an IPv6 address that carries an IPv4 address.
+
+    - IPv4-mapped (``::ffff:a.b.c.d``) and NAT64 (``64:ff9b::/96``): the
+      embedded IPv4 address.
+    - 6to4 (``2002::/16``): the embedded IPv4 address.
+    - Local-use NAT64 (``64:ff9b:1::/48``), IPv4-compatible (``::/96``)
+      and Teredo: ``None``, so the check refuses it.
+    """
+    if ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped
+    if ip in _NAT64:
+        return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+    if ip in _NAT64_LOCAL or ip in _IPV4_COMPATIBLE or ip.teredo is not None:
+        return None
+    if ip.sixtofour is not None:
+        return ip.sixtofour
+    return ip
 
 
 def _ip_literal(host: str) -> bool:
@@ -120,6 +150,12 @@ def check_url(
         raise FetchError(msg, "invalid_url")
     if host and _ip_literal(host):
         check_address(host, allow_private=allow_private)
+    elif host and not _HOST.fullmatch(host):
+        msg = (
+            "the host name must use ASCII letters, digits, hyphens and dots. "
+            "Write an international name in its punycode form (xn--)"
+        )
+        raise FetchError(msg, "invalid_url")
     default = {"https": 443, "http": 80}.get(scheme, 0)
     return CheckedUrl(url.strip(), scheme, host, port or default)
 
