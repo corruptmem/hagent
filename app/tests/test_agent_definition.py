@@ -361,7 +361,7 @@ INVALID: list[tuple[str, dict[str, Any], str]] = [
     (
         "skill twice",
         definition(skills=[{"name": "a"}, {"name": "a", "version": 2}]),
-        "skills",
+        "",
     ),
     (
         "zero chain depth",

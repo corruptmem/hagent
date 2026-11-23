@@ -11,7 +11,6 @@
       "summary": null,
       "cache_lifetime": null
     },
-    "skills": [],
     "guardrails": {
       "models": [],
       "max_chain_depth": 10,
@@ -47,7 +46,8 @@
       },
       "manage": false,
       "workspace": false,
-      "sandbox": false
+      "sandbox": false,
+      "skill": false
     },
     "knowledge": [],
     "retrieval": {
@@ -104,7 +104,8 @@
       "run_memory_mb": null,
       "output_kb": null,
       "runs_per_turn": null
-    }
+    },
+    "skills": []
   },
   "prompts": {
     "review_prompt": {

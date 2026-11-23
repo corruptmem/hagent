@@ -63,9 +63,11 @@ COPY --from=uv /uv /usr/local/bin/uv
 # The code sandbox: bwrap (bubblewrap), util-linux (setpriv, prlimit,
 # choom, chrt) and keyutils (keyctl: a new session keyring for each run)
 # start each run. hagent/apparmor.txt lets only /usr/bin/bwrap make a user
-# namespace and mount.
+# namespace and mount. git fetches skill imports from a Git repository
+# (design section 13.7).
 RUN apt-get update \
     && apt-get install -y --no-install-recommends bubblewrap util-linux keyutils \
+        git ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=sandbox-root / /opt/sandbox-root/
 

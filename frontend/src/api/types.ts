@@ -35,13 +35,6 @@ export interface AllowedModel {
   max_output_usd_per_mtok?: number | null;
 }
 
-/** A reference to a skill of the skill library (task-51.1). */
-export interface SkillRef {
-  name: string;
-  /** null: the latest version. */
-  version?: number | null;
-}
-
 /** A prompt cache lifetime (design section 16). */
 export type CacheLifetime = "in_memory" | "5m" | "30m" | "1h" | "12h" | "24h";
 
@@ -118,8 +111,6 @@ export interface AgentDefinition {
     summary: ModelRef | null;
     cache_lifetime: CacheLifetime | null;
   };
-  /** The fallback skills. */
-  skills: SkillRef[];
   guardrails: {
     models: AllowedModel[];
     max_chain_depth: number;
@@ -137,6 +128,7 @@ export interface AgentDefinition {
     manage: boolean;
     workspace: boolean;
     sandbox: boolean;
+    skill: boolean;
     ha: { level: HaLevel; scope: HaScope; services: string[] };
   };
   knowledge: KnowledgeAttachment[];
@@ -170,6 +162,94 @@ export interface AgentDefinition {
   };
   /** Each null: the sandbox_limits setting, else the built-in default. */
   sandbox: SandboxLimits<number | null>;
+  /** The fallback skills of the core (design section 13.7). */
+  skills: SkillRef[];
+}
+
+/** A skill that a definition loads. version null: the current version. */
+export interface SkillRef {
+  name: string;
+  version: number | null;
+}
+
+/** Where a skill came from (docs/api.md "Skills"). */
+export interface SkillSource {
+  kind: "operator" | "url" | "git" | "agent";
+  url: string | null;
+  ref: string | null;
+  path: string | null;
+  pin: string | null;
+}
+
+/** One skill of the library. */
+export interface Skill {
+  id: string;
+  name: string;
+  owner_agent_id: string | null;
+  shared: boolean;
+  source: SkillSource;
+  promoted_from: string | null;
+  version: number;
+  description: string;
+  size: number;
+  sha256: string;
+  created_at: string;
+  updated_at: string;
+}
+
+/** One version of a skill, without the text. */
+export interface SkillVersionSummary {
+  version: number;
+  description: string;
+  sha256: string;
+  size: number;
+  author_agent_id: string | null;
+  source_pin: string | null;
+  note: string;
+  created_at: string;
+  files: string[];
+}
+
+/** One version of a skill with the SKILL.md text and the files. */
+export interface SkillVersion extends SkillVersionSummary {
+  skill_id: string;
+  text: string;
+  file_text: Record<string, string>;
+  extra: Record<string, unknown>;
+}
+
+/** GET api/skills/{id}: the skill, its current version and its versions. */
+export interface SkillDetail extends Skill {
+  current: SkillVersion;
+  versions: SkillVersionSummary[];
+}
+
+/** The body of POST api/skills/import. */
+export interface SkillImport {
+  kind: "url" | "git";
+  url: string;
+  ref?: string;
+  path?: string;
+  dry_run?: boolean;
+}
+
+/** POST api/skills/import with dry_run. */
+export interface SkillPreview {
+  dry_run: true;
+  name: string;
+  description: string;
+  text: string;
+  files: string[];
+  size: number;
+  skipped: string[];
+  source: SkillSource;
+}
+
+/** A saved import or update. */
+export interface SkillImportResult {
+  skill: Skill;
+  changed: boolean;
+  skipped: string[];
 }
 
 /** The limits of the code sandbox (design section 19.1). */

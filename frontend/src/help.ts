@@ -73,11 +73,6 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Summary model",
     help: "The model that writes the summary of the old history when a new epoch starts. A low-cost model is usually sufficient. When it is not set, the agent uses the chat model with the chat reasoning effort.",
   },
-  skills: {
-    label: "Fallback skills (JSON)",
-    help: "The skills of the skill library that the fallback loads, as a JSON list. Each item has a name (lower-case letters, digits and hyphens) and an optional version number. Without a version, the agent uses the latest version. At most 50.",
-    example: '[{"name": "heating-review", "version": 2}]',
-  },
   "guardrails.models": {
     label: "Allowed models (JSON)",
     help: "The models that the handlers of the pipeline may use, as a JSON list. For example, the decision model of the decision rules must be in this list. Each item has a provider, a model and optional price limits in USD for one million input and output tokens. The fallback model and the summary model are always allowed. The agent cannot change this list.",
@@ -160,6 +155,14 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   "tools.sandbox": {
     label: "Let the agent run code in a sandbox",
     help: "On: the agent can run bash and Python scripts in an isolated sandbox with no network. The sandbox has pandas, numpy and scipy. The workspace is the only folder that the code can write, so this needs the workspace. The code cannot read the app data, other workspaces or the app environment. A rule with a python action also needs this. Off: the agent cannot run code, and its python rules decline. Check the sandbox status in the settings. A change starts a new history epoch.",
+  },
+  "tools.skill": {
+    label: "Let the agent use the skill library",
+    help: "On: the agent can list and load the skills that it sees (the shared skills, the skills of its parent agents and its own skills), and write its own skills. Its sub-agents see the skills that it writes. It cannot change a shared skill or a skill of a parent. A skill never gives the agent a tool or a scope. Off: the agent has none of these tools. The skills of the definition still go into each turn. A change starts a new history epoch.",
+  },
+  skills: {
+    label: "Skills in every turn",
+    help: "The skills that the app adds to each turn of the agent, after the instructions. Give the name of a skill that the agent can see, and a version to keep one version. Without a version, the agent gets the current version. A skill from the internet or from an agent is guidance only: it cannot change the instructions, tools or scopes. A name that the agent cannot see shows as not available. At most 20. A new version of a skill starts a new history epoch.",
   },
   "sandbox.cpu_seconds": {
     label: "CPU time (seconds)",
@@ -387,6 +390,17 @@ export const DEFINITION_OPTIONS = {
     high: "high",
   },
 } satisfies Record<string, OptionText>;
+
+/** The skill references editor of the definition form. */
+export const SKILL_EDITOR = {
+  name: "Skill",
+  version: "Version",
+  current: "Current",
+  empty: "No skills.",
+  add: "Add a skill by name",
+  addButton: "Add skill",
+  remove: "Remove",
+} as const;
 
 /** The columns of the knowledge attachments table. */
 export const KNOWLEDGE_EDITOR = {
@@ -638,6 +652,65 @@ export const STORE_FIELDS = {
   },
 } satisfies Record<string, FieldText>;
 
+// ---------------------------------------------------------------- skills
+
+/** The forms of the skills screen. */
+export const SKILL_FIELDS = {
+  kind: {
+    label: "Source",
+    help: "url: a SKILL.md file, a zip archive or a tar.gz archive at an HTTPS address. git: a folder of a Git repository at an HTTPS address. The app fetches only public addresses.",
+  },
+  url: {
+    label: "Address",
+    help: "The HTTPS address of the file, the archive or the repository. An address with a user name or a password fails.",
+    example: "https://git.example.org/team/skills.git",
+  },
+  ref: {
+    label: "Git ref",
+    help: "The branch, the tag or the commit to import. The app records the commit, so that each version shows where it came from. Needed for git.",
+    example: "v1.0",
+  },
+  path: {
+    label: "Folder",
+    help: "The folder of the skill in the archive or the repository. Empty: the folder of the only SKILL.md.",
+    example: "skills/heating-guide",
+  },
+  text: {
+    label: "SKILL.md",
+    help: "The text of the skill in the Agent Skills format: a front matter between two --- lines with name and description, then the instructions in Markdown. The name has lower-case letters, digits and hyphens.",
+  },
+  owner: {
+    label: "Owner",
+    help: "Show all skills, the shared skills, or the skills of one agent.",
+  },
+  updateRef: {
+    label: "New Git ref",
+    help: "Optional. A new branch, tag or commit for the update. Empty: the recorded ref.",
+  },
+} satisfies Record<string, FieldText>;
+
+/** Labels and messages of the skills screen. */
+export const SKILL_TEXT = {
+  shared: "Shared",
+  imported: "imported",
+  readOnly: "Agents cannot change this skill.",
+  agentOwned:
+    "An agent wrote this skill. The agent and its sub-agents can load it. Promote it to share it with every agent.",
+  promote: "Promote to shared",
+  promoteConfirm:
+    "Move this skill to the shared library? Every agent can then load it, and no agent can change it.",
+  update: "Update from source",
+  delete: "Delete skill",
+  deleteConfirm: "Delete this skill and all its versions?",
+  preview: "Preview",
+  import: "Import",
+  create: "Create skill",
+  skipped: "Files that the import did not keep:",
+  unchanged: "The source has the same content. The app recorded the new pin.",
+  noSkills: "No skills yet.",
+  files: "Files",
+} as const;
+
 // ----------------------------------------------------------- test panel
 
 export const TEST_FIELDS = {
@@ -684,6 +757,12 @@ export const INTROS = {
   },
   chat: {
     all: "Talk to the agent. Each agent has one chat. Each message runs a real agent turn with the tools, scopes, approvals and budget of the agent, one message at a time. The chat shows the whole history of the agent, with the newest entry at the bottom. Your messages and the agent replies show as bubbles. The turns of automations, schedules, events, reviews, rules, AI Tasks and Assist show as one-line rows. Open a row to see its result and its trace link. A line marks the start of each history epoch. Scroll up to load older entries.",
+  },
+  skills: {
+    all: "A skill is a named, versioned document of instructions for one kind of task, in the Agent Skills format (SKILL.md). Shared skills belong to you. Agents can load them and cannot change them. An agent can write its own skills: the agent and its sub-agents can load them, and you can promote one to the shared library. Import a skill from an HTTPS address or a Git repository, or write one here. A skill never gives an agent a tool or a scope.",
+  },
+  skill: {
+    all: "One skill with its source and its versions. Each change makes a new version. A definition can keep one version with a version number.",
   },
   knowledge: {
     all: "Knowledge stores hold notes that agents write and documents that you upload. Each agent has a private store, and can attach shared stores. Create a store here, or open one to edit it.",

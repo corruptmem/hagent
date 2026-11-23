@@ -34,6 +34,7 @@ if TYPE_CHECKING:
         HistoryStore,
         KnowledgeStore,
         PipelineStore,
+        SkillAccess,
     )
     from hagent_app.workspace.files import AgentWorkspace
 
@@ -142,7 +143,9 @@ class ToolEnv:
     each of them with ``tool_off`` when the definition does not turn on the
     ``manage`` group. ``workspaces`` gives the analysis workspace of the
     invocation agent (design section 13.5). ``sandbox`` runs code for the
-    ``sandbox`` tool group (design section 19.1).
+    ``sandbox`` tool group (design section 19.1). ``skills`` is the skill
+    library (design section 13.7): the ``skill`` tools and the fallback
+    skills of the prompt read it.
     """
 
     ha: HAClient
@@ -158,6 +161,7 @@ class ToolEnv:
     manage_writer: ManageWriter | None = None
     workspaces: WorkspaceSource | None = None
     sandbox: SandboxSource | None = None
+    skills: SkillAccess | None = None
 
 
 @dataclass(frozen=True, slots=True)

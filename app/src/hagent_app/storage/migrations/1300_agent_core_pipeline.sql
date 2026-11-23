@@ -16,7 +16,11 @@
 --      minimum wake-up of 86400 seconds; mode flexible -> its maximum
 --      interval (the old guarantee); the review prompt -> the wake-up note;
 --    - fallback (the result mode) becomes on_failure;
---    - skills (the fallback skills) starts empty.
+--    - skills (the fallback skills of task-51.2) stays; a definition
+--      without it gets an empty list.
+--
+-- A live database can have migration 1310 (task-51.2) before this one. The
+-- runner then applies 1300 after 1310; this file does not depend on 1310.
 -- 5. review_next (migration 1160) goes: the flexible review is gone.
 
 CREATE TABLE pipeline_versions (
@@ -79,7 +83,6 @@ WHERE builtin_definition IS NOT NULL
 
 UPDATE core_1300 SET new = json_set(
     old,
-    '$.skills', json('[]'),
     '$.guardrails', json_object(
         'models', json(CASE
             WHEN json_extract(old, '$.models.decision.model') IS NULL
@@ -125,6 +128,11 @@ UPDATE core_1300 SET new = json_set(
     ),
     '$.on_failure', json(COALESCE(json_extract(old, '$.fallback'), '{}'))
 );
+
+-- The fallback skills: migration 1310 (task-51.2) can run first on a live
+-- database, and a definition of app 0.3.8 can hold skills already. Keep
+-- them; add an empty list only where the key is missing.
+UPDATE core_1300 SET new = json_insert(new, '$.skills', json('[]'));
 
 UPDATE core_1300 SET new = json_remove(
     new, '$.review', '$.fallback', '$.models.decision', '$.models.review'

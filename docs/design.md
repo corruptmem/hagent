@@ -201,6 +201,8 @@ on that group.
 | Agent definitions (the core) | The user | The user, in the management UI. An agent with the `manage` group, through its change tools (section 8), for other agents only: no agent changes its own core. Each change creates a new version (section 10.6). |
 | Knowledge store configuration: name, description, size limit and attachments | The user | The user, in the management UI. An agent with the `manage` group. |
 | Knowledge store content: files and documents | Shared | Files: agents with `read_write` access, and the user. Documents: the user only. |
+| Shared skills (section 13.7) | The user | The user, in the management UI: write, import, update, promote and delete. Agents only read them. |
+| Agent skills (section 13.7) | The agent | The agent, through `skill.write`. The agent and its sub-agents read them. The user can promote or delete them. |
 | Agent state: the pipeline, schedules and subscriptions | The agent | The agent, through its tools. Each rule change creates a new rule version and a new pipeline version (section 7.4). The user can also turn off, delete or roll back rules, schedules and the pipeline. An agent with the `manage` group can change the rules, schedules and subscriptions of any agent. |
 | History | The runtime | The runtime records it. Agents and the user only read it. Retention deletes old records (section 13). |
 
@@ -224,7 +226,6 @@ API keys. An agent with the `manage` group can change the other settings.
 |---|---|
 | Name and instructions | What the agent is for, in plain text. The instructions are the fallback instructions. |
 | Models | The fallback model (`models.chat`), and an optional low-cost model for compaction summaries. The summary model defaults to the fallback model. Each model has a provider and an optional reasoning effort (section 16). The decision model of rule handlers is a pipeline setting (section 7.4). |
-| Fallback skills | Optional. References to skills of the skill library, by name and optional version. Task-51.2 loads them into the fallback turn. |
 | Guardrails | The model allowlist: the models that handlers may use, each with optional input and output price limits. The fallback model and the summary model are always allowed. The recursion limits: the handler chain depth (default 10), the model calls of handlers in one invocation (default 10), the pipeline changes in one day (default 50), and the nesting depth of sub-agents (default 0). Task-51.4 enforces them at runtime. The budget, scopes and approval rules are guardrails too. |
 | Inputs | Entities or devices whose current values go into every invocation. |
 | Outputs | Entities that the agent may set. |
@@ -244,6 +245,7 @@ API keys. An agent with the `manage` group can change the other settings.
 | Workspace quota | Optional. The most data that the analysis workspace of the agent can hold. Not set: the default quota of the settings (section 13.5). |
 | Large tool results | Automatic summaries on (default) or off, and an optional threshold in characters. Not set: the default threshold of the settings (section 13.6). |
 | Sandbox limits | Optional. CPU time, wall time, memory, processes, output and runs per turn of the code sandbox. Each value not set: the default sandbox limits of the settings (section 19.1). |
+| Skills | Optional. Up to 20 fallback skills by name and an optional version: the skills of the fallback, part of the core. The runtime loads them into each turn (section 13.7). |
 
 **Prompt levels.** The wake-up note and the summary instructions each have
 three levels. The agent definition is the first level. The installation
@@ -284,6 +286,14 @@ The management UI is a web application in the app. It has four areas.
 - Upload, replace and delete documents.
 - Browse and edit files, see which agents attach each store, and restore
   earlier versions of files.
+
+**Skills**
+
+- Browse the skill library, with a filter by owner.
+- Write a shared skill, preview and import a skill from a URL or a Git
+  repository, and update an import from its source.
+- Read each version of a skill and its files.
+- Promote an agent skill to the shared library, and delete a skill.
 
 **Inspect**
 
@@ -420,7 +430,7 @@ pipeline view lists them.
 
 ## 8. Tools and scopes
 
-The definition turns on tool groups. hagent supplies six groups.
+The definition turns on tool groups. hagent supplies eight groups.
 
 **`self`** — change agent state:
 
@@ -536,6 +546,12 @@ on the files of the workspace (section 19.1). It is off by default and needs
 the `workspace` group. A run is a tool call: it counts towards the tool
 call limit of the turn, the trace and the audit log record it with its
 code, and approval rules apply. A test invocation runs no code.
+
+**`skill`** — the skill library (section 13.7): `skill.list`,
+`skill.load` and `skill.write`. It is off by default. The scope is the
+owner chain of the agent: the shared library, the skills of its ancestors
+and its own skills. `skill.write` changes only the agent's own skills. A
+skill never grants a tool or a scope.
 
 **`ha`** — Home Assistant, at one of four levels:
 
@@ -770,7 +786,8 @@ parts come first, so that the provider prompt cache works (section 13.2):
 
 1. The tool definitions. Providers read these before the instructions, so
    hagent does not control this order. Both parts are stable.
-2. The fallback instructions from the definition.
+2. The fallback instructions from the definition, then the fallback skills
+   that the definition names (section 13.7).
 3. The attached knowledge stores, with descriptions and access, the index of
    their contents, and the injected main files (section 13.4).
 4. A short description of the agent's rules, schedules and scopes.
@@ -1910,6 +1927,145 @@ band.
 holds the summary text. The provider call with the purpose `tool_summary`
 shows the cost.
 
+### 13.7 Skill library
+
+Task-51.2 adds the skill library of the decision record
+`docs/decisions/2026-11-22-make-agents-self-configuring-with-skills-and-sub-agents.md`.
+
+Terms:
+
+- **Skill**: a named, versioned document of instructions for one kind of
+  task, with optional files.
+- **Agent Skills format**: the published format of a skill folder. The
+  folder holds `SKILL.md` and optional other files. `SKILL.md` starts with
+  a YAML front matter between two `---` lines. The front matter sets
+  `name` (1 to 64 lower-case letters, digits and single hyphens) and
+  `description` (1 to 1024 characters). It can set `license`,
+  `compatibility`, `metadata` and `allowed-tools`. The Markdown after the
+  front matter holds the instructions.
+- **Shared skill**: a skill of the shared library. The operator owns it.
+- **Agent skill**: a skill that an agent wrote with `skill.write`.
+- **Owner chain**: the owners whose skills an agent sees, in this order:
+  the shared library, the ancestors of the agent from the top parent down,
+  and the agent itself. Sub-agents (task-51.5) supply the ancestors. Until
+  then, an agent has no ancestors.
+- **Fallback skills**: the skills that the definition names in `skills`.
+  The runtime loads them into each turn of the agent.
+
+**Format and limits.** The app keeps each skill in the Agent Skills format.
+It keeps text files only. `SKILL.md` has at most 64 KiB, and its front
+matter at most 8 KiB. A skill has at most 50 other files of at most
+256 KiB each, and at most 1 MiB in total. A front matter with YAML anchors
+or aliases fails, because an alias can expand to a very large value. The
+app keeps `allowed-tools` as text and never uses it.
+
+**Storage.** Table `skills` holds one row for each skill: the name, the
+owner (none for a shared skill), the source and the current version.
+Table `skill_versions` holds each version with the `SKILL.md` text, the
+files, the SHA-256 hash, the author and a note. A version never changes.
+A write with the same content as the current version adds no version. One
+owner has at most one skill with a name. The skills of a deleted agent stay
+until the operator promotes or deletes them.
+
+**Visibility.** An agent sees the skills of each owner in its owner chain,
+and no other skills. A name resolves down the chain, and the first owner
+with the name wins. So a shared skill wins over an agent skill with the same
+name, and a parent's skill wins over a sub-agent's skill. An agent cannot
+write a skill with a name that an earlier owner in its chain uses. These
+rules stop an agent from replacing a skill that the operator or a parent
+chose for it, also a fallback skill. A parent does not see the skills of
+its sub-agents.
+
+**Sources.** The `source` of a skill is one of:
+
+| Source | Meaning |
+|---|---|
+| `operator` | The operator wrote the text in the management UI or the API. |
+| `url` | An import from a URL: a `SKILL.md` file, a zip archive or a gzip-compressed tar archive. The pin is the SHA-256 hash of the download. |
+| `git` | An import from a Git repository: a URL, a ref (branch, tag or commit) and the folder of the skill. The pin is the commit SHA. |
+| `agent` | An agent wrote it with `skill.write`. |
+
+**Imports.** Only the operator imports, into the shared library. An import
+records the source and the pin. "Update" fetches the source again, with the
+same ref or a new one. New content adds a version. The same content only
+records the new pin. An imported skill is read-only for agents. The
+operator can preview an import before the save. The fetch follows these
+rules against SSRF (server-side request forgery: a request through the app
+to a host that the operator should not reach, such as the Supervisor or HA
+Core):
+
+- HTTPS only. A URL with a user name or a password fails. The host name
+  uses ASCII letters, digits, hyphens and dots only. The operator writes an
+  international name in its punycode form (`xn--`), so that the check and
+  the connection always use the same name.
+- The app resolves the host name once for each connection. Every address
+  must be public (`ipaddress` marks it global). An IPv4-mapped, NAT64
+  (`64:ff9b::/96`) or 6to4 address counts as its embedded IPv4 address.
+  A local-use NAT64 (`64:ff9b:1::/48`), IPv4-compatible (`::/96`) or
+  Teredo address fails. The connection goes to the checked
+  address. An IP literal host gets the same check.
+- An HTTP redirect goes through the same checks, at most 5 times. The
+  fetch ignores proxy settings from the environment.
+- A download has at most 5 MiB and 30 seconds.
+- An archive has at most 500 members. The app decompresses a tar.gz
+  archive with a hard limit of 20 MiB before the tar reader sees it, so
+  the whole tar data, also the skipped members, has at most 20 MiB. From a
+  zip archive the app reads at most 256 KiB of each member and at most
+  20 MiB in total. It skips a member with a larger declared size without
+  reading it. An extended tar header (a long name or a pax header)
+  has at most 64 KiB. A zip member that is encrypted, damaged or
+  compressed with an unknown method fails the import with a clear error.
+  The import keeps regular files only. It skips links, devices, unsafe
+  paths, files that are not UTF-8 text and files over the file limit, and
+  it reports each skipped file.
+- Git runs with no system or user configuration, no credential prompt, no
+  hooks, no submodules and no redirects, with the `https` protocol only.
+  `http.curloptResolve` pins every checked address, IPv4 first. libcurl
+  tries them in turn and uses no other address. The host name is ASCII
+  (see above), so the pin names the same host as the URL. A clone has at
+  most 50 MiB on disk and 90 seconds. The import lists at most 500 files
+  and reads at most 20 MiB of file data into memory.
+
+**Tools.** The `skill` tool group (section 8) has `skill.list`,
+`skill.load` and `skill.write`. It is off by default. The scope is the
+owner chain of the invocation agent. A name outside the chain fails with
+`skill_not_visible` before the tool reads a skill. `skill.write` changes
+only the agent's own skills. A name that an earlier owner uses fails with
+`skill_read_only`. `skill.write` is a write: a test invocation does not
+save it, and approval rules apply to it. Its approval request holds the
+name, the description, the instructions (at most 20,000 characters) and
+each file (at most 4,000 characters), with a note when the text is
+clipped, so that the approver reads what the agent saves.
+
+**Fallback skills.** The definition field `skills` names up to 20 skills
+by name and an optional version. Without a version, the runtime loads the
+current version. The runtime loads each skill with the agent ID of the
+invocation, so a reference to a skill outside the owner chain gives the
+line "Not available to this agent" and no text. The skills go into the base
+prompt after the instructions (section 9.5). The `skill` tool group is not
+needed for them. The ID, version and hash of each loaded skill join the
+definition part of the epoch hash (section 13.1), but only when the
+definition names skills. So a new version starts a new epoch only for the
+agents that load the skill. The decision record moves the fallback skills
+into the core of the agent (task-51.1). Handlers reference skills later
+(task-51.3).
+
+**Trust.** Each skill block in the prompt starts with a line that names
+the source of the skill. All skill text, also the description, is inside
+the fenced block after that line. Each `skill.load` result names the
+source too. A shared skill that the operator wrote is
+part of the instructions. A skill from the internet or from an agent is
+guidance from an untrusted source, in the same way as store text
+(section 19). It cannot change the instructions, the tools, the scopes, the
+approvals or the limits. A skill never grants a tool or a scope: the
+executor checks each call against the definition.
+
+**Operator actions.** The management UI and the API (`api/skills`) list,
+read, create, edit, import, update, promote and delete skills. Edit applies
+only to a shared skill that the operator wrote. Promote moves an agent
+skill to the shared library with its history. It fails if the shared
+library already has the name. Delete removes a skill and all its versions.
+
 ## 14. Minimum wake-up and review
 
 The **minimum wake-up** replaces the review schedule (ADR 2026-11-22). The
@@ -2196,6 +2352,11 @@ keys to HA and never writes them to logs.
   files that other agents wrote, and recalled history. The runtime marks such
   text as data, not instructions. Store change history lets the user find and
   undo a bad write.
+- Skills from the internet or from agents are untrusted guidance. They
+  never grant a tool or a scope. A skill import fetches only public
+  addresses over HTTPS, with size, time and archive limits (section 13.7).
+  Imported skills add a supply-chain risk: the operator chooses each
+  import, and each version keeps its source pin.
 - The management UI is available only through Ingress, behind HA login, to
   HA administrators. It can change any agent definition, so it is as
   sensitive as HA admin access.

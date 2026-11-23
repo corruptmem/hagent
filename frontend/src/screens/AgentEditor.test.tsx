@@ -361,9 +361,7 @@ describe("agent editor", () => {
     ).toBeInTheDocument();
     // The approval list explains that it protects itself (task-31.2).
     expect(
-      screen.getByText(
-        /approval for manage.update_agent .* protects this list/,
-      ),
+      screen.getByText(/No agent can change this list in its own definition/),
     ).toBeInTheDocument();
     await userEvent.click(box);
     await userEvent.click(screen.getByRole("button", { name: "Save" }));

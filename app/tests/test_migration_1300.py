@@ -65,10 +65,16 @@ _DROP = object()
 
 
 def _db_at_1170(tmp_path: Path) -> sqlite3.Connection:
+    """A database like the live one: every migration up to 1170, and 1310.
+
+    The live installation applied 1310 (task-51.2) before 1300 existed, so
+    the runner applies 1300 after 1310 there.
+    """
     early = tmp_path / "early"
     early.mkdir()
     for item in default_source().iterdir():
-        if item.name.endswith(".sql") and int(item.name[:4]) <= 1170:
+        number = int(item.name[:4]) if item.name.endswith(".sql") else 0
+        if number and (number <= 1170 or number == 1310):
             (early / item.name).write_text(item.read_text())
     conn = connect(tmp_path / "db.sqlite")
     migrate(conn, early)
@@ -178,6 +184,9 @@ def migrated(tmp_path: Path) -> sqlite3.Connection:
         review__min_interval_seconds=3600,
         review__max_interval_seconds=172_800,
     )
+    # App 0.3.8 (task-51.2) wrote the fallback skills: they stay.
+    flexible["skills"] = [{"name": "light-review", "version": 2}]
+    flexible["tools"]["skill"] = True
     _agent(conn, "b" * 32, [flexible])
     conn.execute(
         "INSERT INTO review_next (agent_id, due_at, reason, note, data, base_at,"
@@ -247,6 +256,8 @@ def test_the_review_settings_map_to_the_minimum_wake_up(
     assert _definition(migrated, "a" * 32, 1).wake_up.min_interval_seconds == 86_400
     # Mode flexible: the maximum interval keeps the old guarantee.
     lights = _definition(migrated, "b" * 32, 1)
+    assert [(r.name, r.version) for r in lights.skills] == [("light-review", 2)]
+    assert lights.tools.skill is True
     assert lights.wake_up.min_interval_seconds == 172_800
     assert lights.wake_up.note is None
     # Reviews off: no wake-up.

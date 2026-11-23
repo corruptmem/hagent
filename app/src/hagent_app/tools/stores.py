@@ -294,3 +294,39 @@ class PipelineStore(Protocol):
     ) -> dict[str, Any]:
         """Change the settings of the pipeline."""
         ...
+
+
+class SkillAccess(Protocol):
+    """The skill library as the skill tools and the prompt use it (task-51.2).
+
+    Each method takes the agent ID from the invocation, never from the
+    model arguments. ``resolve`` and ``visible`` return only the skills in
+    the owner chain of that agent (``skills/service.py``).
+    ``read_version`` takes a skill ID that ``resolve`` returned.
+    """
+
+    async def visible(self, agent_id: str) -> Sequence[Any]:
+        """The skills that the agent sees (``VisibleSkill``)."""
+        ...
+
+    async def resolve(self, agent_id: str, name: str) -> Any | None:
+        """The skill that ``name`` names for the agent, or ``None``."""
+        ...
+
+    async def read_version(self, skill_id: str, version: int | None) -> Any | None:
+        """One version (``SkillVersion``) of a resolved skill, or ``None``."""
+        ...
+
+    async def agent_write(  # noqa: PLR0913
+        self,
+        agent_id: str,
+        name: str,
+        description: str,
+        body: str,
+        files: Mapping[str, str] | None = None,
+        *,
+        note: str = "",
+        base_version: int | None = None,
+    ) -> tuple[Any, bool]:
+        """Create or change a skill of the agent (``SkillLibrary``)."""
+        ...

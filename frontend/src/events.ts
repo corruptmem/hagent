@@ -53,6 +53,8 @@ export function useChangeEvents(): EventsStatus {
           void client.invalidateQueries({ queryKey: keys.workspaces });
         } else if (event.topic === "workspaces") {
           void client.invalidateQueries({ queryKey: keys.workspaces });
+        } else if (event.topic === "skills") {
+          void client.invalidateQueries({ queryKey: keys.skills });
         } else if (event.topic === "knowledge") {
           void client.invalidateQueries({ queryKey: keys.knowledge });
         } else if (event.topic === "settings") {

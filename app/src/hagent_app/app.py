@@ -93,6 +93,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     from hagent_app.sandbox import SandboxComponent  # noqa: PLC0415 - import cycle
     from hagent_app.scheduler import SchedulerComponent  # noqa: PLC0415 - import cycle
     from hagent_app.settings import SettingsComponent  # noqa: PLC0415 - import cycle
+    from hagent_app.skills.component import (  # noqa: PLC0415 - import cycle
+        SkillsComponent,
+    )
     from hagent_app.turns import TurnsComponent  # noqa: PLC0415 - import cycle
     from hagent_app.turns.component import (  # noqa: PLC0415 - import cycle
         provider_chat_model,
@@ -146,6 +149,11 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     tools.knowledge = knowledge.tools_store
     tools.entities = knowledge.entity_search
     http.add_routes(knowledge.routes())
+    # The skill library (task-51.2): the skill tools and the fallback
+    # skills of the prompt read it through ``tools.skills``.
+    skills = SkillsComponent(http.events)
+    tools.skills = skills.access
+    http.add_routes(skills.routes())
     # The reference store and the admin agent (task-31.3). It starts after
     # the agents and knowledge components, and before the router.
     builtin = BuiltinComponent(agents, knowledge)
@@ -258,6 +266,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         sandbox,
         tools,
         knowledge,
+        skills,
         builtin,
         turns,
         rules,
