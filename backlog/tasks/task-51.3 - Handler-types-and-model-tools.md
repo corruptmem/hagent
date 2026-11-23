@@ -1,11 +1,11 @@
 ---
 id: TASK-51.3
 title: Handler types and model tools
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-22 23:42'
-updated_date: '2026-11-23 11:33'
+updated_date: '2026-11-23 12:22'
 labels:
   - feature
 dependencies:
@@ -81,6 +81,8 @@ Review round (commits 9127697, fa8911b):
 - self.change_pipeline has approval_refs of the rule tools. Tests: test_tool_executor change_pipeline_needs_the_approval_of_the_rule_tools; test_handlers change_pipeline_follows_the_approval_rules (denied in the rule stage).
 - Protected handed-over review schedule (the agent cannot self.update its cadence; manage tools can). A failed handover keeps the notice for the next start. Docs: design 12, 10.10, 14; api.md; README.
 Validation: mise run check passed on fa8911b (ruff, mypy 264 files, app 2120 passed / 4 skipped, integration 43 + 10, frontend 339). A first run had one teardown error in integration test_invoke_fails_at_once_when_the_link_drops (asyncio server race; the integration code is unchanged); the rerun of the integration suite and of the full check passed.
+
+Released together with 51.1/51.3/51.4 in app 0.4.0 after independent reviews and fixes; combined branch task-51.4 (impl2 0.3.10 merged) passed lint, typecheck, integration, frontend, pytest (2254 passed) and smoke-app. Upgrade test on the latest real backup: migrations 1300, 1320, 1330 applied, rows kept, review_next dropped by design, fk and integrity ok; the live agent's review loop maps to a 6-hourly review schedule plus the handover notice.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

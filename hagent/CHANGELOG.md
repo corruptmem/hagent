@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.4.0
+
+Self-configuring agents (see `docs/decisions/`).
+
+- The definition is now the user-owned core: the fallback model,
+  instructions and skills, guardrails (an allowlist of models with price
+  limits, and limits on handler chain depth, model calls per invocation,
+  pipeline changes per day and sub-agent depth), and a minimum wake-up
+  interval. No agent tool can change its own core.
+- Each agent owns a versioned pipeline of handlers with history, diff and
+  rollback. Rules are handlers. New handler types: a model call with its
+  own model, instructions, skills and tools, and a decision-model call.
+  New tools: `self.change_pipeline`, `self.ask_model`, `self.decide` and the
+  pipeline history tools.
+- The minimum wake-up replaces reviews. The upgrade turns each old review
+  loop into a review schedule at the old cadence. Where the old review
+  model differed from the chat model, a scheduled model-call handler on the
+  old review model takes the review over at the first start.
+- Guardrails run outside the agent. The app rolls the pipeline back
+  automatically after a clear rise in pipeline failures, fallback share or
+  cost, and tells the agent why.
+- A schedule run that comes too soon now waits instead of being skipped.
+- `fallback` in the definition is now `on_failure`.
+
 ## 0.3.10
 
 - Tool results collapse early within a turn: each result goes in full on

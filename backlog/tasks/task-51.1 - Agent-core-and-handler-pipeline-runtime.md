@@ -1,11 +1,11 @@
 ---
 id: TASK-51.1
 title: Agent core and handler pipeline runtime
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-22 23:42'
-updated_date: '2026-11-23 01:54'
+updated_date: '2026-11-23 12:22'
 labels:
   - feature
   - architecture
@@ -85,6 +85,8 @@ Lead decision (option 2, 52c29a9): migration 1300 also gives each live agent wit
 Review fixes, round 1 (3c9bf0d): a partial write ends the handler chain (PartialWriteError, RuleOutcome.stop); a rollback refuses settings that the current core forbids (not_allowed); manage.change_settings also refuses price_overrides and approvals; stub tools self.get_next_review and self.set_next_review answer tool_removed for agents whose instructions name them; an unused review model is named in the pipeline version 1 reason and logged once (app_info notice).
 Review fixes, round 2 (41453af): migration 1300 rounds a flexible interval and moves up a unit at 60 min or 24 h (tests for 3590 and 85000 s), and the approximation is documented. SchedulerComponent._wanted skips and logs an item whose trigger fails (test). The review-model notice appears only when the review model differed from the chat model, and names the hand-over to 51.3. RuleStore.active_set reads the rules, the pipeline version and the settings at once; the decision model comes from that read, and invocations record that version (RuleOutcome.rules_version). The fallback and summary models are implicitly allowed (AgentDefinition.allows_model). Handler reasons go to data._pipeline.handlers, redacted, and the key is reserved. change_author defaults to app; the executor sets agent for self tools (pipeline/author.py).
 Check: mise run check: lint, mypy, integration and frontend pass; app tests 2074 passed, 4 skipped, 1 failed. The failure was test_approvals.py::test_cancelled_turn_clears_and_ignores_later_accept, a timing test of the approval clear notification. It passed 3 of 3 alone, and its whole file passed 2 of 2. This task does not touch that code path.
+
+Released together with 51.1/51.3/51.4 in app 0.4.0 after independent reviews and fixes; combined branch task-51.4 (impl2 0.3.10 merged) passed lint, typecheck, integration, frontend, pytest (2254 passed) and smoke-app. Upgrade test on the latest real backup: migrations 1300, 1320, 1330 applied, rows kept, review_next dropped by design, fk and integrity ok; the live agent's review loop maps to a 6-hourly review schedule plus the handover notice.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

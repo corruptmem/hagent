@@ -1,11 +1,11 @@
 ---
 id: TASK-51.4
 title: Guardrails and automatic pipeline rollback
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-22 23:42'
-updated_date: '2026-11-23 12:21'
+updated_date: '2026-11-23 12:22'
 labels:
   - feature
   - security
@@ -89,6 +89,8 @@ Merge of task-51.3 (head ffdc461, commit bd30805) and its integration (commit 3a
 Validation: lint, typecheck, typecheck-integration, test-integration and frontend through mise; pytest in four foreground parts: 402 + 331 + 435 + 1003 = 2171 passed, 4 skipped.
 
 Merge of impl2 0.3.10 (014f79b, commit 7c5212d): one conflict (DefinitionForm imports: WorkspaceEviction kept; the impl2 review types are gone in the core). Checked: migration 1300 uses json_set/json_remove on named keys only, so the tool_results collapse fields stay (new test test_the_tool_result_collapse_settings_stay). MeteredModel.cache_form is only read by providers/breakpoints.py; the guard check stays at the start of Meter.call and is independent of it. collapse_keep is set only inside the fallback turn, so handler runs in the handler stage keep the Pydantic AI breakpoints. Model-call handler runs do not use the early collapse (short bounded runs, tool results cut to 20,000 characters, and no workspace result files for compact forms); design 10.10 and pipeline/models.py say why. Validation: lint, typecheck, typecheck-integration, test-integration, frontend (341 tests); pytest in four foreground parts: 429 + 339 + 435 + 1051 = 2254 passed, 4 skipped; mise run smoke-app passed (34 migrations applied, sandbox checks, HA restart, app restart, clean stop, no ERROR lines).
+
+Released together with 51.1/51.3/51.4 in app 0.4.0 after independent reviews and fixes; combined branch task-51.4 (impl2 0.3.10 merged) passed lint, typecheck, integration, frontend, pytest (2254 passed) and smoke-app. Upgrade test on the latest real backup: migrations 1300, 1320, 1330 applied, rows kept, review_next dropped by design, fk and integrity ok; the live agent's review loop maps to a 6-hourly review schedule plus the handover notice.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
