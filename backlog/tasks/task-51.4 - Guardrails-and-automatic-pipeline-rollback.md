@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-22 23:42'
-updated_date: '2026-11-23 11:50'
+updated_date: '2026-11-23 12:08'
 labels:
   - feature
   - security
@@ -83,6 +83,10 @@ Review fixes (commit 2252650), from the independent review:
 3. The daily change limit also counts author agent:<own ID> (the agent's manage item tools on itself). Test: test_manage_changes_on_its_own_agent_count_toward_the_limit.
 4 (optional, done): a version is checked only after a quarter of the window. min_invocations defaults to 30. The baseline is limited to 14 days. A rate rise counts only when the one-sided 95 % lower confidence bound (two proportions) is above the limit. Tests: test_no_rollback_before_a_quarter_of_the_window, test_normal_variance_in_small_samples_does_not_roll_back.
 Audit rows now hold the reverted range (first_version to watched_version), and the reason names the version that failed. Validation: lint, typecheck, typecheck-integration, test-integration and frontend through mise, and pytest in four foreground parts (400 + 302 + 434 + 977 = 2113 passed, 4 skipped). All passed.
+
+Review round two (commit 218be7a): (5) a low-traffic version stays watched until it had min_invocations inside its window (test_a_low_traffic_version_stays_watched_after_the_window); (6) from a zero mean cost the ratio does not apply and the new core field guardrails.rollback.max_new_cost_usd (default USD 0.01 per invocation) is the limit (test_a_first_model_cost_from_zero_needs_the_absolute_limit); (7) docs say sub-agent guard nesting is task-51.5's job, and task-51.5 has a hand-over note; (8) an unknown price is no pipeline failure, and the app logs it once per model (test_an_unknown_price_is_not_a_pipeline_failure, test_an_unknown_price_is_logged_once); (9) manage versions (agent:<ID>) are person-approved: they end the watched versions and are never rolled back automatically (test_a_person_approved_manage_change_is_never_rolled_back).
+Merge of task-51.3 (head ffdc461, commit bd30805) and its integration (commit 3ad9962): model-call handlers run under the guard of the handler stage (test_guardrails_handlers.py: price limit and max_model_calls refuse the call before the model gets it); the router starts one guard per invocation (start_invocation) and self.ask_model and self.decide make it current, so they share max_model_calls and meet the price limits (error guardrail); the daily change limit counts handler changes through a new column pipeline_versions.changes (migration 1330), so a self.change_pipeline batch past the limit is refused whole; config_errors, the manual rollback and the automatic rollback check the own model of each active or shadow handler (pipeline/store.handler_models), and the automatic rollback turns such a handler off. ModelCallError has the new code guardrail; the rollback treats its codes provider_error, timeout and unavailable as outside causes.
+Validation: lint, typecheck, typecheck-integration, test-integration and frontend through mise; pytest in four foreground parts: 402 + 331 + 435 + 1003 = 2171 passed, 4 skipped.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
