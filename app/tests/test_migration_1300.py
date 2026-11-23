@@ -205,7 +205,8 @@ def migrated(tmp_path: Path) -> sqlite3.Connection:
     gone = _old(name="Old", review__enabled=False)
     _agent(conn, "d" * 32, [gone], deleted=True)
 
-    assert migrate(conn) == [1300]
+    # Later migrations (for example 1330, task-51.4) run after 1300.
+    assert migrate(conn)[0] == 1300
     return conn
 
 

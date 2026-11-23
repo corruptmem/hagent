@@ -156,6 +156,7 @@ async def test_default_components_serve_the_api(
         "router",
         "scheduler",
         "pipeline",
+        "guardrails",
         "inspect",
         "chat",
         "link",

@@ -74,6 +74,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     from hagent_app.backtest import BacktestComponent  # noqa: PLC0415 - import cycle
     from hagent_app.builtin import BuiltinComponent  # noqa: PLC0415 - import cycle
     from hagent_app.chat import ChatComponent  # noqa: PLC0415 - import cycle
+    from hagent_app.guardrails.component import (  # noqa: PLC0415 - import cycle
+        GuardrailsComponent,
+    )
     from hagent_app.inspection import InspectComponent  # noqa: PLC0415 - import cycle
     from hagent_app.knowledge import KnowledgeComponent  # noqa: PLC0415 - import cycle
     from hagent_app.link import LinkComponent  # noqa: PLC0415 - import cycle
@@ -203,6 +206,10 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     pipeline.service.items = scheduler.list_public
     tools.pipeline = pipeline.service
     http.add_routes(pipeline.routes())
+    # The guardrails at runtime (task-51.4): the automatic pipeline rollback
+    # after each router result, and its notice to the next fallback turn.
+    guardrails = GuardrailsComponent(router, pipeline.service)
+    http.add_routes(guardrails.routes())
 
     async def agent_cost(agent_id: str) -> tuple[Decimal, Decimal]:
         state = await providers.meter.budget_state(agent_id)
@@ -274,6 +281,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         router,
         scheduler,
         pipeline,
+        guardrails,
         inspect_area,
         chat,
         link,
