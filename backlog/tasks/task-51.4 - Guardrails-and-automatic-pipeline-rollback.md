@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-22 23:42'
-updated_date: '2026-11-23 11:26'
+updated_date: '2026-11-23 11:50'
 labels:
   - feature
   - security
@@ -76,6 +76,13 @@ Changes on the lead's message after the task-51.1 merge (commit 0f666ec):
 
 Validation on HEAD 0f666ec (task-51.1 head 0362019 merged): mise run check passed in the background run (exit 0: lint, typecheck 267 files, app tests 2105 passed / 4 skipped, integration 43 + 10 passed, integration mypy, frontend 340 passed). Rerun in the foreground as the lead asked: lint, typecheck, typecheck-integration, test-integration and frontend through mise; pytest in four foreground parts (392 + 302 + 434 + 977 = 2105 passed, 4 skipped), because the whole suite takes about 13 minutes and one tool call stops at 10. A first foreground lint failed only on pytest temp files under the worktree .tmp folder (TMPDIR); after their removal lint passed.
 Evidence per AC: AC1 test_guardrails.py (allowlist, fallback and summary models, price limit, unknown price, model call limit, nested guard, embeddings not counted, chain depth, no_match not counted, refused call is a rule failure, router guards only the handler stage, change limit, window, limit 0), test_guardrails_rollback.py::test_the_wired_router_limits_handler_model_calls, ::test_a_manual_rollback_refuses_a_version_that_the_core_forbids, test_backtest.py::test_decision_backtests_can_be_limited (backtest calls under the guard), test_agent_core.py (copy of self refused). AC2 test_guardrails_rollback.py (failure, fallback and cost rises; second bad change after a rollback; limits; too few invocations; user changes, ended window, switch off; excluded sources; forbidden settings left out; agent already undid; notice once, not on dry run, kept after a failed turn; listener; route), frontend AgentEditor.test.tsx 'sets the limits of the automatic rollback' and help.test.tsx. AC3 the check above; docs/design.md 7.1, 7.4, 7.5, 9, 17, 18, docs/api.md and app/README.md updated.
+
+Review fixes (commit 2252650), from the independent review:
+1. The rollback counts only outcomes that the pipeline caused. Invocations that did not run, and fallbacks for budget, provider_unreachable, runtime_unavailable, app_restart and app_stopped are left out of both sets. A failure is a handler step that failed, except when its reason names a budget, provider or database error. A handler-stage error is now a failed step (handler_stage) in the chain. Tests: test_budget_and_provider_outages_do_not_roll_back, test_a_handler_stage_error_is_a_failed_step.
+2. Each watched version is checked on its own invocations, oldest first. The rollback goes back to just before the first version that failed, or that had too few invocations to check. When VERSION_LIMIT runs out, the oldest version read counts as good, so the check never turns off. Tests: test_the_rollback_goes_back_only_to_before_the_first_bad_version, test_a_bad_change_after_a_long_good_run_is_not_diluted, test_the_version_limit_never_turns_the_check_off.
+3. The daily change limit also counts author agent:<own ID> (the agent's manage item tools on itself). Test: test_manage_changes_on_its_own_agent_count_toward_the_limit.
+4 (optional, done): a version is checked only after a quarter of the window. min_invocations defaults to 30. The baseline is limited to 14 days. A rate rise counts only when the one-sided 95 % lower confidence bound (two proportions) is above the limit. Tests: test_no_rollback_before_a_quarter_of_the_window, test_normal_variance_in_small_samples_does_not_roll_back.
+Audit rows now hold the reverted range (first_version to watched_version), and the reason names the version that failed. Validation: lint, typecheck, typecheck-integration, test-integration and frontend through mise, and pytest in four foreground parts (400 + 302 + 434 + 977 = 2113 passed, 4 skipped). All passed.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
