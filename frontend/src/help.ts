@@ -75,21 +75,51 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "guardrails.models": {
     label: "Allowed models (JSON)",
-    help: "The models that the handlers of the pipeline may use, as a JSON list. For example, the decision model of the decision rules must be in this list. Each item has a provider, a model and optional price limits in USD for one million input and output tokens. The fallback model and the summary model are always allowed. The agent cannot change this list.",
+    help: "The models that the handlers of the pipeline may use, as a JSON list. For example, the decision model of the decision rules must be in this list. Each item has a provider, a model and optional price limits in USD for one million input and output tokens. hagent refuses a handler call to a model that is not in the list, or that costs more than its limit. When a limit is set and hagent does not know the price of the model, it refuses the call too. The fallback model and the summary model are always allowed. The agent cannot change this list.",
     example:
       '[{"provider": "openai", "model": "gpt-6-luna", "max_input_usd_per_mtok": 2}]',
   },
   "guardrails.max_chain_depth": {
     label: "Maximum handlers per call",
-    help: "The most handlers that one invocation passes before it goes to the fallback. 1 to 50.",
+    help: "The most handlers that run in one invocation. A handler whose match is false does not count. When the limit is reached, the next handlers do not run and the fallback gets the invocation, with the reason. 1 to 50.",
   },
   "guardrails.max_model_calls": {
     label: "Maximum handler model calls per call",
-    help: "The most model calls that the handlers of the pipeline make in one invocation. 0 to 200.",
+    help: "The most model calls that the handlers of the pipeline make in one invocation. Each retry is a call. hagent refuses each call past the limit before it reaches the provider, and the handler fails with the reason. The fallback turn does not count. 0 to 200.",
   },
   "guardrails.max_pipeline_changes_per_day": {
     label: "Maximum pipeline changes per day",
-    help: "The most pipeline versions that the agent itself makes in one day. 0 to 1000.",
+    help: "The most pipeline versions that agents make for this agent in 24 hours: the agent itself, and other agents with the manage tools. hagent refuses a change past the limit, and the change does not happen. Changes by the user and automatic rollbacks do not count. 0 refuses every change by an agent. 0 to 1000.",
+  },
+  "guardrails.rollback.enabled": {
+    label: "Roll back bad pipeline changes automatically",
+    help: "On: after the agent changes its pipeline, hagent compares the invocations after the change with the invocations before it. When failures, cost or fallback invocations rise past the limits below, hagent makes the last good pipeline version current again and tells the fallback why in its next invocation. Only invocations that pass the handlers count: not chat, Assist, reviews, wake-ups, tests or dry runs. Changes by the user are never rolled back. Off: hagent never rolls back the pipeline.",
+  },
+  "guardrails.rollback.window_seconds": {
+    label: "Watch time after a change (seconds)",
+    help: "How long hagent watches a pipeline change. A change that passes this time with no rollback becomes the last good version. 600 to 2592000 (30 days).",
+    example: "86400 (one day)",
+  },
+  "guardrails.rollback.min_invocations": {
+    label: "Invocations needed for a comparison",
+    help: "The fewest invocations after the change, and before it, that hagent needs before it compares them. A small number reacts fast but can roll back because of chance. 1 to 1000.",
+  },
+  "guardrails.rollback.max_failure_rate_increase": {
+    label: "Largest rise in failures",
+    help: "The largest rise in the share of invocations with a failed handler or a failed result, as a fraction. 0.2 means 20 percentage points, for example from 5% to 25%. 0 to 1.",
+  },
+  "guardrails.rollback.max_fallback_rate_increase": {
+    label: "Largest rise in fallback invocations",
+    help: "The largest rise in the share of invocations that no handler answers, so that they go to the fallback model, as a fraction. 0 to 1.",
+  },
+  "guardrails.rollback.max_cost_ratio": {
+    label: "Largest cost ratio",
+    help: "The largest ratio of the mean cost per invocation after the change to the mean cost before it. 2 means that the cost can double. 1 to 100.",
+  },
+  "guardrails.rollback.min_cost_increase_usd": {
+    label: "Smallest cost rise that counts (USD)",
+    help: "A rise in the mean cost per invocation that is smaller than this never causes a rollback, also when the cost ratio is high. 0 to 10.",
+    example: "0.001",
   },
   "guardrails.sub_agent_depth": {
     label: "Sub-agent depth",

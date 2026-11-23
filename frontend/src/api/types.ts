@@ -97,6 +97,17 @@ export type ConcurrencyMode = "queued" | "single" | "restart" | "parallel";
 /** The on-failure result mode (design section 9.7). */
 export type FallbackMode = "last_result" | "fixed" | "no_change" | "error";
 
+/** The limits of the automatic pipeline rollback (design section 7.1). */
+export interface RollbackLimits {
+  enabled: boolean;
+  window_seconds: number;
+  min_invocations: number;
+  max_failure_rate_increase: number;
+  max_fallback_rate_increase: number;
+  max_cost_ratio: number;
+  min_cost_increase_usd: number;
+}
+
 /**
  * One version of the core of an agent (design section 7.1). The agent owns
  * its pipeline apart from it (see Pipeline).
@@ -117,6 +128,8 @@ export interface AgentDefinition {
     max_model_calls: number;
     max_pipeline_changes_per_day: number;
     sub_agent_depth: number;
+    /** The limits of the automatic pipeline rollback (task-51.4). */
+    rollback: RollbackLimits;
   };
   inputs: { entities: string[]; devices: string[] };
   outputs: string[];

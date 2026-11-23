@@ -66,6 +66,47 @@ const LIMITS: readonly { path: LimitPath; min: number; max: number }[] = [
   { path: "guardrails.max_pipeline_changes_per_day", min: 0, max: 1000 },
   { path: "guardrails.sub_agent_depth", min: 0, max: 3 },
 ];
+type RollbackPath =
+  | "guardrails.rollback.window_seconds"
+  | "guardrails.rollback.min_invocations"
+  | "guardrails.rollback.max_failure_rate_increase"
+  | "guardrails.rollback.max_fallback_rate_increase"
+  | "guardrails.rollback.max_cost_ratio"
+  | "guardrails.rollback.min_cost_increase_usd";
+/** The bounds of each limit of the automatic rollback (docs/api.md). */
+const ROLLBACK_LIMITS: readonly {
+  path: RollbackPath;
+  min: number;
+  max: number;
+  step: number;
+}[] = [
+  {
+    path: "guardrails.rollback.window_seconds",
+    min: 600,
+    max: 2_592_000,
+    step: 60,
+  },
+  { path: "guardrails.rollback.min_invocations", min: 1, max: 1000, step: 1 },
+  {
+    path: "guardrails.rollback.max_failure_rate_increase",
+    min: 0,
+    max: 1,
+    step: 0.05,
+  },
+  {
+    path: "guardrails.rollback.max_fallback_rate_increase",
+    min: 0,
+    max: 1,
+    step: 0.05,
+  },
+  { path: "guardrails.rollback.max_cost_ratio", min: 1, max: 100, step: 0.5 },
+  {
+    path: "guardrails.rollback.min_cost_increase_usd",
+    min: 0,
+    max: 10,
+    step: 0.001,
+  },
+];
 const FALLBACK: readonly FallbackMode[] = [
   "last_result",
   "fixed",
@@ -389,6 +430,27 @@ export function DefinitionForm({
                 value={getPath(d, path) as number}
                 min={min}
                 max={max}
+                onChange={set(path)}
+              />
+            </Field>
+          ))}
+        </div>
+        <Checkbox
+          path="guardrails.rollback.enabled"
+          {...c("guardrails.rollback.enabled")}
+          value={d.guardrails.rollback.enabled}
+          onChange={set("guardrails.rollback.enabled")}
+        />
+        <div className="row">
+          {ROLLBACK_LIMITS.map(({ path, min, max, step }) => (
+            <Field key={path} path={path} {...t(path)} issues={is(path)}>
+              <NumberInput
+                path={path}
+                value={getPath(d, path) as number}
+                min={min}
+                max={max}
+                step={step}
+                disabled={!d.guardrails.rollback.enabled}
                 onChange={set(path)}
               />
             </Field>

@@ -308,6 +308,34 @@ describe("agent editor", () => {
     expect(body?.guardrails.max_chain_depth).toBe(4);
   });
 
+  it("sets the limits of the automatic rollback", async () => {
+    const api = fakeApi((call) =>
+      call.method === "PUT"
+        ? { status: 200, body: makeAgent({ version: 3 }) }
+        : undefined,
+    );
+    renderApp(`/agents/${AGENT_ID}`);
+    const ratio = await screen.findByLabelText("Largest cost ratio");
+    expect(ratio).toHaveValue(2);
+    await userEvent.clear(ratio);
+    await userEvent.type(ratio, "3");
+    const enabled = screen.getByLabelText(
+      "Roll back bad pipeline changes automatically",
+    );
+    expect(enabled).toBeChecked();
+    await userEvent.click(enabled);
+    // The limits are disabled while the rollback is off.
+    expect(screen.getByLabelText("Largest cost ratio")).toBeDisabled();
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(putBody(api.calls)).toBeDefined();
+    });
+    const rollback = putBody(api.calls)?.definition.guardrails.rollback;
+    expect(rollback?.enabled).toBe(false);
+    expect(rollback?.max_cost_ratio).toBe(3);
+    expect(rollback?.window_seconds).toBe(86400);
+  });
+
   it("shows the saved minimum wake-up", async () => {
     fakeApi((call) =>
       call.path.startsWith("/api/inspect/schedules")

@@ -16,7 +16,16 @@
       "max_chain_depth": 10,
       "max_model_calls": 10,
       "max_pipeline_changes_per_day": 50,
-      "sub_agent_depth": 0
+      "sub_agent_depth": 0,
+      "rollback": {
+        "enabled": true,
+        "window_seconds": 86400,
+        "min_invocations": 10,
+        "max_failure_rate_increase": 0.2,
+        "max_fallback_rate_increase": 0.3,
+        "max_cost_ratio": 2.0,
+        "min_cost_increase_usd": 0.001
+      }
     },
     "inputs": {
       "entities": [],
