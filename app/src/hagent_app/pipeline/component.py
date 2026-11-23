@@ -83,8 +83,9 @@ class PipelineComponent:
         try:
             made = await hand_over_reviews(ctx.db, self.prompt_settings)
         except Exception:
+            # Keep the notice: the next start tries the handover again.
             _LOG.exception("the handover of the old review models failed")
-            made = []
+            return
         handed = {m["agent_id"]: m for m in made}
         for item in made:
             _LOG.warning(

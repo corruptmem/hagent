@@ -322,6 +322,15 @@ class SelfChangePipeline(Tool):
     )
     args_model = ChangePipelineArgs
     writes = True
+    # Each change is a change of one of these tools: their approval rules
+    # apply to this tool too, so it cannot bypass them.
+    approval_refs = (
+        "self.create",
+        "self.update",
+        "self.delete",
+        "self.set_rule_state",
+        "self.reorder_rules",
+    )
 
     async def authorize(
         self, ctx: ToolContext, env: ToolEnv, args: ChangePipelineArgs

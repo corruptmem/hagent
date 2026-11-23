@@ -2457,3 +2457,20 @@ async def test_skill_write_refuses_an_invalid_skill(h: Harness) -> None:
     assert not result.ok
     assert result.error_code == "invalid_path"
     assert h.store_calls() == []
+
+
+async def test_change_pipeline_needs_the_approval_of_the_rule_tools(
+    h: Harness,
+) -> None:
+    """Task-51.3 review: approval of a rule tool covers self.change_pipeline."""
+    for ref in ("self.set_rule_state", "self.create", "self.reorder_rules"):
+        agent = await h.agent(tools__self=True, approval__tools=[ref])
+        h.agent_state.owners["r1"] = agent.id
+        h.reset()
+        result = await h.call(
+            agent,
+            "self.change_pipeline",
+            {"changes": [{"op": "remove", "handler_id": "r1"}], "reason": "r"},
+        )
+        assert result.error_code == "approval_unavailable", ref
+        assert h.store_calls() == []

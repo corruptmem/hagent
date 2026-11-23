@@ -1298,6 +1298,15 @@ template, the writes and the cache of section 10.1 apply to the answer.
 - A run that exceeds a limit, finds the budget spent, gets a provider
   error or times out fails with `limit`, `budget`, `provider_error` or
   `timeout`. The invocation goes to the next handler.
+- A handler that made a successful write (a call of a tool that can
+  change HA or a store, not in a dry run) and then declines or fails ends
+  the handler chain, as a rule with a partial write does. The fallback
+  gets the invocation, and the reason names the writing tools. No later
+  handler writes on top of a part of an answer.
+- `self.change_pipeline` follows the approval rules of `self.create`,
+  `self.update`, `self.delete`, `self.set_rule_state` and
+  `self.reorder_rules`. In a handler, such a call is denied, because a
+  handler cannot wait for approval.
 
 **Cost and trace.** Each model call of a handler counts towards the agent
 budget, with the purpose `handler` and the ID of the invocation. The rule
@@ -1356,12 +1365,24 @@ The definition sets limits:
 
 - The minimum interval between scheduled invocations. The default is 60
   seconds. A schedule run that comes sooner after the last schedule run of
-  the agent waits until the interval has passed, and then runs with its
-  due time (task-51.3). Two schedules that fire in the same minute
-  therefore both run. At most one run of each schedule waits: a further
-  run of the same schedule in that time is skipped
-  (`skipped_min_interval`), so a runaway schedule stays limited. A waiting
-  run lives in memory: after a restart, the missed-run policy applies.
+  the agent waits until the interval has passed (task-51.3). Two
+  schedules that fire in the same minute therefore both run. The rules:
+  - At most one run of each schedule waits. A further fire of the same
+    schedule joins it: the waiting run keeps the earliest due time and
+    counts each due time (`missed_count`). So a runaway schedule stays
+    limited.
+  - When the slot is free, the waiting run of the agent with the earliest
+    due time runs first. It goes through the normal fire path, so a
+    schedule that was deleted or turned off in the meantime does not run.
+  - A run whose schedule has its next regular due time before the slot is
+    free does not wait: it is skipped (`skipped_min_interval`), and the
+    regular run takes its place.
+  - The waiting run keeps the schedule ID, its due time, its note and its
+    data. `scheduler_runs` records the wait as `deferred` (migration
+    1320), and the run itself as `submitted`. A waiting timer stays until
+    its run fires.
+  - A waiting run lives in memory: a restart drops it, and the missed-run
+    policy applies to the schedule.
 - The maximum number of schedules and subscriptions. The default is 20.
 - A debounce period for each subscription, so that a sensor that changes
   often cannot cause many invocations.
@@ -2241,6 +2262,16 @@ its invocations reach the handlers, and keeps its cron expression. The
 pipeline version has the author `migration`. The cadence and the model of
 the old review therefore stay. The reasoning effort of the old review
 model is not kept: the allowlist entry has none.
+
+The handed-over schedule is **protected** (`spec.protected`): the agent
+itself cannot change its cadence with `self.update` (`protected`), so it
+cannot make the expensive model run more often. It can turn the schedule
+off or delete it. Another agent through the `manage` tools can change
+it, under its approval rules. When the review handler declines or fails,
+the fallback gets a plain schedule invocation: an agent turn with the
+purpose `turn` on the fallback model, with the note of the schedule and
+the reason of the handler, not the wake-up note. If the handover fails at
+start, the app keeps the notice and tries again at the next start.
 
 **A periodic review on another model.** An agent can rebuild a periodic
 review loop from the generic parts, with its own model, instructions,

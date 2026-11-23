@@ -46,7 +46,7 @@ from pydantic import ValidationError
 
 from hagent_app.agents import Agent
 from hagent_app.agents.pipeline import PipelineSettings
-from hagent_app.pipeline.models import ModelAccess, ModelCallError
+from hagent_app.pipeline.models import HandlerRun, ModelAccess, ModelCallError
 from hagent_app.providers.decisions import (
     ChoiceAnswer,
     ChoiceQuestion,
@@ -638,9 +638,38 @@ class RuleEngine:
     async def _model_call(
         self, action: ModelAction, run: _Run, variables: Mapping[str, Any]
     ) -> Any:
-        """Run a model-call handler. Raise ``_Declined`` or ``ModelCallError``."""
+        """Run a model-call handler. Raise ``_Declined`` or ``ModelCallError``.
+
+        A handler that made a write and then declines or fails raises
+        ``PartialWriteError``: the chain stops, and the fallback gets the
+        names of the writing tools in the reason.
+        """
+        try:
+            result = await self._run_model(action, run, variables)
+        except ModelCallError as err:
+            run.trace.turn_id = err.turn_id
+            if err.written:
+                # It wrote, then failed: the chain stops, so that no later
+                # handler writes on top of a part of an answer.
+                raise PartialWriteError(
+                    list(err.written), f"{err.code}: {err.message}"
+                ) from err
+            raise
+        run.trace.turn_id = result.turn_id
+        if result.outcome == "declined":
+            if result.written:
+                raise PartialWriteError(
+                    list(result.written), f"the model declined: {result.reason}"
+                )
+            msg = f"model: {result.reason}"
+            raise _Declined(msg)
+        return result.result
+
+    async def _run_model(
+        self, action: ModelAction, run: _Run, variables: Mapping[str, Any]
+    ) -> HandlerRun:
         request, rule = run.request, run.rule
-        result = await self.models.run_handler(
+        return await self.models.run_handler(
             agent=request.agent,
             action=action,
             executor=run.executor,
@@ -651,11 +680,6 @@ class RuleEngine:
             handler={"id": rule.id, "version": rule.version},
             record=not run.ctx.dry_run,
         )
-        run.trace.turn_id = result.turn_id
-        if result.outcome == "declined":
-            msg = f"model: {result.reason}"
-            raise _Declined(msg)
-        return result.result
 
     async def _decide(
         self,

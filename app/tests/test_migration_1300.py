@@ -245,7 +245,7 @@ def migrated(tmp_path: Path) -> sqlite3.Connection:
             ],
         )
 
-    assert migrate(conn) == [1300]
+    assert migrate(conn) == [1300, 1320]
     return conn
 
 

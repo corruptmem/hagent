@@ -19,7 +19,9 @@ still has its migrated review schedule item, in one transaction:
    item (``data.schedule.id``).
 2. It changes the schedule item: no ``review: true`` (the source
    ``review`` never reaches the handlers), and a note that names the
-   handover. The cron expression stays, so the cadence stays.
+   handover. The cron expression stays, so the cadence stays. The item is
+   ``protected``: the agent cannot change its cadence, so it cannot make
+   the expensive model run more often (``SchedulerComponent.update_item``).
 3. It records a pipeline version with the author ``migration``.
 
 The review cadence and the review model therefore both stay. If the handler
@@ -168,7 +170,12 @@ async def hand_over_reviews(
                     " strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now') WHERE id = ?",
                     (
                         json.dumps(
-                            {"type": "cron", "cron": cron, "note": HANDED_OVER_NOTE},
+                            {
+                                "type": "cron",
+                                "cron": cron,
+                                "note": HANDED_OVER_NOTE,
+                                "protected": True,
+                            },
                             sort_keys=True,
                         ),
                         item_id,

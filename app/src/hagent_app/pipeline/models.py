@@ -40,7 +40,7 @@ import json
 import logging
 import uuid
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -107,10 +107,14 @@ class ModelCallError(Exception):
     ``unavailable``.
     """
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, written: tuple[str, ...] = ()) -> None:
         super().__init__(f"{code}: {message}")
         self.code = code
         self.message = message
+        # The writing tool calls that succeeded before the failure.
+        self.written = written
+        # The turn row of the handler run, if it has one.
+        self.turn_id: str | None = None
 
 
 class HandlerAnswer(BaseModel):
@@ -138,12 +142,15 @@ class HandlerRun:
     reason: str | None = None
     turn_id: str | None = None
     tool_calls: int = 0
+    written: tuple[str, ...] = ()
 
 
 @dataclass(slots=True)
 class _RunState:
     turn_id: str | None
     tool_calls: int = 0
+    # The writing tools that succeeded, in order (not in a dry run).
+    written: list[str] = field(default_factory=list)
 
 
 def model_tool_name(name: str) -> str:
@@ -331,6 +338,8 @@ class ModelAccess:
             raise
         except Exception as err:
             failure = _call_error(err, timeout=action.timeout_seconds)
+            failure.written = tuple(state.written)
+            failure.turn_id = state.turn_id
             await self._finish(state, messages, "failed", failure.code, failure.message)
             raise failure from err
         finally:
@@ -345,6 +354,7 @@ class ModelAccess:
                 reason=output.reason,
                 turn_id=state.turn_id,
                 tool_calls=state.tool_calls,
+                written=tuple(state.written),
             )
         await self._finish(
             state, messages, "ok", "answered", None, {"answer": output.result}
@@ -445,6 +455,8 @@ class ModelAccess:
         async def call(run_ctx: RunContext[None], **arguments: Any) -> str:
             result = await executor.execute(ctx, spec.name, arguments)
             state.tool_calls += 1
+            if result.ok and not ctx.dry_run and executor.writes(spec.name):
+                state.written.append(spec.name)
             text = json.dumps(result.to_data(), ensure_ascii=False, default=str)
             if state.turn_id is not None and history is not None:
                 await history.add_tool_call(

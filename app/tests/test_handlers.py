@@ -58,6 +58,7 @@ from hagent_app.scheduler import SchedulerComponent
 from hagent_app.skills.component import SkillsComponent
 from hagent_app.storage import migrate
 from hagent_app.tools import ToolContext, ToolResult, ToolsComponent
+from hagent_app.tools.store_tools import SPEC_CHECKS
 from hagent_app.turns import TurnsComponent
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
@@ -492,6 +493,108 @@ async def test_a_decision_handler_uses_its_own_allowed_model(env: Env) -> None:
     assert (request.model.provider, request.model.model) == ("openai", "gpt-6-luna")
     [step] = list(result.handler_chain)
     assert step["type"] == "decision"
+
+
+async def _two_handlers(env: Env, agent: Agent, **action: Any) -> tuple[str, str]:
+    """A model-call handler first, then a template handler that matches all."""
+    model = await env.add_handler(agent, _model_spec(**action))
+    cheap = await env.add_handler(
+        agent,
+        {
+            "name": "cheap",
+            "match": "{{ true }}",
+            "action": {"type": "template", "template": "cheap"},
+        },
+    )
+    return model, cheap
+
+
+async def test_a_handler_that_wrote_and_declined_stops_the_chain(env: Env) -> None:
+    agent = await env.agent(guardrails__models=[STRONG])
+    model, cheap = await _two_handlers(env, agent, tools=["self.set_rule_state"])
+    strong = env.scripts[STRONG["model"]]
+    strong.tool = ("self__set_rule_state", {"rule_id": cheap, "state": "active"})
+    strong.final = ("decline", {"reason": "not mine"})
+
+    result = await env.invoke(agent)
+
+    # The cheap handler never runs: the fallback answers, and it learns
+    # which writing tool ran.
+    assert result.path == "agent_turn"
+    [step] = list(result.handler_chain)
+    assert (step["handler_id"], step["outcome"]) == (model, "failed")
+    assert "self.set_rule_state" in step["reason"]
+    assert "the model declined: not mine" in step["reason"]
+    assert "self.set_rule_state" in env.scripts[FALLBACK["model"]].prompts[-1]
+
+
+async def test_a_handler_that_wrote_and_hit_a_limit_stops_the_chain(env: Env) -> None:
+    agent = await env.agent(guardrails__models=[STRONG])
+    _model, cheap = await _two_handlers(
+        env, agent, tools=["self.set_rule_state"], max_tool_calls=1
+    )
+    strong = env.scripts[STRONG["model"]]
+    call = ("self__set_rule_state", {"rule_id": cheap, "state": "active"})
+    # A second tool call exceeds the limit of one.
+    strong.tool, strong.final = call, call
+
+    result = await env.invoke(agent)
+
+    assert result.path == "agent_turn"
+    [step] = list(result.handler_chain)
+    assert step["outcome"] == "failed"
+    assert step["reason"].startswith("limit:")
+    assert "self.set_rule_state" in step["reason"]
+
+
+async def test_change_pipeline_follows_the_approval_rules_of_the_rule_tools(
+    env: Env,
+) -> None:
+    """approval.tools ["self.set_rule_state"] covers self.change_pipeline. A
+    handler cannot wait for approval: its call is denied."""
+    agent = await env.agent(
+        guardrails__models=[STRONG], approval__tools=["self.set_rule_state"]
+    )
+    # The rule stage: the handler's call is denied, nothing changes.
+    handler = await _added(env, agent, _model_spec(tools=["self.change_pipeline"]))
+    await _set_state_as_user(env, agent, handler, "active")
+    before = (await env.ok(agent, "self.get_pipeline", {}))["version"]
+    strong = env.scripts[STRONG["model"]]
+    strong.tool = (
+        "self__change_pipeline",
+        {
+            "changes": [{"op": "remove", "handler_id": handler}],
+            "reason": "x",
+        },
+    )
+    result = await env.invoke(agent)
+    assert result.path == "rule"
+    [row] = await env.rows(
+        "SELECT ok, error_code FROM turn_tool_calls WHERE turn_id = ?",
+        next(iter(result.handler_chain))["turn_id"],
+    )
+    assert row == {"ok": 0, "error_code": "approval_unavailable"}
+    assert (await env.ok(agent, "self.get_pipeline", {}))["version"] == before
+
+
+async def _added(env: Env, agent: Agent, spec: dict[str, Any]) -> str:
+    """Add a draft handler as the user (no approval rule applies)."""
+    from hagent_app.pipeline.author import authored  # noqa: PLC0415
+
+    rules = env.tools.agent_state
+    assert rules is not None
+    with authored("user"):
+        current = await env.agents.get(agent.id)
+        ctx = ToolContext(current, invocation_id="inv-1")
+        checked = SPEC_CHECKS["rule"](ctx, env.tools.executor().env, spec)
+        created = await rules.create(agent.id, "rule", checked)
+    return str(created["id"])
+
+
+async def _set_state_as_user(env: Env, agent: Agent, handler: str, state: str) -> None:
+    rules = env.tools.agent_state
+    assert rules is not None
+    await rules.set_rule_state(agent.id, handler, state)
 
 
 # ------------------------------------------------------------ tools
@@ -1025,6 +1128,26 @@ async def test_the_old_review_model_takes_over_its_review_schedule(
             env, heating, handler["id"], item["id"], stored["spec"], review
         )
 
+    # The agent cannot change the cadence of the handed-over schedule.
+    async with app_env(fake_ha, tmp_path) as env:
+        heating = await env.agents.get("a" * 32)
+        [item] = await env.rows(
+            "SELECT id, spec FROM scheduler_items WHERE agent_id = ?"
+            " AND json_extract(spec, '$.protected') = 1",
+            heating.id,
+        )
+        denied = await env.call(
+            heating,
+            "self.update",
+            {
+                "kind": "schedule",
+                "item_id": item["id"],
+                "spec": {"type": "cron", "cron": "*/5 * * * *"},
+            },
+        )
+        assert denied.error_code == "protected"
+        assert json.loads(item["spec"])["cron"] == "0 4 * * *"
+
     # A second start makes nothing new.
     async with app_env(fake_ha, tmp_path) as env:
         heating = await env.agents.get("a" * 32)
@@ -1067,3 +1190,26 @@ async def _review_handler_ignores_other_invocations(  # noqa: PLR0913, PLR0917
         direct.invocation_id,
     )
     assert calls == [{"n": 0}]
+
+
+async def test_a_failed_handover_keeps_the_notice(
+    fake_ha: FakeHA, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _old_database(tmp_path)
+
+    async def fail(*_args: Any) -> list[dict[str, Any]]:
+        msg = "db locked"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr("hagent_app.pipeline.component.hand_over_reviews", fail)
+    async with app_env(fake_ha, tmp_path) as env:
+        rows = await env.rows("SELECT key FROM app_info WHERE key = ?", NOTICE_KEY)
+        assert rows == [{"key": NOTICE_KEY}]
+        assert await env.rows("SELECT id FROM rules") == []
+    monkeypatch.undo()
+    # The next start hands it over.
+    async with app_env(fake_ha, tmp_path) as env:
+        assert len(await env.rows("SELECT id FROM rules")) == 1
+        assert (
+            await env.rows("SELECT key FROM app_info WHERE key = ?", NOTICE_KEY) == []
+        )

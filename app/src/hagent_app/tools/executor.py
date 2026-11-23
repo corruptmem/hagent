@@ -212,6 +212,11 @@ class ToolExecutor:
         cache and the registry from it for its checks."""
         return self._env
 
+    def writes(self, name: str) -> bool:
+        """True if the tool can change HA or a store (``Tool.writes``)."""
+        tool = self._tools.get(name)
+        return tool is not None and tool.writes
+
     @property
     def tool_names(self) -> list[str]:
         """The names of every tool that the executor knows."""
