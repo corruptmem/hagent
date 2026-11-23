@@ -79,6 +79,40 @@ def live_handlers(conn: sqlite3.Connection, agent_id: str) -> tuple[RuleHandler,
     )
 
 
+def handler_views(conn: sqlite3.Connection, agent_id: str) -> list[dict[str, Any]]:
+    """The handlers of the working copy, in order, with type, name and model.
+
+    ``type`` is the handler type of the current version (``rules/spec.py``):
+    ``rule``, ``decision`` or ``model``. ``model`` is the model of a
+    decision-model or model-call handler, if it names one.
+    """
+    # Imported here: the rules package imports this module (import cycle).
+    from hagent_app.rules.spec import handler_type_of  # noqa: PLC0415
+
+    rows = conn.execute(
+        "SELECT r.id, r.current_version, r.state, v.spec FROM rules r"
+        " JOIN rule_versions v ON v.rule_id = r.id AND v.version = r.current_version"
+        " WHERE r.agent_id = ? AND r.deleted_at IS NULL ORDER BY r.position",
+        (agent_id,),
+    ).fetchall()
+    views: list[dict[str, Any]] = []
+    for row in rows:
+        spec = json.loads(row[3])
+        action = spec.get("action") if isinstance(spec, dict) else None
+        model = action.get("model") if isinstance(action, dict) else None
+        views.append(
+            {
+                "id": str(row[0]),
+                "type": handler_type_of(spec),
+                "name": spec.get("name") if isinstance(spec, dict) else None,
+                "version": int(row[1]),
+                "state": row[2],
+                "model": model if isinstance(model, dict) else None,
+            }
+        )
+    return views
+
+
 def record(
     conn: sqlite3.Connection,
     agent_id: str,

@@ -13,6 +13,11 @@ live rule stage (``rules/stage.py``), with these differences:
 - **Decisions**: the evaluator replays the recorded answers of the same
   request. Without a recorded answer, it sends the request only if the
   caller permits live requests. The case says ``replayed`` or ``live``.
+- **Model calls**: a model-call handler always calls its model live (there
+  is no recorded answer to replay). The case says ``live``. Without
+  permission for live calls the case is ``skipped``. The tool context is a
+  dry run: the tool executor stops every write and records it, and reads
+  see the current states and stores, not the past ones.
 - **Scripts**: a python action runs in the code sandbox with the same input
   document as the live stage, built from the recorded values. ``now`` is
   the time of the past invocation. The script runs in a new empty scratch
@@ -47,9 +52,9 @@ from hagent_app.backtest.records import item_key, request_key
 from hagent_app.backtest.store import Case
 from hagent_app.guardrails.runtime import GuardrailError, guarded
 from hagent_app.ha import State
+from hagent_app.pipeline.models import ModelAccess, ModelCallError
 from hagent_app.providers.decisions import (
     DecisionClient,
-    DecisionModel,
     DecisionRequest,
 )
 from hagent_app.providers.errors import BudgetExceededError
@@ -63,6 +68,7 @@ from hagent_app.rules.spec import (
     DecisionAction,
     HistoryItem,
     InvocationHistoryItem,
+    ModelAction,
     PythonAction,
     RuleSpec,
     StoreFileItem,
@@ -71,8 +77,10 @@ from hagent_app.rules.spec import (
 from hagent_app.rules.stage import (
     _question,
     answer_data,
+    decision_model_of,
     decision_values,
     internal_error,
+    model_values,
     visible_entities,
 )
 from hagent_app.rules.templates import (
@@ -379,7 +387,7 @@ class DryRunEvaluator:
     ``dry_run`` set, so that no tool call can change HA or a store.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         db: Database,
         executor: Callable[[], ToolExecutor],
@@ -387,9 +395,11 @@ class DryRunEvaluator:
         *,
         clock: Callable[[], TemplateClock] = TemplateClock,
         render_seconds: float = 1.0,
+        models: ModelAccess | None = None,
     ) -> None:
         self._executor = executor
         self._decisions = decisions
+        self._models = models or ModelAccess()
         self._clock = clock
         self._render_seconds = render_seconds
         self.context = HistoryContext(db)
@@ -479,7 +489,9 @@ class DryRunEvaluator:
             case.outcome = "skipped"
             case.detail = str(err)
             return case
-        except (RuleFailure, TemplateError, ScopeDeniedError) as err:
+        except (RuleFailure, TemplateError, ScopeDeniedError, ModelCallError) as err:
+            if isinstance(err.__cause__, BudgetExceededError):
+                raise err.__cause__ from None
             code = getattr(err, "code", None)
             message = getattr(err, "message", None) or str(err)
             case.detail = f"{code}: {message}" if code else message
@@ -533,6 +545,17 @@ class DryRunEvaluator:
             except ScriptDeclined as err:
                 msg = f"python: {err}"
                 raise _Declined(msg) from err
+        elif isinstance(spec.action, ModelAction):
+            variables["output"] = await self._model_call(
+                spec.action,
+                ctx=ctx,
+                executor=executor,
+                engine=engine,
+                past=past,
+                case=case,
+                variables=variables,
+                live=live_decisions,
+            )
         else:
             answers = await self._decide(
                 ctx.agent, spec.action, variables, past, case, live=live_decisions
@@ -559,6 +582,39 @@ class DryRunEvaluator:
             )
         return result
 
+    async def _model_call(  # noqa: PLR0913
+        self,
+        action: ModelAction,
+        *,
+        ctx: ToolContext,
+        executor: ToolExecutor,
+        engine: TemplateEngine,
+        past: PastInvocation,
+        case: Case,
+        variables: Mapping[str, Any],
+        live: bool,
+    ) -> Any:
+        """Run a model-call handler on a dry-run context. No turn row."""
+        if not live:
+            msg = "a model-call handler needs a live model call, and live calls are off"
+            raise SkipCase(msg)
+        case.decision = "live"
+        run = await self._models.run_handler(
+            agent=ctx.agent,
+            action=action,
+            executor=executor,
+            ctx=ctx,
+            values=model_values(action, variables),
+            now=engine.clock.now(),
+            source=past.source,
+            handler={},
+            record=False,
+        )
+        if run.outcome == "declined":
+            msg = f"model: {run.reason}"
+            raise _Declined(msg)
+        return run.result
+
     async def _decide(  # noqa: PLR0913
         self,
         agent: Agent,
@@ -569,18 +625,8 @@ class DryRunEvaluator:
         *,
         live: bool,
     ) -> dict[str, Any]:
-        ref = agent.pipeline.settings.decision_model
-        if ref is None:
-            msg = "the pipeline has no decision model (settings.decision_model)"
-            raise RuleFailure(msg)
-        if not agent.definition.allows_model(ref.provider, ref.model):
-            msg = (
-                f"the decision model {ref.provider}/{ref.model} is not in the "
-                "model allowlist of the core"
-            )
-            raise RuleFailure(msg)
         request = DecisionRequest(
-            model=DecisionModel(ref.provider, ref.model),
+            model=decision_model_of(agent, agent.pipeline.settings, action),
             values=decision_values(
                 action.include,
                 variables["inputs"],

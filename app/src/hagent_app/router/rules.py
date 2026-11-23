@@ -44,8 +44,10 @@ type StepOutcome = Literal["answered", "declined", "failed", "no_match", "skippe
 class HandlerStep:
     """One handler in the chain of one invocation.
 
-    ``handler_id`` is the rule ID for a rule handler. ``reason`` is the
-    decline reason or the error.
+    ``handler_id`` is the ID of the handler record (the rule ID).
+    ``type`` is the handler type: ``rule``, ``decision`` or ``model``.
+    ``reason`` is the decline reason or the error. ``turn_id`` names the
+    turn row of a model-call handler run, for the trace.
     """
 
     handler_id: str
@@ -53,6 +55,7 @@ class HandlerStep:
     outcome: StepOutcome
     reason: str | None = None
     type: str = "rule"
+    turn_id: str | None = None
 
     def to_data(self) -> dict[str, Any]:
         """The JSON-compatible data."""
@@ -64,6 +67,8 @@ class HandlerStep:
         }
         if self.reason is not None:
             data["reason"] = self.reason[:2000]
+        if self.turn_id is not None:
+            data["turn_id"] = self.turn_id
         return data
 
 
@@ -82,6 +87,8 @@ class RuleOutcome:
     - ``detail``: the text of the decline reason or the error, for the
       invocation record.
     - ``chain``: each handler that the invocation passed, in order.
+    - ``handler_type`` and ``turn_id``: the handler type of ``rule_id``, and
+      the turn row of its model call, if it has one.
     - ``stop``: true when the chain ended before the last handler because
       a rule failed after it made writes. The fallback gets the invocation.
     """
@@ -94,6 +101,8 @@ class RuleOutcome:
     reason: str | None = None
     detail: str | None = None
     chain: tuple[HandlerStep, ...] = ()
+    handler_type: str = "rule"
+    turn_id: str | None = None
     stop: bool = False
 
 

@@ -4,6 +4,7 @@ title: Sub-agents under shared guardrails
 status: To Do
 assignee: []
 created_date: '2026-11-22 23:42'
+updated_date: '2026-11-23 11:51'
 labels:
   - feature
 dependencies:
@@ -28,3 +29,9 @@ Read docs/decisions/2026-11-22-make-agents-self-configuring-with-skills-and-sub-
 - [ ] #3 Sub-agents see the parent's agent-written skills; UI shows the agent tree
 - [ ] #4 docs updated; mise run check passes
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Hand-over from task-51.4 (guardrails at runtime): guardrails/runtime.py checks each handler model call against one guard (current_guard, set by the router around the handler stage). Sub-agents must nest the guards: a call of a sub-agent must pass the guard of the child and of the parent (allowlist, price limits, and the call counts of both). Do not create asyncio tasks inside a guard: a task copies the context, so it would keep the guard after the block ends. Also carry the chain depth across nested sub-agents and enforce guardrails.sub_agent_depth.
+<!-- SECTION:NOTES:END -->

@@ -887,7 +887,7 @@ Terms:
 | `name`, `description` | Text. |
 | `match` | A template. The rule applies when it renders true. |
 | `context` | Up to 10 items: `history` (entity statistics over `hours`), `action_response` (an action that only returns data), `store_file` (a file of an attached store) or `invocation_history` (recent invocations from the same source). Each item has a `name` and `cache_seconds`. |
-| `action` | `{"type": "template", "template": ...}`, `{"type": "decision", "questions": [...], "include": {...}}`, or `{"type": "python", "script": ..., "limits": {...}}`. A question has `type` (`yes_no`, `choice` or `score`), `name` and `text`, plus `yes`/`no`, `options` or `levels`. `include` selects the inputs, the caller data and the context items for the request (default: all). A python `script` has 1 to 100,000 characters. `limits` can set `wall_seconds`, `cpu_seconds`, `memory_mb` and `output_kb`; each value can only lower the sandbox limits. See "Python action". |
+| `action` | `{"type": "template", "template": ...}`, `{"type": "decision", "questions": [...], "include": {...}}`, `{"type": "python", "script": ..., "limits": {...}}`, or `{"type": "model", "model": {...}, "instructions": ..., "skills": [...], "tools": [...], "include": {...}, "max_tool_calls": 10, "max_tokens": 100000, "timeout_seconds": 120}` (a model-call handler, design section 10.10). A decision action can name its own decision `model` from the allowlist. A question has `type` (`yes_no`, `choice` or `score`), `name` and `text`, plus `yes`/`no`, `options` or `levels`. `include` selects the inputs, the caller data and the context items for the request (default: all). A python `script` has 1 to 100,000 characters. `limits` can set `wall_seconds`, `cpu_seconds`, `memory_mb` and `output_kb`; each value can only lower the sandbox limits. See "Python action". |
 | `result` | A template. `decline` passes the invocation to an agent turn. Without it, the result is the action output. |
 | `writes` | Up to 10 service calls: `service`, `entity_id` and `data` (each value a template that gets `result`). |
 | `cache` | `seconds` and `keys` (input entity IDs, or `data.<key>`). |
@@ -1174,7 +1174,29 @@ so an invocation keeps it to the end.
   routes of `PipelineComponent` (`api/agents/{id}/pipeline`). It checks
   the pipeline settings against the model allowlist of the live core in
   the write transaction.
-- `tools/pipeline_tools.py`: the `self` pipeline tools.
+- `tools/pipeline_tools.py`: the `self` pipeline tools, with
+  `self.change_pipeline` (several handler changes in one transaction,
+  `RuleStore.apply_changes`), `self.ask_model` and `self.decide`.
+- `pipeline/models.py`: `ModelAccess`, the one path from the pipeline to a
+  model (task-51.3). `run_handler` runs a model-call handler: a Pydantic
+  AI run with the model, instructions, skills and tools of the handler,
+  and the output tools `answer` and `decline`. Its tool calls go through
+  the executor that the caller gives (no approval gate in the rule stage,
+  a dry-run context in backtests and shadow runs). A live run records a
+  turn row. `ask` and `decide` serve the two model tools. `RulesComponent`
+  owns one instance, and `default_components` sets its model factory
+  (`RetryingChatModels`), decision client, turn history and skill
+  library. `ToolsComponent.models` is the same instance.
+- `pipeline/handover.py`: the one-off handover at start. Each agent of
+  the notice `migration_1300_unused_review_models` that still has its
+  migrated review schedule gets an active model-call handler on the old
+  review model (wake-up note, `tools: ["*"]`), and the schedule loses
+  `review: true`. `PipelineComponent.start` runs it before it logs and
+  deletes the notice. A second start finds no migrated schedule.
+- The handler type comes from the action type (`rules/spec.py`,
+  `handler_type`): `rule`, `decision` or `model`. The rule stage records
+  it in each `HandlerStep`, and `PipelineService.get` lists it in
+  `handlers`.
 - `record` refuses a version by an agent past
   `guardrails.max_pipeline_changes_per_day` (the last 24 hours) with
   `change_limit`. `check_core` refuses a rollback target that the current
@@ -1264,9 +1286,11 @@ The definition sets the limits (`scheduling`):
   and the insert run in one transaction.
 - `min_interval_seconds`: a timer must be at least this far ahead. The
   smallest gap between the fire times of a cron schedule must be at least
-  this. At fire time, a schedule of the agent that comes less than this
-  after its last submitted schedule run is skipped
-  (`skipped_min_interval`). The minimum wake-up does not count.
+  this. At fire time, a schedule run of the agent that comes less than
+  this after its last submitted schedule run waits in memory until the
+  interval has passed (`SchedulerComponent._defer`, task-51.3), then runs
+  with its due time. A further run of an item that already waits is
+  skipped (`skipped_min_interval`). The minimum wake-up does not count.
 - `debounce_seconds` is a floor for the debounce of each subscription.
   The first match starts the debounce period. The app delivers all
   matches of the period in one invocation (`count`, and the last

@@ -161,10 +161,12 @@ class BacktestComponent:
             lambda: self._providers.decisions,
             clock=rules.clock,
             render_seconds=rules_config.render_seconds,
+            models=rules.models,
         )
         self._backtester = Backtester(
             ctx.db, evaluator, self.config, script_limits=self.script_limits
         )
+        self._backtester.budget = self._meter
         self._trials = TrialRunner(
             ctx.db,
             lambda: self.turns,
@@ -174,7 +176,9 @@ class BacktestComponent:
             render_seconds=rules_config.render_seconds,
             sample=self._sample,
         )
-        self._shadows = ShadowRunner(ctx.db, evaluator, self._meter)
+        self._shadows = ShadowRunner(
+            ctx.db, evaluator, self._meter, sample=self._sample
+        )
         self._tester = TemplateTester(
             ctx.db,
             self._tools.executor,

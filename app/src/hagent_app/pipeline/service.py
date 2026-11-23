@@ -50,7 +50,9 @@ class PipelineService:
 
         ``schedules`` and ``subscriptions`` are the live scheduler items of
         the agent. They are not versioned. ``wake_up`` is the minimum
-        wake-up of the core and its next time.
+        wake-up of the core and its next time. ``handlers`` lists the live
+        handlers in order with their type (rule, decision or model), name,
+        version, state and model.
         """
 
         def run(conn: Any) -> dict[str, Any]:
@@ -63,6 +65,7 @@ class PipelineService:
                 "author": None if found is None else found["author"],
                 "created_at": None if found is None else found["created_at"],
                 "config": config.to_data(),
+                "handlers": store.handler_views(conn, agent_id),
             }
 
         data = await self._database().run(run)

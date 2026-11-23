@@ -34,9 +34,11 @@ Steps:
    ``rule_shadow_runs``. A run with no match writes no row.
 
 Cost and budget: a template rule costs nothing. A decision rule can send
-one decision request for each run, and a python rule starts one sandbox
-run. Before such a run, the runner reads the budget. If the agent budget or
-the installation budget is spent, the run ends with the status ``budget``.
+one decision request for each run, a python rule starts one sandbox run,
+and a model-call handler makes one model run (with its tool calls on a
+dry-run context, so that no write happens). Before such a run, the
+runner reads the budget. If the agent budget or the installation budget is
+spent, the run ends with the status ``budget``.
 The shadow run ID is the current invocation of its task, so that its
 provider calls carry it and its cost is exact. One shadow run at a time
 runs for each rule. A match during a run of the same rule gets no run.
@@ -47,6 +49,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import random
 import sqlite3
 import uuid
 from collections import OrderedDict
@@ -65,7 +68,13 @@ from hagent_app.providers.errors import BudgetExceededError
 from hagent_app.providers.meter import current_invocation
 from hagent_app.router import store as invocations
 from hagent_app.router.rules import RuleRequest
-from hagent_app.rules.spec import DecisionAction, PythonAction, RuleSpec
+from hagent_app.rules.spec import (
+    DecisionAction,
+    ModelAction,
+    PythonAction,
+    RuleSpec,
+    TrialSpec,
+)
 from hagent_app.rules.store import MAX_SHADOW_RULES, ActiveRule
 from hagent_app.rules.templates import ScopedStates
 from hagent_app.storage import Database
@@ -89,6 +98,15 @@ class Capture:
     at: datetime
 
 
+def _rate(spec: RuleSpec) -> float:
+    """The sample rate of the shadow runs of a model-call handler.
+
+    It is the trial sample rate of the rule (``trial.rate``), else the
+    default trial rate.
+    """
+    return (spec.trial or TrialSpec()).rate
+
+
 class ShadowRunner:
     """Starts and tracks shadow runs."""
 
@@ -97,10 +115,14 @@ class ShadowRunner:
         db: Database,
         evaluator: DryRunEvaluator,
         meter: Callable[[], BudgetReader | None],
+        *,
+        sample: Callable[[], float] = random.random,
     ) -> None:
         self._db = db
         self._evaluator = evaluator
         self._meter = meter
+        # A number from 0 to 1 for each shadow run of a model-call handler.
+        self._sample = sample
         self._pending: OrderedDict[str, Capture] = OrderedDict()
         self._python = asyncio.Semaphore(MAX_PYTHON_RUNS)
         self._running: dict[str, asyncio.Task[None]] = {}
@@ -143,6 +165,10 @@ class ShadowRunner:
                 spec = RuleSpec.model_validate(rule.spec)
             except ValidationError:
                 continue
+            if isinstance(spec.action, ModelAction) and self._sample() >= _rate(spec):
+                # A model-call handler runs in shadow on a sample only: each
+                # run costs a model call (task-51.3).
+                continue
             task = asyncio.create_task(
                 self._run(found, rule, spec, result, turn_id),
                 name=f"shadow-{rule.id}",
@@ -183,7 +209,7 @@ class ShadowRunner:
         case = Case(request.invocation_id, found.at.isoformat(), "error")
         case.agent_result = result
         matched = False
-        costly = isinstance(spec.action, (DecisionAction, PythonAction))
+        costly = isinstance(spec.action, (DecisionAction, PythonAction, ModelAction))
 
         async def after_match() -> str | None:
             # The match is free. The budget check runs only after a match,

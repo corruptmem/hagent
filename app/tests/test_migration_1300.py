@@ -245,8 +245,8 @@ def migrated(tmp_path: Path) -> sqlite3.Connection:
             ],
         )
 
-    # Later migrations (for example 1330, task-51.4) run after 1300.
-    assert migrate(conn)[0] == 1300
+    # Later migrations (1320 of task-51.3, 1330 of task-51.4) run after 1300.
+    assert migrate(conn)[:2] == [1300, 1320]
     return conn
 
 

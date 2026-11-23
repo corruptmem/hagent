@@ -34,7 +34,7 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections.abc import Callable, Coroutine, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, tzinfo
 from typing import TYPE_CHECKING, Any, Protocol
@@ -52,6 +52,7 @@ from apscheduler.triggers.date import DateTrigger
 from hagent_app.agents import Agent, AgentReader
 from hagent_app.http.events import ChangeEvent, ChangeEvents
 from hagent_app.own_writes import Classified, OwnWriteTracker
+from hagent_app.pipeline.author import change_author
 from hagent_app.router.models import InvocationRequest, InvocationResult
 from hagent_app.scheduler import store
 from hagent_app.scheduler.config import SchedulerConfig
@@ -97,6 +98,18 @@ async def fire_job(key: str, job_id: str) -> None:
         _LOG.warning("job %s fired with no running scheduler", job_id)
         return
     await component.fire(job_id)
+
+
+# The margin after the minimum interval before a deferred run fires.
+DEFER_MARGIN_SECONDS = 1.0
+
+
+@dataclass(slots=True)
+class _Waiting:
+    """A schedule run that waits for the minimum interval of its agent."""
+
+    due: datetime
+    count: int
 
 
 def _utc_now() -> datetime:
@@ -264,6 +277,12 @@ class SchedulerStateStore:
         """Set the order of the agent's rules (task-13)."""
         return await self._rules().reorder_rules(agent_id, rule_ids)
 
+    async def apply_changes(
+        self, agent_id: str, changes: Sequence[Mapping[str, Any]], *, reason: str
+    ) -> dict[str, Any]:
+        """Apply several handler changes as one pipeline version (task-51.3)."""
+        return await self._rules().apply_changes(agent_id, changes, reason=reason)
+
     async def rollback_rule(
         self, agent_id: str, rule_id: str, version: int
     ) -> dict[str, Any]:
@@ -337,6 +356,12 @@ class SchedulerComponent:
         self._tasks: set[asyncio.Task[Any]] = set()
         self._loops: list[asyncio.Task[None]] = []
         self._unsubscribe: Callable[[], None] | None = None
+        # The waiting schedule runs of each agent (``_hold``): at most one
+        # for each item, and one release task for each agent. ``sleep``
+        # waits for a free slot; a test replaces it.
+        self._waiting: dict[str, dict[str, _Waiting]] = {}
+        self._waiters: dict[str, asyncio.Task[Any]] = {}
+        self.sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
 
     # ------------------------------------------------------------ life
 
@@ -402,6 +427,8 @@ class SchedulerComponent:
                 await task
         self._loops = []
         self._tasks.clear()
+        self._waiting.clear()
+        self._waiters.clear()
         for sub in self._subs.values():
             if sub.timer is not None:
                 sub.timer.cancel()
@@ -647,27 +674,28 @@ class SchedulerComponent:
         item = await self._db.run(lambda c: store.get_item(c, item_id))
         if item is None or not item.enabled or item.kind != "schedule":
             self._drop_job(f"item:{item_id}")
+            self._unwait(item_id)
             return
         spec = item.spec
         source = "review" if spec.get("review") else "schedule"
         agent = await self._reader.get(item.agent_id)
+        waits = False
         try:
             if agent is None:
                 return
-            if await self._too_soon(agent):
-                await self._db.run(
-                    lambda c: store.insert_run(
-                        c,
-                        agent_id=item.agent_id,
-                        item_id=item.id,
-                        source=source,
-                        due_at=_iso(due),
-                        at=_iso(self._clock()),
-                        status="skipped_min_interval",
-                        missed_count=count,
-                    )
+            waiting = self._waiting.get(agent.id, {})
+            held = waiting.get(item.id)
+            wait = await self._wait_for_slot(agent)
+            if wait is not None:
+                waits = await self._hold(
+                    agent.id, item, source=source, due=due, count=count, wait=wait
                 )
                 return
+            if held is not None:
+                # The slot is free before the waiting run fired: this run
+                # takes it over, with the earlier due time.
+                waiting.pop(item.id, None)
+                due, count = min(due, held.due), count + held.count
             schedule = {
                 "id": item.id,
                 "type": spec["type"],
@@ -685,17 +713,118 @@ class SchedulerComponent:
             )
             await self._submit(request, item.id, source, due, count)
         finally:
-            if spec.get("type") == "timer":
+            if spec.get("type") == "timer" and not waits:
                 self._drop_job(f"item:{item.id}")
                 await self._db.run(lambda c: store.delete_item(c, item.id))
 
-    async def _too_soon(self, agent: Agent) -> bool:
-        """True if the agent had a schedule run less than the minimum ago."""
+    async def _wait_for_slot(self, agent: Agent) -> float | None:
+        """The seconds until the agent may have its next schedule run.
+
+        ``None`` when it may run now. The minimum interval
+        (``scheduling.min_interval_seconds``) counts from the last schedule
+        run of the agent.
+        """
         last = await self._db.run(lambda c: store.last_scheduled_run(c, agent.id))
         if last is None:
-            return False
+            return None
         minimum = agent.definition.scheduling.min_interval_seconds
-        return (self._clock() - _parse(last)).total_seconds() < minimum
+        left = minimum - (self._clock() - _parse(last)).total_seconds()
+        return left if left > 0 else None
+
+    async def _hold(  # noqa: PLR0913
+        self,
+        agent_id: str,
+        item: store.Item,
+        *,
+        source: str,
+        due: datetime,
+        count: int,
+        wait: float,
+    ) -> bool:
+        """Keep a run that comes too soon until the slot is free (task-51.3).
+
+        Return True if the run waits. The rules:
+
+        - At most one run of each item waits. A further fire of the item
+          joins it: the waiting run keeps the earliest due time and counts
+          each due time in ``missed_count``.
+        - A run whose item fires again on its own before the slot is free
+          does not wait: the next regular run takes its place
+          (``skipped_min_interval``).
+        - When the slot is free, the waiting run with the earliest due time
+          of the agent runs first, through ``_fire_item`` again, so the
+          item is read fresh (deleted, off).
+        - ``scheduler_runs`` records each waiting run as ``deferred``. A
+          waiting run lives in memory: a restart drops it, and the
+          missed-run policy of section 12 applies to the item.
+        """
+        waiting = self._waiting.setdefault(agent_id, {})
+        held = waiting.get(item.id)
+        if held is not None:
+            held.due = min(held.due, due)
+            held.count += count
+            return True
+        status = "deferred"
+        upcoming = self._next_due(item.id)
+        start = self._clock() + timedelta(seconds=wait + DEFER_MARGIN_SECONDS)
+        if upcoming is not None and upcoming <= start:
+            status = "skipped_min_interval"
+        await self._db.run(
+            lambda c: store.insert_run(
+                c,
+                agent_id=agent_id,
+                item_id=item.id,
+                source=source,
+                due_at=_iso(due),
+                at=_iso(self._clock()),
+                status=status,
+                missed_count=count,
+            )
+        )
+        if status != "deferred":
+            return False
+        waiting[item.id] = _Waiting(due, count)
+        _LOG.info("schedule %s comes too soon; it waits %.0f s", item.id, wait)
+        if agent_id not in self._waiters:
+            task = asyncio.create_task(self._release(agent_id))
+            self._waiters[agent_id] = task
+            self._tasks.add(task)
+            task.add_done_callback(self._task_done)
+        return True
+
+    def _next_due(self, item_id: str) -> datetime | None:
+        """The next regular due time of a schedule item, or ``None``."""
+        if self._scheduler is None:
+            return None
+        job = self._scheduler.get_job(f"item:{item_id}")
+        when: datetime | None = None if job is None else job.next_run_time
+        return when
+
+    def _unwait(self, item_id: str) -> None:
+        for waiting in self._waiting.values():
+            waiting.pop(item_id, None)
+
+    async def _release(self, agent_id: str) -> None:
+        """Fire the waiting runs of one agent, earliest due time first."""
+        try:
+            while waiting := self._waiting.get(agent_id):
+                agent = await self._reader.get(agent_id)
+                if agent is None:
+                    waiting.clear()
+                    break
+                wait = await self._wait_for_slot(agent)
+                if wait is not None:
+                    await self.sleep(wait + DEFER_MARGIN_SECONDS)
+                    continue
+                item_id = min(waiting, key=lambda k: waiting[k].due)
+                held = waiting[item_id]
+                # _fire_item takes the waiting run over when it submits, and
+                # drops it when the item is gone or off.
+                await self._fire_item(item_id, held.due, 0)
+        finally:
+            self._waiters.pop(agent_id, None)
+            if not self._waiting.get(agent_id):
+                self._waiting.pop(agent_id, None)
 
     async def _submit(
         self,
@@ -987,8 +1116,21 @@ class SchedulerComponent:
         """Replace the spec of an item that the agent owns.
 
         ``guard`` runs in the same transaction as the update.
+
+        A **protected** item (``spec.protected``, set by the review handover
+        of task-51.3) keeps its cadence: the agent itself (the ``self``
+        tools, author ``agent``) cannot change it. Another agent through
+        the ``manage`` tools, under its approval rules, can. The agent can
+        still turn it off or delete it.
         """
-        await self._owned(agent_id, kind, item_id)
+        current = await self._owned(agent_id, kind, item_id)
+        if current.spec.get("protected") is True and change_author.get() == "agent":
+            raise StoreError(
+                "protected",
+                "this schedule runs a model-call handler that the upgrade made "
+                "from your old review loop; only the user can change its "
+                "cadence. You can turn it off or delete it.",
+            )
         agent = await self._agent(agent_id)
         run_at = self._check_schedule(agent, spec) if kind == "schedule" else None
         now = _iso(self._clock())

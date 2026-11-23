@@ -12,8 +12,10 @@
 4. If the rule has a cache and a fresh entry for the same key values, return
    the cached result. The action and the writes do not run.
 5. Collect the context items (``rules/context.py``).
-6. Run the action: render the template, send one decision request, or run
-   the script in the code sandbox (``rules/python.py``).
+6. Run the action: render the template, send one decision request, run
+   the script in the code sandbox (``rules/python.py``), or run the model
+   call of a model-call handler (``pipeline/models.py``). The action type
+   is the handler type (``rules/spec.py``, ``handler_type``).
 7. Render the result template. ``decline`` passes the invocation to the
    next handler, and at the end to the fallback (an agent turn).
 8. Check every write again, then make each write through the tool executor,
@@ -23,8 +25,10 @@
 A rule that fails records an error, and the next handler or the fallback
 gets the invocation (design section 18). A decision call that fails after
 the retries makes the rule decline. A script that fails makes the rule
-decline too. The decline reason goes to the statistics of the rule version
-and to the invocation record (``RuleOutcome.detail``).
+decline too. A model-call handler declines when its model calls the
+output tool ``decline``, and fails when the model call fails (limits,
+budget, provider error, timeout). The decline reason goes to the statistics
+of the rule version and to the invocation record (``RuleOutcome.detail``).
 """
 
 from __future__ import annotations
@@ -43,6 +47,7 @@ from pydantic import ValidationError
 from hagent_app.agents import Agent
 from hagent_app.agents.pipeline import PipelineSettings
 from hagent_app.guardrails.runtime import GuardrailError
+from hagent_app.pipeline.models import HandlerRun, ModelAccess, ModelCallError
 from hagent_app.providers.decisions import (
     ChoiceAnswer,
     ChoiceQuestion,
@@ -72,12 +77,16 @@ from hagent_app.rules.python import ScriptDeclined, run_script, script_input
 from hagent_app.rules.spec import (
     ChoiceSpec,
     DecisionAction,
+    HandlerType,
     Include,
+    ModelAction,
     PythonAction,
     RuleSpec,
     ScoreSpec,
     TemplateAction,
     YesNoSpec,
+    handler_type,
+    handler_type_of,
 )
 from hagent_app.rules.store import ActiveRule, RuleRun, RuleStore
 from hagent_app.rules.templates import (
@@ -200,6 +209,44 @@ class _Declined(Exception):  # noqa: N818 - a rule outcome
     """The rule declined."""
 
 
+def decision_model_of(
+    agent: Agent, settings: PipelineSettings, action: DecisionAction
+) -> DecisionModel:
+    """The decision model of a decision-model handler. Raise ``RuleFailure``.
+
+    The handler's own model wins over the decision model of the pipeline
+    settings. The core must allow the model (``AgentDefinition.allows_model``).
+    """
+    ref = action.model or settings.decision_model
+    if ref is None:
+        msg = (
+            "the handler names no decision model and the pipeline has none "
+            "(settings.decision_model)"
+        )
+        raise RuleFailure(msg)
+    if not agent.definition.allows_model(ref.provider, ref.model):
+        msg = (
+            f"the decision model {ref.provider}/{ref.model} is not in the "
+            "model allowlist of the core"
+        )
+        raise RuleFailure(msg)
+    return DecisionModel(ref.provider, ref.model)
+
+
+def model_values(action: ModelAction, variables: Mapping[str, Any]) -> dict[str, Any]:
+    """The invocation values that a model-call handler includes."""
+    return decision_values(
+        action.include, variables["inputs"], variables["data"], variables["context"]
+    )
+
+
+@dataclass(slots=True)
+class _Trace:
+    """What one handler run leaves for the chain step."""
+
+    turn_id: str | None = None
+
+
 class PartialWriteError(RuleFailure):
     """A write failed after the rule made other writes.
 
@@ -224,6 +271,8 @@ class _Run:
     engine: TemplateEngine
     ctx: ToolContext
     executor: ToolExecutor
+    trace: _Trace
+    rule: ActiveRule
     # The pipeline settings of the version that the stage read.
     settings: PipelineSettings
 
@@ -250,8 +299,10 @@ class RuleEngine:
         cache_entries: int = 1000,
         sleep: Sleep = asyncio.sleep,
         monotonic: Callable[[], float] = time.monotonic,
+        models: ModelAccess | None = None,
     ) -> None:
         self._store = store
+        self.models = models or ModelAccess()
         self._db = db
         self._executor = executor
         self._decisions = decisions
@@ -292,22 +343,25 @@ class RuleEngine:
         }
         chain: list[HandlerStep] = []
         last: RuleOutcome | None = None
-        run = _Run(request, engine, ctx, executor, active.settings)
         depth = agent.definition.guardrails.max_chain_depth
         for rule in rules:
+            kind = handler_type_of(rule.spec)
             if sum(step.outcome != "no_match" for step in chain) >= depth:
-                chain.append(_depth_step(rule, depth))
+                chain.append(_depth_step(rule, depth, kind))
                 break
             try:
                 spec = RuleSpec.model_validate(rule.spec)
                 matched = is_true(await engine.render_value(spec.match, variables))
             except (ValidationError, TemplateError) as err:
-                last = await self._failed(rule, f"match: {err}", matched=False)
+                last = await self._failed(
+                    rule, f"match: {err}", matched=False, kind=kind
+                )
                 chain.append(_step(last))
                 continue
             if not matched:
-                chain.append(HandlerStep(rule.id, rule.version, "no_match"))
+                chain.append(HandlerStep(rule.id, rule.version, "no_match", type=kind))
                 continue
+            run = _Run(request, engine, ctx, executor, _Trace(), rule, active.settings)
             outcome = await self._run(rule, spec, run)
             chain.append(_step(outcome))
             if outcome.answered or outcome.stop:
@@ -331,8 +385,15 @@ class RuleEngine:
         """The state view of the agent's templates."""
         return ScopedStates.build(states, visible_entities(agent, reg))
 
-    async def _failed(
-        self, rule: ActiveRule, error: str, *, matched: bool = True, cost: int = 0
+    async def _failed(  # noqa: PLR0913
+        self,
+        rule: ActiveRule,
+        error: str,
+        *,
+        matched: bool = True,
+        cost: int = 0,
+        kind: HandlerType = "rule",
+        turn_id: str | None = None,
     ) -> RuleOutcome:
         _LOG.info("rule %s v%d failed: %s", rule.id, rule.version, error)
         await self._store.record(
@@ -344,6 +405,8 @@ class RuleEngine:
             rule_version=rule.version,
             reason="rule_error",
             detail=error,
+            handler_type=kind,
+            turn_id=turn_id,
         )
 
     async def _cost(self, invocation_id: str) -> int:
@@ -351,6 +414,7 @@ class RuleEngine:
 
     async def _run(self, rule: ActiveRule, spec: RuleSpec, run: _Run) -> RuleOutcome:
         request = run.request
+        kind = handler_type(spec.action)
         before = await self._cost(request.invocation_id)
         try:
             answer = await self._answer(rule, spec, run)
@@ -375,13 +439,19 @@ class RuleEngine:
                 rule_version=rule.version,
                 reason="declined",
                 detail=str(err),
+                handler_type=kind,
+                turn_id=run.trace.turn_id,
             )
-        except (RuleFailure, TemplateError, ScopeDeniedError) as err:
+        except (RuleFailure, TemplateError, ScopeDeniedError, ModelCallError) as err:
             cost = await self._cost(request.invocation_id) - before
             message = getattr(err, "message", None) or str(err)
             code = getattr(err, "code", None)
             failed = await self._failed(
-                rule, f"{code}: {message}" if code else message, cost=cost
+                rule,
+                f"{code}: {message}" if code else message,
+                cost=cost,
+                kind=kind,
+                turn_id=run.trace.turn_id,
             )
             if isinstance(err, PartialWriteError):
                 return replace(failed, stop=True)
@@ -391,7 +461,13 @@ class RuleEngine:
             cost = await self._cost(request.invocation_id) - before
             # The detail stays in the log: the record and the statistics
             # get a generic text.
-            return await self._failed(rule, internal_error(err), cost=cost)
+            return await self._failed(
+                rule,
+                internal_error(err),
+                cost=cost,
+                kind=kind,
+                turn_id=run.trace.turn_id,
+            )
         cost = await self._cost(request.invocation_id) - before
         await self._store.record(
             rule.id,
@@ -408,6 +484,8 @@ class RuleEngine:
             result=answer.result,
             rule_id=rule.id,
             rule_version=rule.version,
+            handler_type=kind,
+            turn_id=run.trace.turn_id,
         )
 
     # ------------------------------------------------------------- one rule
@@ -554,11 +632,59 @@ class RuleEngine:
             except ScriptDeclined as err:
                 msg = f"python: {err}"
                 raise _Declined(msg) from err
+        if isinstance(spec.action, ModelAction):
+            return await self._model_call(spec.action, run, variables)
         answers = await self._decide(
             request.agent, run.settings, spec.action, variables
         )
         variables["answers"] = answers
         return answers
+
+    async def _model_call(
+        self, action: ModelAction, run: _Run, variables: Mapping[str, Any]
+    ) -> Any:
+        """Run a model-call handler. Raise ``_Declined`` or ``ModelCallError``.
+
+        A handler that made a write and then declines or fails raises
+        ``PartialWriteError``: the chain stops, and the fallback gets the
+        names of the writing tools in the reason.
+        """
+        try:
+            result = await self._run_model(action, run, variables)
+        except ModelCallError as err:
+            run.trace.turn_id = err.turn_id
+            if err.written:
+                # It wrote, then failed: the chain stops, so that no later
+                # handler writes on top of a part of an answer.
+                raise PartialWriteError(
+                    list(err.written), f"{err.code}: {err.message}"
+                ) from err
+            raise
+        run.trace.turn_id = result.turn_id
+        if result.outcome == "declined":
+            if result.written:
+                raise PartialWriteError(
+                    list(result.written), f"the model declined: {result.reason}"
+                )
+            msg = f"model: {result.reason}"
+            raise _Declined(msg)
+        return result.result
+
+    async def _run_model(
+        self, action: ModelAction, run: _Run, variables: Mapping[str, Any]
+    ) -> HandlerRun:
+        request, rule = run.request, run.rule
+        return await self.models.run_handler(
+            agent=request.agent,
+            action=action,
+            executor=run.executor,
+            ctx=run.ctx,
+            values=model_values(action, variables),
+            now=run.engine.clock.now(),
+            source=request.request.source,
+            handler={"id": rule.id, "version": rule.version},
+            record=not run.ctx.dry_run,
+        )
 
     async def _decide(
         self,
@@ -572,18 +698,8 @@ class RuleEngine:
         ``settings`` are those of the pipeline version that the stage read
         with the rules, so the rules and the decision model always match.
         """
-        ref = settings.decision_model
-        if ref is None:
-            msg = "the pipeline has no decision model (settings.decision_model)"
-            raise RuleFailure(msg)
-        if not agent.definition.allows_model(ref.provider, ref.model):
-            msg = (
-                f"the decision model {ref.provider}/{ref.model} is not in the "
-                "model allowlist of the core"
-            )
-            raise RuleFailure(msg)
         request = DecisionRequest(
-            model=DecisionModel(ref.provider, ref.model),
+            model=decision_model_of(agent, settings, action),
             values=decision_values(
                 action.include,
                 variables["inputs"],
@@ -620,7 +736,7 @@ class RuleEngine:
         }
 
 
-def _depth_step(rule: ActiveRule, depth: int) -> HandlerStep:
+def _depth_step(rule: ActiveRule, depth: int, kind: str) -> HandlerStep:
     """The step of the first handler that the chain depth limit skips."""
     return HandlerStep(
         rule.id,
@@ -628,6 +744,7 @@ def _depth_step(rule: ActiveRule, depth: int) -> HandlerStep:
         "skipped",
         f"guardrail max_chain_depth: {depth} handlers ran; this handler and "
         "the next ones did not run",
+        type=kind,
     )
 
 
@@ -641,7 +758,14 @@ def _step(outcome: RuleOutcome) -> HandlerStep:
         kind = "declined"
     else:
         kind = "failed"
-    return HandlerStep(outcome.rule_id, outcome.rule_version, kind, outcome.detail)
+    return HandlerStep(
+        outcome.rule_id,
+        outcome.rule_version,
+        kind,
+        outcome.detail,
+        type=outcome.handler_type,
+        turn_id=outcome.turn_id,
+    )
 
 
 def internal_error(err: BaseException) -> str:

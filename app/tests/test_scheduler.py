@@ -345,10 +345,111 @@ async def test_a_timer_at_a_time_too_soon_is_refused(
         assert result.error_code == "min_interval"
 
 
-async def test_min_interval_is_enforced_at_fire_time(
+async def test_two_crons_in_the_same_minute_both_run(
+    home: FakeHA, tmp_path: Path
+) -> None:
+    """Task-51.3: the second run waits for scheduling.min_interval_seconds.
+
+    A further fire of the waiting item joins it (one waiting run for each
+    item, with the count of due times). The waiting run keeps its item ID,
+    due time and note, and scheduler_runs records it as deferred.
+    """
+    async with scheduler_env(home, tmp_path) as env:
+        # Real time plus an offset: APScheduler computes the next regular
+        # due times in real time. The crons are rare, so that no regular
+        # due time comes within the wait.
+        due = datetime.now(UTC).replace(second=0, microsecond=0)
+        waits: list[float] = []
+        release = asyncio.Event()
+
+        async def sleep(seconds: float) -> None:
+            waits.append(seconds)
+            await release.wait()
+
+        env.scheduler.sleep = sleep
+        agent = await env.agent(scheduling__min_interval_seconds=60, **READ_HALL)
+        quarter = await env.create(
+            agent, "schedule", {"type": "cron", "cron": "0 4 1 1 *"}
+        )
+        review = await env.create(
+            agent,
+            "schedule",
+            {"type": "cron", "cron": "0 4 2 1 *", "note": "deep review"},
+        )
+        await env.scheduler.fire(f"item:{quarter}", due=due)
+        await env.scheduler.fire(f"item:{review}", due=due)
+        await env.scheduler.fire(f"item:{review}", due=due)
+        assert len(env.router.requests) == 1
+        await eventually(lambda: _true(len(waits) == 1))
+        assert 60 <= waits[0] <= 62
+        runs = await env.runs(agent)
+        assert [r["status"] for r in runs] == ["submitted", "deferred"]
+
+        env.clock.offset += timedelta(seconds=61)
+        release.set()
+        await eventually(lambda: _true(len(env.router.requests) == 2))
+        second = env.router.requests[1]
+        assert second.data["schedule"]["id"] == review
+        assert second.data["schedule"]["note"] == "deep review"
+        assert second.data["schedule"]["due_at"] == due.isoformat()
+        # The two fires of the review item count as two due times.
+        assert second.data["schedule"]["missed_count"] == 2
+        runs = await env.runs(agent)
+        assert [r["status"] for r in runs] == ["submitted", "deferred", "submitted"]
+
+
+async def test_waiting_runs_go_in_the_order_of_their_due_times(
     home: FakeHA, tmp_path: Path
 ) -> None:
     async with scheduler_env(home, tmp_path) as env:
+        start = datetime.now(UTC)
+
+        async def sleep(seconds: float) -> None:
+            env.clock.offset += timedelta(seconds=seconds)
+
+        env.scheduler.sleep = sleep
+        agent = await env.agent(scheduling__min_interval_seconds=60, **READ_HALL)
+        a, b, c = [
+            await env.create(agent, "schedule", {"type": "cron", "cron": "0 4 1 1 *"})
+            for _ in range(3)
+        ]
+        await env.scheduler.fire(f"item:{a}", due=start)
+        # c is due before b, but fires after it.
+        await env.scheduler.fire(f"item:{b}", due=start + timedelta(seconds=2))
+        await env.scheduler.fire(f"item:{c}", due=start + timedelta(seconds=1))
+        await eventually(lambda: _true(len(env.router.requests) == 3))
+        order = [r.data["schedule"]["id"] for r in env.router.requests]
+        assert order == [a, c, b]
+
+
+async def test_a_run_whose_next_regular_run_comes_first_does_not_wait(
+    home: FakeHA, tmp_path: Path
+) -> None:
+    async with scheduler_env(home, tmp_path) as env:
+        # Real time: the job of a minute cron is due within 60 seconds.
+        agent = await env.agent(scheduling__min_interval_seconds=60, **READ_HALL)
+        first = await env.create(
+            agent, "schedule", {"type": "cron", "cron": "0 4 * * *"}
+        )
+        minutely = await env.create(
+            agent, "schedule", {"type": "cron", "cron": "* * * * *"}
+        )
+        await env.scheduler.fire(f"item:{first}")
+        await env.scheduler.fire(f"item:{minutely}")
+        runs = await env.runs(agent)
+        assert [r["status"] for r in runs] == ["submitted", "skipped_min_interval"]
+        assert len(env.router.requests) == 1
+
+
+async def test_a_waiting_timer_is_kept_until_it_runs(
+    home: FakeHA, tmp_path: Path
+) -> None:
+    async with scheduler_env(home, tmp_path) as env:
+
+        async def sleep(seconds: float) -> None:
+            env.clock.offset += timedelta(seconds=seconds)
+
+        env.scheduler.sleep = sleep
         agent = await env.agent(scheduling__min_interval_seconds=60, **READ_HALL)
         first = await env.create(
             agent, "schedule", {"type": "timer", "delay_seconds": 600}
@@ -358,9 +459,16 @@ async def test_min_interval_is_enforced_at_fire_time(
         )
         await env.scheduler.fire(f"item:{first}")
         await env.scheduler.fire(f"item:{second}")
-        assert len(env.router.requests) == 1
+        # It waits, and its item stays until the waiting run fires.
+        await eventually(lambda: _true(len(env.router.requests) == 2))
         runs = await env.runs(agent)
-        assert [r["status"] for r in runs] == ["submitted", "skipped_min_interval"]
+        assert [r["status"] for r in runs] == ["submitted", "deferred", "submitted"]
+        # Each timer runs once, then goes.
+        assert await env.scheduler.get_item(second) is None
+
+
+async def _true(value: bool) -> bool:
+    return value
 
 
 async def test_debounce_merges_changes_and_the_definition_is_a_floor(

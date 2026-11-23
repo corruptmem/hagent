@@ -6,6 +6,7 @@ import logging
 from typing import TYPE_CHECKING, Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from hagent_app.pipeline.models import ModelAccess
 from hagent_app.router.retry import RetryPolicy
 from hagent_app.rules.config import RulesConfig
 from hagent_app.rules.stage import RuleEngine
@@ -52,6 +53,10 @@ class RulesComponent:
         self._providers = providers
         self.store = RuleStore()
         self.agent_state = AgentStateStores({"rule": self.store})
+        # The model calls of model-call handlers (ADR 2026-11-22).
+        # ``default_components`` sets its model factory, decision client,
+        # turn history and skill library.
+        self.models = ModelAccess()
         self._engine: RuleEngine | None = None
         self._clock = TemplateClock()
         self._ctx: AppContext | None = None
@@ -90,6 +95,7 @@ class RulesComponent:
             ),
             render_seconds=config.render_seconds,
             cache_entries=config.cache_entries,
+            models=self.models,
         )
         ctx.ha.add_connect_listener(self._load_time_zone)
         if ctx.ha.connected:

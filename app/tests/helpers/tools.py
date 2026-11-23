@@ -185,6 +185,12 @@ class FakeAgentState:
         self.calls.append(("reorder_rules", agent_id, tuple(rule_ids)))
         return list(rule_ids)
 
+    async def apply_changes(
+        self, agent_id: str, changes: Sequence[Mapping[str, Any]], *, reason: str
+    ) -> dict[str, Any]:
+        self.calls.append(("apply_changes", agent_id, tuple(changes), reason))
+        return {"version": 1, "changed": True, "results": []}
+
     async def rollback_rule(
         self, agent_id: str, rule_id: str, version: int
     ) -> dict[str, Any]:
@@ -395,6 +401,43 @@ class RecordingGate:
 
 
 @dataclass
+class FakeModels:
+    """A ``ModelCaller`` that records each model call (task-51.3)."""
+
+    calls: list[tuple[Any, ...]] = field(default_factory=list)
+    answers: dict[str, Any] = field(default_factory=dict)
+
+    async def ask(
+        self,
+        agent: Any,
+        ref: Any,
+        *,
+        question: str,
+        instructions: str | None,
+        max_output_tokens: int,
+    ) -> dict[str, Any]:
+        self.calls.append(("ask", agent.id, ref.provider, ref.model, question))
+        return {"model": f"{ref.provider}/{ref.model}", "answer": "fake answer"}
+
+    async def decide(self, agent_id: str, request: Any) -> Any:
+        # Imported here: the helpers load before the app in some tests.
+        from hagent_app.providers.decisions import (  # noqa: PLC0415
+            DecisionResult,
+            YesNoAnswer,
+        )
+        from hagent_app.providers.prices import TokenUsage  # noqa: PLC0415
+
+        self.calls.append(
+            ("decide", agent_id, request.model.provider, request.model.model)
+        )
+        return DecisionResult(
+            model=request.model.model,
+            answers={q.name: YesNoAnswer(q.name, 0.9) for q in request.questions},
+            usage=TokenUsage(input_tokens=10),
+        )
+
+
+@dataclass
 class Harness:
     """Everything that a tool test needs."""
 
@@ -414,6 +457,7 @@ class Harness:
     sandbox: FakeSandbox = field(default_factory=FakeSandbox)
     pipeline: FakePipeline = field(default_factory=FakePipeline)
     skills: SpySkills | None = None
+    models: FakeModels = field(default_factory=FakeModels)
 
     def workspace_files(self) -> list[str]:
         """Every file and link below the workspaces folder (all agents)."""
@@ -464,6 +508,7 @@ class Harness:
             + self.sandbox.calls
             + self.pipeline.calls
             + (self.skills.calls if self.skills is not None else [])
+            + self.models.calls
         )
 
     def reset(self) -> None:
@@ -477,6 +522,7 @@ class Harness:
         self.pipeline.calls.clear()
         if self.skills is not None:
             self.skills.calls.clear()
+        self.models.calls.clear()
 
 
 async def set_decision_model(
@@ -522,6 +568,7 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
             # A 1 MiB default quota, so that a test can pass it.
             workspaces = Workspaces(tmp_path / "workspaces", lambda: 1)
             skills = SpySkills(SkillLibrary(db))
+            models = FakeModels()
             env = ToolEnv(
                 ha=client,
                 states=states,
@@ -534,6 +581,7 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
                 workspaces=workspaces,
                 sandbox=sandbox,
                 skills=skills,
+                models=models,
             )
             audit = AuditLog(db)
             executor = ToolExecutor(env, audit, **executor_options)
@@ -554,6 +602,7 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
                 sandbox,
                 pipeline,
                 skills,
+                models,
             )
         finally:
             await registry.stop()
