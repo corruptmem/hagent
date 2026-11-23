@@ -1935,9 +1935,12 @@ Core):
 - An HTTP redirect goes through the same checks, at most 5 times. The
   fetch ignores proxy settings from the environment.
 - A download has at most 5 MiB and 30 seconds.
-- An archive has at most 500 members and 20 MiB of uncompressed data.
-  The app decompresses a tar.gz archive with this hard limit before the
-  tar reader sees it. An extended tar header (a long name or a pax header)
+- An archive has at most 500 members. The app decompresses a tar.gz
+  archive with a hard limit of 20 MiB before the tar reader sees it, so
+  the whole tar data, also the skipped members, has at most 20 MiB. From a
+  zip archive the app reads at most 256 KiB of each member and at most
+  20 MiB in total. It skips a member with a larger declared size without
+  reading it. An extended tar header (a long name or a pax header)
   has at most 64 KiB. A zip member that is encrypted, damaged or
   compressed with an unknown method fails the import with a clear error.
   The import keeps regular files only. It skips links, devices, unsafe
@@ -1945,8 +1948,11 @@ Core):
   it reports each skipped file.
 - Git runs with no system or user configuration, no credential prompt, no
   hooks, no submodules and no redirects, with the `https` protocol only.
-  `http.curloptResolve` pins the checked address. A clone has at most
-  50 MiB and 90 seconds, and the import reads at most 500 files.
+  `http.curloptResolve` pins every checked address, IPv4 first. libcurl
+  tries them in turn and uses no other address. The host name is ASCII
+  (see above), so the pin names the same host as the URL. A clone has at
+  most 50 MiB on disk and 90 seconds. The import lists at most 500 files
+  and reads at most 20 MiB of file data into memory.
 
 **Tools.** The `skill` tool group (section 8) has `skill.list`,
 `skill.load` and `skill.write`. It is off by default. The scope is the

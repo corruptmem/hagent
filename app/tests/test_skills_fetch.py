@@ -22,6 +22,7 @@ from hagent_app.skills.fetch import (
     PublicResolver,
     check_address,
     check_url,
+    pin_order,
     resolve_public,
 )
 
@@ -235,7 +236,7 @@ async def test_http_timeout(server: BaseTestServer) -> None:
 def test_git_command_and_environment() -> None:
     fetcher = GitFetcher()
     checked = check_url("https://git.example.org/team/skills.git")
-    command = fetcher.fetch_command(checked, "v1.2", "203.0.113.7")
+    command = fetcher.fetch_command(checked, "v1.2", ["203.0.113.7"])
     joined = " ".join(command)
     for option in (
         "protocol.allow=never",
@@ -249,8 +250,8 @@ def test_git_command_and_environment() -> None:
     assert command[-3:] == ["--end-of-options", checked.url, "v1.2"]
     assert "--depth=1" in command
     assert "--no-recurse-submodules" in command
-    v6 = fetcher.fetch_command(checked, "main", "2001:db8::1")
-    assert "http.curloptResolve=git.example.org:443:[2001:db8::1]" in v6
+    both = fetcher.fetch_command(checked, "main", ["203.0.113.7", "2001:db8::1"])
+    assert "http.curloptResolve=git.example.org:443:203.0.113.7,[2001:db8::1]" in both
     env = fetcher.environment("/tmp/x")  # noqa: S108 - not used as a folder
     assert env["GIT_CONFIG_NOSYSTEM"] == "1"
     assert env["GIT_TERMINAL_PROMPT"] == "0"
@@ -389,3 +390,55 @@ async def test_git_refuses_a_non_ascii_host() -> None:
 
 def test_check_url_accepts_punycode() -> None:
     assert check_url("https://xn--exmple-cua.org/x").host == "xn--exmple-cua.org"
+
+
+def test_pin_order_puts_ipv4_first() -> None:
+    found = [
+        (socket.AF_INET6, "2001:db8::1"),
+        (socket.AF_INET, "203.0.113.7"),
+        (socket.AF_INET6, "2001:db8::2"),
+        (socket.AF_INET, "203.0.113.8"),
+    ]
+    assert pin_order(found) == [
+        "203.0.113.7",
+        "203.0.113.8",
+        "2001:db8::1",
+        "2001:db8::2",
+    ]
+
+
+async def test_git_fetch_pins_every_checked_address(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(
+        loop,
+        "getaddrinfo",
+        _fake_getaddrinfo(["2606:4700:4700::1111", "93.184.216.34"]),
+    )
+    fetcher = GitFetcher(work_dir=tmp_path)
+    seen: list[list[str]] = []
+
+    async def stop(command: list[str], *args: Any, **kwargs: Any) -> bytes:
+        seen.append(command)
+        if "fetch" in command:
+            msg = "stop here"
+            raise FetchError(msg, "git_failed")
+        return b""
+
+    monkeypatch.setattr(fetcher, "_run_bytes", stop)
+    with pytest.raises(FetchError):
+        await fetcher.fetch("https://git.example.org/r.git", "main", "")
+    fetch_command = next(c for c in seen if "fetch" in c)
+    assert (
+        "http.curloptResolve=git.example.org:443:93.184.216.34,[2606:4700:4700::1111]"
+        in fetch_command
+    )
+
+
+async def test_git_read_limit(repo: Path, tmp_path: Path) -> None:
+    fetcher = GitFetcher(work_dir=tmp_path / "w", allow_file=True, max_read_bytes=40)
+    with pytest.raises(FetchError) as err:
+        await fetcher.fetch(repo.as_uri(), "main", "skills/demo")
+    assert err.value.code == "too_large"
+    assert "more than 40 bytes" in err.value.message

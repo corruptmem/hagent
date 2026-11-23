@@ -34,6 +34,7 @@ import re
 import shutil
 import socket
 import tempfile
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -44,6 +45,9 @@ from aiohttp.abc import AbstractResolver, ResolveResult
 
 MAX_DOWNLOAD_BYTES = 5 * 1024 * 1024
 MAX_REPO_BYTES = 50 * 1024 * 1024
+# The most blob bytes that one Git import reads into memory. The same
+# limit as the uncompressed data of an archive (``MAX_ARCHIVE_BYTES``).
+MAX_READ_BYTES = 20 * 1024 * 1024
 MAX_REDIRECTS = 5
 FETCH_SECONDS = 30.0
 GIT_SECONDS = 90.0
@@ -371,6 +375,7 @@ class GitFetcher:
         timeout: float = GIT_SECONDS,
         max_files: int = 500,
         max_file_bytes: int = 256 * 1024,
+        max_read_bytes: int = MAX_READ_BYTES,
         allow_private: bool = False,
         allow_file: bool = False,
         git: str = "git",
@@ -380,6 +385,7 @@ class GitFetcher:
         self._timeout = timeout
         self._max_files = max_files
         self._max_file_bytes = max_file_bytes
+        self._max_read_bytes = max_read_bytes
         self._allow_private = allow_private
         self._allow_file = allow_file
         self._git = git
@@ -403,9 +409,14 @@ class GitFetcher:
         }
 
     def fetch_command(
-        self, checked: CheckedUrl, ref: str, pinned: str | None
+        self, checked: CheckedUrl, ref: str, pinned: Sequence[str] | None
     ) -> list[str]:
-        """The arguments of ``git fetch``. ``pinned`` is the checked address."""
+        """The arguments of ``git fetch``.
+
+        ``pinned`` holds the checked addresses, IPv4 first. libcurl takes
+        each of them for the host and tries them in turn, so a host
+        without an IPv6 route still works, and no other address is used.
+        """
         allow = "file" if checked.scheme == "file" else "https"
         options = [
             "protocol.allow=never",
@@ -418,10 +429,10 @@ class GitFetcher:
             "http.lowSpeedLimit=1000",
             "http.lowSpeedTime=20",
         ]
-        if pinned is not None:
-            address = f"[{pinned}]" if ":" in pinned else pinned
+        if pinned:
+            addresses = ",".join(f"[{a}]" if ":" in a else a for a in pinned)
             options.append(
-                f"http.curloptResolve={checked.host}:{checked.port}:{address}"
+                f"http.curloptResolve={checked.host}:{checked.port}:{addresses}"
             )
         command = [self._git]
         for option in options:
@@ -447,15 +458,15 @@ class GitFetcher:
         if not self.available():
             msg = "the git command is not installed"
             raise FetchError(msg, "git_missing")
-        pinned = None
+        pinned: list[str] | None = None
         if checked.scheme == "https":
             if _ip_literal(checked.host):
-                pinned = checked.host.strip("[]")
+                pinned = [checked.host.strip("[]")]
             else:
                 found = await resolve_public(
                     checked.host, checked.port, allow_private=self._allow_private
                 )
-                pinned = found[0][1]
+                pinned = pin_order(found)
         if self.work_dir is not None:
             self.work_dir.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="skill-git-", dir=self.work_dir) as tmp:
@@ -477,8 +488,16 @@ class GitFetcher:
             ).strip()
             entries, skipped = await self._entries(env, repo, path)
             files: dict[str, bytes] = {}
+            total = 0
             for entry in entries:
-                files[entry.path] = await self._blob(env, repo, entry.blob)
+                total += entry.size
+                if total > self._max_read_bytes:
+                    raise _too_much_read(self._max_read_bytes)
+                content = await self._blob(env, repo, entry.blob)
+                total += len(content) - entry.size
+                if total > self._max_read_bytes:
+                    raise _too_much_read(self._max_read_bytes)
+                files[entry.path] = content
             return GitTree(commit, files, tuple(skipped))
 
     async def _entries(
@@ -577,6 +596,17 @@ class GitFetcher:
                 process.hagent_too_large = True
                 _kill(process)
                 return
+
+
+def pin_order(found: Sequence[tuple[int, str]]) -> list[str]:
+    """The checked addresses for the Git pin, IPv4 first."""
+    v4 = [a for family, a in found if family == socket.AF_INET]
+    v6 = [a for family, a in found if family != socket.AF_INET]
+    return v4 + v6
+
+
+def _too_much_read(limit: int) -> FetchError:
+    return FetchError(f"the skill files hold more than {limit} bytes", "too_large")
 
 
 def _kill(process: Any) -> None:
