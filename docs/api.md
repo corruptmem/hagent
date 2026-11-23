@@ -972,13 +972,21 @@ Errors of the pipeline routes:
  "config": {"handlers": [{"type": "rule", "rule_id": "<32 hex>",
                           "version": 2, "state": "shadow"}],
             "settings": {"decision_model": null}},
+ "handlers": [{"id": "<32 hex>", "type": "model", "name": "review",
+               "version": 2, "state": "shadow",
+               "model": {"provider": "openai", "model": "gpt-..."}}],
  "schedules": [], "subscriptions": [],
  "wake_up": {"agent_id": "<32 hex>", "min_interval_seconds": 86400,
              "last_fallback_at": "...", "next_wake_up_at": "..."}}
 ```
 
-`schedules` and `subscriptions` are the items of `self.list`. `wake_up`
-is the minimum wake-up of the core and its next time.
+`handlers` lists the live handlers in order (task-51.3). `type` is the
+**handler type**: `rule` (a template or python action), `decision` (a
+decision-model handler) or `model` (a model-call handler). The action type
+of the current version sets it (design section 10). `model` is the model
+that the action names, or `null`. `schedules` and `subscriptions` are the
+items of `self.list`. `wake_up` is the minimum wake-up of the core and its
+next time.
 
 ### List pipeline versions
 
@@ -1020,7 +1028,7 @@ the current content was already the same. The app sends the change events
 
 ### Pipeline tools
 
-The `self` group has five pipeline tools. Each takes the agent ID from the
+The `self` group has eight pipeline tools. Each takes the agent ID from the
 invocation.
 
 | Tool | Arguments | Result |
@@ -1030,7 +1038,13 @@ invocation.
 | `self.diff_pipeline` | `from_version`, `to_version` (optional) | As "Compare two pipeline versions". |
 | `self.rollback_pipeline` | `version`, `reason` (1 to 500 characters) | As "Roll the pipeline back", with the author `agent`. |
 | `self.set_pipeline_settings` | `decision_model` (or `null`), `reason` | `{"version", "changed", "settings"}`. Error `model_not_allowed` before the store when the model is not in the allowlist of the invocation's core, and `not_allowed` when the current core no longer allows it. |
+| `self.change_pipeline` | `changes` (1 to 20), `reason` | `{"version", "changed", "results"}`. Each change is `{"op": "add", "spec", "position"?}`, `{"op": "edit", "handler_id", "spec"}`, `{"op": "set_state", "handler_id", "state"}` (`active`, `shadow` or `off`), `{"op": "remove", "handler_id"}` or `{"op": "reorder", "handler_ids"}`. A spec passes the checks of `self.create`. All changes apply as one version with the author `agent`, or none applies. Errors before the store: `not_owner`, `model_not_allowed`, `tool_off`, `unknown_tool`, `skill_not_found` and the rule spec errors. Errors of the store: `invalid_order`, `invalid_state`, `too_many_shadow_rules`. |
+| `self.ask_model` | `model` (`provider`, `model`, optional `reasoning_effort`), `question` (1 to 20,000 characters), `instructions` (optional, at most 4000), `max_output_tokens` (1 to 16,000, default 1000) | `{"model", "answer", "usage"}`. The model gets no tools and no history. Error `model_not_allowed` before any model call when the model is not the fallback model, the summary model or in the allowlist. The call counts towards the agent budget (purpose `ask`). |
+| `self.decide` | `model` (optional decision model), `values` (a JSON object, at most 20,000 characters), `questions` (1 to 50, as in a decision action) | `{"model", "answers"}`. Each answer has the form of `answers` in a decision rule. Without `model`, the pipeline decision model applies. Errors before any call: `no_decision_model`, `model_not_allowed`. |
 
+`self.ask_model`, `self.decide` and `self.change_pipeline` count as writes:
+a dry run (a test invocation, a backtest or a shadow run of a model-call
+handler) records the call and does not make it.
 A change takes effect from the next invocation: an invocation keeps the
 pipeline version that was current when it started.
 
@@ -2620,7 +2634,11 @@ invocations. A shadow rule runs next to the agent turn with no effect
 (design section 10.9). `spec` is the current version. The rule spec is described in
 the app README, section "Rules". A python action (design section 10.8)
 has the form `{"type": "python", "script": "...", "limits": {...}}`. The
-management UI shows the script read-only.
+management UI shows the script read-only. A decision action can name its
+own decision model (`"model": {"provider", "model"}`). A model action
+(design section 10.10) has the form `{"type": "model", "model": {...},
+"instructions": "...", "skills": [...], "tools": [...], "include": {...},
+"max_tool_calls": 10, "max_tokens": 100000, "timeout_seconds": 120}`.
 
 ### Read a rule
 
@@ -3101,17 +3119,22 @@ that is too long.
           "unpriced_calls": 0}}
 ```
 
-- `turns` lists every agent turn of the invocation, also trial turns. A
-  rule answer has no turn.
+- `turns` lists every agent turn of the invocation, also trial turns, and
+  the model run of each model-call handler (task-51.3). A handler run has
+  `input.handler` (`id`, `version`, `type` `model` and `model`), and
+  `stop_reason` `answered`, `declined` or the error code. A rule answer
+  with a template, decision or python action has no turn.
 - `audit` lists every audit row of the invocation, also the writes of a
   rule action.
 - `invocation.rule_id` and `invocation.rule_version` name the rule
   version that answered, or that declined or failed before the agent turn.
   Read its spec with "Read a version" in "Rules".
 - `invocation.handler_chain` lists each handler that the invocation passed,
-  in order: `{"handler_id", "type", "version", "outcome", "reason"}`.
+  in order: `{"handler_id", "type", "version", "outcome", "reason",
+  "turn_id"}`. `type` is the handler type (`rule`, `decision` or `model`).
   `outcome` is `answered`, `declined`, `failed` or `no_match`. `reason` is
-  the decline reason or the error, if any (task-51.1). An invocation that
+  the decline reason or the error, if any (task-51.1). `turn_id` names the
+  turn of a model-call handler run, if it ran (task-51.3). An invocation that
   no handler answered goes to the fallback; its turn receives the declined
   and failed steps in `data.handlers`. `invocation.pipeline_version` is
   the pipeline version that the invocation used.

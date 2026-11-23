@@ -399,7 +399,7 @@ configuration (table `pipeline_versions`, migration 1300):
 
 | Part | Content |
 |---|---|
-| Handlers | The ordered list of handlers. Each rule of the agent is a rule handler, with its rule version and state (`draft`, `shadow`, `active` or `off`). Later tasks add model-call, decision-model and sub-agent handlers. |
+| Handlers | The ordered list of handlers. Each handler has a version and a state (`draft`, `shadow`, `active` or `off`). The action type of the handler sets its **handler type**: a rule handler (template or python action), a decision-model handler (decision action) or a model-call handler (model action). Section 10 describes them. A later task adds sub-agent handlers. |
 | Settings | The settings of the handlers. `decision_model` is the decision model of the decision actions of rule handlers (section 10.3). It must be in the model allowlist of the core. |
 
 The latest version is the current version. A version never changes. Each
@@ -419,7 +419,9 @@ version does not hold is deleted; its versions and statistics stay, so a
 later rollback can bring it back. The settings come back too.
 
 The agent reads, compares and rolls back its pipeline, and changes its
-settings, with the `self` pipeline tools. The user reads, compares and
+settings, with the `self` pipeline tools. `self.change_pipeline` applies
+several handler changes (add, edit, set state, remove, reorder) as one
+version with one reason: all changes apply, or none. The user reads, compares and
 rolls back the pipeline in the management API. A change takes effect from
 the next invocation: an invocation keeps the pipeline version that was
 current when it started, and the invocation record stores that version.
@@ -873,9 +875,23 @@ connection is down.
 
 A rule is a fast path that the agent writes with the `self` tools. Rules let
 an agent answer repeated invocations at low or zero cost. Each rule is a
-rule handler of the agent's pipeline (section 7.4): the router runs the
+handler of the agent's pipeline (section 7.4): the router runs the
 handlers in order, and a rule that declines or fails passes the invocation
 to the next handler, and at the end to the fallback.
+
+All handler types share the structure of this section: a match, optional
+context, an action, a result, writes, an agreement, versions, states,
+statistics, backtests and shadow runs. The action type sets the **handler
+type** (ADR 2026-11-22):
+
+| Action | Handler type | Section |
+|---|---|---|
+| `template` or `python` | rule handler | 10.2, 10.8 |
+| `decision` | decision-model handler | 10.3 |
+| `model` | model-call handler | 10.10 |
+
+The handler chain of each invocation records the handler type of each
+step. In this document, "rule" means a handler of any type.
 
 ### 10.1 Rule structure
 
@@ -885,7 +901,7 @@ to the next handler, and at the end to the fallback.
 | Order | The position of the rule in the agent's list. The router runs the handlers in this order. |
 | Match | A template that returns true when the rule applies. It can test the source, the inputs, the caller data and the context. |
 | Context | Optional data that the runtime collects before the action runs (section 10.5). |
-| Action | `template`, `decision` or `python` (below and section 10.8). |
+| Action | `template`, `decision`, `python` or `model` (below, and sections 10.8 and 10.10). |
 | Result | A template that builds the final result from the action output. It can also return "decline", which passes the invocation to the next handler, and at the end to the fallback. |
 | Writes | Optional output entities to set from the result. They must be in scope, and must not need approval. |
 | Cache | Optional. A time window and a list of inputs. If an invocation from the same source arrives with the same values for those inputs within the window, the runtime returns the previous result without running the action. Off by default. |
@@ -919,11 +935,13 @@ Example: "Is anyone home?" computed from presence entities.
 
 ### 10.3 Decision action
 
-The action sends one request to the decision model of the pipeline
-(`settings.decision_model`, section 7.4). The model must be in the model
-allowlist of the core; otherwise the rule fails and passes the invocation
-on. The
-request has one or more questions. Each question has:
+The action sends one request to a decision model. The action can name its
+own decision model (`model`). Without it, the action uses the decision
+model of the pipeline (`settings.decision_model`, section 7.4). The model
+must be in the model allowlist of the core: `self.create` refuses another
+model with `model_not_allowed`, and at run time the rule fails and passes
+the invocation on. The request has one or more questions. Each question
+has:
 
 - The question text, written by the agent.
 - A question type, with its options (see below).
@@ -1231,6 +1249,70 @@ to `shadow` again. Statistics belong to one version (section 10.6).
 
 The rule statistics, `memory.rule_stats` and the management UI show, for
 each version, the shadow matches, the agreement rate and the cost.
+
+### 10.10 Model-call handler
+
+A **model-call handler** is a handler with a model action (task-51.3). It
+calls a model with its own instructions, skills and tools, and the model
+answers or declines the invocation. A cheap model can answer one kind of
+event, and a strong model can run a periodic review (section 14).
+
+| Field | Content |
+|---|---|
+| `model` | The chat model and its optional reasoning effort. It must be the fallback model, the summary model or a model of the model allowlist of the core. |
+| `instructions` | The instructions of the handler, at most 20,000 characters. |
+| `skills` | Skill references (name and optional version), as in the core (section 13.7). Each one must resolve for the agent when the handler is written (`skill_not_found`). |
+| `tools` | At most 30 tool names. Each tool must be on in the core (`tool_off`). |
+| `include` | The invocation values that the model receives: inputs, caller data and context, as in a decision action. |
+| `max_tool_calls`, `max_tokens`, `timeout_seconds` | The limits of one run. Defaults: 10 tool calls, 100,000 tokens, 120 seconds. The limits of the core (`budget.max_tool_calls`, `budget.max_tokens`) apply too. |
+
+**Run.** The runtime makes one model run with no agent history. The
+system prompt holds a fixed handler note, the result schema of a
+structured agent, the instructions of the handler and its skills (skill
+text from an untrusted source stays guidance, section 13.7). The user
+prompt holds the source, the time and the included values, marked as data.
+The model ends the run with the output tool `answer` (the result) or
+`decline` (a reason). A decline passes the invocation to the next handler,
+and the reason goes to the fallback in `data.handlers`. The result
+template, the writes and the cache of section 10.1 apply to the answer.
+
+**Guardrails.**
+
+- Each tool call goes through the tool executor with the scope of the
+  agent. A handler never gets a tool, a scope or a model that the core
+  does not allow. Rules cannot wait for approval: a call that needs
+  approval is denied with `approval_unavailable`.
+- The runtime checks the model and the tools again before each run. A
+  core that removed the model from the allowlist, or turned a tool off,
+  makes the handler fail with `model_not_allowed` or `tool_off` before
+  any model call.
+- A run that exceeds a limit, finds the budget spent, gets a provider
+  error or times out fails with `limit`, `budget`, `provider_error` or
+  `timeout`. The invocation goes to the next handler.
+
+**Cost and trace.** Each model call of a handler counts towards the agent
+budget, with the purpose `handler` and the ID of the invocation. The rule
+statistics hold the cost of each version. A live run records a turn row
+with its tool calls (`input.handler` names the handler), so the trace of
+the invocation shows it. The handler chain step names the turn ID. The
+run does not go into the agent history.
+
+**Backtest and shadow.** A backtest and a shadow run call the model live:
+there is no recorded answer to replay. Without permission for live calls
+(`live: false`), the case is `skipped`. The default limit of a backtest
+is `backtest.decision_cases`, as for a decision action. The tool context
+is a dry run: the executor records each write and makes none. A review
+handler that changes the pipeline in a backtest therefore leaves the
+pipeline as it was. Reads see the current states and stores, not the past
+ones. Before a shadow run, the runtime reads the budget, as for a
+decision rule.
+
+**Model tools.** The `self` group also has two tools that call models
+directly. `self.ask_model` sends one question to an allowed chat model
+(no tools, no history). `self.decide` sends one decision request to a
+decision model of the allowlist, or to the decision model of the pipeline.
+Both check the model before any call, and both count towards the agent
+budget.
 
 ## 11. Outputs and results
 
@@ -2123,6 +2205,38 @@ useful work in a wake-up turn (requirement R8). The skill library
 
 Every wake-up and review turn uses the fallback model (`models.chat`), as
 every other agent turn does. The review model is gone.
+
+**A periodic review on another model.** An agent can rebuild a periodic
+review loop from the generic parts, with its own model, instructions,
+skills and tools. For example, an agent that a schedule invokes every 15
+minutes can review its pipeline every 6 hours on a stronger model:
+
+1. The core lists the stronger model in `guardrails.models`.
+2. The agent creates a cron schedule with a note and without
+   `review: true`, for example `{"type": "cron", "cron": "5 */6 * * *",
+   "note": "deep review"}`. The source of its invocations is `schedule`.
+   The source `review` never reaches the handlers, so `review: true` would
+   send the invocation to the fallback.
+3. The agent adds a model-call handler with `self.change_pipeline`. Its
+   match is `{{ source == 'schedule' and data.schedule.note == 'deep
+   review' }}`. Its model is the stronger model. Its tools are, for
+   example, `memory.export_invocations`, `memory.rule_stats`,
+   `self.get_pipeline`, `self.backtest_rule` and `self.change_pipeline`.
+   Its skills hold the review method.
+4. The handler goes through draft, backtest, shadow and active. The agent
+   puts it first, so that a cheaper handler cannot answer the review.
+   Other invocations do not match it and pass to the next handler.
+
+Each review run then changes the pipeline as the agent (author `agent`),
+and its cost counts towards the agent budget. A handler that the review
+adds starts as a draft.
+
+The scheduler skips a schedule run that comes less than
+`scheduling.min_interval_seconds` (60 seconds by default) after the last
+schedule run of the agent (section 12). Two crons of one agent that fire
+in the same minute therefore lose one run. Give the review cron a minute
+that the other schedules do not use, as `5 */6 * * *` next to
+`*/15 * * * *` above.
 
 **Migration.** Migration 1300 maps the old review settings of each stored
 definition: reviews off gives no wake-up; mode `cron` gives a minimum

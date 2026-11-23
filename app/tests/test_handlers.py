@@ -53,6 +53,7 @@ from hagent_app.providers.prices import TokenUsage
 from hagent_app.router import InvocationRequest, InvocationResult, RouterComponent
 from hagent_app.rules import RulesComponent
 from hagent_app.scheduler import SchedulerComponent
+from hagent_app.skills.component import SkillsComponent
 from hagent_app.tools import ToolContext, ToolResult, ToolsComponent
 from hagent_app.turns import TurnsComponent
 from helpers.agents import definition
@@ -154,6 +155,7 @@ class Env:
     scripts: dict[str, Script]
     decisions: FakeDecisions
     meter: Meter | None = None
+    skills: SkillsComponent | None = None
 
     async def agent(self, **changes: Any) -> Agent:
         changes.setdefault("tools__self", True)
@@ -259,6 +261,7 @@ async def env(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Env]:
             scripts,
             decisions,
             holder["meter"],
+            _component(components, SkillsComponent),
         )
     finally:
         await app.stop()
@@ -390,6 +393,35 @@ async def test_a_handler_that_declines_or_fails_passes_on_to_the_fallback(
         "SELECT declined, errors FROM rule_stats WHERE rule_id = ?", handler
     )
     assert stats == {"declined": 1, "errors": 1}
+
+
+async def test_a_handler_loads_its_skills_as_guidance(env: Env) -> None:
+    assert env.skills is not None
+    library = env.skills.library()
+    await library.create(
+        "---\nname: heating-faq\ndescription: Heating answers.\n---\n"
+        "Answer in degrees Celsius.\n"
+    )
+    agent = await env.agent(guardrails__models=[STRONG])
+    await env.add_handler(agent, _model_spec(skills=[{"name": "heating-faq"}]))
+    strong = env.scripts[STRONG["model"]]
+    result = await env.invoke(agent)
+    assert result.path == "rule"
+    assert "Answer in degrees Celsius." in strong.instructions[-1]
+    assert "## Skill heating-faq (version 1)" in strong.instructions[-1]
+    # A skill that the agent cannot see is refused when the handler is
+    # written.
+    refused = await env.call(
+        agent,
+        "self.change_pipeline",
+        {
+            "changes": [
+                {"op": "add", "spec": _model_spec(skills=[{"name": "missing"}])}
+            ],
+            "reason": "r",
+        },
+    )
+    assert refused.error_code == "skill_not_found"
 
 
 async def test_a_handler_fails_when_the_core_turns_its_tool_off(env: Env) -> None:
