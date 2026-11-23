@@ -31,6 +31,7 @@ from pydantic import ConfigDict, Field, JsonValue, StringConstraints, model_vali
 
 from hagent_app.agents.definition import AgentDefinition, DecisionModelRef, ModelRef
 from hagent_app.agents.pipeline import PipelineSettings, settings_errors
+from hagent_app.guardrails.runtime import GuardrailError, guarded
 from hagent_app.pipeline.models import ModelCallError
 from hagent_app.pipeline.store import MAX_REASON
 from hagent_app.providers.decisions import DecisionModel, DecisionRequest
@@ -415,13 +416,16 @@ class SelfAskModel(Tool):
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
         args: AskModelArgs = prepared.payload
         try:
-            return await _models(env).ask(
-                ctx.agent,
-                args.model,
-                question=args.question,
-                instructions=args.instructions,
-                max_output_tokens=args.max_output_tokens,
-            )
+            # The guard of the invocation: the call counts toward
+            # max_model_calls and meets the price limits (task-51.4).
+            with guarded(ctx.agent.id, ctx.definition):
+                return await _models(env).ask(
+                    ctx.agent,
+                    args.model,
+                    question=args.question,
+                    instructions=args.instructions,
+                    max_output_tokens=args.max_output_tokens,
+                )
         except ModelCallError as err:
             raise StoreError(err.code, err.message) from err
 
@@ -510,9 +514,12 @@ class SelfDecide(Tool):
 
         request, names = prepared.payload
         try:
-            result = await _models(env).decide(ctx.agent.id, request)
+            with guarded(ctx.agent.id, ctx.definition):
+                result = await _models(env).decide(ctx.agent.id, request)
         except ModelCallError as err:
             raise StoreError(err.code, err.message) from err
+        except GuardrailError as err:
+            raise StoreError("guardrail", f"{err.code}: {err.message}") from err
         return {
             "model": f"{request.model.provider}/{request.model.model}",
             "answers": {n: answer_data(result.answers.get(n)) for n in names},

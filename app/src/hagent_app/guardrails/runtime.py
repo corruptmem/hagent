@@ -14,10 +14,14 @@ section 7.1). This module enforces three of them outside the agent:
   because the provider bills it.
 
 A **guard** (``InvocationGuard``) holds the core of one invocation and its
-call counter. The router sets it around the handler stage only, so that the
-fallback turn runs without it. Backtests and shadow runs set a guard that
-does not count calls. ``Meter.call`` (``providers/meter.py``) asks the
-guard before it reserves the cost of a chat or decision call. Embedding
+call counter. The router starts it for each invocation
+(``start_invocation``) and makes it current around the handler stage. The
+model tools of the fallback (``self.ask_model`` and ``self.decide``) make
+the same guard current around their calls, so they share the counter and
+the price limits. The fallback turn's own chat calls run without it.
+Backtests and shadow runs set a guard that does not count calls.
+``Meter.call`` (``providers/meter.py``) asks the guard before it reserves
+the cost of a chat or decision call. Embedding
 calls are not model calls of a handler: knowledge search in a rule context
 makes them with the model of the settings.
 
@@ -200,6 +204,27 @@ current_guard: ContextVar[InvocationGuard | None] = ContextVar(
 )
 
 
+# The guard of the whole current invocation, or None. The router sets it
+# when an invocation starts. It is not active by itself: ``guarded`` makes
+# it the current guard around the handler stage and around the model tools
+# of the fallback (self.ask_model, self.decide), so that all of them share
+# one call counter. The fallback's own chat calls stay unguarded.
+invocation_guard: ContextVar[InvocationGuard | None] = ContextVar(
+    "hagent_invocation_guard", default=None
+)
+
+
+def start_invocation(agent_id: str, definition: AgentDefinition) -> InvocationGuard:
+    """Set the guard of the invocation that the current task runs.
+
+    The router calls it in the task of each invocation; the value ends with
+    the task.
+    """
+    guard = InvocationGuard(agent_id, definition)
+    invocation_guard.set(guard)
+    return guard
+
+
 @contextmanager
 def guarded(
     agent_id: str, definition: AgentDefinition, *, count_calls: bool = True
@@ -208,13 +233,20 @@ def guarded(
 
     Inside an active guard of the same agent, yield that guard: a nested
     block (for example a backtest step in the handler stage) never resets
-    the call counter of the invocation.
+    the call counter of the invocation. Else the guard of the invocation of
+    the same agent becomes the current guard, so the handler stage and the
+    model tools count together. Else (a backtest, or a tool call outside an
+    invocation) a new guard applies.
     """
     active = current_guard.get()
     if active is not None and active.agent_id == agent_id:
         yield active
         return
-    guard = InvocationGuard(agent_id, definition, count_calls=count_calls)
+    whole = invocation_guard.get()
+    if count_calls and whole is not None and whole.agent_id == agent_id:
+        guard = whole
+    else:
+        guard = InvocationGuard(agent_id, definition, count_calls=count_calls)
     token = current_guard.set(guard)
     try:
         yield guard

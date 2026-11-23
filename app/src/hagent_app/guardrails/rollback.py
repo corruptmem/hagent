@@ -63,7 +63,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from hagent_app.agents.models import Agent
-from hagent_app.agents.pipeline import allowed_settings, config_errors
+from hagent_app.agents.pipeline import PipelineConfig, allowed_config, config_errors
 from hagent_app.agents.store import find_agent
 from hagent_app.pipeline import store as pipeline
 from hagent_app.pipeline.store import PipelineError
@@ -100,6 +100,10 @@ OUTSIDE_CAUSES = (
     "budget",
     "BudgetExceeded",
     "price_unknown",
+    # Codes of ModelCallError (pipeline/models.py) for an outside cause.
+    "provider_error:",
+    "timeout:",
+    "unavailable:",
     "ProviderHTTPError",
     "ProviderResponseError",
     "MissingKeyError",
@@ -397,12 +401,22 @@ def _already_good(conn: sqlite3.Connection, agent: Agent, good: int) -> bool:
     rollback is an agent version, so the watched versions still hold the
     bad invocations, but there is nothing to change.
     """
-    target = pipeline.config_of(conn, agent.id, good)
+    target = _allowed_target(conn, agent, good)
     if target is None:
         return False
-    settings, _removed = allowed_settings(agent.definition, target.settings)
     _number, now = pipeline.current(conn, agent.id)
-    return now == target.model_copy(update={"settings": settings})
+    return now == target[0]
+
+
+def _allowed_target(
+    conn: sqlite3.Connection, agent: Agent, good: int
+) -> tuple[PipelineConfig, list[str]] | None:
+    """The last good version without what the current core forbids."""
+    target = pipeline.config_of(conn, agent.id, good)
+    if target is None:
+        return None
+    models = pipeline.handler_models(conn, target)
+    return allowed_config(agent.definition, target, models)
 
 
 def _roll_back(  # noqa: PLR0913
@@ -426,18 +440,16 @@ def _roll_back(  # noqa: PLR0913
     new_version: int | None = None
     outcome = "rolled_back"
     notes: list[str] = []
-    target = pipeline.config_of(conn, agent.id, good)
-    settings = None
+    target = _allowed_target(conn, agent, good)
     if target is not None:
-        settings, removed = allowed_settings(agent.definition, target.settings)
+        adjusted, removed = target
         if removed:
             notes.append(
-                "the rollback left out settings that the current core forbids: "
+                "the rollback left out what the current core forbids: "
                 + "; ".join(removed)
             )
-        rest = config_errors(
-            agent.definition, target.model_copy(update={"settings": settings})
-        )
+        models = pipeline.handler_models(conn, adjusted)
+        rest = config_errors(agent.definition, adjusted, models)
         if rest:
             target = None
             notes.append(f"the current core forbids version {good}: " + "; ".join(rest))
@@ -451,7 +463,7 @@ def _roll_back(  # noqa: PLR0913
                 good,
                 reason=reason,
                 author="app",
-                settings=settings,
+                adjusted=target[0],
             )
             new_version = int(result["version"])
         except PipelineError as err:

@@ -423,7 +423,8 @@ version does not hold is deleted; its versions and statistics stay, so a
 later rollback can bring it back. The settings come back too. A rollback
 never restores a model that the current core forbids: the app refuses a
 target version that breaks the current core, for example a decision model
-that the allowlist no longer holds (section 7.5).
+that the allowlist no longer holds, or an active or shadow handler whose own
+model it no longer holds (section 7.5).
 
 The agent reads, compares and rolls back its pipeline, and changes its
 settings, with the `self` pipeline tools. `self.change_pipeline` applies
@@ -446,12 +447,14 @@ No tool and no handler can pass them.
 |---|---|---|
 | Model allowlist | The meter, before the cost reservation of each chat or decision call of a handler. | The app refuses the call before it reaches the provider. The handler fails with the reason `guardrail model_not_allowed`. |
 | Price limit | The same check. The price table gives the input and output rates of the model, in USD for one million tokens. | The app refuses a model with a higher rate (`price_limit`). It also refuses a model with a price limit but no known price (`price_unknown`). |
-| Model calls per invocation | The same check. A **guard** holds the core of the invocation and counts its handler model calls. Each retry is a call. | The app refuses the call (`model_call_limit`). The handler fails. |
+| Model calls per invocation | The same check. A **guard** holds the core of the invocation and counts the model calls of its handlers and of the `self.ask_model` and `self.decide` tools. Each retry is a call. | The app refuses the call (`model_call_limit`). The handler fails, or the tool returns the error `guardrail`. |
 | Handler chain depth | The handler chain. Only handlers that run count. A handler whose match is false does not count. | The next handler does not run. Its step has the outcome `skipped` with the reason. The fallback gets the invocation. |
-| Pipeline changes per day | The pipeline store, in the transaction of each change. Versions by the agent itself in the last 24 hours count: author `agent` (the `self` tools) and `agent:<its own ID>` (its `manage` item tools on itself). Changes by other agents through the `manage` tools (each under approval), the user and the app do not count. | The app refuses the change (`change_limit`), and nothing changes. |
+| Pipeline changes per day | The pipeline store, in the transaction of each change. The limit counts handler changes, not versions: one `self.change_pipeline` call with five changes counts five. Changes by the agent itself in the last 24 hours count: author `agent` (the `self` tools) and `agent:<its own ID>` (its `manage` item tools on itself). Changes by other agents through the `manage` tools (each under approval), the user and the app do not count. | The app refuses the change (`change_limit`), and nothing changes. A batch that would pass the limit is refused whole. |
 
-The router sets the guard only around the handler chain, so the fallback
-turn runs without it. The fallback model and the summary model are always
+The router starts one guard for each invocation. It makes the guard current
+around the handler chain, and the `self.ask_model` and `self.decide` tools
+make the same guard current around their calls, so all of them share one
+call counter. The fallback turn's own chat calls run without it. The fallback model and the summary model are always
 allowed. Backtests and shadow runs check the allowlist and the price limits
 with a guard that counts no calls. Embedding calls are not handler model
 calls: knowledge search in a rule context makes them with the embedding
@@ -518,8 +521,9 @@ writes an audit record (table `pipeline_rollbacks`, migration 1330) with the
 reason and the rates. The next fallback turn that is not a dry run gets the
 reason in the caller data (`_pipeline.rollbacks`). The app marks the notice
 as delivered when that turn ends without failure. If the current core
-forbids a setting of the last good version, the rollback leaves it out and
-says so. If the version still breaks the core, the app records a blocked
+forbids a model of the last good version, the rollback leaves it out and
+says so: it clears a forbidden decision model of the settings, and turns off
+a running handler whose own model is forbidden. If the version still breaks the core, the app records a blocked
 rollback and changes nothing. If the current content already equals the
 last good version (for example, the agent rolled back itself), the app does
 nothing. The app never rolls back a change by the user.

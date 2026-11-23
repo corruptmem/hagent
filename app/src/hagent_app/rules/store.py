@@ -330,7 +330,13 @@ class RuleStore:
                 if guard is not None:
                     guard(conn)
                 results = [_apply(conn, agent_id, change) for change in prepared]
-                number = pipeline.record(conn, agent_id, reason=reason, author=author)
+                number = pipeline.record(
+                    conn,
+                    agent_id,
+                    reason=reason,
+                    author=author,
+                    changes=len(prepared),
+                )
                 current, _config = pipeline.current(conn, agent_id)
             return {
                 "version": current,

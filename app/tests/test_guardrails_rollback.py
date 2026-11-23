@@ -549,7 +549,7 @@ async def test_the_rollback_leaves_out_a_model_that_the_core_forbids(
     record = await env.evaluate(agent)
     assert record is not None
     assert record["outcome"] == "rolled_back"
-    assert "left out settings that the current core forbids" in record["reason"]
+    assert "left out what the current core forbids" in record["reason"]
     _, config = await env.current(agent)
     assert config.settings.decision_model is None
     assert config.handlers == ()

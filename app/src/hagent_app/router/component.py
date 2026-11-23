@@ -40,7 +40,7 @@ from hagent_app.agents import Agent, AgentDefinition, AgentReader
 from hagent_app.agents.models import AgentNotFoundError, DefinitionInvalidError
 from hagent_app.agents.prompts import PromptSettings, effective_prompt
 from hagent_app.agents.service import DefinitionCheck
-from hagent_app.guardrails.runtime import guarded
+from hagent_app.guardrails.runtime import guarded, start_invocation
 from hagent_app.http.errors import ApiError
 from hagent_app.providers.meter import current_invocation
 from hagent_app.providers.prices import from_pusd
@@ -708,6 +708,9 @@ class RouterComponent:
         if refusal is not None:
             return await self._finish(self._refusal(job, *refusal))
         job.agent = agent
+        # One guard for the invocation (task-51.4): the handler stage and the
+        # model tools of the fallback share its call counter.
+        start_invocation(agent.id, agent.definition)
         await self._db().run(lambda c: store.mark_running(c, job.id, agent.version))
         inputs, input_times = await self._inputs(agent, job.samples)
 

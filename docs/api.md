@@ -973,7 +973,7 @@ Errors of the pipeline routes:
 | 404 | `agent_not_found` | The agent does not exist, or the user deleted it. |
 | 404 | `unknown_version` | The pipeline has no version with this number. |
 | 409 | `missing_rule` | A rule version of the target version does not exist. |
-| 422 | `not_allowed` | The current core forbids the target version, for example a decision model that the allowlist no longer holds. |
+| 422 | `not_allowed` | The current core forbids the target version, for example a decision model that the allowlist no longer holds, or an active or shadow handler whose own model it no longer holds. |
 
 ### Read the pipeline
 
@@ -1089,8 +1089,8 @@ invocation.
 | `self.rollback_pipeline` | `version`, `reason` (1 to 500 characters) | As "Roll the pipeline back", with the author `agent`. Error `not_allowed` when the current core forbids the target version. |
 | `self.set_pipeline_settings` | `decision_model` (or `null`), `reason` | `{"version", "changed", "settings"}`. Error `model_not_allowed` before the store when the model is not in the allowlist of the invocation's core, and `not_allowed` when the current core no longer allows it. |
 | `self.change_pipeline` | `changes` (1 to 20), `reason` | `{"version", "changed", "results"}`. Each change is `{"op": "add", "spec", "position"?}`, `{"op": "edit", "handler_id", "spec"}`, `{"op": "set_state", "handler_id", "state"}` (`active`, `shadow` or `off`), `{"op": "remove", "handler_id"}` or `{"op": "reorder", "handler_ids"}`. A spec passes the checks of `self.create`. All changes apply as one version with the author `agent`, or none applies. Errors before the store: `not_owner`, `model_not_allowed`, `tool_off`, `unknown_tool`, `skill_not_found` and the rule spec errors. Errors of the store: `invalid_order`, `invalid_state`, `too_many_shadow_rules`. |
-| `self.ask_model` | `model` (`provider`, `model`, optional `reasoning_effort`), `question` (1 to 20,000 characters), `instructions` (optional, at most 4000), `max_output_tokens` (1 to 16,000, default 1000) | `{"model", "answer", "usage"}`. The model gets no tools and no history. Error `model_not_allowed` before any model call when the model is not the fallback model, the summary model or in the allowlist. The call counts towards the agent budget (purpose `ask`). |
-| `self.decide` | `model` (optional decision model), `values` (a JSON object, at most 20,000 characters), `questions` (1 to 50, as in a decision action) | `{"model", "answers"}`. Each answer has the form of `answers` in a decision rule. Without `model`, the pipeline decision model applies. Errors before any call: `no_decision_model`, `model_not_allowed`. |
+| `self.ask_model` | `model` (`provider`, `model`, optional `reasoning_effort`), `question` (1 to 20,000 characters), `instructions` (optional, at most 4000), `max_output_tokens` (1 to 16,000, default 1000) | `{"model", "answer", "usage"}`. The model gets no tools and no history. Error `model_not_allowed` before any model call when the model is not the fallback model, the summary model or in the allowlist. The call counts towards the agent budget (purpose `ask`) and towards `guardrails.max_model_calls` of the invocation, and meets the price limits: error `guardrail` (`model_call_limit: ...`, `price_limit: ...` or `price_unknown: ...`). |
+| `self.decide` | `model` (optional decision model), `values` (a JSON object, at most 20,000 characters), `questions` (1 to 50, as in a decision action) | `{"model", "answers"}`. Each answer has the form of `answers` in a decision rule. Without `model`, the pipeline decision model applies. Errors before any call: `no_decision_model`, `model_not_allowed`, and `guardrail` as for `self.ask_model`. |
 
 `self.ask_model`, `self.decide` and `self.change_pipeline` count as writes:
 a dry run (a test invocation, a backtest or a shadow run of a model-call
@@ -1098,8 +1098,10 @@ handler) records the call and does not make it.
 A change takes effect from the next invocation: an invocation keeps the
 pipeline version that was current when it started.
 
-Each pipeline change by the agent itself counts toward
-`guardrails.max_pipeline_changes_per_day`. Past the limit, every tool of
+Each handler change by the agent itself counts toward
+`guardrails.max_pipeline_changes_per_day`: a `self.change_pipeline` call
+counts each of its changes, and a batch that would pass the limit is
+refused whole. Past the limit, every tool of
 the agent that changes its own pipeline (the rule tools and the pipeline
 tools of `self`, and the `manage` item tools on itself) returns the error
 `change_limit`, and the change does not happen.

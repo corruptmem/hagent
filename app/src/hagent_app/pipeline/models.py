@@ -59,6 +59,7 @@ from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter, ModelRe
 from pydantic_ai.usage import UsageLimits
 
 from hagent_app.agents.definition import ModelRef
+from hagent_app.guardrails.runtime import GuardrailError
 from hagent_app.providers.errors import BudgetExceededError, ProviderError
 from hagent_app.providers.meter import current_purpose
 
@@ -103,8 +104,8 @@ class ModelCallError(Exception):
     """A model call that failed or that the guardrails refused.
 
     ``code`` is stable: ``model_not_allowed``, ``tool_off``, ``limit``,
-    ``budget``, ``provider_error``, ``invalid_output``, ``timeout`` or
-    ``unavailable``.
+    ``budget``, ``guardrail`` (task-51.4), ``provider_error``,
+    ``invalid_output``, ``timeout`` or ``unavailable``.
     """
 
     def __init__(self, code: str, message: str, written: tuple[str, ...] = ()) -> None:
@@ -528,6 +529,9 @@ def _call_error(  # noqa: PLR0911 - one mapping
         return ModelCallError("limit", str(err))
     if isinstance(err, BudgetExceededError):
         return ModelCallError("budget", str(err))
+    if isinstance(err, GuardrailError):
+        # A guardrail of the core refused the call (task-51.4).
+        return ModelCallError("guardrail", f"{err.code}: {err.message}")
     if isinstance(err, (ProviderError, ModelAPIError)):
         return ModelCallError("provider_error", f"{type(err).__name__}: {err}")
     if isinstance(err, UnexpectedModelBehavior):

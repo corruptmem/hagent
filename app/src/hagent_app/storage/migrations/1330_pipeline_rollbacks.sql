@@ -1,4 +1,10 @@
--- Task-51.4: the automatic pipeline rollback (ADR 2026-11-22).
+-- Task-51.4: the automatic pipeline rollback and the daily change limit
+-- (ADR 2026-11-22).
+--
+-- pipeline_versions.changes is the number of handler changes in a version.
+-- self.change_pipeline (task-51.3) makes several changes in one version; the
+-- limit guardrails.max_pipeline_changes_per_day counts the changes, not the
+-- versions. Older versions count as one change each.
 --
 -- pipeline_rollbacks holds one row for each automatic rollback that the
 -- app made or tried. The row is the audit record and the pending notice to
@@ -32,3 +38,5 @@ CREATE TABLE pipeline_rollbacks (
 ) STRICT;
 
 CREATE INDEX pipeline_rollbacks_agent ON pipeline_rollbacks (agent_id, watched_version);
+
+ALTER TABLE pipeline_versions ADD COLUMN changes INTEGER NOT NULL DEFAULT 1;

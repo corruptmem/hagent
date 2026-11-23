@@ -113,19 +113,22 @@ def handler_views(conn: sqlite3.Connection, agent_id: str) -> list[dict[str, Any
     return views
 
 
-def record(
+def record(  # noqa: PLR0913 - keyword-only options
     conn: sqlite3.Connection,
     agent_id: str,
     *,
     reason: str,
     author: str,
     settings: PipelineSettings | None = None,
+    changes: int = 1,
 ) -> int | None:
     """Add a version if the pipeline changed. Return its number, or None.
 
     The new version holds the handlers of the working copy, and
-    ``settings`` or else the settings of the current version. Call it in
-    the transaction of the change.
+    ``settings`` or else the settings of the current version. ``changes``
+    is the number of handler changes in the version (``self.change_pipeline``
+    makes several in one version); the daily change limit counts them.
+    Call it in the transaction of the change.
     """
     version, config = current(conn, agent_id)
     new = PipelineConfig(
@@ -134,12 +137,13 @@ def record(
     )
     if new == config:
         return None
+    count = max(changes, 1)
     if author in own_authors(agent_id):
-        _check_change_limit(conn, agent_id)
+        _check_change_limit(conn, agent_id, count)
     number = version + 1
     conn.execute(
         "INSERT INTO pipeline_versions (agent_id, version, config, reason, author,"
-        " created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        " created_at, changes) VALUES (?, ?, ?, ?, ?, ?, ?)",
         (
             agent_id,
             number,
@@ -147,6 +151,7 @@ def record(
             reason[:MAX_REASON],
             author,
             _now(),
+            count,
         ),
     )
     return number
@@ -252,13 +257,14 @@ def rollback(  # noqa: PLR0913 - keyword-only options
     *,
     reason: str,
     author: str,
-    settings: PipelineSettings | None = None,
+    adjusted: PipelineConfig | None = None,
 ) -> dict[str, Any]:
     """Make the content of an older version current again. Raise ``PipelineError``.
 
-    ``settings`` replaces the settings of the target version. The automatic
-    rollback uses it to leave out a setting that the current core forbids
-    (task-51.4). The caller checks the core (``check_core``).
+    ``adjusted`` replaces the content of the target version: the same
+    handlers with other states, or other settings. The automatic rollback
+    uses it to leave out what the current core forbids (task-51.4). The
+    caller checks the core (``check_core``).
 
     Each rule of the target version gets back its position, current version
     and state, and a deleted rule comes back. A rule that the target
@@ -271,6 +277,8 @@ def rollback(  # noqa: PLR0913 - keyword-only options
     target = config_of(conn, agent_id, version)
     if target is None or version > number:
         raise PipelineError("unknown_version", f"the pipeline has no version {version}")
+    if adjusted is not None:
+        target = adjusted
     now = _now()
     wanted = {h.rule_id for h in target.handlers}
     for position, handler in enumerate(target.handlers):
@@ -305,8 +313,6 @@ def rollback(  # noqa: PLR0913 - keyword-only options
     text = f"rollback to version {version}"
     if reason.strip():
         text += f": {reason.strip()}"
-    if settings is not None:
-        target = target.model_copy(update={"settings": settings})
     new_number = record(
         conn, agent_id, reason=text, author=author, settings=target.settings
     )
@@ -345,25 +351,27 @@ def own_authors(agent_id: str) -> tuple[str, str]:
 
 
 def changes_since(conn: sqlite3.Connection, agent_id: str, since: str) -> int:
-    """The number of versions that the agent itself made since ``since``.
+    """The number of changes that the agent itself made since ``since``.
 
-    Versions of other agents (``agent:<other ID>``, through the ``manage``
+    A version counts its handler changes (column ``changes``, migration
+    1330). Versions of other agents (``agent:<other ID>``, through the ``manage``
     tools, each under approval), the user, the app and the migration do not
     count.
     """
     row = conn.execute(
-        "SELECT COUNT(*) FROM pipeline_versions WHERE agent_id = ?"
+        "SELECT COALESCE(SUM(changes), 0) FROM pipeline_versions WHERE agent_id = ?"
         " AND author IN (?, ?) AND created_at >= ?",
         (agent_id, *own_authors(agent_id), since),
     ).fetchone()
     return int(row[0])
 
 
-def _check_change_limit(conn: sqlite3.Connection, agent_id: str) -> None:
-    """Refuse a change past ``guardrails.max_pipeline_changes_per_day``.
+def _check_change_limit(conn: sqlite3.Connection, agent_id: str, count: int) -> None:
+    """Refuse changes past ``guardrails.max_pipeline_changes_per_day``.
 
     "Per day" is the last 24 hours (a rolling window), so that the limit
-    does not depend on the time zone. Raise ``PipelineError``
+    does not depend on the time zone. A batch of ``count`` changes that
+    would pass the limit is refused whole. Raise ``PipelineError``
     (``change_limit``). The caller's transaction then undoes the change.
     """
     from hagent_app.agents.store import find_agent  # noqa: PLC0415 - import cycle
@@ -374,12 +382,36 @@ def _check_change_limit(conn: sqlite3.Connection, agent_id: str) -> None:
     limit = agent.definition.guardrails.max_pipeline_changes_per_day
     since = (datetime.now(UTC) - CHANGE_WINDOW).isoformat()
     made = changes_since(conn, agent_id, since)
-    if made >= limit:
+    if made + count > limit:
         raise PipelineError(
             "change_limit",
-            f"guardrail max_pipeline_changes_per_day: agents made {made} "
-            f"pipeline changes in the last 24 hours; the core allows {limit}",
+            f"guardrail max_pipeline_changes_per_day: you made {made} pipeline "
+            f"changes in the last 24 hours, this request has {count}, and the "
+            f"core allows {limit}",
         )
+
+
+def handler_models(
+    conn: sqlite3.Connection, config: PipelineConfig
+) -> dict[str, list[tuple[str, str]]]:
+    """The own models of the handlers of a configuration, by handler ID.
+
+    A model-call handler names its ``model``; a decision handler can name
+    one too. Read from the rule version of each handler.
+    """
+    found: dict[str, list[tuple[str, str]]] = {}
+    for handler in config.handlers:
+        row = conn.execute(
+            "SELECT spec FROM rule_versions WHERE rule_id = ? AND version = ?",
+            (handler.rule_id, handler.version),
+        ).fetchone()
+        if row is None:
+            continue
+        action = json.loads(row[0]).get("action") or {}
+        model = action.get("model") if isinstance(action, dict) else None
+        if isinstance(model, dict) and {"provider", "model"} <= model.keys():
+            found[handler.id] = [(str(model["provider"]), str(model["model"]))]
+    return found
 
 
 def check_core(conn: sqlite3.Connection, agent_id: str, config: PipelineConfig) -> None:
@@ -389,7 +421,7 @@ def check_core(conn: sqlite3.Connection, agent_id: str, config: PipelineConfig) 
     agent = find_agent(conn, agent_id)
     if agent is None:
         raise PipelineError("agent_not_found", "the agent does not exist")
-    errors = config_errors(agent.definition, config)
+    errors = config_errors(agent.definition, config, handler_models(conn, config))
     if errors:
         raise PipelineError(
             "not_allowed",
