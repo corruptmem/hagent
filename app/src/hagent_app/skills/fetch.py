@@ -429,6 +429,9 @@ class GitFetcher:
             await self._run(
                 self.fetch_command(checked, ref, pinned), env, repo=repo, watch=True
             )
+            if _folder_size(repo) > self._max_repo_bytes:
+                msg = f"the repository data is larger than {self._max_repo_bytes} bytes"
+                raise FetchError(msg, "too_large")
             commit = (
                 await self._run(
                     [self._git, "rev-parse", "--verify", "FETCH_HEAD^{commit}"],
