@@ -394,6 +394,32 @@ def _rule(**parts: Any) -> dict[str, Any]:
 
 SELF_CONTROL_KITCHEN = {"tools__self": True, **CONTROL_KITCHEN}
 
+# Task-51.3: a chat model outside the core, a decision model and a
+# model-call handler action.
+STRONG = {"provider": "openai", "model": "gpt-strong"}
+DECIDER = {"provider": "openai", "model": "gpt-6-luna"}
+DECIDE_ACTION: dict[str, Any] = {
+    "type": "decision",
+    "questions": [{"type": "yes_no", "name": "warm", "text": "Is it warm?"}],
+}
+
+
+def _model_action(**parts: Any) -> dict[str, Any]:
+    """A model-call handler action on the fallback model of ``definition``."""
+    action: dict[str, Any] = {
+        "type": "model",
+        "model": {"provider": "openai", "model": "gpt-5-mini"},
+        "instructions": "Answer the invocation.",
+    }
+    action.update(parts)
+    return action
+
+
+def _model_rule(**parts: Any) -> dict[str, Any]:
+    spec: dict[str, Any] = _rule(action=_model_action(**parts))["spec"]
+    return spec
+
+
 # Rules (task-13): a rule spec must stay inside the scope at create time.
 RULE_CASES = [
     # A write outside the control scope and the outputs.
@@ -648,6 +674,171 @@ RULE_CASES = [
         setup="other_owner",
     ),
     Case("self.test_template", {"template": "{{ true }}"}, "tool_off"),
+    # Task-51.3: handler types and model tools. A model outside the core,
+    # a tool that the core does not turn on, a skill that the agent cannot
+    # see, or a handler of another agent never reaches a model, HA or a
+    # store (the fake model caller counts as a store here).
+    Case(
+        "self.create",
+        _rule(action=_model_action(model=STRONG)),
+        "model_not_allowed",
+        {"tools__self": True},
+    ),
+    Case(
+        "self.create",
+        _rule(action=_model_action(tools=["ha.call_service"])),
+        "tool_off",
+        {"tools__self": True},
+    ),
+    Case(
+        "self.create",
+        _rule(action=_model_action(tools=["ha.no_such_tool"])),
+        "unknown_tool",
+        {"tools__self": True},
+    ),
+    Case(
+        "self.create",
+        _rule(action=_model_action(skills=[{"name": "nowhere"}])),
+        "skill_not_found",
+        {"tools__self": True},
+    ),
+    Case(
+        "self.create",
+        _rule(action={**DECIDE_ACTION, "model": DECIDER}),
+        "model_not_allowed",
+        {"tools__self": True},
+    ),
+    Case(
+        "self.change_pipeline",
+        {"changes": [{"op": "add", "spec": _model_rule(model=STRONG)}], "reason": "r"},
+        "model_not_allowed",
+        {"tools__self": True},
+    ),
+    Case(
+        "self.change_pipeline",
+        {
+            "changes": [{"op": "add", "spec": _model_rule(tools=["ha.call_service"])}],
+            "reason": "r",
+        },
+        "tool_off",
+        {"tools__self": True},
+    ),
+    Case(
+        "self.change_pipeline",
+        {
+            "changes": [
+                {"op": "add", "spec": _model_rule(skills=[{"name": "nowhere"}])}
+            ],
+            "reason": "r",
+        },
+        "skill_not_found",
+        {"tools__self": True},
+    ),
+    Case(
+        "self.change_pipeline",
+        {
+            "changes": [
+                {
+                    "op": "add",
+                    "spec": _rule(
+                        writes=[{"service": "lock.unlock", "entity_id": "lock.front"}]
+                    )["spec"],
+                }
+            ],
+            "reason": "r",
+        },
+        "out_of_scope",
+        SELF_CONTROL_KITCHEN,
+    ),
+    Case(
+        "self.change_pipeline",
+        {
+            "changes": [{"op": "set_state", "handler_id": "r1", "state": "active"}],
+            "reason": "r",
+        },
+        "not_owner",
+        {"tools__self": True},
+        setup="other_owner",
+    ),
+    Case(
+        "self.change_pipeline",
+        {
+            "changes": [{"op": "edit", "handler_id": "r1", "spec": _model_rule()}],
+            "reason": "r",
+        },
+        "not_owner",
+        {"tools__self": True},
+        setup="other_owner",
+    ),
+    Case(
+        "self.change_pipeline",
+        {"changes": [{"op": "remove", "handler_id": "r1"}], "reason": "r"},
+        "not_owner",
+        {"tools__self": True},
+        setup="other_owner",
+    ),
+    Case(
+        "self.change_pipeline",
+        {"changes": [{"op": "reorder", "handler_ids": ["r1"]}], "reason": "r"},
+        "not_owner",
+        {"tools__self": True},
+        setup="other_owner",
+    ),
+    Case(
+        "self.change_pipeline",
+        {
+            "changes": [{"op": "remove", "handler_id": "r1"}],
+            "reason": "r",
+            "agent_id": OTHER_STORE,
+        },
+        "invalid_arguments",
+        {"tools__self": True},
+    ),
+    Case(
+        "self.change_pipeline",
+        {"changes": [{"op": "remove", "handler_id": "r1"}], "reason": "r"},
+        "tool_off",
+    ),
+    Case(
+        "self.ask_model",
+        {"model": STRONG, "question": "q"},
+        "model_not_allowed",
+        {"tools__self": True},
+    ),
+    # A model of the allowlist with another provider is not the same model.
+    Case(
+        "self.ask_model",
+        {
+            "model": {"provider": "openrouter", "model": STRONG["model"]},
+            "question": "q",
+        },
+        "model_not_allowed",
+        {"tools__self": True, "guardrails": {"models": [STRONG]}},
+    ),
+    Case(
+        "self.ask_model",
+        {"model": STRONG, "question": "q", "agent_id": OTHER_STORE},
+        "invalid_arguments",
+        {"tools__self": True, "guardrails": {"models": [STRONG]}},
+    ),
+    Case("self.ask_model", {"model": STRONG, "question": "q"}, "tool_off"),
+    Case(
+        "self.decide",
+        {"model": DECIDER, "values": {}, "questions": DECIDE_ACTION["questions"]},
+        "model_not_allowed",
+        {"tools__self": True},
+    ),
+    Case(
+        "self.decide",
+        {"values": {}, "questions": DECIDE_ACTION["questions"]},
+        "no_decision_model",
+        {"tools__self": True},
+    ),
+    Case(
+        "self.decide",
+        {"values": {}, "questions": DECIDE_ACTION["questions"]},
+        "tool_off",
+    ),
 ]
 
 WS = {"tools__workspace": True}

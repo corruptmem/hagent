@@ -24,6 +24,7 @@ from hagent_app.tools.stores import (
     EntitySearch,
     HistoryStore,
     KnowledgeStore,
+    ModelCaller,
     PipelineStore,
     SkillAccess,
 )
@@ -68,6 +69,8 @@ class ToolsComponent:
         self.workspaces: WorkspaceSource | None = None
         self.sandbox: SandboxSource | None = None
         self.skills: SkillAccess | None = None
+        # The model calls of self.ask_model and self.decide (task-51.3).
+        self.models: ModelCaller | None = None
         self.registry: HARegistry | None = None
         # The narrow view of the registry for other components.
         self.registry_handle = RegistryHandle()
@@ -110,6 +113,7 @@ class ToolsComponent:
             workspaces=self.workspaces,
             sandbox=self.sandbox,
             skills=self.skills,
+            models=self.models,
         )
         self._executor = ToolExecutor(env, self.audit, approval=self.approval)
         await self.registry.start()

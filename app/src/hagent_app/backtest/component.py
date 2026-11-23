@@ -161,6 +161,7 @@ class BacktestComponent:
             lambda: self._providers.decisions,
             clock=rules.clock,
             render_seconds=rules_config.render_seconds,
+            models=rules.models,
         )
         self._backtester = Backtester(
             ctx.db, evaluator, self.config, script_limits=self.script_limits

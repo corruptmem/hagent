@@ -264,6 +264,12 @@ class SchedulerStateStore:
         """Set the order of the agent's rules (task-13)."""
         return await self._rules().reorder_rules(agent_id, rule_ids)
 
+    async def apply_changes(
+        self, agent_id: str, changes: Sequence[Mapping[str, Any]], *, reason: str
+    ) -> dict[str, Any]:
+        """Apply several handler changes as one pipeline version (task-51.3)."""
+        return await self._rules().apply_changes(agent_id, changes, reason=reason)
+
     async def rollback_rule(
         self, agent_id: str, rule_id: str, version: int
     ) -> dict[str, Any]:

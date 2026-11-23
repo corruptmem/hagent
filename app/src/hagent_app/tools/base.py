@@ -33,6 +33,7 @@ if TYPE_CHECKING:
         EntitySearch,
         HistoryStore,
         KnowledgeStore,
+        ModelCaller,
         PipelineStore,
         SkillAccess,
     )
@@ -145,7 +146,8 @@ class ToolEnv:
     invocation agent (design section 13.5). ``sandbox`` runs code for the
     ``sandbox`` tool group (design section 19.1). ``skills`` is the skill
     library (design section 13.7): the ``skill`` tools and the fallback
-    skills of the prompt read it.
+    skills of the prompt read it. ``models`` sends the model calls of the
+    ``self.ask_model`` and ``self.decide`` tools (ADR 2026-11-22).
     """
 
     ha: HAClient
@@ -162,6 +164,7 @@ class ToolEnv:
     workspaces: WorkspaceSource | None = None
     sandbox: SandboxSource | None = None
     skills: SkillAccess | None = None
+    models: ModelCaller | None = None
 
 
 @dataclass(frozen=True, slots=True)

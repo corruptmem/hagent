@@ -782,6 +782,18 @@ SPEC_CHECKS: dict[StateKind, SpecCheck] = {
 }
 
 
+async def check_spec_skills(
+    ctx: ToolContext, env: ToolEnv, kind: StateKind, spec: dict[str, Any]
+) -> None:
+    """Check the skill references of a model-call handler (async part)."""
+    if kind != "rule":
+        return
+    # Imported here: the rules package imports the tools (import cycle).
+    from hagent_app.rules.checks import check_handler_skills  # noqa: PLC0415
+
+    await check_handler_skills(ctx, env, spec)
+
+
 def _require_supported(kind: StateKind) -> SpecCheck:
     check = SPEC_CHECKS.get(kind)
     if check is None:
@@ -836,8 +848,13 @@ class SelfCreate(Tool):
     name = "self.create"
     group = "self"
     description = (
-        "Create a rule, a schedule or a subscription. A rule action has the "
-        "type template, decision or python. A python action runs its script "
+        "Create a rule, a schedule or a subscription. A rule is a handler of "
+        "your pipeline. Its action type sets the handler type: template or "
+        "python (a rule handler), decision (a decision-model handler; "
+        "action.model names an allowed decision model, else the pipeline "
+        "decision model applies), or model (a model-call handler: its own "
+        "allowed model, instructions, skills and tools; the model answers or "
+        "declines). A python action runs its script "
         "in the code sandbox (needs tools.sandbox): the script reads one JSON "
         "document on stdin (source, inputs, data, context, now) and prints "
         "one JSON document on stdout, the action output. A new rule, and "
@@ -854,6 +871,7 @@ class SelfCreate(Tool):
         self, ctx: ToolContext, env: ToolEnv, args: SelfCreateArgs
     ) -> Prepared:
         spec = _require_supported(args.kind)(ctx, env, args.spec)
+        await check_spec_skills(ctx, env, args.kind, spec)
         checked = args.model_copy(update={"spec": spec})
         return Prepared(checked.model_dump(), checked)
 
@@ -885,6 +903,7 @@ class SelfUpdate(Tool):
         check = _require_supported(args.kind)
         await _check_owner(ctx, env, args.kind, args.item_id)
         spec = check(ctx, env, args.spec)
+        await check_spec_skills(ctx, env, args.kind, spec)
         checked = args.model_copy(update={"spec": spec})
         return Prepared(checked.model_dump(), checked)
 

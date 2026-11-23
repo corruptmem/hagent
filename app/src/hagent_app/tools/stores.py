@@ -215,6 +215,12 @@ class AgentStateStore(Protocol):
         """Set the order of the agent's rules. Each rule appears once."""
         ...
 
+    async def apply_changes(
+        self, agent_id: str, changes: Sequence[Mapping[str, Any]], *, reason: str
+    ) -> dict[str, Any]:
+        """Apply several handler changes as one pipeline version (task-51.3)."""
+        ...
+
     async def rollback_rule(
         self, agent_id: str, rule_id: str, version: int
     ) -> dict[str, Any]:
@@ -293,6 +299,31 @@ class PipelineStore(Protocol):
         author: str,
     ) -> dict[str, Any]:
         """Change the settings of the pipeline."""
+        ...
+
+
+class ModelCaller(Protocol):
+    """Model calls for the ``self.ask_model`` and ``self.decide`` tools.
+
+    ``pipeline/models.py`` (``ModelAccess``) implements it. The tool checks
+    the model against the core in ``authorize``, before it calls a method
+    here. The calls are metered and count towards the budget of the agent.
+    """
+
+    async def ask(
+        self,
+        agent: Any,
+        ref: Any,
+        *,
+        question: str,
+        instructions: str | None,
+        max_output_tokens: int,
+    ) -> dict[str, Any]:
+        """Send one question to an allowed chat model."""
+        ...
+
+    async def decide(self, agent_id: str, request: Any) -> Any:
+        """Send one decision request (``DecisionResult``)."""
         ...
 
 

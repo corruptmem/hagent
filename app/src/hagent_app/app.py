@@ -179,6 +179,14 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     backtest = BacktestComponent(tools, providers, http.events)
     backtest.script_limits = settings.rule_backtest_limits
     rules = RulesComponent(tools, backtest.decision_source())
+    # Model-call handlers and the self.ask_model and self.decide tools
+    # (task-51.3): metered chat models with retries, the decision client,
+    # the turn history for the trace, and the skill library.
+    rules.models.model_for = models
+    rules.models.decisions = lambda: providers.decisions
+    rules.models.history = turns.history
+    rules.models.skills = lambda: skills.access
+    tools.models = rules.models
     backtest.rules = rules
     backtest.turns = turns
     http.add_routes(backtest.routes())

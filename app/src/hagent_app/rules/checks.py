@@ -10,7 +10,15 @@ Checks at create time:
 
 - The spec validates against ``RuleSpec``. Unknown keys fail.
 - Each template is in the supported subset (``check_template``).
-- A decision action needs a decision model in the definition.
+- A decision action needs a decision model: its own ``model`` or the
+  decision model of the pipeline settings. The model must be in the model
+  allowlist of the core (``model_not_allowed``).
+- A model action (model-call handler) needs a chat model that the core
+  allows (``AgentDefinition.chat_model_allowed``), and each tool that it
+  names must exist (``unknown_tool``) and be on in the core (``tool_off``).
+  ``check_handler_skills`` checks that each skill reference resolves for
+  the agent (``skill_not_found``). The stage checks the model and the
+  tools again before each run.
 - A python action needs ``tools.sandbox`` in the definition
   (``sandbox_off``) and a sandbox that works (``sandbox_unavailable``).
 - A ``history`` item names entities in the read scope.
@@ -32,6 +40,7 @@ from hagent_app.rules.spec import (
     ActionResponseItem,
     DecisionAction,
     HistoryItem,
+    ModelAction,
     PythonAction,
     RuleSpec,
     StoreFileItem,
@@ -39,7 +48,7 @@ from hagent_app.rules.spec import (
 )
 from hagent_app.rules.templates import TemplateError, check_template
 from hagent_app.tools.base import Prepared, ToolContext, ToolEnv
-from hagent_app.tools.executor import needs_approval
+from hagent_app.tools.executor import ALL_TOOLS, needs_approval
 from hagent_app.tools.ha_tools import (
     CallService,
     group_members,
@@ -78,15 +87,10 @@ def check_rule_spec(ctx: ToolContext, env: ToolEnv, spec: Any) -> dict[str, Any]
             check_template(source)
         except TemplateError as err:
             raise ScopeDeniedError("invalid_template", f"{place}: {err}") from err
-    if (
-        isinstance(rule.action, DecisionAction)
-        and ctx.agent.pipeline.settings.decision_model is None
-    ):
-        raise ScopeDeniedError(
-            "no_decision_model",
-            "a decision action needs a decision model in the pipeline settings "
-            "(self.set_pipeline_settings)",
-        )
+    if isinstance(rule.action, DecisionAction):
+        check_decision_model(ctx, rule.action)
+    if isinstance(rule.action, ModelAction):
+        check_model_action(ctx, rule.action)
     if isinstance(rule.action, PythonAction):
         problem = sandbox_problem(ctx.definition, env)
         if problem is not None:
@@ -100,6 +104,76 @@ def check_rule_spec(ctx: ToolContext, env: ToolEnv, spec: Any) -> dict[str, Any]
             _check_store(ctx, item)
     check_writes(ctx, env, rule)
     return rule.to_data()
+
+
+def check_decision_model(ctx: ToolContext, action: DecisionAction) -> None:
+    """Check the decision model of a decision-model handler."""
+    ref = action.model or ctx.agent.pipeline.settings.decision_model
+    if ref is None:
+        raise ScopeDeniedError(
+            "no_decision_model",
+            "a decision action needs a decision model: set action.model, or the "
+            "decision model of the pipeline settings (self.set_pipeline_settings)",
+        )
+    if not ctx.definition.guardrails.allows(ref.provider, ref.model):
+        raise ScopeDeniedError(
+            "model_not_allowed",
+            f"the decision model {ref.provider}/{ref.model} is not in the model "
+            "allowlist of the core (guardrails.models)",
+        )
+
+
+_TOOLS = {tool.name: tool for tool in ALL_TOOLS}
+
+
+def check_model_action(ctx: ToolContext, action: ModelAction) -> None:
+    """Check the model and the tools of a model-call handler."""
+    ref = action.model
+    if not ctx.definition.chat_model_allowed(ref.provider, ref.model):
+        raise ScopeDeniedError(
+            "model_not_allowed",
+            f"{ref.provider}/{ref.model} is not the fallback model, the summary "
+            "model or in the model allowlist of the core (guardrails.models)",
+        )
+    for name in action.tools:
+        tool = _TOOLS.get(name)
+        if tool is None:
+            raise ScopeDeniedError("unknown_tool", f"no tool named {name!r}")
+        if not tool.available(ctx.definition):
+            raise ScopeDeniedError(
+                "tool_off", f"the core of the agent does not turn on {name}"
+            )
+
+
+async def check_handler_skills(ctx: ToolContext, env: ToolEnv, spec: Any) -> None:
+    """Check that each skill of a model-call handler resolves for the agent.
+
+    ``spec`` is a spec that ``check_rule_spec`` returned. The skill library
+    shows only the skills in the owner chain of the agent. Raise
+    ``ScopeDeniedError`` with ``skill_not_found``.
+    """
+    action = spec.get("action") if isinstance(spec, dict) else None
+    if not isinstance(action, dict) or action.get("type") != "model":
+        return
+    refs = action.get("skills") or []
+    if not refs:
+        return
+    if env.skills is None:
+        raise ScopeDeniedError("skill_not_found", "the skill library is not available")
+    for ref in refs:
+        found = await env.skills.resolve(ctx.agent.id, ref["name"])
+        version = (
+            None
+            if found is None
+            else await env.skills.read_version(found.skill.id, ref.get("version"))
+        )
+        if version is None:
+            label = ref["name"]
+            if ref.get("version") is not None:
+                label += f" version {ref['version']}"
+            raise ScopeDeniedError(
+                "skill_not_found", f"the agent cannot see the skill {label}"
+            )
 
 
 def _check_store(ctx: ToolContext, item: StoreFileItem) -> None:

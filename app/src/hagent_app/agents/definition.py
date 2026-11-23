@@ -667,6 +667,18 @@ class AgentDefinition(_Model):
             raise ValueError(msg)
         return self
 
+    def chat_model_allowed(self, provider: str, model: str) -> bool:
+        """True if a handler or a tool of the agent may call this chat model.
+
+        The fallback model and the summary model are always allowed
+        (``Guardrails``). Every other model must be in the model allowlist.
+        A decision model must be in the allowlist (``Guardrails.allows``).
+        """
+        for ref in (self.models.chat, self.models.summary):
+            if ref is not None and (ref.provider, ref.model) == (provider, model):
+                return True
+        return self.guardrails.allows(provider, model)
+
     def to_json(self) -> str:
         """The canonical JSON text, with field aliases."""
         return self.model_dump_json(by_alias=True)

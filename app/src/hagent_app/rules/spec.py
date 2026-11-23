@@ -11,7 +11,12 @@ Spec parts:
 - ``context``: data that the runtime collects before the action runs
   (design section 10.5). Each item has a name. Templates read it as
   ``context.<name>``.
-- ``action``: a ``template``, ``decision`` or ``python`` action.
+- ``action``: a ``template``, ``decision``, ``python`` or ``model`` action.
+  The action type sets the **handler type** (ADR 2026-11-22,
+  ``handler_type``): ``template`` and ``python`` make a rule handler,
+  ``decision`` a decision-model handler, and ``model`` a model-call
+  handler. Every handler type has the same versions, states, backtests
+  and shadow runs.
 - ``result``: a template that builds the final result. It can render
   ``decline``. Without it, the result is the action output.
 - ``writes``: service calls on output entities, with data templates.
@@ -32,6 +37,12 @@ from pydantic import (
     model_validator,
 )
 
+from hagent_app.agents.definition import (
+    MAX_SKILL_REFS,
+    DecisionModelRef,
+    ModelRef,
+    SkillRef,
+)
 from hagent_app.rules.templates import MAX_TEMPLATE
 
 Template = Annotated[str, StringConstraints(min_length=1, max_length=MAX_TEMPLATE)]
@@ -172,9 +183,15 @@ class Include(_Spec):
 
 
 class DecisionAction(_Spec):
-    """One decision request with one or more questions (design 10.3)."""
+    """One decision request with one or more questions (design 10.3).
+
+    ``model`` is the decision model of this handler. It must be in the
+    model allowlist of the core. Without it, the handler uses the decision
+    model of the pipeline settings (``settings.decision_model``).
+    """
 
     type: Literal["decision"]
+    model: DecisionModelRef | None = None
     questions: Annotated[
         list[QuestionSpec], Field(min_length=1, max_length=MAX_QUESTIONS)
     ]
@@ -230,9 +247,84 @@ class PythonAction(_Spec):
         return self
 
 
-Action = Annotated[
-    TemplateAction | DecisionAction | PythonAction, Field(discriminator="type")
+ToolName = Annotated[
+    str, StringConstraints(pattern=r"^[a-z][a-z_]{0,31}\.[a-z][a-z_]{0,63}$")
 ]
+MAX_HANDLER_TOOLS = 30
+MAX_HANDLER_INSTRUCTIONS = 20_000
+
+
+class ModelAction(_Spec):
+    """A model call with its own model, instructions, skills and tools.
+
+    This is the action of a **model-call handler** (ADR 2026-11-22). The
+    model gets ``instructions`` and the ``skills`` as its system prompt,
+    and the invocation values that ``include`` selects as data. It can
+    call the ``tools`` that it names, through the scope check of the
+    agent. It ends with an answer (the action output) or a decline with a
+    reason.
+
+    - ``model`` must be the fallback model, the summary model, or a model
+      in the model allowlist of the core.
+    - ``tools`` names tools that the core of the agent turns on. A handler
+      never gets a tool or a scope that the agent does not have.
+    - ``max_tool_calls``, ``max_tokens`` and ``timeout_seconds`` limit one
+      run. The limits of the core (``budget``) apply too.
+    """
+
+    type: Literal["model"]
+    model: ModelRef
+    instructions: Annotated[
+        str, StringConstraints(min_length=1, max_length=MAX_HANDLER_INSTRUCTIONS)
+    ]
+    skills: Annotated[list[SkillRef], Field(max_length=MAX_SKILL_REFS)] = Field(
+        default_factory=list
+    )
+    tools: Annotated[list[ToolName], Field(max_length=MAX_HANDLER_TOOLS)] = Field(
+        default_factory=list
+    )
+    include: Include = Include()
+    max_tool_calls: Annotated[int, Field(ge=0, le=100)] = 10
+    max_tokens: Annotated[int, Field(ge=1000, le=2_000_000)] = 100_000
+    timeout_seconds: Annotated[int, Field(ge=5, le=1800)] = 120
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if len(set(self.tools)) != len(self.tools):
+            msg = "tool names must be unique"
+            raise ValueError(msg)
+        if not self.instructions.strip():
+            msg = "the instructions are empty"
+            raise ValueError(msg)
+        return self
+
+
+Action = Annotated[
+    TemplateAction | DecisionAction | PythonAction | ModelAction,
+    Field(discriminator="type"),
+]
+
+type HandlerType = Literal["rule", "decision", "model"]
+
+
+def handler_type(action: Any) -> HandlerType:
+    """The handler type of an action (ADR 2026-11-22)."""
+    if isinstance(action, DecisionAction):
+        return "decision"
+    if isinstance(action, ModelAction):
+        return "model"
+    return "rule"
+
+
+def handler_type_of(raw: Any) -> HandlerType:
+    """The handler type of a stored spec (JSON data). ``rule`` if unknown."""
+    action = raw.get("action") if isinstance(raw, dict) else None
+    kind = action.get("type") if isinstance(action, dict) else None
+    if kind == "decision":
+        return "decision"
+    if kind == "model":
+        return "model"
+    return "rule"
 
 
 # --------------------------------------------------------- writes and more

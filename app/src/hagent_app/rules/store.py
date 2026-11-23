@@ -146,26 +146,14 @@ class RuleStore:
         author = pipeline.change_author.get()
 
         def run(conn: sqlite3.Connection) -> dict[str, Any]:
-            now = _now()
             with transaction(conn):
                 if guard is not None:
                     guard(conn)
-                row = conn.execute(
-                    "SELECT COALESCE(MAX(position), -1) + 1 FROM rules"
-                    " WHERE agent_id = ? AND deleted_at IS NULL",
-                    (agent_id,),
-                ).fetchone()
-                conn.execute(
-                    "INSERT INTO rules (id, agent_id, position, state,"
-                    " current_version, latest_version, created_at, updated_at)"
-                    " VALUES (?, ?, ?, 'draft', 1, 1, ?, ?)",
-                    (rule_id, agent_id, row[0], now, now),
-                )
-                _add_version(conn, rule_id, 1, text, now)
+                result = _create(conn, agent_id, rule_id, text)
                 pipeline.record(
                     conn, agent_id, reason=f"rule {rule_id}: created", author=author
                 )
-            return {"id": rule_id, "version": 1, "state": "draft", "position": row[0]}
+            return result
 
         return await self._database().run(run)
 
@@ -183,25 +171,17 @@ class RuleStore:
         author = pipeline.change_author.get()
 
         def run(conn: sqlite3.Connection) -> dict[str, Any]:
-            now = _now()
             with transaction(conn):
                 if guard is not None:
                     guard(conn)
-                row = _own(conn, agent_id, item_id)
-                version = int(row["latest_version"]) + 1
-                _add_version(conn, item_id, version, text, now)
-                conn.execute(
-                    "UPDATE rules SET latest_version = ?, current_version = ?,"
-                    " state = 'draft', updated_at = ? WHERE id = ? AND agent_id = ?",
-                    (version, version, now, item_id, agent_id),
-                )
+                result = _update(conn, agent_id, item_id, text)
                 pipeline.record(
                     conn,
                     agent_id,
-                    reason=f"rule {item_id}: new version {version}",
+                    reason=f"rule {item_id}: new version {result['version']}",
                     author=author,
                 )
-            return {"id": item_id, "version": version, "state": "draft"}
+            return result
 
         return await self._database().run(run)
 
@@ -251,36 +231,14 @@ class RuleStore:
             with transaction(conn):
                 if guard is not None:
                     guard(conn)
-                row = _own(conn, agent_id, rule_id)
-                if state == "shadow" and row["state"] != "shadow":
-                    count = conn.execute(
-                        "SELECT COUNT(*) FROM rules WHERE agent_id = ?"
-                        " AND deleted_at IS NULL AND state = 'shadow'",
-                        (agent_id,),
-                    ).fetchone()[0]
-                    if count >= MAX_SHADOW_RULES:
-                        raise StoreError(
-                            "too_many_shadow_rules",
-                            f"an agent can have at most {MAX_SHADOW_RULES}"
-                            " shadow rules; set one to off or active first",
-                        )
-                conn.execute(
-                    "UPDATE rules SET state = ?, updated_at = ?"
-                    " WHERE id = ? AND agent_id = ?",
-                    (state, _now(), rule_id, agent_id),
-                )
+                result = _set_state(conn, agent_id, rule_id, state)
                 pipeline.record(
                     conn,
                     agent_id,
-                    reason=f"rule {rule_id}: {row['state']} -> {state}",
+                    reason=f"rule {rule_id}: {result['previous_state']} -> {state}",
                     author=author,
                 )
-            return {
-                "id": rule_id,
-                "version": row["current_version"],
-                "state": state,
-                "previous_state": row["state"],
-            }
+            return result
 
         return await self._database().run(run)
 
@@ -299,12 +257,7 @@ class RuleStore:
             with transaction(conn):
                 if guard is not None:
                     guard(conn)
-                _own(conn, agent_id, item_id)
-                conn.execute(
-                    "UPDATE rules SET deleted_at = ?, state = 'off', updated_at = ?"
-                    " WHERE id = ? AND agent_id = ?",
-                    (_now(), _now(), item_id, agent_id),
-                )
+                _delete(conn, agent_id, item_id)
                 pipeline.record(
                     conn, agent_id, reason=f"rule {item_id}: deleted", author=author
                 )
@@ -317,29 +270,62 @@ class RuleStore:
 
         def run(conn: sqlite3.Connection) -> list[str]:
             with transaction(conn):
-                current = [
-                    str(r[0])
-                    for r in conn.execute(
-                        "SELECT id FROM rules WHERE agent_id = ?"
-                        " AND deleted_at IS NULL ORDER BY position",
-                        (agent_id,),
-                    )
-                ]
-                if len(rule_ids) != len(set(rule_ids)) or set(rule_ids) != set(current):
-                    raise StoreError(
-                        "invalid_order", "name each of your rules exactly once"
-                    )
-                now = _now()
-                for position, rule_id in enumerate(rule_ids):
-                    conn.execute(
-                        "UPDATE rules SET position = ?, updated_at = ?"
-                        " WHERE id = ? AND agent_id = ?",
-                        (position, now, rule_id, agent_id),
-                    )
+                _reorder(conn, agent_id, rule_ids)
                 pipeline.record(
                     conn, agent_id, reason="handlers reordered", author=author
                 )
             return list(rule_ids)
+
+        return await self._database().run(run)
+
+    async def apply_changes(
+        self,
+        agent_id: str,
+        changes: Sequence[Mapping[str, Any]],
+        *,
+        reason: str,
+        guard: Guard | None = None,
+    ) -> dict[str, Any]:
+        """Apply several handler changes as one pipeline version.
+
+        Each change is a mapping with ``op``:
+
+        - ``add``: ``spec`` (a checked spec) and an optional ``position``
+          (0 is first; default: the end). The new handler is a draft.
+        - ``edit``: ``handler_id`` and ``spec``: a new version, a draft.
+        - ``set_state``: ``handler_id`` and ``state`` (active, shadow, off).
+        - ``remove``: ``handler_id``. Its versions and statistics stay.
+        - ``reorder``: ``handler_ids``, each handler exactly once.
+
+        All changes run in one transaction: if one fails, none applies.
+        The pipeline version holds ``reason`` and the author of
+        ``pipeline.change_author``. Return the version, ``changed`` and one
+        result for each change.
+        """
+        author = pipeline.change_author.get()
+        prepared = [
+            {
+                **dict(c),
+                "_id": uuid.uuid4().hex,
+                "_text": json.dumps(c["spec"], sort_keys=True),
+            }
+            if c.get("op") == "add"
+            else dict(c)
+            for c in changes
+        ]
+
+        def run(conn: sqlite3.Connection) -> dict[str, Any]:
+            with transaction(conn):
+                if guard is not None:
+                    guard(conn)
+                results = [_apply(conn, agent_id, change) for change in prepared]
+                number = pipeline.record(conn, agent_id, reason=reason, author=author)
+                current, _config = pipeline.current(conn, agent_id)
+            return {
+                "version": current,
+                "changed": number is not None,
+                "results": results,
+            }
 
         return await self._database().run(run)
 
@@ -656,6 +642,28 @@ class AgentStateStores:
         result: list[str] = await self._store("rule").reorder(agent_id, rule_ids)
         return result
 
+    async def apply_changes(
+        self, agent_id: str, changes: Sequence[Mapping[str, Any]], *, reason: str
+    ) -> dict[str, Any]:
+        """Apply several handler changes as one pipeline version.
+
+        It sends the ``rules`` change event ``updated`` for each handler that
+        a change names, as ``set_rule_state`` does.
+        """
+        result: dict[str, Any] = await self._store("rule").apply_changes(
+            agent_id, changes, reason=reason
+        )
+        publish = getattr(self.backtests, "publish", None)
+        if publish is not None:
+            for item in result.get("results", []):
+                if "id" in item:
+                    publish(
+                        "updated",
+                        item["id"],
+                        {"agent_id": agent_id, "version": item.get("version")},
+                    )
+        return result
+
     async def rollback_rule(
         self, agent_id: str, rule_id: str, version: int
     ) -> dict[str, Any]:
@@ -729,6 +737,139 @@ def _own(conn: sqlite3.Connection, agent_id: str, rule_id: str) -> sqlite3.Row:
     if row is None:
         raise StoreError("not_owner", "the rule does not belong to the agent")
     return row
+
+
+def _create(
+    conn: sqlite3.Connection, agent_id: str, rule_id: str, text: str
+) -> dict[str, Any]:
+    """Insert a rule with version 1 in the state ``draft``, at the end."""
+    now = _now()
+    row = conn.execute(
+        "SELECT COALESCE(MAX(position), -1) + 1 FROM rules"
+        " WHERE agent_id = ? AND deleted_at IS NULL",
+        (agent_id,),
+    ).fetchone()
+    conn.execute(
+        "INSERT INTO rules (id, agent_id, position, state,"
+        " current_version, latest_version, created_at, updated_at)"
+        " VALUES (?, ?, ?, 'draft', 1, 1, ?, ?)",
+        (rule_id, agent_id, row[0], now, now),
+    )
+    _add_version(conn, rule_id, 1, text, now)
+    return {"id": rule_id, "version": 1, "state": "draft", "position": row[0]}
+
+
+def _update(
+    conn: sqlite3.Connection, agent_id: str, rule_id: str, text: str
+) -> dict[str, Any]:
+    """Add a new version. It becomes current, in the state ``draft``."""
+    now = _now()
+    row = _own(conn, agent_id, rule_id)
+    version = int(row["latest_version"]) + 1
+    _add_version(conn, rule_id, version, text, now)
+    conn.execute(
+        "UPDATE rules SET latest_version = ?, current_version = ?,"
+        " state = 'draft', updated_at = ? WHERE id = ? AND agent_id = ?",
+        (version, version, now, rule_id, agent_id),
+    )
+    return {"id": rule_id, "version": version, "state": "draft"}
+
+
+def _set_state(
+    conn: sqlite3.Connection, agent_id: str, rule_id: str, state: str
+) -> dict[str, Any]:
+    """Set the state. At most ``MAX_SHADOW_RULES`` rules are in shadow."""
+    if state not in RULE_STATES:
+        raise StoreError("invalid_state", "state is active, shadow or off")
+    row = _own(conn, agent_id, rule_id)
+    if state == "shadow" and row["state"] != "shadow":
+        count = conn.execute(
+            "SELECT COUNT(*) FROM rules WHERE agent_id = ?"
+            " AND deleted_at IS NULL AND state = 'shadow'",
+            (agent_id,),
+        ).fetchone()[0]
+        if count >= MAX_SHADOW_RULES:
+            raise StoreError(
+                "too_many_shadow_rules",
+                f"an agent can have at most {MAX_SHADOW_RULES}"
+                " shadow rules; set one to off or active first",
+            )
+    conn.execute(
+        "UPDATE rules SET state = ?, updated_at = ? WHERE id = ? AND agent_id = ?",
+        (state, _now(), rule_id, agent_id),
+    )
+    return {
+        "id": rule_id,
+        "version": row["current_version"],
+        "state": state,
+        "previous_state": row["state"],
+    }
+
+
+def _delete(conn: sqlite3.Connection, agent_id: str, rule_id: str) -> None:
+    """Delete a rule. Its versions and statistics stay for history."""
+    _own(conn, agent_id, rule_id)
+    conn.execute(
+        "UPDATE rules SET deleted_at = ?, state = 'off', updated_at = ?"
+        " WHERE id = ? AND agent_id = ?",
+        (_now(), _now(), rule_id, agent_id),
+    )
+
+
+def _order(conn: sqlite3.Connection, agent_id: str) -> list[str]:
+    return [
+        str(r[0])
+        for r in conn.execute(
+            "SELECT id FROM rules WHERE agent_id = ?"
+            " AND deleted_at IS NULL ORDER BY position",
+            (agent_id,),
+        )
+    ]
+
+
+def _reorder(conn: sqlite3.Connection, agent_id: str, rule_ids: Sequence[str]) -> None:
+    """Set the order. ``rule_ids`` must name each rule of the agent once."""
+    current = _order(conn, agent_id)
+    if len(rule_ids) != len(set(rule_ids)) or set(rule_ids) != set(current):
+        raise StoreError("invalid_order", "name each of your rules exactly once")
+    now = _now()
+    for position, rule_id in enumerate(rule_ids):
+        conn.execute(
+            "UPDATE rules SET position = ?, updated_at = ?"
+            " WHERE id = ? AND agent_id = ?",
+            (position, now, rule_id, agent_id),
+        )
+
+
+def _apply(
+    conn: sqlite3.Connection, agent_id: str, change: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Apply one change of ``RuleStore.apply_changes``."""
+    op = change.get("op")
+    if op == "add":
+        result = _create(conn, agent_id, change["_id"], change["_text"])
+        position = change.get("position")
+        if position is not None:
+            order = [r for r in _order(conn, agent_id) if r != result["id"]]
+            order.insert(min(int(position), len(order)), result["id"])
+            _reorder(conn, agent_id, order)
+            result["position"] = order.index(result["id"])
+        return {"op": op, **result}
+    if op == "edit":
+        text = json.dumps(change["spec"], sort_keys=True)
+        return {"op": op, **_update(conn, agent_id, change["handler_id"], text)}
+    if op == "set_state":
+        return {
+            "op": op,
+            **_set_state(conn, agent_id, change["handler_id"], change["state"]),
+        }
+    if op == "remove":
+        _delete(conn, agent_id, change["handler_id"])
+        return {"op": op, "id": change["handler_id"], "deleted": True}
+    if op == "reorder":
+        _reorder(conn, agent_id, change["handler_ids"])
+        return {"op": op, "handler_ids": list(change["handler_ids"])}
+    raise StoreError("invalid_change", f"unknown change {op!r}")
 
 
 def _add_version(

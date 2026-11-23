@@ -55,7 +55,7 @@ from hagent_app.providers.errors import BudgetExceededError
 from hagent_app.providers.meter import current_invocation
 from hagent_app.router import store as invocations
 from hagent_app.router.models import NO_RULE_SOURCES, InvocationRequest
-from hagent_app.rules.spec import DecisionAction, PythonAction, RuleSpec
+from hagent_app.rules.spec import DecisionAction, ModelAction, PythonAction, RuleSpec
 from hagent_app.settings.model import (
     DEFAULT_RULE_BACKTEST_CASES,
     DEFAULT_RULE_BACKTEST_SECONDS,
@@ -254,7 +254,9 @@ class Backtester:
         config = self.config
         days = min(max(options.days or config.default_days, 1), config.max_days)
         seconds: float | None = None
-        if isinstance(spec.action, DecisionAction):
+        if isinstance(spec.action, (DecisionAction, ModelAction)):
+            # Each matched case can cost one decision request or one model
+            # call (a model-call handler).
             default = config.decision_cases
         elif isinstance(spec.action, PythonAction):
             default, budget = self.script_limits()
