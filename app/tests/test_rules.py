@@ -35,6 +35,7 @@ from hagent_app.tools import ToolContext, ToolExecutor
 from hagent_app.tools.scope import ScopeDeniedError
 from hagent_app.tools.stores import StoreError
 from hagent_app.turns.history import TurnHistory
+from helpers.fake_ha import FakeCommandError
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
 
@@ -249,6 +250,50 @@ async def test_a_template_rule_writes_through_the_executor(env: Env) -> None:
     stats = await env.store.rule_stats(agent.id, rule_id)
     assert stats["versions"][0]["matched"] == 1
     assert stats["versions"][0]["answered"] == 1
+
+
+async def test_a_partial_write_ends_the_handler_chain(env: Env) -> None:
+    """Review fix: a rule that wrote a part of its answer and then failed
+    passes nothing to the next rule; the fallback gets the invocation."""
+    agent = await env.agent(outputs=["input_number.flow", "input_boolean.guest"])
+    two_writes = [
+        {
+            "service": "input_number.set_value",
+            "entity_id": "input_number.flow",
+            "data": {"value": "{{ result }}"},
+        },
+        {"service": "input_boolean.turn_on", "entity_id": "input_boolean.guest"},
+    ]
+    first = await env.rule(
+        agent,
+        name="first",
+        action={"type": "template", "template": "1"},
+        writes=two_writes,
+    )
+    second = await env.rule(
+        agent,
+        name="second",
+        action={"type": "template", "template": "2"},
+        writes=two_writes[:1],
+    )
+    calls: list[Any] = []
+
+    def fail_second(_ha: Any, msg: Any) -> Any:
+        calls.append(msg)
+        if len(calls) == 2:
+            raise FakeCommandError("home_assistant_error", "device offline")
+        return {"context": {"id": f"c{len(calls)}", "parent_id": None, "user_id": None}}
+
+    env.h.ha.handlers["call_service"] = fail_second
+    outcome = await env.invoke(agent)
+    assert not outcome.answered
+    assert outcome.stop
+    assert (outcome.rule_id, outcome.reason) == (first, "rule_error")
+    assert "already wrote input_number.flow" in (outcome.detail or "")
+    # The second rule never ran: two calls only, both of the first rule.
+    assert len(calls) == 2
+    assert [(s.handler_id, s.outcome) for s in outcome.chain] == [(first, "failed")]
+    assert second not in {s.handler_id for s in outcome.chain}
 
 
 async def test_a_write_that_needs_approval_never_reaches_ha(env: Env) -> None:

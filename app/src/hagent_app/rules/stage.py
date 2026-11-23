@@ -198,6 +198,22 @@ class _Declined(Exception):  # noqa: N818 - a rule outcome
     """The rule declined."""
 
 
+class PartialWriteError(RuleFailure):
+    """A write failed after the rule made other writes.
+
+    The handler chain ends at once: the next handler must not write again
+    on top of a part of this answer. The fallback gets the invocation with
+    the names of the writes that the rule made.
+    """
+
+    def __init__(self, written: list[str], error: str) -> None:
+        self.written = list(written)
+        super().__init__(
+            f"{error}; the rule already wrote {', '.join(written)}, so the "
+            "handler chain stopped"
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class _Run:
     """What one rule run uses."""
@@ -285,7 +301,8 @@ class RuleEngine:
                 continue
             outcome = await self._run(rule, spec, run)
             chain.append(_step(outcome))
-            if outcome.answered:
+            if outcome.answered or outcome.stop:
+                # A rule that wrote a part of its answer ends the chain.
                 return replace(outcome, chain=tuple(chain))
             last = outcome
         return replace(last or NO_RULE_MATCHED, chain=tuple(chain))
@@ -346,9 +363,12 @@ class RuleEngine:
             cost = await self._cost(request.invocation_id) - before
             message = getattr(err, "message", None) or str(err)
             code = getattr(err, "code", None)
-            return await self._failed(
+            failed = await self._failed(
                 rule, f"{code}: {message}" if code else message, cost=cost
             )
+            if isinstance(err, PartialWriteError):
+                return replace(failed, stop=True)
+            return failed
         except Exception as err:
             _LOG.exception("rule %s v%d failed", rule.id, rule.version)
             cost = await self._cost(request.invocation_id) - before
@@ -439,27 +459,7 @@ class RuleEngine:
         result = _json_value(result)
 
         variables["result"] = result
-        for write in spec.writes:
-            data = {
-                k: _json_value(await engine.render_value(v, variables))
-                for k, v in write.data.items()
-            }
-            domain, service = write.service.split(".", 1)
-            outcome = await executor.execute(
-                ctx,
-                "ha.call_service",
-                {
-                    "domain": domain,
-                    "service": service,
-                    "target": {"entity_id": [write.entity_id]},
-                    "data": data,
-                },
-            )
-            if not outcome.ok:
-                msg = (
-                    f"write to {write.entity_id}: {outcome.error_code}: {outcome.error}"
-                )
-                raise RuleFailure(msg)
+        await self._writes(spec, run, variables)
 
         if key is not None and spec.cache is not None:
             self._cache[key] = (self._monotonic() + spec.cache.seconds, result)
@@ -467,6 +467,45 @@ class RuleEngine:
             while len(self._cache) > self._max_cache:
                 self._cache.popitem(last=False)
         return _Answer(result)
+
+    async def _writes(
+        self, spec: RuleSpec, run: _Run, variables: dict[str, Any]
+    ) -> None:
+        """Make each write of the rule. Raise ``PartialWriteError`` when a
+        write fails after another write of the rule went through."""
+        engine, ctx, executor = run.engine, run.ctx, run.executor
+        written: list[str] = []
+        for write in spec.writes:
+            try:
+                data = {
+                    k: _json_value(await engine.render_value(v, variables))
+                    for k, v in write.data.items()
+                }
+                domain, service = write.service.split(".", 1)
+                outcome = await executor.execute(
+                    ctx,
+                    "ha.call_service",
+                    {
+                        "domain": domain,
+                        "service": service,
+                        "target": {"entity_id": [write.entity_id]},
+                        "data": data,
+                    },
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as err:
+                if not written:
+                    raise
+                raise PartialWriteError(written, internal_error(err)) from err
+            if not outcome.ok:
+                msg = (
+                    f"write to {write.entity_id}: {outcome.error_code}: {outcome.error}"
+                )
+                if written:
+                    raise PartialWriteError(written, msg)
+                raise RuleFailure(msg)
+            written.append(write.entity_id)
 
     async def _action(
         self, spec: RuleSpec, run: _Run, variables: dict[str, Any]

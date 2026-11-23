@@ -193,7 +193,7 @@ and the built-in copy of the admin agent.
 | Before | After |
 |---|---|
 | `models.decision` | An entry of `guardrails.models`, and the decision model of the pipeline (pipeline version 1). |
-| `models.review` | An entry of `guardrails.models`. Every agent turn uses the fallback model. |
+| `models.review` | An entry of `guardrails.models`. Every agent turn uses the fallback model. The reason of pipeline version 1 names the review model that is no longer used, and the app log names it once on the next start. |
 | `review.enabled` `false` | `wake_up.min_interval_seconds` `null`. |
 | `review.mode` `cron` (any cron) | `wake_up.min_interval_seconds` 86,400. |
 | `review.mode` `flexible` | `wake_up.min_interval_seconds` = `review.max_interval_seconds`. This keeps the old guarantee of one review in each maximum interval. |
@@ -203,7 +203,9 @@ and the built-in copy of the admin agent.
 | reviews on (a live agent) | Also a cron schedule item with `review: true` at the old cadence, owned by the agent: mode `cron` keeps its expression; mode `flexible` gets a cron expression for `review.default_interval_seconds` (whole days: daily at 04:00 or every n days; whole hours under a day: every n hours, for example 21,600 gives `0 */6 * * *`; whole minutes under an hour: every n minutes; other values round to the nearest unit). The migration makes it, so it works without `tools.self`. The agent can change or delete it with the `self` tools. Its review turns get the wake-up note. |
 
 The table `review_next` and the tools `self.get_next_review` and
-`self.set_next_review` are gone. An approval request that holds a patch
+`self.set_next_review` are gone. An agent whose instructions still name one
+of these tools sees it in its tool list, and each call fails with
+`tool_removed` and a text that names `self.create` with `review: true`. An approval request that holds a patch
 with an old field fails its validation when a person accepts it.
 
 ### Minimum wake-up
@@ -962,6 +964,7 @@ Errors of the pipeline routes:
 | 404 | `agent_not_found` | The agent does not exist, or the user deleted it. |
 | 404 | `unknown_version` | The pipeline has no version with this number. |
 | 409 | `missing_rule` | A rule version of the target version does not exist. |
+| 422 | `not_allowed` | The settings of the target version do not pass the guardrails of the current core (for example a decision model that the allowlist no longer holds). |
 
 ### Read the pipeline
 

@@ -211,8 +211,9 @@ write to a definition. No agent can change its own core (ADR 2026-11-22):
 `manage.update_agent` and `manage.delete_agent` refuse the calling agent
 with `core_owned_by_user`. `manage.change_settings` refuses each setting
 that would widen a limit of the calling agent: the installation budget,
-the sandbox ceiling, and the default agent budget when the definition sets
-no budget of its own. An agent therefore cannot widen its own scope,
+the sandbox ceiling, the price overrides (the cost that budgets count),
+the approval settings (who approves held calls), and the default agent
+budget when the definition sets no budget of its own. An agent therefore cannot widen its own scope,
 outputs, store access, budget or other guardrails through any tool. An agent with the `manage` group can still
 change the definitions of other agents. The approval settings decide
 whether such a change waits for a person (section 8).
@@ -416,7 +417,10 @@ A **rollback** makes the content of an older version current again, as a
 new version. Each rule of the target version gets back its order, rule
 version and state, and a deleted rule comes back. A rule that the target
 version does not hold is deleted; its versions and statistics stay, so a
-later rollback can bring it back. The settings come back too.
+later rollback can bring it back. The settings come back too. A rollback
+fails when the settings of the target version do not pass the guardrails
+of the current core, for example a decision model that the allowlist no
+longer holds.
 
 The agent reads, compares and rolls back its pipeline, and changes its
 settings, with the `self` pipeline tools. The user reads, compares and
@@ -760,7 +764,10 @@ The router handles each invocation in this sequence:
 4. It runs the **handler chain**: the active handlers of the pipeline, in
    the order that the agent set (section 7.4). A handler that does not
    match, declines or fails passes the invocation to the next handler. The
-   first handler that answers ends the chain (section 10).
+   first handler that answers ends the chain (section 10). A rule that
+   fails after it made a write also ends the chain: the next handler never
+   writes on top of a part of an answer. The fallback then gets the
+   invocation, and the reason names the writes that the rule made.
 5. If no handler answers, the fallback gets the invocation: the router
    starts an agent turn. The turn receives each handler that declined or
    failed, with its reason, in the caller data (`handlers`). If the router

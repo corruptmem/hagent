@@ -30,6 +30,7 @@ import pytest
 from hagent_app.agents.definition import AgentDefinition, DecisionModelRef
 from hagent_app.agents.pipeline import PipelineConfig
 from hagent_app.agents.store import find_agent, find_version
+from hagent_app.pipeline.component import take_review_model_notice
 from hagent_app.scheduler.cron import cron_trigger
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
@@ -391,3 +392,19 @@ def test_the_old_review_loop_becomes_a_review_schedule(
 def test_invocations_get_the_pipeline_columns(migrated: sqlite3.Connection) -> None:
     columns = {r[1] for r in migrated.execute("PRAGMA table_info(invocations)")}
     assert {"pipeline_version", "handler_chain"} <= columns
+
+
+def test_the_unused_review_model_is_noted(migrated: sqlite3.Connection) -> None:
+    """Review fix: Inspect (pipeline history) and the app log name the review
+    model that the migration stopped using."""
+    reason = migrated.execute(
+        "SELECT reason FROM pipeline_versions WHERE agent_id = ?", ("a" * 32,)
+    ).fetchone()[0]
+    assert "the review model openrouter/x/review is no longer used" in reason
+    entries = take_review_model_notice(migrated)
+    assert {(e["agent_id"], e["model"]) for e in entries} == {
+        ("a" * 32, "openrouter/x/review"),
+        ("b" * 32, "openai/gpt-6-luna"),
+    }
+    # Logged once: the notice is gone after the first start.
+    assert take_review_model_notice(migrated) == []

@@ -59,11 +59,37 @@ SELECT
             'decision_model', json(json_extract(v.definition, '$.models.decision'))
         )
     ),
-    'migration 1300: the rules and the decision model of the definition',
+    CASE
+        WHEN json_extract(v.definition, '$.models.review.model') IS NULL
+            THEN 'migration 1300: the rules and the decision model of the definition'
+        ELSE 'migration 1300: the rules and the decision model of the definition; '
+            || 'the review model '
+            || json_extract(v.definition, '$.models.review.provider') || '/'
+            || json_extract(v.definition, '$.models.review.model')
+            || ' is no longer used: every turn uses the fallback model (models.chat)'
+    END,
     'migration',
     strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')
 FROM agents a
 JOIN agent_versions v ON v.agent_id = a.id AND v.version = a.current_version;
+
+-- A notice for the app log: the live agents whose review model is no
+-- longer used. PipelineComponent logs it once on the next start and
+-- deletes it. The pipeline version 1 reason above keeps it for Inspect.
+INSERT INTO app_info (key, value)
+SELECT
+    'migration_1300_unused_review_models',
+    json_group_array(json_object(
+        'agent_id', a.id,
+        'name', a.name,
+        'model', json_extract(v.definition, '$.models.review.provider') || '/'
+            || json_extract(v.definition, '$.models.review.model')
+    ))
+FROM agents a
+JOIN agent_versions v ON v.agent_id = a.id AND v.version = a.current_version
+WHERE a.deleted_at IS NULL
+    AND json_extract(v.definition, '$.models.review.model') IS NOT NULL
+HAVING COUNT(*) > 0;
 
 -- The old review loop stays as a schedule item that the agent owns: each
 -- live agent with reviews on gets one cron schedule with review: true, so

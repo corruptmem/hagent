@@ -7,6 +7,9 @@ through the ``self`` tools (``tools/pipeline_tools.py``).
 
 from __future__ import annotations
 
+import json
+import logging
+import sqlite3
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
@@ -15,10 +18,13 @@ from hagent_app.agents.store import find_agent
 from hagent_app.http.errors import ApiError, read_json
 from hagent_app.pipeline.service import PipelineService
 from hagent_app.pipeline.store import MAX_REASON, PipelineError
+from hagent_app.storage import transaction
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
     from hagent_app.http.events import ChangeEvents
+
+_LOG = logging.getLogger(__name__)
 
 _ID = "{agent_id:[a-f0-9]{32}}"
 _VERSION = "{version:[0-9]{1,9}}"
@@ -34,6 +40,22 @@ _STATUS = {
 }
 
 
+NOTICE_KEY = "migration_1300_unused_review_models"
+
+
+def take_review_model_notice(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Read and delete the review-model notice of migration 1300."""
+    with transaction(conn):
+        row = conn.execute(
+            "SELECT value FROM app_info WHERE key = ?", (NOTICE_KEY,)
+        ).fetchone()
+        if row is None:
+            return []
+        conn.execute("DELETE FROM app_info WHERE key = ?", (NOTICE_KEY,))
+    data = json.loads(row[0])
+    return [e for e in data if isinstance(e, dict)] if isinstance(data, list) else []
+
+
 class PipelineComponent:
     """Serves the pipeline routes and binds the pipeline service."""
 
@@ -46,9 +68,18 @@ class PipelineComponent:
         self.service.on_change = self._publish
 
     async def start(self, ctx: AppContext) -> None:
-        """Bind the service to the database."""
+        """Bind the service to the database, and log the migration notice."""
         self._ctx = ctx
         self.service.bind(ctx.db)
+        for entry in await ctx.db.run(take_review_model_notice):
+            _LOG.warning(
+                "agent %s (%s): the review model %s is no longer used; every "
+                "turn uses the fallback model (models.chat). Add it to "
+                "guardrails.models if a handler needs it",
+                entry.get("name"),
+                entry.get("agent_id"),
+                entry.get("model"),
+            )
 
     async def stop(self) -> None:
         """Unbind the service."""

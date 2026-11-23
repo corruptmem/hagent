@@ -623,6 +623,21 @@ RULE_CASES = [
         {"tools__self": True},
     ),
     Case("self.diff_pipeline", {"from_version": 0}, "tool_off"),
+    # The removed review tools: a clear error, never a store call. They are
+    # offered only to an agent whose instructions still name them.
+    Case(
+        "self.set_next_review",
+        {"delay_seconds": 3600},
+        "tool_removed",
+        {"tools__self": True, "instructions": "Use self.set_next_review daily."},
+    ),
+    Case(
+        "self.get_next_review",
+        {},
+        "tool_removed",
+        {"tools__self": True, "instructions": "Read self.get_next_review."},
+    ),
+    Case("self.get_next_review", {}, "tool_off", {"tools__self": True}),
     # Task-42: the rule state and the template test of another agent's rule
     # or invocation never reach the store.
     Case(
