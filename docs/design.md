@@ -1712,8 +1712,11 @@ writes. Eviction never removes:
 
 If the files that eviction may remove are not enough, it removes nothing
 and the write fails with `workspace_quota` or `workspace_entries`. A
-write that evicted files lists them in `evicted` (at most 50 paths) and
-`evicted_count`, so the agent learns what went. A result file tells the
+write that evicted files lists them in `evicted` (at most 50 paths, each
+cut to 200 characters) and `evicted_count`, so the agent learns what
+went. If the write fails after the eviction (for example, the disk is
+full), the error message names the evicted files too, and the app updates
+the use index and the listeners. A result file tells the
 model the same in its header. Eviction also removes a folder that it
 leaves empty, but never a folder of the write or a pinned folder.
 
@@ -1723,14 +1726,26 @@ files. Eviction walks the workspace with the same descriptor chain as the
 other operations and follows no symlink. It removes a symlink itself,
 never its target. It skips entries on another file system. Before each
 removal, it opens the folders again with `O_NOFOLLOW` and checks that the
-entry is still the same inode. The walk stops after twice the entry limit:
-a larger workspace cannot be planned, so the write fails as with `off`.
+entry is still the same inode. The walk stops after twice the entry limit.
+A folder that the walk cannot read also stops it. An incomplete walk
+cannot be planned, so the write fails as with `off`, and the use index
+keeps its records.
 
-A sandbox run that passes the quota or the entry limit still stops
-(section 19.1). Then, still under the lock, the app evicts files until the
-workspace is back under both limits. The files that the run made or
-changed go only after every other file. The run result lists the evicted
-paths.
+Sandbox runs (section 19.1):
+
+- After each run, the app records every new or changed file of the run as
+  used now. Sandbox code can give fresh files old times (`tar -x`,
+  `unzip`, `cp -p`, `rsync -a`, `touch -d`), so the file times alone would
+  make them look old.
+- A run that passes the quota or the entry limit still stops. Then, still
+  under the lock, the app evicts files until the workspace is back under
+  both limits. When the quota watch stopped the run, the files of that
+  run go first, so one runaway run cannot empty the workspace. When the
+  run ended over a limit for another reason, its files go only after
+  every other file. The run result lists the evicted paths.
+- A run that starts in a workspace that is over a limit already (for
+  example after a person lowered the quota) first evicts files until it
+  has room.
 
 **Last use: rule and limits.** The app records its own reads and writes:
 `workspace.read`, `workspace.save_to_store`, previews, downloads, copies
@@ -1742,16 +1757,28 @@ apply:
   the atime. The last use of such a file can be up to 24 hours too old.
 - A file system mounted with `noatime` gives no read times at all. Then
   only a sandbox write (mtime) counts.
-- The app saves the use index after each write, and at most every 30
-  seconds after reads. A crash can lose the read times of those seconds.
+- The app saves the use index at most every 30 seconds after reads and
+  writes, and at stop. A crash can lose the use times of those seconds.
+  A pin, an unpin, a delete and a clear save it at once and sync the file
+  and its folder to disk, so that a pin survives a power loss.
+- A use index file that does not parse moves aside to
+  `<agent ID>.json.corrupt-<time>`, with a warning in the log. Its pins
+  stay in that file for a person to restore. A file that the app cannot
+  read stays as it is: the app does not save the index until the next
+  start.
 - The index keeps at most one record for each entry that the workspace can
   hold. A delete, a clear and an eviction remove the records and pins of
-  the paths that go. An eviction walk also drops records of paths that no
-  longer exist. The app deletes the index with the agent.
+  the paths that go. A complete eviction walk also drops the records and
+  the pins of paths that no longer exist, for example after sandbox code
+  renamed or deleted them. The app deletes the index with the agent,
+  without a read of it. At start, it removes the temporary files of saves
+  that a crash cut.
 
 The tools `workspace.pin` and `workspace.unpin` change the pin list. A pin
 needs an existing path. The management UI shows the last use and the
-pinned state of each entry, and can pin and unpin.
+pinned state of each entry, and can pin and unpin. The base prompt of an
+agent with the workspace tool group has one line that names the eviction
+rule, `keep/` and the pins.
 
 A killed write can leave a temporary file. Temporary files do not count.
 The next write removes them under the lock, and the app removes all of

@@ -983,10 +983,16 @@ the entry limit first removes the least recently used files until it
 fits. It never removes the file of the write, the source of a copy, a
 pinned path, the result folder of the current turn, or anything outside
 the workspace. If that is not enough, it removes nothing and the write
-fails. A result that evicted files has `evicted` (at most 50 paths) and
-`evicted_count`. After a sandbox run that passed a limit, the app evicts
-files until the workspace fits again; the run's own new and changed files
-go last, and the run result has `evicted` and `evicted_count` too.
+fails. A result that evicted files has `evicted` (at most 50 paths, each
+cut to 200 characters) and `evicted_count`. If the call fails after an
+eviction, the error message names the evicted files.
+
+Around sandbox runs: the app records the new and changed files of each
+run as used now, also when the code gave them old times. After a run that
+passed a limit, the app evicts files until the workspace fits again. When
+the quota watch stopped the run, the files of that run go first; else they
+go last. A run that starts over a limit evicts files first. The run result
+has `evicted` and `evicted_count` too.
 
 ### Pin a path
 
@@ -995,15 +1001,18 @@ go last, and the run result has `evicted` and `evicted_count` too.
 of the path. Both return the pin list:
 
 ```json
-{"pinned": "data/kitchen.csv", "changed": true, "pins": ["data/kitchen.csv"]}
+{"pinned": "data/kitchen.csv", "changed": true, "by": "pin",
+ "pins": ["data/kitchen.csv"]}
 ```
 
-The delete returns `unpinned` in place of `pinned`. A pin needs an
+The delete returns `unpinned`, `changed` and `pins`. A pin needs an
 existing path: `404` with `not_found` otherwise. A path under `keep/` is
 pinned already: the put returns `"by": "keep"` and changes nothing, and
 the delete returns `400` with `workspace_path`. More than 100 pins give
 `400` with `too_many_pins`. A path that is not permitted or passes through
-a symlink gives `400` with `workspace_path`.
+a symlink gives `400` with `workspace_path`. The app drops the pin of a
+path that sandbox code renamed or deleted, at the next complete eviction
+walk.
 
 ### List the workspace
 
@@ -1461,8 +1470,9 @@ so `limit_hint` is only a hint.
 
 After a run that passes the quota or the entry limit, the run still
 stops. With `workspace.eviction` `lru`, the app then evicts the least
-recently used files until the workspace fits again. The files that the run
-made or changed go last. The result then has `evicted` (at most 50 paths)
+recently used files until the workspace fits again. When the quota watch
+stopped the run, the files that the run made or changed go first;
+otherwise they go last. The result then has `evicted` (at most 50 paths)
 and `evicted_count`, and `notes` says so. `changed` still lists the
 changes of the run itself, and `used_bytes` is the use after the
 eviction. With eviction `off`, or when eviction cannot free enough, the

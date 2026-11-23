@@ -484,6 +484,8 @@ def _scopes(definition: AgentDefinition) -> str:
         if tools.ha.services:
             line += " Extra services: " + ", ".join(tools.ha.services) + "."
         lines.append(line)
+    if tools.workspace:
+        lines.append(_workspace_line(definition.workspace.eviction))
     if definition.outputs:
         lines.append("Outputs: " + ", ".join(definition.outputs) + ".")
     if definition.inputs.entities or definition.inputs.devices:
@@ -491,6 +493,19 @@ def _scopes(definition: AgentDefinition) -> str:
     result = definition.result
     lines.append(f"Result type: {result.type}.")
     return "\n".join(lines)
+
+
+def _workspace_line(eviction: str) -> str:
+    """The workspace rule of the agent: eviction, keep/ and pins (task-50)."""
+    if eviction == "lru":
+        return (
+            "Workspace: when it is full, a write deletes the least recently "
+            "used files and lists them in 'evicted'. Files under keep/ and "
+            "paths pinned with workspace.pin are never deleted."
+        )
+    return (
+        "Workspace: when it is full, a write fails; delete files with workspace.delete."
+    )
 
 
 def _identity(item: Mapping[str, Any]) -> dict[str, Any]:

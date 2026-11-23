@@ -19,8 +19,10 @@ Terms:
   cannot reach it. It holds the last app use of each path and the pin list.
   It keeps at most one record for each entry that the workspace can hold.
   A delete, a clear and an eviction remove the records of the files that
-  go. The app saves it after each write and at most every
-  ``SAVE_SECONDS`` after reads, so a crash can lose a few read times.
+  go; a complete eviction walk also drops records and pins of paths that
+  no longer exist. Reads and writes save it at most every
+  ``SAVE_SECONDS``, so a crash can lose a few use times. A pin change, a
+  delete and a clear save it at once and sync it to disk.
 - **Pinned**: a path that eviction never removes. The folder ``keep/`` at
   the top of the workspace is always pinned. The agent and a person can
   pin other files and folders (the pin list). A pinned folder pins its
@@ -31,7 +33,9 @@ Terms:
   other write runs at the same time. It never removes the file of the
   write, the source of a copy, a pinned path or anything under
   ``keep/``. If the files that it may remove are not enough, it removes
-  nothing and the write fails.
+  nothing and the write fails. After a sandbox run, the run's new and
+  changed files count as used now; after a run that the quota watch
+  stopped, they go first (``Guard.late_first``).
 """
 
 from __future__ import annotations
@@ -58,7 +62,9 @@ EVICTION_MODES = ("lru", "off")
 MAX_PINS = 100
 # The most evicted paths that one result lists by name.
 MAX_REPORTED = 50
-# Reads save the use index at most this often.
+# The most characters of one evicted path in a result or a message.
+MAX_NAME_CHARS = 200
+# Reads and writes save the use index at most this often.
 SAVE_SECONDS = 30.0
 INDEX_DIR = "workspace-index"
 _INDEX_VERSION = 1
@@ -82,6 +88,12 @@ class UseIndex:
     Only the event loop changes it, so it needs no thread lock. A worker
     thread gets a copy (``snapshot``). Keys are workspace paths that passed
     ``check_path``, so they are always valid UTF-8 text.
+
+    The file loads in a worker thread on the first ``load``. A file that
+    does not parse moves aside to ``<name>.corrupt-<time>`` with a warning,
+    so its pins stay on disk for a person to restore. A file that cannot be
+    read (other than missing) makes the index read-only for this run of
+    the app: it never overwrites that file.
     """
 
     def __init__(self, file: Path | None = None, max_records: int = 10_000) -> None:
@@ -90,23 +102,32 @@ class UseIndex:
         self._used: dict[str, float] = {}
         self._pins: list[str] = []
         self._dirty = False
+        self._durable = False
         self._saved_at = 0.0
+        self._loaded = file is None
+        self._read_only = False
         # One save at a time, so an older copy never replaces a newer one.
         self.save_lock = asyncio.Lock()
-        if file is not None:
-            self._load(file)
+        self._load_lock = asyncio.Lock()
 
     # ------------------------------------------------------------ storage
 
-    def _load(self, file: Path) -> None:
-        try:
-            raw = json.loads(file.read_text(encoding="utf-8"))
-        except FileNotFoundError:
+    async def load(self) -> None:
+        """Read the file once, in a worker thread."""
+        if self._loaded:
             return
-        except (OSError, ValueError) as err:
-            _LOG.warning("cannot read the workspace use index %s: %s", file, err)
+        async with self._load_lock:
+            if not self._loaded:
+                await asyncio.to_thread(self.load_sync)
+
+    def load_sync(self) -> None:
+        """Read the file once (``load`` runs it in a worker thread)."""
+        if self._loaded or self.file is None:
+            self._loaded = True
             return
-        if not isinstance(raw, dict) or raw.get("version") != _INDEX_VERSION:
+        self._loaded = True
+        raw = self._read(self.file)
+        if raw is None:
             return
         now = time.time()
         used = raw.get("used")
@@ -116,8 +137,52 @@ class UseIndex:
                     self._used[key] = min(float(value), now)
         pins = raw.get("pins")
         if isinstance(pins, list):
-            self._pins = [p for p in pins if isinstance(p, str)][:MAX_PINS]
+            kept = [p for p in pins if isinstance(p, str)]
+            if len(kept) != len(pins) or len(kept) > MAX_PINS:
+                _LOG.warning(
+                    "the workspace use index %s has %d pins that are not valid "
+                    "or above the limit; the app keeps %d",
+                    self.file,
+                    len(pins) - min(len(kept), MAX_PINS),
+                    min(len(kept), MAX_PINS),
+                )
+            self._pins = kept[:MAX_PINS]
         self._trim()
+
+    def _read(self, file: Path) -> dict[str, Any] | None:
+        try:
+            text = file.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError) as err:
+            self._read_only = True
+            _LOG.warning(
+                "cannot read the workspace use index %s (%s); the app does not "
+                "change it until the next start",
+                file,
+                err,
+            )
+            return None
+        try:
+            raw = json.loads(text)
+        except ValueError:
+            raw = None
+        if isinstance(raw, dict) and raw.get("version") == _INDEX_VERSION:
+            return raw
+        aside = file.with_name(f"{file.name}.corrupt-{int(time.time())}")
+        try:
+            file.replace(aside)
+        except OSError as err:
+            self._read_only = True
+            _LOG.warning("cannot move the broken use index %s: %s", file, err)
+        else:
+            _LOG.warning(
+                "the workspace use index %s is not valid; it moved to %s and the "
+                "app starts a new one (pins may need to be set again)",
+                file,
+                aside.name,
+            )
+        return None
 
     def data(self) -> dict[str, Any]:
         """The JSON form of the index."""
@@ -127,9 +192,13 @@ class UseIndex:
             "pins": list(self._pins),
         }
 
-    def save_sync(self, data: dict[str, Any]) -> None:
-        """Write ``data`` to the file: a new file, then an atomic replace."""
-        if self.file is None:
+    def save_sync(self, data: dict[str, Any], *, durable: bool = False) -> None:
+        """Write ``data`` to the file: a new file, then an atomic replace.
+
+        With ``durable``, the file and its folder are synced to disk, so a
+        pin change survives a power loss.
+        """
+        if self.file is None or self._read_only:
             return
         self.file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         temp = self.file.with_name(f".{self.file.name}.{secrets.token_hex(4)}")
@@ -141,34 +210,43 @@ class UseIndex:
             )
             with os.fdopen(fd, "w", encoding="utf-8") as out:
                 json.dump(data, out, separators=(",", ":"))
+                if durable:
+                    out.flush()
+                    os.fsync(out.fileno())
             temp.replace(self.file)
         except BaseException:
             with contextlib.suppress(OSError):
                 temp.unlink()
             raise
+        if durable:
+            dir_fd = os.open(self.file.parent, _DIR_FLAGS)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
 
-    def take_save(self, *, force: bool) -> dict[str, Any] | None:
-        """The data to save now, or ``None``.
+    def take_save(self, *, force: bool) -> tuple[dict[str, Any], bool] | None:
+        """The data to save now and whether to sync it, or ``None``.
 
-        Without ``force``, the index saves at most every ``SAVE_SECONDS``.
+        A pin change, a delete and a clear ask for a synced save at once.
+        Other changes save at most every ``SAVE_SECONDS``, unless ``force``.
         """
-        if not self._dirty or self.file is None:
+        if not self._dirty or self.file is None or self._read_only:
             return None
         now = time.monotonic()
-        if not force and now - self._saved_at < SAVE_SECONDS:
+        durable = self._durable
+        if not force and not durable and now - self._saved_at < SAVE_SECONDS:
             return None
         self._dirty = False
+        self._durable = False
         self._saved_at = now
-        return self.data()
+        return self.data(), durable
 
-    def remove_file(self) -> None:
-        """Delete the file (the agent was deleted)."""
-        self._used.clear()
-        self._pins.clear()
-        self._dirty = False
-        if self.file is not None:
-            with contextlib.suppress(FileNotFoundError):
-                self.file.unlink()
+    @staticmethod
+    def remove_file_sync(file: Path) -> None:
+        """Delete the file of a deleted agent without reading it."""
+        with contextlib.suppress(FileNotFoundError):
+            file.unlink()
 
     # ------------------------------------------------------------ records
 
@@ -192,15 +270,26 @@ class UseIndex:
         """The last app use of ``path``, or ``None``."""
         return self._used.get(path)
 
-    def forget(self, paths: Iterable[str]) -> None:
-        """Remove the records and pins of deleted paths and their content."""
+    def forget(self, paths: Iterable[str], *, folder: bool = False) -> None:
+        """Remove the records and pins of deleted paths.
+
+        Files go by exact match. With ``folder``, the content of each path
+        goes too (a prefix match over the records).
+        """
         gone = set(paths)
         if not gone:
             return
-        folders = tuple(p + "/" for p in gone)
-        for key in [k for k in self._used if k in gone or k.startswith(folders)]:
-            del self._used[key]
-        self._pins = [p for p in self._pins if not (p in gone or p.startswith(folders))]
+        for path in gone:
+            self._used.pop(path, None)
+        if folder:
+            prefixes = tuple(p + "/" for p in gone)
+            for key in [k for k in self._used if k.startswith(prefixes)]:
+                del self._used[key]
+            self._pins = [
+                p for p in self._pins if not (p in gone or p.startswith(prefixes))
+            ]
+        else:
+            self._pins = [p for p in self._pins if p not in gone]
         self._dirty = True
 
     def clear(self) -> None:
@@ -208,14 +297,28 @@ class UseIndex:
         self._used.clear()
         self._pins.clear()
         self._dirty = True
+        self._durable = True
 
     def keep_only(self, present: set[str]) -> None:
-        """Drop the records of paths that a complete walk did not find."""
+        """Drop the records and pins of paths that a complete walk did not
+        find (sandbox code renamed or deleted them)."""
         stale = [k for k in self._used if k not in present]
         for key in stale:
             del self._used[key]
-        if stale:
+        pins = [p for p in self._pins if p in present]
+        if len(pins) != len(self._pins):
+            _LOG.info(
+                "dropped %d workspace pins of paths that no longer exist",
+                len(self._pins) - len(pins),
+            )
+            self._pins = pins
+            self._durable = True
+        if stale or self._durable:
             self._dirty = True
+
+    def mark_durable(self) -> None:
+        """Ask the next save to run at once and sync to disk."""
+        self._durable = True
 
     def snapshot(self) -> dict[str, float]:
         """A copy of the records for a worker thread."""
@@ -237,6 +340,7 @@ class UseIndex:
             raise ValueError(msg)
         self._pins.append(path)
         self._dirty = True
+        self._durable = True
         return True
 
     def unpin(self, path: str) -> bool:
@@ -245,6 +349,7 @@ class UseIndex:
             return False
         self._pins.remove(path)
         self._dirty = True
+        self._durable = True
         return True
 
     def pinned_by(self, path: str) -> str | None:
@@ -309,6 +414,9 @@ class Guard:
     pins: tuple[str, ...] = ()
     records: dict[str, float] | None = None
     late: frozenset[str] = frozenset()
+    # True after a run that the quota watch stopped: the run's files go
+    # first, so one runaway run cannot empty the workspace.
+    late_first: bool = False
 
     def protects(self, text: str) -> bool:
         """True if eviction must not remove the file ``text``."""
@@ -342,24 +450,28 @@ def last_use(info: os.stat_result, record: float | None, now: float) -> float:
     return min(max(times), now)
 
 
-def plan(
+def plan(  # noqa: PLR0913 - keyword-only options
     survey: Survey,
     *,
     need_bytes: int,
     need_entries: int,
     quota: int,
     max_entries: int,
+    late_first: bool = False,
 ) -> list[Candidate] | None:
     """The files to remove so that the change fits, oldest use first.
 
     ``need_bytes`` and ``need_entries`` are what the change adds. Files of
-    the last run come last. Return ``[]`` if it fits already, and ``None``
-    if the candidates are not enough.
+    the last run come last, or first with ``late_first``. Return ``[]`` if
+    it fits already, and ``None`` if the candidates are not enough.
     """
     used = survey.used + need_bytes
     entries = survey.entries + need_entries
     chosen: list[Candidate] = []
-    order = sorted(survey.candidates, key=lambda c: (c.late, c.last_use, c.text))
+    order = sorted(
+        survey.candidates,
+        key=lambda c: (c.late != late_first, c.last_use, c.text),
+    )
     for candidate in order:
         if used <= quota and entries <= max_entries:
             break
@@ -426,9 +538,16 @@ def remove(
             os.close(fd)
 
 
+def short(name: str) -> str:
+    """A path for a result or a message: at most ``MAX_NAME_CHARS``."""
+    if len(name) <= MAX_NAME_CHARS:
+        return name
+    return name[: MAX_NAME_CHARS - 3] + "..."
+
+
 def report(evicted: list[str]) -> dict[str, Any]:
     """The eviction part of a result: the paths, at most ``MAX_REPORTED``."""
     return {
-        "evicted": evicted[:MAX_REPORTED],
+        "evicted": [short(p) for p in evicted[:MAX_REPORTED]],
         "evicted_count": len(evicted),
     }

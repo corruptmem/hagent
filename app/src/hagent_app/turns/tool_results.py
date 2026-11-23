@@ -77,6 +77,7 @@ from pydantic_ai_harness.tool_output_limits import (
 from hagent_app.agents.models import Agent
 from hagent_app.providers.meter import current_purpose
 from hagent_app.workspace.files import AgentWorkspace, WorkspaceError
+from hagent_app.workspace.usage import report
 
 __all__ = [
     "RESULT_DIR",
@@ -673,7 +674,15 @@ class ResultReducer:
                 path, data, protect=[f"{RESULT_DIR}/{self.turn_id}"]
             )
         except WorkspaceError as err:
-            return _Written(None, len(data), f"{err.code}: {err.message}", pruned)
+            gone = report(list(err.evicted))
+            return _Written(
+                None,
+                len(data),
+                f"{err.code}: {err.message}",
+                pruned,
+                gone["evicted"],
+                gone["evicted_count"],
+            )
         except OSError as err:
             return _Written(None, len(data), f"workspace_error: {err.strerror}", pruned)
         return _Written(

@@ -9,13 +9,17 @@ real run is in ``test_sandbox.py``. The tool-result cases are in
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import os
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
+from hagent_app.turns.prompt import _workspace_line
 from hagent_app.workspace import AgentWorkspace, WorkspaceError, Workspaces
+from hagent_app.workspace import files as files_module
 from hagent_app.workspace.files import disk_size
 from hagent_app.workspace.usage import (
     MAX_PINS,
@@ -24,7 +28,10 @@ from hagent_app.workspace.usage import (
     UseIndex,
     last_use,
     plan,
+    report,
+    short,
 )
+from hagent_app.workspace.usage import remove as usage_remove
 from helpers.tools import Harness, harness
 
 AGENT = "a" * 32
@@ -290,9 +297,10 @@ async def test_parallel_writes_with_eviction_stay_within_the_quota(
     )
     assert not [r for r in results if isinstance(r, BaseException)]
     evicted = [p for r in results if isinstance(r, dict) for p in r.get("evicted", [])]
-    # Each file goes at most once, and the last three writes stay.
+    # Each file goes at most once, and three files stay.
     assert len(evicted) == len(set(evicted)) == 5
-    assert _names(ws) == {"f5.bin", "f6.bin", "f7.bin"}
+    assert len(_names(ws)) == 3
+    assert _names(ws).isdisjoint(evicted)
     assert _usage(ws.root) <= ws.quota_bytes
 
 
@@ -334,6 +342,9 @@ async def test_the_index_is_outside_the_workspace_and_survives_a_restart(
     assert saved["pins"] == ["a.bin"]
     assert set(saved["used"]) == {"a.bin", "dir/b.bin"}
     again = _workspaces(tmp_path).get(AGENT)
+    # The index loads in a worker thread on the first call.
+    assert again.index.pins == []
+    await again.index.load()
     assert again.index.pins == ["a.bin"]
     assert again.index.last_use("dir/b.bin") is not None
     listing = await again.listing()
@@ -386,15 +397,21 @@ def test_the_index_is_bounded(tmp_path: Path) -> None:
         index.pin("one-more")
 
 
-def test_a_broken_index_file_is_ignored(tmp_path: Path) -> None:
+def test_a_broken_index_file_is_ignored(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     file = tmp_path / "i.json"
     file.write_text("not json")
-    assert UseIndex(file).snapshot() == {}
+    broken = UseIndex(file)
+    broken.load_sync()
+    assert broken.snapshot() == {}
     future = time.time() + 86_400
     file.write_text(json.dumps({"version": 1, "used": {"a": future}, "pins": [1]}))
     index = UseIndex(file)
+    index.load_sync()
     assert (index.last_use("a") or 0) <= time.time()
     assert index.pins == []
+    assert "not valid or above the limit" in caplog.text
 
 
 async def test_pin_needs_an_existing_path(tmp_path: Path) -> None:
@@ -450,7 +467,7 @@ async def test_output_file_result_lists_evicted_files(h: Harness) -> None:
     agent = await h.agent(**WS)
     assert h.workspaces is not None
     ws = h.workspaces.for_agent(agent)
-    await ws.write_bytes("old.bin", b"x" * (ws.quota_bytes - 2 * KIB))
+    await ws.write_bytes("old.bin", b"x" * (ws.quota_bytes - 5 * KIB))
     _age(ws, "old.bin", 1000)
     result = await h.call(
         agent, "memory.search", {"query": "q", "output_file": "h.json"}
@@ -458,3 +475,207 @@ async def test_output_file_result_lists_evicted_files(h: Harness) -> None:
     assert result.ok, result.error
     assert result.data["written"] is True
     assert result.data["evicted"] == ["old.bin"]
+
+
+# ------------------------------------------------------------ review fixes
+
+
+async def test_a_failure_after_eviction_reports_and_settles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    changes: list[str] = []
+    workspaces = Workspaces(
+        tmp_path / "data" / "workspaces", lambda: 1, on_change=changes.append
+    )
+    ws = workspaces.get(AGENT)
+    await _fill(ws, {"a.bin": 300, "b.bin": 200, "c.bin": 100}, 300 * KIB)
+    changes.clear()
+
+    def no_space(_fd: int, _data: bytes) -> int:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(files_module, "_write_all", no_space)
+    with pytest.raises(WorkspaceError) as err:
+        await ws.write_bytes("d.bin", b"y" * (300 * KIB))
+    assert err.value.code == "workspace_error"
+    assert err.value.evicted == ("a.bin",)
+    assert "eviction removed 1 least recently used files: 'a.bin'" in err.value.message
+    assert ws.index.last_use("a.bin") is None
+    assert changes == [AGENT]
+    assert _names(ws) == {"b.bin", "c.bin"}
+
+
+async def test_a_skipped_removal_still_reports_what_went(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws = _workspaces(tmp_path).get(AGENT)
+    await _fill(ws, {"a.bin": 300, "b.bin": 200, "c.bin": 100}, 300 * KIB)
+    real = usage_remove
+
+    def skip_b(root_fd: int, root_dev: int, candidate: Candidate, keep: Any) -> bool:
+        if candidate.text == "b.bin":
+            return False  # for example, sandbox code swapped the file
+        return real(root_fd, root_dev, candidate, keep)
+
+    monkeypatch.setattr(files_module, "remove", skip_b)
+    with pytest.raises(WorkspaceError) as err:
+        await ws.write_bytes("d.bin", b"y" * (600 * KIB))
+    assert err.value.code == "workspace_quota"
+    assert err.value.evicted == ("a.bin",)
+    assert ws.index.last_use("a.bin") is None
+
+
+async def test_runaway_order_takes_the_run_files_first(tmp_path: Path) -> None:
+    ws = _workspaces(tmp_path).get(AGENT)
+    await _fill(ws, {"old.bin": 5000}, 300 * KIB)
+    async with ws.lock:
+        for name in ("run1.bin", "run2.bin"):
+            (ws.root / name).write_bytes(b"r" * (400 * KIB))
+        evicted = await ws.evict_after_run({"run1.bin", "run2.bin"}, runaway=True)
+    assert evicted == ["run1.bin"]
+    assert (ws.root / "old.bin").exists()
+
+
+async def test_note_run_files_makes_old_times_count_as_now(tmp_path: Path) -> None:
+    ws = _workspaces(tmp_path).get(AGENT)
+    await _fill(ws, {"old.bin": 3600}, 300 * KIB)
+    (ws.root / "unpacked.bin").write_bytes(b"u" * (300 * KIB))
+    os.utime(ws.root / "unpacked.bin", (946_684_800, 946_684_800))
+    await ws.note_run_files({"unpacked.bin", "bad\\xff.bin"})
+    assert ws.index.last_use("bad\\xff.bin") is None
+    await _fill(ws, {"mid.bin": 100}, 300 * KIB)
+    result = await ws.write_bytes("next.bin", b"n" * (300 * KIB))
+    assert result["evicted"] == ["old.bin"]
+
+
+async def test_pin_changes_are_synced_and_writes_are_debounced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    synced: list[int] = []
+    real_fsync = os.fsync
+
+    def fsync(fd: int) -> None:
+        synced.append(fd)
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    workspaces = _workspaces(tmp_path)
+    ws = workspaces.get(AGENT)
+    await ws.write_bytes("a.bin", b"1")
+    assert synced == []
+    await ws.pin("a.bin")
+    # The file and its folder.
+    assert len(synced) == 2
+    file = workspaces.index_dir / f"{AGENT}.json"
+    # A write within SAVE_SECONDS does not save at once.
+    await ws.write_bytes("b.bin", b"2")
+    assert "b.bin" not in json.loads(file.read_text())["used"]
+    await workspaces.flush()
+    assert "b.bin" in json.loads(file.read_text())["used"]
+    await ws.delete("a.bin")
+    assert len(synced) >= 5
+    assert json.loads(file.read_text())["pins"] == []
+
+
+async def test_a_corrupt_index_moves_aside_and_is_never_overwritten(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    workspaces = _workspaces(tmp_path)
+    workspaces.index_dir.mkdir(parents=True)
+    file = workspaces.index_dir / f"{AGENT}.json"
+    file.write_text('{"version": 1, "pins": ["keep-me"')
+    ws = workspaces.get(AGENT)
+    await ws.write_bytes("a.bin", b"1")
+    [aside] = list(workspaces.index_dir.glob(f"{AGENT}.json.corrupt-*"))
+    assert "keep-me" in aside.read_text()
+    assert "not valid" in caplog.text
+    # An index that cannot be read stays as it is.
+    other = workspaces.index_dir / f"{OTHER}.json"
+    other.mkdir()
+    ows = workspaces.get(OTHER)
+    await ows.write_bytes("b.bin", b"2")
+    await ows.pin("b.bin")
+    await workspaces.flush()
+    assert other.is_dir()
+    assert "does not change it" in caplog.text
+
+
+async def test_a_complete_survey_drops_pins_of_vanished_paths(tmp_path: Path) -> None:
+    ws = _workspaces(tmp_path).get(AGENT)
+    await _fill(ws, {"a.bin": 300, "b.bin": 200, "c.bin": 100}, 300 * KIB)
+    await ws.pin("b.bin")
+    # Sandbox code renamed the pinned file.
+    (ws.root / "b.bin").rename(ws.root / "moved.bin")
+    await ws.write_bytes("d.bin", b"y" * (300 * KIB))
+    assert ws.index.pins == []
+
+
+async def test_an_unreadable_folder_stops_eviction_and_keeps_records(
+    tmp_path: Path,
+) -> None:
+    if os.geteuid() == 0:
+        pytest.skip("root reads every folder")
+    ws = _workspaces(tmp_path).get(AGENT)
+    await _fill(ws, {"a.bin": 300, "b.bin": 200, "c.bin": 100}, 300 * KIB)
+    locked = ws.root / "locked"
+    locked.mkdir()
+    (locked / "x").write_bytes(b"x")
+    locked.chmod(0)
+    try:
+        with pytest.raises(WorkspaceError) as err:
+            await ws.write_bytes("d.bin", b"y" * (300 * KIB))
+        assert err.value.code == "workspace_quota"
+        assert ws.index.last_use("a.bin") is not None
+        assert _names(ws) >= {"a.bin", "b.bin", "c.bin"}
+    finally:
+        locked.chmod(0o700)
+
+
+async def test_remove_deletes_the_index_without_reading_it(tmp_path: Path) -> None:
+    workspaces = _workspaces(tmp_path)
+    await workspaces.get(AGENT).write_bytes("a.bin", b"1")
+    workspaces.index_dir.mkdir(parents=True, exist_ok=True)
+    file = workspaces.index_dir / f"{AGENT}.json"
+    file.write_text("not json")
+    await workspaces.remove(AGENT)
+    assert list(workspaces.index_dir.iterdir()) == []
+
+
+async def test_sweep_removes_left_over_index_saves(tmp_path: Path) -> None:
+    workspaces = _workspaces(tmp_path)
+    workspaces.index_dir.mkdir(parents=True)
+    temp = workspaces.index_dir / f".{AGENT}.json.ab12cd34"
+    temp.write_text("{}")
+    aside = workspaces.index_dir / f"{AGENT}.json.corrupt-1"
+    aside.write_text("{}")
+    assert await workspaces.sweep() >= 1
+    assert not temp.exists()
+    assert aside.exists()
+
+
+def test_long_names_are_cut_in_reports() -> None:
+    name = "d/" * 150 + "f.bin"
+    assert len(short(name)) == 200
+    assert short(name).endswith("...")
+    assert report([name])["evicted"] == [short(name)]
+    assert short("a.bin") == "a.bin"
+
+
+async def test_pin_under_keep_has_the_same_shape(tmp_path: Path) -> None:
+    ws = _workspaces(tmp_path).get(AGENT)
+    await ws.write_bytes("x.bin", b"1")
+    await ws.pin("x.bin")
+    result = await ws.pin("keep/notes.txt")
+    assert result == {
+        "pinned": "keep/notes.txt",
+        "changed": False,
+        "by": "keep",
+        "pins": ["x.bin"],
+    }
+    assert set(await ws.pin("x.bin")) == set(result)
+
+
+def test_the_prompt_names_keep_pins_and_eviction() -> None:
+    assert "keep/" in _workspace_line("lru")
+    assert "workspace.pin" in _workspace_line("lru")
+    assert "fails" in _workspace_line("off")

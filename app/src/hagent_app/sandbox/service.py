@@ -697,7 +697,7 @@ class Sandbox:
                     raise SandboxUnavailableError(msg)
                 uid = await self._uids.uid_for(workspace.agent_id)
             max_entries = workspace.max_entries
-            before, complete = await asyncio.to_thread(snapshot, root, max_entries + 1)
+            before, complete, start_evicted = await self._evict_before(workspace)
             if not complete or len(before) > max_entries:
                 raise WorkspaceError(
                     "workspace_entries",
@@ -770,8 +770,9 @@ class Sandbox:
                 snapshot, root, 2 * max_entries + 1
             )
             final, final_complete, evicted = await self._evict_after(
-                workspace, before, after, complete=complete
+                workspace, before, after, complete=complete, limit=result.limit
             )
+            evicted = start_evicted + evicted
             if self.runtime.as_root and final_complete:
                 # Clear the mode bits that the code set (bounded walk).
                 await asyncio.to_thread(give_to, root, uid)
@@ -782,11 +783,36 @@ class Sandbox:
         if evicted:
             data.update(report(evicted))
             data["notes"].append(
-                f"the run passed a workspace limit, so the app evicted "
+                f"a workspace limit was passed, so the app evicted "
                 f"{len(evicted)} least recently used files (listed in "
-                "'evicted'). Files that this run made or changed go last."
+                "'evicted'). After a run that the quota watch stopped, the "
+                "files of that run go first; else they go last."
             )
         return data
+
+    async def _evict_before(
+        self, workspace: AgentWorkspace
+    ) -> tuple[dict[str, _Entry], bool, list[str]]:
+        """The entries before a run. Evict first if the workspace is over a
+        limit already, for example after a person lowered the quota.
+
+        The caller holds the workspace lock. Return the entries, whether
+        the walk finished, and the evicted paths.
+        """
+        root = workspace.root
+        limit = workspace.max_entries + 1
+        before, complete = await asyncio.to_thread(snapshot, root, limit)
+        used = sum(e.quota for e in before.values()) + root_size(root)
+        over = used >= workspace.quota_bytes
+        too_many = not complete or len(before) > workspace.max_entries
+        if workspace.eviction != "lru" or not (over or too_many):
+            return before, complete, []
+        # A run needs at least one free byte to start.
+        evicted = await workspace.evict_after_run((), need_bytes=1)
+        if not evicted:
+            return before, complete, []
+        before, complete = await asyncio.to_thread(snapshot, root, limit)
+        return before, complete, evicted
 
     async def _evict_after(
         self,
@@ -795,19 +821,19 @@ class Sandbox:
         after: dict[str, _Entry],
         *,
         complete: bool,
+        limit: str | None = None,
     ) -> tuple[dict[str, _Entry], bool, list[str]]:
         """Bring the workspace back under its limits after a run (task-50).
 
-        The caller holds the workspace lock. The run's new and changed
-        files go last. Return the entries after the eviction, whether that
-        walk finished, and the evicted paths.
+        The caller holds the workspace lock. First, the run's new and
+        changed files get a use record of now: sandbox code can give fresh
+        files old times (``tar -x``, ``cp -p``). Then, if the workspace is
+        over a limit, the app evicts files. The run's files go last, or
+        first when the quota watch stopped the run (``limit``), so that one
+        runaway run cannot empty the workspace. Return the entries after
+        the eviction, whether that walk finished, and the evicted paths.
         """
         root = workspace.root
-        used = sum(e.quota for e in after.values()) + root_size(root)
-        over = used > workspace.quota_bytes
-        too_many = not complete or len(after) > workspace.max_entries
-        if workspace.eviction != "lru" or not (over or too_many):
-            return after, complete, []
         late = {
             path
             for path, entry in after.items()
@@ -818,7 +844,14 @@ class Sandbox:
                 != (entry.mtime_ns, entry.size, entry.inode)
             )
         }
-        evicted = await workspace.evict_after_run(late)
+        await workspace.note_run_files(late)
+        used = sum(e.quota for e in after.values()) + root_size(root)
+        over = used > workspace.quota_bytes
+        too_many = not complete or len(after) > workspace.max_entries
+        if workspace.eviction != "lru" or not (over or too_many):
+            return after, complete, []
+        runaway = limit in {"workspace_quota", "workspace_entries"}
+        evicted = await workspace.evict_after_run(late, runaway=runaway)
         if not evicted:
             return after, complete, []
         final, final_complete = await asyncio.to_thread(

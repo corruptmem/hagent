@@ -598,11 +598,12 @@ async def test_the_quota_covers_files_that_sandbox_code_writes(
     assert ok["exit_code"] == 0
 
 
-async def test_lru_brings_the_workspace_back_under_quota_after_a_run(
+async def test_lru_after_a_runaway_run_evicts_the_runs_own_files_first(
     runtime: Runtime, tmp_path: Path, workspaces: Workspaces, db: Database
 ) -> None:
-    # task-50: the run still stops at the quota. Then the app evicts the
-    # least recently used files, and the run's own new files go last.
+    # task-50: the run still stops at the quota. The quota watch stopped
+    # it, so the app evicts the files of that run first: one runaway run
+    # cannot empty the workspace.
     sandbox = await sandbox_for(runtime, tmp_path / "data", db)
     workspace = workspaces.get(AGENT_A)
     assert workspace.eviction == "lru"
@@ -620,16 +621,60 @@ async def test_lru_brings_the_workspace_back_under_quota_after_a_run(
     data = await sandbox.run(workspace, limits(), "python", code)
     assert data["limit"] == "workspace_quota"
     assert data["seconds"] < 5
-    assert data["evicted"][0] == "old.bin"
+    assert data["evicted"]
+    assert all(p.startswith("part") for p in data["evicted"])
+    assert (workspace.root / "old.bin").exists()
+    assert (workspace.root / "keep" / "k.bin").exists()
     assert data["used_bytes"] <= workspace.quota_bytes
     assert await workspace.usage() <= workspace.quota_bytes
-    assert (workspace.root / "keep" / "k.bin").exists()
     created = {e["path"] for e in data["changed"]["created"]}
     assert "part0.bin" in created
-    assert any(p.name.startswith("part") for p in workspace.root.iterdir())
     assert any("evicted" in note for note in data["notes"])
     # The next tool write works without a manual delete.
     await workspace.write_bytes("more.txt", b"x")
+
+
+async def test_files_that_a_run_unpacks_with_old_times_count_as_used_now(
+    runtime: Runtime, tmp_path: Path, workspaces: Workspaces, db: Database
+) -> None:
+    # task-50 review: tar -x, cp -p and touch -d give fresh files old
+    # times. The app records the run's new files as used at the end of
+    # the run, so a later write evicts the file that is really older.
+    sandbox = await sandbox_for(runtime, tmp_path / "data", db)
+    workspace = workspaces.get(AGENT_A)
+    await workspace.write_bytes("old.bin", b"o" * (300 * 1024))
+    stamp = time.time() - 3600
+    os.utime(workspace.root / "old.bin", (stamp, stamp))
+    workspace.index.touch("old.bin", stamp)
+    code = (
+        "import os\n"
+        "for i in range(2):\n"
+        "    open(f'unpacked{i}.bin', 'wb').write(b'u' * (300 * 1024))\n"
+        "    os.utime(f'unpacked{i}.bin', (946684800, 946684800))\n"
+    )
+    data = await sandbox.run(workspace, limits(), "python", code)
+    assert data["exit_code"] == 0, data
+    assert "evicted" not in data
+    assert (workspace.root / "unpacked0.bin").stat().st_mtime < stamp
+    result = await workspace.write_bytes("next.bin", b"n" * (300 * 1024))
+    assert result["evicted"] == ["old.bin"]
+
+
+async def test_a_run_evicts_first_when_the_workspace_is_already_full(
+    runtime: Runtime, tmp_path: Path, workspaces: Workspaces, db: Database
+) -> None:
+    # task-50 review: for example after a person lowered the quota. The
+    # run evicts the least recently used files, then starts.
+    sandbox = await sandbox_for(runtime, tmp_path / "data", db)
+    workspace = workspaces.get(AGENT_A)
+    await workspace.write_bytes("small.bin", b"s" * 1024)
+    (workspace.root / "big.bin").write_bytes(b"b" * (1100 * 1024))
+    stamp = time.time() - 3600
+    os.utime(workspace.root / "big.bin", (stamp, stamp))
+    data = await sandbox.run(workspace, limits(), "bash", "true")
+    assert data["exit_code"] == 0, data
+    assert data["evicted"] == ["big.bin"]
+    assert (workspace.root / "small.bin").exists()
 
 
 async def test_the_entry_limit_covers_entries_that_sandbox_code_makes(
