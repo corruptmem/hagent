@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import io
 import json
+import struct
 import tarfile
+import tracemalloc
 import zipfile
+import zlib
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -569,3 +572,133 @@ async def test_skill_context_without_library_marks_skills_missing() -> None:
     assert "Not available to this agent." in context.text
     assert context.identity == ("missing:ops",)
     assert (await build_skill_context(None, "a" * 32, [])).text == ""
+
+
+# ------------------------------------------- security review (task-51.2)
+
+
+def _gzip_stream(chunks: Any) -> bytes:
+    deflate = zlib.compressobj(9, zlib.DEFLATED, 31)
+    out = [deflate.compress(chunk) for chunk in chunks]
+    out.append(deflate.flush())
+    return b"".join(out)
+
+
+def test_tar_bomb_with_a_huge_long_name_header_stays_bounded() -> None:
+    size = 300 * 1024 * 1024
+    header = tarfile.TarInfo("././@LongLink")
+    header.type = tarfile.GNUTYPE_LONGNAME
+    header.size = size
+    head = header.tobuf(format=tarfile.USTAR_FORMAT)
+
+    def chunks() -> Any:
+        yield head
+        block = b"a" * (1024 * 1024)
+        for _ in range(size // len(block)):
+            yield block
+
+    data = _gzip_stream(chunks())
+    assert len(data) < 1024 * 1024
+    tracemalloc.start()
+    try:
+        with pytest.raises(SkillFormatError) as err:
+            skill_from_download(data)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert err.value.code == "archive_limit"
+    assert peak < 64 * 1024 * 1024
+
+
+def test_tar_long_name_header_size_is_limited() -> None:
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w:gz", format=tarfile.GNU_FORMAT) as tar:
+        for name, content in (("SKILL.md", GUIDE.encode()), ("a" * 70_000, b"x")):
+            info = tarfile.TarInfo(name)
+            info.size = len(content)
+            tar.addfile(info, io.BytesIO(content))
+    with pytest.raises(SkillFormatError) as err:
+        skill_from_download(data.getvalue())
+    assert err.value.code == "archive_limit"
+
+
+def test_cut_or_padded_gzip_fails_cleanly() -> None:
+    good = _tar({"SKILL.md": GUIDE.encode()})
+    for bad in (good[: len(good) // 2], good + b"extra", b"\x1f\x8b" + b"\0" * 20):
+        with pytest.raises(SkillFormatError) as err:
+            skill_from_download(bad)
+        assert err.value.code == "invalid_archive"
+
+
+def _patched_zip(flag: int | None = None, method: int | None = None) -> bytes:
+    data = bytearray(
+        _zip({"SKILL.md": GUIDE.encode(), "ref/a.md": b"some reference text"})
+    )
+    central = data.rfind(b"PK\x01\x02")
+    if flag is not None:
+        struct.pack_into("<H", data, central + 8, flag)
+    if method is not None:
+        struct.pack_into("<H", data, central + 10, method)
+    return bytes(data)
+
+
+def test_zip_member_errors_fail_cleanly() -> None:
+    crc = bytearray(_zip({"SKILL.md": GUIDE.encode(), "ref/a.md": b"x" * 50}))
+    position = crc.find(b"x" * 50)
+    crc[position] = ord("y")
+    for data in (_patched_zip(flag=0x1), _patched_zip(method=99), bytes(crc)):
+        with pytest.raises(SkillFormatError) as err:
+            skill_from_download(data)
+        assert err.value.code == "invalid_archive"
+
+
+def test_deep_yaml_fails_cleanly() -> None:
+    text = "---\nname: ok\ndescription: " + "[" * 3500 + "]" * 3500 + "\n---\nb\n"
+    with pytest.raises(SkillFormatError) as err:
+        parse_skill(text)
+    assert err.value.code == "invalid_skill"
+
+
+async def test_skill_block_puts_the_source_line_first(h: Harness) -> None:
+    http = FakeHttp({"https://example.org/SKILL.md": GUIDE.encode()})
+    await _library_with(h, http=http).import_skill(
+        "url", "https://example.org/SKILL.md"
+    )
+    agent = await h.agent(skills=[{"name": "heating-guide"}])
+    text = (
+        await PromptBuilder(h.executor, TurnsConfig()).base_parts(ToolContext(agent))
+    ).render()
+    block = text[text.index("## Skill heating-guide") :]
+    trust = block.index("This skill came from")
+    fence = block.index("```markdown")
+    assert trust < fence
+    assert "Description:" not in block
+    assert block.index("How to plan heating") > fence
+
+
+async def test_skill_write_approval_request_holds_the_text(h: Harness) -> None:
+    agent = await h.agent(tools__skill=True)
+    short = await h.call(
+        agent,
+        "skill.write",
+        {
+            "name": "mine",
+            "description": "Mine.",
+            "instructions": "Do the task.",
+            "files": {"a.md": "File text."},
+        },
+        dry_run=True,
+    )
+    request = short.data["request"]
+    assert request["instructions"] == "Do the task."
+    assert request["files"] == {"a.md": "File text."}
+    assert "clipped" not in request
+    long = await h.call(
+        agent,
+        "skill.write",
+        {"name": "mine", "description": "Mine.", "instructions": "x" * 30_000},
+        dry_run=True,
+    )
+    request = long.data["request"]
+    assert len(request["instructions"]) == 20_000
+    assert "first 20000 characters" in request["clipped"]

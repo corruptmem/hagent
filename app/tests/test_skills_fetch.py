@@ -344,3 +344,48 @@ async def test_git_limits(repo: Path, tmp_path: Path) -> None:
     with pytest.raises(FetchError) as err:
         await few.fetch(repo.as_uri(), "no-such-ref", "")
     assert err.value.code == "git_failed"
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "64:ff9b::7f00:1",
+        "64:ff9b::a00:1",
+        "64:ff9b:1::5db8:d822",
+        "::7f00:1",
+        "::5db8:d822",
+        "2002:7f00:1::1",
+        "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+    ],
+)
+def test_check_address_refuses_embedded_private_forms(address: str) -> None:
+    with pytest.raises(FetchError) as err:
+        check_address(address)
+    assert err.value.code == "address_refused"
+
+
+@pytest.mark.parametrize(
+    "address", ["64:ff9b::5db8:d822", "2002:5db8:d822::1", "::ffff:93.184.216.34"]
+)
+def test_check_address_checks_the_embedded_public_address(address: str) -> None:
+    check_address(address)
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["https://exämple.org/x", "https://example。org/x", "https://a_b.example/x"],
+)
+def test_check_url_refuses_non_ascii_hosts(url: str) -> None:
+    with pytest.raises(FetchError) as err:
+        check_url(url)
+    assert err.value.code == "invalid_url"
+
+
+async def test_git_refuses_a_non_ascii_host() -> None:
+    with pytest.raises(FetchError) as err:
+        await GitFetcher().fetch("https://exämple.org/r.git", "main", "")
+    assert err.value.code == "invalid_url"
+
+
+def test_check_url_accepts_punycode() -> None:
+    assert check_url("https://xn--exmple-cua.org/x").host == "xn--exmple-cua.org"

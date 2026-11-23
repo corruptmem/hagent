@@ -1885,8 +1885,10 @@ unsafe paths, files that are not UTF-8 text and files over the file limit.
 A dry run returns 200 with `{"dry_run": true, "name", "description",
 "text", "files", "size", "skipped", "source"}`.
 
-The fetch refuses a host that is not a public address, a URL with a user
-name or password, and a scheme other than HTTPS. Errors: 422
+The fetch refuses a host that is not a public address, a host name with
+characters other than ASCII letters, digits, hyphens and dots (use the
+punycode form), a URL with a user name or password, and a scheme other
+than HTTPS. Errors: 422
 `invalid_url`, `invalid_ref`, `invalid_path`, `address_refused`,
 `invalid_kind`, `ambiguous` (more than one `SKILL.md`: name the folder),
 `invalid_archive`; 413 `too_large` or `archive_limit`; 502 `fetch_failed`,
@@ -1944,7 +1946,10 @@ The scope is the owner chain of the agent: the shared skills, the skills of
 its parent agents and its own skills. A name outside it fails with
 `skill_not_visible`. `skill.write` writes only the agent's own skills: a
 name that a shared skill or a parent's skill uses fails with
-`skill_read_only`. A new version of `skill.write` replaces all files.
+`skill_read_only`. A new version of `skill.write` replaces all files. The
+approval request of `skill.write` holds the instructions (first 20,000
+characters) and the files (first 4,000 characters each), with `clipped`
+when it cuts text.
 
 ## Settings
 

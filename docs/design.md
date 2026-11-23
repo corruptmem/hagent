@@ -1922,15 +1922,24 @@ rules against SSRF (server-side request forgery: a request through the app
 to a host that the operator should not reach, such as the Supervisor or HA
 Core):
 
-- HTTPS only. A URL with a user name or a password fails.
+- HTTPS only. A URL with a user name or a password fails. The host name
+  uses ASCII letters, digits, hyphens and dots only. The operator writes an
+  international name in its punycode form (`xn--`), so that the check and
+  the connection always use the same name.
 - The app resolves the host name once for each connection. Every address
-  must be public (`ipaddress` marks it global). An IPv4-mapped IPv6
-  address counts as its IPv4 address. The connection goes to the checked
+  must be public (`ipaddress` marks it global). An IPv4-mapped, NAT64
+  (`64:ff9b::/96`) or 6to4 address counts as its embedded IPv4 address.
+  A local-use NAT64 (`64:ff9b:1::/48`), IPv4-compatible (`::/96`) or
+  Teredo address fails. The connection goes to the checked
   address. An IP literal host gets the same check.
 - An HTTP redirect goes through the same checks, at most 5 times. The
   fetch ignores proxy settings from the environment.
 - A download has at most 5 MiB and 30 seconds.
 - An archive has at most 500 members and 20 MiB of uncompressed data.
+  The app decompresses a tar.gz archive with this hard limit before the
+  tar reader sees it. An extended tar header (a long name or a pax header)
+  has at most 64 KiB. A zip member that is encrypted, damaged or
+  compressed with an unknown method fails the import with a clear error.
   The import keeps regular files only. It skips links, devices, unsafe
   paths, files that are not UTF-8 text and files over the file limit, and
   it reports each skipped file.
@@ -1945,7 +1954,10 @@ owner chain of the invocation agent. A name outside the chain fails with
 `skill_not_visible` before the tool reads a skill. `skill.write` changes
 only the agent's own skills. A name that an earlier owner uses fails with
 `skill_read_only`. `skill.write` is a write: a test invocation does not
-save it, and approval rules apply to it.
+save it, and approval rules apply to it. Its approval request holds the
+name, the description, the instructions (at most 20,000 characters) and
+each file (at most 4,000 characters), with a note when the text is
+clipped, so that the approver reads what the agent saves.
 
 **Fallback skills.** The definition field `skills` names up to 20 skills
 by name and an optional version. Without a version, the runtime loads the
@@ -1960,8 +1972,10 @@ agents that load the skill. The decision record moves the fallback skills
 into the core of the agent (task-51.1). Handlers reference skills later
 (task-51.3).
 
-**Trust.** Each skill block in the prompt and each `skill.load` result
-names the source of the skill. A shared skill that the operator wrote is
+**Trust.** Each skill block in the prompt starts with a line that names
+the source of the skill. All skill text, also the description, is inside
+the fenced block after that line. Each `skill.load` result names the
+source too. A shared skill that the operator wrote is
 part of the instructions. A skill from the internet or from an agent is
 guidance from an untrusted source, in the same way as store text
 (section 19). It cannot change the instructions, the tools, the scopes, the
