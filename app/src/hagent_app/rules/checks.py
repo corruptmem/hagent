@@ -80,10 +80,12 @@ def check_rule_spec(ctx: ToolContext, env: ToolEnv, spec: Any) -> dict[str, Any]
             raise ScopeDeniedError("invalid_template", f"{place}: {err}") from err
     if (
         isinstance(rule.action, DecisionAction)
-        and ctx.definition.models.decision is None
+        and ctx.agent.pipeline.settings.decision_model is None
     ):
         raise ScopeDeniedError(
-            "no_decision_model", "a decision action needs models.decision"
+            "no_decision_model",
+            "a decision action needs a decision model in the pipeline settings "
+            "(self.set_pipeline_settings)",
         )
     if isinstance(rule.action, PythonAction):
         problem = sandbox_problem(ctx.definition, env)

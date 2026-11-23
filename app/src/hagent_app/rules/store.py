@@ -20,6 +20,11 @@ Versions (design section 10.6):
   ``shadow`` (design 10.9). Neither adds a version.
 - ``rollback`` makes an older version the current version. Its statistics
   continue. The state does not change.
+
+Each rule is a rule handler of the agent's pipeline (ADR 2026-11-22). Each
+write records a new pipeline version in the same transaction
+(``pipeline/store.py``), with a reason and the author from
+``pipeline.change_author``.
 """
 
 from __future__ import annotations
@@ -32,6 +37,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
+from hagent_app.pipeline import store as pipeline
 from hagent_app.providers.prices import from_pusd
 from hagent_app.storage import Database, transaction
 from hagent_app.tools.base import ToolUnavailableError
@@ -137,6 +143,7 @@ class RuleStore:
         """
         rule_id = uuid.uuid4().hex
         text = json.dumps(dict(spec), sort_keys=True)
+        author = pipeline.change_author.get()
 
         def run(conn: sqlite3.Connection) -> dict[str, Any]:
             now = _now()
@@ -155,6 +162,9 @@ class RuleStore:
                     (rule_id, agent_id, row[0], now, now),
                 )
                 _add_version(conn, rule_id, 1, text, now)
+                pipeline.record(
+                    conn, agent_id, reason=f"rule {rule_id}: created", author=author
+                )
             return {"id": rule_id, "version": 1, "state": "draft", "position": row[0]}
 
         return await self._database().run(run)
@@ -170,6 +180,7 @@ class RuleStore:
     ) -> dict[str, Any]:
         """Add a new version. It becomes current, in the state ``draft``."""
         text = json.dumps(dict(spec), sort_keys=True)
+        author = pipeline.change_author.get()
 
         def run(conn: sqlite3.Connection) -> dict[str, Any]:
             now = _now()
@@ -183,6 +194,12 @@ class RuleStore:
                     "UPDATE rules SET latest_version = ?, current_version = ?,"
                     " state = 'draft', updated_at = ? WHERE id = ? AND agent_id = ?",
                     (version, version, now, item_id, agent_id),
+                )
+                pipeline.record(
+                    conn,
+                    agent_id,
+                    reason=f"rule {item_id}: new version {version}",
+                    author=author,
                 )
             return {"id": item_id, "version": version, "state": "draft"}
 
@@ -198,6 +215,8 @@ class RuleStore:
         guard: Guard | None = None,
     ) -> None:
         """Set the state ``active`` or ``off``."""
+        author = pipeline.change_author.get()
+        state = "active" if enabled else "off"
 
         def run(conn: sqlite3.Connection) -> None:
             with transaction(conn):
@@ -207,7 +226,10 @@ class RuleStore:
                 conn.execute(
                     "UPDATE rules SET state = ?, updated_at = ?"
                     " WHERE id = ? AND agent_id = ?",
-                    ("active" if enabled else "off", _now(), item_id, agent_id),
+                    (state, _now(), item_id, agent_id),
+                )
+                pipeline.record(
+                    conn, agent_id, reason=f"rule {item_id}: {state}", author=author
                 )
 
         await self._database().run(run)
@@ -223,6 +245,7 @@ class RuleStore:
         """Set the state ``active``, ``shadow`` or ``off`` (design 10.9)."""
         if state not in RULE_STATES:
             raise StoreError("invalid_state", "state is active, shadow or off")
+        author = pipeline.change_author.get()
 
         def run(conn: sqlite3.Connection) -> dict[str, Any]:
             with transaction(conn):
@@ -246,6 +269,12 @@ class RuleStore:
                     " WHERE id = ? AND agent_id = ?",
                     (state, _now(), rule_id, agent_id),
                 )
+                pipeline.record(
+                    conn,
+                    agent_id,
+                    reason=f"rule {rule_id}: {row['state']} -> {state}",
+                    author=author,
+                )
             return {
                 "id": rule_id,
                 "version": row["current_version"],
@@ -264,6 +293,7 @@ class RuleStore:
         guard: Guard | None = None,
     ) -> None:
         """Delete a rule. Its versions and statistics stay for history."""
+        author = pipeline.change_author.get()
 
         def run(conn: sqlite3.Connection) -> None:
             with transaction(conn):
@@ -275,11 +305,15 @@ class RuleStore:
                     " WHERE id = ? AND agent_id = ?",
                     (_now(), _now(), item_id, agent_id),
                 )
+                pipeline.record(
+                    conn, agent_id, reason=f"rule {item_id}: deleted", author=author
+                )
 
         await self._database().run(run)
 
     async def reorder(self, agent_id: str, rule_ids: Sequence[str]) -> list[str]:
         """Set the order. ``rule_ids`` must name each rule of the agent once."""
+        author = pipeline.change_author.get()
 
         def run(conn: sqlite3.Connection) -> list[str]:
             with transaction(conn):
@@ -302,6 +336,9 @@ class RuleStore:
                         " WHERE id = ? AND agent_id = ?",
                         (position, now, rule_id, agent_id),
                     )
+                pipeline.record(
+                    conn, agent_id, reason="handlers reordered", author=author
+                )
             return list(rule_ids)
 
         return await self._database().run(run)
@@ -310,6 +347,7 @@ class RuleStore:
         self, agent_id: str, rule_id: str, version: int
     ) -> dict[str, Any]:
         """Make an older version the current version."""
+        author = pipeline.change_author.get()
 
         def run(conn: sqlite3.Connection) -> dict[str, Any]:
             with transaction(conn):
@@ -324,6 +362,12 @@ class RuleStore:
                     "UPDATE rules SET current_version = ?, updated_at = ?"
                     " WHERE id = ? AND agent_id = ?",
                     (version, _now(), rule_id, agent_id),
+                )
+                pipeline.record(
+                    conn,
+                    agent_id,
+                    reason=f"rule {rule_id}: rolled back to version {version}",
+                    author=author,
                 )
             return {"id": rule_id, "version": version, "state": row["state"]}
 

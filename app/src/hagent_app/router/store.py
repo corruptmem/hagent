@@ -92,7 +92,8 @@ def finish(conn: sqlite3.Connection, result: InvocationResult) -> None:
         "UPDATE invocations SET status = ?, finished_at = ?, path = ?,"
         " fallback_reason = ?, error_code = ?, error = ?, result = ?,"
         " agent_version = COALESCE(?, agent_version), rule_id = ?,"
-        " rule_version = ?, rule_detail = ?, turn_id = ?, cost_pusd = ?"
+        " rule_version = ?, rule_detail = ?, turn_id = ?, cost_pusd = ?,"
+        " pipeline_version = COALESCE(?, pipeline_version), handler_chain = ?"
         " WHERE id = ?",
         (
             result.status,
@@ -108,6 +109,12 @@ def finish(conn: sqlite3.Connection, result: InvocationResult) -> None:
             None if result.rule_detail is None else result.rule_detail[:2000],
             result.turn_id,
             _pusd(result),
+            result.pipeline_version,
+            (
+                None
+                if not result.handler_chain
+                else json.dumps([dict(s) for s in result.handler_chain], default=str)
+            ),
             result.invocation_id,
         ),
     )
@@ -175,6 +182,8 @@ def get(conn: sqlite3.Connection, invocation_id: str) -> dict[str, Any] | None:
     data["request"] = json.loads(data["request"])
     data["result"] = None if data["result"] is None else json.loads(data["result"])
     data["dry_run"] = bool(data["dry_run"])
+    chain = data.get("handler_chain")
+    data["handler_chain"] = [] if chain is None else json.loads(chain)
     return data
 
 

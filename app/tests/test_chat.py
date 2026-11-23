@@ -415,7 +415,7 @@ async def test_rejected_approval_in_the_chat(env: Env) -> None:
 
 
 async def test_failed_turn_has_status_failed(env: Env) -> None:
-    agent = await env.agent(fallback={"mode": "error"})
+    agent = await env.agent(on_failure={"mode": "error"})
     env.model.replies = [raises(RuntimeError("model broke"))]
     await env.send(agent, "hello")
     message = await env.wait_status(agent, lambda s: s != "running")
@@ -425,7 +425,7 @@ async def test_failed_turn_has_status_failed(env: Env) -> None:
 
 
 async def test_budget_blocked_turn_has_status_budget(env: Env) -> None:
-    agent = await env.agent(fallback={"mode": "error"})
+    agent = await env.agent(on_failure={"mode": "error"})
     env.model.replies = [raises(BudgetExceededError("the budget is spent", "agent"))]
     await env.send(agent, "hello")
     message = await env.wait_status(agent, lambda s: s != "running")

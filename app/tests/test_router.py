@@ -42,6 +42,7 @@ from hagent_app.router import (
     retryable,
 )
 from hagent_app.router import store as router_store
+from hagent_app.router.rules import HandlerStep
 from hagent_app.tools import StateView
 from hagent_app.turns import TurnHistory, TurnInput, TurnResult, TurnRunner
 from hagent_app.turns.models import FollowUp, TurnRecord
@@ -602,6 +603,62 @@ async def test_a_rule_answer_skips_the_turn(env: Env) -> None:
     assert review.path == "agent_turn"
 
 
+async def test_the_fallback_receives_the_reason_of_each_handler(env: Env) -> None:
+    """Task-51.1 AC 3: the chain goes to the turn data and the record."""
+    chain = (
+        HandlerStep("r1", 2, "declined", "the result declined"),
+        HandlerStep("r2", 1, "no_match"),
+        HandlerStep("r3", 4, "failed", "match: bad template"),
+    )
+
+    class Unanswered:
+        async def try_rules(self, request: RuleRequest) -> RuleOutcome:
+            return RuleOutcome(
+                answered=False,
+                rule_id="r3",
+                rule_version=4,
+                reason="rule_error",
+                detail="match: bad template",
+                chain=chain,
+            )
+
+    await env.router.stop()
+    await env.restart_router(Unanswered())
+    agent = await env.agent()
+    result = await env.router.invoke(req(agent))
+    assert result.path == "agent_turn"
+    # The fallback sees each handler that declined or failed, with why.
+    turn = env.turns.calls[0].turn
+    assert turn.data["handlers"] == [chain[0].to_data(), chain[2].to_data()]
+    # The record keeps the whole chain and the pipeline version.
+    row = await env.row(result.invocation_id)
+    assert row["handler_chain"] == [step.to_data() for step in chain]
+    assert row["pipeline_version"] == 0
+    assert row["rule_detail"] == "match: bad template"
+
+
+async def test_a_rule_answer_records_its_chain(env: Env) -> None:
+    chain = (
+        HandlerStep("r1", 1, "declined", "the action declined"),
+        HandlerStep("r2", 1, "answered"),
+    )
+
+    class Second:
+        async def try_rules(self, request: RuleRequest) -> RuleOutcome:
+            return RuleOutcome(
+                answered=True, result="ok", rule_id="r2", rule_version=1, chain=chain
+            )
+
+    await env.router.stop()
+    await env.restart_router(Second())
+    agent = await env.agent()
+    result = await env.router.invoke(req(agent))
+    assert (result.path, result.rule_id) == ("rule", "r2")
+    row = await env.row(result.invocation_id)
+    assert [s["outcome"] for s in row["handler_chain"]] == ["declined", "answered"]
+    assert env.turns.calls == []
+
+
 # ----------------------------------------------------------- AC4: fallback
 
 CAUSES = [
@@ -621,10 +678,10 @@ async def test_fallback_modes_for_each_cause(
     agents = {
         "last_result": await env.agent(name="last"),
         "fixed": await env.agent(
-            name="fixed", fallback={"mode": "fixed", "value": {"target": 18}}
+            name="fixed", on_failure={"mode": "fixed", "value": {"target": 18}}
         ),
-        "no_change": await env.agent(name="none", fallback={"mode": "no_change"}),
-        "error": await env.agent(name="err", fallback={"mode": "error"}),
+        "no_change": await env.agent(name="none", on_failure={"mode": "no_change"}),
+        "error": await env.agent(name="err", on_failure={"mode": "error"}),
     }
     # One earlier result for the last_result agent, from the same source.
     assert (await env.router.invoke(req(agents["last_result"], "earlier"))).ok
@@ -670,7 +727,7 @@ async def test_last_result_without_an_earlier_result_is_an_error(env: Env) -> No
 
 
 async def test_a_turn_that_cannot_start_returns_the_fallback(env: Env) -> None:
-    agent = await env.agent(fallback={"mode": "no_change"})
+    agent = await env.agent(on_failure={"mode": "no_change"})
     env.turns.behaviour = raising
     result = await env.router.invoke(req(agent))
     assert result.status == "fallback"
@@ -690,7 +747,7 @@ async def _insert(env: Env, agent: Agent, invocation_id: str, text: str) -> None
 
 
 async def test_crash_resumes_queued_and_fails_running(env: Env) -> None:
-    agent = await env.agent(fallback={"mode": "fixed", "value": "safe"})
+    agent = await env.agent(on_failure={"mode": "fixed", "value": "safe"})
     await env.router.stop()
     # The state that a crash leaves: one running row and two queued rows.
     await _insert(env, agent, "a" * 32, "was running")
@@ -720,7 +777,7 @@ async def test_crash_resumes_queued_and_fails_running(env: Env) -> None:
 
 
 async def test_stop_fails_running_and_keeps_queued(env: Env) -> None:
-    agent = await env.agent(fallback={"mode": "no_change"})
+    agent = await env.agent(on_failure={"mode": "no_change"})
     env.turns.gated = True
     running = await env.router.submit(req(agent, "a"))
     queued = await env.router.submit(req(agent, "b"))
@@ -879,7 +936,7 @@ async def test_chat_retry_gives_up_and_returns_the_fallback(env: Env) -> None:
     await env.router.stop()
     env.router = RouterComponent(RealTurns())
     await env.router.start(env.ctx)
-    agent = await env.agent(fallback={"mode": "fixed", "value": "offline"})
+    agent = await env.agent(on_failure={"mode": "fixed", "value": "offline"})
     result = await env.router.invoke(req(agent))
     await runner.close()
     assert flaky.calls == 3
@@ -975,12 +1032,10 @@ async def test_the_review_prompt_follows_the_three_levels(env: Env) -> None:
     stored["review_prompt"] = "Settings review."
     assert await review_text() == "Settings review."
     agent = await env.edit(
-        agent, review={"enabled": True, "cron": "0 4 * * *", "prompt": "Own review."}
+        agent, wake_up={"min_interval_seconds": 3600, "note": "Own review."}
     )
     assert await review_text() == "Own review."
-    agent = await env.edit(
-        agent, review={"enabled": True, "cron": "0 4 * * *", "prompt": None}
-    )
+    agent = await env.edit(agent, wake_up={"min_interval_seconds": 3600, "note": None})
     assert await review_text() == "Settings review."
     del stored["review_prompt"]
     assert await review_text() == DEFAULT_REVIEW_PROMPT

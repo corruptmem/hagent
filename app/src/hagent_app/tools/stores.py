@@ -253,26 +253,44 @@ class AgentStateStore(Protocol):
         ...
 
 
-class ReviewStore(Protocol):
-    """The review schedule of an agent (design section 14, task-43)."""
+class PipelineStore(Protocol):
+    """The pipeline of an agent (ADR 2026-11-22, ``pipeline/service.py``).
 
-    async def next_review(self, agent_id: str) -> dict[str, Any]:
-        """The review schedule and the next review of the agent."""
+    Each method takes the agent ID from the invocation, never from the
+    model arguments.
+    """
+
+    async def get(self, agent_id: str) -> dict[str, Any]:
+        """The current version, its configuration and the live state."""
         ...
 
-    async def set_next_review(  # noqa: PLR0913
+    async def history(self, agent_id: str, limit: int = 100) -> list[dict[str, Any]]:
+        """The versions, newest first."""
+        ...
+
+    async def version(self, agent_id: str, version: int) -> dict[str, Any]:
+        """One version with its configuration."""
+        ...
+
+    async def diff(
+        self, agent_id: str, from_version: int, to_version: int | None
+    ) -> dict[str, Any]:
+        """The difference between two versions."""
+        ...
+
+    async def rollback(
+        self, agent_id: str, version: int, *, reason: str, author: str
+    ) -> dict[str, Any]:
+        """Make an older version current again."""
+        ...
+
+    async def set_settings(
         self,
         agent_id: str,
+        changes: Mapping[str, Any],
         *,
-        delay_seconds: int | None,
-        at: str | None,
-        note: str | None,
-        data: Mapping[str, Any] | None,
-        out_of_bounds: str,
+        reason: str,
+        author: str,
     ) -> dict[str, Any]:
-        """Set the next review of an agent in review mode ``flexible``.
-
-        Raise ``StoreError`` when the mode is not ``flexible``, or when the
-        time is outside the bounds and ``out_of_bounds`` is ``refuse``.
-        """
+        """Change the settings of the pipeline."""
         ...

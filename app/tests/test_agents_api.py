@@ -226,7 +226,7 @@ async def test_a_definition_from_before_reasoning_effort_loads_and_saves_unchang
     agent = await api.create(
         models={
             "chat": {"provider": "openai", "model": "gpt-5-mini"},
-            "review": {"provider": "openrouter", "model": "x/r"},
+            "summary": {"provider": "openrouter", "model": "x/r"},
         }
     )
     old = _drop_effort(agent["definition"])
@@ -242,7 +242,7 @@ async def test_a_definition_from_before_reasoning_effort_loads_and_saves_unchang
     status, loaded = await api.call("GET", f"/api/agents/{agent['id']}")
     assert status == 200
     assert loaded["definition"]["models"]["chat"]["reasoning_effort"] is None
-    assert loaded["definition"]["models"]["review"]["reasoning_effort"] is None
+    assert loaded["definition"]["models"]["summary"]["reasoning_effort"] is None
     # An old client sends no field; a new client sends null. Neither is a change.
     for body in (old, loaded["definition"]):
         status, same = await api.call(
@@ -252,52 +252,37 @@ async def test_a_definition_from_before_reasoning_effort_loads_and_saves_unchang
         )
         assert status == 200, same
         assert same["version"] == 1
-    status, changed = await api.put(loaded, models__review__reasoning_effort="high")
+    status, changed = await api.put(loaded, models__summary__reasoning_effort="high")
     assert status == 200
     assert changed["version"] == 2
-    assert changed["definition"]["models"]["review"]["reasoning_effort"] == "high"
+    assert changed["definition"]["models"]["summary"]["reasoning_effort"] == "high"
 
 
-async def test_a_definition_from_before_the_review_mode_saves_unchanged(
-    api: Api,
-) -> None:
-    """Task-43 AC1: a stored cron definition without the flexible fields
-    loads in mode cron, and a save of it adds no version."""
-    agent = await api.create(review={"cron": "30 3 * * *"})
-    old = json.loads(json.dumps(agent["definition"]))
-    for key in (
-        "mode",
-        "default_interval_seconds",
-        "min_interval_seconds",
-        "max_interval_seconds",
-    ):
-        del old["review"][key]
-
-    def store_old(conn: Any) -> None:
-        conn.execute(
-            "UPDATE agent_versions SET definition = ? WHERE agent_id = ?",
-            (json.dumps(old), agent["id"]),
-        )
-
-    await api.ctx.db.run(store_old)
-    status, loaded = await api.call("GET", f"/api/agents/{agent['id']}")
-    assert status == 200
-    assert loaded["definition"]["review"]["mode"] == "cron"
-    assert loaded["definition"]["review"]["cron"] == "30 3 * * *"
-    for body in (old, loaded["definition"]):
-        status, same = await api.call(
-            "PUT",
-            f"/api/agents/{agent['id']}",
-            {"definition": body, "base_version": 1},
-        )
-        assert status == 200, same
-        assert same["version"] == 1
-    status, bad = await api.put(
-        loaded,
-        review__mode="flexible",
-        review__min_interval_seconds=7200,
-        review__default_interval_seconds=3600,
+async def test_the_core_fields_round_trip_through_the_api(api: Api) -> None:
+    """Task-51.1: skills, guardrails and the wake-up save and load."""
+    agent = await api.create(
+        skills=[{"name": "heating-review", "version": 2}],
+        guardrails={
+            "models": [
+                {
+                    "provider": "openai",
+                    "model": "gpt-6-luna",
+                    "max_input_usd_per_mtok": 1,
+                }
+            ],
+            "max_chain_depth": 4,
+        },
+        wake_up={"min_interval_seconds": 7200, "note": "Check the pipeline."},
     )
+    d = agent["definition"]
+    assert d["skills"] == [{"name": "heating-review", "version": 2}]
+    assert d["guardrails"]["models"][0]["max_input_usd_per_mtok"] == 1
+    assert d["guardrails"]["max_chain_depth"] == 4
+    assert d["wake_up"] == {"min_interval_seconds": 7200, "note": "Check the pipeline."}
+    assert agent["prompts"]["review_prompt"]["level"] == "agent"
+    status, bad = await api.put(agent, wake_up__min_interval_seconds=10)
+    assert status == 422, bad
+    status, bad = await api.put(agent, review={"enabled": True})
     assert status == 422, bad
 
 
@@ -312,14 +297,12 @@ async def test_reasoning_effort_is_validated(api: Api) -> None:
     ]
     status, data = await api.put(
         agent,
-        models__decision={
-            "provider": "openai",
-            "model": "gpt-6-luna",
-            "reasoning_effort": "low",
-        },
+        guardrails__models=[
+            {"provider": "openai", "model": "gpt-6-luna", "reasoning_effort": "low"}
+        ],
     )
     assert status == 422
-    assert ["models", "decision", "reasoning_effort"] in [
+    assert ["guardrails", "models", 0, "reasoning_effort"] in [
         e["loc"] for e in data["error"]["details"]
     ]
     for value in ("minimal", "low", "medium", "high", None):
@@ -329,7 +312,7 @@ async def test_reasoning_effort_is_validated(api: Api) -> None:
     status, schema = await api.call("GET", "/api/agents/schema")
     ref = schema["$defs"]["ModelRef"]["properties"]["reasoning_effort"]
     assert ref["anyOf"][0]["enum"] == ["minimal", "low", "medium", "high"]
-    assert "reasoning_effort" not in schema["$defs"]["DecisionModelRef"]["properties"]
+    assert "reasoning_effort" not in schema["$defs"]["AllowedModel"]["properties"]
 
 
 async def test_edit_checks_base_version(api: Api) -> None:

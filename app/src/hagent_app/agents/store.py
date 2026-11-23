@@ -35,15 +35,20 @@ from hagent_app.agents.models import (
     VersionConflictError,
     VersionNotFoundError,
 )
+from hagent_app.agents.pipeline import EMPTY_PIPELINE, PipelineConfig
 from hagent_app.storage import transaction
 
 _AGENT_SELECT = """
 SELECT a.id, a.name, a.enabled, a.current_version, a.created_at, a.updated_at,
        a.builtin_definition IS NOT NULL AS builtin, a.builtin_key,
-       v.definition, s.id AS store_id, s.name AS store_name
+       v.definition, s.id AS store_id, s.name AS store_name,
+       p.version AS pipeline_version, p.config AS pipeline_config
 FROM agents a
 JOIN agent_versions v ON v.agent_id = a.id AND v.version = a.current_version
 LEFT JOIN knowledge_stores s ON s.owner_agent_id = a.id AND s.private = 1
+LEFT JOIN pipeline_versions p ON p.agent_id = a.id AND p.version = (
+    SELECT MAX(version) FROM pipeline_versions WHERE agent_id = a.id
+)
 """
 
 _VERSION_SELECT = """
@@ -98,6 +103,12 @@ def _agent(row: sqlite3.Row) -> Agent:
         updated_at=row["updated_at"],
         builtin=bool(row["builtin"]),
         builtin_key=row["builtin_key"],
+        pipeline_version=row["pipeline_version"] or 0,
+        pipeline=(
+            EMPTY_PIPELINE
+            if row["pipeline_config"] is None
+            else PipelineConfig.from_data(json.loads(row["pipeline_config"]))
+        ),
     )
 
 

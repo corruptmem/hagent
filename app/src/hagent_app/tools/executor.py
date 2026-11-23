@@ -55,6 +55,7 @@ from hagent_app.tools.base import (
 from hagent_app.tools.ha_tools import HA_TOOLS
 from hagent_app.tools.manage import MANAGE_TOOLS
 from hagent_app.tools.manage_change import MANAGE_CHANGE_TOOLS
+from hagent_app.tools.pipeline_tools import PIPELINE_TOOLS
 from hagent_app.tools.registry import RegistryUnavailableError
 from hagent_app.tools.sandbox_tools import SANDBOX_TOOLS
 from hagent_app.tools.scope import ScopeDeniedError
@@ -67,6 +68,7 @@ _LOG = logging.getLogger(__name__)
 ALL_TOOLS: tuple[Tool, ...] = (
     HA_TOOLS
     + STORE_TOOLS
+    + PIPELINE_TOOLS
     + WORKSPACE_TOOLS
     + SANDBOX_TOOLS
     + MANAGE_TOOLS

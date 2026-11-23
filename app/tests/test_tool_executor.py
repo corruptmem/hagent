@@ -560,35 +560,69 @@ RULE_CASES = [
         setup="other_owner",
     ),
     Case("self.backtest_rule", {"rule_id": "r1"}, "tool_off"),
-    # Task-43: the review tools. The agent ID comes from the invocation, so
-    # an argument cannot name another agent. Mode cron or reviews off
-    # refuse a move before the store.
+    # Task-51.1: the pipeline tools. The agent ID comes from the invocation,
+    # so an argument cannot name another agent. A model outside the
+    # allowlist of the core never reaches the store.
     Case(
-        "self.set_next_review",
-        {"delay_seconds": 3600},
-        "not_flexible",
+        "self.set_pipeline_settings",
+        {
+            "decision_model": {"provider": "openai", "model": "gpt-6-luna"},
+            "reason": "cheaper",
+        },
+        "model_not_allowed",
         {"tools__self": True},
     ),
     Case(
-        "self.set_next_review",
-        {"delay_seconds": 3600},
-        "reviews_off",
-        {"tools__self": True, "review": {"enabled": False, "mode": "flexible"}},
+        "self.set_pipeline_settings",
+        {
+            "decision_model": {"provider": "openrouter", "model": "gpt-6-luna"},
+            "reason": "cheaper",
+        },
+        "model_not_allowed",
+        {
+            "tools__self": True,
+            "guardrails": {"models": [{"provider": "openai", "model": "gpt-6-luna"}]},
+        },
     ),
     Case(
-        "self.set_next_review",
-        {"delay_seconds": 3600, "agent_id": OTHER_STORE},
+        "self.set_pipeline_settings",
+        {"decision_model": None, "reason": "x", "agent_id": OTHER_STORE},
         "invalid_arguments",
-        {"tools__self": True, "review": {"mode": "flexible"}},
+        {"tools__self": True},
     ),
-    Case("self.set_next_review", {"delay_seconds": 3600}, "tool_off"),
     Case(
-        "self.get_next_review",
+        "self.set_pipeline_settings",
+        {"decision_model": None, "reason": "x"},
+        "tool_off",
+    ),
+    Case(
+        "self.rollback_pipeline",
+        {"version": 1, "reason": "x", "agent_id": OTHER_STORE},
+        "invalid_arguments",
+        {"tools__self": True},
+    ),
+    Case("self.rollback_pipeline", {"version": 1, "reason": "x"}, "tool_off"),
+    Case(
+        "self.get_pipeline",
         {"agent_id": OTHER_STORE},
         "invalid_arguments",
         {"tools__self": True},
     ),
-    Case("self.get_next_review", {}, "tool_off"),
+    Case("self.get_pipeline", {}, "tool_off"),
+    Case(
+        "self.pipeline_history",
+        {"agent_id": OTHER_STORE},
+        "invalid_arguments",
+        {"tools__self": True},
+    ),
+    Case("self.pipeline_history", {}, "tool_off"),
+    Case(
+        "self.diff_pipeline",
+        {"from_version": 0, "agent_id": OTHER_STORE},
+        "invalid_arguments",
+        {"tools__self": True},
+    ),
+    Case("self.diff_pipeline", {"from_version": 0}, "tool_off"),
     # Task-42: the rule state and the template test of another agent's rule
     # or invocation never reach the store.
     Case(
@@ -1173,7 +1207,10 @@ FILTER_TOOLS = {
     "self.list": "test_memory_and_self_use_the_invocation_agent",
     "workspace.list": "test_workspace_list_uses_the_invocation_agent",
     "workspace.clear": "test_workspace_clear_uses_the_invocation_agent",
-    "self.get_next_review": "test_review_tools_use_the_invocation_agent",
+    "self.get_pipeline": "test_pipeline_tools_use_the_invocation_agent",
+    "self.pipeline_history": "test_pipeline_tools_use_the_invocation_agent",
+    "self.diff_pipeline": "test_pipeline_tools_use_the_invocation_agent",
+    "self.rollback_pipeline": "test_pipeline_tools_use_the_invocation_agent",
 }
 NOT_SCOPE_CODES = {"tool_off", "invalid_arguments", "unknown_tool"}
 # Tools whose whole scope is their group: "tool_off" is their scope denial.
@@ -1559,34 +1596,42 @@ async def test_memory_and_self_use_the_invocation_agent(h: Harness) -> None:
     assert agent_ids == {agent.id}
 
 
-async def test_review_tools_use_the_invocation_agent(h: Harness) -> None:
-    """Task-43: the review tools read and move the invocation agent only."""
-    agent = await h.agent(tools__self=True, review={"mode": "flexible"})
+async def test_pipeline_tools_use_the_invocation_agent(h: Harness) -> None:
+    """Task-51.1: the pipeline tools read and change the invocation agent only."""
+    agent = await h.agent(
+        tools__self=True,
+        guardrails__models=[{"provider": "openai", "model": "gpt-6-luna"}],
+    )
     h.reset()
-    read = await h.call(agent, "self.get_next_review", {})
+    read = await h.call(agent, "self.get_pipeline", {})
     assert read.ok, read.error
-    moved = await h.call(
-        agent,
-        "self.set_next_review",
-        {"at": "2026-12-01T10:00:00+00:00", "note": "check the heating"},
+    # The tool adds the read-only parts of the core.
+    assert read.data["core"]["guardrails"]["models"][0]["model"] == "gpt-6-luna"
+    assert (await h.call(agent, "self.pipeline_history", {"limit": 5})).ok
+    assert (await h.call(agent, "self.diff_pipeline", {"from_version": 0})).ok
+    rolled = await h.call(
+        agent, "self.rollback_pipeline", {"version": 1, "reason": "r"}
     )
-    assert moved.ok, moved.error
-    assert h.reviews.calls == [
-        ("next_review", agent.id),
-        ("set_next_review", agent.id, None, "2026-12-01T10:00:00+00:00"),
+    assert rolled.ok, rolled.error
+    model = {"provider": "openai", "model": "gpt-6-luna"}
+    changed = await h.call(
+        agent, "self.set_pipeline_settings", {"decision_model": model, "reason": "r"}
+    )
+    assert changed.ok, changed.error
+    assert h.pipeline.calls == [
+        ("get", agent.id),
+        ("history", agent.id, 5),
+        ("diff", agent.id, 0, None),
+        ("rollback", agent.id, 1, "agent"),
+        ("set_settings", agent.id, {"decision_model": model}, "agent"),
     ]
-    # Exactly one of delay_seconds and at.
-    both = await h.call(
-        agent, "self.set_next_review", {"delay_seconds": 60, "at": "2026-12-01"}
-    )
-    assert both.error_code == "invalid_arguments"
-    # A test invocation records the move but does not make it.
+    # A test invocation records a change but does not make it.
     h.reset()
     dry = await h.call(
-        agent, "self.set_next_review", {"delay_seconds": 3600}, dry_run=True
+        agent, "self.rollback_pipeline", {"version": 1, "reason": "r"}, dry_run=True
     )
     assert dry.ok
-    assert h.reviews.calls == []
+    assert h.pipeline.calls == []
 
 
 async def test_workspace_list_uses_the_invocation_agent(h: Harness) -> None:

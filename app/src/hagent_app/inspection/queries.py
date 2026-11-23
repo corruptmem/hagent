@@ -109,6 +109,10 @@ def _invocation_brief(row: sqlite3.Row) -> dict[str, Any]:
     # The decline reason can hold the end of a rule script's stderr.
     if data.get("rule_detail") is not None:
         data["rule_detail"] = redact(data["rule_detail"])
+    # The handler chain (task-51.1): each handler, its outcome and reason.
+    if "handler_chain" in data:
+        chain = data["handler_chain"]
+        data["handler_chain"] = [] if chain is None else redact(_load(chain))
     return data
 
 

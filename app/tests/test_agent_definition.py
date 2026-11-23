@@ -18,9 +18,10 @@ def _parse(data: dict[str, Any]) -> AgentDefinition:
 def test_defaults_match_the_design() -> None:
     d = _parse(definition())
     assert d.models.summary_model == d.models.chat
-    assert d.models.review is None
-    assert d.models.review_model == d.models.chat
-    assert d.models.decision is None
+    assert d.skills == ()
+    assert d.guardrails.models == ()
+    assert d.guardrails.max_chain_depth == 10
+    assert d.guardrails.sub_agent_depth == 0
     assert d.result.type == "text"
     assert d.tools.ha.level == "none"
     assert d.retrieval.mode == "off"
@@ -32,23 +33,32 @@ def test_defaults_match_the_design() -> None:
     assert d.budget.max_tool_calls == 20
     assert d.concurrency.mode == "queued"
     assert d.concurrency.queue_size == 10
-    assert d.fallback.mode == "last_result"
+    assert d.on_failure.mode == "last_result"
     assert d.scheduling.min_interval_seconds == 60
     assert d.scheduling.max_schedules == 20
-    assert d.review.enabled is True
+    # The app supplies no global wake-up interval (ADR 2026-11-22).
+    assert d.wake_up.min_interval_seconds is None
+    assert d.wake_up.note is None
 
 
-def test_a_definition_without_a_review_model_loads() -> None:
-    """Stored definitions from before the review slot have no such key."""
-    data = definition(models={"chat": {"provider": "openai", "model": "c"}})
-    assert "review" not in data["models"]
-    d = _parse(data)
-    assert d.models.review is None
-    assert d.models.review_model.model == "c"
-    # A set review model wins, and the data round-trips.
-    data["models"]["review"] = {"provider": "openrouter", "model": "x/r"}
-    d = _parse(data)
-    assert d.models.review_model.model == "x/r"
+def test_the_old_review_and_model_fields_are_gone() -> None:
+    """The core replaced review, models.decision, models.review, fallback."""
+    for data in (
+        definition(review={"enabled": True}),
+        definition(models__decision={"provider": "openai", "model": "m"}),
+        definition(models__review={"provider": "openai", "model": "m"}),
+        definition(fallback={"mode": "no_change"}),
+    ):
+        with pytest.raises(ValidationError, match="Extra inputs"):
+            _parse(data)
+
+
+def test_the_allowlist_answers_by_provider_and_model() -> None:
+    d = _parse(
+        definition(guardrails__models=[{"provider": "openai", "model": "gpt-6-luna"}])
+    )
+    assert d.guardrails.allows("openai", "gpt-6-luna")
+    assert not d.guardrails.allows("openrouter", "gpt-6-luna")
     assert _parse(d.to_data()) == d
 
 
@@ -63,14 +73,27 @@ VALID: list[tuple[str, dict[str, Any]]] = [
         definition(models__summary={"provider": "openrouter", "model": "x/y"}),
     ),
     (
-        "decision model",
-        definition(models__decision={"provider": "openai", "model": "m"}),
+        "allowlist",
+        definition(
+            guardrails__models=[
+                {"provider": "openai", "model": "m", "max_input_usd_per_mtok": 2.5},
+                {"provider": "openrouter", "model": "x/y"},
+            ]
+        ),
     ),
     (
-        "review model",
-        definition(models__review={"provider": "openrouter", "model": "x/y"}),
+        "skills",
+        definition(skills=[{"name": "heating-review"}, {"name": "a1", "version": 3}]),
     ),
-    ("no review model", definition(models__review=None)),
+    (
+        "recursion limits",
+        definition(
+            guardrails__max_chain_depth=3,
+            guardrails__max_model_calls=0,
+            guardrails__max_pipeline_changes_per_day=5,
+            guardrails__sub_agent_depth=2,
+        ),
+    ),
     ("inputs", definition(inputs={"entities": ["sensor.t"], "devices": ["abc123"]})),
     (
         "structured result",
@@ -95,14 +118,14 @@ VALID: list[tuple[str, dict[str, Any]]] = [
     ("ha admin", definition(tools__ha={"level": "admin"})),
     ("knowledge", definition(knowledge=[{"store_id": STORE, "access": "read_write"}])),
     ("parallel without outputs", definition(concurrency__mode="parallel")),
-    ("fixed fallback", definition(fallback={"mode": "fixed", "value": {"t": 20}})),
+    ("fixed on_failure", definition(on_failure={"mode": "fixed", "value": {"t": 20}})),
     ("approval of a tool", definition(tools__self=True, approval__tools=["self.*"])),
     (
         "approval of output",
         definition(outputs=["climate.x"], approval__entities=["climate.x"]),
     ),
     ("budget float", definition(budget__daily_usd=2)),
-    ("review cron", definition(review__cron="*/30 6-22 * * 1-5")),
+    ("wake-up", definition(wake_up={"min_interval_seconds": 3600, "note": "Check."})),
 ]
 
 
@@ -132,19 +155,24 @@ INVALID: list[tuple[str, dict[str, Any], str]] = [
         "models.chat.model",
     ),
     (
-        "bad review provider",
-        definition(models__review={"provider": "acme", "model": "m"}),
-        "models.review.provider",
+        "bad allowlist provider",
+        definition(guardrails__models=[{"provider": "acme", "model": "m"}]),
+        "guardrails.models.0.provider",
     ),
     (
-        "empty review model",
-        definition(models__review={"provider": "openai", "model": " "}),
-        "models.review.model",
+        "empty allowlist model",
+        definition(guardrails__models=[{"provider": "openai", "model": " "}]),
+        "guardrails.models.0.model",
     ),
     (
-        "review model without name",
-        definition(models__review={"provider": "openai"}),
-        "models.review.model",
+        "allowlist model twice",
+        definition(
+            guardrails__models=[
+                {"provider": "openai", "model": "m"},
+                {"provider": "openai", "model": "m"},
+            ]
+        ),
+        "guardrails.models",
     ),
     # Inputs
     (
@@ -292,13 +320,13 @@ INVALID: list[tuple[str, dict[str, Any], str]] = [
         "",
     ),
     ("zero queue", definition(concurrency__queue_size=0), "concurrency.queue_size"),
-    # Fallback
-    ("unknown fallback", definition(fallback__mode="retry"), "fallback.mode"),
-    ("fixed without value", definition(fallback={"mode": "fixed"}), "fallback"),
+    # On failure
+    ("unknown on_failure", definition(on_failure__mode="retry"), "on_failure.mode"),
+    ("fixed without value", definition(on_failure={"mode": "fixed"}), "on_failure"),
     (
         "error with value",
-        definition(fallback={"mode": "error", "value": 1}),
-        "fallback",
+        definition(on_failure={"mode": "error", "value": 1}),
+        "on_failure",
     ),
     # Scheduling limits
     (
@@ -316,9 +344,35 @@ INVALID: list[tuple[str, dict[str, Any], str]] = [
         definition(scheduling__debounce_seconds=-1),
         "scheduling.debounce_seconds",
     ),
-    # Review schedule
-    ("review word", definition(review__cron="daily"), "review.cron"),
-    ("short cron", definition(review__cron="* * *"), "review.cron"),
+    # Minimum wake-up
+    (
+        "short wake-up",
+        definition(wake_up__min_interval_seconds=60),
+        "wake_up.min_interval_seconds",
+    ),
+    (
+        "long wake-up",
+        definition(wake_up__min_interval_seconds=31 * 86_400),
+        "wake_up.min_interval_seconds",
+    ),
+    ("blank note", definition(wake_up__note="  "), "wake_up.note"),
+    # Skills and guardrails
+    ("bad skill name", definition(skills=[{"name": "Bad Name"}]), "skills.0.name"),
+    (
+        "skill twice",
+        definition(skills=[{"name": "a"}, {"name": "a", "version": 2}]),
+        "skills",
+    ),
+    (
+        "zero chain depth",
+        definition(guardrails__max_chain_depth=0),
+        "guardrails.max_chain_depth",
+    ),
+    (
+        "deep sub-agents",
+        definition(guardrails__sub_agent_depth=4),
+        "guardrails.sub_agent_depth",
+    ),
 ]
 
 

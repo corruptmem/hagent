@@ -10,16 +10,19 @@ from pathlib import Path
 from typing import Any, cast
 
 from hagent_app.agents import Agent, AgentService
-from hagent_app.agents.definition import AgentDefinition
+from hagent_app.agents.definition import AgentDefinition, DecisionModelRef
+from hagent_app.agents.pipeline import PipelineSettings
+from hagent_app.agents.store import get_agent
 from hagent_app.ha import HAClient, StateCache
 from hagent_app.http import ChangeEvents
+from hagent_app.pipeline import store as pipeline_store
 from hagent_app.sandbox.service import (
     EffectiveLimits,
     Sandbox,
     SandboxUnavailableError,
     effective_limits,
 )
-from hagent_app.storage import Database
+from hagent_app.storage import Database, transaction
 from hagent_app.tools import AuditLog, HARegistry, ToolContext, ToolExecutor, ToolResult
 from hagent_app.tools.base import Prepared, ToolEnv
 from hagent_app.tools.manage import ManageReader
@@ -209,28 +212,46 @@ class FakeAgentState:
         return {"text": "", "value": None}
 
 
-class FakeReviews:
-    """A review store that records every call (task-43)."""
+class FakePipeline:
+    """A pipeline store that records every call (task-51.1)."""
 
     def __init__(self) -> None:
         self.calls: list[tuple[Any, ...]] = []
 
-    async def next_review(self, agent_id: str) -> dict[str, Any]:
-        self.calls.append(("next_review", agent_id))
-        return {"agent_id": agent_id, "mode": "flexible"}
+    async def get(self, agent_id: str) -> dict[str, Any]:
+        self.calls.append(("get", agent_id))
+        return {"agent_id": agent_id, "version": 0, "config": {}}
 
-    async def set_next_review(  # noqa: PLR0913
+    async def history(self, agent_id: str, limit: int = 100) -> list[dict[str, Any]]:
+        self.calls.append(("history", agent_id, limit))
+        return []
+
+    async def version(self, agent_id: str, version: int) -> dict[str, Any]:
+        self.calls.append(("version", agent_id, version))
+        return {"version": version}
+
+    async def diff(
+        self, agent_id: str, from_version: int, to_version: int | None
+    ) -> dict[str, Any]:
+        self.calls.append(("diff", agent_id, from_version, to_version))
+        return {"from": from_version, "to": to_version, "diff": {}}
+
+    async def rollback(
+        self, agent_id: str, version: int, *, reason: str, author: str
+    ) -> dict[str, Any]:
+        self.calls.append(("rollback", agent_id, version, author))
+        return {"version": version + 1, "changed": True}
+
+    async def set_settings(
         self,
         agent_id: str,
+        changes: Mapping[str, Any],
         *,
-        delay_seconds: int | None,
-        at: str | None,
-        note: str | None,
-        data: Mapping[str, Any] | None,
-        out_of_bounds: str,
+        reason: str,
+        author: str,
     ) -> dict[str, Any]:
-        self.calls.append(("set_next_review", agent_id, delay_seconds, at))
-        return {"next_review_at": at, "clamped": None}
+        self.calls.append(("set_settings", agent_id, dict(changes), author))
+        return {"version": 1, "changed": True, "settings": dict(changes)}
 
 
 class FakeManage:
@@ -345,7 +366,7 @@ class Harness:
     manage: FakeManage = field(default_factory=FakeManage)
     workspaces: Workspaces | None = None
     sandbox: FakeSandbox = field(default_factory=FakeSandbox)
-    reviews: FakeReviews = field(default_factory=FakeReviews)
+    pipeline: FakePipeline = field(default_factory=FakePipeline)
 
     def workspace_files(self) -> list[str]:
         """Every file and link below the workspaces folder (all agents)."""
@@ -359,10 +380,20 @@ class Harness:
         )
 
     async def agent(self, **changes: Any) -> Agent:
-        """Create an agent with a definition from ``helpers.agents``."""
+        """Create an agent with a definition from ``helpers.agents``.
+
+        ``decision_model`` puts the model into the allowlist of the core and
+        into the pipeline settings (task-51.1), so decision rules can run.
+        """
         changes.setdefault("name", f"Agent {len(await self.agents.list_agents())}")
+        decision_model: Mapping[str, Any] | None = changes.pop("decision_model", None)
+        if decision_model is not None:
+            changes.setdefault("guardrails__models", [dict(decision_model)])
         data = definition(**changes)
-        return await self.agents.create(AgentDefinition.from_json(json.dumps(data)))
+        agent = await self.agents.create(AgentDefinition.from_json(json.dumps(data)))
+        if decision_model is None:
+            return agent
+        return await set_decision_model(self.db, agent.id, decision_model)
 
     async def call(
         self,
@@ -384,7 +415,7 @@ class Harness:
             + self.agent_state.calls
             + self.manage.calls
             + self.sandbox.calls
-            + self.reviews.calls
+            + self.pipeline.calls
         )
 
     def reset(self) -> None:
@@ -395,7 +426,25 @@ class Harness:
         self.agent_state.calls.clear()
         self.manage.calls.clear()
         self.sandbox.calls.clear()
-        self.reviews.calls.clear()
+        self.pipeline.calls.clear()
+
+
+async def set_decision_model(
+    db: Database, agent_id: str, ref: Mapping[str, Any] | None
+) -> Agent:
+    """Set the decision model of the agent's pipeline. Return the agent."""
+    settings = PipelineSettings(
+        decision_model=None if ref is None else DecisionModelRef(**ref)
+    )
+
+    def run(conn: Any) -> Agent:
+        with transaction(conn):
+            pipeline_store.change_settings(
+                conn, agent_id, settings, reason="test", author="user"
+            )
+        return get_agent(conn, agent_id)
+
+    return await db.run(run)
 
 
 @asynccontextmanager
@@ -412,13 +461,13 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
         db = await Database.open(tmp_path / "hagent.db")
         try:
             await wait_until(lambda: states.ready and not registry.stale)
-            knowledge, history, agent_state, manage, sandbox, reviews = (
+            knowledge, history, agent_state, manage, sandbox, pipeline = (
                 FakeKnowledge(),
                 FakeHistory(),
                 FakeAgentState(),
                 FakeManage(),
                 FakeSandbox(),
-                FakeReviews(),
+                FakePipeline(),
             )
             # A 1 MiB default quota, so that a test can pass it.
             workspaces = Workspaces(tmp_path / "workspaces", lambda: 1)
@@ -429,7 +478,7 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
                 knowledge=knowledge,
                 history=history,
                 agent_state=agent_state,
-                reviews=reviews,
+                pipeline=pipeline,
                 manage=cast("ManageReader", manage),
                 workspaces=workspaces,
                 sandbox=sandbox,
@@ -451,7 +500,7 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
                 manage,
                 workspaces,
                 sandbox,
-                reviews,
+                pipeline,
             )
         finally:
             await registry.stop()

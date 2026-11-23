@@ -766,7 +766,7 @@ async def test_invocation_history_context_ends_before_the_case(env: Env) -> None
 
 
 async def test_decision_backtests_can_be_limited(env: Env) -> None:
-    agent = await env.agent(models__decision=DECISION)
+    agent = await env.agent(decision_model=DECISION)
     await _history(env, agent, [(str(t), "cold") for t in range(15, 20)])
     rule_id = await env.rule(
         agent,
@@ -786,7 +786,7 @@ async def test_decision_backtests_can_be_limited(env: Env) -> None:
 
 
 async def test_decision_backtests_have_a_default_limit(env: Env) -> None:
-    agent = await env.agent(models__decision=DECISION)
+    agent = await env.agent(decision_model=DECISION)
     await _history(env, agent, [(str(t), "cold") for t in range(15, 20)])
     rule_id = await env.rule(agent, action=YES_NO)
     env.backtest.backtester.config = type(env.backtest.config)(decision_cases=3)
@@ -796,7 +796,7 @@ async def test_decision_backtests_have_a_default_limit(env: Env) -> None:
 
 
 async def test_recorded_decisions_are_replayed(env: Env) -> None:
-    agent = await env.agent(models__decision=DECISION)
+    agent = await env.agent(decision_model=DECISION)
     # A live decision rule that declines: the agent turn answers, and the
     # record keeps the decision answer.
     live = await env.rule(agent, activate=True, action=YES_NO, result="decline")
@@ -826,7 +826,7 @@ async def test_recorded_decisions_are_replayed(env: Env) -> None:
 async def test_live_false_skips_invocations_without_recorded_answers(
     env: Env,
 ) -> None:
-    agent = await env.agent(models__decision=DECISION)
+    agent = await env.agent(decision_model=DECISION)
     await _history(env, agent, [("17", "cold")])
     rule_id = await env.rule(agent, action=YES_NO)
     result = await env.backtest.backtester.run(
@@ -837,7 +837,7 @@ async def test_live_false_skips_invocations_without_recorded_answers(
 
 
 async def test_a_spent_budget_stops_the_backtest(env: Env) -> None:
-    agent = await env.agent(models__decision=DECISION)
+    agent = await env.agent(decision_model=DECISION)
     await _history(env, agent, [("17", "cold"), ("18", "cold")])
     rule_id = await env.rule(agent, action=YES_NO)
     env.decisions.error = BudgetExceededError("daily budget is spent", "agent")

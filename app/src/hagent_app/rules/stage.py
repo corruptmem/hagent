@@ -5,24 +5,26 @@
 1. Read the active rules of the agent once, in order.
 2. Build the scoped state view once: every template of the invocation sees
    the same states (design section 13.2).
-3. Render the match template of each rule in order. The first rule whose
-   match is true runs. The other rules do not run.
+3. Render the match template of each rule handler in order. A rule whose
+   match is true runs. If it answers, the chain ends. If it declines or
+   fails, the next rule handler gets the invocation (ADR 2026-11-22). The
+   outcome records each step of the chain.
 4. If the rule has a cache and a fresh entry for the same key values, return
    the cached result. The action and the writes do not run.
 5. Collect the context items (``rules/context.py``).
 6. Run the action: render the template, send one decision request, or run
    the script in the code sandbox (``rules/python.py``).
-7. Render the result template. ``decline`` passes the invocation to an
-   agent turn.
+7. Render the result template. ``decline`` passes the invocation to the
+   next handler, and at the end to the fallback (an agent turn).
 8. Check every write again, then make each write through the tool executor,
    with no approval gate.
 9. Record the outcome in the statistics of the rule version.
 
-A rule that fails records an error, and the router starts an agent turn
-(design section 18). A decision call that fails after the retries makes the
-rule decline. A script that fails makes the rule decline too. The decline
-reason goes to the statistics of the rule version and to the invocation
-record (``RuleOutcome.detail``).
+A rule that fails records an error, and the next handler or the fallback
+gets the invocation (design section 18). A decision call that fails after
+the retries makes the rule decline. A script that fails makes the rule
+decline too. The decline reason goes to the statistics of the rule version
+and to the invocation record (``RuleOutcome.detail``).
 """
 
 from __future__ import annotations
@@ -33,7 +35,7 @@ import logging
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from pydantic import ValidationError
@@ -55,7 +57,13 @@ from hagent_app.providers.decisions import (
 )
 from hagent_app.router import store as invocations
 from hagent_app.router.retry import RetryPolicy, retryable
-from hagent_app.router.rules import NO_RULE_MATCHED, RuleOutcome, RuleRequest
+from hagent_app.router.rules import (
+    NO_RULE_MATCHED,
+    HandlerStep,
+    RuleOutcome,
+    RuleRequest,
+    StepOutcome,
+)
 from hagent_app.rules.checks import check_writes
 from hagent_app.rules.context import ContextCollector, RuleFailure
 from hagent_app.rules.python import ScriptDeclined, run_script, script_input
@@ -237,7 +245,13 @@ class RuleEngine:
         self.context = ContextCollector(db, max_entries=cache_entries, clock=monotonic)
 
     async def try_rules(self, request: RuleRequest) -> RuleOutcome:
-        """Test the active rules in order. The first match answers."""
+        """Run the handler chain: the active rules in order, until one answers.
+
+        A rule that does not match, declines or fails passes the invocation
+        to the next rule. The outcome holds each step. If no rule answers,
+        its ``rule_id``, ``reason`` and ``detail`` are those of the last
+        rule that declined or failed.
+        """
         agent = request.agent
         rules = await self._store.active_rules(agent.id)
         if not rules:
@@ -255,15 +269,26 @@ class RuleEngine:
             "data": request.request.turn_data,
             "context": {},
         }
+        chain: list[HandlerStep] = []
+        last: RuleOutcome | None = None
+        run = _Run(request, engine, ctx, executor)
         for rule in rules:
             try:
                 spec = RuleSpec.model_validate(rule.spec)
                 matched = is_true(await engine.render_value(spec.match, variables))
             except (ValidationError, TemplateError) as err:
-                return await self._failed(rule, f"match: {err}", matched=False)
-            if matched:
-                return await self._run(rule, spec, _Run(request, engine, ctx, executor))
-        return NO_RULE_MATCHED
+                last = await self._failed(rule, f"match: {err}", matched=False)
+                chain.append(_step(last))
+                continue
+            if not matched:
+                chain.append(HandlerStep(rule.id, rule.version, "no_match"))
+                continue
+            outcome = await self._run(rule, spec, run)
+            chain.append(_step(outcome))
+            if outcome.answered:
+                return replace(outcome, chain=tuple(chain))
+            last = outcome
+        return replace(last or NO_RULE_MATCHED, chain=tuple(chain))
 
     @staticmethod
     def scoped_states(
@@ -481,9 +506,15 @@ class RuleEngine:
         self, agent: Agent, action: DecisionAction, variables: Mapping[str, Any]
     ) -> dict[str, Any]:
         """Send one decision request. Decline if it fails after the retries."""
-        ref = agent.definition.models.decision
+        ref = agent.pipeline.settings.decision_model
         if ref is None:
-            msg = "the definition has no decision model"
+            msg = "the pipeline has no decision model (settings.decision_model)"
+            raise RuleFailure(msg)
+        if not agent.definition.guardrails.allows(ref.provider, ref.model):
+            msg = (
+                f"the decision model {ref.provider}/{ref.model} is not in the "
+                "model allowlist of the core"
+            )
             raise RuleFailure(msg)
         request = DecisionRequest(
             model=DecisionModel(ref.provider, ref.model),
@@ -517,6 +548,19 @@ class RuleEngine:
         return {
             q.name: answer_data(result.answers.get(q.name)) for q in action.questions
         }
+
+
+def _step(outcome: RuleOutcome) -> HandlerStep:
+    """The chain step of the outcome of one rule that ran."""
+    assert outcome.rule_id is not None  # noqa: S101 - set for each rule run
+    kind: StepOutcome
+    if outcome.answered:
+        kind = "answered"
+    elif outcome.reason == "declined":
+        kind = "declined"
+    else:
+        kind = "failed"
+    return HandlerStep(outcome.rule_id, outcome.rule_version, kind, outcome.detail)
 
 
 def internal_error(err: BaseException) -> str:

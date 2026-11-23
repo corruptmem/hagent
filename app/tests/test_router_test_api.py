@@ -286,7 +286,7 @@ async def test_test_invocation_errors(env: Env) -> None:
 
 
 async def test_test_invocation_failure_reports_the_fallback(env: Env) -> None:
-    agent = await env.h.agent(fallback={"mode": "no_change"})
+    agent = await env.h.agent(on_failure={"mode": "no_change"})
 
     def boom(_call: Any) -> Any:
         msg = "model down"

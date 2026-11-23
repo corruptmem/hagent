@@ -36,7 +36,7 @@ async def _changed_agent(api: Api) -> dict[str, Any]:
     await _shared_store(api)
     agent = await api.create(
         retrieval={"mode": "all", "result_count": 9, "token_limit": 1000},
-        review={"enabled": False, "cron": "0 4 * * *"},
+        wake_up={"min_interval_seconds": 7200, "note": None},
     )
     knowledge = [
         *agent["definition"]["knowledge"],
@@ -67,7 +67,11 @@ async def test_preview_lists_changes_and_saves_nothing(api: Api) -> None:
     )
     assert status == 200, data
     paths = {c["path"] for c in data["changes"]}
-    assert {"retrieval.mode", "retrieval.result_count", "review.enabled"} <= paths
+    assert {
+        "retrieval.mode",
+        "retrieval.result_count",
+        "wake_up.min_interval_seconds",
+    } <= paths
     assert "name" not in paths
     assert "knowledge" not in paths
     _, now = await api.call("GET", f"/api/agents/{agent['id']}")
@@ -86,7 +90,7 @@ async def test_reset_keeps_name_store_and_attachments(api: Api) -> None:
     d = data["definition"]
     assert d["name"] == "Heating"
     assert d["retrieval"]["mode"] == "off"
-    assert d["review"]["enabled"] is True
+    assert d["wake_up"]["min_interval_seconds"] is None
     assert d["budget"]["daily_usd"] is None
     assert d["knowledge"] == agent["definition"]["knowledge"]
     assert data["private_store"] == agent["private_store"]

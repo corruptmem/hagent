@@ -1,0 +1,314 @@
+"""Migration 1300: agent core and pipeline (task-51.1, ADR 2026-11-22).
+
+The test builds a database at migration 1170 (the schema of the live
+installation), fills it with rows in the shape that the app wrote before
+task-51.1, applies migration 1300, and checks the result:
+
+- every stored definition (each version and the built-in copy) is a valid
+  core;
+- the old review settings map to the minimum wake-up;
+- the decision and review models go to the model allowlist, and the
+  decision model goes to the pipeline settings;
+- the rules become rule handlers in their order, versions and states;
+- the old result fallback becomes ``on_failure``;
+- ``review_next`` goes.
+
+``fixtures/migration_1300/old_definition.json`` is the default definition
+that the app wrote before task-51.1 (every field, as ``to_json`` wrote it).
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+import pytest
+from hagent_app.agents.definition import AgentDefinition, DecisionModelRef
+from hagent_app.agents.pipeline import PipelineConfig
+from hagent_app.agents.store import find_agent, find_version
+from hagent_app.storage import connect, migrate
+from hagent_app.storage.migrate import default_source
+
+OLD = json.loads(
+    (
+        Path(__file__).parent / "fixtures" / "migration_1300" / "old_definition.json"
+    ).read_text(encoding="utf-8")
+)
+DECISION = {"provider": "openai", "model": "gpt-6-luna"}
+REVIEW_MODEL = {
+    "provider": "openrouter",
+    "model": "x/review",
+    "reasoning_effort": "high",
+}
+NOW = "2026-11-01T00:00:00+00:00"
+
+
+def _old(**changes: Any) -> dict[str, Any]:
+    data = copy.deepcopy(OLD)
+    for key, value in changes.items():
+        target = data
+        *parents, last = key.split("__")
+        for part in parents:
+            target = target[part]
+        if value is _DROP:
+            del target[last]
+        else:
+            target[last] = value
+    result: dict[str, Any] = data
+    return result
+
+
+_DROP = object()
+
+
+def _db_at_1170(tmp_path: Path) -> sqlite3.Connection:
+    early = tmp_path / "early"
+    early.mkdir()
+    for item in default_source().iterdir():
+        if item.name.endswith(".sql") and int(item.name[:4]) <= 1170:
+            (early / item.name).write_text(item.read_text())
+    conn = connect(tmp_path / "db.sqlite")
+    migrate(conn, early)
+    return conn
+
+
+def _agent(
+    conn: sqlite3.Connection,
+    agent_id: str,
+    versions: list[dict[str, Any]],
+    *,
+    deleted: bool = False,
+    builtin: dict[str, Any] | None = None,
+) -> None:
+    conn.execute(
+        "INSERT INTO agents (id, name, current_version, created_at, updated_at,"
+        " deleted_at, builtin_definition, builtin_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            agent_id,
+            versions[-1]["name"],
+            len(versions),
+            NOW,
+            NOW,
+            NOW if deleted else None,
+            None if builtin is None else json.dumps(builtin),
+            None if builtin is None else "admin",
+        ),
+    )
+    for n, data in enumerate(versions, start=1):
+        conn.execute(
+            "INSERT INTO agent_versions (agent_id, version, definition, change,"
+            " created_at) VALUES (?, ?, ?, ?, ?)",
+            (agent_id, n, json.dumps(data), "create" if n == 1 else "edit", NOW),
+        )
+
+
+def _rule(  # noqa: PLR0913
+    conn: sqlite3.Connection,
+    agent_id: str,
+    rule_id: str,
+    position: int,
+    state: str,
+    *,
+    versions: int = 1,
+    current: int | None = None,
+    deleted: bool = False,
+) -> None:
+    conn.execute(
+        "INSERT INTO rules (id, agent_id, position, state, current_version,"
+        " latest_version, created_at, updated_at, deleted_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            rule_id,
+            agent_id,
+            position,
+            state,
+            current or versions,
+            versions,
+            NOW,
+            NOW,
+            NOW if deleted else None,
+        ),
+    )
+    for v in range(1, versions + 1):
+        conn.execute(
+            "INSERT INTO rule_versions (rule_id, version, spec, created_at)"
+            " VALUES (?, ?, '{}', ?)",
+            (rule_id, v, NOW),
+        )
+        conn.execute(
+            "INSERT INTO rule_stats (rule_id, version, matched) VALUES (?, ?, 3)",
+            (rule_id, v),
+        )
+
+
+@pytest.fixture
+def migrated(tmp_path: Path) -> sqlite3.Connection:
+    conn = _db_at_1170(tmp_path)
+    heating_v1 = _old(name="Heating", models__review=_DROP)
+    del heating_v1["review"]["max_interval_seconds"]
+    heating_v3 = _old(
+        name="Heating",
+        instructions="Keep the rooms warm.",
+        models__decision=DECISION,
+        models__review=REVIEW_MODEL,
+        review__prompt="Check the heating rules.",
+        tools__self=True,
+    )
+    _agent(
+        conn,
+        "a" * 32,
+        [heating_v1, _old(name="Heating", models__decision=DECISION), heating_v3],
+    )
+    # Rules in all four states, out of insertion order, and a deleted one.
+    _rule(conn, "a" * 32, "r-active", 2, "active", versions=3, current=2)
+    _rule(conn, "a" * 32, "r-draft", 0, "draft")
+    _rule(conn, "a" * 32, "r-shadow", 1, "shadow", versions=2)
+    _rule(conn, "a" * 32, "r-off", 3, "off")
+    _rule(conn, "a" * 32, "r-gone", 4, "active", deleted=True)
+
+    flexible = _old(
+        name="Lights",
+        models__decision=DECISION,
+        models__review={"provider": "openai", "model": "gpt-6-luna"},
+        review__mode="flexible",
+        review__default_interval_seconds=7200,
+        review__min_interval_seconds=3600,
+        review__max_interval_seconds=172_800,
+    )
+    _agent(conn, "b" * 32, [flexible])
+    conn.execute(
+        "INSERT INTO review_next (agent_id, due_at, reason, note, data, base_at,"
+        " last_review_at, updated_at) VALUES (?, ?, 'agent', 'n', NULL, ?, ?, ?)",
+        ("b" * 32, NOW, NOW, NOW, NOW),
+    )
+
+    admin = _old(
+        name="Admin agent",
+        review__enabled=False,
+        fallback={"mode": "fixed", "value": {"target": 18}},
+        tools__manage=True,
+    )
+    _agent(conn, "c" * 32, [admin], builtin=admin)
+
+    gone = _old(name="Old", review__enabled=False)
+    _agent(conn, "d" * 32, [gone], deleted=True)
+
+    assert migrate(conn) == [1300]
+    return conn
+
+
+def _definition(conn: sqlite3.Connection, agent_id: str, version: int) -> Any:
+    found = find_version(conn, agent_id, version)
+    assert found is not None
+    return found.definition
+
+
+def test_every_stored_definition_is_a_valid_core(
+    migrated: sqlite3.Connection,
+) -> None:
+    rows = migrated.execute(
+        "SELECT agent_id, version, definition FROM agent_versions"
+    ).fetchall()
+    assert len(rows) == 6
+    for _agent_id, _version, text in rows:
+        data = json.loads(text)
+        assert "review" not in data
+        assert "fallback" not in data
+        assert "decision" not in data["models"]
+        assert "review" not in data["models"]
+        AgentDefinition.from_json(text)
+    builtin = migrated.execute(
+        "SELECT builtin_definition FROM agents WHERE id = ?", ("c" * 32,)
+    ).fetchone()[0]
+    core = AgentDefinition.from_json(builtin)
+    assert core.wake_up.min_interval_seconds is None
+    assert core.on_failure.mode == "fixed"
+    assert core.on_failure.value == {"target": 18}
+    # Unchanged fields stay.
+    current = _definition(migrated, "a" * 32, 3)
+    assert current.instructions == "Keep the rooms warm."
+    assert current.tools.self_ is True
+    assert current.models.chat.model == "gpt-5-mini"
+    assert current.skills == ()
+
+
+def test_the_review_settings_map_to_the_minimum_wake_up(
+    migrated: sqlite3.Connection,
+) -> None:
+    # Mode cron (the default daily review): a daily wake-up, and the
+    # review prompt becomes the wake-up note.
+    heating = _definition(migrated, "a" * 32, 3)
+    assert heating.wake_up.min_interval_seconds == 86_400
+    assert heating.wake_up.note == "Check the heating rules."
+    # An old version with no max interval key still maps.
+    assert _definition(migrated, "a" * 32, 1).wake_up.min_interval_seconds == 86_400
+    # Mode flexible: the maximum interval keeps the old guarantee.
+    lights = _definition(migrated, "b" * 32, 1)
+    assert lights.wake_up.min_interval_seconds == 172_800
+    assert lights.wake_up.note is None
+    # Reviews off: no wake-up.
+    assert _definition(migrated, "c" * 32, 1).wake_up.min_interval_seconds is None
+    assert _definition(migrated, "d" * 32, 1).wake_up.min_interval_seconds is None
+    tables = {
+        r[0]
+        for r in migrated.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    }
+    assert "review_next" not in tables
+    assert "pipeline_versions" in tables
+
+
+def test_the_other_models_go_to_the_allowlist(migrated: sqlite3.Connection) -> None:
+    heating = _definition(migrated, "a" * 32, 3)
+    assert [(m.provider, m.model) for m in heating.guardrails.models] == [
+        ("openai", "gpt-6-luna"),
+        ("openrouter", "x/review"),
+    ]
+    # The same decision and review model make one entry.
+    lights = _definition(migrated, "b" * 32, 1)
+    assert [(m.provider, m.model) for m in lights.guardrails.models] == [
+        ("openai", "gpt-6-luna")
+    ]
+    # No other model: an empty allowlist.
+    assert _definition(migrated, "c" * 32, 1).guardrails.models == ()
+    assert _definition(migrated, "a" * 32, 1).guardrails.models == ()
+
+
+def test_the_rules_become_rule_handlers_and_decision_rules_keep_their_model(
+    migrated: sqlite3.Connection,
+) -> None:
+    agent = find_agent(migrated, "a" * 32)
+    assert agent is not None
+    assert agent.pipeline_version == 1
+    handlers = [(h.rule_id, h.version, h.state) for h in agent.pipeline.handlers]
+    assert handlers == [
+        ("r-draft", 1, "draft"),
+        ("r-shadow", 2, "shadow"),
+        ("r-active", 2, "active"),
+        ("r-off", 1, "off"),
+    ]
+    # The decision model of the current definition is the decision model
+    # of the pipeline, and the core allows it: decision rules still run.
+    ref = agent.pipeline.settings.decision_model
+    assert ref == DecisionModelRef.model_validate(DECISION)
+    assert agent.definition.guardrails.allows(ref.provider, ref.model)
+    row = migrated.execute(
+        "SELECT reason, author FROM pipeline_versions WHERE agent_id = ?",
+        ("a" * 32,),
+    ).fetchone()
+    assert row[1] == "migration"
+    # An agent with no rules and no decision model has an empty pipeline.
+    admin = find_agent(migrated, "c" * 32)
+    assert admin is not None
+    assert admin.pipeline == PipelineConfig()
+    assert admin.pipeline_version == 1
+    # The rule tables keep every row.
+    assert migrated.execute("SELECT COUNT(*) FROM rule_versions").fetchone()[0] == 8
+    assert migrated.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_invocations_get_the_pipeline_columns(migrated: sqlite3.Connection) -> None:
+    columns = {r[1] for r in migrated.execute("PRAGMA table_info(invocations)")}
+    assert {"pipeline_version", "handler_chain"} <= columns

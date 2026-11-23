@@ -131,7 +131,7 @@ def test_default_definition() -> None:
     assert d.tools.memory is True
     assert d.tools.self_ is False
     assert d.tools.ha.level == "none"
-    assert d.review.enabled is False
+    assert d.wake_up.min_interval_seconds is None
     assert d.assist.enabled is False
     assert d.budget.daily_usd is None
     assert [(k.store_id, k.access) for k in d.knowledge] == [

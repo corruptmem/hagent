@@ -1,4 +1,5 @@
-"""The review prompt and the summary instructions (task-26).
+"""The wake-up note (the former review prompt) and the summary instructions
+(task-26, task-51.1).
 
 Each prompt has three levels: the agent definition, the installation
 settings and the built-in default. These tests cover each level, the
@@ -52,7 +53,7 @@ def _definition(**changes: Any) -> AgentDefinition:
 
 def _with_agent_text(name: PromptName, text: str) -> AgentDefinition:
     if name == "review_prompt":
-        return _definition(review__prompt=text)
+        return _definition(wake_up__note=text)
     return _definition(summary__instructions=text)
 
 
@@ -107,7 +108,7 @@ def test_each_level_and_the_fallback_order(name: PromptName) -> None:
     cleared = _with_agent_text(name, AGENT_TEXT[name])
     data = cleared.to_data()
     if name == "review_prompt":
-        data["review"]["prompt"] = None
+        data["wake_up"]["note"] = None
     else:
         data["summary"]["instructions"] = None
     cleared = AgentDefinition.from_json(json.dumps(data))
@@ -117,7 +118,7 @@ def test_each_level_and_the_fallback_order(name: PromptName) -> None:
 
 def test_the_prompts_are_independent() -> None:
     """A text for one prompt does not change the other prompt."""
-    agent = _definition(review__prompt="Only the review.")
+    agent = _definition(wake_up__note="Only the review.")
     prompts = effective_prompts(
         agent, _settings({"summary_instructions": "Only the summary."})
     )
@@ -156,9 +157,9 @@ def test_the_runtime_adds_the_size_limit_to_every_text(text: str) -> None:
 @pytest.mark.parametrize(
     "changes",
     [
-        {"review__prompt": ""},
-        {"review__prompt": "   \n"},
-        {"review__prompt": "x" * (MAX_PROMPT_CHARS + 1)},
+        {"wake_up__note": ""},
+        {"wake_up__note": "   \n"},
+        {"wake_up__note": "x" * (MAX_PROMPT_CHARS + 1)},
         {"summary__instructions": ""},
         {"summary__instructions": "x" * (MAX_PROMPT_CHARS + 1)},
         {"summary__instructions": 5},
@@ -171,7 +172,7 @@ def test_invalid_definition_prompts_are_refused(changes: dict[str, Any]) -> None
 
 def test_definition_defaults_leave_both_prompts_unset() -> None:
     data = _definition().to_data()
-    assert data["review"]["prompt"] is None
+    assert data["wake_up"]["note"] is None
     assert data["summary"] == {"instructions": None}
 
 
@@ -266,7 +267,7 @@ async def test_the_api_shows_the_effective_text_and_its_level(api: Api) -> None:
     assert status == 200
     assert defaults["prompts"] == effective_prompts(None)
     # The new-agent definition keeps both fields null.
-    assert defaults["definition"]["review"]["prompt"] is None
+    assert defaults["definition"]["wake_up"]["note"] is None
     assert defaults["definition"]["summary"]["instructions"] is None
 
     agent = await api.create()
@@ -283,7 +284,9 @@ async def test_the_api_shows_the_effective_text_and_its_level(api: Api) -> None:
     status, defaults = await api.call("GET", "/api/agents/defaults")
     assert defaults["prompts"]["review_prompt"]["level"] == "settings"
 
-    agent = await api.put(agent, review={"prompt": "Own review."})
+    agent = await api.put(
+        agent, wake_up={"min_interval_seconds": None, "note": "Own review."}
+    )
     assert agent["prompts"]["review_prompt"] == {
         "text": "Own review.",
         "level": "agent",
@@ -298,7 +301,9 @@ async def test_a_prompt_change_makes_a_new_version(api: Api) -> None:
     """AC8: as for each other definition field."""
     agent = await api.create()
     assert agent["version"] == 1
-    agent = await api.put(agent, review={"prompt": "Check the rules."})
+    agent = await api.put(
+        agent, wake_up={"min_interval_seconds": None, "note": "Check the rules."}
+    )
     assert agent["version"] == 2
     agent = await api.put(agent, summary={"instructions": "Keep the errors."})
     assert agent["version"] == 3
@@ -312,4 +317,4 @@ async def test_a_prompt_change_makes_a_new_version(api: Api) -> None:
         [1, 2, 3, 4],
     )
     status, old = await api.call("GET", f"/api/agents/{agent['id']}/versions/2")
-    assert old["definition"]["review"]["prompt"] == "Check the rules."
+    assert old["definition"]["wake_up"]["note"] == "Check the rules."

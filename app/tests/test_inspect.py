@@ -845,36 +845,30 @@ async def test_schedules_show_the_last_run_and_event(
     assert {i["id"] for i in body["items"]} == {"s1", "b1", "s2"}
 
 
-async def test_schedules_show_the_review_schedule_with_a_redacted_brief(
+async def test_schedules_show_the_minimum_wake_up(
     env: Env, api: TestClient[Any, Any]
 ) -> None:
-    """Task-43: the scheduler gives the review schedule of each agent."""
+    """Task-51.1: the scheduler gives the minimum wake-up of each agent."""
     asked: list[str | None] = []
 
-    async def reviews(agent_id: str | None) -> list[dict[str, Any]]:
+    async def wake_ups(agent_id: str | None) -> list[dict[str, Any]]:
         asked.append(agent_id)
         return [
             {
                 "agent_id": _hex("a"),
-                "enabled": True,
-                "mode": "flexible",
-                "next_review_at": "2026-11-23T10:00:00+00:00",
-                "reason": "agent",
-                "brief": {"note": ACTION_ID, "data": {"key": API_KEY}},
-            },
-            {"agent_id": _hex("b"), "mode": "cron", "cron": "0 4 * * *"},
+                "min_interval_seconds": 3600,
+                "last_fallback_at": "2026-11-23T09:00:00+00:00",
+                "next_wake_up_at": "2026-11-23T10:00:00+00:00",
+            }
         ]
 
-    env.inspect.reviews = reviews
+    env.inspect.wake_ups = wake_ups
     status, body = await _get(api, f"/api/inspect/schedules?agent_id={_hex('a')}")
     assert status == 200
     assert asked == [_hex("a")]
-    flexible, cron = body["review_schedules"]
-    assert flexible["next_review_at"] == "2026-11-23T10:00:00+00:00"
-    assert flexible["reason"] == "agent"
-    assert cron["cron"] == "0 4 * * *"
-    assert ACTION_ID not in json.dumps(body)
-    assert API_KEY not in json.dumps(body)
+    [wake] = body["wake_ups"]
+    assert wake["next_wake_up_at"] == "2026-11-23T10:00:00+00:00"
+    assert "review_schedules" not in body
 
 
 # ---------------------------------------------------------------- cost

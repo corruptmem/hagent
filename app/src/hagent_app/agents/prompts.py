@@ -1,13 +1,16 @@
 """The two prompts that the user can replace (design sections 13.1 and 14).
 
-- The **review prompt** is the request text of each review invocation.
+- The **wake-up note** (name ``review_prompt``, the former review prompt) is
+  the request text of each wake-up and review invocation. The name stays
+  ``review_prompt`` in the settings and the API, so that stored settings
+  keep working.
 - The **summary instructions** tell the summary model how to compact an
   epoch of the agent history into one summary.
 
 Each prompt has three levels. The first level that sets a text supplies the
 **effective text**:
 
-1. ``agent``: the agent definition (``review.prompt``,
+1. ``agent``: the agent definition (``wake_up.note``,
    ``summary.instructions``).
 2. ``settings``: the installation settings (``review_prompt``,
    ``summary_instructions``).
@@ -39,11 +42,13 @@ PROMPT_NAMES: tuple[PromptName, ...] = ("review_prompt", "summary_instructions")
 MAX_PROMPT_CHARS = 20_000
 
 DEFAULT_REVIEW_PROMPT = """\
-This is a review turn. Check that your rules, schedules and store files \
-still serve your current instructions. Do these steps:
+This is a wake-up turn: you had no invocation for your minimum wake-up \
+interval, or a review was asked for. Check that your pipeline (your rule \
+handlers), schedules and store files still serve your current instructions. \
+Do these steps:
 
 1. Read the statistics of your rules: how often each rule answered, failed \
-or passed the invocation on to an agent turn.
+or passed the invocation on to the next handler or to you.
 2. Read your recent history: what you did, the results, errors and \
 corrections from the user.
 3. Compare your rules, schedules, subscriptions and store files with your \
@@ -51,7 +56,7 @@ current instructions. Find what is wrong, missing, out of date or not used.
 4. Change, add or remove rules, schedules and store files where necessary. \
 Do not make a change that the evidence does not support.
 5. Return a short report: what you checked, what you changed and why, and \
-the open items for the next review."""
+the open items for the next wake-up."""
 
 DEFAULT_SUMMARY_INSTRUCTIONS = """\
 You compact the history of a home automation agent. The history holds the \
@@ -87,7 +92,7 @@ class EffectivePrompt:
 def agent_text(definition: AgentDefinition, name: PromptName) -> str | None:
     """The text that the definition sets for the prompt, or ``None``."""
     if name == "review_prompt":
-        return definition.review.prompt
+        return definition.wake_up.note
     return definition.summary.instructions
 
 

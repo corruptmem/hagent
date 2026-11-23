@@ -24,7 +24,7 @@ from hagent_app.tools.stores import (
     EntitySearch,
     HistoryStore,
     KnowledgeStore,
-    ReviewStore,
+    PipelineStore,
 )
 
 if TYPE_CHECKING:
@@ -46,8 +46,8 @@ class ToolsComponent:
     Task-31 sets ``manage``, the read view of the ``manage`` tools, and
     ``manage_writer``, the write path of the ``manage`` change tools.
     Task-35 sets ``workspaces``, the analysis workspace of each agent.
-    Task-36 sets ``sandbox``, the code sandbox. Task-43 sets ``reviews``,
-    the review schedule of the ``self`` review tools.
+    Task-36 sets ``sandbox``, the code sandbox. Task-51.1 sets ``pipeline``,
+    the pipeline service of the ``self`` pipeline tools.
     """
 
     name = "tools"
@@ -57,7 +57,7 @@ class ToolsComponent:
         self.knowledge: KnowledgeStore | None = None
         self.history: HistoryStore | None = None
         self.agent_state: AgentStateStore | None = None
-        self.reviews: ReviewStore | None = None
+        self.pipeline: PipelineStore | None = None
         self.entities: EntitySearch | None = None
         self.approval: ApprovalGate | None = None
         self.calls: ServiceCallObserver | None = None
@@ -99,7 +99,7 @@ class ToolsComponent:
             knowledge=self.knowledge,
             history=self.history,
             agent_state=self.agent_state,
-            reviews=self.reviews,
+            pipeline=self.pipeline,
             entities=self.entities,
             calls=self.calls,
             manage=self.manage,

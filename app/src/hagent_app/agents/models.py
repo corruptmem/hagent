@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from hagent_app.agents.definition import AgentDefinition
+from hagent_app.agents.pipeline import EMPTY_PIPELINE, PipelineConfig
 
 type Change = Literal["create", "edit", "copy", "restore"]
 type StoreChoice = Literal["keep", "delete"]
@@ -26,6 +27,10 @@ class Agent:
     ``version`` is the number of the current definition version. A consumer
     that runs an invocation keeps this snapshot for the whole invocation, so
     that a change takes effect only between invocations (design section 9.6).
+
+    ``definition`` is the user-owned core. ``pipeline`` is the current
+    version of the agent-owned pipeline, and ``pipeline_version`` its number
+    (0: the agent has no pipeline version yet).
     """
 
     id: str
@@ -38,6 +43,8 @@ class Agent:
     updated_at: str
     builtin: bool = False
     builtin_key: str | None = None
+    pipeline_version: int = 0
+    pipeline: PipelineConfig = EMPTY_PIPELINE
 
 
 @dataclass(frozen=True, slots=True)

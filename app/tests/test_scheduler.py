@@ -1,4 +1,4 @@
-"""Tests of the scheduler (task-15): schedules, reviews and subscriptions.
+"""Tests of the scheduler (task-15): schedules, wake-ups and subscriptions.
 
 The tests run the real tools component and the real scheduler against
 ``FakeHA`` with the sample home. A fake router records each submitted
@@ -73,11 +73,23 @@ class FakeHandle:
 
 @dataclass
 class FakeRouter:
-    """Records each request. ``refuse`` sets an error code for the result."""
+    """Records each request. ``refuse`` sets an error code for the result.
+
+    ``deliver`` sends a result to the result listeners, as the router does
+    when an invocation ends.
+    """
 
     requests: list[InvocationRequest] = field(default_factory=list)
     refuse: str | None = None
     down: bool = False
+    listeners: list[Callable[[InvocationResult], None]] = field(default_factory=list)
+
+    def add_result_listener(self, listener: Callable[[InvocationResult], None]) -> None:
+        self.listeners.append(listener)
+
+    def deliver(self, result: InvocationResult) -> None:
+        for listener in self.listeners:
+            listener(result)
 
     async def submit(self, request: InvocationRequest) -> FakeHandle:
         if self.down:
@@ -177,7 +189,6 @@ async def scheduler_env(
     scheduler = SchedulerComponent(router, tools, events, clock=clock)
     tools.agent_state = scheduler.state_store
     tools.calls = scheduler.calls
-    tools.reviews = scheduler
     client = HAClient(ha.url, ha.token, backoff_initial=0.05, backoff_max=0.1)
     app = App(config, [tools, scheduler], client=client)
     ctx = await app.start()
@@ -597,9 +608,10 @@ async def test_deleting_an_agent_removes_its_jobs_and_subscriptions(
             agent, "schedule", {"type": "timer", "delay_seconds": 600}
         )
         await env.create(agent, "subscription", {"entity_ids": ["light.hall"]})
-        assert env.job(f"review:{agent.id}") is not None
+        await env.update(agent, wake_up__min_interval_seconds=3600)
+        await wait_until(lambda: env.job(f"wake:{agent.id}") is not None)
         await env.agents.delete(agent.id, "delete")
-        await wait_until(lambda: env.job(f"review:{agent.id}") is None)
+        await wait_until(lambda: env.job(f"wake:{agent.id}") is None)
         await wait_until(lambda: env.job(f"item:{timer}") is None)
         items = await env.ctx.db.run(
             lambda c: sched_store.list_items(c, agent_id=agent.id)
@@ -629,7 +641,7 @@ async def _timer(
     home: FakeHA, tmp_path: Path, clock: Clock
 ) -> tuple[Agent, str, datetime]:
     async with scheduler_env(home, tmp_path, clock=clock) as env:
-        agent = await env.agent(review__enabled=False, **READ_HALL)
+        agent = await env.agent(**READ_HALL)
         timer = await env.create(
             agent, "schedule", {"type": "timer", "delay_seconds": 120}
         )
@@ -674,7 +686,7 @@ async def test_missed_cron_runs_coalesce_into_one_run(
 ) -> None:
     clock = Clock()
     async with scheduler_env(home, tmp_path, clock=clock) as env:
-        agent = await env.agent(review__enabled=False, **READ_HALL)
+        agent = await env.agent(**READ_HALL)
         cron = await env.create(
             agent, "schedule", {"type": "cron", "cron": "*/5 * * * *"}
         )
@@ -697,7 +709,7 @@ async def test_a_missed_cron_run_too_late_is_skipped_and_recorded(
 ) -> None:
     clock = Clock()
     async with scheduler_env(home, tmp_path, clock=clock) as env:
-        agent = await env.agent(review__enabled=False, **READ_HALL)
+        agent = await env.agent(**READ_HALL)
         cron = await env.create(
             agent, "schedule", {"type": "cron", "cron": "0 4 * * *"}
         )
@@ -743,44 +755,94 @@ async def test_a_refused_invocation_is_recorded(home: FakeHA, tmp_path: Path) ->
 # ------------------------------------------------------------- AC 6
 
 
-async def test_review_invocations_follow_the_definition_schedule(
+def _wake_due(env: Env, agent: Agent) -> datetime:
+    job = env.job(f"wake:{agent.id}")
+    assert job is not None
+    due: datetime = job.next_run_time
+    return due
+
+
+async def test_the_wake_up_follows_the_last_fallback_invocation(
     home: FakeHA, tmp_path: Path
 ) -> None:
+    """Task-51.1 AC 3: the minimum wake-up replaces the review schedule."""
     clock = Clock()
     async with scheduler_env(home, tmp_path, clock=clock) as env:
-        agent = await env.agent(review__cron="30 3 * * *", **READ_HALL)
-        await wait_until(lambda: env.job(f"review:{agent.id}") is not None)
-        due = env.job(f"review:{agent.id}").next_run_time
-        assert (due.hour, due.minute) == (3, 30)
-        expected = cron_trigger("30 3 * * *", UTC).get_next_fire_time(
-            None, datetime.now(UTC)
+        agent = await env.agent(wake_up__min_interval_seconds=3600, **READ_HALL)
+        await wait_until(lambda: env.job(f"wake:{agent.id}") is not None)
+        created = datetime.fromisoformat(agent.created_at)
+        assert abs((_wake_due(env, agent) - created).total_seconds() - 3600) < 1
+        # A rule answer is not a fallback invocation: the job stays.
+        before = _wake_due(env, agent)
+        clock.offset = timedelta(minutes=30)
+        env.router.deliver(InvocationResult("i1", agent.id, "ok", path="rule"))
+        assert _wake_due(env, agent) == before
+        # A dry run does not count either.
+        env.router.deliver(
+            InvocationResult("i2", agent.id, "ok", path="agent_turn", dry_run=True)
         )
-        assert due == expected
-        # A direct fire submits a review invocation.
-        await env.scheduler.fire(f"review:{agent.id}")
-        request = env.router.requests[-1]
-        assert request.source == "review"
-        assert request.data["review"]["cron"] == "30 3 * * *"
-    # The app was stopped at the due time and starts one minute later.
-    clock.fixed = due + timedelta(minutes=1)
+        assert _wake_due(env, agent) == before
+        # A fallback turn moves the wake-up to its time plus the interval.
+        env.router.deliver(InvocationResult("i3", agent.id, "ok", path="agent_turn"))
+        moved = _wake_due(env, agent)
+        assert abs((moved - (clock() + timedelta(hours=1))).total_seconds()) < 1
+        # A fire before the interval since the last fallback submits nothing.
+        await env.scheduler.fire(f"wake:{agent.id}")
+        assert env.router.of("review") == []
+        # After the interval with no fallback invocation, the fire invokes
+        # the fallback once, with the reason wake_up.
+        clock.offset = timedelta(hours=2)
+        await env.scheduler.fire(f"wake:{agent.id}")
+        [request] = env.router.of("review")
+        assert request.caller == {"review": "wake_up"}
+        assert request.data["review"]["reason"] == "wake_up"
+        assert request.data["review"]["min_interval_seconds"] == 3600
+        assert request.data["review"]["last_fallback_at"] is not None
+        # The fire counts: the next wake-up is an interval later.
+        due = _wake_due(env, agent)
+        assert abs((due - (clock() + timedelta(hours=1))).total_seconds()) < 1
+        runs = await env.runs(agent)
+        assert [(r["source"], r["item_id"]) for r in runs] == [("review", None)]
+
+
+async def test_an_overdue_wake_up_fires_on_start(home: FakeHA, tmp_path: Path) -> None:
+    """The last fallback time comes from the database after a restart."""
+    clock = Clock()
+    async with scheduler_env(home, tmp_path, clock=clock) as env:
+        agent = await env.agent(wake_up__min_interval_seconds=3600, **READ_HALL)
+        await wait_until(lambda: env.job(f"wake:{agent.id}") is not None)
+    # The app stays stopped for two hours. No fallback ran.
+    clock.offset = timedelta(hours=2)
     router, runs, _, jobs = await _restart_with(home, tmp_path, clock)
     assert [r.source for r in router.requests] == ["review"]
-    assert [(r["source"], r["item_id"]) for r in runs][-1] == ("review", None)
-    assert jobs[f"review:{agent.id}"] == due + timedelta(days=1)
+    assert router.requests[0].caller == {"review": "wake_up"}
+    assert [(r["source"], r["item_id"]) for r in runs] == [("review", None)]
+    # The fire counts as the last fallback time; the next is an hour later.
+    assert (
+        abs((jobs[f"wake:{agent.id}"] - (clock() + timedelta(hours=1))).total_seconds())
+        < 1
+    )
+    # A second start soon after does not fire again: the run counts.
+    clock.offset = timedelta(hours=2, minutes=10)
+    router, _, _, _ = await _restart_with(home, tmp_path, clock)
+    assert router.requests == []
 
 
-async def test_a_definition_change_moves_or_removes_the_review_job(
+async def test_a_definition_change_moves_or_removes_the_wake_up_job(
     home: FakeHA, tmp_path: Path
 ) -> None:
     async with scheduler_env(home, tmp_path) as env:
-        agent = await env.agent(review__cron="0 4 * * *", **READ_HALL)
-        await wait_until(lambda: env.job(f"review:{agent.id}") is not None)
-        await env.update(agent, review__cron="15 6 * * 0", **READ_HALL)
-        await wait_until(lambda: env.job(f"review:{agent.id}").next_run_time.hour == 6)
-        due = env.job(f"review:{agent.id}").next_run_time
-        assert due.strftime("%A") == "Sunday"
-        await env.update(agent, review__enabled=False, **READ_HALL)
-        await wait_until(lambda: env.job(f"review:{agent.id}") is None)
+        agent = await env.agent(**READ_HALL)
+        # The default core has no wake-up: the app supplies no interval.
+        assert env.job(f"wake:{agent.id}") is None
+        await env.update(agent, wake_up__min_interval_seconds=3600)
+        await wait_until(lambda: env.job(f"wake:{agent.id}") is not None)
+        first = _wake_due(env, agent)
+        await env.update(agent, wake_up__min_interval_seconds=7200)
+        await wait_until(lambda: _wake_due(env, agent) != first)
+        assert abs((_wake_due(env, agent) - first).total_seconds() - 3600) < 1
+        await env.update(agent, wake_up__min_interval_seconds=None)
+        await wait_until(lambda: env.job(f"wake:{agent.id}") is None)
 
 
 # ---------------------------------------------------------- redaction

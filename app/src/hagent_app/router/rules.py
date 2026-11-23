@@ -1,6 +1,11 @@
-"""The rule stage of the router (design sections 9.4 and 10).
+"""The handler stage of the router (design sections 9.4 and 10).
 
-The router asks a ``RuleStage`` before it starts an agent turn.
+The router asks a ``RuleStage`` before it starts an agent turn. The stage
+runs the handler chain of the agent's pipeline (ADR 2026-11-22): the
+handlers in order, until one answers. A handler that does not match,
+declines or fails passes the invocation on. ``RuleOutcome.chain`` records
+each step, so that the fallback and the trace see why each handler did not
+answer.
 ``RulesComponent`` (task-13, ``hagent_app.rules``) is the real stage.
 ``NoRules`` answers "no rule matched" for every invocation. The router uses
 it when no stage is set, for example in tests.
@@ -10,7 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from hagent_app.agents.models import Agent
 from hagent_app.router.models import InvocationRequest
@@ -30,6 +35,36 @@ class RuleRequest:
     inputs: Mapping[str, Any] = field(default_factory=dict)
 
 
+type StepOutcome = Literal["answered", "declined", "failed", "no_match"]
+
+
+@dataclass(frozen=True, slots=True)
+class HandlerStep:
+    """One handler in the chain of one invocation.
+
+    ``handler_id`` is the rule ID for a rule handler. ``reason`` is the
+    decline reason or the error.
+    """
+
+    handler_id: str
+    version: int | None
+    outcome: StepOutcome
+    reason: str | None = None
+    type: str = "rule"
+
+    def to_data(self) -> dict[str, Any]:
+        """The JSON-compatible data."""
+        data: dict[str, Any] = {
+            "handler_id": self.handler_id,
+            "type": self.type,
+            "version": self.version,
+            "outcome": self.outcome,
+        }
+        if self.reason is not None:
+            data["reason"] = self.reason[:2000]
+        return data
+
+
 @dataclass(frozen=True, slots=True)
 class RuleOutcome:
     """The answer of the rule stage.
@@ -44,6 +79,7 @@ class RuleOutcome:
       ``declined`` or ``rule_error``.
     - ``detail``: the text of the decline reason or the error, for the
       invocation record.
+    - ``chain``: each handler that the invocation passed, in order.
     """
 
     answered: bool
@@ -53,6 +89,7 @@ class RuleOutcome:
     rules_version: int | None = None
     reason: str | None = None
     detail: str | None = None
+    chain: tuple[HandlerStep, ...] = ()
 
 
 NO_RULE_MATCHED = RuleOutcome(answered=False, reason="no_rule_matched")

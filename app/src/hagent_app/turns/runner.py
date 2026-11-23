@@ -122,15 +122,12 @@ def model_tool_name(name: str) -> str:
 
 
 def turn_model_ref(agent: Agent, turn: TurnInput) -> ModelRef:
-    """The model of one turn of the agent.
+    """The model of one turn of the agent: the fallback model of the core.
 
-    A review turn uses the review model, or the chat model if the definition
-    sets none. Turns from all other sources use the chat model.
+    Every agent turn is a turn of the fallback, so every source uses the
+    fallback model (``models.chat``). The review model is gone (task-51.1).
     """
-    models = agent.definition.models
-    if turn.source == "review":
-        return models.review_model
-    return models.chat
+    return agent.definition.models.chat
 
 
 @dataclass(slots=True)

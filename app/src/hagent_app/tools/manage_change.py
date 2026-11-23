@@ -55,10 +55,12 @@ from hagent_app.tools.base import (
     ToolUnavailableError,
 )
 from hagent_app.tools.manage import GROUP, HexId, ShortText, Version
+from hagent_app.tools.scope import ScopeDeniedError
 from hagent_app.tools.store_tools import SPEC_CHECKS, PathArg, Text
 from hagent_app.tools.stores import StoreError
 
 if TYPE_CHECKING:
+    from hagent_app.agents.definition import AgentDefinition
     from hagent_app.agents.models import Agent
 
 type TargetKind = Literal[
@@ -328,6 +330,56 @@ Description = Annotated[str, StringConstraints(max_length=2000)]
 # ----------------------------------------------------------------- agents
 
 
+# ---------------------------------------------------------- the core
+
+
+def _own_core(ctx: ToolContext, agent_id: str) -> None:
+    """Refuse a change of the calling agent's own core (ADR 2026-11-22).
+
+    The definition is the core of an agent: the user owns it, and the agent
+    cannot change it through any tool. An agent with the ``manage`` group
+    can still change the core of other agents, with approval.
+    """
+    if agent_id == ctx.agent.id:
+        raise ScopeDeniedError(
+            "core_owned_by_user",
+            "an agent cannot change or delete its own core (its definition); "
+            "a person changes it in the management UI",
+        )
+
+
+def inherited_core_settings(definition: AgentDefinition) -> frozenset[str]:
+    """The settings that supply part of the effective core of the agent.
+
+    A core field that is not set takes its value from the settings, for
+    example the default agent budget. Some settings limit every agent: the
+    installation budget, the sandbox ceiling, the price overrides (they set
+    the cost that budgets count) and the approval settings (who approves).
+    A change of one of them by the agent itself would change its own core.
+    """
+    names = {
+        "installation_daily_budget_usd",
+        "sandbox_limits",
+        "price_overrides",
+        "approvals",
+    }
+    if definition.budget.daily_usd is None:
+        names.add("agent_daily_budget_usd")
+    if definition.wake_up.note is None:
+        names.add("review_prompt")
+    if definition.summary.instructions is None:
+        names.add("summary_instructions")
+    if definition.workspace.quota_mb is None:
+        names.add("workspace_quota_mb")
+    if definition.tool_results.threshold_chars is None:
+        names.add("tool_result_threshold_chars")
+    if definition.tool_results.retention_days is None:
+        names.add("tool_result_retention_days")
+    if definition.models.cache_lifetime is None:
+        names.add("default_cache_lifetime")
+    return frozenset(names)
+
+
 class CreateAgentArgs(Args):
     """Arguments of ``manage.create_agent``."""
 
@@ -365,11 +417,12 @@ class UpdateAgent(ManageChangeTool):
 
     name = "manage.update_agent"
     description = (
-        "Change the definition of an agent. changes is a merge patch over "
-        "the current definition: name only the fields to change; null "
-        "returns a field to its default; a list replaces the whole list. "
-        "base_version is the version that you read. The change also covers "
-        "the approval settings and tool scopes, also of the calling agent. "
+        "Change the definition (the core) of another agent. changes is a "
+        "merge patch over the current definition: name only the fields to "
+        "change; null returns a field to its default; a list replaces the "
+        "whole list. base_version is the version that you read. The change "
+        "also covers the approval settings and tool scopes. You cannot "
+        "change your own definition: a person owns it. "
         "Send whole text values: read long text with manage.read_text."
     )
     args_model = UpdateAgentArgs
@@ -377,6 +430,7 @@ class UpdateAgent(ManageChangeTool):
     async def plan(
         self, writer: ManageWriter, ctx: ToolContext, env: ToolEnv, args: Any
     ) -> ChangePlan:
+        _own_core(ctx, args.agent_id)
         _no_cut_text(args.changes, "changes")
         return await writer.plan_update_agent(
             args.agent_id, args.base_version, args.changes
@@ -446,6 +500,7 @@ class DeleteAgent(ManageChangeTool):
     async def plan(
         self, writer: ManageWriter, ctx: ToolContext, env: ToolEnv, args: Any
     ) -> ChangePlan:
+        _own_core(ctx, args.agent_id)
         return await writer.plan_delete_agent(args.agent_id, args.private_store)
 
 
@@ -705,6 +760,13 @@ class ChangeSettings(ManageChangeTool):
     async def plan(
         self, writer: ManageWriter, ctx: ToolContext, env: ToolEnv, args: Any
     ) -> ChangePlan:
+        own = sorted(set(args.changes) & inherited_core_settings(ctx.definition))
+        if own:
+            raise ScopeDeniedError(
+                "core_owned_by_user",
+                f"these settings supply part of your own core: {', '.join(own)}; "
+                "a person changes them in the management UI",
+            )
         _no_cut_text(args.changes, "changes")
         return await writer.plan_settings(args.changes)
 

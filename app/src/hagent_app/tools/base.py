@@ -33,7 +33,7 @@ if TYPE_CHECKING:
         EntitySearch,
         HistoryStore,
         KnowledgeStore,
-        ReviewStore,
+        PipelineStore,
     )
     from hagent_app.workspace.files import AgentWorkspace
 
@@ -151,7 +151,7 @@ class ToolEnv:
     knowledge: KnowledgeStore | None = None
     history: HistoryStore | None = None
     agent_state: AgentStateStore | None = None
-    reviews: ReviewStore | None = None
+    pipeline: PipelineStore | None = None
     entities: EntitySearch | None = None
     calls: ServiceCallObserver | None = None
     manage: ManageReader | None = None

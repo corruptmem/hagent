@@ -568,9 +568,9 @@ class DryRunEvaluator:
         *,
         live: bool,
     ) -> dict[str, Any]:
-        ref = agent.definition.models.decision
+        ref = agent.pipeline.settings.decision_model
         if ref is None:
-            msg = "the definition has no decision model"
+            msg = "the pipeline has no decision model (settings.decision_model)"
             raise RuleFailure(msg)
         request = DecisionRequest(
             model=DecisionModel(ref.provider, ref.model),

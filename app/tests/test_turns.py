@@ -25,7 +25,6 @@ from hagent_app.providers.meter import current_purpose
 from hagent_app.turns import (
     TurnHistory,
     TurnInput,
-    TurnResult,
     TurnRunner,
     TurnsConfig,
     model_tool_name,
@@ -1569,30 +1568,17 @@ async def test_read_turn_refuses_a_dry_run(h: Harness) -> None:
     assert await history.read_turn(agent.id, dry.turn_id) is None
 
 
-# ------------------------------------------------- review model (task-22)
+# ------------------------------------------- fallback model (task-51.1)
 
-REVIEW_MODELS = {
-    "chat": {"provider": "openai", "model": "chat-model"},
-    "review": {"provider": "openrouter", "model": "x/review-model"},
-}
+FALLBACK_MODELS = {"chat": {"provider": "openai", "model": "chat-model"}}
 
 
 @pytest.mark.parametrize(
-    ("models", "source", "expected"),
-    [
-        (REVIEW_MODELS, "review", "x/review-model"),
-        ({"chat": REVIEW_MODELS["chat"]}, "review", "chat-model"),
-        *[
-            (REVIEW_MODELS, source, "chat-model")
-            for source in ("invoke", "assist", "schedule", "automation", "test")
-        ],
-    ],
+    "source", ["review", "invoke", "assist", "schedule", "automation", "test"]
 )
-async def test_the_turn_source_chooses_the_model(
-    h: Harness, models: dict[str, Any], source: str, expected: str
-) -> None:
-    """A review turn uses models.review, else models.chat; others use chat."""
-    agent = await make_agent(h, models=models)
+async def test_every_turn_uses_the_fallback_model(h: Harness, source: str) -> None:
+    """Every agent turn is a turn of the fallback: the review model is gone."""
+    agent = await make_agent(h, models=FALLBACK_MODELS)
     used: list[ModelRef] = []
     chat = Script(default=text("ok"))
 
@@ -1606,60 +1592,19 @@ async def test_the_turn_source_chooses_the_model(
     dry = source == "test"
     result = await run.run_turn(agent, TurnInput(source, dry_run=dry, now=NOW))
     assert result.ok
-    assert [r.model for r in used] == [expected]
-    assert turn_model_ref(agent, TurnInput(source)).model == expected
-    # The trace of the turn shows the model that answered.
+    assert [r.model for r in used] == ["chat-model"]
+    assert turn_model_ref(agent, TurnInput(source)).model == "chat-model"
     trace = await TurnHistory(h.db).get(result.turn_id)
     assert trace is not None
-    assert expected in json.dumps(trace.messages)
-
-
-async def test_review_turn_cost_and_budget_use_the_review_model(
-    h: Harness, providers_env: Callable[..., Awaitable[ProvidersEnv]]
-) -> None:
-    """Cost records name the review model, and its budget check applies."""
-    from helpers.fake_providers import Reply, route  # noqa: PLC0415
-
-    models = {
-        "chat": {"provider": "openai", "model": "gpt-5-mini"},
-        "review": {"provider": "openai", "model": "gpt-4o-mini"},
-    }
-    agent = await make_agent(h, models=models)
-
-    async def run_review(env: ProvidersEnv) -> TurnResult:
-        env.fake.reply(route("openai", "/responses"), Reply("chat-openai"))
-
-        def model_for(
-            ref: ModelRef, agent_id: str, /, *, cache_lifetime: str | None = None
-        ) -> Model:
-            return env.component.chat_model(ref.provider, ref.model, agent_id=agent_id)
-
-        run = TurnRunner(
-            lambda: h.executor, TurnHistory(h.db), model_for, TurnsConfig()
-        )
-        return await run.run_turn(agent, TurnInput("review", now=NOW))
-
-    env = await providers_env()
-    result = await run_review(env)
-    assert result.ok
-    [row] = await env.calls()
-    assert (row["provider"], row["model"]) == ("openai", "gpt-4o-mini")
-    assert row["agent_id"] == agent.id
-    assert row["cost_pusd"] > 0
-
-    # USD 0.001 cannot cover the reservation for the review model.
-    poor = await providers_env(agent_daily_budget_usd=0.001)
-    result = await run_review(poor)
-    assert result.status == "failed"
-    assert result.stop_reason == "budget"
-    assert poor.fake.seen == []
+    assert "chat-model" in json.dumps(trace.messages)
 
 
 async def test_each_turn_kind_sends_the_effort_of_its_model(
     h: Harness, providers_env: Callable[..., Awaitable[ProvidersEnv]]
 ) -> None:
-    """Task-40 AC3: chat turns, review turns and summaries each send the
-    reasoning effort of their model, and the call record names it."""
+    """Task-40 AC3: turns and summaries each send the reasoning effort of
+    their model, and the call record names it. A review turn is a turn of
+    the fallback model (task-51.1)."""
     from hagent_app.router.component import RetryingChatModels  # noqa: PLC0415
     from hagent_app.turns.component import provider_chat_model  # noqa: PLC0415
     from helpers.fake_providers import Reply, route  # noqa: PLC0415
@@ -1676,11 +1621,6 @@ async def test_each_turn_kind_sends_the_effort_of_its_model(
     run = TurnRunner(lambda: h.executor, TurnHistory(h.db), model_for, TurnsConfig())
     models = {
         "chat": {"provider": "openai", "model": "gpt-5.4", "reasoning_effort": "low"},
-        "review": {
-            "provider": "openai",
-            "model": "gpt-5.4",
-            "reasoning_effort": "high",
-        },
         "summary": {
             "provider": "openai",
             "model": "gpt-5.4",
@@ -1693,15 +1633,13 @@ async def test_each_turn_kind_sends_the_effort_of_its_model(
     await run.start_epoch(agent)
     rows = await env.calls()
     efforts = [(r["purpose"], r["reasoning_effort"]) for r in rows]
-    assert efforts == [("turn", "low"), ("review", "high"), ("summary", "minimal")]
+    assert efforts == [("turn", "low"), ("review", "low"), ("summary", "minimal")]
     assert all(r["reasoning_effort_sent"] == 1 for r in rows)
     sent = [s.body["reasoning"]["effort"] for s in env.fake.seen]
-    assert sent == ["low", "high", "minimal"]
+    assert sent == ["low", "low", "minimal"]
 
     # A summary model that is not set is the chat model with its effort.
-    plain = await make_agent(
-        h, name="Plain", models={"chat": models["chat"], "review": models["review"]}
-    )
+    plain = await make_agent(h, name="Plain", models={"chat": models["chat"]})
     assert (await run.run_turn(plain, TurnInput("invoke", now=NOW))).ok
     await run.start_epoch(plain)
     assert env.fake.seen[-1].body["reasoning"]["effort"] == "low"

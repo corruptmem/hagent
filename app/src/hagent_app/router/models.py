@@ -188,6 +188,9 @@ class InvocationResult:
     - ``fallback_reason``: why the router used the fallback.
     - ``error_code``: a stable code for ``error`` and ``cancelled``.
     - ``rule_detail``: why the rule of ``rule_id`` declined or failed.
+    - ``pipeline_version``: the pipeline version that the invocation used.
+    - ``handler_chain``: each handler that the invocation passed, in order,
+      with its outcome and reason (``HandlerStep.to_data``).
     - ``cost_usd``: the cost of the provider calls of the invocation, when
       it ended. Background work after the turn (the running summary) can
       add cost later.
@@ -208,6 +211,8 @@ class InvocationResult:
     turn_id: str | None = None
     cost_usd: Decimal = Decimal(0)
     dry_run: bool = False
+    pipeline_version: int | None = None
+    handler_chain: tuple[Mapping[str, Any], ...] = ()
 
     @property
     def ok(self) -> bool:

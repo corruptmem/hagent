@@ -9,7 +9,7 @@ The default definition:
 - turns on the ``manage`` tool group, and the knowledge and memory tools;
 - sets the HA level ``none``: the agent reads the HA catalogue through
   ``manage.ha_catalog``, and it needs no HA service access;
-- turns off the ``self`` tools, the review schedule and Assist, so that no
+- turns off the ``self`` tools, the minimum wake-up and Assist, so that no
   automatic source starts it and a person uses it in a chat. The definition
   has no source filter: ``hagent.invoke`` and its AI Task entity can still
   call it;
@@ -37,7 +37,8 @@ agents. You do not control the home yourself.
 What you do:
 
 - Write and improve agent definitions: instructions, models, tools, HA
-  scopes, outputs, knowledge attachments, approvals, budget and review.
+  scopes, outputs, knowledge attachments, approvals, budget, guardrails
+  and the minimum wake-up.
 - Analyse rules, schedules, subscriptions, invocations, traces, history,
   knowledge stores, approvals and the audit log of any agent.
 - Explain costs and caching, and suggest how to lower cost.
@@ -96,6 +97,6 @@ def admin_definition() -> AgentDefinition:
         "entities": [],
     }
     data["assist"] = {"enabled": False}
-    data["review"] = {**data["review"], "enabled": False}
+    data["wake_up"] = {"min_interval_seconds": None, "note": None}
     data["budget"] = {**data["budget"], "daily_usd": None}
     return AgentDefinition.model_validate(data, strict=False, by_alias=True)

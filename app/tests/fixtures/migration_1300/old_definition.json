@@ -1,0 +1,106 @@
+{
+  "approval": {
+    "entities": [],
+    "services": [],
+    "tools": []
+  },
+  "assist": {
+    "enabled": false
+  },
+  "budget": {
+    "daily_usd": null,
+    "max_tokens": 200000,
+    "max_tool_calls": 20
+  },
+  "concurrency": {
+    "mode": "queued",
+    "queue_size": 10
+  },
+  "fallback": {
+    "mode": "last_result",
+    "value": null
+  },
+  "inputs": {
+    "devices": [],
+    "entities": []
+  },
+  "instructions": "Describe what the agent is for.",
+  "knowledge": [],
+  "models": {
+    "cache_lifetime": null,
+    "chat": {
+      "model": "gpt-5-mini",
+      "provider": "openai",
+      "reasoning_effort": null
+    },
+    "decision": null,
+    "review": null,
+    "summary": null
+  },
+  "name": "New agent",
+  "outputs": [],
+  "result": {
+    "schema": null,
+    "type": "text"
+  },
+  "retrieval": {
+    "mode": "off",
+    "result_count": 5,
+    "token_limit": 1000
+  },
+  "review": {
+    "cron": "0 4 * * *",
+    "default_interval_seconds": 86400,
+    "enabled": true,
+    "max_interval_seconds": 259200,
+    "min_interval_seconds": 3600,
+    "mode": "cron",
+    "prompt": null
+  },
+  "sandbox": {
+    "cpu_seconds": null,
+    "memory_mb": null,
+    "output_kb": null,
+    "processes": null,
+    "run_memory_mb": null,
+    "runs_per_turn": null,
+    "wall_seconds": null
+  },
+  "scheduling": {
+    "debounce_seconds": 5.0,
+    "max_schedules": 20,
+    "min_interval_seconds": 60
+  },
+  "summary": {
+    "instructions": null
+  },
+  "tool_results": {
+    "retention_days": null,
+    "summaries": true,
+    "threshold_chars": null
+  },
+  "tools": {
+    "ha": {
+      "level": "none",
+      "scope": {
+        "all": false,
+        "areas": [],
+        "devices": [],
+        "domains": [],
+        "entities": [],
+        "floors": [],
+        "labels": []
+      },
+      "services": []
+    },
+    "knowledge": true,
+    "manage": false,
+    "memory": true,
+    "sandbox": false,
+    "self": false,
+    "workspace": false
+  },
+  "workspace": {
+    "quota_mb": null
+  }
+}

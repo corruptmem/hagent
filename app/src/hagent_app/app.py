@@ -81,6 +81,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         ManageComponent,
         ManageWriterComponent,
     )
+    from hagent_app.pipeline.component import (  # noqa: PLC0415 - import cycle
+        PipelineComponent,
+    )
     from hagent_app.providers import ProvidersComponent  # noqa: PLC0415 - import cycle
     from hagent_app.router import (  # noqa: PLC0415 - import cycle
         RetryingChatModels,
@@ -184,10 +187,14 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     tools.agent_state = scheduler.state_store
     scheduler.state_store.rules = rules.agent_state
     tools.calls = scheduler.calls
-    # The flexible review schedule (task-43): the review tools, and the
-    # hook before each review turn.
-    tools.reviews = scheduler
-    router.review_hook = scheduler.review_started
+    # The agent-owned pipeline (task-51.1): its routes, and the service of
+    # the self pipeline tools. It shows the live scheduler items and the
+    # minimum wake-up of the scheduler.
+    pipeline = PipelineComponent(http.events)
+    pipeline.service.wake_up = scheduler.wake_up
+    pipeline.service.items = scheduler.list_public
+    tools.pipeline = pipeline.service
+    http.add_routes(pipeline.routes())
 
     async def agent_cost(agent_id: str) -> tuple[Decimal, Decimal]:
         state = await providers.meter.budget_state(agent_id)
@@ -208,7 +215,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         tools=tools,
         router=router,
         secrets=inspect_secrets,
-        reviews=scheduler.review_schedules,
+        wake_ups=scheduler.wake_ups,
     )
     http.add_routes(inspect_area.routes())
     # The chat screen: real chat turns through the router, a review and a
@@ -257,6 +264,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         backtest,
         router,
         scheduler,
+        pipeline,
         inspect_area,
         chat,
         link,

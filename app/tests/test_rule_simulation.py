@@ -397,7 +397,7 @@ async def test_a_python_shadow_run_never_writes(py_env: Env) -> None:
 
 
 async def test_a_decision_shadow_run_counts_its_cost(env: Env) -> None:
-    agent = await env.agent(models__decision=DECISION)
+    agent = await env.agent(decision_model=DECISION)
     rule_id = await env.rule(
         agent,
         action=YES_NO,
@@ -423,7 +423,7 @@ async def test_a_decision_shadow_run_counts_its_cost(env: Env) -> None:
 
 
 async def test_a_spent_budget_stops_decision_shadow_runs(env: Env) -> None:
-    agent = await env.agent(models__decision=DECISION)
+    agent = await env.agent(decision_model=DECISION)
     rule_id = await env.rule(agent, action=YES_NO)
     await _set_state(env, agent, rule_id, "shadow")
     env.providers.fake_meter.remaining = 0  # type: ignore[assignment]
@@ -470,7 +470,7 @@ async def test_a_dry_run_starts_no_shadow_run(env: Env) -> None:
 
 
 async def test_stop_cancels_running_shadow_runs(env: Env) -> None:
-    agent = await env.agent(models__decision=DECISION)
+    agent = await env.agent(decision_model=DECISION)
     rule_id = await env.rule(agent, action=YES_NO)
     await _set_state(env, agent, rule_id, "shadow")
     gate = asyncio.Event()
@@ -513,7 +513,7 @@ async def test_a_cancel_before_the_match_records_nothing(env: Env) -> None:
 
 async def test_a_spent_budget_records_nothing_without_a_match(env: Env) -> None:
     """Review M2: the budget check runs only after the (free) match."""
-    agent = await env.agent(models__decision=DECISION)
+    agent = await env.agent(decision_model=DECISION)
     rule_id = await env.rule(agent, action=YES_NO, match="{{ false }}")
     await _set_state(env, agent, rule_id, "shadow")
     env.providers.fake_meter.remaining = 0  # type: ignore[assignment]

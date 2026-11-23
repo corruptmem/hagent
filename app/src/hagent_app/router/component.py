@@ -30,7 +30,7 @@ import contextlib
 import logging
 import uuid
 from collections import deque
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
@@ -117,12 +117,6 @@ def _agent_refusal(agent: Agent, request: InvocationRequest) -> tuple[str, str] 
 type Mode = Literal["queued", "single", "restart", "parallel"]
 type ResultListener = Callable[[InvocationResult], None]
 type ActivityListener = Callable[[str, int], None]
-# The hook before each review turn (task-43): it takes the agent, the
-# turn data and the invocation ID, and returns the changed keys of the turn
-# data, or None.
-type ReviewHook = Callable[
-    [Agent, Mapping[str, Any], str], Awaitable[Mapping[str, Any] | None]
-]
 
 # Stop reasons of an agent turn -> fallback reasons (design section 9.7).
 _REASONS: dict[str, FallbackReason] = {
@@ -172,6 +166,8 @@ class _Job:
     # waits as in mode ``queued`` in every mode, and mode ``restart`` never
     # cancels it.
     follow_up: bool = False
+    # The handler chain of the invocation (``HandlerStep.to_data``).
+    chain: tuple[dict[str, Any], ...] = ()
 
 
 @dataclass(eq=False, slots=True)
@@ -262,8 +258,6 @@ class RouterComponent:
         # The outside check of a definition save (task-29: the cache
         # lifetime). A test invocation with a draft runs it too.
         self.definition_check: DefinitionCheck | None = None
-        # The scheduler hook before each review turn (task-43), or None.
-        self.review_hook: ReviewHook | None = None
         self._ctx: AppContext | None = None
         self._reader: AgentReader | None = None
         self._config = RouterConfig()
@@ -688,6 +682,7 @@ class RouterComponent:
             except Exception:
                 _LOG.exception("the rule stage failed for invocation %s", job.id)
                 outcome = RuleOutcome(answered=False, reason="rule_error")
+            job.chain = tuple(step.to_data() for step in outcome.chain)
             if outcome.answered:
                 return await self._finish(
                     self._result(
@@ -705,8 +700,13 @@ class RouterComponent:
         # Why the rule declined or failed, for the trace (design 10.4).
         rule_detail = outcome.detail if outcome else None
         data = self._turn_data(agent, request)
-        if request.source == "review" and not job.dry_run:
-            data.update(await self._review_started(job, agent, data))
+        unanswered = [
+            step for step in job.chain if step["outcome"] in {"declined", "failed"}
+        ]
+        if unanswered:
+            # The fallback receives the reason of each handler that declined
+            # or failed (ADR 2026-11-22).
+            data["handlers"] = unanswered
         try:
             turn = await self._turns.run_turn(
                 agent,
@@ -786,11 +786,11 @@ class RouterComponent:
     def _turn_data(self, agent: Agent, request: InvocationRequest) -> dict[str, Any]:
         """The caller data of the turn.
 
-        A review invocation with no text gets the effective review prompt of
-        the agent as its request text (design section 14). This covers each
-        review: the review schedule, extra reviews of the ``self`` tools and
-        the review after a change of instructions. The schedule data and the
-        review reason stay in the data.
+        A review invocation with no text gets the effective wake-up note of
+        the agent as its request text (design section 14). This covers the
+        minimum wake-up, extra reviews of the ``self`` tools and the review
+        after a change of instructions. The schedule data and the reason
+        stay in the data.
         """
         data = request.turn_data
         if request.source == "review" and request.text is None:
@@ -798,31 +798,6 @@ class RouterComponent:
                 agent.definition, "review_prompt", self.prompt_settings
             ).text
         return data
-
-    async def _review_started(
-        self, job: _Job, agent: Agent, data: Mapping[str, Any]
-    ) -> Mapping[str, Any]:
-        """Run the review hook before a review turn (design section 14).
-
-        The hook runs before the turn and the router waits for it, so a
-        ``self.set_next_review`` call of this turn always comes after it.
-        The changed data also goes into the request of the invocation row,
-        so that Inspect shows it and a replay of the job keeps it. A failed
-        hook does not stop the review.
-        """
-        if self.review_hook is None:
-            return {}
-        try:
-            extra = await self.review_hook(agent, data, job.id) or {}
-        except Exception:
-            _LOG.exception("the review hook failed for agent %s", agent.id)
-            return {}
-        if extra:
-            # The job keeps its request: the router compares it to find a
-            # copy of a queued follow-up.
-            request = replace(job.request, data={**job.request.data, **extra})
-            await self._db().run(lambda c: store.set_request(c, job.id, request))
-        return extra
 
     async def _inputs(
         self, agent: Agent, samples: Mapping[str, State]
@@ -875,6 +850,8 @@ class RouterComponent:
             status=status,
             agent_version=None if agent is None else agent.version,
             dry_run=job.dry_run,
+            pipeline_version=None if agent is None else agent.pipeline_version,
+            handler_chain=job.chain,
             **fields,
         )
 
@@ -1011,13 +988,13 @@ async def fallback_result(
     definition: AgentDefinition | None,
     reason: FallbackReason,
 ) -> InvocationResult:
-    """Apply the fallback of the definition (design section 9.7).
+    """Apply ``on_failure`` of the definition (design section 9.7).
 
     ``base`` holds the fields that the router already knows (turn, rule,
     version). The result has the path ``fallback`` and the reason.
     """
     base = replace(base, path="fallback", fallback_reason=reason, result=None)
-    mode = "error" if definition is None else definition.fallback.mode
+    mode = "error" if definition is None else definition.on_failure.mode
     message = f"the agent could not answer ({reason})"
     if base.error:
         message += f": {base.error}"
@@ -1035,7 +1012,7 @@ async def fallback_result(
         )
     if mode == "fixed":
         assert definition is not None  # noqa: S101 - mode comes from it
-        return replace(base, status="fallback", result=definition.fallback.value)
+        return replace(base, status="fallback", result=definition.on_failure.value)
     if mode == "no_change":
         return replace(base, status="fallback", result=None)
     return replace(base, status="error", error_code=FALLBACK_ERROR, error=message)

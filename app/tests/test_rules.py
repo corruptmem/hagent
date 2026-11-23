@@ -41,7 +41,6 @@ from helpers.wait import wait_until
 READ_HALL = {"tools__ha": {"level": "read", "scope": {"entities": ["light.hall"]}}}
 CONTROL_KITCHEN = {"tools__ha": {"level": "control", "scope": {"areas": ["kitchen"]}}}
 DECISION = {"provider": "openai", "model": "gpt-6-luna"}
-MODELS = {"chat": {"provider": "openai", "model": "gpt-5-mini"}, "decision": DECISION}
 
 
 class FakeDecisions:
@@ -335,9 +334,10 @@ async def test_rendered_write_data_is_checked_again(env: Env) -> None:
 # ---------------------------------------------------- order and decline
 
 
-async def test_the_first_matching_rule_answers_and_a_decline_stops(
+async def test_the_handler_chain_passes_a_decline_to_the_next_rule(
     env: Env,
 ) -> None:
+    """Task-51.1 AC 3: a decline or a failure passes the invocation on."""
     agent = await env.agent()
     first = await env.rule(
         agent,
@@ -349,14 +349,52 @@ async def test_the_first_matching_rule_answers_and_a_decline_stops(
     second = await env.rule(
         agent, name="second", action={"type": "template", "template": "second"}
     )
-    assert (await env.invoke(agent, {"x": 0})).result == "second"
+    plain = await env.invoke(agent, {"x": 0})
+    assert plain.result == "second"
+    assert [(s.handler_id, s.outcome) for s in plain.chain] == [
+        (first, "no_match"),
+        (second, "answered"),
+    ]
     assert (await env.invoke(agent, {"x": 2})).result == "first"
+    # A decline goes to the next rule, and the chain keeps the reason.
     declined = await env.invoke(agent, {"x": 9})
-    # A decline goes to the agent turn, not to the next rule.
-    assert not declined.answered
-    assert (declined.reason, declined.rule_id) == ("declined", first)
+    assert declined.answered
+    assert declined.result == "second"
+    assert [(s.handler_id, s.outcome, s.reason) for s in declined.chain] == [
+        (first, "declined", "the result declined"),
+        (second, "answered", None),
+    ]
     await env.call(agent, "self.reorder_rules", {"rule_ids": [second, first]})
     assert (await env.invoke(agent, {"x": 2})).result == "second"
+
+
+async def test_the_fallback_gets_what_no_handler_answers(env: Env) -> None:
+    """Every handler declines or fails: the outcome holds each reason."""
+    agent = await env.agent()
+    declines = await env.rule(
+        agent, name="declines", action={"type": "template", "template": "decline"}
+    )
+    fails = await env.rule(
+        agent,
+        name="fails",
+        action={"type": "template", "template": "{{ 'x' | float }}"},
+    )
+    skipped = await env.rule(agent, name="skipped", match="{{ false }}")
+    outcome = await env.invoke(agent)
+    assert not outcome.answered
+    # The last handler that declined or failed names the outcome.
+    assert (outcome.rule_id, outcome.reason) == (fails, "rule_error")
+    steps = [(s.handler_id, s.outcome) for s in outcome.chain]
+    assert steps == [
+        (declines, "declined"),
+        (fails, "failed"),
+        (skipped, "no_match"),
+    ]
+    assert outcome.chain[0].reason == "the action declined"
+    assert "no default" in (outcome.chain[1].reason or "")
+    data = outcome.chain[1].to_data()
+    assert data["type"] == "rule"
+    assert data["outcome"] == "failed"
 
 
 async def test_a_rule_with_a_template_error_records_the_error(env: Env) -> None:
@@ -778,7 +816,7 @@ async def test_a_decision_rule_sends_one_request_with_all_questions(
         "mode": ChoiceAnswer("mode", "eco", {"eco": 0.7, "boost": 0.3}, 0.6),
     }
     agent = await env.agent(
-        models=MODELS,
+        decision_model=DECISION,
         tools__ha={"level": "read", "scope": {"entities": ["sensor.lounge_temp"]}},
     )
     rule_id = await env.rule(
@@ -832,7 +870,7 @@ async def test_a_decision_rule_sends_one_request_with_all_questions(
 
 async def test_a_refused_question_is_marked(env: Env) -> None:
     env.decisions.answers = {"cold": Refusal("cold")}
-    agent = await env.agent(models=MODELS)
+    agent = await env.agent(decision_model=DECISION)
     await env.rule(
         agent,
         action={
@@ -846,7 +884,7 @@ async def test_a_refused_question_is_marked(env: Env) -> None:
 
 async def test_a_failing_decision_call_retries_then_declines(env: Env) -> None:
     env.decisions.error = ProviderHTTPError("connection failed")
-    agent = await env.agent(models=MODELS)
+    agent = await env.agent(decision_model=DECISION)
     rule_id = await env.rule(
         agent,
         action={
@@ -863,7 +901,7 @@ async def test_a_failing_decision_call_retries_then_declines(env: Env) -> None:
 
 async def test_rule_cost_is_recorded_for_the_version(env: Env) -> None:
     """The cost of the provider calls of the rule run goes to its version."""
-    agent = await env.agent(models=MODELS)
+    agent = await env.agent(decision_model=DECISION)
     env.decisions.answers = {"cold": YesNoAnswer("cold", 0.9)}
     rule_id = await env.rule(
         agent,

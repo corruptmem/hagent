@@ -41,7 +41,7 @@ if TYPE_CHECKING:
 _MIN_SECRET = 8
 
 # The review schedule of each agent, or of one agent (task-43).
-type ReviewSchedules = Callable[[str | None], Awaitable[list[dict[str, Any]]]]
+type WakeUps = Callable[[str | None], Awaitable[list[dict[str, Any]]]]
 
 
 def _scope_view(scope: ResolvedScope, known: list[str]) -> dict[str, Any]:
@@ -67,14 +67,14 @@ class InspectComponent:
         router: RouterComponent | None = None,
         secrets: Callable[[], Iterable[str]] | None = None,
         time_zone: Callable[[], tzinfo] | None = None,
-        reviews: ReviewSchedules | None = None,
+        wake_ups: WakeUps | None = None,
     ) -> None:
         self._events = events
         self._time_zone = time_zone or local_zone
         self._tools = tools
         self._secrets = secrets
-        # The review schedule of each agent, from the scheduler (task-43).
-        self.reviews = reviews
+        # The minimum wake-up of each agent, from the scheduler (task-51.1).
+        self.wake_ups = wake_ups
         self._ctx: AppContext | None = None
         self._agents: AgentReader | None = None
         if router is not None:

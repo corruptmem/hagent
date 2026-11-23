@@ -1,6 +1,8 @@
 """The agent definition: the fields of design section 7.1, with validation.
 
-An agent definition is the configuration that the user owns. Each change
+An agent definition is the **core** of an agent: the configuration that the
+user owns and the agent cannot change (ADR 2026-11-22). The agent owns its
+pipeline of handlers apart from it (``agents/pipeline.py``). Each change
 creates a new version (``agents/store.py``). The models are frozen, and every
 collection is a tuple, so that a reader cannot change a definition in place.
 
@@ -165,39 +167,35 @@ class ModelRef(DecisionModelRef):
 
 
 class Models(_Model):
-    """The chat, decision, summary and review models.
+    """The fallback model and the summary model.
 
-    ``summary`` is the low-cost model for compaction summaries. ``review`` is
-    the model for review turns (design section 14). If one of them is not
-    set, the runtime uses ``chat``. Read them with ``summary_model`` and
-    ``review_model``.
+    ``chat`` is the **fallback model**: the model of each agent turn (design
+    section 9.5). The fallback is the part of the core that receives every
+    invocation that no handler of the pipeline answers.
+
+    ``summary`` is the low-cost model for compaction summaries. If it is not
+    set, the runtime uses ``chat`` with its reasoning effort. Read it with
+    ``summary_model``.
 
     ``cache_lifetime`` is the prompt cache lifetime of the chat model
     (design section 16). ``None`` uses the default of the settings, else the
-    provider default. The summary and review models use it where they
-    support it. The agents service checks it against the lifetime table at
-    save, because the table can change.
+    provider default. The summary model uses it where it supports it. The
+    agents service checks it against the lifetime table at save, because
+    the table can change.
 
-    A summary or review model that is not set is the chat model with its
-    reasoning effort. The decision model takes no reasoning effort
-    (``DecisionModelRef``).
+    Other models (for example the decision model of rule handlers) are not
+    here. The core lists them in ``guardrails.models``, and the pipeline
+    chooses them (``agents/pipeline.py``).
     """
 
     chat: ModelRef
-    decision: DecisionModelRef | None = None
     summary: ModelRef | None = None
-    review: ModelRef | None = None
     cache_lifetime: CacheLifetime | None = None
 
     @property
     def summary_model(self) -> ModelRef:
         """The model for compaction summaries."""
         return self.summary or self.chat
-
-    @property
-    def review_model(self) -> ModelRef:
-        """The model for review turns."""
-        return self.review or self.chat
 
 
 class Inputs(_Model):
@@ -451,8 +449,11 @@ class Concurrency(_Model):
     queue_size: int = Field(default=10, ge=1, le=100)
 
 
-class Fallback(_Model):
-    """What the agent returns when it cannot run an agent turn."""
+class OnFailure(_Model):
+    """The result when the fallback cannot give one (design section 9.7).
+
+    The wire value of this path stays ``fallback``, as in the link protocol.
+    """
 
     mode: Literal["last_result", "fixed", "no_change", "error"] = "last_result"
     value: JsonValue = None
@@ -483,50 +484,101 @@ PromptText = Annotated[
 ]
 
 
-MIN_REVIEW_INTERVAL = 300
-MAX_REVIEW_INTERVAL = 30 * 86_400
-ReviewInterval = Annotated[int, Field(ge=MIN_REVIEW_INTERVAL, le=MAX_REVIEW_INTERVAL)]
+MIN_WAKE_UP_INTERVAL = 300
+MAX_WAKE_UP_INTERVAL = 30 * 86_400
+WakeUpInterval = Annotated[int, Field(ge=MIN_WAKE_UP_INTERVAL, le=MAX_WAKE_UP_INTERVAL)]
 
 
-class Review(_Model):
-    """The review schedule and prompt (design section 14). Daily by default.
+class WakeUp(_Model):
+    """The minimum wake-up (design section 14). It replaces the review.
 
-    ``mode`` is ``cron`` or ``flexible``. In mode ``cron``, the review runs
-    on ``cron``. In mode ``flexible``, the next review is due
-    ``default_interval_seconds`` after the last review, and the agent can
-    move it to a time between ``min_interval_seconds`` and
-    ``max_interval_seconds`` from now (``self.set_next_review``). The
-    validator always checks min <= default <= max.
+    If the fallback had no invocation for ``min_interval_seconds``, the
+    scheduler invokes it once (source ``review``, reason ``wake_up``).
+    ``None`` turns the wake-up off. The app supplies no global value.
 
-    ``prompt`` replaces the review prompt of the settings and the built-in
-    default for this agent. ``None`` uses them (``agents/prompts.py``).
+    ``note`` is the request text of each wake-up and review invocation. It
+    replaces the wake-up note of the settings and the built-in default for
+    this agent. ``None`` uses them (``agents/prompts.py``).
     """
 
-    enabled: bool = True
-    mode: Literal["cron", "flexible"] = "cron"
-    cron: Cron = "0 4 * * *"
-    default_interval_seconds: ReviewInterval = 86_400
-    min_interval_seconds: ReviewInterval = 3600
-    max_interval_seconds: ReviewInterval = 3 * 86_400
-    prompt: PromptText | None = None
+    min_interval_seconds: WakeUpInterval | None = None
+    note: PromptText | None = None
 
-    @model_validator(mode="after")
-    def _check_intervals(self) -> Self:
-        low = self.min_interval_seconds
-        mid = self.default_interval_seconds
-        high = self.max_interval_seconds
-        if not low <= mid <= high:
-            msg = (
-                "review intervals: min_interval_seconds <= "
-                "default_interval_seconds <= max_interval_seconds"
-            )
-            raise ValueError(msg)
-        return self
 
-    @property
-    def flexible(self) -> bool:
-        """True if the review is on and runs in mode ``flexible``."""
-        return self.enabled and self.mode == "flexible"
+_SKILL_NAME = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$")
+
+
+class SkillRef(_Model):
+    """A reference to a skill of the skill library, by name and version.
+
+    The name follows the Agent Skills format: lower-case letters, digits
+    and hyphens, at most 64 characters. ``version`` ``None`` means the
+    latest version. The skill library (task-51.2) resolves and loads it.
+    """
+
+    name: Annotated[str, _match(_SKILL_NAME, "skill name")]
+    version: int | None = Field(default=None, ge=1)
+
+
+def _distinct_skills(values: tuple[SkillRef, ...]) -> tuple[SkillRef, ...]:
+    names = [s.name for s in values]
+    if len(set(names)) != len(names):
+        msg = "the list names a skill twice"
+        raise ValueError(msg)
+    return values
+
+
+class AllowedModel(_Model):
+    """One model that the pipeline of the agent may use (a guardrail).
+
+    The price limits are in USD for one million tokens. ``None`` sets no
+    limit. Task-51.4 enforces them at runtime.
+    """
+
+    provider: Literal["openai", "openrouter"]
+    model: ModelName
+    max_input_usd_per_mtok: float | None = Field(default=None, ge=0, le=10_000)
+    max_output_usd_per_mtok: float | None = Field(default=None, ge=0, le=10_000)
+
+
+def _distinct_models(
+    values: tuple[AllowedModel, ...],
+) -> tuple[AllowedModel, ...]:
+    keys = [(m.provider, m.model) for m in values]
+    if len(set(keys)) != len(keys):
+        msg = "the model allowlist names a model twice"
+        raise ValueError(msg)
+    return values
+
+
+class Guardrails(_Model):
+    """The limits of the core that the agent cannot change (design 7.1).
+
+    - ``models``: the allowlist of models that handlers may use, with a
+      price limit for each. The fallback model and the summary model are
+      always allowed.
+    - ``max_chain_depth``: the most handlers that one invocation passes.
+    - ``max_model_calls``: the most model calls of handlers in one
+      invocation.
+    - ``max_pipeline_changes_per_day``: the most pipeline versions that the
+      agent makes in one day.
+    - ``sub_agent_depth``: the nesting depth of sub-agents. 0 means that
+      the agent cannot create sub-agents.
+
+    The schema checks the values. Task-51.4 enforces the limits.
+    """
+
+    models: Annotated[
+        tuple[AllowedModel, ...], Field(max_length=50), AfterValidator(_distinct_models)
+    ] = ()
+    max_chain_depth: int = Field(default=10, ge=1, le=50)
+    max_model_calls: int = Field(default=10, ge=0, le=200)
+    max_pipeline_changes_per_day: int = Field(default=50, ge=0, le=1000)
+    sub_agent_depth: int = Field(default=0, ge=0, le=3)
+
+    def allows(self, provider: str, model: str) -> bool:
+        """True if the allowlist names the model."""
+        return any(m.provider == provider and m.model == model for m in self.models)
 
 
 class Summary(_Model):
@@ -546,11 +598,21 @@ Instructions = Annotated[str, StringConstraints(min_length=1, max_length=100_000
 
 
 class AgentDefinition(_Model):
-    """One version of an agent definition (design section 7.1)."""
+    """One version of the core of an agent (design section 7.1).
+
+    The core is the part of an agent that the user owns and the agent
+    cannot change. ``instructions``, ``models.chat`` and ``skills`` are the
+    fallback instructions, model and skills. The agent owns its pipeline
+    separately (``agents/pipeline.py``).
+    """
 
     name: Name
     instructions: Instructions
     models: Models
+    skills: Annotated[
+        tuple[SkillRef, ...], Field(max_length=50), AfterValidator(_distinct_skills)
+    ] = ()
+    guardrails: Guardrails = Guardrails()
     inputs: Inputs = Inputs()
     outputs: EntityList = ()
     result: ResultType = ResultType()
@@ -561,9 +623,9 @@ class AgentDefinition(_Model):
     assist: Assist = Assist()
     budget: Budget = Budget()
     concurrency: Concurrency = Concurrency()
-    fallback: Fallback = Fallback()
+    on_failure: OnFailure = OnFailure()
     scheduling: Scheduling = Scheduling()
-    review: Review = Review()
+    wake_up: WakeUp = WakeUp()
     summary: Summary = Summary()
     workspace: WorkspaceConfig = WorkspaceConfig()
     tool_results: ToolResults = ToolResults()
