@@ -87,6 +87,8 @@ class RuleOutcome:
     - ``chain``: each handler that the invocation passed, in order.
     - ``handler_type`` and ``turn_id``: the handler type of ``rule_id``, and
       the turn row of its model call, if it has one.
+    - ``stop``: true when the chain ended before the last handler because
+      a rule failed after it made writes. The fallback gets the invocation.
     """
 
     answered: bool
@@ -99,6 +101,7 @@ class RuleOutcome:
     chain: tuple[HandlerStep, ...] = ()
     handler_type: str = "rule"
     turn_id: str | None = None
+    stop: bool = False
 
 
 NO_RULE_MATCHED = RuleOutcome(answered=False, reason="no_rule_matched")

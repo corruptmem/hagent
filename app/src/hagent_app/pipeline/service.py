@@ -119,10 +119,28 @@ class PipelineService:
     async def rollback(
         self, agent_id: str, version: int, *, reason: str, author: str
     ) -> dict[str, Any]:
-        """Make an older version current again (``store.rollback``)."""
+        """Make an older version current again (``store.rollback``).
+
+        The settings of the target version must pass the guardrails of the
+        current core: the core can have changed since that version (for
+        example a narrower model allowlist). The check reads the core in
+        the write transaction. Raise ``PipelineError`` ``not_allowed``.
+        """
 
         def run(conn: Any) -> dict[str, Any]:
             with transaction(conn):
+                agent: Agent | None = find_agent(conn, agent_id)
+                if agent is None:
+                    raise PipelineError("agent_not_found", "the agent does not exist")
+                target = store.config_of(conn, agent_id, version)
+                if target is not None:
+                    errors = settings_errors(agent.definition, target.settings)
+                    if errors:
+                        raise PipelineError(
+                            "not_allowed",
+                            f"version {version} has settings that the current "
+                            f"core does not allow: {'; '.join(errors)}",
+                        )
                 return store.rollback(
                     conn, agent_id, version, reason=reason, author=author
                 )

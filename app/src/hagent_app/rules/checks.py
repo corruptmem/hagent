@@ -14,7 +14,7 @@ Checks at create time:
   decision model of the pipeline settings. The model must be in the model
   allowlist of the core (``model_not_allowed``).
 - A model action (model-call handler) needs a chat model that the core
-  allows (``AgentDefinition.chat_model_allowed``), and each tool that it
+  allows (``AgentDefinition.allows_model``), and each tool that it
   names must exist (``unknown_tool``) and be on in the core (``tool_off``).
   ``check_handler_skills`` checks that each skill reference resolves for
   the agent (``skill_not_found``). The stage checks the model and the
@@ -115,7 +115,7 @@ def check_decision_model(ctx: ToolContext, action: DecisionAction) -> None:
             "a decision action needs a decision model: set action.model, or the "
             "decision model of the pipeline settings (self.set_pipeline_settings)",
         )
-    if not ctx.definition.guardrails.allows(ref.provider, ref.model):
+    if not ctx.definition.allows_model(ref.provider, ref.model):
         raise ScopeDeniedError(
             "model_not_allowed",
             f"the decision model {ref.provider}/{ref.model} is not in the model "
@@ -129,7 +129,7 @@ _TOOLS = {tool.name: tool for tool in ALL_TOOLS}
 def check_model_action(ctx: ToolContext, action: ModelAction) -> None:
     """Check the model and the tools of a model-call handler."""
     ref = action.model
-    if not ctx.definition.chat_model_allowed(ref.provider, ref.model):
+    if not ctx.definition.allows_model(ref.provider, ref.model):
         raise ScopeDeniedError(
             "model_not_allowed",
             f"{ref.provider}/{ref.model} is not the fallback model, the summary "

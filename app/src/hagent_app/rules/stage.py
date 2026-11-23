@@ -45,6 +45,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from hagent_app.agents import Agent
+from hagent_app.agents.pipeline import PipelineSettings
 from hagent_app.pipeline.models import ModelAccess, ModelCallError
 from hagent_app.providers.decisions import (
     ChoiceAnswer,
@@ -207,20 +208,22 @@ class _Declined(Exception):  # noqa: N818 - a rule outcome
     """The rule declined."""
 
 
-def decision_model_of(agent: Agent, action: DecisionAction) -> DecisionModel:
+def decision_model_of(
+    agent: Agent, settings: PipelineSettings, action: DecisionAction
+) -> DecisionModel:
     """The decision model of a decision-model handler. Raise ``RuleFailure``.
 
     The handler's own model wins over the decision model of the pipeline
-    settings. The model must be in the model allowlist of the core.
+    settings. The core must allow the model (``AgentDefinition.allows_model``).
     """
-    ref = action.model or agent.pipeline.settings.decision_model
+    ref = action.model or settings.decision_model
     if ref is None:
         msg = (
             "the handler names no decision model and the pipeline has none "
             "(settings.decision_model)"
         )
         raise RuleFailure(msg)
-    if not agent.definition.guardrails.allows(ref.provider, ref.model):
+    if not agent.definition.allows_model(ref.provider, ref.model):
         msg = (
             f"the decision model {ref.provider}/{ref.model} is not in the "
             "model allowlist of the core"
@@ -243,6 +246,22 @@ class _Trace:
     turn_id: str | None = None
 
 
+class PartialWriteError(RuleFailure):
+    """A write failed after the rule made other writes.
+
+    The handler chain ends at once: the next handler must not write again
+    on top of a part of this answer. The fallback gets the invocation with
+    the names of the writes that the rule made.
+    """
+
+    def __init__(self, written: list[str], error: str) -> None:
+        self.written = list(written)
+        super().__init__(
+            f"{error}; the rule already wrote {', '.join(written)}, so the "
+            "handler chain stopped"
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class _Run:
     """What one rule run uses."""
@@ -253,6 +272,8 @@ class _Run:
     executor: ToolExecutor
     trace: _Trace
     rule: ActiveRule
+    # The pipeline settings of the version that the stage read.
+    settings: PipelineSettings
 
 
 @dataclass(frozen=True, slots=True)
@@ -302,9 +323,10 @@ class RuleEngine:
         rule that declined or failed.
         """
         agent = request.agent
-        rules = await self._store.active_rules(agent.id)
+        active = await self._store.active_set(agent.id)
+        rules = active.rules
         if not rules:
-            return NO_RULE_MATCHED
+            return replace(NO_RULE_MATCHED, rules_version=active.pipeline_version)
         executor = self._executor().without_approval()
         env = executor.env
         view = self.scoped_states(agent, env.states, env.registry.last())
@@ -334,13 +356,22 @@ class RuleEngine:
             if not matched:
                 chain.append(HandlerStep(rule.id, rule.version, "no_match", type=kind))
                 continue
-            run = _Run(request, engine, ctx, executor, _Trace(), rule)
+            run = _Run(request, engine, ctx, executor, _Trace(), rule, active.settings)
             outcome = await self._run(rule, spec, run)
             chain.append(_step(outcome))
-            if outcome.answered:
-                return replace(outcome, chain=tuple(chain))
+            if outcome.answered or outcome.stop:
+                # A rule that wrote a part of its answer ends the chain.
+                return replace(
+                    outcome,
+                    chain=tuple(chain),
+                    rules_version=active.pipeline_version,
+                )
             last = outcome
-        return replace(last or NO_RULE_MATCHED, chain=tuple(chain))
+        return replace(
+            last or NO_RULE_MATCHED,
+            chain=tuple(chain),
+            rules_version=active.pipeline_version,
+        )
 
     @staticmethod
     def scoped_states(
@@ -410,13 +441,16 @@ class RuleEngine:
             cost = await self._cost(request.invocation_id) - before
             message = getattr(err, "message", None) or str(err)
             code = getattr(err, "code", None)
-            return await self._failed(
+            failed = await self._failed(
                 rule,
                 f"{code}: {message}" if code else message,
                 cost=cost,
                 kind=kind,
                 turn_id=run.trace.turn_id,
             )
+            if isinstance(err, PartialWriteError):
+                return replace(failed, stop=True)
+            return failed
         except Exception as err:
             _LOG.exception("rule %s v%d failed", rule.id, rule.version)
             cost = await self._cost(request.invocation_id) - before
@@ -515,27 +549,7 @@ class RuleEngine:
         result = _json_value(result)
 
         variables["result"] = result
-        for write in spec.writes:
-            data = {
-                k: _json_value(await engine.render_value(v, variables))
-                for k, v in write.data.items()
-            }
-            domain, service = write.service.split(".", 1)
-            outcome = await executor.execute(
-                ctx,
-                "ha.call_service",
-                {
-                    "domain": domain,
-                    "service": service,
-                    "target": {"entity_id": [write.entity_id]},
-                    "data": data,
-                },
-            )
-            if not outcome.ok:
-                msg = (
-                    f"write to {write.entity_id}: {outcome.error_code}: {outcome.error}"
-                )
-                raise RuleFailure(msg)
+        await self._writes(spec, run, variables)
 
         if key is not None and spec.cache is not None:
             self._cache[key] = (self._monotonic() + spec.cache.seconds, result)
@@ -543,6 +557,45 @@ class RuleEngine:
             while len(self._cache) > self._max_cache:
                 self._cache.popitem(last=False)
         return _Answer(result)
+
+    async def _writes(
+        self, spec: RuleSpec, run: _Run, variables: dict[str, Any]
+    ) -> None:
+        """Make each write of the rule. Raise ``PartialWriteError`` when a
+        write fails after another write of the rule went through."""
+        engine, ctx, executor = run.engine, run.ctx, run.executor
+        written: list[str] = []
+        for write in spec.writes:
+            try:
+                data = {
+                    k: _json_value(await engine.render_value(v, variables))
+                    for k, v in write.data.items()
+                }
+                domain, service = write.service.split(".", 1)
+                outcome = await executor.execute(
+                    ctx,
+                    "ha.call_service",
+                    {
+                        "domain": domain,
+                        "service": service,
+                        "target": {"entity_id": [write.entity_id]},
+                        "data": data,
+                    },
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as err:
+                if not written:
+                    raise
+                raise PartialWriteError(written, internal_error(err)) from err
+            if not outcome.ok:
+                msg = (
+                    f"write to {write.entity_id}: {outcome.error_code}: {outcome.error}"
+                )
+                if written:
+                    raise PartialWriteError(written, msg)
+                raise RuleFailure(msg)
+            written.append(write.entity_id)
 
     async def _action(
         self, spec: RuleSpec, run: _Run, variables: dict[str, Any]
@@ -576,7 +629,9 @@ class RuleEngine:
                 raise _Declined(msg) from err
         if isinstance(spec.action, ModelAction):
             return await self._model_call(spec.action, run, variables)
-        answers = await self._decide(request.agent, spec.action, variables)
+        answers = await self._decide(
+            request.agent, run.settings, spec.action, variables
+        )
         variables["answers"] = answers
         return answers
 
@@ -603,11 +658,19 @@ class RuleEngine:
         return result.result
 
     async def _decide(
-        self, agent: Agent, action: DecisionAction, variables: Mapping[str, Any]
+        self,
+        agent: Agent,
+        settings: PipelineSettings,
+        action: DecisionAction,
+        variables: Mapping[str, Any],
     ) -> dict[str, Any]:
-        """Send one decision request. Decline if it fails after the retries."""
+        """Send one decision request. Decline if it fails after the retries.
+
+        ``settings`` are those of the pipeline version that the stage read
+        with the rules, so the rules and the decision model always match.
+        """
         request = DecisionRequest(
-            model=decision_model_of(agent, action),
+            model=decision_model_of(agent, settings, action),
             values=decision_values(
                 action.include,
                 variables["inputs"],

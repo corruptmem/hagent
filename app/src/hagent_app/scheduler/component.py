@@ -485,8 +485,18 @@ class SchedulerComponent:
     def _wanted(self, items: list[store.Item]) -> dict[str, tuple[BaseTrigger, str]]:
         wanted: dict[str, tuple[BaseTrigger, str]] = {}
         for item in items:
-            if item.enabled:
+            if not item.enabled:
+                continue
+            try:
                 wanted[f"item:{item.id}"] = self._trigger(item)
+            except Exception:
+                # One bad item (for example a cron expression that the
+                # trigger refuses) must never stop the other schedules.
+                _LOG.exception(
+                    "skipping schedule %s of agent %s: its trigger fails",
+                    item.id,
+                    item.agent_id,
+                )
         for agent in self._agents.values():
             trigger = self._wake_trigger(agent)
             if trigger is not None:

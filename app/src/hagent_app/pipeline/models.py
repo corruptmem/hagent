@@ -14,7 +14,7 @@ Guardrails:
 
 - The caller checks the model against the core before it calls a method
   here. ``run_handler`` and ``ask`` check it again
-  (``AgentDefinition.chat_model_allowed``), so that no code path reaches a
+  (``AgentDefinition.allows_model``), so that no code path reaches a
   model outside the allowlist.
 - Each tool call of a handler goes through ``ToolExecutor.execute`` with
   the tool context of the agent. The scope check applies to every call. A
@@ -183,7 +183,7 @@ class ModelAccess:
     @staticmethod
     def check_chat_model(agent: Agent, ref: Any) -> None:
         """Raise ``ModelCallError`` if the core does not allow the chat model."""
-        if not agent.definition.chat_model_allowed(ref.provider, ref.model):
+        if not agent.definition.allows_model(ref.provider, ref.model):
             raise ModelCallError(
                 "model_not_allowed",
                 f"{_ref_text(ref)} is not the fallback model, the summary model "

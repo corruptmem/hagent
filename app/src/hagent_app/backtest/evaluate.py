@@ -625,7 +625,7 @@ class DryRunEvaluator:
         live: bool,
     ) -> dict[str, Any]:
         request = DecisionRequest(
-            model=decision_model_of(agent, action),
+            model=decision_model_of(agent, agent.pipeline.settings, action),
             values=decision_values(
                 action.include,
                 variables["inputs"],

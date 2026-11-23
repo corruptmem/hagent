@@ -24,7 +24,7 @@ Versions (design section 10.6):
 Each rule is a rule handler of the agent's pipeline (ADR 2026-11-22). Each
 write records a new pipeline version in the same transaction
 (``pipeline/store.py``), with a reason and the author from
-``pipeline.change_author``.
+``pipeline/author.py``.
 """
 
 from __future__ import annotations
@@ -37,7 +37,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
+from hagent_app.agents.pipeline import PipelineSettings
 from hagent_app.pipeline import store as pipeline
+from hagent_app.pipeline.author import change_author
 from hagent_app.providers.prices import from_pusd
 from hagent_app.storage import Database, transaction
 from hagent_app.tools.base import ToolUnavailableError
@@ -63,6 +65,15 @@ class ActiveRule:
     version: int
     position: int
     spec: Mapping[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class ActiveSet:
+    """The active rules and the pipeline version that holds them."""
+
+    rules: list[ActiveRule]
+    pipeline_version: int
+    settings: PipelineSettings
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,7 +154,7 @@ class RuleStore:
         """
         rule_id = uuid.uuid4().hex
         text = json.dumps(dict(spec), sort_keys=True)
-        author = pipeline.change_author.get()
+        author = change_author.get()
 
         def run(conn: sqlite3.Connection) -> dict[str, Any]:
             with transaction(conn):
@@ -168,7 +179,7 @@ class RuleStore:
     ) -> dict[str, Any]:
         """Add a new version. It becomes current, in the state ``draft``."""
         text = json.dumps(dict(spec), sort_keys=True)
-        author = pipeline.change_author.get()
+        author = change_author.get()
 
         def run(conn: sqlite3.Connection) -> dict[str, Any]:
             with transaction(conn):
@@ -195,7 +206,7 @@ class RuleStore:
         guard: Guard | None = None,
     ) -> None:
         """Set the state ``active`` or ``off``."""
-        author = pipeline.change_author.get()
+        author = change_author.get()
         state = "active" if enabled else "off"
 
         def run(conn: sqlite3.Connection) -> None:
@@ -225,7 +236,7 @@ class RuleStore:
         """Set the state ``active``, ``shadow`` or ``off`` (design 10.9)."""
         if state not in RULE_STATES:
             raise StoreError("invalid_state", "state is active, shadow or off")
-        author = pipeline.change_author.get()
+        author = change_author.get()
 
         def run(conn: sqlite3.Connection) -> dict[str, Any]:
             with transaction(conn):
@@ -251,7 +262,7 @@ class RuleStore:
         guard: Guard | None = None,
     ) -> None:
         """Delete a rule. Its versions and statistics stay for history."""
-        author = pipeline.change_author.get()
+        author = change_author.get()
 
         def run(conn: sqlite3.Connection) -> None:
             with transaction(conn):
@@ -266,7 +277,7 @@ class RuleStore:
 
     async def reorder(self, agent_id: str, rule_ids: Sequence[str]) -> list[str]:
         """Set the order. ``rule_ids`` must name each rule of the agent once."""
-        author = pipeline.change_author.get()
+        author = change_author.get()
 
         def run(conn: sqlite3.Connection) -> list[str]:
             with transaction(conn):
@@ -299,10 +310,10 @@ class RuleStore:
 
         All changes run in one transaction: if one fails, none applies.
         The pipeline version holds ``reason`` and the author of
-        ``pipeline.change_author``. Return the version, ``changed`` and one
+        ``change_author``. Return the version, ``changed`` and one
         result for each change.
         """
-        author = pipeline.change_author.get()
+        author = change_author.get()
         prepared = [
             {
                 **dict(c),
@@ -333,7 +344,7 @@ class RuleStore:
         self, agent_id: str, rule_id: str, version: int
     ) -> dict[str, Any]:
         """Make an older version the current version."""
-        author = pipeline.change_author.get()
+        author = change_author.get()
 
         def run(conn: sqlite3.Connection) -> dict[str, Any]:
             with transaction(conn):
@@ -420,6 +431,31 @@ class RuleStore:
         return await self._database().run(run)
 
     # ---------------------------------------------------------- rule stage
+
+    async def active_set(self, agent_id: str) -> ActiveSet:
+        """The active rules, the pipeline version and its settings, read at
+        once: the rule stage uses one consistent pipeline (task-51.1)."""
+
+        def run(conn: sqlite3.Connection) -> ActiveSet:
+            rows = conn.execute(
+                "SELECT r.id, r.current_version, r.position, v.spec FROM rules r"
+                " JOIN rule_versions v"
+                " ON v.rule_id = r.id AND v.version = r.current_version"
+                " WHERE r.agent_id = ? AND r.deleted_at IS NULL"
+                " AND r.state = 'active' ORDER BY r.position",
+                (agent_id,),
+            ).fetchall()
+            version, config = pipeline.current(conn, agent_id)
+            return ActiveSet(
+                [
+                    ActiveRule(r[0], int(r[1]), int(r[2]), json.loads(r[3]))
+                    for r in rows
+                ],
+                version,
+                config.settings,
+            )
+
+        return await self._database().run(run)
 
     async def active_rules(self, agent_id: str) -> list[ActiveRule]:
         """The active rules of the agent, in order, with the current spec."""

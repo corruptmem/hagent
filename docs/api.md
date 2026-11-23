@@ -107,7 +107,7 @@ every default value.
 | `models.chat` | model | (needed) | The **fallback model**: the model of each agent turn. |
 | `models.summary` | model or `null` | `null` | `null` means: use `models.chat`, with its `reasoning_effort`. |
 | `models.cache_lifetime` | cache lifetime or `null` | `null` | The prompt cache lifetime of the chat model. `null` uses `default_cache_lifetime` of the settings where the model supports it, else the provider default. A save refuses a lifetime that the lifetime table does not list for `models.chat` (see "Cache lifetimes"). |
-| `guardrails.models` | list of allowed models | `[]` | The **model allowlist**: the models that handlers of the pipeline may use. At most 50. An **allowed model** is `{"provider", "model", "max_input_usd_per_mtok", "max_output_usd_per_mtok"}`. The price limits are USD for one million tokens, 0 to 10,000, or `null` for no limit. Each provider and model at most once. The fallback model and the summary model are always allowed. |
+| `guardrails.models` | list of allowed models | `[]` | The **model allowlist**: the models that handlers of the pipeline may use. At most 50. An **allowed model** is `{"provider", "model", "max_input_usd_per_mtok", "max_output_usd_per_mtok"}`. The price limits are USD for one million tokens, 0 to 10,000, or `null` for no limit. Each provider and model at most once. The fallback model and the summary model are always allowed, also as a handler model (for example as the decision model). |
 | `guardrails.max_chain_depth` | integer | 10 | 1 to 50. The most handlers that one invocation passes. |
 | `guardrails.max_model_calls` | integer | 10 | 0 to 200. The most model calls of handlers in one invocation. |
 | `guardrails.max_pipeline_changes_per_day` | integer | 50 | 0 to 1000. The most pipeline versions that the agent makes in one day. |
@@ -193,16 +193,19 @@ and the built-in copy of the admin agent.
 | Before | After |
 |---|---|
 | `models.decision` | An entry of `guardrails.models`, and the decision model of the pipeline (pipeline version 1). |
-| `models.review` | An entry of `guardrails.models`. Every agent turn uses the fallback model. |
+| `models.review` | An entry of `guardrails.models`. Every agent turn uses the fallback model. When it differed from `models.chat`, the reason of pipeline version 1 says that review turns now use the fallback model until a scheduled model-call handler (task-51.3) takes them over, and the app log says it once on the next start. |
 | `review.enabled` `false` | `wake_up.min_interval_seconds` `null`. |
 | `review.mode` `cron` (any cron) | `wake_up.min_interval_seconds` 86,400. |
 | `review.mode` `flexible` | `wake_up.min_interval_seconds` = `review.max_interval_seconds`. This keeps the old guarantee of one review in each maximum interval. |
 | `review.prompt` | `wake_up.note`. |
 | `fallback` | `on_failure`. |
 | the rules of the agent | The rule handlers of pipeline version 1, in their order, versions and states. |
+| reviews on (a live agent) | Also a cron schedule item with `review: true` at the old cadence, owned by the agent: mode `cron` keeps its expression; mode `flexible` gets a cron expression for `review.default_interval_seconds`, rounded to the nearest minute, hour or day, and moved up a unit at 60 minutes or 24 hours: under an hour, every n minutes; under a day, every n hours (21,600 gives `0 */6 * * *`); else daily at 04:00 or every n days. The cron form is an approximation: a step that does not divide 60 minutes or 24 hours restarts at the full hour or at midnight, and "every n days" restarts on the first day of each month. The migration makes it, so it works without `tools.self`. The agent can change or delete it with the `self` tools. Its review turns get the wake-up note. |
 
 The table `review_next` and the tools `self.get_next_review` and
-`self.set_next_review` are gone. An approval request that holds a patch
+`self.set_next_review` are gone. An agent whose instructions still name one
+of these tools sees it in its tool list, and each call fails with
+`tool_removed` and a text that names `self.create` with `review: true`. An approval request that holds a patch
 with an old field fails its validation when a person accepts it.
 
 ### Minimum wake-up
@@ -948,8 +951,9 @@ The latest version is the current version. A version never changes. Each
 change of a rule (through the `self` tools, the `manage` tools or the rule
 routes) adds a version in the same transaction, with a reason and an
 author. A change that changes nothing adds no version. The **author** is
-`agent` (the agent itself), `agent:<agent ID>` (another agent through the
-`manage` tools), `user`, `migration` or `app`. Schedules and subscriptions
+`agent` (the agent itself, through a `self` tool), `agent:<agent ID>`
+(another agent through the `manage` tools), `user`, `migration` or `app`
+(any other caller). Schedules and subscriptions
 are live scheduler state: the pipeline view shows them, but they have no
 versions.
 
@@ -961,6 +965,7 @@ Errors of the pipeline routes:
 | 404 | `agent_not_found` | The agent does not exist, or the user deleted it. |
 | 404 | `unknown_version` | The pipeline has no version with this number. |
 | 409 | `missing_rule` | A rule version of the target version does not exist. |
+| 422 | `not_allowed` | The settings of the target version do not pass the guardrails of the current core (for example a decision model that the allowlist no longer holds). |
 
 ### Read the pipeline
 
@@ -3136,7 +3141,7 @@ that is too long.
   the decline reason or the error, if any (task-51.1). `turn_id` names the
   turn of a model-call handler run, if it ran (task-51.3). An invocation that
   no handler answered goes to the fallback; its turn receives the declined
-  and failed steps in `data.handlers`. `invocation.pipeline_version` is
+  and failed steps in `data._pipeline.handlers`, with approval secrets redacted. A caller cannot set `_pipeline`. `invocation.pipeline_version` is
   the pipeline version that the invocation used.
 - `invocation.rule_detail` is the decline reason or the error of that rule,
   or `null` when the rule answered or no rule matched. The app replaces

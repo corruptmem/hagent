@@ -27,9 +27,9 @@ from __future__ import annotations
 import json
 from typing import Annotated, Any, Literal
 
-from pydantic import Field, JsonValue, StringConstraints, model_validator
+from pydantic import ConfigDict, Field, JsonValue, StringConstraints, model_validator
 
-from hagent_app.agents.definition import DecisionModelRef, ModelRef
+from hagent_app.agents.definition import AgentDefinition, DecisionModelRef, ModelRef
 from hagent_app.agents.pipeline import PipelineSettings, settings_errors
 from hagent_app.pipeline.models import ModelCallError
 from hagent_app.pipeline.store import MAX_REASON
@@ -385,7 +385,7 @@ class SelfAskModel(Tool):
         self, ctx: ToolContext, env: ToolEnv, args: AskModelArgs
     ) -> Prepared:
         ref = args.model
-        if not ctx.definition.chat_model_allowed(ref.provider, ref.model):
+        if not ctx.definition.allows_model(ref.provider, ref.model):
             raise ScopeDeniedError(
                 "model_not_allowed",
                 f"{ref.provider}/{ref.model} is not the fallback model, the "
@@ -469,7 +469,7 @@ class SelfDecide(Tool):
                 "name a decision model, or set the decision model of your "
                 "pipeline settings (self.set_pipeline_settings)",
             )
-        if not ctx.definition.guardrails.allows(ref.provider, ref.model):
+        if not ctx.definition.allows_model(ref.provider, ref.model):
             raise ScopeDeniedError(
                 "model_not_allowed",
                 f"the decision model {ref.provider}/{ref.model} is not in the "
@@ -506,6 +506,56 @@ class SelfDecide(Tool):
         }
 
 
+REMOVED_MESSAGE = (
+    "{name} was removed with the flexible review (task-51.1). For a review "
+    "at a time you choose, use self.create with a timer or cron schedule and "
+    'review: true, for example {{"type": "timer", "delay_seconds": 3600, '
+    '"review": true}}. The minimum wake-up of your core also invokes you '
+    "when you had no invocation for its interval."
+)
+
+
+class AnyArgs(Args):
+    """Any arguments: a removed tool refuses each call with its message."""
+
+    model_config = ConfigDict(extra="allow", frozen=True)
+
+
+class RemovedTool(Tool):
+    """A tool that the app removed, kept as a clear error.
+
+    It is only in the tool list of an agent whose instructions still name
+    it, so that such an agent learns what to use instead. Every call fails
+    with ``tool_removed`` before any store call.
+    """
+
+    group = "self"
+    args_model = AnyArgs
+
+    def available(self, definition: AgentDefinition) -> bool:
+        return definition.tools.self_ and self.name in definition.instructions
+
+    async def authorize(self, ctx: ToolContext, env: ToolEnv, args: Any) -> Prepared:
+        raise ScopeDeniedError("tool_removed", REMOVED_MESSAGE.format(name=self.name))
+
+    async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
+        raise ScopeDeniedError("tool_removed", REMOVED_MESSAGE.format(name=self.name))
+
+
+class RemovedGetNextReview(RemovedTool):
+    """``self.get_next_review``: removed (task-51.1)."""
+
+    name = "self.get_next_review"
+    description = "Removed. " + REMOVED_MESSAGE.format(name=name)
+
+
+class RemovedSetNextReview(RemovedTool):
+    """``self.set_next_review``: removed (task-51.1)."""
+
+    name = "self.set_next_review"
+    description = "Removed. " + REMOVED_MESSAGE.format(name=name)
+
+
 PIPELINE_TOOLS: tuple[Tool, ...] = (
     SelfGetPipeline(),
     SelfPipelineHistory(),
@@ -515,4 +565,6 @@ PIPELINE_TOOLS: tuple[Tool, ...] = (
     SelfChangePipeline(),
     SelfAskModel(),
     SelfDecide(),
+    RemovedGetNextReview(),
+    RemovedSetNextReview(),
 )
