@@ -24,7 +24,7 @@ import {
   StatusChip,
   TableWrap,
 } from "../components/ui";
-import { ADMIN } from "../help";
+import { ADMIN, SUB_AGENTS } from "../help";
 
 const features = tableFeatures({
   rowSortingFeature,
@@ -39,7 +39,65 @@ function sortMark(sorted: false | "asc" | "desc"): string {
   return "";
 }
 
-/** The agents list: create, copy, turn on or off, and delete. */
+/** The sub-agents of each agent that has some (task-51.5). */
+type Children = Map<string, AgentSummary[]>;
+
+function childrenOf(agents: AgentSummary[]): Children {
+  const ids = new Set(agents.map((a) => a.id));
+  const found: Children = new Map();
+  for (const agent of agents) {
+    const parent = agent.parent_agent_id;
+    if (parent && ids.has(parent)) {
+      const list = found.get(parent) ?? [];
+      list.push(agent);
+      found.set(parent, list);
+    }
+  }
+  for (const list of found.values()) {
+    list.sort((a, b) => a.name.localeCompare(b.name));
+  }
+  return found;
+}
+
+/** The sub-agents below an agent, as a nested list of links. */
+function SubAgentTree({
+  agent,
+  tree,
+}: {
+  agent: AgentSummary;
+  tree: Children;
+}) {
+  const list = tree.get(agent.id);
+  if (!list) return null;
+  return (
+    <ul className="agent-tree" aria-label={SUB_AGENTS.treeLabel(agent.name)}>
+      {list.map((child) => (
+        <li key={child.id}>
+          <Link to="/agents/$agentId" params={{ agentId: child.id }}>
+            {child.name}
+          </Link>{" "}
+          <StatusChip tone="info" title={SUB_AGENTS.title}>
+            {SUB_AGENTS.mark}
+          </StatusChip>
+          {child.enabled ? null : (
+            <>
+              {" "}
+              <StatusChip>{SUB_AGENTS.off}</StatusChip>
+            </>
+          )}
+          <SubAgentTree agent={child} tree={tree} />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** The agents list: create, copy, turn on or off, and delete.
+ *
+ * The table lists the agents that the user or the app created. Each row
+ * shows the sub-agents below the agent as a tree (task-51.5); their parent
+ * agent manages them.
+ */
 export function AgentsList() {
   const client = useQueryClient();
   const navigate = useNavigate();
@@ -93,6 +151,14 @@ export function AgentsList() {
     onError,
   });
 
+  const children = useMemo(() => childrenOf(agents.data ?? []), [agents.data]);
+  const topLevel = useMemo(() => {
+    const ids = new Set((agents.data ?? []).map((a) => a.id));
+    return (agents.data ?? []).filter(
+      (a) => !a.parent_agent_id || !ids.has(a.parent_agent_id),
+    );
+  }, [agents.data]);
+
   // Stable columns keep the cell elements mounted between renders.
   const columns = useMemo(
     () =>
@@ -116,6 +182,15 @@ export function AgentsList() {
                   </StatusChip>
                 </>
               ) : null}
+              {info.row.original.parent_agent_id ? (
+                <>
+                  {" "}
+                  <StatusChip tone="info" title={SUB_AGENTS.title}>
+                    {SUB_AGENTS.mark}
+                  </StatusChip>
+                </>
+              ) : null}
+              <SubAgentTree agent={info.row.original} tree={children} />
             </>
           ),
         }),
@@ -168,13 +243,13 @@ export function AgentsList() {
           ),
         }),
       ]),
-    [toggle, copy],
+    [toggle, copy, children],
   );
 
   const table = useTable({
     features,
     columns,
-    data: agents.data ?? [],
+    data: topLevel,
     initialState: { sorting: [{ id: "name", desc: false }] },
   });
 

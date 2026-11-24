@@ -1,6 +1,8 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
+import type { Agent } from "../api/types";
+import { SUB_AGENTS } from "../help";
 import { AGENT_ID, fakeApi, makeAgent } from "../test/fakeApi";
 import { renderApp } from "../test/render";
 
@@ -74,5 +76,53 @@ describe("agents list", () => {
     expect(
       api.calls.some((c) => c.path === `/api/agents/${AGENT_ID}/copy`),
     ).toBe(true);
+  });
+
+  it("shows the sub-agents of an agent as a tree", async () => {
+    const childId = "d".repeat(32);
+    const grandchildId = "e".repeat(32);
+    const summary = (change: Partial<Agent>) => ({
+      ...makeAgent(change),
+      definition: undefined,
+    });
+    fakeApi((call) =>
+      call.method === "GET" && call.path === "/api/agents"
+        ? {
+            status: 200,
+            body: {
+              agents: [
+                summary({}),
+                summary({
+                  id: childId,
+                  name: "Helper",
+                  parent_agent_id: AGENT_ID,
+                  enabled: false,
+                }),
+                summary({
+                  id: grandchildId,
+                  name: "Deep helper",
+                  parent_agent_id: childId,
+                }),
+              ],
+            },
+          }
+        : undefined,
+    );
+    renderApp("/agents");
+    const tree = await screen.findByRole("list", {
+      name: SUB_AGENTS.treeLabel("Test agent"),
+    });
+    const child = within(tree).getByRole("link", { name: "Helper" });
+    expect(child).toHaveAttribute("href", `/agents/${childId}`);
+    expect(within(tree).getAllByText(SUB_AGENTS.mark)).toHaveLength(2);
+    expect(within(tree).getByText(SUB_AGENTS.off)).toBeInTheDocument();
+    const nested = within(tree).getByRole("list", {
+      name: SUB_AGENTS.treeLabel("Helper"),
+    });
+    expect(
+      within(nested).getByRole("link", { name: "Deep helper" }),
+    ).toHaveAttribute("href", `/agents/${grandchildId}`);
+    // Sub-agents have no row of their own: one switch, for the parent.
+    expect(screen.getAllByRole("checkbox")).toHaveLength(1);
   });
 });

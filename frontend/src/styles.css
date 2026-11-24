@@ -802,6 +802,18 @@ form.inline,
   gap: var(--hg-space-2);
 }
 
+/* The sub-agents below an agent in the agents list (task-51.5). */
+ul.agent-tree {
+  margin: var(--hg-space-1) 0 0;
+  padding-left: var(--hg-space-4);
+  list-style: none;
+  border-left: 1px solid var(--hg-color-border-control);
+}
+
+ul.agent-tree li {
+  margin: var(--hg-space-1) 0;
+}
+
 /* ------------------------------------------------------------ Text */
 
 .help,

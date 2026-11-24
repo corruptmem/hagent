@@ -331,6 +331,8 @@ export interface AgentSummary {
   builtin?: boolean;
   /** The key of an agent that the app creates itself, such as "admin". */
   builtin_key?: string | null;
+  /** The parent agent of a sub-agent (task-51.5), else null. */
+  parent_agent_id?: string | null;
 }
 
 export interface Agent extends AgentSummary {

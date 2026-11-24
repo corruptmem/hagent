@@ -926,7 +926,7 @@ export const TERMS = {
   },
   "invocation.source": {
     name: "Source",
-    text: "What started the invocation. invoke: an automation called hagent.invoke. ai_task and ai_task_evaluate: an HA AI Task action. schedule: a timer or cron schedule of the agent. event: an event subscription of the agent. review: a wake-up or review turn of the fallback. assist: an Assist conversation. chat: the Chat tab. test: the Test tab.",
+    text: "What started the invocation. invoke: an automation called hagent.invoke. ai_task and ai_task_evaluate: an HA AI Task action. schedule: a timer or cron schedule of the agent. event: an event subscription of the agent. review: a wake-up or review turn of the fallback. assist: an Assist conversation. chat: the Chat tab. test: the Test tab. parent: a message of a parent agent to its sub-agent.",
   },
   "invocation.path": {
     name: "Path",
@@ -1185,6 +1185,15 @@ export const NOTES = {
  * The admin agent is a normal agent that the app creates with a built-in
  * default definition.
  */
+/** Sub-agents (task-51.5): agents that a parent agent created. */
+export const SUB_AGENTS = {
+  mark: "Sub-agent",
+  title:
+    "A parent agent created this sub-agent and controls it with its tools. The sub-agent has its own core, pipeline and history, under the guardrails of its parent: its core stays inside the parent's core, its spend counts toward the parent's budget, and its model calls count toward the parent's limits. It has no HA entities.",
+  treeLabel: (name: string) => `Sub-agents of ${name}`,
+  off: "Off",
+} as const;
+
 export const ADMIN = {
   builtinMark: "Built-in",
   builtinTitle:
