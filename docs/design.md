@@ -626,7 +626,9 @@ sub-agent handlers: a call has effects of its own and no record to replay.
 sent it (`invocations.parent_invocation_id`). The handler step of a
 sub-agent handler names the sub-agent invocation (`invocation_id`). The
 rule statistics of the handler include the cost of the sub-agent
-invocations.
+invocations. The cost of an invocation record, and so the cost check of the
+automatic rollback (section 7.5), holds only the own provider calls of the
+invocation: the cost of a sub-agent invocation is on its own record.
 
 **HA.** Sub-agents have no HA entities. The integration link does not list
 them, refuses to invoke them or to turn them on or off, and sends no result
