@@ -30,7 +30,8 @@ class Agent:
 
     ``definition`` is the user-owned core. ``pipeline`` is the current
     version of the agent-owned pipeline, and ``pipeline_version`` its number
-    (0: the agent has no pipeline version yet).
+    (0: the agent has no pipeline version yet). ``parent_agent_id`` names
+    the parent of a sub-agent (task-51.5), or is ``None``.
     """
 
     id: str
@@ -45,6 +46,7 @@ class Agent:
     builtin_key: str | None = None
     pipeline_version: int = 0
     pipeline: PipelineConfig = EMPTY_PIPELINE
+    parent_agent_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

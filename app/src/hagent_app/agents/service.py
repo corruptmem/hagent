@@ -77,6 +77,18 @@ class AgentReader:
         b = await self.version(agent_id, new)
         return store.diff_definitions(a.definition, b.definition)
 
+    async def ancestors(self, agent_id: str) -> list[Agent]:
+        """The live ancestors of a sub-agent, the parent first (task-51.5).
+
+        Empty for an agent with no parent. Raise ``AgentNotFoundError`` when
+        an ancestor is deleted.
+        """
+        return await self._db.run(lambda c: store.ancestors(c, agent_id))
+
+    async def sub_agents(self, parent_id: str) -> list[Agent]:
+        """The live sub-agents of an agent, sorted by name."""
+        return await self._db.run(lambda c: store.sub_agents(c, parent_id))
+
     async def check_draft(self, agent_id: str, definition: AgentDefinition) -> Agent:
         """Check a draft definition as an edit would, but save nothing.
 
@@ -166,10 +178,17 @@ class AgentService:
         """One live agent. Raise ``AgentNotFoundError``."""
         return await self._db.run(lambda c: store.get_agent(c, agent_id))
 
-    async def create(self, definition: AgentDefinition) -> Agent:
-        """Create an agent with its private store."""
+    async def create(
+        self, definition: AgentDefinition, *, parent_agent_id: str | None = None
+    ) -> Agent:
+        """Create an agent with its private store.
+
+        ``parent_agent_id`` creates a sub-agent of that agent (task-51.5).
+        """
         self.check(definition)
-        agent = await self._db.run(lambda c: store.create_agent(c, definition))
+        agent = await self._db.run(
+            lambda c: store.create_agent(c, definition, parent_agent_id=parent_agent_id)
+        )
         self._publish("created", agent)
         return agent
 
@@ -249,15 +268,19 @@ class AgentService:
         private_store: StoreChoice | None,
         base_version: int | None = None,
     ) -> None:
-        """Delete an agent. ``private_store`` must be ``keep`` or ``delete``."""
-        await self._db.run(
+        """Delete an agent. ``private_store`` must be ``keep`` or ``delete``.
+
+        The sub-agents below it go too: each gets its own event.
+        """
+        deleted = await self._db.run(
             lambda c: store.delete_agent(
                 c, agent_id, private_store, base_version=base_version
             )
         )
-        self._events.publish(
-            TOPIC, "deleted", agent_id, {"private_store": private_store}
-        )
+        for one in deleted:
+            self._events.publish(
+                TOPIC, "deleted", one, {"private_store": private_store}
+            )
 
     async def versions(self, agent_id: str) -> list[AgentVersion]:
         """Every version of an agent, newest first."""

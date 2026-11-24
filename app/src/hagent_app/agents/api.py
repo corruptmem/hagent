@@ -64,6 +64,7 @@ def agent_json(agent: Agent, settings: PromptSettings | None = None) -> dict[str
         "builtin": agent.builtin,
         "builtin_key": agent.builtin_key,
         "pipeline_version": agent.pipeline_version,
+        "parent_agent_id": agent.parent_agent_id,
         "prompts": effective_prompts(agent.definition, settings),
     }
 

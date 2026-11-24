@@ -17,6 +17,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from hagent_app.agents.bounds import ancestor_errors
 from hagent_app.agents.definition import AgentDefinition, KnowledgeAttachment
 from hagent_app.agents.models import (
     Agent,
@@ -41,6 +42,7 @@ from hagent_app.storage import transaction
 _AGENT_SELECT = """
 SELECT a.id, a.name, a.enabled, a.current_version, a.created_at, a.updated_at,
        a.builtin_definition IS NOT NULL AS builtin, a.builtin_key,
+       a.parent_agent_id,
        v.definition, s.id AS store_id, s.name AS store_name,
        p.version AS pipeline_version, p.config AS pipeline_config
 FROM agents a
@@ -109,6 +111,7 @@ def _agent(row: sqlite3.Row) -> Agent:
             if row["pipeline_config"] is None
             else PipelineConfig.from_data(json.loads(row["pipeline_config"]))
         ),
+        parent_agent_id=row["parent_agent_id"],
     )
 
 
@@ -176,6 +179,69 @@ def list_versions(conn: sqlite3.Connection, agent_id: str) -> list[AgentVersion]
         _VERSION_SELECT + " WHERE agent_id = ? ORDER BY version DESC", (agent_id,)
     ).fetchall()
     return [_version(r) for r in rows]
+
+
+def ancestors(conn: sqlite3.Connection, agent_id: str) -> list[Agent]:
+    """The live ancestors of an agent, the parent first (task-51.5).
+
+    Raise ``AgentNotFoundError`` when an ancestor is deleted: a sub-agent
+    of a deleted agent has no parent to answer to.
+    """
+    found: list[Agent] = []
+    seen = {agent_id}
+    row = conn.execute(
+        "SELECT parent_agent_id FROM agents WHERE id = ?", (agent_id,)
+    ).fetchone()
+    parent_id = None if row is None else row["parent_agent_id"]
+    while parent_id is not None:
+        if parent_id in seen:
+            msg = f"the parent chain of agent {agent_id!r} has a loop"
+            raise AgentNotFoundError(msg)
+        seen.add(parent_id)
+        parent = find_agent(conn, parent_id)
+        if parent is None:
+            msg = f"the parent {parent_id!r} of agent {agent_id!r} is deleted"
+            raise AgentNotFoundError(msg)
+        found.append(parent)
+        parent_id = parent.parent_agent_id
+    return found
+
+
+def sub_agents(conn: sqlite3.Connection, parent_id: str) -> list[Agent]:
+    """The live sub-agents of an agent (its children), sorted by name."""
+    rows = conn.execute(
+        _AGENT_SELECT + " WHERE a.parent_agent_id = ? AND a.deleted_at IS NULL"
+        " ORDER BY a.name COLLATE NOCASE",
+        (parent_id,),
+    ).fetchall()
+    return [_agent(r) for r in rows]
+
+
+def descendant_ids(conn: sqlite3.Connection, agent_id: str) -> list[str]:
+    """The IDs of every sub-agent below an agent, also deleted ones."""
+    rows = conn.execute(
+        "WITH RECURSIVE tree(id) AS ("
+        " SELECT id FROM agents WHERE parent_agent_id = ?"
+        " UNION SELECT a.id FROM agents a JOIN tree t ON a.parent_agent_id = t.id"
+        ") SELECT id FROM tree",
+        (agent_id,),
+    ).fetchall()
+    return [r["id"] for r in rows]
+
+
+def _check_bounds(
+    conn: sqlite3.Connection,
+    parent_id: str,
+    definition: AgentDefinition,
+    own_store_id: str | None,
+) -> None:
+    """Raise ``DefinitionInvalidError`` if the core passes an ancestor's."""
+    parent = get_agent(conn, parent_id)
+    chain = [parent, *ancestors(conn, parent_id)]
+    errors = ancestor_errors(chain, definition, own_store_id)
+    if errors:
+        msg = "the sub-agent core passes the core of its parent"
+        raise DefinitionInvalidError(msg, errors)
 
 
 # ---------------------------------------------------------------- writes
@@ -255,6 +321,13 @@ def check_draft(
     current = get_agent(conn, agent_id)
     if current.private_store is not None:
         _check_stores(conn, definition, current.private_store.id)
+    if current.parent_agent_id is not None:
+        _check_bounds(
+            conn,
+            current.parent_agent_id,
+            definition,
+            current.private_store.id if current.private_store else None,
+        )
     return current
 
 
@@ -318,8 +391,13 @@ def create_agent(  # noqa: PLR0913 - keyword-only options
     replace_store: str | None = None,
     builtin: AgentDefinition | None = None,
     builtin_key: str | None = None,
+    parent_agent_id: str | None = None,
 ) -> Agent:
     """Create an agent, its private store and version 1.
+
+    ``parent_agent_id`` makes a sub-agent of that live agent (task-51.5).
+    The core must stay inside the core of each ancestor
+    (``agents/bounds.py``), else ``DefinitionInvalidError``.
 
     ``builtin`` is the built-in default definition of an agent that the app
     creates itself (for example the admin agent, task-31.3). "Reset to
@@ -332,8 +410,8 @@ def create_agent(  # noqa: PLR0913 - keyword-only options
         try:
             conn.execute(
                 "INSERT INTO agents (id, name, enabled, current_version, "
-                "created_at, updated_at, builtin_definition, builtin_key) "
-                "VALUES (?, ?, 1, 1, ?, ?, ?, ?)",
+                "created_at, updated_at, builtin_definition, builtin_key, "
+                "parent_agent_id) VALUES (?, ?, 1, 1, ?, ?, ?, ?, ?)",
                 (
                     agent_id,
                     definition.name,
@@ -341,6 +419,7 @@ def create_agent(  # noqa: PLR0913 - keyword-only options
                     now,
                     builtin.to_json() if builtin is not None else None,
                     builtin_key,
+                    parent_agent_id,
                 ),
             )
         except sqlite3.IntegrityError as err:
@@ -361,6 +440,8 @@ def create_agent(  # noqa: PLR0913 - keyword-only options
         )
         definition = _with_private_store(definition, store_id, replace_store)
         _check_stores(conn, definition, store_id)
+        if parent_agent_id is not None:
+            _check_bounds(conn, parent_agent_id, definition, store_id)
         _insert_version(conn, agent_id, 1, definition, change, now, source)
     return get_agent(conn, agent_id)
 
@@ -388,6 +469,15 @@ def update_agent(  # noqa: PLR0913
             raise VersionConflictError(msg, {"current_version": current.version})
         if current.private_store is not None:
             _check_stores(conn, definition, current.private_store.id)
+        if current.parent_agent_id is not None:
+            # Every write path of a sub-agent core passes here: the API, the
+            # manage tools, restore, reset and the sub-agent tools.
+            _check_bounds(
+                conn,
+                current.parent_agent_id,
+                definition,
+                current.private_store.id if current.private_store else None,
+            )
         if definition.to_json() == current.definition.to_json():
             return current, False
         version, now = current.version + 1, _now()
@@ -541,7 +631,8 @@ def copy_agent(
 
     The copy gets its own private store. Shared attachments stay. With
     ``base_version``, the source must be at that version: the copy then
-    holds exactly that definition.
+    holds exactly that definition. The copy of a sub-agent is a sub-agent
+    of the same parent, so it stays under the same guardrails.
     """
     source = get_agent(conn, agent_id)
     _check_base(source, base_version)
@@ -558,6 +649,7 @@ def copy_agent(
         change="copy",
         source=(source.id, source.version),
         replace_store=source.private_store.id if source.private_store else None,
+        parent_agent_id=source.parent_agent_id,
     )
 
 
@@ -593,10 +685,13 @@ def delete_agent(
     private_store: StoreChoice | None,
     *,
     base_version: int | None = None,
-) -> None:
+) -> list[str]:
     """Delete an agent. Keep or delete its private store, as the user chose.
 
     The agent row and its versions stay for history, marked as deleted.
+    The live sub-agents below the agent go too (task-51.5), and their
+    private stores get the same choice. Return the IDs of every deleted
+    agent, the agent first.
     """
     if private_store not in {"keep", "delete"}:
         msg = "say whether to keep or delete the private store: keep or delete"
@@ -604,33 +699,49 @@ def delete_agent(
     with transaction(conn):
         agent = get_agent(conn, agent_id)
         _check_base(agent, base_version)
-        store = agent.private_store
-        if store is not None and private_store == "delete":
-            users = [
-                a.id
-                for a in list_agents(conn)
-                if a.id != agent_id
-                and any(k.store_id == store.id for k in a.definition.knowledge)
-            ]
-            if users:
-                msg = "other agents attach the private store"
-                raise StoreInUseError(msg, {"agent_ids": users})
-            conn.execute("DELETE FROM knowledge_stores WHERE id = ?", (store.id,))
-        elif store is not None:
-            conn.execute(
-                "UPDATE knowledge_stores SET private = 0, owner_agent_id = NULL "
-                "WHERE id = ?",
-                (store.id,),
-            )
-        now = _now()
+        doomed = [agent] + [
+            a
+            for a in (find_agent(conn, d) for d in descendant_ids(conn, agent_id))
+            if a is not None
+        ]
+        doomed_ids = {a.id for a in doomed}
+        for one in doomed:
+            _delete_one(conn, one, private_store, doomed_ids)
+    return [a.id for a in doomed]
+
+
+def _delete_one(
+    conn: sqlite3.Connection,
+    agent: Agent,
+    private_store: StoreChoice,
+    doomed_ids: set[str],
+) -> None:
+    store = agent.private_store
+    if store is not None and private_store == "delete":
+        users = [
+            a.id
+            for a in list_agents(conn)
+            if a.id not in doomed_ids
+            and any(k.store_id == store.id for k in a.definition.knowledge)
+        ]
+        if users:
+            msg = "other agents attach the private store"
+            raise StoreInUseError(msg, {"agent_ids": users})
+        conn.execute("DELETE FROM knowledge_stores WHERE id = ?", (store.id,))
+    elif store is not None:
         conn.execute(
-            "UPDATE agents SET enabled = 0, deleted_at = ?, updated_at = ? "
+            "UPDATE knowledge_stores SET private = 0, owner_agent_id = NULL "
             "WHERE id = ?",
-            (now, now, agent_id),
+            (store.id,),
         )
-        # Shadow runs hold rule and turn results: they go with the agent
-        # (task-42 review M1).
-        conn.execute("DELETE FROM rule_shadow_runs WHERE agent_id = ?", (agent_id,))
+    now = _now()
+    conn.execute(
+        "UPDATE agents SET enabled = 0, deleted_at = ?, updated_at = ? WHERE id = ?",
+        (now, now, agent.id),
+    )
+    # Shadow runs hold rule and turn results: they go with the agent
+    # (task-42 review M1).
+    conn.execute("DELETE FROM rule_shadow_runs WHERE agent_id = ?", (agent.id,))
 
 
 # ------------------------------------------------------------------ diff

@@ -17,7 +17,10 @@ type InvocationStatus = Literal[
 ]
 type Path = Literal["rule", "agent_turn", "fallback"]
 
-# Sources of design section 9.1. ``test`` is a test invocation from the
+# Sources of design section 9.1. ``parent`` is a message of a parent agent
+# to its sub-agent (task-51.5): a message tool or a sub-agent handler. Only
+# the sub-agent service makes it; the link refuses it. ``test`` is a test
+# invocation from the
 # management UI. ``chat`` is a message from the chat screen of the
 # management UI. Only the chat API makes it: the link refuses it, because
 # approvals of a chat turn go to the chat and not to the approver chain.
@@ -33,6 +36,7 @@ SOURCES = frozenset(
         "assist",
         "chat",
         "test",
+        "parent",
     }
 )
 NO_RULE_SOURCES = frozenset({"review", "assist", "chat", "test"})
@@ -53,6 +57,11 @@ NOT_RUNNING = "not_running"
 # A follow-up invocation of a turn (a review after a change of
 # instructions) could not be submitted.
 FOLLOW_UP_FAILED = "follow_up_failed"
+# A sub-agent cannot run (task-51.5): an ancestor is deleted, an ancestor
+# is turned off, or its core passes the current core of an ancestor.
+PARENT_NOT_FOUND = "parent_not_found"
+PARENT_OFF = "parent_off"
+EXCEEDS_PARENT = "exceeds_parent"
 
 # Fallback reasons (design section 9.7).
 type FallbackReason = Literal[

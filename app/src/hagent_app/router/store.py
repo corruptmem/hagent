@@ -46,10 +46,12 @@ def insert(
     dry_run: bool = False,
 ) -> None:
     """Write a new invocation row."""
+    parent = request.caller.get("parent_invocation_id")
     conn.execute(
         "INSERT INTO invocations (id, agent_id, queue_key, source, source_key,"
-        " conversation_id, dry_run, request, created_at, status)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        " conversation_id, dry_run, request, created_at, status,"
+        " parent_invocation_id)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             invocation_id,
             request.agent_id,
@@ -61,6 +63,9 @@ def insert(
             request.to_json(),
             now(),
             status,
+            # Only a message of a parent agent links to a parent invocation
+            # (task-51.5).
+            parent if request.source == "parent" and isinstance(parent, str) else None,
         ),
     )
 
@@ -132,6 +137,21 @@ def cost_pusd(conn: sqlite3.Connection, invocation_id: str) -> int:
         (invocation_id,),
     ).fetchone()
     return int(row[0])
+
+
+def tree_cost_pusd(conn: sqlite3.Connection, invocation_id: str) -> int:
+    """The cost of an invocation and of every sub-agent invocation that it
+    sent, at any depth (task-51.5), in pico-USD."""
+    return int(
+        conn.execute(
+            "WITH RECURSIVE tree(id) AS (SELECT ?"
+            " UNION SELECT i.id FROM invocations i"
+            " JOIN tree t ON i.parent_invocation_id = t.id)"
+            " SELECT COALESCE(SUM(cost_pusd), 0) FROM provider_calls"
+            " WHERE invocation_id IN (SELECT id FROM tree)",
+            (invocation_id,),
+        ).fetchone()[0]
+    )
 
 
 def last_result(

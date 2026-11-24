@@ -46,7 +46,7 @@ from pydantic import ValidationError
 
 from hagent_app.agents import Agent
 from hagent_app.agents.pipeline import PipelineSettings
-from hagent_app.guardrails.runtime import GuardrailError
+from hagent_app.guardrails.runtime import GuardrailError, InvocationGuard, current_guard
 from hagent_app.pipeline.models import HandlerRun, ModelAccess, ModelCallError
 from hagent_app.providers.decisions import (
     ChoiceAnswer,
@@ -344,15 +344,21 @@ class RuleEngine:
         chain: list[HandlerStep] = []
         last: RuleOutcome | None = None
         depth = agent.definition.guardrails.max_chain_depth
+        guard = _own_guard(agent.id)
         for rule in rules:
             kind = handler_type_of(rule.spec)
             if sum(step.outcome != "no_match" for step in chain) >= depth:
                 chain.append(_depth_step(rule, depth, kind))
                 break
+            if guard is not None and (room := guard.chain_room())[0] <= 0:
+                # A parent invocation used its chain depth (task-51.5).
+                chain.append(_parent_depth_step(rule, room[1], kind))
+                break
             try:
                 spec = RuleSpec.model_validate(rule.spec)
                 matched = is_true(await engine.render_value(spec.match, variables))
             except (ValidationError, TemplateError) as err:
+                _note_handler(guard)
                 last = await self._failed(
                     rule, f"match: {err}", matched=False, kind=kind
                 )
@@ -361,6 +367,9 @@ class RuleEngine:
             if not matched:
                 chain.append(HandlerStep(rule.id, rule.version, "no_match", type=kind))
                 continue
+            # The handler counts before it runs, so that a sub-agent that it
+            # calls sees the room that is left (task-51.5).
+            _note_handler(guard)
             run = _Run(request, engine, ctx, executor, _Trace(), rule, active.settings)
             outcome = await self._run(rule, spec, run)
             chain.append(_step(outcome))
@@ -734,6 +743,32 @@ class RuleEngine:
         return {
             q.name: answer_data(result.answers.get(q.name)) for q in action.questions
         }
+
+
+def _own_guard(agent_id: str) -> InvocationGuard | None:
+    """The current guard, when it is the guard of this agent."""
+    guard = current_guard.get()
+    return guard if guard is not None and guard.agent_id == agent_id else None
+
+
+def _note_handler(guard: InvocationGuard | None) -> None:
+    if guard is not None:
+        guard.note_handler()
+
+
+def _parent_depth_step(rule: ActiveRule, distance: int, kind: str) -> HandlerStep:
+    """The step of the first handler that the chain depth of an ancestor
+    invocation skips (task-51.5)."""
+    whose = "this agent" if distance == 0 else "a parent agent invocation"
+    return HandlerStep(
+        rule.id,
+        rule.version,
+        "skipped",
+        f"guardrail max_chain_depth: the handlers of {whose} and its "
+        "sub-agents used the chain depth; this handler and the next ones "
+        "did not run",
+        type=kind,
+    )
 
 
 def _depth_step(rule: ActiveRule, depth: int, kind: str) -> HandlerStep:

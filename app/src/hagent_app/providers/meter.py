@@ -250,20 +250,26 @@ class Meter:
     ) -> Reservation:
         """Reserve ``amount_pusd``. Raise ``BudgetExceededError``."""
         day = self.today()
-        agent_budget = (
-            None
-            if spec.agent_id is None
-            else to_pusd(await self.agent_budget_usd(spec.agent_id))
-        )
+        # The agent and its ancestors (task-51.5): the spend of a sub-agent
+        # counts toward the budget of each ancestor too.
+        payers: list[str] = []
+        if spec.agent_id is not None:
+            agent_id = spec.agent_id
+            payers = [agent_id, *await self._db.run(lambda c: _ancestors(c, agent_id))]
+        budgets = [(a, to_pusd(await self.agent_budget_usd(a))) for a in payers]
         install_budget = to_pusd(self.installation_budget_usd())
         now = self._clock().isoformat()
 
         def run(conn: sqlite3.Connection) -> Reservation:
             with transaction(conn):
-                if agent_budget is not None:
-                    spent, held = _totals(conn, day, spec.agent_id)
-                    if spent + held + amount_pusd > agent_budget:
-                        msg = f"daily budget of agent {spec.agent_id} is spent"
+                for payer, budget in budgets:
+                    spent, held = _totals(conn, day, payer)
+                    if spent + held + amount_pusd > budget:
+                        msg = (
+                            f"daily budget of agent {spec.agent_id} is spent"
+                            if payer == spec.agent_id
+                            else f"daily budget of the parent agent {payer} is spent"
+                        )
                         raise BudgetExceededError(msg, "agent")
                 spent, held = _totals(conn, day, None)
                 if spent + held + amount_pusd > install_budget:
@@ -435,13 +441,40 @@ _INSERT_CALL = (
 )
 
 
+def _ancestors(conn: sqlite3.Connection, agent_id: str) -> list[str]:
+    """The IDs of the ancestors of a sub-agent, the parent first (task-51.5)."""
+    found: list[str] = []
+    current: str | None = agent_id
+    while current is not None:
+        row = conn.execute(
+            "SELECT parent_agent_id FROM agents WHERE id = ?", (current,)
+        ).fetchone()
+        current = None if row is None else row[0]
+        if current is None or current in found or current == agent_id:
+            break
+        found.append(current)
+    return found
+
+
+# The agent and every sub-agent below it, also deleted ones (task-51.5).
+_SUBTREE = (
+    "agent_id IN (WITH RECURSIVE tree(id) AS (SELECT ?"
+    " UNION SELECT a.id FROM agents a JOIN tree t ON a.parent_agent_id = t.id)"
+    " SELECT id FROM tree)"
+)
+
+
 def _totals(
     conn: sqlite3.Connection, day: str, agent_id: str | None
 ) -> tuple[int, int]:
-    """Return (spent, reserved) in pico-USD for one agent or for all (None)."""
+    """Return (spent, reserved) in pico-USD for one agent or for all (None).
+
+    The totals of an agent include its sub-agents at every depth, because
+    their spend counts toward its budget (task-51.5).
+    """
     where, args = ("budget_day = ?", [day])
     if agent_id is not None:
-        where += " AND agent_id = ?"
+        where += " AND " + _SUBTREE
         args.append(agent_id)
     spent = conn.execute(
         f"SELECT COALESCE(SUM(cost_pusd), 0) FROM provider_calls WHERE {where}",  # noqa: S608 - fixed clauses

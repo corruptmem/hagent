@@ -37,10 +37,17 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 from aiohttp import web
 
 from hagent_app.agents import Agent, AgentDefinition, AgentReader
+from hagent_app.agents.bounds import ancestor_errors
 from hagent_app.agents.models import AgentNotFoundError, DefinitionInvalidError
 from hagent_app.agents.prompts import PromptSettings, effective_prompt
 from hagent_app.agents.service import DefinitionCheck
-from hagent_app.guardrails.runtime import guarded, start_invocation
+from hagent_app.guardrails.runtime import (
+    InvocationGuard,
+    clear_context,
+    guarded,
+    start_invocation,
+    under,
+)
 from hagent_app.http.errors import ApiError
 from hagent_app.providers.meter import current_invocation
 from hagent_app.providers.prices import from_pusd
@@ -54,11 +61,14 @@ from hagent_app.router.models import (
     ASSIST_OFF,
     BUSY,
     CANCELLED,
+    EXCEEDS_PARENT,
     FALLBACK_ERROR,
     FOLLOW_UP_FAILED,
     NO_LAST_RESULT,
     NO_RULE_SOURCES,
     NOT_RUNNING,
+    PARENT_NOT_FOUND,
+    PARENT_OFF,
     QUEUE_FULL,
     FallbackReason,
     InvocationRequest,
@@ -203,6 +213,10 @@ class _Job:
     chain: tuple[dict[str, Any], ...] = ()
     # The pipeline version that the rule stage read, if it ran.
     pipeline_version: int | None = None
+    # The live guard of the parent invocation that waits for this sub-agent
+    # invocation (task-51.5), or None. Never a context variable: the job
+    # task must not inherit a guard from the task that submitted it.
+    parent_guard: InvocationGuard | None = None
 
 
 @dataclass(eq=False, slots=True)
@@ -404,9 +418,19 @@ class RouterComponent:
         handle = await self.submit(request)
         return await handle.result()
 
-    async def submit(self, request: InvocationRequest) -> InvocationHandle:
-        """Accept one invocation and return its handle at once."""
-        return await self._submit(request)
+    async def submit(
+        self,
+        request: InvocationRequest,
+        *,
+        parent_guard: InvocationGuard | None = None,
+    ) -> InvocationHandle:
+        """Accept one invocation and return its handle at once.
+
+        ``parent_guard`` is the live guard of the parent invocation that
+        sends an invocation to its sub-agent (task-51.5). The model calls of
+        the sub-agent handlers then count toward it too.
+        """
+        return await self._submit(request, parent_guard=parent_guard)
 
     async def submit_follow_up(
         self, agent_id: str, follow_up: FollowUp, *, after: str | None = None
@@ -441,7 +465,11 @@ class RouterComponent:
         return None
 
     async def _submit(
-        self, request: InvocationRequest, *, follow_up: bool = False
+        self,
+        request: InvocationRequest,
+        *,
+        follow_up: bool = False,
+        parent_guard: InvocationGuard | None = None,
     ) -> InvocationHandle:
         if self._ctx is None:
             msg = "the router is not running"
@@ -452,6 +480,7 @@ class RouterComponent:
             request,
             asyncio.get_running_loop().create_future(),
             follow_up=follow_up,
+            parent_guard=parent_guard,
         )
         handle = InvocationHandle(job.id, job.future)
         async with self._lock:
@@ -679,6 +708,9 @@ class RouterComponent:
         # Each task has its own context, so the value stays in this run and
         # in the tasks that it starts (for example the summary update).
         current_invocation.set(job.id)
+        # The task copied the context of the task that submitted the job,
+        # which can be the handler stage of a parent agent: drop its guard.
+        clear_context()
         try:
             if job.cancel_reason is not None:
                 result = await self._cancelled(job)
@@ -696,21 +728,34 @@ class RouterComponent:
             )
         self._deliver(job, result)
 
+    async def _admit(
+        self, job: _Job
+    ) -> tuple[Agent | None, tuple[str, str] | None, InvocationGuard | None]:
+        """The agent of the job, or the refusal. Also the parent guard."""
+        agent = job.agent_override or await self._agents().get(job.request.agent_id)
+        if agent is None:
+            return None, (AGENT_NOT_FOUND, "the agent does not exist"), None
+        # The agent and its definition can change while the job waits.
+        refusal = None if job.dry_run else _agent_refusal(agent, job.request)
+        if refusal is not None:
+            return agent, refusal, None
+        job.agent = agent
+        if agent.parent_agent_id is None:
+            return agent, None, None
+        # A sub-agent (task-51.5): its core must still stay inside the
+        # current cores of its ancestors, and its calls pass their guards.
+        refusal, parent_guard = await self._sub_agent_guard(agent, job)
+        return agent, refusal, parent_guard
+
     async def _execute(self, job: _Job) -> InvocationResult:
         request = job.request
-        agent = job.agent_override or await self._agents().get(request.agent_id)
-        if agent is None:
-            return await self._finish(
-                self._refusal(job, AGENT_NOT_FOUND, "the agent does not exist")
-            )
-        # The agent and its definition can change while the job waits.
-        refusal = None if job.dry_run else _agent_refusal(agent, request)
-        if refusal is not None:
+        agent, refusal, parent_guard = await self._admit(job)
+        if agent is None or refusal is not None:
+            assert refusal is not None  # noqa: S101 - set with a missing agent
             return await self._finish(self._refusal(job, *refusal))
-        job.agent = agent
         # One guard for the invocation (task-51.4): the handler stage and the
         # model tools of the fallback share its call counter.
-        start_invocation(agent.id, agent.definition)
+        start_invocation(agent.id, agent.definition, parent=parent_guard)
         await self._db().run(lambda c: store.mark_running(c, job.id, agent.version))
         inputs, input_times = await self._inputs(agent, job.samples)
 
@@ -781,22 +826,26 @@ class RouterComponent:
             pipeline[self.fallback_notices.key] = notices
         if pipeline:
             data[PIPELINE_KEY] = pipeline
+        # The fallback turn of a sub-agent runs under the guards of its
+        # ancestors: their allowlists and price limits, with no count.
+        ancestors = None if parent_guard is None else parent_guard.checks_only()
         try:
-            turn = await self._turns.run_turn(
-                agent,
-                TurnInput(
-                    source=request.source,
-                    inputs=inputs,
-                    input_times=input_times,
-                    data=data,
-                    invocation_id=job.id,
-                    conversation_id=request.conversation_id,
-                    result_schema=request.result_schema,
-                    dry_run=job.dry_run,
-                    attachments=request.attachments,
-                ),
-                states=job.states,
-            )
+            with under(ancestors):
+                turn = await self._turns.run_turn(
+                    agent,
+                    TurnInput(
+                        source=request.source,
+                        inputs=inputs,
+                        input_times=input_times,
+                        data=data,
+                        invocation_id=job.id,
+                        conversation_id=request.conversation_id,
+                        result_schema=request.result_schema,
+                        dry_run=job.dry_run,
+                        attachments=request.attachments,
+                    ),
+                    states=job.states,
+                )
         except asyncio.CancelledError:
             raise
         except Exception as err:
@@ -837,6 +886,46 @@ class RouterComponent:
             rule_version=rule_version,
             rule_detail=rule_detail,
         )
+
+    async def _sub_agent_guard(
+        self, agent: Agent, job: _Job
+    ) -> tuple[tuple[str, str] | None, InvocationGuard | None]:
+        """The refusal of a sub-agent invocation, or the guard of its parent.
+
+        The refusal codes: ``parent_not_found`` (an ancestor is deleted),
+        ``parent_off`` (an ancestor is turned off) and ``exceeds_parent``
+        (the core passes the current core of an ancestor, for example after
+        the user narrowed the parent). The parent guard is the live guard of
+        the waiting parent invocation, else check-only guards built from the
+        current cores of the ancestors.
+        """
+        try:
+            chain = await self._agents().ancestors(agent.id)
+        except AgentNotFoundError as err:
+            return (PARENT_NOT_FOUND, str(err)), None
+        if not chain:
+            return (PARENT_NOT_FOUND, "the parent of the sub-agent is deleted"), None
+        if not job.dry_run and (off := next((a for a in chain if not a.enabled), None)):
+            return (PARENT_OFF, f"the ancestor {off.name!r} is turned off"), None
+        store_id = agent.private_store.id if agent.private_store else None
+        errors = ancestor_errors(chain, agent.definition, store_id)
+        if errors:
+            first = errors[0]
+            path = ".".join(str(p) for p in first["loc"])
+            message = (
+                f"the core of the sub-agent passes the core of an ancestor "
+                f"({path}: {first['msg']}); the parent or the user must narrow it"
+            )
+            return (EXCEEDS_PARENT, message), None
+        live = job.parent_guard
+        if live is not None and live.agent_id == chain[0].id:
+            return None, live
+        guard: InvocationGuard | None = None
+        for ancestor in reversed(chain):
+            guard = InvocationGuard(
+                ancestor.id, ancestor.definition, count_calls=False, parent=guard
+            )
+        return None, guard
 
     async def _notices(self, agent_id: str, job: _Job) -> list[dict[str, Any]]:
         """The pending notices for the fallback turn. None for a dry run."""
