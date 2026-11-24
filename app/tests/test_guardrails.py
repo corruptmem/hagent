@@ -31,7 +31,7 @@ from hagent_app.guardrails.runtime import (
     model_allowed,
 )
 from hagent_app.pipeline import store as pipeline_store
-from hagent_app.providers import DecisionModel, DecisionRequest
+from hagent_app.providers import BudgetExceededError, DecisionModel, DecisionRequest
 from hagent_app.router import InvocationRequest
 from hagent_app.router import store as router_store
 from hagent_app.router.retry import RetryPolicy, retryable
@@ -176,6 +176,44 @@ async def test_the_model_calls_of_one_invocation_are_limited(
                 _request("openai", "gpt-6-luna"), agent_id="a1"
             )
     assert guard.model_calls == 0
+
+
+async def test_no_model_call_limit_is_the_default_and_the_budget_still_applies(
+    providers_env: StartEnv,
+) -> None:
+    """task-52: ``max_model_calls`` is ``None`` by default. The guard sets no
+    limit for one invocation, but the allowlist, the price limits and the
+    daily budget still refuse a call before the provider gets it."""
+    env = await providers_env()
+    env.fake.reply(route("openai", "/decisions"), Reply("decision-openai"))
+    core = _core(guardrails__models=[LUNA])
+    assert core.guardrails.max_model_calls is None
+    with guarded("a1", core) as guard:
+        # More calls than the highest limit (200) that the core can set.
+        for _ in range(201):
+            await env.component.decisions.decide(
+                _request("openai", "gpt-6-luna"), agent_id="a1"
+            )
+        assert guard.model_calls == 201
+        with pytest.raises(GuardrailError) as err:
+            await env.component.decisions.decide(
+                _request("openai", "gpt-6-other"), agent_id="a1"
+            )
+        assert err.value.code == "model_not_allowed"
+    assert len(env.fake.seen) == 201
+    cheap = _core(guardrails__models=[{**LUNA, "max_input_usd_per_mtok": 0.05}])
+    assert cheap.guardrails.max_model_calls is None
+    with guarded("a1", cheap), pytest.raises(GuardrailError) as err:
+        await env.component.decisions.decide(
+            _request("openai", "gpt-6-luna"), agent_id="a1"
+        )
+    assert err.value.code == "price_limit"
+    env.component.meter.set_agent_budgets({"a1": 0})
+    with guarded("a1", core), pytest.raises(BudgetExceededError):
+        await env.component.decisions.decide(
+            _request("openai", "gpt-6-luna"), agent_id="a1"
+        )
+    assert len(env.fake.seen) == 201
 
 
 async def test_a_nested_guard_of_the_same_agent_keeps_the_counter() -> None:

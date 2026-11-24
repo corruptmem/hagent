@@ -7,7 +7,11 @@ interface ChangeEvent {
   topic: string;
   action: string;
   id: string;
+  data?: Record<string, unknown>;
 }
+
+/** The time that the pipeline refreshes of a burst of events wait. */
+export const PIPELINE_COALESCE_MS = 300;
 
 export type EventsStatus = "connecting" | "open" | "closed";
 
@@ -29,6 +33,26 @@ export function useChangeEvents(): EventsStatus {
     let delay = 1000;
     let stopped = false;
     let first = true;
+    // The pipeline refreshes that wait, by agent: true reloads every
+    // pipeline query of the agent, false only its handler statistics. A
+    // burst of events (one rules event for each handler of a change, or
+    // many finished invocations) gives one reload.
+    const pending = new Map<string, boolean>();
+    let flushTimer: ReturnType<typeof setTimeout> | undefined;
+    const flush = () => {
+      flushTimer = undefined;
+      for (const [agent, all] of pending) {
+        void client.invalidateQueries({
+          queryKey: all ? keys.agentPipeline(agent) : keys.pipelineStats(agent),
+          exact: !all,
+        });
+      }
+      pending.clear();
+    };
+    const pipelineRefresh = (agent: string, all: boolean) => {
+      pending.set(agent, (pending.get(agent) ?? false) || all);
+      flushTimer ??= setTimeout(flush, PIPELINE_COALESCE_MS);
+    };
 
     const connect = () => {
       setStatus("connecting");
@@ -69,8 +93,24 @@ export function useChangeEvents(): EventsStatus {
           // New and finished invocations change the lists, the traces and
           // the cost.
           void client.invalidateQueries({ queryKey: keys.inspect });
+          // A finished invocation changes the handler statistics only.
+          const agent = event.data?.agent_id;
+          if (event.action === "finished" && typeof agent === "string") {
+            pipelineRefresh(agent, false);
+          }
+        } else if (event.topic === "pipeline") {
+          // The app also sends a rules event for the same change.
+          pipelineRefresh(event.id, true);
         } else if (event.topic === "rules") {
           void client.invalidateQueries({ queryKey: keys.rules });
+          // A handler change adds a pipeline version of that agent.
+          const agent = event.data?.agent_id;
+          if (
+            typeof agent === "string" &&
+            event.action !== "backtest_finished"
+          ) {
+            pipelineRefresh(agent, true);
+          }
         } else if (event.topic === "approvals") {
           void client.invalidateQueries({ queryKey: keys.approvals });
           // The chat shows the approval cards of its turns, also on its
@@ -92,6 +132,7 @@ export function useChangeEvents(): EventsStatus {
     return () => {
       stopped = true;
       clearTimeout(timer);
+      clearTimeout(flushTimer);
       socket?.close();
     };
   }, [client]);

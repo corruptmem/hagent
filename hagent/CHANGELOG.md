@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.4.2
+
+- Pipeline tab for each agent: a short view of the core, the handlers in
+  order with their statistics, the version history with the changes of each
+  version and a rollback action, and the automatic rollbacks. The trace of
+  an invocation shows its handler chain. New route
+  `GET api/agents/{id}/pipeline/stats`.
+- `guardrails.max_model_calls` is optional and has no default limit; the
+  daily budget, the model allowlist and the price limits still apply.
+  Migration 1350 clears the old default of 10.
+
+## 0.4.1
+
+- Knowledge stores: a file that arrives in parts can be loaded whole and
+  edited. The editor reads every part again, checks that they belong to
+  one version and add up to the file, and saves the whole text with the
+  usual version check. A change of line endings alone does not count as an
+  edit. Partial views stay read-only, with a clearer note.
+
 ## 0.4.0
 
 Self-configuring agents (see `docs/decisions/`).

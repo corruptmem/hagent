@@ -11,7 +11,9 @@ section 7.1). This module enforces three of them outside the agent:
   not known, the call is refused too.
 - **Model calls per invocation.** The handlers of one invocation make at
   most ``guardrails.max_model_calls`` model calls. Each retry is a call,
-  because the provider bills it.
+  because the provider bills it. When the value is ``None`` (the default,
+  task-52), no limit applies for one invocation. The guard still counts
+  the calls, and the daily budget and the price limits still apply.
 
 A **guard** (``InvocationGuard``) holds the core of one invocation and its
 call counter. The router starts it for each invocation
@@ -199,7 +201,7 @@ class InvocationGuard:
         if not self.count_calls:
             return
         limit = self.definition.guardrails.max_model_calls
-        if self.model_calls >= limit:
+        if limit is not None and self.model_calls >= limit:
             raise GuardrailError(
                 "model_call_limit",
                 f"the handlers made {self.model_calls} model calls in this "

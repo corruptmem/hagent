@@ -299,6 +299,10 @@ describe("agent editor", () => {
     const depth = screen.getByLabelText("Maximum handlers per call");
     await userEvent.clear(depth);
     await userEvent.type(depth, "4");
+    const calls = screen.getByLabelText("Maximum handler model calls per call");
+    expect(calls).toHaveValue(null);
+    expect(calls).toHaveAttribute("placeholder", "No limit");
+    await userEvent.type(calls, "100");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => {
       expect(putBody(api.calls)).toBeDefined();
@@ -306,6 +310,36 @@ describe("agent editor", () => {
     const body = putBody(api.calls)?.definition;
     expect(body?.wake_up.min_interval_seconds).toBe(7200);
     expect(body?.guardrails.max_chain_depth).toBe(4);
+    expect(body?.guardrails.max_model_calls).toBe(100);
+  });
+
+  it("clears the model call limit to no limit", async () => {
+    const agent = makeAgent();
+    agent.definition = {
+      ...agent.definition,
+      guardrails: { ...agent.definition.guardrails, max_model_calls: 100 },
+    };
+    const api = fakeApi((call) => {
+      if (call.method === "GET" && call.path === `/api/agents/${AGENT_ID}`) {
+        return { status: 200, body: agent };
+      }
+      return call.method === "PUT"
+        ? { status: 200, body: makeAgent({ version: 3 }) }
+        : undefined;
+    });
+    renderApp(`/agents/${AGENT_ID}`);
+    const calls = await screen.findByLabelText(
+      "Maximum handler model calls per call",
+    );
+    expect(calls).toHaveValue(100);
+    await userEvent.clear(calls);
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(putBody(api.calls)).toBeDefined();
+    });
+    expect(
+      putBody(api.calls)?.definition.guardrails.max_model_calls,
+    ).toBeNull();
   });
 
   it("sets the limits of the automatic rollback", async () => {

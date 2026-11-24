@@ -14,7 +14,7 @@
     "guardrails": {
       "models": [],
       "max_chain_depth": 10,
-      "max_model_calls": 10,
+      "max_model_calls": null,
       "max_pipeline_changes_per_day": 50,
       "sub_agent_depth": 0,
       "rollback": {

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { ApiError, HEADING, api } from "../../api/client";
 import { historyQuery, itemQuery, keys } from "../../api/queries";
 import type {
@@ -29,6 +29,15 @@ import {
   TableWrap,
 } from "../../components/ui";
 import { NOTES } from "../../help";
+import {
+  MAX_SAVE_BYTES,
+  MAX_WHOLE_CHARS,
+  charCount,
+  loadWholeFile,
+  saveBodyBytes,
+  wholeFileFits,
+  withLf,
+} from "./wholeFile";
 
 /** What a delete needs to know about an item. */
 export interface DeleteTarget {
@@ -199,13 +208,46 @@ function ItemBody({
     parts <= 1;
   const editable =
     !readOnly && item.kind === "file" && wholeText && section === "" && !stale;
+  // A file in parts opens only through a load of all its parts (task-54):
+  // the join checks the version of each part and the size of the file.
+  const multiPart =
+    !readOnly && item.kind === "file" && parts > 1 && item.part !== undefined;
+  const fits = wholeFileFits(parts);
   // The edit keeps the text and the version that it started from. A new
   // version during the edit therefore makes the save fail with a
   // version conflict instead of a silent overwrite or a lost draft.
-  const [edit, setEdit] = useState<{ base: number; text: string } | null>(null);
+  const [edit, setEdit] = useState<{
+    base: number;
+    text: string;
+    parts: number;
+  } | null>(null);
   const editing = edit !== null;
   const [draft, setDraft] = useState("");
   const [view, setView] = useState<PreviewView>("formatted");
+  const loadWhole = useMutation({
+    mutationFn: () => loadWholeFile(storeId, item.path, parts),
+    onSuccess: async (whole) => {
+      save.reset();
+      setDraft(whole.text);
+      setEdit({ base: whole.version, text: whole.text, parts });
+      // The preview can show an older part: read it again, so the note
+      // about a newer version compares with the current version.
+      await client.invalidateQueries({
+        queryKey: [...keys.store(storeId), "item", item.path],
+      });
+    },
+  });
+  const draftChars = editing ? charCount(draft) : 0;
+  const draftBytes = useMemo(
+    () => (edit ? saveBodyBytes(draft, edit.base) : 0),
+    [draft, edit],
+  );
+  const draftTooManyChars = draftChars > MAX_WHOLE_CHARS;
+  const draftTooManyBytes = draftBytes > MAX_SAVE_BYTES;
+  const draftTooLarge = draftTooManyChars || draftTooManyBytes;
+  // A textarea gives LF line ends: a change of the line ends alone is no
+  // change of the text.
+  const unchanged = edit !== null && withLf(draft) === withLf(edit.text);
   const save = useMutation({
     mutationFn: () => {
       if (!edit) throw new Error("No edit is open.");
@@ -253,10 +295,22 @@ function ItemBody({
             onClick={() => {
               save.reset();
               setDraft(item.content);
-              setEdit({ base: item.version, text: item.content });
+              setEdit({ base: item.version, text: item.content, parts: 1 });
             }}
           >
             Edit
+          </button>
+        ) : null}
+        {multiPart && fits && !editing ? (
+          <button
+            type="button"
+            disabled={stale || loadWhole.isPending}
+            aria-busy={loadWhole.isPending}
+            onClick={() => {
+              loadWhole.mutate();
+            }}
+          >
+            Load whole file to edit
           </button>
         ) : null}
         {item.kind === "document" && !readOnly ? (
@@ -278,8 +332,25 @@ function ItemBody({
           </button>
         )}
       </div>
+      {loadWhole.error && !editing ? (
+        <div className="item-actions">
+          <ErrorMessage error={loadWhole.error} />
+          <button
+            type="button"
+            onClick={() => {
+              loadWhole.reset();
+              onReload();
+            }}
+          >
+            Load the current version
+          </button>
+        </div>
+      ) : null}
       {editing ? (
         <div className="item-editor">
+          {edit.parts > 1 ? (
+            <p className="help">{NOTES.storeWholeLoaded(String(edit.parts))}</p>
+          ) : null}
           <textarea
             aria-label="File content"
             className="content"
@@ -289,7 +360,19 @@ function ItemBody({
               setDraft(e.target.value);
             }}
           />
-          {item.version !== edit.base && !conflict ? (
+          {edit.text.includes("\r") ? (
+            <p className="help">{NOTES.storeLineEnds}</p>
+          ) : null}
+          {draftTooManyChars ? (
+            <p className="warning" role="note">
+              {NOTES.storeDraftTooLarge(draftChars.toLocaleString("en"))}
+            </p>
+          ) : draftTooManyBytes ? (
+            <p className="warning" role="note">
+              {NOTES.storeDraftTooManyBytes(draftBytes.toLocaleString("en"))}
+            </p>
+          ) : null}
+          {item.version > edit.base && !conflict ? (
             <p className="warning" role="note">
               {NOTES.storeChangedWhileEditing(String(item.version))}
             </p>
@@ -315,7 +398,7 @@ function ItemBody({
             <button
               type="button"
               className="primary"
-              disabled={draft === edit.text || save.isPending}
+              disabled={unchanged || draftTooLarge || save.isPending}
               aria-busy={save.isPending}
               onClick={() => {
                 save.mutate();
@@ -347,7 +430,9 @@ function ItemBody({
           {parts > 1 ? (
             <p className="warning">
               {NOTES.storePart(`${part} of ${parts}`)}
-              {item.kind === "file" ? ` ${NOTES.storeLargeFile}` : ""}
+              {multiPart
+                ? ` ${fits ? NOTES.storeLargeFile : NOTES.storeWholeTooLarge(String(parts))}`
+                : ""}
             </p>
           ) : null}
           {shown ? <p className="help">{NOTES.storeSection(shown)}</p> : null}

@@ -111,7 +111,7 @@ every default value.
 | `models.cache_lifetime` | cache lifetime or `null` | `null` | The prompt cache lifetime of the chat model. `null` uses `default_cache_lifetime` of the settings where the model supports it, else the provider default. A save refuses a lifetime that the lifetime table does not list for `models.chat` (see "Cache lifetimes"). |
 | `guardrails.models` | list of allowed models | `[]` | The **model allowlist**: the models that handlers of the pipeline may use. At most 50. An **allowed model** is `{"provider", "model", "max_input_usd_per_mtok", "max_output_usd_per_mtok"}`. The price limits are USD for one million tokens, 0 to 10,000, or `null` for no limit. Each provider and model at most once. The fallback model and the summary model are always allowed, also as a handler model (for example as the decision model). |
 | `guardrails.max_chain_depth` | integer | 10 | 1 to 50. The most handlers that run in one invocation. A handler whose match is false does not count. The next handler gets the step outcome `skipped`, and the fallback gets the invocation. |
-| `guardrails.max_model_calls` | integer | 10 | 0 to 200. The most model calls of handlers in one invocation. Each retry is a call. The fallback turn does not count. |
+| `guardrails.max_model_calls` | integer or null | null | 0 to 200, or null. The most model calls of handlers in one invocation. null sets no limit for one invocation: the daily budget and the price limits still apply. Each retry is a call. The fallback turn does not count. Migration 1350 changes a stored value of exactly 10 (the old default) to null. |
 | `guardrails.max_pipeline_changes_per_day` | integer | 50 | 0 to 1000. The most pipeline versions that the agent itself makes in the last 24 hours: author `agent`, and `agent:<its own ID>` for its `manage` item tools on itself. Changes by other agents through the `manage` tools, by the user and by the app do not count. |
 | `guardrails.sub_agent_depth` | integer | 0 | 0 to 3. The nesting depth of sub-agents. 0: no sub-agents. |
 | `guardrails.rollback.enabled` | boolean | `true` | The automatic pipeline rollback (see "Automatic rollback"). |
@@ -1020,6 +1020,26 @@ of the current version sets it (design section 10). `model` is the model
 that the action names, or `null`. `schedules` and `subscriptions` are the
 items of `self.list`. `wake_up` is the minimum wake-up of the core and its
 next time.
+
+### Read the handler statistics
+
+`GET api/agents/{id}/pipeline/stats`
+
+Returns the statistics of the current version of each live handler, in
+order, in one request (task-51.6):
+
+```json
+{"handlers": [{"handler_id": "<32 hex>", "version": 2, "created_at": "...",
+  "matched": 7, "answered": 4, "declined": 2, "cache_hits": 0,
+  "errors": 1, "cost_usd": 0.25, "last_used_at": "...",
+  "last_error": "...", "last_error_at": "...",
+  "last_decline": "...", "last_decline_at": "..."}]}
+```
+
+The counts are those of "Read a rule" for the same version. A version with
+no run has zero counts. The app replaces approval action IDs and tags in
+`last_error` and `last_decline` with `[redacted]`. Errors: 404
+`agent_not_found`.
 
 ### List pipeline versions
 
@@ -3586,6 +3606,7 @@ Each later message has this form:
 | `knowledge` | `settings_changed` | none. `id` is `settings`. |
 | `settings` | `updated` | none. `id` is `settings`. The app sends it after each change of the settings or of an API key. |
 | `rules` | `updated` | `agent_id`, `version`. The app sends it after a rollback or a state change through the API. `id` is the rule ID. |
+| `pipeline` | `updated` | `version`. The app sends it after a pipeline rollback (the route or `self.rollback_pipeline`), a change of the pipeline settings, and an automatic rollback. `id` is the agent ID. The app also sends `rules` `updated` with `agent_id`. A handler change sends only the `rules` events. |
 | `rules` | `deleted` | `agent_id`. The app sends it after a delete through the API. `id` is the rule ID. |
 | `rules` | `backtest_finished` | `agent_id`, `backtest_id`. `id` is the rule ID. |
 | `invocations` | `activity` | `running`: the number of invocations of the agent that run now. The app sends it when an invocation starts or ends. `id` is the agent ID. |

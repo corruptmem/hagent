@@ -21,6 +21,7 @@ def test_defaults_match_the_design() -> None:
     assert d.skills == ()
     assert d.guardrails.models == ()
     assert d.guardrails.max_chain_depth == 10
+    assert d.guardrails.max_model_calls is None
     assert d.guardrails.sub_agent_depth == 0
     assert d.result.type == "text"
     assert d.tools.ha.level == "none"
@@ -94,6 +95,8 @@ VALID: list[tuple[str, dict[str, Any]]] = [
             guardrails__sub_agent_depth=2,
         ),
     ),
+    ("no model call limit", definition(guardrails__max_model_calls=None)),
+    ("model call limit", definition(guardrails__max_model_calls=200)),
     ("inputs", definition(inputs={"entities": ["sensor.t"], "devices": ["abc123"]})),
     (
         "structured result",
@@ -367,6 +370,16 @@ INVALID: list[tuple[str, dict[str, Any], str]] = [
         "zero chain depth",
         definition(guardrails__max_chain_depth=0),
         "guardrails.max_chain_depth",
+    ),
+    (
+        "too many model calls",
+        definition(guardrails__max_model_calls=201),
+        "guardrails.max_model_calls",
+    ),
+    (
+        "negative model calls",
+        definition(guardrails__max_model_calls=-1),
+        "guardrails.max_model_calls",
     ),
     (
         "deep sub-agents",

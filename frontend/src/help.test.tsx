@@ -20,6 +20,8 @@ import {
   KNOWLEDGE_EDITOR,
   MODEL_EFFORT_FIELDS,
   NOTES,
+  PIPELINE_FIELDS,
+  PIPELINE_TEXT,
   SETTINGS_FIELDS,
   SETTINGS_SECTIONS,
   STORE_FIELDS,
@@ -409,6 +411,10 @@ describe("help module", () => {
       t.example,
     ]),
     ...Object.values(SKILL_TEXT),
+    ...Object.values<FieldText>(PIPELINE_FIELDS).map((t) => t.help),
+    ...Object.values(PIPELINE_TEXT).map((t) =>
+      typeof t === "function" ? t("<value>") : t,
+    ),
     ...Object.values(SKILL_EDITOR),
     ...Object.values(NOTES).flatMap((t) =>
       typeof t === "string"
@@ -426,6 +432,7 @@ describe("help module", () => {
       ...Object.values(SETTINGS_FIELDS),
       ...Object.values(STORE_FIELDS),
       ...Object.values(TEST_FIELDS),
+      ...Object.values(PIPELINE_FIELDS),
     ].map((t) => t.help);
     expect(helps.filter((h) => !h.trim().endsWith("."))).toEqual([]);
   });

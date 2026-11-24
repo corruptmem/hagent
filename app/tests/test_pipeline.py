@@ -367,3 +367,43 @@ async def test_a_rollback_refuses_settings_that_the_core_now_forbids(
     current = await env.ok(agent, "self.get_pipeline", {})
     assert current["version"] == 2
     assert current["config"]["settings"]["decision_model"] is None
+
+
+async def test_the_api_reads_the_statistics_of_each_handler(env: Env) -> None:
+    """Task-51.6: one request gives the stats of each live handler, in order."""
+    agent = await env.agent()
+    a = str(
+        (await env.ok(agent, "self.create", {"kind": "rule", "spec": _rule("a")}))["id"]
+    )
+    b = str(
+        (await env.ok(agent, "self.create", {"kind": "rule", "spec": _rule("b")}))["id"]
+    )
+
+    def record(conn: Any) -> None:
+        conn.execute(
+            "UPDATE rule_stats SET matched = 7, answered = 4, declined = 2,"
+            " errors = 1, cost_pusd = 250000000000, last_error = 'boom'"
+            " WHERE rule_id = ?",
+            (b,),
+        )
+        conn.commit()
+
+    await env.db.run(record)
+    base = f"/api/agents/{agent.id}/pipeline"
+    status, data = await env.api("GET", f"{base}/stats")
+    assert status == 200, data
+    handlers = data["handlers"]
+    assert [h["handler_id"] for h in handlers] == [a, b]
+    assert handlers[0]["matched"] == 0
+    assert handlers[0]["version"] == 1
+    second = handlers[1]
+    assert (second["matched"], second["answered"], second["declined"]) == (7, 4, 2)
+    assert second["errors"] == 1
+    assert second["cost_usd"] == pytest.approx(0.25)
+    assert second["last_error"] == "boom"
+    # A deleted handler is not in the list.
+    await env.ok(agent, "self.delete", {"kind": "rule", "item_id": a})
+    status, data = await env.api("GET", f"{base}/stats")
+    assert [h["handler_id"] for h in data["handlers"]] == [b]
+    status, data = await env.api("GET", f"/api/agents/{'0' * 32}/pipeline/stats")
+    assert (status, data["error"]["code"]) == (404, "agent_not_found")
