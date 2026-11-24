@@ -4,6 +4,7 @@ title: 'Forked agent turns off the main thread, with searchable but unmerged his
 status: To Do
 assignee: []
 created_date: '2026-11-24 20:31'
+updated_date: '2026-11-24 20:33'
 labels:
   - feature
   - backend
@@ -24,9 +25,15 @@ Add forked turns: the agent (with a self tool) or the definition (for example: r
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 A self tool starts a fork with a task text; the fork starts from a snapshot of the main conversation (cache-friendly), runs in its own conversation, and the call returns at once with the fork ID
-- [ ] #2 A definition setting runs reviews (scheduled, instruction-change and manual) as forks; the review then no longer blocks the agent's queue
-- [ ] #3 Forks run outside the agent's invocation queue, bounded by a per-agent limit on concurrent forks (with a default); a fork never blocks or cancels a main-thread invocation, and a main-thread restart does not cancel a running fork
-- [ ] #4 The fork's turns are not added to the main conversation history; the main history gets only a short marker with the fork ID and outcome; memory.search and memory.read_turn find fork turns, and the chat UI shows forks as their own expandable threads
-- [ ] #5 A fork uses the agent's own core (scope, outputs, approvals, guardrails, budget; its spend counts toward the agent's budget); pipeline and rule changes from a fork go through the normal versioned path, so concurrent changes are safe; sub-agents and peers keep their own rules
-- [ ] #6 docs/design.md, docs/api.md and a new ADR describe forks; tests cover start, isolation of history, search, concurrency limit, no blocking, budget, and an out-of-scope test that a fork cannot exceed the agent's core
+- [ ] #2 Forks run outside the agent's invocation queue, bounded by a per-agent limit on concurrent forks (with a default); a fork never blocks or cancels a main-thread invocation, and a main-thread restart does not cancel a running fork
+- [ ] #3 The fork's turns are not added to the main conversation history; the main history gets only a short marker with the fork ID and outcome; memory.search and memory.read_turn find fork turns, and the chat UI shows forks as their own expandable threads
+- [ ] #4 A fork uses the agent's own core (scope, outputs, approvals, guardrails, budget; its spend counts toward the agent's budget); pipeline and rule changes from a fork go through the normal versioned path, so concurrent changes are safe; sub-agents and peers keep their own rules
+- [ ] #5 docs/design.md, docs/api.md and a new ADR describe forks; tests cover start, isolation of history, search, concurrency limit, no blocking, budget, and an out-of-scope test that a fork cannot exceed the agent's core
+- [ ] #6 A model-call handler (an LLM rule in the pipeline) has a configuration parameter that runs it as a fork; a review answered by such a handler then no longer blocks the agent's queue. There is no definition-wide 'reviews fork' setting; the agent chooses per handler
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Lead, user decision 2026-11-24: forking is an agent tool (self.fork) plus a configuration parameter on model-call handlers (LLM rules), not a definition-wide reviews setting. AC #2 replaced accordingly.
+<!-- SECTION:NOTES:END -->
