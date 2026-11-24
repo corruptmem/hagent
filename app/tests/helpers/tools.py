@@ -727,7 +727,7 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
             sub_agents = SpySubAgents(sub_service)
             peer_service = PeerService()
             peer_service.bind(db, agents.reader)
-            peer_service.router = sub_router
+            peer_service.use_router(sub_router)
             peers = SpyPeers(peer_service)
             env = ToolEnv(
                 ha=client,

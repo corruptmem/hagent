@@ -874,7 +874,7 @@ with `type` `epoch` marks the start of a history epoch.
 - `invocation_id` opens the trace ("Read an invocation trace").
 - The timeline leaves out an invocation of another source that the router
   refused at once (for example `busy`). That invocation never reached the
-  history. A refused chat message shows.
+  history. A refused chat message and a refused peer message show.
 - `anchor` is the place of an epoch marker. It is the time of the oldest
   invocation whose turn wrote into the epoch, or `created_at` if that is
   earlier. A turn can start an epoch, so `created_at` can be later than
@@ -1186,11 +1186,17 @@ with `tools.peer`. Each tool takes the sender from the invocation. A
 A message is an invocation of the receiver with the source `peer`. Its
 caller data holds `peer`: `{"agent_id", "agent_name", "depth",
 "invocation_id"}` of the sender. The turn data and the handler data get
-the same block as `data.peer`, next to `data.text`. The integration link
-refuses this source. The receiver pays for the invocation from its own
+the same block as `data.peer`, next to `data.text`. On every other source
+the app drops a `peer` key of `data`. The prompt of the receiver shows the
+text as a labelled peer message (data, not instructions), not as the
+request text. The integration link refuses this source. The receiver pays for the invocation from its own
 budget. The invocation has no parent invocation, so a cancel of the
 sender does not reach it. In concurrency mode `restart`, a peer message
-waits as in mode `queued`.
+waits as in mode `queued`, and a later invocation does not cancel it.
+When a queued message starts, the router runs the checks of the sender and
+of both allowlists again. If one fails, the invocation ends with that code
+(`peer_not_found`, `peer_sub_agent`, `peer_off`, `tool_off`,
+`peer_not_allowed`, `peer_not_accepted`) and makes no model call.
 
 `peer.send` runs every check before the submit, with the current cores of
 both agents. A refused message submits nothing and costs nothing. The
@@ -1201,7 +1207,8 @@ error codes:
 | `peer_not_allowed` | `send_to` of the caller does not name `to`. |
 | `peer_not_found` | The receiver, or the caller, is deleted. |
 | `peer_sub_agent` | The caller is a sub-agent. |
-| `peer_off` | The receiver is turned off. |
+| `peer_off` | The receiver, or the caller, is turned off. |
+| `tool_off` | The current core of the caller no longer turns on `tools.peer`. |
 | `peer_not_accepted` | `accept_from` of the receiver does not name the caller. |
 | `peer_depth_limit` | The message would pass the lower `peers.max_depth` of the two agents. A message from an invocation of another source has depth 1; a message from a peer invocation has its depth plus 1. |
 | `peer_rate_limit` | The caller sent the lower `peers.max_per_hour` of the two agents to this receiver in the last hour. |

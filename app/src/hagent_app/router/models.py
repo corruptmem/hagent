@@ -144,13 +144,16 @@ class InvocationRequest:
 
         A peer message also gets ``peer``: the sender block of the caller
         data (``agent_id``, ``agent_name``, ``depth``, ``invocation_id``).
+        Every other source drops a ``peer`` key of ``data``.
         """
         data = dict(self.data)
         if self.text is not None:
             data["text"] = self.text
+        # The app owns ``data.peer`` on every source (task-55): the sender
+        # comes from the caller data that the peer service wrote, never
+        # from ``data``. Other sources lose a caller-supplied ``peer`` key.
+        data.pop(PEER_KEY, None)
         if self.source == PEER_SOURCE:
-            # The sender comes from the caller data that the peer service
-            # wrote, never from ``data`` (task-55).
             data[PEER_KEY] = dict(self.caller.get(PEER_KEY) or {})
         if self.attachments:
             data["attachments"] = [a.summary for a in self.attachments]

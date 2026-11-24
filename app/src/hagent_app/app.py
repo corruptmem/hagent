@@ -207,7 +207,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     turns.history.rules = rules.store
     router = RouterComponent(turns, tools=tools, rules=backtest, models=models)
     sub_agents.service.router = router
-    sub_agents.peers.router = router
+    sub_agents.peers.use_router(router)
     sub_agents.service.history = turns.history
     rules.sub_agents = sub_agents.service
     router.prompt_settings = settings.prompt_text

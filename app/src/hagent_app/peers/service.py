@@ -12,7 +12,8 @@ only when every check passes, in this order:
 
 1. The current core of the sender lists the receiver in ``peers.send_to``
    (``peer_not_allowed``). The sender is a live top-level agent
-   (``peer_sub_agent``).
+   (``peer_not_found``, ``peer_sub_agent``) that is on (``peer_off``), and
+   its current core turns on the peer group (``tool_off``).
 2. The receiver is a live agent (``peer_not_found``) and is on
    (``peer_off``).
 3. The current core of the receiver lists the sender in
@@ -25,7 +26,8 @@ only when every check passes, in this order:
    agents to this receiver in the last hour (``peer_rate_limit``). The
    count reads the invocation rows, so it holds across a restart.
 
-A refused message submits nothing, so it costs nothing. The receiver runs
+A refused message submits nothing, so it costs nothing. The router runs
+the link rule (``peers/rules.py``) again when a queued message starts. The receiver runs
 its invocation alone: the row has no parent invocation, and no guard of the
 sender applies. So the receiver pays from its own budget, under its own
 guardrails, and a cancel of the sender never cancels it.
@@ -40,6 +42,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol
 
+from hagent_app.peers.rules import link_refusal, sender_refusal
 from hagent_app.router.models import (
     PEER_KEY,
     PEER_SOURCE,
@@ -97,11 +100,13 @@ def sent_in_window(
     """The peer invocations of the receiver from the sender since ``since``.
 
     Every row counts, also a message that the receiver refused at once
-    (busy, queue full): the limit is on what the sender sends.
+    (busy, queue full): the limit is on what the sender sends. A row that
+    was cancelled before it started does not count (task-55 review L2).
     """
     row = conn.execute(
         "SELECT COUNT(*) FROM invocations"
         " WHERE agent_id = ? AND source = ? AND created_at >= ?"
+        " AND NOT (status = 'cancelled' AND started_at IS NULL)"
         " AND json_extract(request, '$.caller.peer.agent_id') = ?",
         (receiver_id, PEER_SOURCE, since, sender_id),
     ).fetchone()
@@ -128,7 +133,9 @@ class PeerService:
         self._db: Database | None = None
         # A reader only: the peer tools never reach a definition writer.
         self._agents: AgentReader | None = None
-        self.router: RouterLike | None = None
+        # Private: the peer tools reach the router only through ``send``
+        # (task-55 review L5). ``use_router`` sets it at start.
+        self._submitter: RouterLike | None = None
         # One lock over the rate count and the submit, so that two turns
         # that send at the same time cannot both pass the limit.
         self._lock = asyncio.Lock()
@@ -137,6 +144,10 @@ class PeerService:
         """Bind the database and the agent reader (at start)."""
         self._db = db
         self._agents = agents
+
+    def use_router(self, router: RouterLike | None) -> None:
+        """Set the router that ``send`` submits to."""
+        self._submitter = router
 
     def unbind(self) -> None:
         """Drop the bindings (at stop)."""
@@ -154,9 +165,9 @@ class PeerService:
         return self._db
 
     def _router(self) -> RouterLike:
-        if self.router is None:
+        if self._submitter is None:
             raise PeerError("unavailable", "the router is not running")
-        return self.router
+        return self._submitter
 
     # ------------------------------------------------------------ reads
 
@@ -164,15 +175,14 @@ class PeerService:
         return await self._reader().get(agent_id)
 
     async def _sender(self, sender: Agent) -> Agent:
-        """The current state of the sender. It must be a live top agent."""
+        """The current state of the sender: a live top-level agent that is
+        on, and whose current core turns on the peer group (task-55 review
+        L3: the user can stop a running turn with either)."""
         current = await self._live(sender.id)
-        if current is None:
-            raise PeerError("peer_not_found", "this agent no longer exists")
-        if current.parent_agent_id is not None:
-            raise PeerError(
-                "peer_sub_agent",
-                "a sub-agent does not talk to peer agents; use your parent",
-            )
+        refusal = sender_refusal(current)
+        if refusal is not None:
+            raise PeerError(*refusal)
+        assert current is not None  # noqa: S101 - sender_refusal checks it
         return current
 
     async def list_peers(self, sender: Agent) -> dict[str, Any]:
@@ -243,16 +253,9 @@ class PeerService:
         """Run every check for one message. Raise ``PeerError``. Send nothing."""
         current = await self._sender(sender)
         receiver = await self._resolve(current, ref)
-        if receiver.parent_agent_id is not None:
-            raise PeerError("peer_not_found", f"{ref!r} is a sub-agent, not a peer")
-        if not receiver.enabled:
-            raise PeerError("peer_off", f"the agent {receiver.name!r} is turned off")
-        if current.id not in receiver.definition.peers.accept_from:
-            raise PeerError(
-                "peer_not_accepted",
-                f"the agent {receiver.name!r} does not accept messages from you "
-                "(its peers.accept_from does not list you)",
-            )
+        refusal = link_refusal(current, receiver)
+        if refusal is not None:
+            raise PeerError(*refusal)
         depth = await self._depth(invocation_id) + 1
         limit = min(
             current.definition.peers.max_depth, receiver.definition.peers.max_depth

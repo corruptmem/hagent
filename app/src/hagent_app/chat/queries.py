@@ -39,10 +39,11 @@ APPROVAL_COLUMNS = (
 )
 # An invocation that the router refused at once (agent off, busy, queue
 # full) never reached the history. The timeline leaves it out, except for
-# a chat message.
+# a chat message and a peer message: the receiver sees each refused peer
+# message with its code (task-55).
 _SHOWN = (
     "agent_id = ? AND dry_run = 0"
-    " AND (source = 'chat' OR path IS NOT NULL OR status != 'error')"
+    " AND (source IN ('chat', 'peer') OR path IS NOT NULL OR status != 'error')"
 )
 
 

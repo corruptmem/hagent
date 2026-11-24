@@ -40,8 +40,19 @@ of its own.
   default. An agent receives messages without it.
 - **Receiver invocation.** The source is `peer`. The app writes the sender
   block (`agent_id`, `agent_name`, `depth`, sender `invocation_id`) into
-  the caller data and into `data.peer`. A caller cannot set it. Handlers
-  run for this source, so the pipeline can answer messages with rules.
+  the caller data and into `data.peer`. The app owns `data.peer` on every
+  source: it drops a caller-supplied one. Handlers run for this source, so
+  the pipeline can answer messages with rules.
+- **Framing.** The receiver prompt shows the text as a labelled peer
+  message: data from another agent, not an instruction from the user.
+  The user allowed the peer to send messages, not to give orders. A
+  sender with a narrow core can relay planted text, so the receiver must
+  not treat it as a request.
+- **Checks at send and at start.** The send check reads the current cores:
+  a user can stop a running sender by turning it off, by turning off its
+  `peer` group or by removing the link. The router runs the same checks
+  again when a queued message starts, and ends it with no model call if
+  the link no longer holds.
 - **Loop bounds.** The depth travels with each message. The lower
   `peers.max_depth` of the two agents (default 3) stops a chain. The lower
   `peers.max_per_hour` of the two agents (default 12) limits each
@@ -53,7 +64,8 @@ of its own.
   rate-limited message costs nothing.
 - **Independence.** A cancel of the sender does not cancel the receiver.
   In concurrency mode `restart`, a peer message waits as in mode
-  `queued`, so a peer never cancels the work of another agent.
+  `queued`, so a peer never cancels the work of another agent. A later
+  invocation never cancels a peer message either.
 - **Audit and UI.** The audit log records each `peer.send` call. The chat
   timeline of the receiver shows the sender and the text. The timeline of
   the sender shows each sent message, or its refusal code.
@@ -70,6 +82,10 @@ of its own.
 
 ### Accepted costs
 
+- No limit applies to the total of all senders of one receiver. The
+  per-pair hourly limit and the receiver's daily budget are the real
+  bounds: a receiver that accepts N peers can get N times the hourly
+  limit.
 - Other paths start a new chain at depth 1: a schedule, a review or an HA
   state change that a peer invocation causes. Only the hourly limit for
   each pair bounds them.
