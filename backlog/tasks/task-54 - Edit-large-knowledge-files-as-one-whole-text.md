@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-24 10:37'
-updated_date: '2026-11-24 11:42'
+updated_date: '2026-11-24 11:53'
 labels:
   - feature
   - frontend
@@ -50,6 +50,13 @@ Evidence: vitest Knowledge.test.tsx (7 new tests in 'whole-file edit of a file i
 Checks after merge of impl2: mise run frontend (32 files, 356 tests), lint, typecheck, typecheck-integration, test-integration (43 + 10) passed. pytest ran in five batches because the full run exceeds 10 minutes: 429 + 339 + 435 + 354 (4 skipped, need root) + 697 passed.
 
 Correction to the phone-width note: the page overflow was not measured at the base commit. This change did not cause it: git diff 0aa4a94..HEAD touches no CSS and no table code (only help.ts, README, ItemPreview.tsx, wholeFile.ts and tests). Screenshots stay outside the repository.
+
+Review round (lead, optional items):
+1. Line ends: a textarea gives LF line ends. The draft now compares with the loaded text in LF form (withLf), so a change of line ends alone does not enable Save file. When the loaded text has CR, a note says that a save writes LF line ends. Vitest: 'does not save a change of line ends alone'.
+2. App test app/tests/test_knowledge_parts.py: writes text with CRLF, CR, an emoji at the start of part 2, a 2-byte character as the last character of part 1, and a trailing newline through the PUT route. It reads parts 1 to 3 through the management read route and asserts that the join equals the stored text, the size equals the UTF-8 size, and each part has the same version.
+3. Messages: '1 part' in the singular; a load error now shows 'Load the current version'; a 404 on a part gives 'The file changed while the editor loaded its parts: part N is not there now.' Vitest and unit tests cover each.
+4. Byte limit: a draft whose JSON save body is above 1,000,000 bytes (below the 1 MiB aiohttp client_max_size) disables Save file with a note that gives the byte count. The 200,000-character limit stays. Vitest: 'blocks a save above the byte limit of the app'; unit test of saveBodyBytes.
+Checks: mise run frontend (362 tests), lint, typecheck, typecheck-integration, test-integration (43 + 10) passed. pytest: the knowledge, API doc and HTTP server files passed (66). impl2 had no new commits since the last merge, and the app code did not change (one new test file only), so the full pytest run of the last round still applies.
 <!-- SECTION:NOTES:END -->
 
 ## Comments
