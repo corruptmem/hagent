@@ -406,6 +406,26 @@ class PeerAccess(Protocol):
         ...
 
 
+class ForkAccess(Protocol):
+    """Forks of the invocation agent, for ``self.fork`` (task-58).
+
+    ``RouterComponent`` implements it. ``fork_room`` is a read for
+    ``authorize``. ``start_fork`` acts; the tool calls it only in ``run``.
+    It raises an error with a stable ``code`` (``fork_limit``,
+    ``agent_off``) when the fork cannot start.
+    """
+
+    def fork_room(self, agent_id: str) -> tuple[int, int]:
+        """The number of running forks of the agent and the limit."""
+        ...
+
+    async def start_fork(
+        self, agent_id: str, task: str, *, started_by: str | None
+    ) -> dict[str, Any]:
+        """Start a fork. Return its fork ID at once."""
+        ...
+
+
 class SkillAccess(Protocol):
     """The skill library as the skill tools and the prompt use it (task-51.2).
 

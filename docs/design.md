@@ -757,6 +757,8 @@ The definition turns on tool groups. hagent supplies nine groups.
 - Set, list and cancel timers and cron schedules, including extra reviews.
 - Subscribe to and unsubscribe from HA events and state changes, with a
   filter.
+- Start a fork with `self.fork` (section 9.8). The fork runs as the agent.
+  A test invocation starts no fork.
 
 **`knowledge`** — knowledge stores (section 13.4): list, read, search,
 write and delete. The scope is the set of attached stores, with the access of
@@ -997,6 +999,8 @@ A parent agent adds the source `parent` for its sub-agents (section 7.6).
 Only the sub-agent service makes it; the integration link refuses it.
 A peer agent adds the source `peer` (section 7.7). Only the peer service
 makes it; the integration link refuses it.
+An agent adds the source `fork` for its own forks (section 9.8). Only the
+router makes it; the integration link refuses it.
 
 The management UI adds two sources for a person. A test invocation
 (source `test`) runs one dry-run turn. A chat message (source `chat`)
@@ -1206,6 +1210,10 @@ stop, it runs the queued invocations. An invocation that was running when
 the app stopped does not resume: the runtime records it as failed and
 returns the fallback.
 
+A fork (section 9.8) runs outside the queue. It never waits for, blocks or
+cancels an invocation of the queue, and the mode `restart` never cancels
+it.
+
 ### 9.7 On-failure result
 
 The fallback of the core (its model, instructions and skills) answers each
@@ -1234,6 +1242,60 @@ The response data and the history mark the path as `fallback`, with the
 reason. The status sensor shows the reason. Rules do not need the internet
 when they use only template actions, so they continue to work when the
 connection is down.
+
+### 9.8 Forks
+
+A **fork** is work of an agent off its main thread (ADR 2026-11-24 "Run
+forked turns off the main thread"). The **main thread** is the queue of
+the agent and its one history. A fork is an invocation with the source
+`fork`. Its fork ID is its invocation ID. Two things start a fork:
+
+- The tool `self.fork` with a task text. The tool returns the fork ID at
+  once. The fork is an agent turn with the fallback model. Its prompt
+  starts with the base prompt and the history entries of the current
+  epoch, as a main turn does, so the provider prompt cache covers this
+  **snapshot**. The task follows as the invocation.
+- A model-call handler with `fork: true` (section 10.10). The handler
+  answers the invocation at once with the fork ID. The model call of the
+  handler runs in the fork.
+
+Rules:
+
+- **Limit.** Each agent runs at most `router.max_forks_per_agent` forks
+  at the same time (default 2). A start over the limit gets `fork_limit`.
+  A fork cannot start a fork (`fork_nested`). A handler never gets
+  `self.fork`; the tool refuses the handler stage (`fork_not_allowed`).
+  The limit is 1 to 10.
+- **History.** A fork reads the main history and writes nothing into it
+  (section 13.1). When a `self.fork` fork ends, the router adds one short
+  **marker** to the main history: the fork ID, the origin, the start of
+  the task, the status, the cost, the fork turn ID and the start of the
+  result. A handler fork adds no marker (section 10.10). The fork turn
+  stays in the turn records and the search index, so `memory.search` and
+  `memory.read_turn` find it. The chat timeline shows each fork as its
+  own thread.
+- **Task.** An earlier turn of the agent writes the task. It can hold
+  text from the inputs of that turn, so the fork prompt shows it as data,
+  not as an instruction from the user. The fork does not see the turn
+  that started it: that turn enters the history only when it ends.
+- **Core.** A fork runs as the agent: the same scope, outputs, approvals,
+  guardrails and budget. Its cost counts toward the agent budget. A fork
+  of a sub-agent passes the checks of its ancestors. A pipeline change
+  from a fork goes through the versioned pipeline path. A peer message
+  from a fork has the depth of the invocation that started the fork.
+  `guardrails.max_model_calls` counts the calls of each fork on its own.
+- **Independence.** A fork has no parent invocation: a cancel of a main
+  invocation that started it does not reach it, and its cost does not
+  count toward that invocation. A cancel of a sub-agent invocation stops
+  the forks that it started. A fork stops when the user turns off or
+  deletes its agent or an ancestor. No caller waits for a fork, so
+  `on_failure` (section 9.7) does not apply: a fork that fails ends with
+  the status `error`. After a restart, a fork that did not end gets the
+  status `error` with the reason `app_restart` and a marker. It never
+  resumes.
+- **Listeners.** A fork does not move the minimum wake-up (section 14),
+  does not count in the status sensor, and sends no `hagent_result`
+  event.
 
 ## 10. Rules
 
@@ -1630,6 +1692,25 @@ event, and a strong model can run a periodic review (section 14).
 | `tools` | At most 30 tool names. Each tool must be on in the core (`tool_off`). `["*"]` gives every tool that the core turns on at run time, as the fallback gets them. |
 | `include` | The invocation values that the model receives: inputs, caller data and context, as in a decision action. |
 | `max_tool_calls`, `max_tokens`, `timeout_seconds` | The limits of one run. Defaults: 10 tool calls, 100,000 tokens, 120 seconds. The limits of the core (`budget.max_tool_calls`, `budget.max_tokens`) apply too. |
+| `fork` | `false` (default) or `true`. With `true`, the handler runs as a fork (section 9.8). |
+
+**Fork handler.** A handler with `fork: true` does not hold the
+invocation. It starts a fork and answers the invocation at once with
+`{"fork_id", "status": "started"}`. The fork runs the model call as the
+handler stage does: the same model, instructions, skills, tools and
+limits, no history, and no approval gate. The agent sets the parameter
+for each handler, for example for a review handler on a stronger model.
+No setting of the core sends all reviews to forks. A fork handler cannot
+have a result template, writes or a cache: the answer of its model never
+reaches them. It declines when the agent runs the most forks, and when
+the caller needs a structured result. A backtest and a shadow run of a
+fork handler run the model call inline and start no fork.
+A handler fork adds no marker to the main history. When it ends, the
+rule statistics get one run with its real outcome and the cost of the
+fork, and the handler step of the invocation that started it gets
+`fork` (`invocation_id`, `outcome`, `cost_pusd`). A failed fork turns
+that step into `failed`. The automatic rollback (section 7.5) counts the
+step and the fork cost. A handler never gets the tool `self.fork`.
 
 **Run.** The runtime makes one model run with no agent history. The
 system prompt holds a fixed handler note, the result schema of a
@@ -1933,6 +2014,17 @@ fields, for example the budget, do not start an epoch or queue a review.
 Test invocations (dry runs) and cancelled turns do not go into the history.
 A test invocation reads the history, but never starts an epoch or writes an
 entry.
+
+**Forks.** A fork turn (section 9.8) also reads the history and never
+starts an epoch or writes an update entry. Its prompt starts with the
+same base prompt and entries as a main turn, so the provider cache covers
+them. Its turn does not go into the history: when the fork ends, the
+history gets one short marker entry (a turn entry with the source `fork`
+and the header `### Fork <fork ID>`). The marker never holds the turns of
+the fork, so a fork does not grow the context of later turns. An agent
+with no epoch yet gets no marker, and a handler fork adds none. The search
+index holds the fork turn. A fork does not take the pending notices of an
+automatic pipeline rollback: the next main turn gets them.
 
 ### 13.2 Caching
 
@@ -2786,6 +2878,9 @@ goes to the fallback:
 - An agent creates a timer or a cron schedule with `review: true` through
   the `self` tools. The schedule data holds the timer.
 
+These reviews run on the main thread. A review turn can move long work off
+the main thread with `self.fork` (section 9.8).
+
 **Wake-up note.** Each wake-up and review turn receives the effective
 wake-up note as the request text of the invocation. The caller data keeps
 the schedule data and the reason. The effective text comes from the
@@ -2845,6 +2940,9 @@ minutes can review its pipeline every 6 hours on a stronger model:
 4. The handler goes through draft, backtest, shadow and active. The agent
    puts it first, so that a cheaper handler cannot answer the review.
    Other invocations do not match it and pass to the next handler.
+5. Optional: the agent sets `fork: true` on the handler (section 10.10).
+   The review then runs as a fork and no longer blocks the queue of the
+   agent. Its turn does not go into the main history.
 
 Each review run then changes the pipeline as the agent (author `agent`),
 and its cost counts towards the agent budget. A handler that the review

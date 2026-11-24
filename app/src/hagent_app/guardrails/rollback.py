@@ -229,6 +229,20 @@ def _failed(chain_text: str | None) -> bool:
     return False
 
 
+def _fork_cost(chain_text: str | None) -> int:
+    """The cost of the forks of the fork handlers of one chain (task-58).
+
+    A fork handler answers at once; its model calls run in a fork, whose
+    cost the step records when the fork ends.
+    """
+    total = 0
+    for step in json.loads(chain_text or "[]"):
+        fork = step.get("fork")
+        if isinstance(fork, dict) and isinstance(fork.get("cost_pusd"), int):
+            total += fork["cost_pusd"]
+    return total
+
+
 def _rates(rows: Iterable[sqlite3.Row]) -> Rates:
     kept = [r for r in rows if _counts(r)]
     count = len(kept)
@@ -236,7 +250,7 @@ def _rates(rows: Iterable[sqlite3.Row]) -> Rates:
         return Rates(0, 0.0, 0.0, 0.0)
     failed = sum(_failed(r["handler_chain"]) for r in kept)
     fallback = sum(r["path"] in {"agent_turn", "fallback"} for r in kept)
-    cost = sum(int(r["cost_pusd"]) for r in kept)
+    cost = sum(int(r["cost_pusd"]) + _fork_cost(r["handler_chain"]) for r in kept)
     return Rates(count, failed / count, fallback / count, cost / count / PUSD)
 
 

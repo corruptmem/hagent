@@ -522,6 +522,29 @@ class SpyPeers:
         return await self.service.send(sender, ref, text, invocation_id)
 
 
+class FakeForks:
+    """The ``ForkAccess`` of the router, with a record of each start (task-58).
+
+    ``fork_room`` is the read of ``authorize``; it is not recorded.
+    ``start_fork`` acts, so ``calls`` records it. ``running`` and ``limit``
+    set the room.
+    """
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[Any, ...]] = []
+        self.running = 0
+        self.limit = 2
+
+    def fork_room(self, agent_id: str) -> tuple[int, int]:
+        return self.running, self.limit
+
+    async def start_fork(
+        self, agent_id: str, task: str, *, started_by: str | None
+    ) -> dict[str, Any]:
+        self.calls.append(("fork", agent_id, task, started_by))
+        return {"fork_id": uuid.uuid4().hex, "status": "started"}
+
+
 class RecordingGate:
     """An approval gate that answers with a fixed value."""
 
@@ -595,6 +618,7 @@ class Harness:
     sub_agents: SpySubAgents | None = None
     sub_router: FakeSubRouter | None = None
     peers: SpyPeers | None = None
+    forks: FakeForks = field(default_factory=FakeForks)
 
     def workspace_files(self) -> list[str]:
         """Every file and link below the workspaces folder (all agents)."""
@@ -648,6 +672,7 @@ class Harness:
             + self.models.calls
             + (self.sub_agents.calls if self.sub_agents is not None else [])
             + (self.peers.calls if self.peers is not None else [])
+            + self.forks.calls
             + (
                 [("sub_submit", r.agent_id) for r, _ in self.sub_router.submitted]
                 if self.sub_router is not None
@@ -671,6 +696,7 @@ class Harness:
             self.sub_agents.calls.clear()
         if self.peers is not None:
             self.peers.calls.clear()
+        self.forks.calls.clear()
         if self.sub_router is not None:
             self.sub_router.submitted.clear()
 
@@ -729,6 +755,7 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
             peer_service.bind(db, agents.reader)
             peer_service.use_router(sub_router)
             peers = SpyPeers(peer_service)
+            forks = FakeForks()
             env = ToolEnv(
                 ha=client,
                 states=states,
@@ -744,6 +771,7 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
                 models=models,
                 sub_agents=sub_agents,
                 peers=peers,
+                forks=forks,
             )
             audit = AuditLog(db)
             executor = ToolExecutor(env, audit, **executor_options)
@@ -768,6 +796,7 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
                 sub_agents,
                 sub_router,
                 peers,
+                forks,
             )
         finally:
             await registry.stop()

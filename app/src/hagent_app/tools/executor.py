@@ -54,6 +54,7 @@ from hagent_app.tools.base import (
     call_changes_ha,
     call_writes,
 )
+from hagent_app.tools.fork_tools import FORK_TOOLS
 from hagent_app.tools.ha_tools import HA_TOOLS
 from hagent_app.tools.manage import MANAGE_TOOLS
 from hagent_app.tools.manage_change import MANAGE_CHANGE_TOOLS
@@ -87,6 +88,7 @@ ALL_TOOLS: tuple[Tool, ...] = (
     + MANAGE_CHANGE_TOOLS
     + SKILL_TOOLS
     + PEER_TOOLS
+    + FORK_TOOLS
 )
 # The tools whose permitted calls change HA. The "Changes to HA" view of
 # the audit log shows only these permitted calls (design section 7).

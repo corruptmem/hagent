@@ -12,6 +12,7 @@ import type {
 import { OPEN, STATUS } from "./entryInfo";
 import { SentMessages } from "./PeerMessages";
 import { peerTitle } from "./peerInfo";
+import { forkOrigin, forkTitle, shortTask, startedForks } from "./forkInfo";
 import { ChangeDiff } from "../../components/ChangeDiff";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { Markdown } from "../../components/Markdown";
@@ -55,17 +56,22 @@ const TOOLS_SHOWN = 3;
 /** One entry of the timeline: a chat message, a system row or an epoch. */
 function EntryRow({ agentId, entry }: { agentId: string; entry: ChatEntry }) {
   if (entry.type === "epoch") return <EpochRow marker={entry} />;
+  if (entry.source === "fork") {
+    return <ForkRow agentId={agentId} message={entry} />;
+  }
   const row =
     entry.source === "chat" ? (
       <MessageRow agentId={agentId} message={entry} />
     ) : (
       <SystemRow agentId={agentId} message={entry} />
     );
-  // The messages to peer agents stay visible below the row (task-55).
+  // The messages to peer agents and the started forks stay visible below
+  // the row (task-55, task-58).
   return (
     <>
       {row}
       <SentMessages calls={entry.tool_calls} />
+      <StartedForks calls={entry.tool_calls} />
     </>
   );
 }
@@ -161,6 +167,7 @@ const SOURCE: Record<string, string> = {
   rule: "Rule",
   sub_agent: "Sub-agent",
   peer: "Peer",
+  fork: "Fork",
 };
 
 /** The first line of a text, or "". */
@@ -242,6 +249,105 @@ function SystemRow({
         </div>
       )}
     </Disclosure>
+  );
+}
+
+/**
+ * A fork (task-58): its own thread, closed by default. The line names the
+ * task, what started the fork and its status. It opens to the task, the
+ * tool calls, the result, the cost and the trace of the fork.
+ */
+function ForkRow({
+  agentId,
+  message,
+}: {
+  agentId: string;
+  message: ChatMessage;
+}) {
+  const task = message.fork?.task ?? message.text ?? "";
+  const startedBy = message.fork?.started_by ?? null;
+  return (
+    <Disclosure
+      className={`chat-system chat-fork status-${message.status}`}
+      summary={
+        <span className="chat-system-line">
+          <span className="chat-system-source">{SOURCE.fork}</span>
+          <span className="chat-system-title">{forkTitle(message)}</span>
+          <span className="chat-fork-origin">{forkOrigin(message)}</span>
+          <TurnStatus status={message.status} />
+          <span className="chat-system-time">
+            <Clock value={message.created_at} />
+          </span>
+        </span>
+      }
+    >
+      {() => (
+        <section
+          className="chat-system-body chat-fork-thread"
+          aria-label="Fork thread"
+        >
+          <p className="muted">{NOTES.chatFork}</p>
+          {task ? (
+            <div className="chat-request">
+              <span className="muted">Task: </span>
+              <ShowMore
+                full={task}
+                cut={cutText(task, ...MESSAGE_CUT)}
+                render={(t) => <span className="chat-user-text">{t}</span>}
+              />
+            </div>
+          ) : null}
+          <ToolCalls calls={message.tool_calls} />
+          {message.approvals.map((a) => (
+            <ApprovalCard key={a.id} agentId={agentId} approval={a} />
+          ))}
+          <Reply message={message} />
+          <div className="chat-meta">
+            {startedBy ? (
+              <InvocationLink invocationId={startedBy}>
+                Started by
+              </InvocationLink>
+            ) : null}
+            <span>{formatUsd(message.cost_usd)}</span>
+            <InvocationLink invocationId={message.invocation_id}>
+              Trace
+            </InvocationLink>
+          </div>
+        </section>
+      )}
+    </Disclosure>
+  );
+}
+
+/** The forks that an invocation started, one line each, below its row. */
+function StartedForks({ calls }: { calls: ChatToolCall[] }) {
+  const started = startedForks(calls);
+  if (started.length === 0) return null;
+  return (
+    <ul className="chat-peer-sent" aria-label="Started forks">
+      {started.map((f) => (
+        <li key={f.seq}>
+          <StatusChip tone={f.ok ? "info" : "error"}>
+            {f.ok ? "Started a fork" : "No fork"}
+          </StatusChip>{" "}
+          <span className="chat-peer-text" title={f.task}>
+            {shortTask(f.task)}
+          </span>
+          {f.forkId ? (
+            <>
+              {" "}
+              <InvocationLink invocationId={f.forkId}>Open fork</InvocationLink>
+            </>
+          ) : null}
+          {f.ok ? null : (
+            <>
+              {" "}
+              <code>{f.errorCode ?? "error"}</code>
+            </>
+          )}
+        </li>
+      ))}
+    </ul>
   );
 }
 

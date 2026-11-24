@@ -275,6 +275,10 @@ class ModelAction(_Spec):
       gets a tool or a scope that the agent does not have.
     - ``max_tool_calls``, ``max_tokens`` and ``timeout_seconds`` limit one
       run. The limits of the core (``budget``) apply too.
+    - ``fork`` (task-58): run the handler as a fork, off the main thread of
+      the agent. The handler answers the invocation at once with the fork
+      ID, and the model call runs in the fork. A dry run (backtest, shadow)
+      runs the handler inline and starts no fork.
     """
 
     type: Literal["model"]
@@ -292,11 +296,15 @@ class ModelAction(_Spec):
     max_tool_calls: Annotated[int, Field(ge=0, le=100)] = 10
     max_tokens: Annotated[int, Field(ge=1000, le=2_000_000)] = 100_000
     timeout_seconds: Annotated[int, Field(ge=5, le=1800)] = 120
+    fork: bool = False
 
     @model_validator(mode="after")
     def _check(self) -> Self:
         if len(set(self.tools)) != len(self.tools):
             msg = "tool names must be unique"
+            raise ValueError(msg)
+        if "self.fork" in self.tools:
+            msg = "a handler cannot have the tool self.fork; set fork: true instead"
             raise ValueError(msg)
         if ALL_AGENT_TOOLS in self.tools and len(self.tools) > 1:
             msg = '"*" (every tool of the agent) must be the only tool name'
@@ -428,6 +436,25 @@ class RuleSpec(_Spec):
         if len(set(names)) != len(names):
             msg = "context item names must be unique"
             raise ValueError(msg)
+        if isinstance(self.action, ModelAction) and self.action.fork:
+            # A fork handler answers at once with the fork ID (task-58):
+            # the output of the model never reaches these parts.
+            used = [
+                name
+                for name, value in (
+                    ("result", self.result),
+                    ("writes", self.writes),
+                    ("cache", self.cache),
+                )
+                if value
+            ]
+            if used:
+                msg = (
+                    "a model-call handler with fork: true cannot have "
+                    + ", ".join(used)
+                    + "; the fork does the work with its tools"
+                )
+                raise ValueError(msg)
         return self
 
     def templates(self) -> list[tuple[str, str]]:

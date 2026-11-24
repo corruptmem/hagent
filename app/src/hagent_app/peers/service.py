@@ -126,6 +126,25 @@ def peer_block(row: dict[str, Any] | None) -> dict[str, Any] | None:
     return block if isinstance(block, dict) else None
 
 
+# The most fork links that ``_depth`` follows. A fork cannot start a fork,
+# so one link is the real maximum.
+_FORK_HOPS = 3
+
+
+def fork_started_by(row: dict[str, Any] | None) -> str | None:
+    """The invocation that started a fork row (task-58), or ``None``."""
+    if row is None or row.get("source") != "fork":
+        return None
+    request = row.get("request")
+    if isinstance(request, str):
+        request = json.loads(request)
+    if not isinstance(request, dict):
+        return None
+    block = (request.get("caller") or {}).get("fork")
+    started_by = block.get("started_by") if isinstance(block, dict) else None
+    return started_by if isinstance(started_by, str) else None
+
+
 class PeerService:
     """Checks and sends the messages between peer agents."""
 
@@ -238,10 +257,21 @@ class PeerService:
         )
 
     async def _depth(self, invocation_id: str | None) -> int:
-        """The depth of the current invocation: 0 unless it is a peer message."""
-        if invocation_id is None:
-            return 0
-        block = peer_block(await self._router().get(invocation_id))
+        """The depth of the current invocation: 0 unless it is a peer message.
+
+        A fork (task-58) has the depth of the invocation that started it,
+        so a fork cannot start a new chain at depth 1.
+        """
+        row = None
+        for _ in range(_FORK_HOPS):
+            if invocation_id is None:
+                return 0
+            row = await self._router().get(invocation_id)
+            started_by = fork_started_by(row)
+            if started_by is None:
+                break
+            invocation_id = started_by
+        block = peer_block(row)
         if block is None:
             return 0
         depth = block.get("depth")

@@ -304,15 +304,15 @@ def last_fallback_times(conn: sqlite3.Connection) -> dict[str, str]:
     """The time of the last fallback invocation of each agent (task-51.1).
 
     A fallback invocation has the path ``agent_turn`` or ``fallback`` and is
-    not a dry run. A wake-up that the scheduler fired counts too (a run with
-    the source ``review`` and no item), so that a refused wake-up does not
-    fire again after each start.
+    not a dry run. A fork (task-58) does not count. A wake-up that the
+    scheduler fired counts too (a run with the source ``review`` and no
+    item), so that a refused wake-up does not fire again after each start.
     """
     times: dict[str, str] = {}
     rows = conn.execute(
         "SELECT agent_id, MAX(COALESCE(started_at, created_at)) FROM invocations"
         " WHERE path IN ('agent_turn', 'fallback') AND dry_run = 0"
-        " GROUP BY agent_id"
+        " AND source != 'fork' GROUP BY agent_id"
     ).fetchall()
     for agent_id, at in rows:
         times[str(agent_id)] = str(at)

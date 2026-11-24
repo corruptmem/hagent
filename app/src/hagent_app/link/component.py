@@ -464,6 +464,10 @@ class LinkComponent:
             self._sub_agents.add(result.agent_id)
         if result.dry_run or result.agent_id in self._sub_agents:
             return
+        if result.source == "fork":
+            # A fork (task-58) is internal work of the agent: no result
+            # event, and the last result stays the one of the main thread.
+            return
         finished = datetime.now(UTC).isoformat()
         self._last[result.agent_id] = last_result_data(result, finished)
         delivered = result.invocation_id in self._waiting

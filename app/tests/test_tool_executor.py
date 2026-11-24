@@ -1166,6 +1166,16 @@ PEER_CASES = [
     ),
 ]
 
+# Forks (task-58): the fork runs as the invocation agent. A refused start
+# never reaches the router.
+SELF = {"tools__self": True}
+FORK_CASES = [
+    Case("self.fork", {"task": "review"}, "tool_off"),
+    Case("self.fork", {"task": ""}, "invalid_arguments", SELF),
+    Case("self.fork", {"task": "review", "agent_id": "x"}, "invalid_arguments", SELF),
+    Case("self.fork", {"task": "review"}, "fork_limit", SELF, "forks_full"),
+]
+
 CASES = [
     # skill (task-51.2): the owner chain of the invocation agent
     Case("skill.list", {}, "tool_off"),
@@ -1555,6 +1565,7 @@ CASES = [
     *SANDBOX_CASES,
     *SUB_AGENT_CASES,
     *PEER_CASES,
+    *FORK_CASES,
 ]
 
 
@@ -1631,6 +1642,8 @@ async def _peer_agent_for(h: Harness, case: Case) -> Agent:
 
 
 async def _agent_for(h: Harness, case: Case) -> Agent:
+    # "forks_full": the agent runs the most forks (task-58).
+    h.forks.running = h.forks.limit if case.setup == "forks_full" else 0
     if case.setup in {"peer_unlisted", "peer_one_way"}:
         return await _peer_agent_for(h, case)
     changes = dict(case.definition)

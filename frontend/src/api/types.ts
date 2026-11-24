@@ -1373,6 +1373,16 @@ export interface ChatMessage {
     agent_name: string | null;
     depth: number | null;
   } | null;
+  /**
+   * A fork (source "fork", task-58): its task, what started it and the
+   * invocation that started it. Null for any other invocation.
+   */
+  fork?: {
+    task: string | null;
+    origin: "tool" | "handler" | null;
+    started_by: string | null;
+    handler: { id: string; version: number } | null;
+  } | null;
 }
 
 /** The start of a history epoch in the chat timeline. */

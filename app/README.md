@@ -861,6 +861,35 @@ it (see `docs/api.md`). The sample states go to the turn through
 `TurnsComponent.run_turn(..., states=...)` and
 `ToolExecutor.with_states`, so the HA read tools see them too.
 
+### Forks
+
+A **fork** (task-58, `router/forks.py`) is an invocation with the source
+`fork` that runs outside the lanes. `router.fork(agent_id, task, ...)`
+starts one and returns its handle at once; it raises `ForkError`
+(`fork_limit`, `agent_off`, `agent_not_found`, `not_running`) when the
+fork cannot start. The `self.fork` tool calls it through `start_fork`. A
+model-call handler with `fork: true` calls it with a `body` that runs the
+handler.
+
+- A fork runs through `_run`, `_admit` and `_finish`, as a lane job does,
+  so the agent checks, the sub-agent checks and the guard of the core
+  apply. It skips the rule stage.
+- A fork turn has `TurnInput.fork`. The runner reads the epoch view
+  read-only (no epoch, no update entry), does not append the turn entry,
+  and still indexes the turn.
+- When the fork ends, the router calls `TurnsComponent.add_fork_marker`
+  with a short marker (`marker_text`).
+- `router.max_forks_per_agent` (default 2, 1 to 10) limits the forks of
+  one agent. A handler fork adds no marker; the stage records its outcome
+  in the rule statistics and in the chain step of the starting invocation
+  (`_fork_settled`). The router subscribes to the agent change events and
+  cancels the forks of an agent that is off or deleted.
+  `stop` cancels the forks. `_recover` records a fork that did not end
+  with the reason `app_restart` and adds its marker; it never puts it in
+  a lane. `on_failure` does not apply to a fork.
+- `InvocationResult.source` is `fork`: the scheduler and the link ignore
+  the result.
+
 ### Options
 
 The `router` section of `options.json` holds the keys in `RouterConfig`

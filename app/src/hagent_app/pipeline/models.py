@@ -89,6 +89,10 @@ if TYPE_CHECKING:
 _LOG = logging.getLogger(__name__)
 
 HANDLER_PURPOSE = "handler"
+# Tools that no handler gets, also not with ``["*"]``: ``self.fork`` would
+# start a full agent turn outside the tools and limits of the handler
+# (task-58). A handler forks with ``fork: true`` instead.
+HANDLER_DENIED_TOOLS = frozenset({"self.fork"})
 ASK_PURPOSE = "ask"
 # The most characters of one tool result that a handler model receives.
 MAX_TOOL_RESULT_CHARS = 20_000
@@ -524,7 +528,11 @@ def handler_tools(
     turned a tool off after the handler was written makes the handler
     fail, so that it never runs with a different tool set than it names.
     """
-    available = {spec.name: spec for spec in executor.tools_for(agent.definition)}
+    available = {
+        spec.name: spec
+        for spec in executor.tools_for(agent.definition)
+        if spec.name not in HANDLER_DENIED_TOOLS
+    }
     if action.tools == ["*"]:
         return list(available.values())
     missing = [name for name in action.tools if name not in available]

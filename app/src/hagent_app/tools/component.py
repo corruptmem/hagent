@@ -22,6 +22,7 @@ from hagent_app.tools.registry import HARegistry, RegistryHandle
 from hagent_app.tools.stores import (
     AgentStateStore,
     EntitySearch,
+    ForkAccess,
     HistoryStore,
     KnowledgeStore,
     ModelCaller,
@@ -77,6 +78,8 @@ class ToolsComponent:
         self.sub_agents: SubAgentAccess | None = None
         # The messages to peer agents (task-55).
         self.peers: PeerAccess | None = None
+        # The forks of ``self.fork`` (task-58): the router.
+        self.forks: ForkAccess | None = None
         self.registry: HARegistry | None = None
         # The narrow view of the registry for other components.
         self.registry_handle = RegistryHandle()
@@ -122,6 +125,7 @@ class ToolsComponent:
             models=self.models,
             sub_agents=self.sub_agents,
             peers=self.peers,
+            forks=self.forks,
         )
         self._executor = ToolExecutor(env, self.audit, approval=self.approval)
         await self.registry.start()
