@@ -137,6 +137,10 @@ class LinkComponent:
         self._suppressed: set[str] = set()
         self._tasks: list[asyncio.Task[None]] = []
         self._unsubscribe: Callable[[], None] | None = None
+        # Sub-agents (task-51.5) stay out of HA: no entities, no result
+        # events, no invocations and no switch through the link. Their
+        # parent agent controls them.
+        self._sub_agents: set[str] = set()
         router.add_result_listener(self._on_result)
         router.add_activity_listener(self._on_activity)
 
@@ -288,9 +292,20 @@ class LinkComponent:
             return
         conn.send(response(msg_id, data))
 
+    async def _refuse_sub_agent(self, agent_id: str) -> None:
+        """Refuse a link command for a sub-agent, as for an unknown agent."""
+        agent = await self._agents().get(agent_id)
+        if agent is not None and agent.parent_agent_id is not None:
+            self._sub_agents.add(agent_id)
+            raise LinkError(
+                "agent_not_found",
+                "the agent is a sub-agent; only its parent agent invokes it",
+            )
+
     async def _invoke(self, msg: dict[str, Any]) -> dict[str, Any]:
         command = parse_invoke(msg)
         request = command.request
+        await self._refuse_sub_agent(request.agent_id)
         try:
             handle = await self._router.submit(request)
         except RouterNotRunningError as err:
@@ -346,6 +361,7 @@ class LinkComponent:
             raise LinkError(INVALID_MESSAGE, "set_enabled needs agent_id and enabled")
         if self._service is None:
             raise LinkError(NOT_RUNNING, "the link is not running")
+        await self._refuse_sub_agent(agent_id)
         try:
             agent = await self._service.set_enabled(agent_id, enabled)
         except AgentNotFoundError as err:
@@ -361,7 +377,12 @@ class LinkComponent:
 
     async def _hello(self) -> dict[str, Any]:
         assert self._ctx is not None  # noqa: S101 - checked by the caller
-        agents = await self._agents().list_agents()
+        agents = []
+        for agent in await self._agents().list_agents():
+            if agent.parent_agent_id is None:
+                agents.append(agent)
+            else:
+                self._sub_agents.add(agent.id)
         return {
             "type": "hello",
             "protocol": PROTOCOL_VERSION,
@@ -439,7 +460,7 @@ class LinkComponent:
         self._mark(agent_id)
 
     def _on_result(self, result: InvocationResult) -> None:
-        if result.dry_run:
+        if result.dry_run or result.agent_id in self._sub_agents:
             return
         finished = datetime.now(UTC).isoformat()
         self._last[result.agent_id] = last_result_data(result, finished)
@@ -461,7 +482,12 @@ class LinkComponent:
             for agent_id in ids:
                 try:
                     agent = await self._agents().get(agent_id)
+                    if agent is not None and agent.parent_agent_id is not None:
+                        self._sub_agents.add(agent_id)
+                        continue
                     if agent is None:
+                        if agent_id in self._sub_agents:
+                            continue
                         self._last.pop(agent_id, None)
                         self._broadcast({"type": "agent_removed", "agent_id": agent_id})
                     else:

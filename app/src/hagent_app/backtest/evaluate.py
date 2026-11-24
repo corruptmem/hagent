@@ -72,6 +72,7 @@ from hagent_app.rules.spec import (
     PythonAction,
     RuleSpec,
     StoreFileItem,
+    SubAgentAction,
     TemplateAction,
 )
 from hagent_app.rules.stage import (
@@ -556,6 +557,11 @@ class DryRunEvaluator:
                 variables=variables,
                 live=live_decisions,
             )
+        elif isinstance(spec.action, SubAgentAction):
+            # A sub-agent call has effects of its own and no record to
+            # replay (task-51.5): backtests and shadow runs never make it.
+            msg = "a sub-agent handler does not run in a backtest or shadow run"
+            raise RuleFailure(msg)
         else:
             answers = await self._decide(
                 ctx.agent, spec.action, variables, past, case, live=live_decisions

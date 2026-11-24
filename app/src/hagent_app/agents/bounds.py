@@ -40,6 +40,7 @@ type ``exceeds_parent``.
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
@@ -445,3 +446,20 @@ def ancestor_errors(
             own_store_id=own_store_id,
         )
     return errors
+
+
+def merge_core(target: Any, patch: Any) -> Any:
+    """Apply a JSON merge patch (RFC 7386) to definition data.
+
+    A ``null`` value removes the key, so the field takes its default.
+    Return a new value.
+    """
+    if not isinstance(patch, dict):
+        return copy.deepcopy(patch)
+    result = dict(target) if isinstance(target, dict) else {}
+    for key, value in patch.items():
+        if value is None:
+            result.pop(key, None)
+        else:
+            result[key] = merge_core(result.get(key), value)
+    return result

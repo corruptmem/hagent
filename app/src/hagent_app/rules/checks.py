@@ -148,6 +148,26 @@ def check_model_action(ctx: ToolContext, action: ModelAction) -> None:
             )
 
 
+async def check_handler_sub_agent(ctx: ToolContext, env: ToolEnv, spec: Any) -> None:
+    """Check that a sub-agent handler names a live sub-agent of the agent.
+
+    ``spec`` is a spec that ``check_rule_spec`` returned. Raise
+    ``ScopeDeniedError`` with ``not_a_sub_agent`` (task-51.5). The rule stage
+    checks it again at each run.
+    """
+    action = spec.get("action") if isinstance(spec, dict) else None
+    if not isinstance(action, dict) or action.get("type") != "sub_agent":
+        return
+    ref = action.get("sub_agent")
+    if env.sub_agents is None:
+        raise ScopeDeniedError("not_a_sub_agent", "the sub-agents are not available")
+    children = await env.sub_agents.children(ctx.agent.id)
+    if not any(ref in {a.id, a.name} for a in children):
+        raise ScopeDeniedError(
+            "not_a_sub_agent", f"{ref!r} is not a live sub-agent of this agent"
+        )
+
+
 async def check_handler_skills(ctx: ToolContext, env: ToolEnv, spec: Any) -> None:
     """Check that each skill of a model-call handler resolves for the agent.
 

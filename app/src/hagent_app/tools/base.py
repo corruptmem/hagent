@@ -36,6 +36,7 @@ if TYPE_CHECKING:
         ModelCaller,
         PipelineStore,
         SkillAccess,
+        SubAgentAccess,
     )
     from hagent_app.workspace.files import AgentWorkspace
 
@@ -148,6 +149,11 @@ class ToolEnv:
     library (design section 13.7): the ``skill`` tools and the fallback
     skills of the prompt read it. ``models`` sends the model calls of the
     ``self.ask_model`` and ``self.decide`` tools (ADR 2026-11-22).
+    ``sub_agents`` serves the sub-agent tools (task-51.5): the second
+    deliberate path to a definition writer. Only
+    ``tools/sub_agent_tools.py`` uses it (a test checks the source), and it
+    acts only on the sub-agents of the invocation agent, inside the bounds
+    of its core.
     """
 
     ha: HAClient
@@ -165,6 +171,7 @@ class ToolEnv:
     sandbox: SandboxSource | None = None
     skills: SkillAccess | None = None
     models: ModelCaller | None = None
+    sub_agents: SubAgentAccess | None = None
 
 
 @dataclass(frozen=True, slots=True)

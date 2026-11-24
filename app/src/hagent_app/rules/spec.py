@@ -11,12 +11,13 @@ Spec parts:
 - ``context``: data that the runtime collects before the action runs
   (design section 10.5). Each item has a name. Templates read it as
   ``context.<name>``.
-- ``action``: a ``template``, ``decision``, ``python`` or ``model`` action.
+- ``action``: a ``template``, ``decision``, ``python``, ``model`` or
+  ``sub_agent`` action.
   The action type sets the **handler type** (ADR 2026-11-22,
   ``handler_type``): ``template`` and ``python`` make a rule handler,
   ``decision`` a decision-model handler, and ``model`` a model-call
-  handler. Every handler type has the same versions, states, backtests
-  and shadow runs.
+  handler, and ``sub_agent`` a sub-agent handler (task-51.5). Every
+  handler type has the same versions, states, backtests and shadow runs.
 - ``result``: a template that builds the final result. It can render
   ``decline``. Without it, the result is the action output.
 - ``writes``: service calls on output entities, with data templates.
@@ -306,12 +307,41 @@ class ModelAction(_Spec):
         return self
 
 
+SubAgentRef = Annotated[str, StringConstraints(min_length=1, max_length=64)]
+
+
+class SubAgentAction(_Spec):
+    """A call to a sub-agent (task-51.5).
+
+    This is the action of a **sub-agent handler** (ADR 2026-11-22). The
+    handler sends one invocation with the source ``parent`` to the
+    sub-agent and waits for its result.
+
+    - ``sub_agent`` names a live sub-agent of the agent, by ID or name.
+    - ``text`` is a template. Its output is the text of the invocation.
+    - ``include`` selects the invocation values that go as data
+      (``inputs``, ``data`` and ``context``).
+    - ``timeout_seconds`` limits the wait. At the limit, the app cancels
+      the sub-agent invocation and the handler fails.
+
+    A result with the status ``ok`` answers. Any other status (``fallback``,
+    ``error``, ``cancelled``) fails the handler, so the invocation passes
+    to the next handler and at the end to the fallback.
+    """
+
+    type: Literal["sub_agent"]
+    sub_agent: SubAgentRef
+    text: Template | None = None
+    include: Include = Include()
+    timeout_seconds: Annotated[int, Field(ge=5, le=1800)] = 120
+
+
 Action = Annotated[
-    TemplateAction | DecisionAction | PythonAction | ModelAction,
+    TemplateAction | DecisionAction | PythonAction | ModelAction | SubAgentAction,
     Field(discriminator="type"),
 ]
 
-type HandlerType = Literal["rule", "decision", "model"]
+type HandlerType = Literal["rule", "decision", "model", "sub_agent"]
 
 
 def handler_type(action: Any) -> HandlerType:
@@ -320,6 +350,8 @@ def handler_type(action: Any) -> HandlerType:
         return "decision"
     if isinstance(action, ModelAction):
         return "model"
+    if isinstance(action, SubAgentAction):
+        return "sub_agent"
     return "rule"
 
 
@@ -331,6 +363,8 @@ def handler_type_of(raw: Any) -> HandlerType:
         return "decision"
     if kind == "model":
         return "model"
+    if kind == "sub_agent":
+        return "sub_agent"
     return "rule"
 
 
@@ -401,6 +435,8 @@ class RuleSpec(_Spec):
         found = [("match", self.match)]
         if isinstance(self.action, TemplateAction):
             found.append(("action.template", self.action.template))
+        if isinstance(self.action, SubAgentAction) and self.action.text is not None:
+            found.append(("action.text", self.action.text))
         if self.result is not None:
             found.append(("result", self.result))
         for i, write in enumerate(self.writes):

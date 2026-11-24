@@ -1,9 +1,13 @@
-"""Only the manage change tools reach a definition writer (design section 7).
+"""Only two deliberate paths lead from a tool to a definition writer.
 
 Task-7 AC #4 kept every tool away from a definition writer. Task-31.2 adds
 one deliberate path: ``ToolEnv.manage_writer``, used only by the change
 tools in ``tools/manage_change.py``. The executor refuses those tools for a
-definition without the ``manage`` group. The checks below cover the rest.
+definition without the ``manage`` group. Task-51.5 adds the second:
+``ToolEnv.sub_agents`` (``SubAgentService``), used only by the sub-agent
+tools in ``tools/sub_agent_tools.py``. It writes only the cores of the
+sub-agents of the invocation agent, and the agents store refuses a core
+that passes the core of an ancestor. The checks below cover the rest.
 
 ``AgentReader`` holds the database, and ``Database.run`` can run any SQL, so
 an object walk alone proves little. These tests prove two things:
@@ -37,6 +41,7 @@ from hagent_app.config import Config
 from hagent_app.ha import HAClient
 from hagent_app.http import ChangeEvents
 from hagent_app.storage import Database
+from hagent_app.subagents.service import SubAgentService
 from hagent_app.tools import ToolsComponent
 from helpers.fake_ha import FakeHA
 from helpers.tools import Harness, harness
@@ -85,6 +90,21 @@ def test_only_the_change_tools_use_the_manage_writer() -> None:
             if isinstance(node, ast.Attribute) and node.attr == "manage_writer":
                 users.append(path.name)
             if isinstance(node, ast.Name) and node.id == "manage_writer":
+                users.append(path.name)
+    assert users == []
+
+
+def test_only_the_sub_agent_tools_use_the_sub_agent_service() -> None:
+    users = []
+    for path in sorted(TOOLS_DIR.glob("*.py")):
+        if path.name in {"sub_agent_tools.py", "base.py", "component.py"}:
+            # base.py declares the field; component.py passes it to the env.
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and node.attr == "sub_agents":
+                users.append(path.name)
+            if isinstance(node, ast.Name) and node.id == "sub_agents":
                 users.append(path.name)
     assert users == []
 
@@ -154,7 +174,9 @@ async def h(tmp_path: Path) -> AsyncIterator[Harness]:
 async def test_executor_reaches_no_agent_service(h: Harness) -> None:
     # The harness holds an AgentService, so one exists in this process.
     assert isinstance(h.agents, AgentService)
-    assert _path_to(h.executor, AgentService) == []
+    # The one path is the sub-agent service (task-51.5).
+    assert _path_to(h.executor, AgentService, (SubAgentService,)) == []
+    assert _path_to(h.executor, AgentService) != []
 
 
 async def test_walk_finds_a_planted_writer(h: Harness) -> None:
@@ -176,8 +198,9 @@ async def test_wired_tools_reach_a_writer_only_through_the_manage_writer(
     """The walk covers the tools component that the app wires (review N1).
 
     Each field of the wired tool env, and the scope monitor, reaches no
-    ``AgentService`` unless the path passes ``ManageWriterComponent``: the
-    one allowed path, which only the manage change tools use.
+    ``AgentService`` unless the path passes ``ManageWriterComponent`` or
+    ``SubAgentService``: the two allowed paths, which only the manage change
+    tools and the sub-agent tools use.
     """
     from hagent_app.app import default_components  # noqa: PLC0415
     from hagent_app.manage import ManageWriterComponent  # noqa: PLC0415
@@ -191,9 +214,9 @@ async def test_wired_tools_reach_a_writer_only_through_the_manage_writer(
     try:
         tools = next(c for c in components if isinstance(c, ToolsComponent))
         env = tools.executor().env
-        allowed = (ManageWriterComponent,)
+        allowed = (ManageWriterComponent, SubAgentService)
         for item in dataclasses.fields(env):
-            if item.name == "manage_writer":
+            if item.name in {"manage_writer", "sub_agents"}:
                 continue
             value = getattr(env, item.name)
             path = _path_to(value, AgentService, allowed)
@@ -206,5 +229,7 @@ async def test_wired_tools_reach_a_writer_only_through_the_manage_writer(
         path = _path_to(env.manage_writer, AgentService)
         assert path[0] == "ManageWriterComponent"
         assert path[-1] == "AgentService"
+        assert isinstance(env.sub_agents, SubAgentService)
+        assert _path_to(env.sub_agents, AgentService)[-1] == "AgentService"
     finally:
         await app.stop()

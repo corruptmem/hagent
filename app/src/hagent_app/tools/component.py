@@ -27,6 +27,7 @@ from hagent_app.tools.stores import (
     ModelCaller,
     PipelineStore,
     SkillAccess,
+    SubAgentAccess,
 )
 
 if TYPE_CHECKING:
@@ -71,6 +72,8 @@ class ToolsComponent:
         self.skills: SkillAccess | None = None
         # The model calls of self.ask_model and self.decide (task-51.3).
         self.models: ModelCaller | None = None
+        # The sub-agents of the invocation agent (task-51.5).
+        self.sub_agents: SubAgentAccess | None = None
         self.registry: HARegistry | None = None
         # The narrow view of the registry for other components.
         self.registry_handle = RegistryHandle()
@@ -114,6 +117,7 @@ class ToolsComponent:
             sandbox=self.sandbox,
             skills=self.skills,
             models=self.models,
+            sub_agents=self.sub_agents,
         )
         self._executor = ToolExecutor(env, self.audit, approval=self.approval)
         await self.registry.start()

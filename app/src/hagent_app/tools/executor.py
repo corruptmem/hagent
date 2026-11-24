@@ -64,6 +64,7 @@ from hagent_app.tools.scope import ScopeDeniedError
 from hagent_app.tools.skill_tools import SKILL_TOOLS
 from hagent_app.tools.store_tools import STORE_TOOLS
 from hagent_app.tools.stores import StoreError
+from hagent_app.tools.sub_agent_tools import SUB_AGENT_TOOLS
 from hagent_app.tools.workspace_tools import WORKSPACE_TOOLS
 
 _LOG = logging.getLogger(__name__)
@@ -78,6 +79,7 @@ ALL_TOOLS: tuple[Tool, ...] = (
     HA_TOOLS
     + STORE_TOOLS
     + PIPELINE_TOOLS
+    + SUB_AGENT_TOOLS
     + WORKSPACE_TOOLS
     + SANDBOX_TOOLS
     + MANAGE_TOOLS

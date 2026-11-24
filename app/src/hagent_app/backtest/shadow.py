@@ -73,6 +73,7 @@ from hagent_app.rules.spec import (
     ModelAction,
     PythonAction,
     RuleSpec,
+    SubAgentAction,
     TrialSpec,
 )
 from hagent_app.rules.store import MAX_SHADOW_RULES, ActiveRule
@@ -164,6 +165,9 @@ class ShadowRunner:
             try:
                 spec = RuleSpec.model_validate(rule.spec)
             except ValidationError:
+                continue
+            if isinstance(spec.action, SubAgentAction):
+                # A sub-agent call has effects of its own (task-51.5).
                 continue
             if isinstance(spec.action, ModelAction) and self._sample() >= _rate(spec):
                 # A model-call handler runs in shadow on a sample only: each

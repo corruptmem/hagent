@@ -40,7 +40,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, Protocol
 
 from pydantic import ValidationError
 
@@ -63,6 +63,7 @@ from hagent_app.providers.decisions import (
     YesNoQuestion,
 )
 from hagent_app.router import store as invocations
+from hagent_app.router.models import InvocationResult
 from hagent_app.router.retry import RetryPolicy, retryable
 from hagent_app.router.rules import (
     NO_RULE_MATCHED,
@@ -83,6 +84,7 @@ from hagent_app.rules.spec import (
     PythonAction,
     RuleSpec,
     ScoreSpec,
+    SubAgentAction,
     TemplateAction,
     YesNoSpec,
     handler_type,
@@ -103,6 +105,7 @@ from hagent_app.tools.base import StateView, ToolContext
 from hagent_app.tools.executor import ToolExecutor
 from hagent_app.tools.registry import RegistrySnapshot, RegistryUnavailableError
 from hagent_app.tools.scope import ResolvedScope, ScopeDeniedError, agent_scope
+from hagent_app.tools.stores import StoreError
 
 _LOG = logging.getLogger(__name__)
 
@@ -245,6 +248,32 @@ class _Trace:
     """What one handler run leaves for the chain step."""
 
     turn_id: str | None = None
+    # The sub-agent invocation of a sub-agent handler (task-51.5).
+    invocation_id: str | None = None
+
+
+class SubAgentRunner(Protocol):
+    """Runs the invocation of a sub-agent handler (``SubAgentService``)."""
+
+    async def call(  # noqa: PLR0913 - one call, described by its parts
+        self,
+        parent: Agent,
+        ref: str,
+        *,
+        text: str | None,
+        data: Mapping[str, Any],
+        parent_invocation: str | None,
+        timeout_seconds: float,
+        guard: InvocationGuard | None,
+    ) -> InvocationResult:
+        """Run one invocation of a live sub-agent of ``parent``. Raise
+        ``StoreError`` (a ``SubAgentError``)."""
+        ...
+
+    async def ha_writes(self, invocation_id: str) -> list[str]:
+        """The HA write tools that the invocation and its sub-agent
+        invocations called."""
+        ...
 
 
 class PartialWriteError(RuleFailure):
@@ -313,6 +342,8 @@ class RuleEngine:
         self._monotonic = monotonic
         self._max_cache = cache_entries
         self._cache: OrderedDict[str, tuple[float, Any]] = OrderedDict()
+        # Runs the sub-agent handlers (task-51.5). Set by the app.
+        self.sub_agents: SubAgentRunner | None = None
         self.context = ContextCollector(db, max_entries=cache_entries, clock=monotonic)
 
     async def try_rules(self, request: RuleRequest) -> RuleOutcome:
@@ -403,6 +434,7 @@ class RuleEngine:
         cost: int = 0,
         kind: HandlerType = "rule",
         turn_id: str | None = None,
+        invocation_id: str | None = None,
     ) -> RuleOutcome:
         _LOG.info("rule %s v%d failed: %s", rule.id, rule.version, error)
         await self._store.record(
@@ -416,10 +448,15 @@ class RuleEngine:
             detail=error,
             handler_type=kind,
             turn_id=turn_id,
+            invocation_id=invocation_id,
         )
 
     async def _cost(self, invocation_id: str) -> int:
-        return await self._db.run(lambda c: invocations.cost_pusd(c, invocation_id))
+        # The cost of the sub-agent invocations of a sub-agent handler
+        # counts toward the handler (task-51.5).
+        return await self._db.run(
+            lambda c: invocations.tree_cost_pusd(c, invocation_id)
+        )
 
     async def _run(self, rule: ActiveRule, spec: RuleSpec, run: _Run) -> RuleOutcome:
         request = run.request
@@ -450,6 +487,7 @@ class RuleEngine:
                 detail=str(err),
                 handler_type=kind,
                 turn_id=run.trace.turn_id,
+                invocation_id=run.trace.invocation_id,
             )
         except (RuleFailure, TemplateError, ScopeDeniedError, ModelCallError) as err:
             cost = await self._cost(request.invocation_id) - before
@@ -461,6 +499,7 @@ class RuleEngine:
                 cost=cost,
                 kind=kind,
                 turn_id=run.trace.turn_id,
+                invocation_id=run.trace.invocation_id,
             )
             if isinstance(err, PartialWriteError):
                 return replace(failed, stop=True)
@@ -476,6 +515,7 @@ class RuleEngine:
                 cost=cost,
                 kind=kind,
                 turn_id=run.trace.turn_id,
+                invocation_id=run.trace.invocation_id,
             )
         cost = await self._cost(request.invocation_id) - before
         await self._store.record(
@@ -495,6 +535,7 @@ class RuleEngine:
             rule_version=rule.version,
             handler_type=kind,
             turn_id=run.trace.turn_id,
+            invocation_id=run.trace.invocation_id,
         )
 
     # ------------------------------------------------------------- one rule
@@ -643,11 +684,60 @@ class RuleEngine:
                 raise _Declined(msg) from err
         if isinstance(spec.action, ModelAction):
             return await self._model_call(spec.action, run, variables)
+        if isinstance(spec.action, SubAgentAction):
+            return await self._sub_agent_call(spec.action, run, variables)
         answers = await self._decide(
             request.agent, run.settings, spec.action, variables
         )
         variables["answers"] = answers
         return answers
+
+    async def _sub_agent_call(
+        self, action: SubAgentAction, run: _Run, variables: Mapping[str, Any]
+    ) -> Any:
+        """Run a sub-agent handler (task-51.5). Raise ``RuleFailure``.
+
+        The sub-agent invocation gets the live guard of this invocation, so
+        its handler model calls count toward this invocation and pass the
+        guardrails of this agent. A status other than ``ok`` fails the
+        handler. When the sub-agent made HA writes before it failed, the
+        chain stops (``PartialWriteError``).
+        """
+        runner = self.sub_agents
+        if runner is None:
+            msg = "the sub-agents are not available"
+            raise RuleFailure(msg)
+        request = run.request
+        text = None
+        if action.text is not None:
+            text = await run.engine.render(action.text, variables)
+        values = decision_values(
+            action.include, variables["inputs"], variables["data"], variables["context"]
+        )
+        try:
+            result = await runner.call(
+                request.agent,
+                action.sub_agent,
+                text=text,
+                data=_json_value(values),
+                parent_invocation=request.invocation_id,
+                timeout_seconds=float(action.timeout_seconds),
+                guard=_own_guard(request.agent.id),
+            )
+        except StoreError as err:
+            msg = f"sub-agent {action.sub_agent}: {err.code}: {err.message}"
+            raise RuleFailure(msg) from err
+        run.trace.invocation_id = result.invocation_id
+        if result.status == "ok":
+            return result.result
+        reason = result.fallback_reason or result.error_code or result.status
+        msg = f"sub-agent {action.sub_agent}: {result.status} ({reason})"
+        if result.error:
+            msg += f": {result.error}"
+        written = await runner.ha_writes(result.invocation_id)
+        if written:
+            raise PartialWriteError(written, msg)
+        raise RuleFailure(msg)
 
     async def _model_call(
         self, action: ModelAction, run: _Run, variables: Mapping[str, Any]
@@ -800,6 +890,7 @@ def _step(outcome: RuleOutcome) -> HandlerStep:
         outcome.detail,
         type=outcome.handler_type,
         turn_id=outcome.turn_id,
+        invocation_id=outcome.invocation_id,
     )
 
 

@@ -327,6 +327,62 @@ class ModelCaller(Protocol):
         ...
 
 
+class SubAgentAccess(Protocol):
+    """The sub-agents of a parent agent, for the sub-agent tools (task-51.5).
+
+    ``subagents/service.py`` (``SubAgentService``) implements it. It is the
+    second path from a tool to a definition writer, next to the manage
+    writer: only ``tools/sub_agent_tools.py`` uses it, and each method acts
+    on the live sub-agents of ``parent`` only. ``children`` and
+    ``invocation_agent`` are reads of the agent tree for the scope check
+    in ``authorize``. The other methods act; a tool calls them only in
+    ``run``. A ``SubAgentError`` has a stable ``code``.
+    """
+
+    async def children(self, parent_id: str) -> list[Any]:
+        """The live sub-agents of the parent (``Agent``)."""
+        ...
+
+    async def invocation_agent(self, invocation_id: str) -> str | None:
+        """The agent ID of an invocation, or ``None``."""
+        ...
+
+    async def create(self, parent: Any, definition: Any) -> Any:
+        """Create a sub-agent. Return the ``Agent``."""
+        ...
+
+    async def update(
+        self, parent: Any, child: Any, definition: Any, enabled: bool | None
+    ) -> Any:
+        """Change a sub-agent. Return the ``Agent``."""
+        ...
+
+    async def delete(self, parent: Any, child: Any, private_store: str) -> list[str]:
+        """Delete a sub-agent and its sub-agents."""
+        ...
+
+    async def message(  # noqa: PLR0913 - one message, described by its parts
+        self,
+        parent: Any,
+        child: Any,
+        *,
+        text: str | None,
+        data: Mapping[str, Any],
+        parent_invocation: str | None,
+        wait_seconds: float | None,
+    ) -> dict[str, Any]:
+        """Send one message to a sub-agent."""
+        ...
+
+    async def result(self, parent: Any, invocation_id: str) -> dict[str, Any]:
+        """The result of an invocation of a sub-agent."""
+        ...
+
+    async def trace(self, parent: Any, invocation_id: str) -> dict[str, Any]:
+        """The trace of an invocation of a sub-agent."""
+        ...
+
+
 class SkillAccess(Protocol):
     """The skill library as the skill tools and the prompt use it (task-51.2).
 

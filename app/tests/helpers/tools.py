@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import uuid
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -16,6 +17,7 @@ from hagent_app.agents.store import get_agent
 from hagent_app.ha import HAClient, StateCache
 from hagent_app.http import ChangeEvents
 from hagent_app.pipeline import store as pipeline_store
+from hagent_app.router.models import InvocationRequest, InvocationResult
 from hagent_app.sandbox.service import (
     EffectiveLimits,
     Sandbox,
@@ -24,6 +26,7 @@ from hagent_app.sandbox.service import (
 )
 from hagent_app.skills.service import SkillLibrary
 from hagent_app.storage import Database, transaction
+from hagent_app.subagents.service import SubAgentService
 from hagent_app.tools import AuditLog, HARegistry, ToolContext, ToolExecutor, ToolResult
 from hagent_app.tools.base import Prepared, ToolEnv
 from hagent_app.tools.manage import ManageReader
@@ -388,6 +391,112 @@ class SpySkills:
         )
 
 
+class _DoneHandle:
+    """A submitted invocation that already ended."""
+
+    def __init__(self, result: InvocationResult) -> None:
+        self.invocation_id = result.invocation_id
+        self._result = result
+
+    def done(self) -> bool:
+        return True
+
+    async def result(self) -> InvocationResult:
+        return self._result
+
+
+class FakeSubRouter:
+    """A router for the sub-agent service: each invocation answers at once.
+
+    ``answer`` builds the result of a request. ``rows`` holds invocation
+    rows for ``get``; each submit adds one.
+    """
+
+    def __init__(self) -> None:
+        self.submitted: list[tuple[InvocationRequest, Any]] = []
+        self.cancelled: list[str] = []
+        self.rows: dict[str, dict[str, Any]] = {}
+        self.answer: Any = lambda request: {"echo": request.text}
+
+    async def submit(
+        self, request: InvocationRequest, *, parent_guard: Any = None
+    ) -> _DoneHandle:
+        self.submitted.append((request, parent_guard))
+        invocation_id = uuid.uuid4().hex
+        result = InvocationResult(
+            invocation_id,
+            request.agent_id,
+            "ok",
+            path="agent_turn",
+            result=self.answer(request),
+        )
+        self.rows[invocation_id] = {
+            "id": invocation_id,
+            "agent_id": request.agent_id,
+            "source": request.source,
+            "status": "ok",
+            "path": "agent_turn",
+            "result": result.result,
+            "request": json.loads(request.to_json()),
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "finished_at": "2026-01-01T00:00:01+00:00",
+            "handler_chain": [],
+            "cost_pusd": 0,
+        }
+        return _DoneHandle(result)
+
+    async def cancel(self, invocation_id: str) -> bool:
+        self.cancelled.append(invocation_id)
+        return True
+
+    async def get(self, invocation_id: str) -> dict[str, Any] | None:
+        return self.rows.get(invocation_id)
+
+
+class SpySubAgents:
+    """The real sub-agent service, with a record of each acting call.
+
+    ``children`` and ``invocation_agent`` are the reads of the scope check
+    in ``authorize``; they are not recorded. Every other call is.
+    """
+
+    def __init__(self, service: SubAgentService) -> None:
+        self.service = service
+        self.calls: list[tuple[Any, ...]] = []
+
+    async def children(self, parent_id: str) -> list[Any]:
+        return await self.service.children(parent_id)
+
+    async def invocation_agent(self, invocation_id: str) -> str | None:
+        return await self.service.invocation_agent(invocation_id)
+
+    async def create(self, parent: Any, definition: Any) -> Any:
+        self.calls.append(("sub_create", parent.id, definition.name))
+        return await self.service.create(parent, definition)
+
+    async def update(
+        self, parent: Any, child: Any, definition: Any, enabled: bool | None
+    ) -> Any:
+        self.calls.append(("sub_update", parent.id, child.id))
+        return await self.service.update(parent, child, definition, enabled)
+
+    async def delete(self, parent: Any, child: Any, private_store: str) -> list[str]:
+        self.calls.append(("sub_delete", parent.id, child.id))
+        return await self.service.delete(parent, child, private_store)
+
+    async def message(self, parent: Any, child: Any, **options: Any) -> dict[str, Any]:
+        self.calls.append(("sub_message", parent.id, child.id))
+        return await self.service.message(parent, child, **options)
+
+    async def result(self, parent: Any, invocation_id: str) -> dict[str, Any]:
+        self.calls.append(("sub_result", parent.id, invocation_id))
+        return await self.service.result(parent, invocation_id)
+
+    async def trace(self, parent: Any, invocation_id: str) -> dict[str, Any]:
+        self.calls.append(("sub_trace", parent.id, invocation_id))
+        return await self.service.trace(parent, invocation_id)
+
+
 class RecordingGate:
     """An approval gate that answers with a fixed value."""
 
@@ -458,6 +567,8 @@ class Harness:
     pipeline: FakePipeline = field(default_factory=FakePipeline)
     skills: SpySkills | None = None
     models: FakeModels = field(default_factory=FakeModels)
+    sub_agents: SpySubAgents | None = None
+    sub_router: FakeSubRouter | None = None
 
     def workspace_files(self) -> list[str]:
         """Every file and link below the workspaces folder (all agents)."""
@@ -509,6 +620,12 @@ class Harness:
             + self.pipeline.calls
             + (self.skills.calls if self.skills is not None else [])
             + self.models.calls
+            + (self.sub_agents.calls if self.sub_agents is not None else [])
+            + (
+                [("sub_submit", r.agent_id) for r, _ in self.sub_router.submitted]
+                if self.sub_router is not None
+                else []
+            )
         )
 
     def reset(self) -> None:
@@ -523,6 +640,10 @@ class Harness:
         if self.skills is not None:
             self.skills.calls.clear()
         self.models.calls.clear()
+        if self.sub_agents is not None:
+            self.sub_agents.calls.clear()
+        if self.sub_router is not None:
+            self.sub_router.submitted.clear()
 
 
 async def set_decision_model(
@@ -569,6 +690,12 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
             workspaces = Workspaces(tmp_path / "workspaces", lambda: 1)
             skills = SpySkills(SkillLibrary(db))
             models = FakeModels()
+            agents = AgentService(db, ChangeEvents())
+            sub_service = SubAgentService()
+            sub_service.bind(db, agents)
+            sub_router = FakeSubRouter()
+            sub_service.router = sub_router
+            sub_agents = SpySubAgents(sub_service)
             env = ToolEnv(
                 ha=client,
                 states=states,
@@ -582,6 +709,7 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
                 sandbox=sandbox,
                 skills=skills,
                 models=models,
+                sub_agents=sub_agents,
             )
             audit = AuditLog(db)
             executor = ToolExecutor(env, audit, **executor_options)
@@ -591,7 +719,7 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
                 states,
                 registry,
                 db,
-                AgentService(db, ChangeEvents()),
+                agents,
                 audit,
                 executor,
                 knowledge,
@@ -603,6 +731,8 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
                 pipeline,
                 skills,
                 models,
+                sub_agents,
+                sub_router,
             )
         finally:
             await registry.stop()

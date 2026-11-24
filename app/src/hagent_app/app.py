@@ -99,6 +99,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     from hagent_app.skills.component import (  # noqa: PLC0415 - import cycle
         SkillsComponent,
     )
+    from hagent_app.subagents import (  # noqa: PLC0415 - import cycle
+        SubAgentsComponent,
+    )
     from hagent_app.turns import TurnsComponent  # noqa: PLC0415 - import cycle
     from hagent_app.turns.component import (  # noqa: PLC0415 - import cycle
         provider_chat_model,
@@ -157,6 +160,12 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     skills = SkillsComponent(http.events)
     tools.skills = skills.access
     http.add_routes(skills.routes())
+    # Sub-agents (task-51.5): the sub-agent tools, the sub-agent handler and
+    # the skill lineage use the service. A sub-agent sees the agent-written
+    # skills of its ancestors.
+    sub_agents = SubAgentsComponent(agents)
+    tools.sub_agents = sub_agents.service
+    skills.lineage = sub_agents.service.lineage
     # The reference store and the admin agent (task-31.3). It starts after
     # the agents and knowledge components, and before the router.
     builtin = BuiltinComponent(agents, knowledge)
@@ -195,6 +204,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     http.add_routes(backtest.routes())
     turns.history.rules = rules.store
     router = RouterComponent(turns, tools=tools, rules=backtest, models=models)
+    sub_agents.service.router = router
+    sub_agents.service.history = turns.history
+    rules.sub_agents = sub_agents.service
     router.prompt_settings = settings.prompt_text
     # The checker holds only the cache table, not the agents component.
     router.definition_check = agents.definition_check
@@ -288,6 +300,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         rules,
         backtest,
         router,
+        sub_agents,
         scheduler,
         pipeline,
         guardrails,

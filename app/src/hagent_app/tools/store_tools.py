@@ -785,13 +785,18 @@ SPEC_CHECKS: dict[StateKind, SpecCheck] = {
 async def check_spec_skills(
     ctx: ToolContext, env: ToolEnv, kind: StateKind, spec: dict[str, Any]
 ) -> None:
-    """Check the skill references of a model-call handler (async part)."""
+    """Check the skill references of a model-call handler and the target of
+    a sub-agent handler (async part)."""
     if kind != "rule":
         return
     # Imported here: the rules package imports the tools (import cycle).
-    from hagent_app.rules.checks import check_handler_skills  # noqa: PLC0415
+    from hagent_app.rules.checks import (  # noqa: PLC0415
+        check_handler_skills,
+        check_handler_sub_agent,
+    )
 
     await check_handler_skills(ctx, env, spec)
+    await check_handler_sub_agent(ctx, env, spec)
 
 
 def _require_supported(kind: StateKind) -> SpecCheck:

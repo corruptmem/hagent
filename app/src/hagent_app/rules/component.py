@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from hagent_app.pipeline.models import ModelAccess
 from hagent_app.router.retry import RetryPolicy
 from hagent_app.rules.config import RulesConfig
-from hagent_app.rules.stage import RuleEngine
+from hagent_app.rules.stage import RuleEngine, SubAgentRunner
 from hagent_app.rules.store import AgentStateStores, RuleStore
 from hagent_app.rules.templates import TemplateClock
 
@@ -57,6 +57,8 @@ class RulesComponent:
         # ``default_components`` sets its model factory, decision client,
         # turn history and skill library.
         self.models = ModelAccess()
+        # Runs the sub-agent handlers (task-51.5): ``SubAgentService``.
+        self.sub_agents: SubAgentRunner | None = None
         self._engine: RuleEngine | None = None
         self._clock = TemplateClock()
         self._ctx: AppContext | None = None
@@ -97,6 +99,7 @@ class RulesComponent:
             cache_entries=config.cache_entries,
             models=self.models,
         )
+        self._engine.sub_agents = self.sub_agents
         ctx.ha.add_connect_listener(self._load_time_zone)
         if ctx.ha.connected:
             await self._load_time_zone()

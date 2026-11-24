@@ -45,9 +45,11 @@ class HandlerStep:
     """One handler in the chain of one invocation.
 
     ``handler_id`` is the ID of the handler record (the rule ID).
-    ``type`` is the handler type: ``rule``, ``decision`` or ``model``.
-    ``reason`` is the decline reason or the error. ``turn_id`` names the
-    turn row of a model-call handler run, for the trace.
+    ``type`` is the handler type: ``rule``, ``decision``, ``model`` or
+    ``sub_agent``. ``reason`` is the decline reason or the error.
+    ``turn_id`` names the turn row of a model-call handler run, and
+    ``invocation_id`` the invocation of a sub-agent handler run, for the
+    trace.
     """
 
     handler_id: str
@@ -56,6 +58,7 @@ class HandlerStep:
     reason: str | None = None
     type: str = "rule"
     turn_id: str | None = None
+    invocation_id: str | None = None
 
     def to_data(self) -> dict[str, Any]:
         """The JSON-compatible data."""
@@ -69,6 +72,8 @@ class HandlerStep:
             data["reason"] = self.reason[:2000]
         if self.turn_id is not None:
             data["turn_id"] = self.turn_id
+        if self.invocation_id is not None:
+            data["invocation_id"] = self.invocation_id
         return data
 
 
@@ -104,6 +109,8 @@ class RuleOutcome:
     handler_type: str = "rule"
     turn_id: str | None = None
     stop: bool = False
+    # The invocation of a sub-agent handler run (task-51.5).
+    invocation_id: str | None = None
 
 
 NO_RULE_MATCHED = RuleOutcome(answered=False, reason="no_rule_matched")

@@ -57,7 +57,13 @@ from hagent_app.providers.meter import current_invocation
 from hagent_app.providers.prices import from_pusd
 from hagent_app.router import store as invocations
 from hagent_app.router.models import NO_RULE_SOURCES, InvocationRequest
-from hagent_app.rules.spec import DecisionAction, ModelAction, PythonAction, RuleSpec
+from hagent_app.rules.spec import (
+    DecisionAction,
+    ModelAction,
+    PythonAction,
+    RuleSpec,
+    SubAgentAction,
+)
 from hagent_app.settings.model import (
     DEFAULT_RULE_BACKTEST_CASES,
     DEFAULT_RULE_BACKTEST_SECONDS,
@@ -268,6 +274,11 @@ class Backtester:
         except ValidationError as err:
             msg = f"the rule version is not valid: {err.error_count()} errors"
             raise BacktestError("invalid_rule", msg) from err
+        if isinstance(spec.action, SubAgentAction):
+            # A sub-agent call has effects of its own and no record to
+            # replay (task-51.5).
+            msg = "a sub-agent handler cannot run in a backtest"
+            raise BacktestError("not_supported", msg)
         config = self.config
         days = min(max(options.days or config.default_days, 1), config.max_days)
         seconds: float | None = None
