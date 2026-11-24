@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.4.6
+
+- Coalescing. In `queued` mode, waiting `event` and `schedule`
+  invocations of one agent with the same subscription or schedule merge
+  into one invocation, so a burst of events costs one call and no longer
+  fills the queue. The merged input lists the changes in order and the
+  latest state of each entity. Merged invocations end as `coalesced`, at no
+  cost, with a link to the invocation that answered them. Settings:
+  `concurrency.coalesce` (default on), `concurrency.coalesce_sources` and
+  `concurrency.coalesce_max_changes` (default 100). Migration 1360 rebuilds
+  the invocations table to add the status.
+- Forks. The new `self.fork` tool, and `fork: true` on a model-call
+  handler, run work in a forked turn outside the agent's queue. A fork
+  starts from a snapshot of the main conversation, uses the agent's own
+  core and budget, and keeps its own history: the main history gets only a
+  short marker, and memory search and the chat still find the fork. At
+  most 2 forks per agent run at once (`router.max_forks_per_agent`).
+
 ## 0.4.5
 
 - Peer messages. An agent can send a short text message to another top-
