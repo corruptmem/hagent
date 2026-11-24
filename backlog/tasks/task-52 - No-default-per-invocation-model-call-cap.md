@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-24 10:37'
-updated_date: '2026-11-24 11:22'
+updated_date: '2026-11-24 12:09'
 labels:
   - feature
 dependencies: []
@@ -45,6 +45,8 @@ The migration also changes old versions, so a restore of an old version does not
 Not covered: an approval request that already holds a proposed definition with 10 keeps 10 when a person approves it later.
 Evidence: test_guardrails.py::test_no_model_call_limit_is_the_default_and_the_budget_still_applies (201 calls pass with null; the allowlist, the price limit and a zero budget still refuse before the provider); test_agent_definition.py (default None, 200 valid, 201 and -1 invalid); test_migration_1350.py (database at 1330 with 1300-shaped, app-written 10, hand-set 100 and 0, built-in 10 and 30 rows); AgentEditor.test.tsx (empty field shows 'No limit', 100 is saved, clearing saves null).
 Checks after git merge impl2: ruff check and format, mypy (278 files), integration mypy and tests (10 passed), npm run check (342 tests), app pytest in five foreground batches (400+532+299+574+458 passed, 4 skipped; the full suite exceeds the 10-minute foreground limit).
+
+Migration 1350 also rewrites historical agent_versions rows (not only the current version), so a restore of an old version does not bring the old cap of 10 back.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
