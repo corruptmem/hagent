@@ -14,7 +14,7 @@ describe("the UI under the Ingress base path", () => {
     const api = fakeApi(undefined, BASE);
     renderApp("/agents", BASE);
     const link = await screen.findByRole("link", { name: "Test agent" });
-    expect(link).toHaveAttribute("href", `${BASE}/agents/${AGENT_ID}`);
+    expect(link).toHaveAttribute("href", `${BASE}/agents/${AGENT_ID}/chat`);
     expect(api.calls[0]?.path).toBe(`${BASE}/api/agents`);
     expect(FakeWebSocket.instances[0]?.url).toMatch(
       new RegExp(`${BASE}/api/events$`),
