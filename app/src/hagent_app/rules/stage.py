@@ -726,6 +726,14 @@ class RuleEngine:
             )
         except StoreError as err:
             msg = f"sub-agent {action.sub_agent}: {err.code}: {err.message}"
+            started = getattr(err, "invocation_id", None)
+            if isinstance(started, str):
+                # A timeout: the app cancelled a sub-agent invocation that
+                # can have written already.
+                run.trace.invocation_id = started
+                written = await runner.ha_writes(started)
+                if written:
+                    raise PartialWriteError(written, msg) from err
             raise RuleFailure(msg) from err
         run.trace.invocation_id = result.invocation_id
         if result.status == "ok":

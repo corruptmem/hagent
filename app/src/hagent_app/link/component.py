@@ -460,6 +460,8 @@ class LinkComponent:
         self._mark(agent_id)
 
     def _on_result(self, result: InvocationResult) -> None:
+        if result.parent_agent_id is not None:
+            self._sub_agents.add(result.agent_id)
         if result.dry_run or result.agent_id in self._sub_agents:
             return
         finished = datetime.now(UTC).isoformat()

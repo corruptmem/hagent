@@ -630,7 +630,8 @@ class Guardrails(_Model):
     - ``max_pipeline_changes_per_day``: the most pipeline versions that the
       agent makes in one day.
     - ``sub_agent_depth``: the nesting depth of sub-agents. 0 means that
-      the agent cannot create sub-agents.
+      the agent cannot create sub-agents. A depth of 1 or more needs
+      ``budget.daily_usd``.
     - ``rollback``: the limits of the automatic pipeline rollback.
 
     The app enforces the limits outside the agent (task-51.4,
@@ -707,6 +708,11 @@ class AgentDefinition(_Model):
         store_ids = [a.store_id for a in self.knowledge]
         if len(set(store_ids)) != len(store_ids):
             msg = "a knowledge store is attached twice"
+            raise ValueError(msg)
+        if self.guardrails.sub_agent_depth >= 1 and self.budget.daily_usd is None:
+            # The spend of sub-agents counts toward this budget (task-51.5):
+            # it must be a value, not the default of the settings.
+            msg = "an agent that can have sub-agents needs its own daily budget"
             raise ValueError(msg)
         skill_names = [s.name for s in self.skills]
         if len(set(skill_names)) != len(skill_names):

@@ -449,7 +449,9 @@ async def test_invoke_errors_pass_the_router_code(env: Env) -> None:
 
 async def test_the_link_hides_sub_agents(env: Env) -> None:
     """Sub-agents get no HA entities and no link commands (task-51.5)."""
-    parent = await env.agent(name="Parent", guardrails__sub_agent_depth=1)
+    parent = await env.agent(
+        name="Parent", guardrails__sub_agent_depth=1, budget__daily_usd=1.0
+    )
     data = child_definition_data(parent.definition, None)
     data["name"] = "Child"
     child = await env.agents.create(
@@ -466,7 +468,9 @@ async def test_the_link_hides_sub_agents(env: Env) -> None:
     assert resp["success"] is False
     assert resp["error"]["code"] == "agent_not_found"
     assert env.turns.calls == []
-    # A result of the sub-agent sends no result event.
+    # A result of the sub-agent sends no result event, also when the link
+    # did not see the sub-agent before (the result names the parent).
+    env.link._sub_agents.clear()
     await env.router.invoke(InvocationRequest(child.id, "parent", text="x"))
     await env.router.invoke(InvocationRequest(parent.id, "invoke", text="y"))
     msg = await receive_type(ws, "result")

@@ -128,7 +128,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "guardrails.sub_agent_depth": {
     label: "Sub-agent depth",
-    help: "How deep the agent can nest sub-agents. 0: the agent cannot create sub-agents. 0 to 3.",
+    help: "How deep the agent can nest sub-agents. 0: the agent cannot create sub-agents. 0 to 3. A depth of 1 or more needs a daily budget: the spend of the sub-agents counts toward it.",
   },
   "models.chat.reasoning_effort": {
     label: "Chat reasoning effort",

@@ -27,9 +27,15 @@ from typing import Any
 
 import pytest
 from hagent_app.agents import AgentService
-from hagent_app.agents.bounds import bound_errors, child_definition_data
+from hagent_app.agents.bounds import (
+    MAX_SUB_AGENTS,
+    bound_errors,
+    child_definition_data,
+    inherit_limits,
+    merge_core,
+)
 from hagent_app.agents.definition import AgentDefinition
-from hagent_app.agents.models import DefinitionInvalidError
+from hagent_app.agents.models import DefinitionInvalidError, SubAgentLimitError
 from hagent_app.agents.service import AgentReader
 from hagent_app.guardrails.runtime import (
     GuardrailError,
@@ -44,6 +50,7 @@ from hagent_app.providers.prices import PriceTable
 from hagent_app.storage import Database
 from helpers.agents import definition
 from helpers.providers_env import ProvidersEnv
+from pydantic import ValidationError
 
 StartEnv = Callable[..., Awaitable[ProvidersEnv]]
 
@@ -73,6 +80,8 @@ def _child(parent: AgentDefinition, **changes: Any) -> AgentDefinition:
         target[last] = value
     return AgentDefinition.model_validate(data, strict=False, by_alias=True)
 
+
+CONTROL_HALL = {"level": "control", "scope": {"entities": ["light.hall"]}}
 
 PARENT = _defn(
     name="Parent",
@@ -167,9 +176,53 @@ WIDER: list[tuple[str, dict[str, Any], str]] = [
     ("model calls", {"guardrails__max_model_calls": 5}, "guardrails.max_model_calls"),
     ("depth", {"guardrails__sub_agent_depth": 2}, "guardrails.sub_agent_depth"),
     ("budget", {"budget__daily_usd": 2.0}, "budget.daily_usd"),
-    ("no budget", {"budget__daily_usd": None}, "budget.daily_usd"),
+    (
+        "no budget",
+        {"budget__daily_usd": None, "guardrails__sub_agent_depth": 0},
+        "budget.daily_usd",
+    ),
     ("approval", {"approval__tools": []}, "approval.tools"),
     ("schedules", {"scheduling__max_schedules": 50}, "scheduling.max_schedules"),
+    # An empty control list permits every service that is not indirect.
+    (
+        "empty services",
+        {"tools__ha": {**CONTROL_HALL, "services": []}},
+        "tools.ha.services",
+    ),
+    (
+        "service wildcard",
+        {"tools__ha": {**CONTROL_HALL, "services": ["light.*"]}},
+        "tools.ha.services.0",
+    ),
+    # A read child has the built-in response-only services.
+    (
+        "read under a services list",
+        {"tools__ha": {"level": "read", "scope": {"entities": ["light.hall"]}}},
+        "tools.ha.level",
+    ),
+    ("workspace quota", {"workspace__quota_mb": 10_000}, "workspace.quota_mb"),
+    (
+        "rollback off",
+        {"guardrails__rollback__enabled": False},
+        "guardrails.rollback.enabled",
+    ),
+    (
+        "rollback looser",
+        {"guardrails__rollback__max_cost_ratio": 5},
+        "guardrails.rollback.max_cost_ratio",
+    ),
+    ("parallel", {"concurrency__mode": "parallel"}, "concurrency.mode"),
+    ("queue", {"concurrency__queue_size": 50}, "concurrency.queue_size"),
+    (
+        "wake-up",
+        {"wake_up__min_interval_seconds": 3600},
+        "wake_up.min_interval_seconds",
+    ),
+    (
+        "debounce",
+        {"scheduling__debounce_seconds": 1},
+        "scheduling.debounce_seconds",
+    ),
 ]
 
 
@@ -186,10 +239,82 @@ def test_a_wider_sub_agent_core_is_refused(
 def test_an_entity_in_a_domain_of_the_parent_is_inside() -> None:
     child = _child(
         PARENT,
-        tools__ha={"level": "read", "scope": {"entities": ["sensor.hall"]}},
-        approval__services=["light.turn_on"],
+        tools__ha={
+            "level": "control",
+            "scope": {"entities": ["sensor.hall"]},
+            "services": ["light.turn_on"],
+        },
     )
     assert bound_errors(child, PARENT) == []
+
+
+@pytest.mark.parametrize(
+    ("parent_services", "child_services", "ok"),
+    [
+        # An empty parent list permits every service that is not indirect.
+        ([], ["light.turn_on", "switch.*"], True),
+        ([], [], True),
+        ([], ["script.turn_on"], False),
+        (["light.*"], ["light.*", "light.turn_off"], True),
+        (["light.*"], ["switch.turn_on"], False),
+        (["light.turn_on"], ["light.turn_on"], True),
+        (["script.turn_on"], ["script.turn_on"], True),
+        (["script.turn_on"], ["script.turn_off"], False),
+    ],
+)
+def test_the_services_list_of_a_sub_agent_is_inside_the_parents(
+    parent_services: list[str], child_services: list[str], ok: bool
+) -> None:
+    parent = _defn(
+        name="P",
+        tools__ha={**CONTROL_HALL, "services": parent_services},
+        guardrails__sub_agent_depth=1,
+        budget__daily_usd=1.0,
+    )
+    child = _child(parent, tools__ha={**CONTROL_HALL, "services": child_services})
+    assert (bound_errors(child, parent) == []) is ok
+
+
+def test_a_wider_wake_up_and_workspace_inside_the_parent_pass() -> None:
+    parent = _defn(
+        name="P",
+        guardrails__sub_agent_depth=1,
+        budget__daily_usd=1.0,
+        wake_up__min_interval_seconds=3600,
+        workspace__quota_mb=100,
+    )
+    child = _child(parent, wake_up__min_interval_seconds=7200, workspace__quota_mb=50)
+    assert bound_errors(child, parent) == []
+    child = _child(parent, wake_up__min_interval_seconds=600)
+    assert [e["loc"] for e in bound_errors(child, parent)] == [
+        ["wake_up", "min_interval_seconds"]
+    ]
+
+
+def test_an_agent_that_can_have_sub_agents_needs_a_daily_budget() -> None:
+    with pytest.raises(ValidationError, match="needs its own daily budget"):
+        _defn(name="P", guardrails__sub_agent_depth=1)
+
+
+def test_an_empty_limit_takes_the_value_of_the_parent() -> None:
+    """Task-52: max_model_calls null means no cap; a sub-agent never gets
+    it from a patch that removes the key."""
+    data = merge_core(
+        child_definition_data(PARENT, None),
+        {"guardrails": {"max_model_calls": None}, "budget": {"daily_usd": None}},
+    )
+    data["name"] = "Child"
+    assert "max_model_calls" not in data["guardrails"]
+    child = AgentDefinition.model_validate(
+        inherit_limits(data, PARENT), strict=False, by_alias=True
+    )
+    assert child.guardrails.max_model_calls == 4
+    assert child.budget.daily_usd == 1.0
+    assert bound_errors(child, PARENT) == []
+    # A parent with no cap leaves the child free to have none.
+    free = _defn(name="Free", guardrails__sub_agent_depth=1, budget__daily_usd=1.0)
+    assert free.guardrails.max_model_calls is None
+    assert bound_errors(_child(free), free) == []
 
 
 def test_a_parent_with_depth_zero_has_no_sub_agents() -> None:
@@ -284,6 +409,32 @@ async def test_a_parent_delete_takes_its_sub_agents(db: Database) -> None:
     assert ("deleted", parent.id) in seen
 
 
+async def test_a_delete_returns_the_whole_subtree(db: Database) -> None:
+    service, _parent, child = await _tree(db)
+    data = child_definition_data(child.definition, child.private_store.id)
+    data["name"] = "Grandchild"
+    grandchild = await service.create(
+        AgentDefinition.model_validate(data, strict=False, by_alias=True),
+        parent_agent_id=child.id,
+    )
+    assert await service.delete(child.id, "keep") == [child.id, grandchild.id]
+
+
+async def test_the_store_limits_the_sub_agents_of_a_parent(db: Database) -> None:
+    service, parent, child = await _tree(db)
+    for n in range(MAX_SUB_AGENTS - 1):
+        await service.copy(child.id, name=f"Copy {n}")
+    # The limit holds in the write transaction, also for a copy.
+    with pytest.raises(SubAgentLimitError):
+        await service.copy(child.id, name="One more")
+    with pytest.raises(SubAgentLimitError):
+        await service.create(
+            child.definition.model_copy(update={"name": "Other"}),
+            parent_agent_id=parent.id,
+        )
+    assert len(await service.reader.sub_agents(parent.id)) == MAX_SUB_AGENTS
+
+
 async def test_the_reader_lists_the_tree(db: Database) -> None:
     _service, parent, child = await _tree(db)
     reader = AgentReader(db)
@@ -356,6 +507,20 @@ def test_the_calls_of_a_sub_agent_count_toward_the_parent() -> None:
     checks = child.checks_only()
     _admit(checks)
     assert parent.model_calls == 4
+
+
+def test_a_message_counts_toward_the_call_limit_of_the_sender() -> None:
+    parent = InvocationGuard("p", PARENT, model_calls=3)
+    child = InvocationGuard("c", _defn(name="C"), parent=parent)
+    child.count_message()
+    assert parent.model_calls == 4
+    with pytest.raises(GuardrailError) as info:
+        child.count_message()
+    assert info.value.code == "model_call_limit"
+    # A sender with no cap (task-52 default) counts with no limit.
+    free = InvocationGuard("f", _defn(name="F"))
+    for _ in range(300):
+        free.count_message()
 
 
 def test_the_chain_depth_carries_across_sub_agents() -> None:

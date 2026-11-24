@@ -97,6 +97,12 @@ class BuiltinExistsError(AgentError):
     code = "builtin_exists"
 
 
+class SubAgentLimitError(AgentError):
+    """A parent has the most sub-agents, or its tree the most agents."""
+
+    code = "sub_agent_limit"
+
+
 class VersionConflictError(AgentError):
     """The base version of an edit is not the current version."""
 

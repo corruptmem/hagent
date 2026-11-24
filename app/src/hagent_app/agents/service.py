@@ -267,10 +267,11 @@ class AgentService:
         agent_id: str,
         private_store: StoreChoice | None,
         base_version: int | None = None,
-    ) -> None:
+    ) -> list[str]:
         """Delete an agent. ``private_store`` must be ``keep`` or ``delete``.
 
-        The sub-agents below it go too: each gets its own event.
+        The sub-agents below it go too: each gets its own event. Return the
+        IDs of every deleted agent, the agent first.
         """
         deleted = await self._db.run(
             lambda c: store.delete_agent(
@@ -281,6 +282,7 @@ class AgentService:
             self._events.publish(
                 TOPIC, "deleted", one, {"private_store": private_store}
             )
+        return deleted
 
     async def versions(self, agent_id: str) -> list[AgentVersion]:
         """Every version of an agent, newest first."""

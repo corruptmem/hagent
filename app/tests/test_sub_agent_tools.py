@@ -9,6 +9,7 @@ models behind the real meter) end to end.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -18,17 +19,29 @@ from typing import Any
 import pytest
 from hagent_app.agents import Agent
 from hagent_app.agents.definition import AgentDefinition
-from hagent_app.guardrails.runtime import guarded
+from hagent_app.guardrails.runtime import guarded, start_invocation
 from hagent_app.router.models import InvocationRequest
+from hagent_app.subagents.service import SubAgentError
 from helpers.fake_ha import FakeHA
 from helpers.tools import Harness, harness
-from test_handlers import FALLBACK_ANSWER, STRONG, Env, Script, _model_spec, app_env
+from pydantic_ai.messages import ModelMessage, ModelResponse
+from pydantic_ai.models.function import AgentInfo
+from test_handlers import (
+    FALLBACK,
+    FALLBACK_ANSWER,
+    STRONG,
+    Env,
+    Script,
+    _model_spec,
+    app_env,
+)
 
 REVIEWER = {"provider": "openrouter", "model": "x/review"}
 PARENT = {
     "tools__self": True,
     "guardrails__sub_agent_depth": 1,
     "guardrails__models": [STRONG],
+    "budget__daily_usd": 1.0,
 }
 
 
@@ -301,7 +314,7 @@ CASES = [
 
 async def _world(h: Harness) -> dict[str, Any]:
     """A parent with a child (depth 1), and another agent with a child."""
-    parent = await h.agent(name="Parent", **PARENT, budget__daily_usd=1.0)
+    parent = await h.agent(name="Parent", **PARENT)
     child = await _create(h, parent, "Child")
     foreign_parent = await h.agent(name="Foreign", **PARENT)
     foreign = await _create(h, foreign_parent, "Foreign child")
@@ -559,7 +572,10 @@ async def test_handler_calls_of_a_sub_agent_count_toward_the_parent_invocation(
         tools__self=True,
         guardrails__sub_agent_depth=1,
         guardrails__models=[STRONG, REVIEWER],
-        guardrails__max_model_calls=1,
+        # One call for the first handler, one for the message to the
+        # sub-agent: the sub-agent's own handler call is the third.
+        guardrails__max_model_calls=2,
+        budget__daily_usd=1.0,
     )
     child = await _app_child(env, parent)
     # The parent's first handler uses the one model call and declines.
@@ -637,3 +653,185 @@ async def test_a_sub_agent_sees_the_skills_of_its_parent(env: Env) -> None:
     # Another agent does not see it.
     other = await env.agent(name="Other")
     assert await env.skills.library().visible(other.id) == []
+
+
+# ------------------------------------------------------------ review round
+
+
+async def test_an_empty_limit_in_a_core_patch_takes_the_parents_value(
+    h: Harness,
+) -> None:
+    parent = await h.agent(name="Parent", **PARENT, guardrails__max_model_calls=4)
+    data = await _ok(
+        h,
+        parent,
+        "self.create_sub_agent",
+        {
+            "name": "Helper",
+            "instructions": "x",
+            "core": {"guardrails": {"max_model_calls": None}},
+        },
+    )
+    child = await h.agents.reader.get(data["id"])
+    assert child is not None
+    assert child.definition.guardrails.max_model_calls == 4
+
+
+async def test_each_message_counts_toward_the_call_limit_of_the_parent(
+    h: Harness,
+) -> None:
+    parent = await h.agent(name="Parent", **PARENT, guardrails__max_model_calls=1)
+    child = await _create(h, parent)
+    # The test task is the parent invocation.
+    guard = start_invocation(parent.id, parent.definition)
+    await _ok(h, parent, "self.message_sub_agent", {"sub_agent": child.id, "text": "a"})
+    assert guard.model_calls == 1
+    h.reset()
+    refused = await h.call(
+        parent, "self.message_sub_agent", {"sub_agent": child.id, "text": "b"}
+    )
+    assert refused.error_code == "guardrail"
+    assert h.sub_router is not None
+    assert h.sub_router.submitted == []
+
+
+class GatedScript(Script):
+    """A fake chat model that waits for ``release`` in each run."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def respond(  # type: ignore[override]
+        self, messages: list[ModelMessage], info: AgentInfo
+    ) -> ModelResponse:
+        self.started.set()
+        await self.release.wait()
+        return Script.respond(self, messages, info)
+
+
+async def _status(env: Env, agent: Agent) -> list[str]:
+    rows = await env.rows("SELECT status FROM invocations WHERE agent_id = ?", agent.id)
+    return [r["status"] for r in rows]
+
+
+async def test_a_cancelled_parent_cancels_its_sub_agent(env: Env) -> None:
+    gate = GatedScript()
+    env.scripts[FALLBACK["model"]] = gate
+    parent = await env.agent(**PARENT)
+    child = await _app_child(env, parent)
+    await env.add_handler(parent, _sub_agent_spec(child))
+    handle = await env.router.submit(InvocationRequest(parent.id, "invoke", text="hi"))
+    await asyncio.wait_for(gate.started.wait(), 10)
+    assert await _status(env, child) == ["running"]
+    assert await env.router.cancel(handle.invocation_id)
+    result = await handle.result()
+    assert result.status == "cancelled"
+    gate.release.set()
+
+    async def cancelled() -> bool:
+        return await _status(env, child) == ["cancelled"]
+
+    for _ in range(100):
+        if await cancelled():
+            break
+        await asyncio.sleep(0.05)
+    assert await _status(env, child) == ["cancelled"]
+
+
+async def test_a_cancelled_parent_cancels_the_grandchild(env: Env) -> None:
+    gate = GatedScript()
+    env.scripts[FALLBACK["model"]] = gate
+    parent = await env.agent(**{**PARENT, "guardrails__sub_agent_depth": 2})
+    data = await env.ok(
+        parent,
+        "self.create_sub_agent",
+        {
+            "name": "Middle",
+            "instructions": "x",
+            "core": {"guardrails": {"sub_agent_depth": 1}},
+        },
+    )
+    middle = await env.agents.get(data["id"])
+    grandchild = await _app_child(env, middle, "Bottom")
+    await env.add_handler(parent, _sub_agent_spec(middle))
+    await env.add_handler(
+        middle,
+        {**_sub_agent_spec(grandchild), "match": "{{ source == 'parent' }}"},
+    )
+    handle = await env.router.submit(InvocationRequest(parent.id, "invoke", text="hi"))
+    await asyncio.wait_for(gate.started.wait(), 10)
+    assert await _status(env, grandchild) == ["running"]
+    await env.router.cancel(handle.invocation_id)
+    assert (await handle.result()).status == "cancelled"
+    gate.release.set()
+    for _ in range(100):
+        if await _status(env, grandchild) == ["cancelled"]:
+            break
+        await asyncio.sleep(0.05)
+    assert await _status(env, grandchild) == ["cancelled"]
+    assert await _status(env, middle) == ["cancelled"]
+
+
+class TimedOutRunner:
+    """A sub-agent runner whose call times out after the sub-agent wrote."""
+
+    def __init__(self, written: list[str]) -> None:
+        self.written = written
+
+    async def call(self, *_args: object, **_kwargs: object) -> object:
+        raise SubAgentError("timeout", "no result in time", invocation_id="i" * 32)
+
+    async def ha_writes(self, invocation_id: str) -> list[str]:
+        assert invocation_id == "i" * 32
+        return self.written
+
+
+@pytest.mark.parametrize("written", [["ha.call_service"], []])
+async def test_a_timeout_after_a_write_stops_the_chain(
+    env: Env, written: list[str]
+) -> None:
+    parent = await env.agent(**PARENT)
+    child = await _app_child(env, parent)
+    await env.add_handler(parent, _sub_agent_spec(child))
+    await env.add_handler(
+        parent,
+        {
+            "name": "second",
+            "match": "{{ source == 'invoke' }}",
+            "action": {"type": "template", "template": "second"},
+        },
+    )
+    assert env.backtest.rules is not None
+    env.backtest.rules.engine.sub_agents = TimedOutRunner(written)  # type: ignore[assignment]
+    result = await env.invoke(parent)
+    first = result.handler_chain[0]
+    assert first["outcome"] == "failed"
+    assert first["invocation_id"] == "i" * 32
+    if written:
+        # The chain stopped: the second handler did not answer.
+        assert len(result.handler_chain) == 1
+        assert "already wrote ha.call_service" in first["reason"]
+        assert result.path == "agent_turn"
+    else:
+        assert (result.path, result.result) == ("rule", "second")
+
+
+async def test_a_dry_run_never_reaches_a_sub_agent_or_ha(
+    env: Env, fake_ha: FakeHA
+) -> None:
+    parent = await env.agent(**PARENT)
+    child = await _app_child(env, parent)
+    env.scripts[FALLBACK["model"]] = Script(
+        tool=("self__message_sub_agent", {"sub_agent": child.id, "text": "x"})
+    )
+    fake_ha.commands.clear()
+    outcome = await env.router.test(parent.id, text="hi")
+    assert outcome.result.status == "ok"
+    assert outcome.record is not None
+    [call] = outcome.record.tool_call_records
+    assert call.tool == "self.message_sub_agent"
+    assert call.ok
+    assert await _status(env, child) == []
+    assert fake_ha.ha_commands() == []

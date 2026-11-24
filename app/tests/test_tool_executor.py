@@ -1081,7 +1081,11 @@ SKILL_WRITE = {
 # Sub-agents (task-51.5): a core that allows them, and targets that are not
 # a live sub-agent of the invocation agent. test_sub_agent_tools.py has the
 # cases with real targets (the caller, its parent, another agent's child).
-PARENT_CORE = {"tools__self": True, "guardrails": {"sub_agent_depth": 1}}
+PARENT_CORE = {
+    "tools__self": True,
+    "guardrails": {"sub_agent_depth": 1},
+    "budget__daily_usd": 1.0,
+}
 SUB_AGENT_CASES = [
     Case("self.list_sub_agents", {}, "tool_off", {"tools__self": True}),
     Case("self.list_sub_agents", {"agent_id": "x"}, "invalid_arguments", PARENT_CORE),

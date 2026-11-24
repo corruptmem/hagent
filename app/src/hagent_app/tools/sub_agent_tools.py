@@ -42,7 +42,12 @@ from pydantic import (
     model_validator,
 )
 
-from hagent_app.agents.bounds import bound_errors, child_definition_data, merge_core
+from hagent_app.agents.bounds import (
+    bound_errors,
+    child_definition_data,
+    inherit_limits,
+    merge_core,
+)
 from hagent_app.agents.definition import (
     MAX_SKILL_REFS,
     AgentDefinition,
@@ -218,7 +223,9 @@ CORE_HELP = (
     "definition format: tools, inputs, outputs, knowledge, guardrails, "
     "budget, approval, result, concurrency, on_failure, scheduling, "
     "wake_up, ...). A value of null removes a field, so it takes its "
-    "default. The core must stay inside yours: the app refuses a tool "
+    "default; a limit that you set (max_model_calls, budget.daily_usd, "
+    "workspace.quota_mb, the sandbox limits) then takes your value. The core "
+    "must stay inside yours: the app refuses a tool "
     "group, a scope, a store, a model or a limit that you do not have "
     "(exceeds_parent). The manage group and Assist are always off."
 )
@@ -255,7 +262,7 @@ class SelfCreateSubAgent(SubAgentTool):
             skills=args.skills,
             core=dict(args.core) if args.core else None,
         )
-        definition = _definition(data)
+        definition = _definition(inherit_limits(data, ctx.definition))
         _check_bounds(definition, ctx, None)
         request = {
             "name": definition.name,
@@ -327,7 +334,7 @@ class SelfUpdateSubAgent(SubAgentTool):
                 skills=args.skills,
                 core=dict(args.core) if args.core else None,
             )
-            definition = _definition(data)
+            definition = _definition(inherit_limits(data, ctx.definition))
             store = child.private_store
             _check_bounds(definition, ctx, store.id if store else None)
         request = {

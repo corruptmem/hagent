@@ -222,6 +222,9 @@ class InvocationResult:
     dry_run: bool = False
     pipeline_version: int | None = None
     handler_chain: tuple[Mapping[str, Any], ...] = ()
+    # The parent of a sub-agent (task-51.5). The link sends no result event
+    # for a sub-agent.
+    parent_agent_id: str | None = None
 
     @property
     def ok(self) -> bool:

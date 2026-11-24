@@ -17,7 +17,11 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from hagent_app.agents.bounds import ancestor_errors
+from hagent_app.agents.bounds import (
+    MAX_SUB_AGENTS,
+    MAX_TREE_SUB_AGENTS,
+    ancestor_errors,
+)
 from hagent_app.agents.definition import AgentDefinition, KnowledgeAttachment
 from hagent_app.agents.models import (
     Agent,
@@ -33,6 +37,7 @@ from hagent_app.agents.models import (
     StoreChoiceRequiredError,
     StoreInUseError,
     StoreRef,
+    SubAgentLimitError,
     VersionConflictError,
     VersionNotFoundError,
 )
@@ -229,6 +234,27 @@ def descendant_ids(conn: sqlite3.Connection, agent_id: str) -> list[str]:
     return [r["id"] for r in rows]
 
 
+def _check_tree_size(conn: sqlite3.Connection, parent_id: str) -> None:
+    """Raise ``SubAgentLimitError`` when the parent or its tree is full."""
+    children = conn.execute(
+        "SELECT COUNT(*) FROM agents WHERE parent_agent_id = ? AND deleted_at IS NULL",
+        (parent_id,),
+    ).fetchone()[0]
+    if children >= MAX_SUB_AGENTS:
+        msg = f"an agent has at most {MAX_SUB_AGENTS} sub-agents; delete one first"
+        raise SubAgentLimitError(msg)
+    chain = ancestors(conn, parent_id)
+    top = chain[-1].id if chain else parent_id
+    live = {a.id for a in list_agents(conn)}
+    tree = [d for d in descendant_ids(conn, top) if d in live]
+    if len(tree) >= MAX_TREE_SUB_AGENTS:
+        msg = (
+            f"the tree of the top agent has {len(tree)} sub-agents; the most is "
+            f"{MAX_TREE_SUB_AGENTS}"
+        )
+        raise SubAgentLimitError(msg)
+
+
 def _check_bounds(
     conn: sqlite3.Connection,
     parent_id: str,
@@ -407,6 +433,8 @@ def create_agent(  # noqa: PLR0913 - keyword-only options
     """
     agent_id, store_id, now = _new_id(), _new_id(), _now()
     with transaction(conn):
+        if parent_agent_id is not None:
+            _check_tree_size(conn, parent_agent_id)
         try:
             conn.execute(
                 "INSERT INTO agents (id, name, enabled, current_version, "

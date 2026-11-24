@@ -45,6 +45,7 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
 from hagent_app.agents.definition import (
+    INDIRECT_DOMAINS,
     TOOL_GROUPS,
     AgentDefinition,
     AllowedModel,
@@ -56,6 +57,11 @@ if TYPE_CHECKING:
     from hagent_app.agents.models import Agent
 
 ERROR_TYPE = "exceeds_parent"
+# The most live sub-agents of one parent, and the most live sub-agents in
+# the whole tree below a top agent. A guard against a loop that creates
+# sub-agents; the budget and the approvals are the main limits.
+MAX_SUB_AGENTS = 20
+MAX_TREE_SUB_AGENTS = 50
 _LEVELS = {"none": 0, "read": 1, "control": 2, "admin": 3}
 # Tool groups that a sub-agent can have when its ancestor has them.
 _INHERITED_GROUPS = tuple(g for g in TOOL_GROUPS if g not in {"ha", "manage"})
@@ -141,13 +147,65 @@ def _check_ha(child: HATools, parent: HATools, name: str) -> list[dict[str, Any]
                             f"{value} is not in the HA scope {key} of {name}",
                         )
                     )
-    for i, service in enumerate(child.services):
-        domain = service.split(".", 1)[0]
-        if service not in parent.services and f"{domain}.*" not in parent.services:
+    return errors + _check_services(child, parent, name)
+
+
+def _parent_permits(parent: HATools, service: str) -> bool:
+    """True if every service that the child entry names is permitted for
+    the parent (``tools/scope.py``, ``service_permitted``).
+
+    At ``control``, an empty parent list permits every service that is not
+    indirect; ``<domain>.*`` permits the domain (not indirect domains); an
+    exact name permits itself. At ``read``, the list names exact extra
+    response-only services.
+    """
+    domain, _, rest = service.partition(".")
+    indirect = domain in INDIRECT_DOMAINS
+    listed = parent.services
+    if parent.level == "read":
+        return rest != "*" and service in listed
+    if rest == "*":
+        return not indirect and (not listed or service in listed)
+    if indirect:
+        return service in listed
+    return not listed or service in listed or f"{domain}.*" in listed
+
+
+def _check_services(child: HATools, parent: HATools, name: str) -> list[dict[str, Any]]:
+    """The services list of the child permits only what the parent's does.
+
+    At ``control``, an empty child list permits every service that is not
+    indirect, so it is refused when the parent's control list is not
+    empty. A ``read`` child uses the built-in response-only services, which
+    a parent at ``control`` with a services list does not have: that pair is
+    refused too.
+    """
+    errors: list[dict[str, Any]] = []
+    loc = ["tools", "ha", "services"]
+    if parent.level == "control" and parent.services:
+        if child.level == "read":
             errors.append(
                 _error(
-                    ["tools", "ha", "services", i],
-                    f"the service {service} is not in the services of {name}",
+                    ["tools", "ha", "level"],
+                    f"{name} has a control services list; a sub-agent needs "
+                    "level control with a services list, or no HA access",
+                )
+            )
+            return errors
+        if not child.services:
+            errors.append(
+                _error(
+                    loc,
+                    f"an empty list permits every service; {name} permits "
+                    "only its services list",
+                )
+            )
+    for i, service in enumerate(child.services):
+        if not _parent_permits(parent, service):
+            errors.append(
+                _error(
+                    [*loc, i],
+                    f"the service {service} is not permitted for {name}",
                 )
             )
     return errors
@@ -321,15 +379,146 @@ def _check_limits(
         parent.scheduling.max_schedules,
         name,
     )
-    if child.scheduling.min_interval_seconds < parent.scheduling.min_interval_seconds:
+    for key in ("min_interval_seconds", "debounce_seconds"):
+        errors += _not_below(
+            ["scheduling", key],
+            getattr(child.scheduling, key),
+            getattr(parent.scheduling, key),
+            name,
+        )
+    return (
+        errors
+        + _check_workspace(child, parent, name)
+        + _check_rollback(child, parent, name)
+        + _check_runs(child, parent, name)
+    )
+
+
+def _not_below(
+    loc: list[Any], value: float | None, limit: float | None, name: str
+) -> list[dict[str, Any]]:
+    """An error if ``value`` is below ``limit``. ``None`` limits nothing."""
+    if limit is None:
+        return []
+    if value is None or value < limit:
+        return [_error(loc, f"the value must be at least {limit}, the value of {name}")]
+    return []
+
+
+def _check_workspace(
+    child: AgentDefinition, parent: AgentDefinition, name: str
+) -> list[dict[str, Any]]:
+    """The workspace quota. ``None`` uses the quota of the settings, so a
+    parent without a quota of its own allows only ``None``."""
+    own, top = child.workspace.quota_mb, parent.workspace.quota_mb
+    if top is None:
+        if own is None:
+            return []
+        return [
+            _error(
+                ["workspace", "quota_mb"],
+                f"{name} uses the quota of the settings; leave it empty",
+            )
+        ]
+    return _not_above(["workspace", "quota_mb"], own, top, name)
+
+
+# Rollback limits where a higher value is looser, and where a lower one is.
+_ROLLBACK_MAX = (
+    "max_failure_rate_increase",
+    "max_fallback_rate_increase",
+    "max_cost_ratio",
+    "min_cost_increase_usd",
+    "max_new_cost_usd",
+    "min_invocations",
+)
+
+
+def _check_rollback(
+    child: AgentDefinition, parent: AgentDefinition, name: str
+) -> list[dict[str, Any]]:
+    """The automatic rollback: on when the parent's is on, and its limits
+    not looser. ``window_seconds`` is free: it sets how long the app
+    watches, not how much it allows."""
+    own, top = child.guardrails.rollback, parent.guardrails.rollback
+    loc = ["guardrails", "rollback"]
+    if not top.enabled:
+        return []
+    if not own.enabled:
+        return [_error([*loc, "enabled"], f"the automatic rollback of {name} is on")]
+    errors: list[dict[str, Any]] = []
+    for key in _ROLLBACK_MAX:
+        errors += _not_above([*loc, key], getattr(own, key), getattr(top, key), name)
+    return errors
+
+
+def _check_runs(
+    child: AgentDefinition, parent: AgentDefinition, name: str
+) -> list[dict[str, Any]]:
+    """Concurrency and the minimum wake-up: no more runs than the parent."""
+    errors: list[dict[str, Any]] = []
+    if child.concurrency.mode == "parallel" and parent.concurrency.mode != "parallel":
         errors.append(
             _error(
-                ["scheduling", "min_interval_seconds"],
-                f"the value must be at least "
-                f"{parent.scheduling.min_interval_seconds}, the value of {name}",
+                ["concurrency", "mode"],
+                f"{name} does not run in parallel; choose another mode",
             )
         )
+    errors += _not_above(
+        ["concurrency", "queue_size"],
+        child.concurrency.queue_size,
+        parent.concurrency.queue_size,
+        name,
+    )
+    own, top = child.wake_up.min_interval_seconds, parent.wake_up.min_interval_seconds
+    if own is not None:
+        if top is None:
+            errors.append(
+                _error(
+                    ["wake_up", "min_interval_seconds"],
+                    f"the minimum wake-up of {name} is off; leave it off",
+                )
+            )
+        else:
+            errors += _not_below(["wake_up", "min_interval_seconds"], own, top, name)
     return errors
+
+
+# Optional limits that a sub-agent takes from its parent when it leaves them
+# empty: ``None`` would mean "no limit" or the setting (task-52).
+INHERITED_LIMITS: tuple[tuple[str, ...], ...] = (
+    ("guardrails", "max_model_calls"),
+    ("budget", "daily_usd"),
+    ("workspace", "quota_mb"),
+    *(
+        ("sandbox", key)
+        for key in (
+            "cpu_seconds",
+            "wall_seconds",
+            "memory_mb",
+            "processes",
+            "run_memory_mb",
+            "output_kb",
+            "runs_per_turn",
+        )
+    ),
+)
+
+
+def inherit_limits(data: dict[str, Any], parent: AgentDefinition) -> dict[str, Any]:
+    """Fill each empty bounded limit of sub-agent data with the parent's.
+
+    A ``null`` or missing value of an ``INHERITED_LIMITS`` field takes the
+    value of the parent, so a core patch cannot remove a limit (``null``
+    in a merge patch removes the key). Return ``data``.
+    """
+    top = parent.to_data()
+    for section, key in INHERITED_LIMITS:
+        value = top.get(section, {}).get(key)
+        part = data.setdefault(section, {})
+        if isinstance(part, dict) and part.get(key) is None and value is not None:
+            part[key] = value
+    return data
 
 
 def required_approvals(

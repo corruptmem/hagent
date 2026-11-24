@@ -30,6 +30,7 @@ _STATUS = {
     "builtin_exists": 409,
     "version_conflict": 409,
     "private_store_in_use": 409,
+    "sub_agent_limit": 409,
     "definition_invalid": 422,
     "private_store_choice_required": 400,
 }

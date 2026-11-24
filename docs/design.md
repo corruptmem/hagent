@@ -542,7 +542,11 @@ column `agents.parent_agent_id` (migration 1340) names its parent.
 `guardrails.sub_agent_depth` to 1 or more (default 0). A sub-agent at
 distance `d` from an ancestor can have a depth of at most the ancestor's
 depth minus `d`. The tree therefore ends at the depth that the top agent
-allows (at most 3). An agent has at most 20 live sub-agents.
+allows (at most 3). An agent with a depth of 1 or more needs its own
+daily budget (`budget.daily_usd`), because the spend of its sub-agents
+counts toward it. An agent has at most 20 live sub-agents, and the tree
+below a top agent at most 50. The agents store checks both limits in the
+write transaction of each create and copy (`sub_agent_limit`).
 
 **Bounds.** The core of a sub-agent stays inside the core of each ancestor
 (`agents/bounds.py`):
@@ -550,12 +554,19 @@ allows (at most 3). An agent has at most 20 live sub-agents.
 | Part of the core | Rule |
 |---|---|
 | Tool groups | A group is on only when it is on for the ancestor. The `manage` group is always off. Assist is always off. |
-| HA | The level is at most the ancestor's level. A `read` or `control` scope names only targets that the ancestor's scope names (an entity can also be in a domain of the ancestor). The services are a part of the ancestor's services. |
+| HA | The level is at most the ancestor's level. A `read` or `control` scope names only targets that the ancestor's scope names (an entity can also be in a domain of the ancestor). Each service that the sub-agent's services list permits is permitted for the ancestor. At `control`, an empty list permits every service that is not indirect, so a sub-agent needs a list when the ancestor has one; `<domain>.*` needs `<domain>.*` (or an empty list) at the ancestor. A sub-agent at `read` has the built-in response-only services, so it cannot be below an ancestor at `control` with a services list. |
 | Inputs and outputs | Inputs that the ancestor reads, and outputs of the ancestor. |
 | Knowledge | Only stores attached to the ancestor, with at most the same access. The private store of the sub-agent is its own. |
 | Models | The fallback model, the summary model and each allowlist entry are allowed for the ancestor. When the ancestor's entry has a price limit, the sub-agent entry has a limit that is not higher. |
-| Limits | The guardrail limits, the daily budget, the turn limits, the sandbox limits and the schedule limits are not higher. |
+| Limits | The guardrail limits, the daily budget, the turn limits, the sandbox limits, the workspace quota, the queue size and the schedule limits (most schedules) are not higher. The schedule interval and the debounce are not shorter. A workspace quota is empty when the ancestor uses the quota of the settings. |
+| Runs | No `parallel` concurrency below an ancestor that does not run in parallel. No minimum wake-up below an ancestor without one; else an interval that is not shorter. |
+| Rollback | The automatic rollback is on when the ancestor's is on, and its limits are not looser. The window is free. |
 | Approval | Each approval rule of the ancestor that can apply to the sub-agent applies to it. |
+
+When the parent leaves a bounded limit empty in a sub-agent tool (or
+removes it with `null` in a `core` patch), the sub-agent takes the
+parent's value: `guardrails.max_model_calls` (empty means no cap),
+`budget.daily_usd`, `workspace.quota_mb` and the sandbox limits.
 
 The agents store checks the bounds against every ancestor in the
 transaction of every definition write of a sub-agent: the sub-agent tools,
@@ -578,7 +589,9 @@ agent deletes its sub-agents too.
   limits and the call count of every guard in the chain. When the parent
   waits for the sub-agent (a sub-agent handler or a message), the link is
   the live guard of the parent invocation: the handler model calls of the
-  sub-agent count toward the parent invocation too. Otherwise the router
+  sub-agent count toward the parent invocation too. Each message to a
+  sub-agent (a tool call or a sub-agent handler run) counts as one model
+  call of the sender. Otherwise the router
   builds check-only guards from the current cores of the ancestors. The
   fallback turn of a sub-agent runs under check-only guards of its
   ancestors: their allowlists and price limits apply, and its calls count
@@ -591,7 +604,13 @@ agent deletes its sub-agents too.
 
 An invocation task never inherits the guard of the task that submitted it:
 the router clears the guard at the start of each invocation, and passes
-the parent guard on the job.
+the parent guard on the job. Backtests of a sub-agent handler check the
+allowlists and price limits of the ancestors too.
+
+**Cancellation.** When an invocation stops (a cancel, a restart of a
+`restart` lane), the router cancels the queued and running sub-agent
+invocations that it sent, and each of them cancels its own. A tool or
+handler that waits for a sub-agent and stops cancels that invocation too.
 
 **Tools.** The parent uses these `self` tools. They are available when
 `self` is on and the core allows sub-agents:
@@ -618,8 +637,8 @@ sends one invocation with the source `parent` to a sub-agent and waits for
 the result. The status `ok` answers. Any other status fails the handler,
 and the invocation passes to the next handler, and at the end to the
 fallback of the parent. At the time limit, the app cancels the sub-agent
-invocation. When the sub-agent made HA writes before it failed, the chain
-stops (as for a partial write). Backtests and shadow runs do not run
+invocation. When the sub-agent made HA writes before it failed or timed
+out, the chain stops (as for a partial write). Backtests and shadow runs do not run
 sub-agent handlers: a call has effects of its own and no record to replay.
 
 **Trace.** The invocation of a sub-agent names the parent invocation that

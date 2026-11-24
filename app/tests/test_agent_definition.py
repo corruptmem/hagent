@@ -93,6 +93,8 @@ VALID: list[tuple[str, dict[str, Any]]] = [
             guardrails__max_model_calls=0,
             guardrails__max_pipeline_changes_per_day=5,
             guardrails__sub_agent_depth=2,
+            # Sub-agents need a daily budget of the parent (task-51.5).
+            budget__daily_usd=1.0,
         ),
     ),
     ("no model call limit", definition(guardrails__max_model_calls=None)),
@@ -385,6 +387,11 @@ INVALID: list[tuple[str, dict[str, Any], str]] = [
         "deep sub-agents",
         definition(guardrails__sub_agent_depth=4),
         "guardrails.sub_agent_depth",
+    ),
+    (
+        "sub-agents with no daily budget",
+        definition(guardrails__sub_agent_depth=1),
+        "",
     ),
 ]
 

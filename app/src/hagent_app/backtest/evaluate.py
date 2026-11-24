@@ -47,10 +47,10 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from hagent_app.agents import Agent
+from hagent_app.agents import Agent, AgentReader
 from hagent_app.backtest.records import item_key, request_key
 from hagent_app.backtest.store import Case
-from hagent_app.guardrails.runtime import GuardrailError, guarded
+from hagent_app.guardrails.runtime import GuardrailError, ancestor_guards, guarded
 from hagent_app.ha import State
 from hagent_app.pipeline.models import ModelAccess, ModelCallError
 from hagent_app.providers.decisions import (
@@ -404,6 +404,7 @@ class DryRunEvaluator:
         self._clock = clock
         self._render_seconds = render_seconds
         self.context = HistoryContext(db)
+        self._ancestors = AgentReader(db).ancestors
 
     async def evaluate(  # noqa: PLR0911, PLR0913
         self,
@@ -655,8 +656,13 @@ class DryRunEvaluator:
         case.decision = "live"
         # The allowlist and the price limits of the core hold for backtests
         # and shadow runs too. They have no invocation to count calls for.
+        # A sub-agent meets the limits of its ancestors too (task-51.5).
+        parent = None
+        if agent.parent_agent_id is not None:
+            chain = await self._ancestors(agent.id)
+            parent = ancestor_guards([(a.id, a.definition) for a in chain])
         try:
-            with guarded(agent.id, agent.definition, count_calls=False):
+            with guarded(agent.id, agent.definition, count_calls=False, parent=parent):
                 result = await self._decisions().decide(request, agent_id=agent.id)
         except GuardrailError as err:
             raise RuleFailure(str(err)) from err

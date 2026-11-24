@@ -43,6 +43,7 @@ from hagent_app.agents.prompts import PromptSettings, effective_prompt
 from hagent_app.agents.service import DefinitionCheck
 from hagent_app.guardrails.runtime import (
     InvocationGuard,
+    ancestor_guards,
     clear_context,
     guarded,
     start_invocation,
@@ -217,6 +218,8 @@ class _Job:
     # invocation (task-51.5), or None. Never a context variable: the job
     # task must not inherit a guard from the task that submitted it.
     parent_guard: InvocationGuard | None = None
+    # The parent of the agent of a sub-agent job, once the router read it.
+    parent_agent_id: str | None = None
 
 
 @dataclass(eq=False, slots=True)
@@ -490,6 +493,8 @@ class RouterComponent:
             if follow_up and (same := self._same_follow_up(request)) is not None:
                 return InvocationHandle(same.id, same.future)
             agent = await self._agents().get(request.agent_id)
+            if agent is not None:
+                job.parent_agent_id = agent.parent_agent_id
             if agent is None:
                 job.future.set_result(
                     self._refusal(job, AGENT_NOT_FOUND, "the agent does not exist")
@@ -533,6 +538,24 @@ class RouterComponent:
                     self._pump(lane)
                     return True
         return False
+
+    def _cancel_children(self, invocation_id: str) -> None:
+        """Cancel the queued and running sub-agent invocations that an
+        invocation sent (source ``parent``). Each cancelled running job
+        cancels its own children in its task. Never raises."""
+        try:
+            for lane in list(self._lanes.values()):
+                for job in [*lane.running, *lane.waiting]:
+                    caller = job.request.caller
+                    if (
+                        job.cancel_reason is None
+                        and job.request.source == "parent"
+                        and caller.get("parent_invocation_id") == invocation_id
+                    ):
+                        self._cancel_job(lane, job, "cancelled")
+                self._pump(lane)
+        except Exception:
+            _LOG.exception("cannot cancel the sub-agent jobs of %s", invocation_id)
 
     async def get(self, invocation_id: str) -> dict[str, Any] | None:
         """One invocation record, or ``None``."""
@@ -717,6 +740,9 @@ class RouterComponent:
             else:
                 result = await self._execute(job)
         except asyncio.CancelledError:
+            # The sub-agent invocations that this one sent stop too, and
+            # theirs in turn (task-51.5).
+            self._cancel_children(job.id)
             if job.cancel_reason == "app_stopped":
                 result = await asyncio.shield(self._fallback(job, "app_stopped"))
             else:
@@ -735,6 +761,7 @@ class RouterComponent:
         agent = job.agent_override or await self._agents().get(job.request.agent_id)
         if agent is None:
             return None, (AGENT_NOT_FOUND, "the agent does not exist"), None
+        job.parent_agent_id = agent.parent_agent_id
         # The agent and its definition can change while the job waits.
         refusal = None if job.dry_run else _agent_refusal(agent, job.request)
         if refusal is not None:
@@ -920,12 +947,7 @@ class RouterComponent:
         live = job.parent_guard
         if live is not None and live.agent_id == chain[0].id:
             return None, live
-        guard: InvocationGuard | None = None
-        for ancestor in reversed(chain):
-            guard = InvocationGuard(
-                ancestor.id, ancestor.definition, count_calls=False, parent=guard
-            )
-        return None, guard
+        return None, ancestor_guards([(a.id, a.definition) for a in chain])
 
     async def _notices(self, agent_id: str, job: _Job) -> list[dict[str, Any]]:
         """The pending notices for the fallback turn. None for a dry run."""
@@ -1040,6 +1062,7 @@ class RouterComponent:
                 else (None if agent is None else agent.pipeline_version)
             ),
             handler_chain=job.chain,
+            parent_agent_id=job.parent_agent_id,
             **fields,
         )
 

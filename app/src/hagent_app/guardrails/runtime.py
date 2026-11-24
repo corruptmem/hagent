@@ -208,6 +208,28 @@ class InvocationGuard:
                 f"invocation; {whose} allows {limit} (max_model_calls)",
             )
 
+    def count_message(self) -> None:
+        """Count one message of this agent to a sub-agent (task-51.5).
+
+        A message starts model calls in the sub-agent, so it counts toward
+        ``max_model_calls`` of each guard of the chain that counts and has a
+        limit. Raise ``GuardrailError`` (``model_call_limit``); count only
+        when every guard allows it.
+        """
+        chain = self.chain()
+        for distance, guard in enumerate(chain):
+            limit = guard.definition.guardrails.max_model_calls
+            if guard.count_calls and limit is not None and guard.model_calls >= limit:
+                whose = "the core" if distance == 0 else "the core of a parent agent"
+                raise GuardrailError(
+                    "model_call_limit",
+                    f"this invocation made {guard.model_calls} model calls and "
+                    f"sub-agent messages; {whose} allows {limit} (max_model_calls)",
+                )
+        for guard in chain:
+            if guard.count_calls:
+                guard.model_calls += 1
+
     def note_handler(self) -> None:
         """Count one handler that runs, in this guard and its ancestors."""
         for guard in self.chain():
@@ -346,7 +368,11 @@ def under(guard: InvocationGuard | None) -> Iterator[None]:
 
 @contextmanager
 def guarded(
-    agent_id: str, definition: AgentDefinition, *, count_calls: bool = True
+    agent_id: str,
+    definition: AgentDefinition,
+    *,
+    count_calls: bool = True,
+    parent: InvocationGuard | None = None,
 ) -> Iterator[InvocationGuard]:
     """Run the block under the guardrails of the core. Yield the guard.
 
@@ -355,7 +381,8 @@ def guarded(
     the call counter of the invocation. Else the guard of the invocation of
     the same agent becomes the current guard, so the handler stage and the
     model tools count together. Else (a backtest, or a tool call outside an
-    invocation) a new guard applies.
+    invocation) a new guard applies; ``parent`` links it to the guards of
+    the ancestors of a sub-agent (a backtest, task-51.5).
     """
     active = current_guard.get()
     if active is not None and active.agent_id == agent_id:
@@ -365,12 +392,26 @@ def guarded(
     if count_calls and whole is not None and whole.agent_id == agent_id:
         guard = whole
     else:
-        guard = InvocationGuard(agent_id, definition, count_calls=count_calls)
+        guard = InvocationGuard(
+            agent_id, definition, count_calls=count_calls, parent=parent
+        )
     token = current_guard.set(guard)
     try:
         yield guard
     finally:
         current_guard.reset(token)
+
+
+def ancestor_guards(chain: list[tuple[str, AgentDefinition]]) -> InvocationGuard | None:
+    """Check-only guards of the ancestors of a sub-agent.
+
+    ``chain`` lists the ancestors, the parent first. The guards check the
+    allowlists and the price limits, and count nothing.
+    """
+    guard: InvocationGuard | None = None
+    for agent_id, definition in reversed(chain):
+        guard = InvocationGuard(agent_id, definition, count_calls=False, parent=guard)
+    return guard
 
 
 def check_call(  # noqa: PLR0913 - one call, described by its parts

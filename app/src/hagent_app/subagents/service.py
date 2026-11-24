@@ -34,7 +34,11 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Protocol
 
 from hagent_app.agents.models import Agent, AgentError
-from hagent_app.guardrails.runtime import InvocationGuard, invocation_guard
+from hagent_app.guardrails.runtime import (
+    GuardrailError,
+    InvocationGuard,
+    invocation_guard,
+)
 from hagent_app.router.models import InvocationRequest, InvocationResult
 from hagent_app.scheduler.redact import redact
 from hagent_app.tools.stores import StoreError
@@ -48,9 +52,6 @@ if TYPE_CHECKING:
 _LOG = logging.getLogger(__name__)
 
 SOURCE = "parent"
-# The most sub-agents of one parent. A guard against a loop that creates
-# sub-agents; the budget and the approvals are the main limits.
-MAX_SUB_AGENTS = 20
 # The most tool calls of one turn that a trace lists.
 MAX_TRACE_CALLS = 100
 
@@ -59,8 +60,25 @@ class SubAgentError(StoreError):
     """A sub-agent request failed. ``code`` is stable.
 
     It is a ``StoreError``, so the tool executor returns the code to the
-    model.
+    model. ``invocation_id`` names the sub-agent invocation, when one
+    started (for example at a timeout).
     """
+
+    def __init__(
+        self, code: str, message: str, *, invocation_id: str | None = None
+    ) -> None:
+        super().__init__(code, message)
+        self.invocation_id = invocation_id
+
+
+def _count(guard: InvocationGuard | None) -> None:
+    """Count one message toward the guard chain of the sender."""
+    if guard is None:
+        return
+    try:
+        guard.count_message()
+    except GuardrailError as err:
+        raise SubAgentError("guardrail", f"{err.code}: {err.message}") from err
 
 
 class Handle(Protocol):
@@ -232,11 +250,6 @@ class SubAgentService:
 
     async def create(self, parent: Agent, definition: AgentDefinition) -> Agent:
         """Create a sub-agent of the parent. The store checks the bounds."""
-        if len(await self.children(parent.id)) >= MAX_SUB_AGENTS:
-            raise SubAgentError(
-                "limit",
-                f"an agent has at most {MAX_SUB_AGENTS} sub-agents; delete one first",
-            )
         try:
             return await self._service().create(definition, parent_agent_id=parent.id)
         except AgentError as err:
@@ -275,14 +288,13 @@ class SubAgentService:
         """Delete a sub-agent and its own sub-agents."""
         await self.child(parent.id, child.id)
         try:
-            await self._service().delete(
+            return await self._service().delete(
                 child.id,
                 "delete" if private_store == "delete" else "keep",
                 base_version=child.version,
             )
         except AgentError as err:
             raise agent_error(err) from err
-        return [child.id]
 
     # ------------------------------------------------------------ messages
 
@@ -326,9 +338,10 @@ class SubAgentService:
         """
         await self.child(parent.id, child.id)
         request = self._request(parent, child, text, data, parent_invocation)
-        handle = await self._router().submit(
-            request, parent_guard=guard or self._live_guard(parent)
-        )
+        live = guard or self._live_guard(parent)
+        _count(live)
+        router = self._router()
+        handle = await router.submit(request, parent_guard=live)
         if wait_seconds is None:
             return {"invocation_id": handle.invocation_id, "status": "queued"}
         try:
@@ -336,6 +349,11 @@ class SubAgentService:
                 result = await handle.result()
         except TimeoutError:
             return {"invocation_id": handle.invocation_id, "status": "running"}
+        except BaseException:
+            # The parent turn stopped (for example a cancel): the sub-agent
+            # invocation that it waited for stops too.
+            await _cancel(router, handle.invocation_id)
+            raise
         return result_data(result)
 
     async def call(  # noqa: PLR0913 - one call, described by its parts
@@ -357,19 +375,23 @@ class SubAgentService:
         """
         child = await self.child(parent.id, ref)
         request = self._request(parent, child, text, data, parent_invocation)
+        _count(guard)
         router = self._router()
         handle = await router.submit(request, parent_guard=guard)
         try:
             async with asyncio.timeout(timeout_seconds):
                 return await handle.result()
         except TimeoutError:
-            with contextlib.suppress(Exception):
-                await router.cancel(handle.invocation_id)
+            await _cancel(router, handle.invocation_id)
             raise SubAgentError(
                 "timeout",
                 f"the sub-agent {child.name!r} gave no result in "
                 f"{timeout_seconds:g} seconds; the app cancelled it",
+                invocation_id=handle.invocation_id,
             ) from None
+        except BaseException:
+            await _cancel(router, handle.invocation_id)
+            raise
 
     async def ha_writes(self, invocation_id: str) -> list[str]:
         """The HA write tools that an invocation and its sub-agent
@@ -468,6 +490,12 @@ class SubAgentService:
                 }
             )
         return found
+
+
+async def _cancel(router: RouterLike, invocation_id: str) -> None:
+    """Cancel a sub-agent invocation. Never raises."""
+    with contextlib.suppress(Exception):
+        await asyncio.shield(router.cancel(invocation_id))
 
 
 def agent_error(err: AgentError) -> SubAgentError:
