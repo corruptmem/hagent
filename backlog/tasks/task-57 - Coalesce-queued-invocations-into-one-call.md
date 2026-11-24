@@ -1,9 +1,11 @@
 ---
 id: TASK-57
 title: Coalesce queued invocations into one call
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-11-24 20:25'
+updated_date: '2026-11-24 20:31'
 labels:
   - feature
   - backend
@@ -30,3 +32,16 @@ When a queued invocation starts, the router should take every other waiting invo
 - [ ] #5 Rules, pipeline handlers and agent turns receive the merged input in a documented shape; a rule that matched a single event still matches a merged burst of the same kind, or the change is documented with a migration path for existing rules
 - [ ] #6 The definition can turn merging off per agent and choose the mergeable sources; docs/api.md and docs/design.md describe the behaviour; tests cover merging, ordering, non-mergeable sources, the queue limit, cost attribution and the rule input shape
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Migration 1360_invocation_coalesced.sql: rebuild invocations (CHECK constraint) with status 'coalesced' and a new column coalesced_into; copy every column and rowid; recreate the five indexes. Test it on a 1350 database.
+2. Definition: concurrency.coalesce (bool, default true) and concurrency.coalesce_sources (list of 'event'/'schedule', default both). Other sources are refused.
+3. router/coalesce.py: a pure function that merges a request into a waiting request. Shape: keep the source and the keys of the first request; concatenate changes/events in order with subscription_id; count is the sum; latest: true on the last change per entity and a top-level latest map; subscriptions list; schedules list; coalesced block (count, invocation_ids, sources, omitted). Cap of merged changes keeps every latest entry.
+4. Router: only mode queued, agent lane, no follow-ups, no conversation. On arrival, merge into the first waiting mergeable job (synchronously in memory, before the queue limit check), then write the coalesced row and the new request. On start (_pump), merge other waiting mergeable jobs into the head (recovery and setting changes); persist at the start of _run and repoint earlier coalesced rows. Coalesced rows: status coalesced, coalesced_into, no cost, no result listeners.
+5. Consumers: InvocationStatus, InvocationResult.coalesced_into, manage tool filter, inspect status filter and list columns, link last row, chat status mapping.
+6. Frontend: types, Invocations list status and link, trace link, DefinitionForm checkbox + picker, help texts, defaults fixture.
+7. Docs: api.md (definition rows, status, coalesced_into, event/schedule data shape with merge and rule migration path), design.md 9.6.
+8. Tests: merge burst, order with non-mergeable, queue_size limit, off switch, source choice, peer/review/follow-up never merged, recovery, cost, rule input shape, migration.
+<!-- SECTION:PLAN:END -->
