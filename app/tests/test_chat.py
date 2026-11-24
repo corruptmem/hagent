@@ -554,6 +554,11 @@ async def test_run_review_now_queues_a_review_invocation(env: Env) -> None:
     # The review went through the handler chain, and a handler answered.
     assert env.rules.asked == ["system"]
     assert env.model.calls == []
+    # The timeline names the review reason (task-59 L4).
+    status, timeline = await env.get(env.url(agent.id, "/timeline"))
+    assert status == 200
+    [item] = [i for i in timeline["entries"] if i.get("source") == "system"]
+    assert item["review"] == "manual"
 
 
 async def test_a_manual_review_that_no_handler_answers_reaches_the_fallback(

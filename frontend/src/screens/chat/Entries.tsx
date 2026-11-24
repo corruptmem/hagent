@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { reviewWords } from "../inspect/reviewText";
 import { memo, useState, type ReactNode } from "react";
 import { ApiError, api } from "../../api/client";
 import { approvalsQuery, keys } from "../../api/queries";
@@ -159,7 +160,8 @@ function MessageRow({
 const SOURCE: Record<string, string> = {
   schedule: "Schedule",
   event: "Event",
-  review: "Review",
+  review: "Wake-up",
+  system: "App",
   invoke: "Automation",
   automation: "Automation",
   assist: "Assist",
@@ -169,6 +171,17 @@ const SOURCE: Record<string, string> = {
   peer: "Peer",
   fork: "Fork",
 };
+
+/**
+ * The label of a system row. A review shows its reason (task-59), with the
+ * words of the trace, so an old row with the source "review" shows its
+ * real reason.
+ */
+function sourceLabel(message: ChatMessage): string {
+  const words = reviewWords(message.review);
+  if (words) return words.charAt(0).toUpperCase() + words.slice(1);
+  return SOURCE[message.source] ?? message.source;
+}
 
 /** The first line of a text, or "". */
 function firstLine(text: unknown): string {
@@ -209,9 +222,7 @@ function SystemRow({
       className={`chat-system status-${message.status}`}
       summary={
         <span className="chat-system-line">
-          <span className="chat-system-source">
-            {SOURCE[message.source] ?? message.source}
-          </span>
+          <span className="chat-system-source">{sourceLabel(message)}</span>
           <span className="chat-system-title">{title}</span>
           <TurnStatus status={message.status} />
           <span className="chat-system-time">

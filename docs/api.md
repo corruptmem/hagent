@@ -1010,6 +1010,11 @@ with `type` `epoch` marks the start of a history epoch.
   handler fork, else null. `fork` is null for the other sources. The UI
   shows a fork as its own thread, closed by default. A fork always shows
   in the timeline.
+- `review` is the review reason of a review (task-59, see "Event and
+  schedule data"): `wake_up`, `instructions_changed`, `manual` or
+  `schedule`. It is null for every other invocation. The UI labels the
+  row with it, so an old row with the source `review` shows its real
+  reason.
 - `invocation_id` opens the trace ("Read an invocation trace").
 - The timeline leaves out an invocation of another source that the router
   refused at once (for example `busy`). That invocation never reached the

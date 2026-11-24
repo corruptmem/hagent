@@ -1,0 +1,92 @@
+/** Review rows in the chat timeline and the trace header words (task-59). */
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { describe, expect, it } from "vitest";
+import type { ChatMessage } from "../../api/types";
+import { requestReview, reviewWords } from "../inspect/reviewText";
+import { EntryView } from "./Entries";
+
+const AGENT = "1".repeat(32);
+
+function message(change: Partial<ChatMessage> = {}): ChatMessage {
+  return {
+    type: "turn",
+    invocation_id: "9".repeat(32),
+    source: "review",
+    text: "Check the rooms",
+    created_at: "2026-01-01T00:00:00Z",
+    finished_at: "2026-01-01T00:00:01Z",
+    status: "ok",
+    invocation_status: "ok",
+    path: "agent_turn",
+    fallback_reason: null,
+    error: null,
+    reply: "Done",
+    turn_id: "8".repeat(32),
+    stop_reason: null,
+    tool_calls: [],
+    approvals: [],
+    cost_usd: 0.001,
+    peer: null,
+    review: null,
+    ...change,
+  };
+}
+
+function withClient(node: ReactNode) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+  return render(
+    <QueryClientProvider client={client}>{node}</QueryClientProvider>,
+  );
+}
+
+describe("review labels", () => {
+  it("reads the review reason of a stored request", () => {
+    const manual = { data: { review: { reason: "manual" } } };
+    expect(requestReview("review", manual)).toBe("manual");
+    expect(requestReview("system", manual)).toBe("manual");
+    expect(requestReview("review", {})).toBe("wake_up");
+    // Only the app writes data.review: other sources never count.
+    expect(requestReview("invoke", manual)).toBeNull();
+    // A schedule needs the mark of the scheduler.
+    expect(requestReview("schedule", manual)).toBeNull();
+    expect(
+      requestReview("schedule", {
+        caller: { review: "schedule" },
+        data: { review: { reason: "schedule" } },
+      }),
+    ).toBe("schedule");
+    expect(reviewWords("wake_up")).toBe("wake-up");
+    expect(reviewWords("manual")).toBe("review (manual)");
+    expect(reviewWords(null)).toBeNull();
+  });
+
+  it("labels an old review row with its real reason", () => {
+    withClient(
+      <EntryView
+        agentId={AGENT}
+        entry={message({ review: "instructions_changed" })}
+      />,
+    );
+    expect(
+      screen.getByText("Review (instructions changed)"),
+    ).toBeInTheDocument();
+  });
+
+  it("labels the wake-up and the app source", () => {
+    withClient(
+      <EntryView agentId={AGENT} entry={message({ review: "wake_up" })} />,
+    );
+    expect(screen.getByText("Wake-up")).toBeInTheDocument();
+  });
+
+  it("labels a system row without a reason as the app", () => {
+    withClient(
+      <EntryView agentId={AGENT} entry={message({ source: "system" })} />,
+    );
+    expect(screen.getByText("App")).toBeInTheDocument();
+  });
+});
