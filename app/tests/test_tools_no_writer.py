@@ -109,6 +109,31 @@ def test_only_the_sub_agent_tools_use_the_sub_agent_service() -> None:
     assert users == []
 
 
+def test_only_the_peer_tools_use_the_peer_service() -> None:
+    """Task-55: ``env.peers`` serves the peer tools only, and only the
+    sub-agents component holds the peer service, which can submit."""
+    src = TOOLS_DIR.parent
+    env_users = []
+    service_users = []
+    for path in sorted(src.rglob("*.py")):
+        name = str(path.relative_to(src))
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and node.attr == "peers":
+                owner = node.value
+                on_env = (isinstance(owner, ast.Name) and owner.id == "env") or (
+                    isinstance(owner, ast.Attribute) and owner.attr == "env"
+                )
+                if on_env and name != "tools/peer_tools.py":
+                    env_users.append(name)
+            if isinstance(node, ast.ImportFrom) and node.module == (
+                "hagent_app.peers.service"
+            ):
+                service_users += [name for a in node.names if a.name == "PeerService"]
+    assert env_users == []
+    assert service_users == ["subagents/component.py"]
+
+
 # Objects that link to the whole running program, not to the tool's own
 # state: the event loop, its tasks and coroutine frames, and threads.
 _STOP_TYPES: tuple[type, ...] = (

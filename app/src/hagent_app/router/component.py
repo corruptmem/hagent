@@ -50,6 +50,7 @@ from hagent_app.guardrails.runtime import (
     under,
 )
 from hagent_app.http.errors import ApiError
+from hagent_app.peers.rules import link_refusal, sender_refusal
 from hagent_app.providers.meter import current_invocation
 from hagent_app.providers.prices import from_pusd
 from hagent_app.router import store
@@ -70,6 +71,8 @@ from hagent_app.router.models import (
     NOT_RUNNING,
     PARENT_NOT_FOUND,
     PARENT_OFF,
+    PEER_KEY,
+    PEER_SOURCE,
     QUEUE_FULL,
     FallbackReason,
     InvocationRequest,
@@ -519,8 +522,10 @@ class RouterComponent:
             self._lanes[request.queue_key] = lane
             if mode == "restart" and not follow_up:
                 # A follow-up (a review) is never cancelled by a restart.
+                # Nor is a peer message (task-55 review L2): the sender got
+                # "queued" and does not learn of a loss.
                 for other in [*lane.running, *lane.waiting]:
-                    if not other.follow_up:
+                    if not other.follow_up and other.request.source != PEER_SOURCE:
                         self._cancel_job(lane, other, "cancelled")
             lane.waiting.append(job)
             self._pump(lane)
@@ -633,6 +638,10 @@ class RouterComponent:
             # at a time, outside the concurrency mode of the agent.
             return "queued", self._config.assist_queue_size
         concurrency = agent.definition.concurrency
+        if request.source == PEER_SOURCE and concurrency.mode == "restart":
+            # A peer message never cancels the work of another agent
+            # (task-55): it waits as in mode queued.
+            return "queued", concurrency.queue_size
         return concurrency.mode, concurrency.queue_size
 
     def _pump(self, lane: _Lane) -> None:
@@ -767,6 +776,12 @@ class RouterComponent:
         if refusal is not None:
             return agent, refusal, None
         job.agent = agent
+        if job.request.source == PEER_SOURCE and not job.dry_run:
+            # The link can change while the message waits (task-55 review
+            # L1): the receiver pays for it only if it still holds.
+            refusal = await self._peer_refusal(agent, job.request)
+            if refusal is not None:
+                return agent, refusal, None
         if agent.parent_agent_id is None:
             return agent, None, None
         # A sub-agent (task-51.5): its core must still stay inside the
@@ -913,6 +928,24 @@ class RouterComponent:
             rule_version=rule_version,
             rule_detail=rule_detail,
         )
+
+    async def _peer_refusal(
+        self, receiver: Agent, request: InvocationRequest
+    ) -> tuple[str, str] | None:
+        """The refusal of a peer message at its start, or ``None``.
+
+        The sender must still be a live top-level agent that is on, with the
+        peer group, and both current cores must still allow the link.
+        """
+        block = request.caller.get(PEER_KEY)
+        sender_id = block.get("agent_id") if isinstance(block, Mapping) else None
+        if not isinstance(sender_id, str):
+            return "peer_not_found", "the peer message names no sender"
+        sender = await self._agents().get(sender_id)
+        refusal = sender_refusal(sender)
+        if refusal is not None or sender is None:
+            return refusal
+        return link_refusal(sender, receiver)
 
     async def _sub_agent_guard(
         self, agent: Agent, job: _Job

@@ -57,7 +57,8 @@
       "manage": false,
       "workspace": false,
       "sandbox": false,
-      "skill": false
+      "skill": false,
+      "peer": false
     },
     "knowledge": [],
     "retrieval": {
@@ -119,7 +120,13 @@
       "output_kb": null,
       "runs_per_turn": null
     },
-    "skills": []
+    "skills": [],
+    "peers": {
+      "send_to": [],
+      "accept_from": [],
+      "max_depth": 3,
+      "max_per_hour": 12
+    }
   },
   "prompts": {
     "review_prompt": {

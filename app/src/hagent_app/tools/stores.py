@@ -383,6 +383,29 @@ class SubAgentAccess(Protocol):
         ...
 
 
+class PeerAccess(Protocol):
+    """Messages to peer agents, for the peer tools (task-55).
+
+    ``peers/service.py`` (``PeerService``) implements it. ``list_peers`` and
+    ``check`` are reads for ``authorize``. ``send`` acts; a tool calls it
+    only in ``run``. A ``PeerError`` has a stable ``code``.
+    """
+
+    async def list_peers(self, sender: Any) -> dict[str, Any]:
+        """The peers of the sender and their status."""
+        ...
+
+    async def check(self, sender: Any, ref: str, invocation_id: str | None) -> Any:
+        """Run every check for one message. Send nothing."""
+        ...
+
+    async def send(
+        self, sender: Any, ref: str, text: str, invocation_id: str | None
+    ) -> dict[str, Any]:
+        """Check and send one message. Never wait for an answer."""
+        ...
+
+
 class SkillAccess(Protocol):
     """The skill library as the skill tools and the prompt use it (task-51.2).
 
