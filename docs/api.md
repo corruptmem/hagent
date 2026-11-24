@@ -1343,7 +1343,8 @@ invocation ID.
   "started_by"}`. On every other source the app drops a `fork` key of
   `data`.
 - The fork writes nothing into the main history. When it ends, the app
-  adds one marker entry: `### Fork <fork ID> | origin <origin> | started
+  adds one marker entry (a handler fork adds none): `### Fork <fork ID> |
+  origin <origin> | started
   by <invocation>`, the task (at most 200 characters), the status with the
   reason and the cost, the fork turn ID and the result (at most 300
   characters). `memory.search` and `memory.read_turn` find the fork turn.
@@ -1353,13 +1354,20 @@ invocation ID.
   a cancel of that invocation does not reach it.
 - The fork never waits for, blocks or cancels an invocation of the main
   queue, and mode `restart` never cancels it. Each agent runs at most
-  `router.max_forks_per_agent` forks (default 2). `on_failure` does not
+  `router.max_forks_per_agent` forks (default 2, 1 to 10). `on_failure` does not
   apply to a fork: a fork that fails ends with the status `error` and a
   `fallback_reason`. After a restart, a fork that did not end ends so with
   the reason `app_restart`, and the main history gets its marker.
 - A fork does not move the minimum wake-up, does not count in the status
   sensor, and sends no `hagent_result` event. The integration link
-  refuses the source `fork`.
+  refuses the source `fork`. A fork does not take the pending rollback
+  notices. A peer message from a fork has the depth of the invocation
+  that started it.
+- The prompt shows the task as data that an earlier turn wrote, not as an
+  instruction from the user. The fork does not see the turn that started
+  it, so the task must carry the context.
+- A cancel of a sub-agent invocation stops its forks. Turning off or
+  deleting the agent or an ancestor stops its forks.
 
 The error codes:
 
@@ -1367,6 +1375,7 @@ The error codes:
 |---|---|
 | `fork_limit` | The agent runs `router.max_forks_per_agent` forks. Wait for one to end. |
 | `fork_nested` | A fork called the tool. A fork cannot start a fork. |
+| `fork_not_allowed` | The handler stage called the tool. A handler forks only with `fork: true`; no handler gets `self.fork`, also not with `tools: ["*"]`. |
 | `agent_off` | The agent is turned off. |
 
 `self.fork` counts as a write: a dry run records the call and starts no
@@ -3126,7 +3135,12 @@ tool"): it answers the invocation at once with `{"fork_id", "status":
 `result`, `writes` or `cache` (`rule_invalid`). The handler declines when
 the agent runs the most forks (`fork: fork_limit: ...`), and when the
 caller needs a structured result. A backtest or a shadow run of it runs
-the model call inline and starts no fork.
+the model call inline and starts no fork. A handler fork adds no marker
+to the main history. When it ends, the rule statistics get the run with
+its outcome and the fork cost, and its step in `handler_chain` of the
+starting invocation gets `fork`: `{"invocation_id", "outcome",
+"cost_pusd"}`; a failed fork makes the step `failed`. No model action can
+name the tool `self.fork` (`rule_invalid`), and `["*"]` leaves it out.
 A sub-agent action (design section 7.6) has the form `{"type":
 "sub_agent", "sub_agent": "<ID or name>", "text": "<template>",
 "include": {...}, "timeout_seconds": 120}`. `self.create`,

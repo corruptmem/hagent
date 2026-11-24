@@ -879,7 +879,11 @@ handler.
   and still indexes the turn.
 - When the fork ends, the router calls `TurnsComponent.add_fork_marker`
   with a short marker (`marker_text`).
-- `router.max_forks_per_agent` (default 2) limits the forks of one agent.
+- `router.max_forks_per_agent` (default 2, 1 to 10) limits the forks of
+  one agent. A handler fork adds no marker; the stage records its outcome
+  in the rule statistics and in the chain step of the starting invocation
+  (`_fork_settled`). The router subscribes to the agent change events and
+  cancels the forks of an agent that is off or deleted.
   `stop` cancels the forks. `_recover` records a fork that did not end
   with the reason `app_restart` and adds its marker; it never puts it in
   a lane. `on_failure` does not apply to a fork.

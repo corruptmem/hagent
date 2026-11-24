@@ -47,24 +47,47 @@ The rules of a fork:
   forks that run at the same time for each agent
   (`router.max_forks_per_agent`, default 2). A start over the limit gets
   `fork_limit`. A fork handler then declines, so the invocation passes to
-  the next handler. A fork cannot start a fork (`fork_nested`).
+  the next handler. A fork cannot start a fork (`fork_nested`). A handler
+  never gets `self.fork`, also not with `tools: ["*"]`, and the tool
+  refuses a call from the handler stage (`fork_not_allowed`): a handler
+  forks only with `fork: true`, under its own tools and limits.
+- **Task text.** An earlier turn of the agent writes the task of
+  `self.fork`. That turn can copy text from its inputs into the task. The
+  fork prompt therefore frames the task as data from that turn, not as an
+  instruction from the user. The fork does not see the turn that started
+  it, because the history holds a turn only when it ends; the task must
+  carry the context that the fork needs.
 - **History.** A fork reads the main history and writes nothing into it:
-  no new epoch, no update entry, no turn entry. When the fork ends, the
-  router adds one marker: the fork ID, the origin, the start of the task,
-  the status, the cost, the fork turn ID and the start of the result. The
-  marker is the only part of the fork that later main turns see. The
-  turns table, the search index (`memory.search`), `memory.read_turn` and
-  the chat timeline keep the fork in full.
+  no new epoch, no update entry, no turn entry. When a `self.fork` fork
+  ends, the router adds one marker: the fork ID, the origin, the start of
+  the task, the status, the cost, the fork turn ID and the start of the
+  result. The marker is the only part of the fork that later main turns
+  see. A handler fork adds no marker: a handler on a frequent event would
+  fill the main history. The turns table, the search index
+  (`memory.search`), `memory.read_turn` and the chat timeline keep each
+  fork in full. A fork does not take the pending notices of an automatic
+  pipeline rollback; the next main turn gets them.
+- **Fork handler outcome.** When a handler fork ends, the rule statistics
+  get one run of the handler version with its real outcome and the cost
+  of the fork. The handler step in the chain of the invocation that
+  started the fork gets the fork ID, its outcome and its cost. A fork that
+  failed turns the step into `failed`, and the automatic rollback counts
+  the fork cost, so a broken fork handler can roll back.
 - **The core of the agent.** A fork runs as the agent: the same scope,
   outputs, approvals, guardrails and budget. Its spend counts toward the
   agent budget. A sub-agent fork passes the checks of its ancestors. A
   pipeline change from a fork goes through the versioned pipeline path,
-  so a concurrent change from the main thread is safe.
-- **Independence.** A fork has no parent invocation. A cancel of the
+  so a concurrent change from the main thread is safe. A fork keeps the
+  peer depth of the invocation that started it, so a fork cannot start a
+  new peer chain at depth 1.
+- **Independence.** A fork has no parent invocation. A cancel of a main
   invocation that started it does not reach it, and its cost does not
-  count toward that invocation. After a restart, the router records a
-  fork that did not end as failed (`app_restart`); it never resumes it in
-  a lane.
+  count toward that invocation. Two cases stop a running fork: the user
+  turns off or deletes the agent or one of its ancestors, and a cancel of
+  the sub-agent invocation that started it (the work of a sub-agent
+  belongs to the call of its parent). After a restart, the router records
+  a fork that did not end as failed (`app_restart`); it never resumes it
+  in a lane.
 - **Listeners.** A fork does not move the minimum wake-up (section 14),
   does not count as a running invocation of the status sensor, and sends
   no `hagent_result` event.
@@ -83,10 +106,16 @@ The rules of a fork:
   schedule. The wake-up review, the review after a change of instructions
   and the manual review still run on the main thread; the fallback can
   call `self.fork` from them.
-- The rule statistics record a fork handler as `answered` when the fork
-  starts. A later decline or failure of the fork shows in the fork
-  invocation and its marker, not in the rule statistics. The automatic
-  rollback of the pipeline therefore does not see it.
+- The automatic rollback sees the outcome of a handler fork only after
+  the fork ends, and only through the chain of the invocation that
+  started it. The app writes that outcome into a finished invocation row.
+- `guardrails.max_model_calls` counts the model calls of each fork on its
+  own, not together with the invocation that started it. The fork of a
+  sub-agent meets the price limits and allowlists of its ancestors, but
+  not the call count of the parent invocation. The budget still bounds
+  every fork.
+- The concurrency bounds of a sub-agent do not count its forks; the fork
+  limit of the router applies.
 - `on_failure` of the core does not apply to a fork, because no caller
   waits for it. A fork that fails ends with the status `error`.
 - The limit is one router option for all agents, counted for each agent.

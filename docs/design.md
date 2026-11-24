@@ -1263,21 +1263,32 @@ Rules:
 
 - **Limit.** Each agent runs at most `router.max_forks_per_agent` forks
   at the same time (default 2). A start over the limit gets `fork_limit`.
-  A fork cannot start a fork (`fork_nested`).
+  A fork cannot start a fork (`fork_nested`). A handler never gets
+  `self.fork`; the tool refuses the handler stage (`fork_not_allowed`).
+  The limit is 1 to 10.
 - **History.** A fork reads the main history and writes nothing into it
-  (section 13.1). When it ends, the router adds one short **marker** to
-  the main history: the fork ID, the origin, the start of the task, the
-  status, the cost, the fork turn ID and the start of the result. The
-  fork turn stays in the turn records and the search index, so
-  `memory.search` and `memory.read_turn` find it. The chat timeline
-  shows each fork as its own thread.
+  (section 13.1). When a `self.fork` fork ends, the router adds one short
+  **marker** to the main history: the fork ID, the origin, the start of
+  the task, the status, the cost, the fork turn ID and the start of the
+  result. A handler fork adds no marker (section 10.10). The fork turn
+  stays in the turn records and the search index, so `memory.search` and
+  `memory.read_turn` find it. The chat timeline shows each fork as its
+  own thread.
+- **Task.** An earlier turn of the agent writes the task. It can hold
+  text from the inputs of that turn, so the fork prompt shows it as data,
+  not as an instruction from the user. The fork does not see the turn
+  that started it: that turn enters the history only when it ends.
 - **Core.** A fork runs as the agent: the same scope, outputs, approvals,
   guardrails and budget. Its cost counts toward the agent budget. A fork
   of a sub-agent passes the checks of its ancestors. A pipeline change
-  from a fork goes through the versioned pipeline path.
-- **Independence.** A fork has no parent invocation: a cancel of the
+  from a fork goes through the versioned pipeline path. A peer message
+  from a fork has the depth of the invocation that started the fork.
+  `guardrails.max_model_calls` counts the calls of each fork on its own.
+- **Independence.** A fork has no parent invocation: a cancel of a main
   invocation that started it does not reach it, and its cost does not
-  count toward that invocation. No caller waits for a fork, so
+  count toward that invocation. A cancel of a sub-agent invocation stops
+  the forks that it started. A fork stops when the user turns off or
+  deletes its agent or an ancestor. No caller waits for a fork, so
   `on_failure` (section 9.7) does not apply: a fork that fails ends with
   the status `error`. After a restart, a fork that did not end gets the
   status `error` with the reason `app_restart` and a marker. It never
@@ -1694,9 +1705,12 @@ have a result template, writes or a cache: the answer of its model never
 reaches them. It declines when the agent runs the most forks, and when
 the caller needs a structured result. A backtest and a shadow run of a
 fork handler run the model call inline and start no fork.
-The rule statistics count a fork handler as `answered` when its fork
-starts. The outcome of the fork shows in the fork invocation and in its
-marker.
+A handler fork adds no marker to the main history. When it ends, the
+rule statistics get one run with its real outcome and the cost of the
+fork, and the handler step of the invocation that started it gets
+`fork` (`invocation_id`, `outcome`, `cost_pusd`). A failed fork turns
+that step into `failed`. The automatic rollback (section 7.5) counts the
+step and the fork cost. A handler never gets the tool `self.fork`.
 
 **Run.** The runtime makes one model run with no agent history. The
 system prompt holds a fixed handler note, the result schema of a
@@ -2008,7 +2022,9 @@ them. Its turn does not go into the history: when the fork ends, the
 history gets one short marker entry (a turn entry with the source `fork`
 and the header `### Fork <fork ID>`). The marker never holds the turns of
 the fork, so a fork does not grow the context of later turns. An agent
-with no epoch yet gets no marker. The search index holds the fork turn.
+with no epoch yet gets no marker, and a handler fork adds none. The search
+index holds the fork turn. A fork does not take the pending notices of an
+automatic pipeline rollback: the next main turn gets them.
 
 ### 13.2 Caching
 
