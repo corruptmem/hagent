@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-14 23:04'
-updated_date: '2026-11-15 02:06'
+updated_date: '2026-11-24 10:39'
 labels:
   - packaging
 dependencies:
@@ -29,10 +29,10 @@ Design: docs/design.md sections 6, 6.1 and 6.2.
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The app installs from a local app folder on HA OS and starts
+- [x] #1 The app installs from a local app folder on HA OS and starts
 - [ ] #2 The integration installs by copying into custom_components and connects to the app
 - [x] #3 README documents both installation steps and first configuration
-- [ ] #4 App data, including SQLite, is included in HA backups
+- [x] #4 App data, including SQLite, is included in HA backups
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -73,6 +73,8 @@ Open (user verifies on HA OS, README checklist): AC 1 (install from the local ap
 Proposed follow-ups (not created): show the integration set-up values (host, port, secret) on the Settings page, so that a manual set-up does not need the api/integration URL; publish a prebuilt image so that HA does not build the image.
 
 Lead: merged into impl. The lead re-ran mise run smoke-app: passed. Status stays In Progress: the user chose to install by hand and will verify AC #1, #2 and #4 with the README checklist.
+
+Live evidence (2026-11-24): AC1 — the app has been installed from /local_apps/hagent and updated with 'ha apps update local_hagent --backup' for 13 releases (0.3.1–0.4.0), each starting cleanly (sandbox probe ok, HTTP server up). AC4 — every upgrade test extracted data/hagent.db from the app's own HA backup (addon_local_hagent_* tar → local_hagent.tar.gz → data/hagent.db), so app data and SQLite are in HA backups. AC2 still open: custom_components/hagent 0.2.0 is installed and current, but HA has no hagent config entry; the discovered integration has not been accepted in the HA UI.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
