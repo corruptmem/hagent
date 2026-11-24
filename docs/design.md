@@ -199,6 +199,7 @@ on that group.
 | Data | Owner | Who changes it |
 |---|---|---|
 | Agent definitions (the core) | The user | The user, in the management UI. An agent with the `manage` group, through its change tools (section 8), for other agents only: no agent changes its own core. Each change creates a new version (section 10.6). |
+| Sub-agent cores (section 7.6) | The user, through the parent | The parent agent, through its sub-agent tools, inside its own core. The user, in the management UI, inside the core of each ancestor. |
 | Knowledge store configuration: name, description, size limit and attachments | The user | The user, in the management UI. An agent with the `manage` group. |
 | Knowledge store content: files and documents | Shared | Files: agents with `read_write` access, and the user. Documents: the user only. |
 | Shared skills (section 13.7) | The user | The user, in the management UI: write, import, update, promote and delete. Agents only read them. |
@@ -207,7 +208,9 @@ on that group.
 | History | The runtime | The runtime records it. Agents and the user only read it. Retention deletes old records (section 13). |
 
 An agent can read its own definition. Only the `manage` change tools
-write to a definition. No agent can change its own core (ADR 2026-11-22):
+and the sub-agent tools (section 7.6) write to a definition. The sub-agent
+tools write only the cores of the caller's own sub-agents, inside the
+caller's core. No agent can change its own core (ADR 2026-11-22):
 `manage.update_agent` and `manage.delete_agent` refuse the calling agent
 with `core_owned_by_user`. `manage.copy_agent` refuses a copy of the
 calling agent too: `manage.update_agent` could widen such a twin.
@@ -403,7 +406,7 @@ configuration (table `pipeline_versions`, migration 1300):
 
 | Part | Content |
 |---|---|
-| Handlers | The ordered list of handlers. Each handler has a version and a state (`draft`, `shadow`, `active` or `off`). The action type of the handler sets its **handler type**: a rule handler (template or python action), a decision-model handler (decision action) or a model-call handler (model action). Section 10 describes them. A later task adds sub-agent handlers. |
+| Handlers | The ordered list of handlers. Each handler has a version and a state (`draft`, `shadow`, `active` or `off`). The action type of the handler sets its **handler type**: a rule handler (template or python action), a decision-model handler (decision action), a model-call handler (model action) or a sub-agent handler (sub_agent action, section 7.6). Section 10 describes them. |
 | Settings | The settings of the handlers. `decision_model` is the decision model of the decision actions of rule handlers (section 10.3). It must be in the model allowlist of the core. |
 
 The latest version is the current version. A version never changes. Each
@@ -458,9 +461,8 @@ call counter. The fallback turn's own chat calls run without it. The fallback mo
 allowed. Backtests and shadow runs check the allowlist and the price limits
 with a guard that counts no calls. Embedding calls are not handler model
 calls: knowledge search in a rule context makes them with the embedding
-model of the settings. Sub-agents are the job of task-51.5: it nests the
-guards, so that a call of a sub-agent must pass the guard of the child and
-of the parent.
+model of the settings. The guards of sub-agents nest (section 7.6): a
+call of a sub-agent must pass its own guard and the guard of each ancestor.
 
 **Automatic rollback.** The app watches each pipeline change by an agent.
 A **watched version** is a version that the agent wrote with its `self`
@@ -527,6 +529,109 @@ a running handler whose own model is forbidden. If the version still breaks the 
 rollback and changes nothing. If the current content already equals the
 last good version (for example, the agent rolled back itself), the app does
 nothing. The app never rolls back a change by the user.
+
+### 7.6 Sub-agents
+
+A **sub-agent** is an agent that another agent (its **parent**) creates
+and controls (ADR 2026-11-22, task-51.5). The parent and the parents above
+it are the **ancestors** of the sub-agent. A sub-agent is a full agent: it
+has its own core, pipeline, history, workspace and private store. The
+column `agents.parent_agent_id` (migration 1340) names its parent.
+
+**Nesting.** An agent can have sub-agents only when its core sets
+`guardrails.sub_agent_depth` to 1 or more (default 0). A sub-agent at
+distance `d` from an ancestor can have a depth of at most the ancestor's
+depth minus `d`. The tree therefore ends at the depth that the top agent
+allows (at most 3). An agent has at most 20 live sub-agents.
+
+**Bounds.** The core of a sub-agent stays inside the core of each ancestor
+(`agents/bounds.py`):
+
+| Part of the core | Rule |
+|---|---|
+| Tool groups | A group is on only when it is on for the ancestor. The `manage` group is always off. Assist is always off. |
+| HA | The level is at most the ancestor's level. A `read` or `control` scope names only targets that the ancestor's scope names (an entity can also be in a domain of the ancestor). The services are a part of the ancestor's services. |
+| Inputs and outputs | Inputs that the ancestor reads, and outputs of the ancestor. |
+| Knowledge | Only stores attached to the ancestor, with at most the same access. The private store of the sub-agent is its own. |
+| Models | The fallback model, the summary model and each allowlist entry are allowed for the ancestor. When the ancestor's entry has a price limit, the sub-agent entry has a limit that is not higher. |
+| Limits | The guardrail limits, the daily budget, the turn limits, the sandbox limits and the schedule limits are not higher. |
+| Approval | Each approval rule of the ancestor that can apply to the sub-agent applies to it. |
+
+The agents store checks the bounds against every ancestor in the
+transaction of every definition write of a sub-agent: the sub-agent tools,
+the management API, the `manage` tools, restore, reset and copy. A copy of
+a sub-agent is a sub-agent of the same parent. The router checks the bounds
+again at the start of each invocation of a sub-agent, because the user can
+narrow the core of an ancestor later. A sub-agent that passes the current
+core of an ancestor does not run (error `exceeds_parent`). A sub-agent of a
+turned-off ancestor does not run either (`parent_off`). A delete of an
+agent deletes its sub-agents too.
+
+**Shared guardrails.**
+
+- **Budget.** The spend of a sub-agent counts toward the daily budget of
+  each ancestor. The meter checks the budget of the agent and of each
+  ancestor against the spend of its whole subtree, in the transaction of
+  each reservation. The cost shown for an agent includes its sub-agents.
+- **Guards.** The guard of a sub-agent invocation links to a guard of its
+  parent (section 7.5). A model call must pass the allowlist, the price
+  limits and the call count of every guard in the chain. When the parent
+  waits for the sub-agent (a sub-agent handler or a message), the link is
+  the live guard of the parent invocation: the handler model calls of the
+  sub-agent count toward the parent invocation too. Otherwise the router
+  builds check-only guards from the current cores of the ancestors. The
+  fallback turn of a sub-agent runs under check-only guards of its
+  ancestors: their allowlists and price limits apply, and its calls count
+  toward no limit of the parent.
+- **Chain depth.** Each handler of a sub-agent invocation counts toward the
+  handler chain depth of each waiting ancestor invocation. A handler that
+  the depth of an ancestor stops has the outcome `skipped`.
+- **Skills.** A sub-agent sees the agent-written skills of its ancestors
+  (section 13.7).
+
+An invocation task never inherits the guard of the task that submitted it:
+the router clears the guard at the start of each invocation, and passes
+the parent guard on the job.
+
+**Tools.** The parent uses these `self` tools. They are available when
+`self` is on and the core allows sub-agents:
+
+| Tool | Effect |
+|---|---|
+| `self.list_sub_agents` | Lists the live sub-agents of the caller. |
+| `self.create_sub_agent` | Creates a sub-agent with fallback instructions, a model and skills. Its core starts as a copy of the caller's core, narrowed: no `manage`, no Assist, no inputs, no outputs, no wake-up, the depth one less, and the caller's private store not attached. A `core` merge patch changes other core fields. |
+| `self.update_sub_agent` | Changes the name, instructions, model, skills, other core fields or the on/off state of a sub-agent. |
+| `self.delete_sub_agent` | Deletes a sub-agent and its sub-agents. The private store stays by default. |
+| `self.message_sub_agent` | Sends a message: an invocation with the source `parent`. It can wait for the result. |
+| `self.sub_agent_result` | Reads the status and result of an invocation of a sub-agent. |
+| `self.sub_agent_trace` | Reads the handler chain, the turns with their tool calls, and the further sub-agent invocations of an invocation of a sub-agent. |
+
+Each tool takes the parent from the invocation. A target that is not a live
+sub-agent of the caller fails with `not_a_sub_agent`: the caller itself,
+its own parent, the sub-agents of another agent and the sub-agents of a
+sub-agent. A core that passes the caller's core fails with
+`exceeds_parent` before any write. A sub-agent cannot reach its parent,
+so the invocations of a tree never form a loop.
+
+**Sub-agent handler.** A handler with a `sub_agent` action (section 10)
+sends one invocation with the source `parent` to a sub-agent and waits for
+the result. The status `ok` answers. Any other status fails the handler,
+and the invocation passes to the next handler, and at the end to the
+fallback of the parent. At the time limit, the app cancels the sub-agent
+invocation. When the sub-agent made HA writes before it failed, the chain
+stops (as for a partial write). Backtests and shadow runs do not run
+sub-agent handlers: a call has effects of its own and no record to replay.
+
+**Trace.** The invocation of a sub-agent names the parent invocation that
+sent it (`invocations.parent_invocation_id`). The handler step of a
+sub-agent handler names the sub-agent invocation (`invocation_id`). The
+rule statistics of the handler include the cost of the sub-agent
+invocations.
+
+**HA.** Sub-agents have no HA entities. The integration link does not list
+them, refuses to invoke them or to turn them on or off, and sends no result
+events for them. Their parent controls them. The management UI shows the
+tree of sub-agents under each agent in the agents list.
 
 ## 8. Tools and scopes
 
@@ -771,6 +876,9 @@ An invocation comes from one of six sources:
 5. The minimum wake-up of the core, or a review (section 14).
 6. A person, through Assist, if the definition allows it.
 
+A parent agent adds the source `parent` for its sub-agents (section 7.6).
+Only the sub-agent service makes it; the integration link refuses it.
+
 The management UI adds two sources for a person. A test invocation
 (source `test`) runs one dry-run turn. A chat message (source `chat`)
 runs one real turn from the chat screen of an agent.
@@ -994,6 +1102,7 @@ type** (ADR 2026-11-22):
 | `template` or `python` | rule handler | 10.2, 10.8 |
 | `decision` | decision-model handler | 10.3 |
 | `model` | model-call handler | 10.10 |
+| `sub_agent` | sub-agent handler | 7.6 |
 
 The handler chain of each invocation records the handler type of each
 step. In this document, "rule" means a handler of any type.
@@ -1006,7 +1115,7 @@ step. In this document, "rule" means a handler of any type.
 | Order | The position of the rule in the agent's list. The router runs the handlers in this order. |
 | Match | A template that returns true when the rule applies. It can test the source, the inputs, the caller data and the context. |
 | Context | Optional data that the runtime collects before the action runs (section 10.5). |
-| Action | `template`, `decision`, `python` or `model` (below, and sections 10.8 and 10.10). |
+| Action | `template`, `decision`, `python`, `model` or `sub_agent` (below, and sections 10.8, 10.10 and 7.6). |
 | Result | A template that builds the final result from the action output. It can also return "decline", which passes the invocation to the next handler, and at the end to the fallback. |
 | Writes | Optional output entities to set from the result. They must be in scope, and must not need approval. |
 | Cache | Optional. A time window and a list of inputs. If an invocation from the same source arrives with the same values for those inputs within the window, the runtime returns the previous result without running the action. Off by default. |
@@ -2364,8 +2473,8 @@ Terms:
 - **Agent skill**: a skill that an agent wrote with `skill.write`.
 - **Owner chain**: the owners whose skills an agent sees, in this order:
   the shared library, the ancestors of the agent from the top parent down,
-  and the agent itself. Sub-agents (task-51.5) supply the ancestors. Until
-  then, an agent has no ancestors.
+  and the agent itself. The ancestors are the parents of a sub-agent
+  (section 7.6). An agent with no parent has no ancestors.
 - **Fallback skills**: the skills that the definition names in `skills`.
   The runtime loads them into each turn of the agent.
 
@@ -2787,6 +2896,8 @@ keys to HA and never writes them to logs.
 - Each agent has a daily budget. The default is USD 0.50. When the budget is
   spent, agent turns stop, rules continue, and the router returns the
   fallback (section 9.7). The status sensor shows the reason.
+- The spend of a sub-agent counts toward the budget of each ancestor
+  (section 7.6).
 - The installation has a daily budget too, set in the management UI. It also
   covers costs that belong to no agent, for example document embeddings.
 - Each agent turn has a maximum number of tool calls and tokens.
@@ -3056,7 +3167,8 @@ primitives. None of this logic is part of hagent.
 
 ## 21. Out of scope for the first version
 
-- Agents that call other agents.
+- Agents that call agents that they did not create. A parent calls only
+  its own sub-agents (section 7.6).
 - Access from outside HA, for example through the Model Context Protocol
   (MCP) or the Agent2Agent (A2A) protocol.
 - Installation through HACS or an app repository.

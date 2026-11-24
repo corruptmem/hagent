@@ -30,6 +30,7 @@ SIGINT.
 | `src/hagent_app/router/` | The router, the persistent invocation queue, the fallback, chat retries and the test invocation route (task-12). See "How to invoke an agent" below. |
 | `src/hagent_app/scheduler/` | `SchedulerComponent`: timers, cron schedules, reviews, event subscriptions and own-write filtering (task-15). See "Schedules and subscriptions" below. |
 | `src/hagent_app/inspection/` | `InspectComponent`: the read-only inspect routes (invocations, traces, history search, audit log, permissions, schedules, cost) and the `invocations` change events (task-19). See "Inspect routes" below. |
+| `src/hagent_app/subagents/` | `SubAgentsComponent` and `SubAgentService`: sub-agents that a parent agent creates, changes, deletes and messages, and the skill lineage (task-51.5, design section 7.6). The bounds check of a sub-agent core is in `agents/bounds.py`. |
 | `src/hagent_app/link/` | `LinkComponent`: the integration link WebSocket, its shared secret and the Supervisor discovery (task-17). See "The integration link" below and `docs/link.md`. |
 | `src/hagent_app/own_writes.py` | `OwnWriteTracker`. It links state changes to the service calls that caused them (task-2). |
 | `tests/` | The tests. |
@@ -887,7 +888,7 @@ Terms:
 | `name`, `description` | Text. |
 | `match` | A template. The rule applies when it renders true. |
 | `context` | Up to 10 items: `history` (entity statistics over `hours`), `action_response` (an action that only returns data), `store_file` (a file of an attached store) or `invocation_history` (recent invocations from the same source). Each item has a `name` and `cache_seconds`. |
-| `action` | `{"type": "template", "template": ...}`, `{"type": "decision", "questions": [...], "include": {...}}`, `{"type": "python", "script": ..., "limits": {...}}`, or `{"type": "model", "model": {...}, "instructions": ..., "skills": [...], "tools": [...], "include": {...}, "max_tool_calls": 10, "max_tokens": 100000, "timeout_seconds": 120}` (a model-call handler, design section 10.10). A decision action can name its own decision `model` from the allowlist. A question has `type` (`yes_no`, `choice` or `score`), `name` and `text`, plus `yes`/`no`, `options` or `levels`. `include` selects the inputs, the caller data and the context items for the request (default: all). A python `script` has 1 to 100,000 characters. `limits` can set `wall_seconds`, `cpu_seconds`, `memory_mb` and `output_kb`; each value can only lower the sandbox limits. See "Python action". |
+| `action` | `{"type": "template", "template": ...}`, `{"type": "decision", "questions": [...], "include": {...}}`, `{"type": "python", "script": ..., "limits": {...}}`, or `{"type": "model", "model": {...}, "instructions": ..., "skills": [...], "tools": [...], "include": {...}, "max_tool_calls": 10, "max_tokens": 100000, "timeout_seconds": 120}` (a model-call handler, design section 10.10), or `{"type": "sub_agent", "sub_agent": <ID or name>, "text": <template>, "include": {...}, "timeout_seconds": 120}` (a sub-agent handler, design section 7.6). A decision action can name its own decision `model` from the allowlist. A question has `type` (`yes_no`, `choice` or `score`), `name` and `text`, plus `yes`/`no`, `options` or `levels`. `include` selects the inputs, the caller data and the context items for the request (default: all). A python `script` has 1 to 100,000 characters. `limits` can set `wall_seconds`, `cpu_seconds`, `memory_mb` and `output_kb`; each value can only lower the sandbox limits. See "Python action". |
 | `result` | A template. `decline` passes the invocation to an agent turn. Without it, the result is the action output. |
 | `writes` | Up to 10 service calls: `service`, `entity_id` and `data` (each value a template that gets `result`). |
 | `cache` | `seconds` and `keys` (input entity IDs, or `data.<key>`). |
@@ -1194,7 +1195,7 @@ so an invocation keeps it to the end.
   `review: true`. `PipelineComponent.start` runs it before it logs and
   deletes the notice. A second start finds no migrated schedule.
 - The handler type comes from the action type (`rules/spec.py`,
-  `handler_type`): `rule`, `decision` or `model`. The rule stage records
+  `handler_type`): `rule`, `decision`, `model` or `sub_agent`. The rule stage records
   it in each `HandlerStep`, and `PipelineService.get` lists it in
   `handlers`.
 - `record` refuses a version by an agent past

@@ -86,7 +86,9 @@ For `definition_invalid`, each item of `details` has these fields:
 The app checks the knowledge stores of a definition against its database.
 These checks use the `type` values `store_not_found`,
 `private_store_missing`, `private_store_access` and
-`builtin_store_access`.
+`builtin_store_access`. A sub-agent core that passes the core of an
+ancestor (design section 7.6) gives one item for each part, with the
+`type` `exceeds_parent`.
 
 ## Agent definition
 
@@ -354,6 +356,7 @@ The API returns an agent as this object:
   "builtin": false,
   "builtin_key": null,
   "pipeline_version": 4,
+  "parent_agent_id": null,
   "prompts": {
     "review_prompt": {"text": "<effective text>", "level": "default"},
     "summary_instructions": {"text": "<effective text>", "level": "agent"}
@@ -375,6 +378,14 @@ The API returns an agent as this object:
 
 - `pipeline_version` is the current version of the pipeline of the agent
   (see "Pipeline"). 0 means that the agent has no pipeline version yet.
+- `parent_agent_id` names the parent agent of a **sub-agent**: an agent
+  that another agent created with its sub-agent tools (design section
+  7.6). It is `null` for every other agent. The list returns sub-agents
+  too; the UI shows them as a tree under their parent. Every write of a
+  sub-agent definition (edit, restore, reset, copy) must stay inside the
+  core of each ancestor, else 422 `definition_invalid` with items of the
+  type `exceeds_parent`. A copy of a sub-agent is a sub-agent of the same
+  parent.
 - `prompts` holds the effective text of each prompt and the level that
   supplied it (see "Prompts").
 
@@ -466,6 +477,10 @@ then sends the request again.
   cleared and it has no owner.
 - `delete`: the app deletes the store. If other live agents attach it, the
   app returns `private_store_in_use` and deletes nothing.
+
+The delete also deletes the sub-agents below the agent, at every depth.
+Their private stores get the same choice. Each deleted agent sends its own
+`deleted` change event.
 
 Returns `{"deleted": true, "private_store": "keep" | "delete"}`.
 
@@ -999,7 +1014,8 @@ Errors of the pipeline routes:
 
 `handlers` lists the live handlers in order (task-51.3). `type` is the
 **handler type**: `rule` (a template or python action), `decision` (a
-decision-model handler) or `model` (a model-call handler). The action type
+decision-model handler), `model` (a model-call handler) or `sub_agent` (a
+sub-agent handler, design section 7.6). The action type
 of the current version sets it (design section 10). `model` is the model
 that the action names, or `null`. `schedules` and `subscriptions` are the
 items of `self.list`. `wake_up` is the minimum wake-up of the core and its
@@ -1095,6 +1111,34 @@ invocation.
 | `self.change_pipeline` | `changes` (1 to 20), `reason` | `{"version", "changed", "results"}`. Each change is `{"op": "add", "spec", "position"?}`, `{"op": "edit", "handler_id", "spec"}`, `{"op": "set_state", "handler_id", "state"}` (`active`, `shadow` or `off`), `{"op": "remove", "handler_id"}` or `{"op": "reorder", "handler_ids"}`. A spec passes the checks of `self.create`. All changes apply as one version with the author `agent`, or none applies. Errors before the store: `not_owner`, `model_not_allowed`, `tool_off`, `unknown_tool`, `skill_not_found` and the rule spec errors. Errors of the store: `invalid_order`, `invalid_state`, `too_many_shadow_rules`. |
 | `self.ask_model` | `model` (`provider`, `model`, optional `reasoning_effort`), `question` (1 to 20,000 characters), `instructions` (optional, at most 4000), `max_output_tokens` (1 to 16,000, default 1000) | `{"model", "answer", "usage"}`. The model gets no tools and no history. Error `model_not_allowed` before any model call when the model is not the fallback model, the summary model or in the allowlist. The call counts towards the agent budget (purpose `ask`) and towards `guardrails.max_model_calls` of the invocation, and meets the price limits: error `guardrail` (`model_call_limit: ...`, `price_limit: ...` or `price_unknown: ...`). |
 | `self.decide` | `model` (optional decision model), `values` (a JSON object, at most 20,000 characters), `questions` (1 to 50, as in a decision action) | `{"model", "answers"}`. Each answer has the form of `answers` in a decision rule. Without `model`, the pipeline decision model applies. Errors before any call: `no_decision_model`, `model_not_allowed`, and `guardrail` as for `self.ask_model`. |
+
+### Sub-agent tools
+
+The `self` group has seven sub-agent tools (design section 7.6). They are
+available when the core turns on `self` and sets
+`guardrails.sub_agent_depth` to 1 or more. Each takes the parent from the
+invocation. `sub_agent` names a live sub-agent of the caller by ID or
+name. Any other target fails before any write with `not_a_sub_agent`.
+
+| Tool | Arguments | Result |
+|---|---|---|
+| `self.list_sub_agents` | none | `{"sub_agents": [{"id", "name", "enabled", "version", "pipeline_version", "model", "skills", "sub_agent_depth"}]}` |
+| `self.create_sub_agent` | `name`, `instructions`, `model` (optional; default the caller's fallback model), `skills` (optional), `core` (optional JSON merge patch of other definition fields) | The sub-agent as in the list. The core starts as the caller's core, narrowed (design section 7.6). Errors before the write: `exceeds_parent` (the core passes the caller's core) and `invalid_arguments` (the core is not valid). Errors of the store: `definition_invalid` (the core passes the current core of an ancestor), `name_conflict`, `limit` (20 sub-agents). |
+| `self.update_sub_agent` | `sub_agent`, and at least one of `name`, `instructions`, `model`, `skills`, `core`, `enabled` | The sub-agent. Errors as for create, and `version_conflict`. |
+| `self.delete_sub_agent` | `sub_agent`, `private_store` (`keep`, default, or `delete`) | `{"deleted": [<ID>]}`. The sub-agents below it go too. |
+| `self.message_sub_agent` | `sub_agent`, `text` (at most 20,000 characters), `data` (a JSON object, at most 20,000 characters), `wait` (default true), `timeout_seconds` (1 to 600, default 120) | With `wait`, the result `{"invocation_id", "status", "path", "result", "fallback_reason", "error", "cost_usd"}`, or `{"invocation_id", "status": "running"}` at the time limit. Without `wait`, `{"invocation_id", "status": "queued"}`. |
+| `self.sub_agent_result` | `invocation_id` | The result as for a message. |
+| `self.sub_agent_trace` | `invocation_id` | The result, with `agent_id`, `source`, `request` (`text`, `data`), `created_at`, `finished_at`, `pipeline_version`, `handler_chain`, `turns` (each with its tool calls, at most 100) and `sub_invocations` (the invocations that it sent to its own sub-agents). Approval secrets are redacted. |
+
+A message is an invocation of the sub-agent with the source `parent`. Its
+caller data holds `parent_agent_id` and `parent_invocation_id`. The
+integration link refuses this source. A sub-agent invocation can end with
+the error codes `parent_not_found` (an ancestor is deleted), `parent_off`
+(an ancestor is turned off) and `exceeds_parent` (the core of the
+sub-agent passes the current core of an ancestor).
+
+The create, update, delete and message tools count as writes: a dry run
+records the call and does not make it.
 
 `self.ask_model`, `self.decide` and `self.change_pipeline` count as writes:
 a dry run (a test invocation, a backtest or a shadow run of a model-call
@@ -2774,6 +2818,7 @@ Errors of the rule routes:
 | 404 | `backtest_not_found` | The rule has no backtest with this ID. |
 | 409 | `backtest_running` | A backtest of this rule runs already. |
 | 402 | `budget_too_low` | A model-call handler backtest: the remaining agent budget is less than its estimated cost (task-51.3). |
+| 422 | `not_supported` | A sub-agent handler: it does not run in a backtest (task-51.5). |
 | 409 | `rule_is_draft` | The user tried to activate a draft rule. |
 | 409 | `too_many_shadow_rules` | The agent has 10 shadow rules already. |
 | 422 | `invalid_rule` | The stored spec of the version is not valid any more. |
@@ -2801,6 +2846,12 @@ own decision model (`"model": {"provider", "model"}`). A model action
 (design section 10.10) has the form `{"type": "model", "model": {...},
 "instructions": "...", "skills": [...], "tools": [...], "include": {...},
 "max_tool_calls": 10, "max_tokens": 100000, "timeout_seconds": 120}`.
+A sub-agent action (design section 7.6) has the form `{"type":
+"sub_agent", "sub_agent": "<ID or name>", "text": "<template>",
+"include": {...}, "timeout_seconds": 120}`. `self.create`,
+`self.update` and `self.change_pipeline` refuse a `sub_agent` that is not
+a live sub-agent of the agent (`not_a_sub_agent`). A backtest of a
+sub-agent handler fails with 422 `not_supported`.
 
 ### Read a rule
 
@@ -3293,7 +3344,9 @@ that is too long.
   Read its spec with "Read a version" in "Rules".
 - `invocation.handler_chain` lists each handler that the invocation passed,
   in order: `{"handler_id", "type", "version", "outcome", "reason",
-  "turn_id"}`. `type` is the handler type (`rule`, `decision` or `model`).
+  "turn_id", "invocation_id"}`. `type` is the handler type (`rule`,
+  `decision`, `model` or `sub_agent`). `invocation_id` names the sub-agent
+  invocation of a sub-agent handler (task-51.5).
   `outcome` is `answered`, `declined`, `failed`, `no_match` or `skipped`
   (the chain reached `guardrails.max_chain_depth`). `reason` is the decline
   reason or the error, if any (task-51.1). A handler model call that a

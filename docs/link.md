@@ -67,7 +67,11 @@ After the upgrade, the app sends one `hello` message:
   the version is not 1.
 - `installation_id` is the ID of the app installation. The config flow uses
   it as the unique ID of the config entry.
-- `agents` holds every live agent.
+- `agents` holds every live agent, except sub-agents. A **sub-agent** is
+  an agent that another agent created and controls (design section 7.6).
+  It has no HA entities: the link never lists it, sends no `agent` or
+  `result` message for it, and refuses `invoke` and `set_enabled` for it
+  with the error code `agent_not_found`.
 
 The `hello` list is complete. The integration removes the device of each
 agent that is not in the list. This step also removes an agent that the
@@ -226,7 +230,7 @@ Error codes of the link:
 | `unknown_command` | The `type` is not known. |
 | `timeout` | An `invoke` command timed out with `on_timeout: cancel`. |
 | `not_found` | `cancel` found no invocation. |
-| `agent_not_found` | `set_enabled` found no agent. |
+| `agent_not_found` | `set_enabled` found no agent, or `invoke` or `set_enabled` named a sub-agent. |
 | `not_running` | The router is not running, for example while the app stops. |
 | `internal_error` | An unexpected error. The app log has the details. |
 
