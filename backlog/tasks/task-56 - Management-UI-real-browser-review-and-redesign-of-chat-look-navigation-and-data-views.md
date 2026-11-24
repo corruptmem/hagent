@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-24 15:50'
-updated_date: '2026-11-24 17:20'
+updated_date: '2026-11-24 17:39'
 labels:
   - feature
   - frontend
@@ -35,7 +35,7 @@ Review every screen in a real browser with realistic data, find the concrete pro
 - [ ] #3 Look: consistent spacing, typography, colour and components across all screens, matching the HA frontend; screenshots before and after for each screen
 - [x] #4 Navigation: a clear top-level structure; every screen is reachable in at most two steps from the agent list, and the current location is always visible
 - [x] #5 Data views: invocations, costs, rules, pipeline and knowledge views are readable at a glance (sensible columns, units, truncation with full value on demand, empty and error states)
-- [ ] #6 Existing frontend tests pass, new tests cover the changed behaviour, and mise run check and the smoke test pass
+- [x] #6 Existing frontend tests pass, new tests cover the changed behaviour, and mise run check and the smoke test pass
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -107,6 +107,8 @@ Open:
 - AC6 stays open until the lead confirms the pytest failure above on impl2.
 
 Decisions: the agent name in the list opens the chat (the main use); the definition stays at agents/<id>. Day lines are own virtual rows, so older pages never move the rows in view. No API change: the agent list reads today's cost from the existing cost route.
+
+Lead: merged into impl2 (1cc048d). On impl2 with TMPDIR on tmpfs, mise run check passes in full (2432 Python incl. the eviction test, 387 frontend), and mise run smoke-app passes, so AC #6 holds. Released as app 0.4.5 on 2026-11-24. AC #3 stays open: the definition form and settings screen need their own redesign, and the look still needs a check inside HA through Ingress.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

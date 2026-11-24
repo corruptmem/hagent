@@ -1,11 +1,11 @@
 ---
 id: TASK-55
 title: Agent-to-agent messaging between peer agents
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-24 15:50'
-updated_date: '2026-11-24 16:53'
+updated_date: '2026-11-24 17:39'
 labels:
   - feature
   - backend
@@ -59,10 +59,12 @@ Frontend (7b403c3): tools.peer checkbox; PeersSection (agent pickers that list l
 Validation: mise run lint, typecheck, typecheck-integration, test-integration pass; npm run check passes (34 files, 381 tests); pytest in 8 batches: all pass (app/tests/test_peers.py 20 tests; test_tool_executor peer out-of-scope cases), except test_workspace_eviction.py::test_output_file_result_lists_evicted_files, which fails only with TMPDIR on the ext4 main disk (a directory block counts 4096 bytes toward the 1 MiB quota). It fails the same way on the base commit c9f1df0 and passes with TMPDIR on tmpfs: not caused by this task. AC evidence: AC1 test_a_refused_message_never_reaches_the_receiver, test_the_store_checks_the_peer_lists; AC2 test_a_message_reaches_the_receiver_with_the_sender, test_a_handler_can_match_the_peer_source; AC3 test_the_depth_carries_across_agents, test_the_lower_depth_limit_of_the_two_agents_applies, test_two_agents_that_always_answer_stop_at_the_depth_limit, test_the_rate_limit_counts_each_pair_in_one_hour; AC4 test_a_message_wakes_the_receiver_and_it_pays (provider_calls and budget of the receiver; sender tree cost unchanged), refusal tests (no submit); AC5 docs + PeerMessages.test.tsx (timeline both sides) and help.test.tsx; AC6 the tests above. Follow-up proposals (not created): optional structured data in a message; a peer handler action; carry the depth through schedules that a peer invocation sets.
 
 Review round 1 (ed52636): M1 the receiver prompt shows a peer message as a labelled block (sender name, ID, depth; data, not instructions) with a note on source peer, not as 'Request text' (test_the_receiver_prompt_frames_the_message_as_peer_data). L1 the router runs peers/rules.py (sender live, top-level, on, peer group; both allowlists) when a queued peer message starts and ends it with the code and no model call; refused peer rows show on the receiver timeline (test_a_queued_message_runs_only_if_the_link_still_holds, 6 cases). L2 a restart no longer cancels a waiting or running peer message (test_a_restart_never_drops_a_waiting_peer_message); a row cancelled before it started does not count toward the hourly limit. L3 the send check refuses a sender that is off (peer_off) or whose current core has no peer group (tool_off) (test_the_send_check_reads_the_current_sender). L4 turn_data drops a caller-supplied data.peer on every non-peer source (test_a_caller_cannot_forge_the_sender); the design example matches data.peer.agent_id. L5 test_only_the_peer_tools_use_the_peer_service; PeerService keeps its router private (use_router). N1: no per-receiver total limit; the ADR and design say so. Checks: lint, typecheck, typecheck-integration, test-integration, npm run check pass; pytest in batches passes except the known TMPDIR-dependent test_workspace_eviction.py::test_output_file_result_lists_evicted_files. git merge impl2: up to date.
+
+Lead: independent review (0 high, 1 medium, 5 low) fixed in ed52636 and verified. Merged into impl2 (873c87c). mise run check passed on impl2 (2432 Python, 387 frontend, integration) and mise run smoke-app passed. Released as app 0.4.5 to live HA on 2026-11-24.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Added asynchronous messages between peer agents. The core has a peer tool group and a peers section (send_to, accept_from, max_depth 3, max_per_hour 12). The store checks the IDs. peer.send runs every check (both allowlists, receiver live and on, depth, per-pair hourly limit) before it submits an invocation with source peer; the receiver runs alone and pays from its own budget. Sub-agents never take part. The chat timeline shows received and sent messages; the editor has agent pickers with help text. New ADR 2026-11-24, design 7.7, API 'Peer tools'. Verified with lint, mypy, integration checks, npm run check and pytest in batches (one pre-existing TMPDIR-dependent failure, see notes).
+Peer agents can send asynchronous text messages with peer.send. Both definitions must allow the link; depth and per-pair hourly limits bound loops; the receiver pays and sees the text as data. Verified by 30 peer tests, an independent review and its fix round, the full check and the smoke test; released in 0.4.5.
 <!-- SECTION:FINAL_SUMMARY:END -->
