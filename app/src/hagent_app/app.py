@@ -165,6 +165,8 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # skills of its ancestors.
     sub_agents = SubAgentsComponent(agents)
     tools.sub_agents = sub_agents.service
+    # Messages between peer agents (task-55): the peer tools.
+    tools.peers = sub_agents.peers
     skills.lineage = sub_agents.service.lineage
     # The reference store and the admin agent (task-31.3). It starts after
     # the agents and knowledge components, and before the router.
@@ -205,6 +207,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     turns.history.rules = rules.store
     router = RouterComponent(turns, tools=tools, rules=backtest, models=models)
     sub_agents.service.router = router
+    sub_agents.peers.use_router(router)
     sub_agents.service.history = turns.history
     rules.sub_agents = sub_agents.service
     router.prompt_settings = settings.prompt_text

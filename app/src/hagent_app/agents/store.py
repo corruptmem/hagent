@@ -338,6 +338,53 @@ def _check_stores(
         raise DefinitionInvalidError(msg, errors)
 
 
+def _check_peers(
+    conn: sqlite3.Connection, agent_id: str, definition: AgentDefinition
+) -> None:
+    """Check the peer lists against the agent table (task-55).
+
+    Each ID must name an agent that is not the agent itself and not a
+    sub-agent. The ID of a deleted agent passes, so that a restore of an
+    old version still works; the peer service refuses a message to or from
+    it (``peer_not_found``), and the definition editor flags it.
+    """
+    errors: list[dict[str, Any]] = []
+    for key in ("send_to", "accept_from"):
+        for i, peer_id in enumerate(getattr(definition.peers, key)):
+            loc = ["peers", key, i]
+            if peer_id == agent_id:
+                errors.append(
+                    {
+                        "loc": loc,
+                        "msg": "an agent is not its own peer",
+                        "type": "peer_self",
+                    }
+                )
+                continue
+            row = conn.execute(
+                "SELECT parent_agent_id FROM agents WHERE id = ?", (peer_id,)
+            ).fetchone()
+            if row is None:
+                errors.append(
+                    {
+                        "loc": loc,
+                        "msg": f"no agent with ID {peer_id!r}",
+                        "type": "peer_not_found",
+                    }
+                )
+            elif row["parent_agent_id"] is not None:
+                errors.append(
+                    {
+                        "loc": loc,
+                        "msg": "a sub-agent is not a peer; only its parent talks to it",
+                        "type": "peer_sub_agent",
+                    }
+                )
+    if errors:
+        msg = "the agent definition is not valid"
+        raise DefinitionInvalidError(msg, errors)
+
+
 def check_draft(
     conn: sqlite3.Connection, agent_id: str, definition: AgentDefinition
 ) -> Agent:
@@ -347,6 +394,7 @@ def check_draft(
     current = get_agent(conn, agent_id)
     if current.private_store is not None:
         _check_stores(conn, definition, current.private_store.id)
+    _check_peers(conn, agent_id, definition)
     if current.parent_agent_id is not None:
         _check_bounds(
             conn,
@@ -468,6 +516,7 @@ def create_agent(  # noqa: PLR0913 - keyword-only options
         )
         definition = _with_private_store(definition, store_id, replace_store)
         _check_stores(conn, definition, store_id)
+        _check_peers(conn, agent_id, definition)
         if parent_agent_id is not None:
             _check_bounds(conn, parent_agent_id, definition, store_id)
         _insert_version(conn, agent_id, 1, definition, change, now, source)
@@ -497,6 +546,7 @@ def update_agent(  # noqa: PLR0913
             raise VersionConflictError(msg, {"current_version": current.version})
         if current.private_store is not None:
             _check_stores(conn, definition, current.private_store.id)
+        _check_peers(conn, agent_id, definition)
         if current.parent_agent_id is not None:
             # Every write path of a sub-agent core passes here: the API, the
             # manage tools, restore, reset and the sub-agent tools.

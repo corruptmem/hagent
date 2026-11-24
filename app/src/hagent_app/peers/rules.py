@@ -1,0 +1,59 @@
+"""The link rule of a peer message, shared by the peer service and the router.
+
+The peer service runs it before the submit. The router runs it again when a
+queued peer message starts (task-55 review L1): the user can remove the
+link, delete the sender or turn it off while the message waits. The module
+imports nothing of the app, so that the router can use it without a cycle.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from hagent_app.agents.models import Agent
+
+
+def sender_refusal(sender: Agent | None) -> tuple[str, str] | None:
+    """The code and message if the sender cannot send now, else ``None``.
+
+    The sender must be a live top-level agent that is on, and its current
+    core must turn on the ``peer`` tool group.
+    """
+    if sender is None:
+        return "peer_not_found", "the sending agent no longer exists"
+    if sender.parent_agent_id is not None:
+        return (
+            "peer_sub_agent",
+            "a sub-agent does not talk to peer agents; use your parent",
+        )
+    if not sender.enabled:
+        return "peer_off", f"the sending agent {sender.name!r} is turned off"
+    if not sender.definition.tools.peer:
+        return (
+            "tool_off",
+            f"the core of {sender.name!r} no longer turns on the peer tool group",
+        )
+    return None
+
+
+def link_refusal(sender: Agent, receiver: Agent) -> tuple[str, str] | None:
+    """The code and message if the link from sender to receiver does not
+    hold now, else ``None``. Both current cores must allow it, and the
+    receiver must be a top-level agent that is on."""
+    if receiver.id not in sender.definition.peers.send_to:
+        return (
+            "peer_not_allowed",
+            f"{receiver.name!r} is not in peers.send_to of {sender.name!r}",
+        )
+    if receiver.parent_agent_id is not None:
+        return "peer_not_found", f"{receiver.name!r} is a sub-agent, not a peer"
+    if not receiver.enabled:
+        return "peer_off", f"the agent {receiver.name!r} is turned off"
+    if sender.id not in receiver.definition.peers.accept_from:
+        return (
+            "peer_not_accepted",
+            f"the agent {receiver.name!r} does not accept messages from "
+            f"{sender.name!r} (its peers.accept_from does not list it)",
+        )
+    return None

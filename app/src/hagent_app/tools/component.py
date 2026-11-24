@@ -25,6 +25,7 @@ from hagent_app.tools.stores import (
     HistoryStore,
     KnowledgeStore,
     ModelCaller,
+    PeerAccess,
     PipelineStore,
     SkillAccess,
     SubAgentAccess,
@@ -74,6 +75,8 @@ class ToolsComponent:
         self.models: ModelCaller | None = None
         # The sub-agents of the invocation agent (task-51.5).
         self.sub_agents: SubAgentAccess | None = None
+        # The messages to peer agents (task-55).
+        self.peers: PeerAccess | None = None
         self.registry: HARegistry | None = None
         # The narrow view of the registry for other components.
         self.registry_handle = RegistryHandle()
@@ -118,6 +121,7 @@ class ToolsComponent:
             skills=self.skills,
             models=self.models,
             sub_agents=self.sub_agents,
+            peers=self.peers,
         )
         self._executor = ToolExecutor(env, self.audit, approval=self.approval)
         await self.registry.start()

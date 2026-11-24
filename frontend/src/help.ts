@@ -195,6 +195,26 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Let the agent run code in a sandbox",
     help: "On: the agent can run bash and Python scripts in an isolated sandbox with no network. The sandbox has pandas, numpy and scipy. The workspace is the only folder that the code can write, so this needs the workspace. The code cannot read the app data, other workspaces or the app environment. A rule with a python action also needs this. Off: the agent cannot run code, and its python rules decline. Check the sandbox status in the settings. A change starts a new history epoch.",
   },
+  "tools.peer": {
+    label: "Let the agent message peer agents",
+    help: "On: the agent can list its peer agents and send them short text messages. A message starts a new invocation of the peer, with the source 'peer'. The agent does not wait for an answer: the peer answers, if it wants to, with a message of its own. Each peer pays for its own work. Off: the agent cannot send messages. It still receives the messages that it accepts. A change starts a new history epoch.",
+  },
+  "peers.send_to": {
+    label: "Peers that it may message",
+    help: "The agents that this agent may send messages to. A message arrives only when the peer also accepts messages from this agent. A sub-agent is never a peer: only its parent talks to it. Turn on the peer tool group too.",
+  },
+  "peers.accept_from": {
+    label: "Peers that it accepts messages from",
+    help: "The agents whose messages this agent accepts. Each message starts an invocation of this agent with the source 'peer', and this agent pays for it from its own budget. The app refuses a message from any other agent, and the refused message costs nothing.",
+  },
+  "peers.max_depth": {
+    label: "Message chain depth",
+    help: "The most messages in one chain. A message from an invocation of another source has depth 1. An answer to a message has the depth of that message plus 1. The app uses the lower limit of the sender and the receiver, so two agents that answer every message stop. 1 to 10.",
+  },
+  "peers.max_per_hour": {
+    label: "Messages per hour from one peer",
+    help: "The most messages from one sender to one receiver in one hour. The app uses the lower limit of the sender and the receiver. It refuses a message past the limit, and the refused message costs nothing. 1 to 120.",
+  },
   "tools.skill": {
     label: "Let the agent use the skill library",
     help: "On: the agent can list and load the skills that it sees (the shared skills, the skills of its parent agents and its own skills), and write its own skills. Its sub-agents see the skills that it writes. It cannot change a shared skill or a skill of a parent. A skill never gives the agent a tool or a scope. Off: the agent has none of these tools. The skills of the definition still go into each turn. A change starts a new history epoch.",
@@ -399,6 +419,7 @@ export const DEFINITION_SECTIONS = {
   approval: "Approval",
   limits: "Assist, budget and limits",
   guardrails: "Guardrails",
+  peers: "Peer agents",
   scheduling: "Scheduling and wake-up",
   prompts: "Prompts",
 } as const;

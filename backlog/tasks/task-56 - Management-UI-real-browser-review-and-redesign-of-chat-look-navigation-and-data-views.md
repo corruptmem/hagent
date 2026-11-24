@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-24 15:50'
-updated_date: '2026-11-24 16:15'
+updated_date: '2026-11-24 16:56'
 labels:
   - feature
   - frontend
@@ -66,4 +66,30 @@ Problems found in the first capture (29 screens x 390/1440 px x light/dark, fold
 - Pipeline: version reasons show 32-character rule IDs, not rule names; numeric columns left-aligned.
 - Workspace (390 px): 226 px horizontal page overflow. Store view (390 px): 294-360 px overflow; the store settings form comes before the files.
 - Lights chat: after an app restart the approval card shows 'cancelled' with the raw reason app_stopped.
+
+Changes (round 1 to 4, commits on task-56):
+- Navigation: the agent view has a location line (Agents › agent › tab) and one tab bar with four labelled groups: Talk (Chat, Workspace), Activity (Invocations, Approvals, Changes to HA, Cost), Automation (Pipeline, Rules, Schedules), Setup (Definition, Versions, Permissions, Test). All 13 tabs fit at 1440 px. Every agent screen is two steps from the agent list. The agent name in the list opens the chat. The store view has a location line too. At phone width the top bar is one row (the Refresh button shows its icon only).
+- Introductions show two lines and a More button (one line on the chat tab, hidden on the chat tab at phone width).
+- Chat: the review and compaction buttons sit in the introduction row; their help is a description and a title. The chat panel fills the window: at 390 px the composer bottom is at 827 of 844 px, with no page scroll. Bubbles show tool calls first, then the reply, then a footer with clock time, cost, Trace and a status chip only when the turn did not end with Done. Day lines are own virtual rows. System rows are one 28 px line with a source word (Event, Review, Automation) and the start of the request or the result. The list follows a last row that grows. Failure reasons get words (app_stopped: the app stopped during the turn).
+- Agent list: a Cost today column (from GET api/inspect/cost?days=1, no API change), relative change times, small Copy and Delete buttons, and a card layout at phone width.
+- Invocations: fixed column widths, numbers right-aligned, words for paths (Agent turn, Rule: <name>), tokens in short form.
+- Trace: a header with the agent and the source, and tiles for status, path, start, duration, cost and definition version. Token cells use thousands separators and a one-line formula.
+- Cost: tiles (total, mean per day, calls, input tokens with the cache share, output tokens), a day bar chart, tables with a share bar, thousands separators and right-aligned numbers, words for paths and purposes, columns with only zeros hidden, the day-and-agent table closed by default, the agent tables hidden in the agent view.
+- Pipeline: version reasons show rule names instead of 32-character IDs (full text as title). Rules: relative change times.
+- Store view: the items come first; the store settings and the attached agents are in a closed section.
+- Phone overflow: a visually hidden header label in a scrolling table escaped the scroll box (no positioned ancestor). .table-wrap and .scroll-x now have position: relative. Workspace and store view at 390 px: 0 px overflow.
+- No API change, no migration, no new dependency.
+
+Changes (rounds 1 to 4, commits on task-56):
+- Navigation: the agent view has a location line (Agents › agent › tab) and one tab bar with four labelled groups: Talk (Chat, Workspace), Activity (Invocations, Approvals, Changes to HA, Cost), Automation (Pipeline, Rules, Schedules), Setup (Definition, Versions, Permissions, Test). All 13 tabs fit at 1440 px. Every agent screen is two steps from the agent list. The agent name in the list opens the chat. The store view has a location line too. At phone width the top bar is one row (the Refresh button shows its icon only).
+- Introductions show two lines and a More button (one line on the chat tab, hidden on the chat tab at phone width).
+- Chat: the review and compaction buttons sit in the introduction row; their help is a description and a title. The chat panel fills the window. Bubbles show tool calls first, then the reply, then a footer with clock time, cost, Trace, and a status chip only when the turn did not end with Done. Day lines are own virtual rows. System rows are one 28 px line with a source word (Event, Review, Automation) and the start of the request or the result. The list follows a last row that grows. Failure reasons get words (app_stopped: the app stopped during the turn).
+- Agent list: a Cost today column (from GET api/inspect/cost?days=1, no API change), relative change times, small Copy and Delete buttons, and a card layout at phone width.
+- Invocations: fixed column widths, numbers right-aligned, words for paths (Agent turn, Rule: name), tokens in short form.
+- Trace: a header with the agent and the source, and tiles for status, path, start, duration, cost and definition version. Token cells use thousands separators and a one-line formula.
+- Cost: tiles (total, mean per day, calls, input tokens with the cache share, output tokens), a day bar chart, tables with a share bar, thousands separators and right-aligned numbers, words for paths and purposes, columns with only zeros hidden, the day-and-agent table closed by default, the agent tables hidden in the agent view.
+- Pipeline: version reasons show rule names, not 32-character IDs (full text as title). Rules: relative change times.
+- Store view: the items come first; the store settings and the attached agents are in a closed section.
+- Phone overflow: a visually hidden header label in a scrolling table escaped the scroll box (no positioned ancestor). .table-wrap and .scroll-x now have position: relative. Workspace and store view at 390 px: 0 px overflow.
+- No API change, no migration, no new dependency.
 <!-- SECTION:NOTES:END -->

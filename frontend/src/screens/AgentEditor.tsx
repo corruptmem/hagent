@@ -243,6 +243,7 @@ function Editor({ initial, defaults, agent, onReload }: EditorProps) {
           privateStore={agent?.private_store ?? null}
           inheritedPrompts={newAgentDefaults.data?.prompts}
           wakeUp={savedWakeUp}
+          agentId={agent?.id ?? null}
           {...(stores ? { stores } : {})}
           {...(cacheLifetimes.data
             ? { cacheLifetimes: cacheLifetimes.data }

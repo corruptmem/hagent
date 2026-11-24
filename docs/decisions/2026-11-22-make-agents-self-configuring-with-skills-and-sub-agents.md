@@ -190,3 +190,6 @@ load a skill.
 - Revisit when an agent built on this model cannot reach the cost or
   reliability of the current fixed loop, or when the rollback triggers
   often in normal use.
+- 2026-11-24: [Let peer agents send asynchronous messages](2026-11-24-let-peer-agents-send-asynchronous-messages.md)
+  narrows the non-goal "agents that call agents they did not create": a
+  top-level agent can message a peer when both cores allow it.

@@ -1141,6 +1141,31 @@ SUB_AGENT_CASES = [
     Case("self.sub_agent_trace", {"invocation_id": "0" * 32}, "tool_off"),
 ]
 
+# Peer messages (task-55): both cores must allow the pair. test_peers.py
+# has the depth, rate and receiver cases.
+PEER = {"tools__peer": True}
+PEER_CASES = [
+    Case("peer.list", {}, "tool_off"),
+    Case("peer.list", {"agent_id": "x"}, "invalid_arguments", PEER),
+    Case("peer.send", {"to": "x", "text": "hi"}, "tool_off"),
+    Case("peer.send", {"to": "Other", "text": "hi"}, "peer_not_allowed", PEER),
+    Case("peer.send", {"to": "Other", "text": ""}, "invalid_arguments", PEER),
+    Case(
+        "peer.send",
+        {"to": "Other", "text": "hi"},
+        "peer_not_allowed",
+        PEER,
+        "peer_unlisted",
+    ),
+    Case(
+        "peer.send",
+        {"to": "Other", "text": "hi"},
+        "peer_not_accepted",
+        PEER,
+        "peer_one_way",
+    ),
+]
+
 CASES = [
     # skill (task-51.2): the owner chain of the invocation agent
     Case("skill.list", {}, "tool_off"),
@@ -1529,6 +1554,7 @@ CASES = [
     *WORKSPACE_CASES,
     *SANDBOX_CASES,
     *SUB_AGENT_CASES,
+    *PEER_CASES,
 ]
 
 
@@ -1551,6 +1577,7 @@ FILTER_TOOLS = {
     "self.rollback_pipeline": "test_pipeline_tools_use_the_invocation_agent",
     "skill.list": "test_skill_list_uses_the_invocation_agent",
     "self.list_sub_agents": "test_sub_agent_list_uses_the_invocation_agent",
+    "peer.list": "test_peer_list_uses_the_invocation_agent",
 }
 NOT_SCOPE_CODES = {"tool_off", "invalid_arguments", "unknown_tool"}
 # Tools whose whole scope is their group: "tool_off" is their scope denial.
@@ -1588,7 +1615,24 @@ async def _add_services(h: Harness) -> None:
     await wait_until(lambda: h.registry.reload_count > count)
 
 
+async def _peer_agent_for(h: Harness, case: Case) -> Agent:
+    """Another live agent named Other, and the probe.
+
+    "peer_unlisted": Other accepts the probe, but the probe does not list
+    it. "peer_one_way": the probe lists Other, but Other does not accept
+    the probe.
+    """
+    other = await h.agent(name="Other")
+    probe = await h.agent(name="Probe", **case.definition)
+    if case.setup == "peer_one_way":
+        return await _set_peers(h, probe, send_to=[other.id])
+    await _set_peers(h, other, accept_from=[probe.id])
+    return probe
+
+
 async def _agent_for(h: Harness, case: Case) -> Agent:
+    if case.setup in {"peer_unlisted", "peer_one_way"}:
+        return await _peer_agent_for(h, case)
     changes = dict(case.definition)
     if case.setup == "other_store_symlink":
         agent = await _agent_for(h, Case(case.tool, {}, "", changes, "other_store"))
@@ -2061,6 +2105,38 @@ async def test_memory_and_self_use_the_invocation_agent(h: Harness) -> None:
     assert (await h.call(agent, "self.delete", {"kind": "rule", "item_id": "r1"})).ok
     agent_ids = {call[1] for call in h.store_calls()}
     assert agent_ids == {agent.id}
+
+
+async def _set_peers(
+    h: Harness,
+    agent: Agent,
+    *,
+    send_to: list[str] | None = None,
+    accept_from: list[str] | None = None,
+) -> Agent:
+    data = agent.definition.to_data()
+    if send_to is not None:
+        data["peers"]["send_to"] = send_to
+    if accept_from is not None:
+        data["peers"]["accept_from"] = accept_from
+    return await h.agents.update(agent.id, AgentDefinition.from_json(json.dumps(data)))
+
+
+async def test_peer_list_uses_the_invocation_agent(h: Harness) -> None:
+    """Task-55: an agent lists only the peers of its own core."""
+    first = await h.agent(name="First", tools__peer=True)
+    second = await h.agent(name="Second", tools__peer=True)
+    third = await h.agent(name="Third")
+    first = await _set_peers(h, first, send_to=[third.id])
+    await _set_peers(h, third, accept_from=[first.id])
+    h.reset()
+    own = await h.call(first, "peer.list", {})
+    other = await h.call(second, "peer.list", {})
+    assert own.ok, own.error
+    assert own.data["send_to"] == [{"id": third.id, "name": "Third", "status": "ok"}]
+    assert other.data["send_to"] == []
+    assert other.data["accept_from"] == []
+    assert h.store_calls() == []
 
 
 async def test_sub_agent_list_uses_the_invocation_agent(h: Harness) -> None:

@@ -16,7 +16,9 @@ The rules, for an ancestor at distance ``d`` (1 for the parent):
 
 - Tool groups: a group can be on only when it is on for the ancestor. The
   ``manage`` group is always off: a sub-agent never manages the
-  installation. Assist is always off.
+  installation. Assist is always off. The ``peer`` group is always off,
+  and the peer lists are empty: only its parent talks to a sub-agent
+  (task-55).
 - HA: the level is at most the ancestor's level. A ``read`` or
   ``control`` scope names only targets that the ancestor's scope names
   (an entity can also be in a domain of the ancestor). The services are a
@@ -64,7 +66,7 @@ MAX_SUB_AGENTS = 20
 MAX_TREE_SUB_AGENTS = 50
 _LEVELS = {"none": 0, "read": 1, "control": 2, "admin": 3}
 # Tool groups that a sub-agent can have when its ancestor has them.
-_INHERITED_GROUPS = tuple(g for g in TOOL_GROUPS if g not in {"ha", "manage"})
+_INHERITED_GROUPS = tuple(g for g in TOOL_GROUPS if g not in {"ha", "manage", "peer"})
 
 
 def _error(loc: Iterable[Any], msg: str) -> dict[str, Any]:
@@ -103,6 +105,13 @@ def _check_tools(
         )
     if child.assist.enabled:
         errors.append(_error(["assist", "enabled"], "a sub-agent never has Assist"))
+    if child.tools.peer:
+        errors.append(_error(["tools", "peer"], "a sub-agent never has the peer group"))
+    errors += [
+        _error(["peers", key], "a sub-agent never talks to peer agents")
+        for key in ("send_to", "accept_from")
+        if getattr(child.peers, key)
+    ]
     errors += _check_ha(child.tools.ha, parent.tools.ha, name)
     return errors
 
@@ -589,7 +598,8 @@ def child_definition_data(
 ) -> dict[str, Any]:
     """The default core of a new sub-agent, as definition data.
 
-    It takes the core of the parent and narrows it: the manage group, Assist,
+    It takes the core of the parent and narrows it: the manage and peer
+    groups, the peer lists, Assist,
     the outputs, the inputs and the minimum wake-up are off, the nesting
     depth is one less, and the private store of the parent is not attached
     (the sub-agent gets its own). The approval rules stay. The caller sets
@@ -597,6 +607,9 @@ def child_definition_data(
     """
     data = parent.to_data()
     data["tools"]["manage"] = False
+    data["tools"]["peer"] = False
+    data["peers"]["send_to"] = []
+    data["peers"]["accept_from"] = []
     data["assist"] = {"enabled": False}
     data["outputs"] = []
     data["inputs"] = {"entities": [], "devices": []}
@@ -609,7 +622,9 @@ def child_definition_data(
     ]
     data["skills"] = []
     approval = data["approval"]
-    approval["tools"] = [r for r in approval["tools"] if r.split(".")[0] != "manage"]
+    approval["tools"] = [
+        r for r in approval["tools"] if r.split(".")[0] not in {"manage", "peer"}
+    ]
     if parent.tools.ha.level == "none":
         # The parent can have these for its outputs; the sub-agent has none.
         approval["services"] = []

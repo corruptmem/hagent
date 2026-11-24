@@ -42,6 +42,7 @@ import {
   MODEL_EFFORT_FIELDS,
 } from "../help";
 import { KnowledgeEditor } from "./KnowledgeEditor";
+import { PeersSection } from "./PeersSection";
 import { SkillsEditor } from "./SkillsEditor";
 import { Picker, type PickerOption } from "./Picker";
 import type { PickerOptions } from "./pickerOptions";
@@ -129,6 +130,7 @@ const TOOL_GROUPS = [
   "workspace",
   "sandbox",
   "skill",
+  "peer",
 ] as const;
 // The manage tools that change data (task-31.2). Each can need approval
 // alone, for example manage.update_agent.
@@ -279,6 +281,8 @@ interface DefinitionFormProps {
   inheritedPrompts?: Prompts | undefined;
   /** The saved minimum wake-up of the agent and its next time. */
   wakeUp?: WakeUpView | undefined;
+  /** The agent of the form, or null for a new agent (the peer pickers). */
+  agentId?: string | null;
 }
 
 /** The help module entry of a definition field. */
@@ -300,6 +304,7 @@ export function DefinitionForm({
   onJsonValidity,
   inheritedPrompts,
   wakeUp: saved,
+  agentId = null,
 }: DefinitionFormProps) {
   const set = (path: string) => (value: unknown) => {
     onChange(setPath(d, path, value));
@@ -555,6 +560,12 @@ export function DefinitionForm({
           {...c("tools.skill")}
           value={d.tools.skill}
           onChange={set("tools.skill")}
+        />
+        <Checkbox
+          path="tools.peer"
+          {...c("tools.peer")}
+          value={d.tools.peer}
+          onChange={set("tools.peer")}
         />
         <div className="row">
           <Checkbox
@@ -821,6 +832,15 @@ export function DefinitionForm({
           d.tools.ha.level !== "control" && d.tools.ha.level !== "read",
         )}
       </FormSection>
+
+      <PeersSection
+        definition={d}
+        agentId={agentId}
+        issues={issues}
+        onChange={(path, value) => {
+          set(path)(value);
+        }}
+      />
 
       <FormSection
         legend={SECTION.knowledge}
