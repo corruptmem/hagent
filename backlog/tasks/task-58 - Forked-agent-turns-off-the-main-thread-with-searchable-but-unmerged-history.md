@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-24 20:31'
-updated_date: '2026-11-24 21:01'
+updated_date: '2026-11-24 21:24'
 labels:
   - feature
   - backend
@@ -79,6 +79,21 @@ AC evidence (pytest app/tests/test_forks.py, 19 passed; vitest Forks.test.tsx, 3
 - AC4: test_a_fork_cannot_leave_the_scope_of_the_agent, test_a_fork_cannot_start_a_fork, test_the_spend_of_a_fork_counts_toward_the_agent_budget, test_a_fork_changes_the_pipeline_through_the_versioned_path, test_a_sub_agent_fork_keeps_the_rules_of_its_parent; test_tool_executor FORK_CASES (out-of-scope self.fork calls never reach the router).
 - AC5: ADR docs/decisions/2026-11-24-run-forked-turns-off-the-main-thread.md (+ index), design 7 (self group), 9.1, 9.6, 9.8, 10.10, 13.1, 14; api.md Fork tool, model action fork, timeline fork; app/README Forks; tests listed above.
 - AC6: test_a_fork_handler_answers_at_once_and_runs_in_a_fork, test_a_fork_handler_over_the_limit_declines, test_a_fork_handler_has_no_result_writes_or_cache. No definition-wide reviews setting exists.
+
+Review round (lead findings M1-M4, L1-L6) and merge of impl2 (TASK-57 coalescing):
+- Merge: conflicts in router/component.py, router/models.py and chat/queries.py resolved by keeping both features (_Job.parts and fork fields; coalesced_into and source on InvocationResult; _settle_parts after the fork marker; timeline shows forks and hides coalesced rows). Forks never enter a lane, so they never coalesce; CoalesceSource stays event|schedule, so a core cannot name fork (test_a_fork_never_coalesces). test_router_coalesce.py and test_forks.py pass.
+- M1: PeerService._depth follows caller.fork.started_by (test_peers: test_a_fork_keeps_the_depth_of_the_invocation_that_started_it).
+- M2: handler stage ToolContext has source 'handler'; self.fork refuses it (fork_not_allowed); handler_tools never grants self.fork (also not with '*'); ModelAction refuses tools ['self.fork']; fork prompt shows the task as data written by an earlier turn (FORK_TASK_NOTE). Tests: test_a_handler_never_gets_the_fork_tool, test_a_fork_frames_its_task_as_data.
+- M3: _notices skips forks (test_a_fork_leaves_the_rollback_notices_to_the_main_thread).
+- M4: handler forks add no marker (updated test_a_fork_handler_answers_at_once_and_runs_in_a_fork).
+- L1: the stage records a fork handler run only when the fork ends (real outcome, fork cost) and writes fork {invocation_id, outcome, cost_pusd} into the step of the starting invocation (after that row ended); a failed fork makes the step failed; rollback adds the fork cost (test_a_failed_fork_handler_counts_as_a_failed_step).
+- L2: documented (max_model_calls counts per fork; ADR accepted costs).
+- L3: router subscribes to agent change events and cancels forks of an agent/ancestor that is off or deleted; a cancelled sub-agent (source parent) invocation cancels the forks it started. Tests: test_a_fork_stops_when_its_agent_is_turned_off, test_a_cancelled_sub_agent_invocation_stops_its_forks. Sub-agent concurrency bounds still ignore forks: documented.
+- L4: RouterConfig checks max_forks_per_agent 1..10 (test_the_fork_limit_option_has_a_range).
+- L5: documented in the tool description, design 9.8, api.md.
+- L6: StartedForks cuts the task to one line of 160 chars (title holds all) and links each started fork (Forks.test.tsx).
+- Not done (user decision pending): letting review invocations reach handlers.
+Validation: lint, typecheck, pytest 2487 passed, integration tests + typecheck, frontend 392 tests pass.
 <!-- SECTION:NOTES:END -->
 
 ## Comments
