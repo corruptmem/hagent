@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-22 23:42'
-updated_date: '2026-11-24 11:32'
+updated_date: '2026-11-24 12:04'
 labels:
   - feature
   - frontend
@@ -61,6 +61,18 @@ Evidence:
 - vitest: Pipeline.test.tsx (9 tests: core, handlers and stats, read-only, author names, diff, rollback with reason, 422 not_allowed, changed false, rollbacks list, empty states, toggletips, event refresh). Trace.test.tsx (3 new tests: chain on the page, in the side panel, answered). AgentTabs.test.tsx updated for the new tab. help.test.tsx covers the new texts.
 - Headless Chrome (Playwright routes with fake API data, built dist, no app and no HA) at 375 px and 1400 px, light and dark (prefers-color-scheme): pipeline tab, rollback dialog, trace. document scrollWidth equals the viewport width in all 12 cases. Screenshots checked by eye. The HA parent-theme bridge was not exercised (no HA parent frame); the screen uses only the shared tokens.
 - After git merge impl2: lint, mypy, typecheck-integration (no issues), test-integration (43 and 10 passed), frontend check (353 vitest passed), pytest in batches (651 + 263 + 370 + 298 (4 skipped) + 672 passed).
+
+Review round 1 (all items fixed):
+1. The turn link of a handler step is now a button. It scrolls to the turn panel and moves the focus there (tabIndex -1). A '#' link opened the app root under Ingress. Each trace takes a useId prefix for its turn IDs. Tests click the button in the full trace and the side panel, and check the focus and an unchanged URL.
+2. New route GET api/agents/{id}/pipeline/stats (docs/api.md; app/tests/test_pipeline.py checks order, counts, cost, deleted handlers and 404). The handlers table uses it in place of one rule request per handler. events.ts: a pipeline event reloads only that agent; a rules event reloads only agentPipeline(data.agent_id), not on backtest_finished; a finished invocation reloads only the stats; refreshes of a burst wait 300 ms and run once per agent. Test: one pipeline event plus five rules events give one reload; ten finished invocations give one stats reload; events of another agent reload nothing.
+3. Fixed by 2.
+4. The dialog says that hagent deletes a handler that the target does not hold, keeps its versions and statistics, and that a later rollback can bring it back.
+5. While the rollback runs, Cancel is disabled and Escape does not close the dialog. Test with a held request: Escape keeps it open, then the 409 error shows.
+6. Load more for the history and the rollbacks (100 a page, up to the route limit of 1000). Test: 100, 200, 250 versions, and 120 rollbacks.
+7. The actions column has a hidden 'Actions' header. The changes of a version are a region. A first screenshot run found that the absolute hidden label widened the page to 586 px at 375 px; th.hidden-label now has position relative. Screenshots again at 375 and 1400 px, light and dark: scrollWidth equals the viewport in all 12 cases.
+8. HandlerStep.version is number or null and shows a dash.
+Known limit: a blocked automatic rollback and the notice to the agent send no event of their own. The stats reload after each invocation does not reload the rollbacks list; Refresh does.
+Checks after git merge impl2 (already up to date): lint, mypy, typecheck-integration, test-integration (43 and 10 passed), frontend check (355 vitest passed), pytest in batches (634 + 851 (4 skipped) + 495 + 275 passed).
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
