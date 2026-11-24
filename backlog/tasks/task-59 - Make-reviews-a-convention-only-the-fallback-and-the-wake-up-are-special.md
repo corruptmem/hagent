@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-24 21:41'
-updated_date: '2026-11-24 22:09'
+updated_date: '2026-11-24 22:23'
 labels:
   - router
   - pipeline
@@ -54,6 +54,15 @@ AC3: the upgrade test uses the migration-1300 fixture, not a copy of a real data
 
 Rollback: the automatic rollback now leaves out a review (data.review, source system or schedule) that the fallback answered (path agent_turn or fallback). Such a turn is expensive and irregular and would cause false cost rollbacks after the upgrade. A review that a handler answered counts. Test: test_guardrails_rollback::test_reviews_that_the_fallback_answered_do_not_count (fails without the SQL clause). mise run check passed again: 2503 passed, 5 skipped.
 AC1 reading: 'with a migration for existing schedules' applies only when a stored row changes. No stored row changes, so 1370 stays unused.
+
+Review fixes (lead review: 2 medium, 4 low):
+- M1: the app owns data.review. InvocationRequest.turn_data drops it unless the app made the review (source review or system, or a schedule that the scheduler marked with caller.review = schedule). TurnRunner ends a pending review only for an app review. Tests: test_reviews (only_the_app_writes_data_review, a_forged_review_passes_the_review_guard for invoke and parent), test_turns (parent and invoke turns end nothing).
+- M2: the rollback counts every review in the failure and fallback rates. The mean cost leaves out only source system reviews with reason instructions_changed or manual. Schedule reviews count fully. Tests: test_guardrails_rollback (app_reviews_count_for_failures_but_not_for_cost, schedule_reviews_count_fully: a broken handler on a review: true schedule causes a rollback).
+- L1: a fork handler ends the instruction-change review only when its fork answers (RuleOutcome.forked, router._fork_answered). Test: test_reviews fork handler, answered and declined.
+- L2: _same_follow_up matches instruction-change reviews by epoch across sources. Test: test_reviews a_queued_old_review_is_not_queued_twice.
+- L3/L4: the chat timeline gives review (the reason); Trace and chat rows label reviews by reason (reviewText.ts). Tests: frontend Reviews.test.tsx, test_chat timeline review field.
+- N1/N2 and docs: design, api, ADR, and the skills hagent-review-loop, hagent-events and hagent-forks (json regenerated).
+mise run check passed: 2512 passed, 5 skipped; frontend 396 passed; integration 43 + 10 passed.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
