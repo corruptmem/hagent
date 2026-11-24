@@ -11,6 +11,7 @@ import { ErrorMessage } from "../../components/ErrorMessage";
 import {
   ApprovalLink,
   InspectListLink,
+  InvocationLink,
   Json,
   RuleLink,
   RuleScript,
@@ -405,7 +406,17 @@ export function Trace({
         </div>
         <div>
           <dt>Answered by</dt>
-          <dd>{inv.path ? (PATH_WORDS[inv.path] ?? inv.path) : "not run"}</dd>
+          <dd>
+            {inv.coalesced_into ? (
+              <InvocationLink invocationId={inv.coalesced_into}>
+                invocation {inv.coalesced_into.slice(0, 8)}
+              </InvocationLink>
+            ) : inv.path ? (
+              (PATH_WORDS[inv.path] ?? inv.path)
+            ) : (
+              "not run"
+            )}
+          </dd>
         </div>
         <div>
           <dt>Started</dt>
@@ -428,6 +439,21 @@ export function Trace({
         Created {when(inv.created_at)}, finished {when(inv.finished_at)}.
       </p>
       {inv.error ? <p className="error">{inv.error}</p> : null}
+      {trace.data.coalesced && trace.data.coalesced.length > 0 ? (
+        <p className="muted" aria-label="Merged invocations">
+          This invocation also answered {trace.data.coalesced.length} merged
+          invocation{trace.data.coalesced.length === 1 ? "" : "s"}:{" "}
+          {trace.data.coalesced.map((id, n) => (
+            <span key={id}>
+              {n > 0 ? ", " : null}
+              <InvocationLink invocationId={id}>
+                {id.slice(0, 8)}
+              </InvocationLink>
+            </span>
+          ))}
+          .
+        </p>
+      ) : null}
       <Card title="Inputs">
         <Json label="Request" value={inv.request} />
       </Card>

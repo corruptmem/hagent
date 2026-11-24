@@ -373,6 +373,14 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Maximum waiting calls",
     help: "The number of calls that can wait in the queued mode. When the queue is full, a new call fails. 1 to 100.",
   },
+  "concurrency.coalesce": {
+    label: "Merge waiting events and schedules",
+    help: "Only for the queued mode. A new event or schedule call joins a call of these sources that already waits, so one rule run or one agent turn answers the whole burst. The joined call ends with the status coalesced and a link to the call that answered it. It costs nothing and takes no place in the queue. Calls from other sources never merge.",
+  },
+  "concurrency.coalesce_sources": {
+    label: "Sources that merge",
+    help: "The sources of the calls that merge: event (subscriptions) and schedule (timers and cron schedules). Remove a source to run each of its calls alone.",
+  },
   "on_failure.mode": {
     label: "Result when the agent cannot run",
     help: "The result when the fallback cannot run an agent turn: the budget is spent, the provider is not reachable, the turn reaches a limit, or the turn fails. last_result: the last result from the same source, with no new writes. fixed: the fixed result below. no_change: an empty result and no writes. error: an error to the caller.",
