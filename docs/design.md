@@ -247,7 +247,7 @@ API keys. An agent with the `manage` group can change the other settings.
 | On failure | What the agent returns when the fallback cannot run an agent turn: `last_result` (default), `fixed` with a value, `no_change`, or `error` (section 9.7). |
 | Scheduling limits | Minimum interval, maximum schedules and subscriptions, and debounce (section 12). |
 | Minimum wake-up | Optional. The interval after which the app invokes the fallback if it had no invocation (section 14). Not set: off. The app supplies no global value. |
-| Wake-up note | Optional. The request text of each wake-up and review turn of this agent (section 14). It replaces the review prompt. |
+| Wake-up note | Optional. The request text of each wake-up turn of this agent, and of each review that no handler answers (section 14). It replaces the review prompt. |
 | Summary instructions | Optional. The instructions of the summary model for this agent (section 13.1). |
 | Workspace quota | Optional. The most data that the analysis workspace of the agent can hold. Not set: the default quota of the settings (section 13.5). |
 | Large tool results | Automatic summaries on (default) or off, and an optional threshold in characters. Not set: the default threshold of the settings (section 13.6). Early collapse of tool results inside a turn on (default) or off, and the number of newest results that stay in full (default 1). |
@@ -490,7 +490,8 @@ A version is checked when it is at least a quarter of the window old and
 each set holds `min_invocations` (default 30). Both sets count only
 invocations whose outcome the pipeline caused:
 
-- not chat, Assist, reviews, wake-ups, tests or dry runs;
+- not chat, Assist, wake-ups, tests, forks or dry runs. Since task-59,
+  the other reviews pass the handlers, so they count;
 - not invocations that did not run;
 - not invocations whose fallback reason is a spent budget, an unreachable
   provider, an unavailable runtime, or an app stop or restart.
@@ -992,7 +993,7 @@ An invocation comes from one of six sources:
    entity (section 9.3).
 3. A timer or cron schedule that the agent set.
 4. An HA event or state change that the agent subscribed to.
-5. The minimum wake-up of the core, or a review (section 14).
+5. The minimum wake-up of the core (section 14), with the source `review`.
 6. A person, through Assist, if the definition allows it.
 
 A parent agent adds the source `parent` for its sub-agents (section 7.6).
@@ -1001,6 +1002,10 @@ A peer agent adds the source `peer` (section 7.7). Only the peer service
 makes it; the integration link refuses it.
 An agent adds the source `fork` for its own forks (section 9.8). Only the
 router makes it; the integration link refuses it.
+The app adds the source `system` for an invocation that it makes on its
+own or for a request of the management UI that is not a chat message: the
+review after a change of instructions and the manual review (section 14).
+Only the app makes it; the integration link refuses it.
 
 The management UI adds two sources for a person. A test invocation
 (source `test`) runs one dry-run turn. A chat message (source `chat`)
@@ -1109,8 +1114,12 @@ The router handles each invocation in this sequence:
    handler, its outcome and its reason) and the version of the rule that
    answered or that declined or failed last (section 10.6).
 
-Review, Assist, chat and test invocations skip the handlers and always go to
-the fallback.
+Wake-up (source `review`), Assist, chat, test and fork invocations skip
+the handlers and always go to the fallback. A review is a convention, not
+a source (section 14): every other review goes through the handler chain
+like any other invocation. The fallback is the one special handler, and the
+minimum wake-up is the one special trigger (ADR 2026-11-24 "Make reviews a
+convention").
 
 ### 9.5 Agent turn
 
@@ -1188,8 +1197,11 @@ every part, so a rule that matches on one of them still matches. The
 definition sets the mergeable sources (`concurrency.coalesce_sources`,
 `event` and `schedule` by default), the limit of merged changes, and can
 turn the merge off (`concurrency.coalesce`). Chat, Assist,
-`hagent.invoke`, AI Task, review, peer, parent and test invocations carry
+`hagent.invoke`, AI Task, wake-up, peer, parent and test invocations carry
 a request that a person or another agent waits for, so they never merge.
+A review (an invocation with `data.review`, section 14) never merges
+either, also the fire of a schedule with `review: true`: each review runs
+on its own.
 Follow-ups and approvals never merge either. A merge never crosses agents.
 The other modes never merge: `single` refuses, `restart` keeps only the
 newest, and `parallel` runs each one.
@@ -1436,8 +1448,8 @@ runs never change them.
 `memory.rule_stats` without a rule ID returns the rule coverage of the
 agent over a period (7 days by default): the share of its invocations that
 rules answered. The count includes each invocation that ran, that is not a
-dry run, and whose source a rule can answer (not review, Assist, chat or
-test). The result splits the count by source, so that scheduled
+dry run, and whose source a rule can answer (not the wake-up, Assist,
+chat, test or fork). The result splits the count by source, so that scheduled
 invocations (source `schedule`) show on their own, and by rule.
 
 Agents read these statistics with the `memory` tools. hagent does not
@@ -1995,8 +2007,10 @@ the job of the turn that started the epoch ends. A review waits as in the
 mode `queued` in every concurrency mode: it never cancels other work, a
 busy agent never refuses it, and the mode `restart` never cancels it. Its
 caller data gives the reason `instructions_changed`, the epoch, and the old
-and the new definition version. The epoch keeps the review as pending until
-a review turn for it finishes. Until then, each turn of the agent asks the
+and the new definition version. The source of the review is `system`, so
+it goes through the handler chain first (section 14). The epoch keeps the
+review as pending until a review turn for it finishes, or a handler
+answers it. Until then, each turn of the agent asks the
 router for it again, and the router keeps only one queued copy. A review
 that a stop, a cancel or a failed submit lost therefore still runs. A
 failed submit goes into the log and into the invocation records.
@@ -2865,24 +2879,54 @@ handler answers is not a fallback invocation.
 - A change of the interval moves the job. An interval of `null` removes it.
 
 Thus the fallback runs at least once in each interval while the app runs,
-also when handlers answer every other invocation. Rules do not answer the
-source `review`: a wake-up always goes to the fallback.
+also when handlers answer every other invocation.
 
-**Other reviews.** The source `review` also covers three other cases. Each
-goes to the fallback:
+**The wake-up does not pass through the handlers.** The minimum wake-up is
+the one special trigger (ADR 2026-11-24 "Make reviews a convention"). It
+keeps the source `review`, and the router sends it to the fallback without
+the handler chain. Its purpose is to reach the fallback when handlers
+answer everything else. A handler that answered it would defeat this
+purpose, and the next wake-up would come one interval later with no
+fallback turn in between. The fallback (the core model, instructions and
+skills) is the one special handler: it answers each invocation that no
+other handler answers.
 
-- The runtime queues one review after a change of instructions (section
-  13.1). `review.reason` is `instructions_changed`.
-- A person asks for a review on the chat screen. `review.reason` is
-  `manual`.
-- An agent creates a timer or a cron schedule with `review: true` through
-  the `self` tools. The schedule data holds the timer.
+**Reviews are a convention.** A **review** is an invocation whose caller
+data has `review.reason`. Only the app writes this key. Each review
+other than the wake-up goes through the handler chain like any other
+invocation:
 
-These reviews run on the main thread. A review turn can move long work off
-the main thread with `self.fork` (section 9.8).
+| Trigger | Source | `review.reason` |
+|---|---|---|
+| The runtime, after a change of instructions (section 13.1) | `system` | `instructions_changed` |
+| A person, on the chat screen | `system` | `manual` |
+| A timer or cron schedule with `review: true` | `schedule` | `schedule` |
 
-**Wake-up note.** Each wake-up and review turn receives the effective
-wake-up note as the request text of the invocation. The caller data keeps
+- A handler can match a review, for example with `{{ data.review is
+  defined }}` or `{{ data.review.reason == 'manual' }}`. A forked
+  model-call handler (section 10.10) can thus answer a review off the
+  main thread.
+- A handler that must not answer reviews adds `and data.review is not
+  defined` to its match. A handler that matches every schedule
+  invocation (`{{ source == 'schedule' }}`) also matches the fires of a
+  schedule with `review: true`.
+- When no handler answers a review, the fallback answers it on the main
+  thread. A review turn can move long work off the main thread with
+  `self.fork` (section 9.8).
+- When a handler answers the review after a change of instructions, the
+  pending review of the epoch ends, as after a review turn.
+- A review never merges with another invocation (section 9.6).
+- `review: true` on a schedule is plain schedule data. It adds
+  `data.review` and nothing more: the source stays `schedule`, and the
+  scheduler treats the schedule as any other.
+- A review that a handler answers is not a fallback invocation, so it does
+  not move the wake-up job. A review that the fallback answers is one.
+- Invocations from before task-59 keep the source `review` for every
+  review. The router still sends a queued one of them to the fallback.
+
+**Wake-up note.** Each wake-up turn, and each review that reaches the
+fallback with no request text, receives the effective wake-up note as the
+request text of the invocation. The caller data keeps
 the schedule data and the reason. The effective text comes from the
 definition (`wake_up.note`), else from the settings (`review_prompt`), else
 from the built-in default (section 7.1). The built-in default tells the
@@ -2904,8 +2948,10 @@ the upgrade, the app hands each such review model over (task-51.3,
 schedule, it adds an active model-call handler at the first position with
 the old review model, the effective wake-up note as its instructions and
 every tool of the core (`tools: ["*"]`). The handler matches only that
-schedule (`data.schedule.id`). The schedule loses `review: true`, so that
-its invocations reach the handlers, and keeps its cron expression. The
+schedule (`data.schedule.id`). The schedule loses `review: true`, and
+keeps its cron expression. (Before task-59, `review: true` kept an
+invocation away from the handlers. Now it only adds `data.review`, so the
+handed-over schedule and its handler work as before.) The
 pipeline version has the author `migration`. The cadence and the model of
 the old review therefore stay. The reasoning effort of the old review
 model is not kept: the allowlist entry has none.
@@ -2926,11 +2972,11 @@ skills and tools. For example, an agent that a schedule invokes every 15
 minutes can review its pipeline every 6 hours on a stronger model:
 
 1. The core lists the stronger model in `guardrails.models`.
-2. The agent creates a cron schedule with a note and without
-   `review: true`, for example `{"type": "cron", "cron": "5 */6 * * *",
-   "note": "deep review"}`. The source of its invocations is `schedule`.
-   The source `review` never reaches the handlers, so `review: true` would
-   send the invocation to the fallback.
+2. The agent creates a cron schedule with a note, for example `{"type":
+   "cron", "cron": "5 */6 * * *", "note": "deep review"}`. The source of
+   its invocations is `schedule`. With `review: true`, the invocation also
+   gets `data.review`, and the fallback gets the wake-up note when the
+   handler declines.
 3. The agent adds a model-call handler with `self.change_pipeline`. Its
    match is `{{ source == 'schedule' and data.schedule.note == 'deep
    review' }}`. Its model is the stronger model. Its tools are, for
@@ -2963,7 +3009,10 @@ agent with reviews on also gets a cron schedule item with `review: true`
 at its old cadence: the cron expression of mode `cron`, or a cron
 expression for the default interval of mode `flexible`. A fallback that
 answers often never reaches its wake-up interval, so without this item it
-would lose its review turns. The migration makes the item, so it works
+would lose its review turns. Since task-59, the fires of this item go
+through the handlers with `data.review`, and the fallback answers them
+when no handler does. No migration changes the stored item: the flag
+keeps its stored form and only its effect changed. The migration makes the item, so it works
 without the `self` group. The agent owns it and can change or delete it. The table
 `review_next`, the flexible review mode and the tools
 `self.get_next_review` and `self.set_next_review` are gone.

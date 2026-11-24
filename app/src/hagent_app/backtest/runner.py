@@ -4,8 +4,10 @@
 
 1. Select the past invocations of the agent in the window (7 days by
    default) that have an agent result: an agent turn that answered, or a
-   trial turn next to a rule. Rules do not answer review, Assist and test
-   invocations, so these sources do not count. The newest come first.
+   trial turn next to a rule. Rules do not answer wake-up (source
+   ``review``), Assist, chat, test and fork invocations, so these sources
+   do not count. Since task-59, the other reviews (sources ``system`` and
+   ``schedule``) pass the handlers and count. The newest come first.
 2. For each one, run the rule with the dry-run evaluator
    (``backtest/evaluate.py``). It writes nothing.
 3. Compare the rule result with the agent result with the agreement

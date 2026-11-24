@@ -50,6 +50,7 @@ from hagent_app.turns.history import (
     now_iso,
 )
 from hagent_app.turns.models import (
+    SYSTEM_SOURCE,
     EpochReason,
     EpochRecord,
     FollowUp,
@@ -351,7 +352,7 @@ def pending_review(epoch: EpochRecord) -> tuple[FollowUp, ...]:
     """The pending review of the epoch as a follow-up, or nothing."""
     if epoch.review is None:
         return ()
-    return (FollowUp("review", dict(epoch.review), {"review": REVIEW_REASON}),)
+    return (FollowUp(SYSTEM_SOURCE, dict(epoch.review), {"review": REVIEW_REASON}),)
 
 
 def review_epoch(data: Mapping[str, Any]) -> int | None:
@@ -364,9 +365,14 @@ def review_epoch(data: Mapping[str, Any]) -> int | None:
 
 
 def review_follow_up(agent: Agent, current: EpochRecord, epoch: int) -> FollowUp:
-    """The review invocation after a change of instructions."""
+    """The review invocation after a change of instructions.
+
+    The source is ``system`` (task-59): the review goes through the handler
+    chain like any other invocation, and the fallback answers it when no
+    handler does.
+    """
     return FollowUp(
-        source="review",
+        source=SYSTEM_SOURCE,
         data={
             "review": {
                 "reason": REVIEW_REASON,

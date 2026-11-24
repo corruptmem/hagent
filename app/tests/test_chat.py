@@ -530,30 +530,45 @@ def test_chat_invocation_needs_a_conversation() -> None:
 # ------------------------------------------------------------ review
 
 
+async def _finished(env: Env, invocation_id: str) -> dict[str, Any]:
+    for _ in range(200):
+        row = await env.router.get(invocation_id)
+        if row is not None and row["status"] not in {"queued", "running"}:
+            return row
+        await asyncio.sleep(0.02)
+    raise AssertionError
+
+
 async def test_run_review_now_queues_a_review_invocation(env: Env) -> None:
+    """A manual review is a convention (task-59): the handlers see it."""
     agent = await env.agent()
     status, body = await env.post(env.url(agent.id, "/review"))
     assert status == 202, body
-    invocation_id = body["invocation_id"]
-    await wait_until(lambda: env.model.calls != [])
-
-    async def finished() -> dict[str, Any]:
-        for _ in range(200):
-            row = await env.router.get(invocation_id)
-            if row is not None and row["status"] not in {"queued", "running"}:
-                return row
-            await asyncio.sleep(0.02)
-        raise AssertionError
-
-    row = await finished()
-    assert row["source"] == "review"
+    row = await _finished(env, body["invocation_id"])
+    assert row["source"] == "system"
     assert row["status"] == "ok"
-    assert row["path"] == "agent_turn"
+    assert row["path"] == "rule"
     request = row["request"]
     assert request["data"]["review"]["reason"] == "manual"
     assert request["caller"]["chat"] is True
-    # A review never goes through the rules.
-    assert env.rules.asked == []
+    # The review went through the handler chain, and a handler answered.
+    assert env.rules.asked == ["system"]
+    assert env.model.calls == []
+
+
+async def test_a_manual_review_that_no_handler_answers_reaches_the_fallback(
+    env: Env,
+) -> None:
+    agent = await env.agent()
+    env.router.rules = NoRules()
+    status, body = await env.post(env.url(agent.id, "/review"))
+    assert status == 202, body
+    row = await _finished(env, body["invocation_id"])
+    assert row["source"] == "system"
+    assert row["path"] == "agent_turn"
+    # The fallback gets the wake-up note as the request text.
+    prompt = str(env.model.calls[-1])
+    assert "This is a wake-up turn" in prompt
 
 
 async def test_review_now_waits_for_a_busy_single_agent(env: Env) -> None:
@@ -777,7 +792,7 @@ async def test_repeated_review_requests_queue_one_review(env: Env) -> None:
     await env.router.cancel(busy.invocation_id)
     count = await env.a.h.db.run(
         lambda c: c.execute(
-            "SELECT COUNT(*) FROM invocations WHERE source = 'review'"
+            "SELECT COUNT(*) FROM invocations WHERE source = 'system'"
         ).fetchone()[0]
     )
     assert count == 1

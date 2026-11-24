@@ -358,7 +358,8 @@ const SOURCE_WORDS: Record<string, string> = {
   chat: "chat message",
   schedule: "schedule",
   event: "event",
-  review: "review",
+  review: "wake-up",
+  system: "app",
   invoke: "automation",
   assist: "Assist",
 };

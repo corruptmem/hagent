@@ -32,7 +32,7 @@ import contextlib
 import logging
 import uuid
 from collections import deque
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
@@ -100,6 +100,7 @@ from hagent_app.router.rules import (
     RuleRequest,
     RuleStage,
 )
+from hagent_app.turns.epochs import review_epoch
 from hagent_app.turns.models import FollowUp, TurnInput, TurnRecord, TurnResult
 
 if TYPE_CHECKING:
@@ -394,6 +395,10 @@ class RouterComponent:
         # The notices for the next fallback turn (task-51.4: the automatic
         # pipeline rollback), or None.
         self.fallback_notices: FallbackNotices | None = None
+        # Ends the pending review of a history epoch (task-59): a handler
+        # can answer the review after a change of instructions. Set by the
+        # app (``TurnHistory.clear_review``), or None.
+        self.clear_review: Callable[[str, int], Awaitable[None]] | None = None
         self._ctx: AppContext | None = None
         self._reader: AgentReader | None = None
         self._config = RouterConfig()
@@ -1241,16 +1246,7 @@ class RouterComponent:
             # The pipeline version that the stage read with the rules.
             job.pipeline_version = outcome.rules_version
             if outcome.answered:
-                return await self._finish(
-                    self._result(
-                        job,
-                        "ok",
-                        path="rule",
-                        result=outcome.result,
-                        rule_id=outcome.rule_id,
-                        rule_version=outcome.rule_version,
-                    )
-                )
+                return await self._handler_answered(agent.id, job, outcome)
 
         rule_id = outcome.rule_id if outcome else None
         rule_version = outcome.rule_version if outcome else None
@@ -1437,17 +1433,45 @@ class RouterComponent:
         except Exception:
             _LOG.exception("the rule stage failed after the turn of %s", job.id)
 
+    async def _handler_answered(
+        self, agent_id: str, job: _Job, outcome: RuleOutcome
+    ) -> InvocationResult:
+        """Finish an invocation that a handler answered.
+
+        A review after a change of instructions goes through the handlers
+        (task-59). When a handler answers it, the review is done, as after
+        a review turn: the pending review of the epoch ends. Else each later
+        turn would queue it again.
+        """
+        request = job.request
+        epoch = None if request.review is None else review_epoch(request.data)
+        if epoch is not None and not job.dry_run and self.clear_review is not None:
+            try:
+                await self.clear_review(agent_id, epoch)
+            except Exception:
+                _LOG.exception("cannot end the pending review of %s", agent_id)
+        return await self._finish(
+            self._result(
+                job,
+                "ok",
+                path="rule",
+                result=outcome.result,
+                rule_id=outcome.rule_id,
+                rule_version=outcome.rule_version,
+            )
+        )
+
     def _turn_data(self, agent: Agent, request: InvocationRequest) -> dict[str, Any]:
         """The caller data of the turn.
 
-        A review invocation with no text gets the effective wake-up note of
-        the agent as its request text (design section 14). This covers the
-        minimum wake-up, extra reviews of the ``self`` tools and the review
-        after a change of instructions. The schedule data and the reason
-        stay in the data.
+        A review invocation (``InvocationRequest.review``) with no text gets
+        the effective wake-up note of the agent as its request text (design
+        section 14). This covers the minimum wake-up, schedules with
+        ``review: true``, the manual review and the review after a change of
+        instructions. The schedule data and the reason stay in the data.
         """
         data = request.turn_data
-        if request.source == "review" and request.text is None:
+        if request.review is not None and request.text is None:
             data["text"] = effective_prompt(
                 agent.definition, "review_prompt", self.prompt_settings
             ).text

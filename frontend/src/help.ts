@@ -66,7 +66,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "models.chat": {
     label: "Fallback model",
-    help: "The model of every agent turn. An invocation that no handler of the pipeline answers goes to this model, also wake-ups and reviews. Select the provider and type the model name.",
+    help: "The model of every agent turn. An invocation that no handler of the pipeline answers goes to this model. Each wake-up goes to this model, and each review that no handler answers. Select the provider and type the model name.",
     example: "openai · gpt-5-mini",
   },
   "models.summary": {
@@ -413,7 +413,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "wake_up.note": {
     label: "Wake-up note",
-    help: "The request text of each wake-up and review turn. When it is not set, the agent uses the wake-up note of the settings, or else the built-in text.",
+    help: "The request text of each wake-up turn, and of each review that no handler answers. When it is not set, the agent uses the wake-up note of the settings, or else the built-in text.",
   },
   "summary.instructions": {
     label: "Summary instructions",
@@ -612,7 +612,7 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   },
   review_prompt: {
     label: "Wake-up note",
-    help: "The request text of each wake-up and review turn of all agents. An agent definition can replace it for one agent (wake-up note).",
+    help: "The request text of each wake-up turn, and of each review that no handler answers, of all agents. An agent definition can replace it for one agent (wake-up note).",
   },
   summary_instructions: {
     label: "Summary instructions",
@@ -1000,7 +1000,7 @@ export const TERMS = {
   },
   "invocation.source": {
     name: "Source",
-    text: "What started the invocation. invoke: an automation called hagent.invoke. ai_task and ai_task_evaluate: an HA AI Task action. schedule: a timer or cron schedule of the agent. event: an event subscription of the agent. review: a wake-up or review turn of the fallback. assist: an Assist conversation. chat: the Chat tab. test: the Test tab. parent: a message of a parent agent to its sub-agent.",
+    text: "What started the invocation. invoke: an automation called hagent.invoke. ai_task and ai_task_evaluate: an HA AI Task action. schedule: a timer or cron schedule of the agent. event: an event subscription of the agent. review: the minimum wake-up, which always goes to the fallback. Older invocations use it for every review. system: an invocation that the app makes, such as the review after a change of instructions or a manual review. A review is a convention: its caller data has review.reason, and the handlers see it first. assist: an Assist conversation. chat: the Chat tab. test: the Test tab. parent: a message of a parent agent to its sub-agent.",
   },
   "invocation.path": {
     name: "Path",

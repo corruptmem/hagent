@@ -273,16 +273,21 @@ async def test_a_timer_fires_through_apscheduler(home: FakeHA, tmp_path: Path) -
         assert [r["status"] for r in runs] == ["submitted"]
 
 
-async def test_a_review_timer_uses_the_review_source(
+async def test_a_review_timer_is_a_schedule_invocation_with_review_data(
     home: FakeHA, tmp_path: Path
 ) -> None:
+    """``review: true`` only adds ``data.review`` (task-59)."""
     async with scheduler_env(home, tmp_path) as env:
         agent = await env.agent(scheduling__min_interval_seconds=1, **READ_HALL)
         await env.create(
             agent, "schedule", {"type": "timer", "delay_seconds": 1, "review": True}
         )
         await wait_until(lambda: len(env.router.requests) == 1, 5.0)
-        assert env.router.requests[0].source == "review"
+        request = env.router.requests[0]
+        assert request.source == "schedule"
+        assert request.data["review"] == {"reason": "schedule"}
+        assert request.data["schedule"]["type"] == "timer"
+        assert request.review == "schedule"
 
 
 # ------------------------------------------------------------- AC 2

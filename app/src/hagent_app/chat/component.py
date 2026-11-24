@@ -34,7 +34,7 @@ from hagent_app.providers.errors import BudgetExceededError
 from hagent_app.router.errors import RouterNotRunningError
 from hagent_app.router.models import AGENT_OFF, InvocationRequest
 from hagent_app.turns.component import TurnsUnavailableError
-from hagent_app.turns.models import FollowUp
+from hagent_app.turns.models import SYSTEM_SOURCE, FollowUp
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -143,7 +143,7 @@ class ChatComponent:
         # The data is the same for each request. The router keeps one
         # queued or running copy, so repeated clicks queue one review.
         follow_up = FollowUp(
-            "review",
+            SYSTEM_SOURCE,
             {"review": {"reason": "manual"}},
             {"review": "manual", "chat": True},
         )

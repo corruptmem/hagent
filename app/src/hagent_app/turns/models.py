@@ -7,6 +7,35 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal
 
+# Reviews (task-59, ADR 2026-11-24 "Make reviews a convention"). The source
+# ``review`` is the minimum wake-up; ``system`` is an invocation that the app
+# makes, such as the review after a change of instructions.
+WAKE_UP_SOURCE = "review"
+SYSTEM_SOURCE = "system"
+# The key of the review block in the caller data (task-59). A review is a
+# convention: an invocation whose data has ``review.reason``.
+REVIEW_KEY = "review"
+# The sources whose ``data.review`` only the app writes. The scheduler puts
+# the schedule data of the agent under ``data.data``, so an agent cannot
+# write ``data.review`` of a schedule invocation either.
+REVIEW_SOURCES = frozenset({WAKE_UP_SOURCE, SYSTEM_SOURCE, "schedule"})
+
+
+def review_reason(source: str, data: Mapping[str, Any]) -> str | None:
+    """The reason of a review invocation, or ``None`` (task-59).
+
+    A review is an invocation of a source of ``REVIEW_SOURCES`` whose data
+    has ``review.reason``. The minimum wake-up (source ``review``) is always
+    a review, also when an old queued row has no reason.
+    """
+    if source not in REVIEW_SOURCES:
+        return None
+    review = data.get(REVIEW_KEY)
+    if isinstance(review, Mapping) and isinstance(review.get("reason"), str):
+        return str(review["reason"])
+    return "wake_up" if source == WAKE_UP_SOURCE else None
+
+
 type TurnStatus = Literal["running", "ok", "stopped", "failed", "cancelled"]
 type StopReason = Literal[
     "tool_call_limit",

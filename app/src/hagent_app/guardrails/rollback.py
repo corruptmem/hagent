@@ -32,8 +32,10 @@ version is checked when it is at least a quarter of the window old and
 both sets hold ``min_invocations``. Each set counts only invocations that
 pass the handler stage and whose outcome the pipeline caused:
 
-- no dry run, and no source of ``NO_RULE_SOURCES`` (chat, Assist, review
-  and wake-up, test): a wake-up always goes to the fallback;
+- no dry run, and no source of ``NO_RULE_SOURCES`` (chat, Assist, the
+  wake-up with the source ``review``, test, fork): a wake-up always goes
+  to the fallback. The other reviews (task-59) pass the handlers and
+  count;
 - no invocation that did not run (refused, busy, cancelled);
 - no invocation whose fallback reason is a spent budget, an unreachable
   provider, an unavailable runtime or an app stop or restart.

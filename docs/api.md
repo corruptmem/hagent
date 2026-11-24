@@ -161,7 +161,7 @@ every default value.
 | `scheduling.max_schedules` | integer | 20 | 0 to 1000. Schedules and subscriptions together. |
 | `scheduling.debounce_seconds` | number | 5 | 0 to 3600. The default for each subscription. |
 | `wake_up.min_interval_seconds` | integer or `null` | `null` | 300 to 2,592,000. The **minimum wake-up**: if the fallback had no invocation for this time, the app invokes it once (see "Minimum wake-up"). `null` turns it off. The app supplies no global value. |
-| `wake_up.note` | text or `null` | `null` | 1 to 20,000 characters, not blank. The request text of each wake-up and review invocation. `null` uses the wake-up note of the settings (`review_prompt`), or else the built-in default (see "Prompts"). |
+| `wake_up.note` | text or `null` | `null` | 1 to 20,000 characters, not blank. The request text of each wake-up invocation, and of each review that reaches the fallback with no text. `null` uses the wake-up note of the settings (`review_prompt`), or else the built-in default (see "Prompts"). |
 | `summary.instructions` | text or `null` | `null` | 1 to 20,000 characters, not blank. The instructions of the summary model. `null` uses the summary instructions of the settings, or else the built-in default (see "Prompts"). |
 | `workspace.quota_mb` | integer or `null` | `null` | 1 to 100,000. The quota of the agent workspace in MiB. `null` uses `workspace_quota_mb` of the settings (see "Workspaces"). |
 | `workspace.eviction` | `lru` or `off` | `lru` | `lru`: a write that would pass the quota or the entry limit first evicts the least recently used files that are not pinned (see "Eviction"). `off`: such a write fails and writes nothing. |
@@ -266,12 +266,40 @@ A `schedule` invocation:
  "data": {"...": "the data of the schedule item"}}
 ```
 
+A schedule item with `review: true` makes the same invocation with one
+more key, `"review": {"reason": "schedule"}` (task-59). The source stays
+`schedule`, so the handlers see the invocation first. If no handler
+answers, the fallback gets the effective wake-up note as the request text.
+Such an invocation never merges (see below). A handler that must not
+answer reviews adds `and data.review is not defined` to its match.
+
+**Reviews (task-59).** A **review** is a convention, not a source. A
+review is an invocation whose caller data has `review.reason`. Only the
+app writes this key, and only for these sources:
+
+| Trigger | Source | `review.reason` | Handlers |
+|---|---|---|---|
+| Minimum wake-up | `review` | `wake_up` | Skipped: always the fallback |
+| Change of instructions | `system` | `instructions_changed` | Yes |
+| "Run a review now" | `system` | `manual` | Yes |
+| Schedule with `review: true` | `schedule` | `schedule` | Yes |
+
+The link refuses the sources `review` and `system`. A `data.review` key from
+another source, for example from `hagent.invoke`, is plain caller data: it
+does not make a review. When no handler answers a review, the fallback
+gets the effective wake-up note as the request text, and the provider
+calls of the turn have the purpose `review`. When a handler answers the
+review after a change of instructions, that review ends, as after a review
+turn. Invocations from before task-59 keep the source `review` for every
+review.
+
 **Coalesced invocations (task-57).** In mode `queued`, the router merges
 waiting invocations of one agent that have the same **merge key**. The
 merge key is the source and the item that made the invocation: the
 subscription ID for `event`, the schedule ID for `schedule`. Only a source
 in `concurrency.coalesce_sources` merges. A follow-up (for example a review
-after a change of instructions) and an Assist or chat message never merge.
+after a change of instructions), a review (`data.review`, also from a
+schedule with `review: true`) and an Assist or chat message never merge.
 The rules:
 
 - A new invocation merges into the waiting invocation with the same merge
@@ -339,7 +367,9 @@ interval. When it fires and the fallback had no invocation since, the app
 submits one invocation with the source `review`. Its caller data holds
 `{"review": {"reason": "wake_up", "min_interval_seconds", "last_fallback_at",
 "due_at", "missed_count"}}`, and its request text is the effective wake-up
-note. A wake-up that the app fires counts as a fallback invocation, so a
+note. The wake-up is the one special trigger: it skips every handler and
+always goes to the fallback (task-59). Every other review goes through the
+handlers (see "Event and schedule data"). A wake-up that the app fires counts as a fallback invocation, so a
 refused wake-up does not repeat at once. On start, the app reads the last
 fallback invocation from the invocation records. An overdue wake-up fires
 at once.
@@ -1020,8 +1050,9 @@ Errors: 400 `invalid_body`; 404 `agent_not_found`; 409 `agent_off`; 429
 
 `POST api/agents/{id}/chat/review`
 
-Submits one invocation with the source `review` (design section 14). The
-review goes to the fallback, with the effective wake-up note.
+Submits one invocation with the source `system` (design section 14). The
+review goes through the handlers, as every invocation does (task-59). If no
+handler answers it, the fallback gets it with the effective wake-up note.
 Returns status 202 with `{"invocation_id": "<32 hex>"}`. The caller data
 holds `{"review": {"reason": "manual"}}`. The review waits as a follow-up
 (design section 13.1): it never cancels running work, a busy agent never
@@ -3259,8 +3290,8 @@ The app runs the backtest and answers when it ends. The steps:
 
 1. Select the past invocations of the agent in the window that have an
    agent result: an agent turn that answered (`path` `agent_turn`, `status`
-   `ok`), or a finished trial. Dry runs, review, Assist and test
-   invocations do not count. The newest come first.
+   `ok`), or a finished trial. Dry runs, wake-up (source `review`),
+   Assist, chat, test and fork invocations do not count. The newest come first.
 2. For each one, render the match template. If it matches, run the rule
    with the recorded values (see "Replay rules"). The backtest stops after
    `limit` matched invocations.
@@ -3403,7 +3434,7 @@ Returns `{"shadow_runs": [...]}`: the newest 50 shadow runs of the rule
 Returns the share of the agent's invocations that rules answered in the
 last `days` days (1 to 30, default 7). The count includes each invocation
 that ran, that is not a dry run, and whose source a rule can answer (not
-review, Assist, chat or test).
+the wake-up with the source `review`, Assist, chat, test or fork).
 
 ```json
 {"days": 7, "since": "...", "invocations": 40, "answered_by_rules": 25,
@@ -3688,8 +3719,8 @@ that is too long.
   `output_tokens`) and `summary_error`. `summary` holds the summary text.
 - `provider_calls` lists every provider call of the invocation: chat,
   decision and embedding calls. Each call has the same fields.
-- `purpose` says why the app made the call: `turn`, `review` (a review
-  turn), `summary` (an epoch summary), `tool_summary` (the summary of a
+- `purpose` says why the app made the call: `turn`, `review` (a wake-up
+  or a review turn of the fallback), `summary` (an epoch summary), `tool_summary` (the summary of a
   large tool result), `decision`, `embedding` (a document passage) or
   `recall` (a search query). It is `null` for calls from
   before this field.

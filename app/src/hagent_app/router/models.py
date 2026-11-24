@@ -10,7 +10,12 @@ from decimal import Decimal
 from typing import Any, Literal
 
 from hagent_app.turns.history import conversation_key
-from hagent_app.turns.models import Attachment, check_attachments
+from hagent_app.turns.models import (
+    WAKE_UP_SOURCE,
+    Attachment,
+    check_attachments,
+    review_reason,
+)
 
 type InvocationStatus = Literal[
     "queued", "running", "ok", "fallback", "error", "cancelled", "coalesced"
@@ -28,7 +33,13 @@ type Path = Literal["rule", "agent_turn", "fallback"]
 # makes it, and the link refuses it. ``fork`` is a forked turn of an agent
 # (task-58, ADR 2026-11-24 forked turns): only the router makes it, for the
 # ``self.fork`` tool and for a model-call handler with ``fork: true``.
-# Rules do not answer review, Assist, chat, test and fork invocations.
+# ``review`` is the minimum wake-up (task-59, ADR 2026-11-24 "Make reviews a
+# convention"): the one special trigger. Older versions also used it for the
+# other reviews; their history rows and queued rows keep it. ``system`` is
+# an invocation that the app makes on its own or for a request of the
+# management UI: the review after a change of instructions and the manual
+# review. Only the app makes it; the link refuses it.
+# Rules do not answer wake-up, Assist, chat, test and fork invocations.
 SOURCES = frozenset(
     {
         "invoke",
@@ -37,6 +48,7 @@ SOURCES = frozenset(
         "schedule",
         "event",
         "review",
+        "system",
         "assist",
         "chat",
         "test",
@@ -53,7 +65,7 @@ FORK_SOURCE = "fork"
 # The key of the fork block in the caller data and the turn data of a fork
 # (task-58): the task, the origin and the invocation that started it.
 FORK_KEY = "fork"
-NO_RULE_SOURCES = frozenset({"review", "assist", "chat", "test", FORK_SOURCE})
+NO_RULE_SOURCES = frozenset({WAKE_UP_SOURCE, "assist", "chat", "test", FORK_SOURCE})
 # Sources that run in a conversation: each one needs a conversation ID.
 CONVERSATION_SOURCES = frozenset({"assist", "chat"})
 
@@ -140,6 +152,11 @@ class InvocationRequest:
         It matches ``TurnInput.source_key``.
         """
         return conversation_key(self.source, self.conversation_id)
+
+    @property
+    def review(self) -> str | None:
+        """The review reason of the invocation, or ``None`` (task-59)."""
+        return review_reason(self.source, self.data)
 
     @property
     def queue_key(self) -> str:

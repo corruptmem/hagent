@@ -4,11 +4,14 @@ Design sections 12 and 14. Terms:
 
 - **Schedule**: a timer (one invocation at a time) or a cron schedule that
   an agent creates with the ``self`` tools. It invokes the agent with the
-  source ``schedule``, or ``review`` if the spec sets ``review``.
+  source ``schedule``. If the spec sets ``review``, the caller data also
+  gets ``review`` with the reason ``schedule`` (task-59): a review is a
+  convention, and the invocation goes through the handlers.
 - **Minimum wake-up**: the ``wake_up`` section of the core (task-51.1). If
   the fallback of the agent had no invocation for the interval, the
   scheduler invokes it once, with the source ``review`` and the reason
-  ``wake_up``. A fallback invocation is an invocation with the path
+  ``wake_up``. It is the one special trigger: it skips the handlers and
+  goes to the fallback. A fallback invocation is an invocation with the path
   ``agent_turn`` or ``fallback`` that is not a dry run. An invocation that
   a handler answers does not count. It is one date job for each agent, at
   the last fallback invocation plus the interval. It replaces the review
@@ -67,6 +70,7 @@ from hagent_app.tools.store_tools import (
     SPEC_CHECKS,
 )
 from hagent_app.tools.stores import AgentStateStore, Guard, StateKind, StoreError
+from hagent_app.turns.models import REVIEW_KEY, WAKE_UP_SOURCE
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -89,6 +93,8 @@ _CATCH_UP_LIMIT = 100_000
 # its component through this map after a restart. Tests run several apps in
 # one process, each with its own installation ID.
 _RUNNING: dict[str, SchedulerComponent] = {}
+# The review reason of a schedule with ``review: true`` (task-59).
+SCHEDULE_REVIEW = "schedule"
 
 
 async def fire_job(key: str, job_id: str) -> None:
@@ -628,12 +634,11 @@ class SchedulerComponent:
     async def _job_owner(self, job_id: str) -> tuple[str, str | None, str] | None:
         kind, _, ident = job_id.partition(":")
         if kind == "wake":
-            return ident, None, "review"
+            return ident, None, WAKE_UP_SOURCE
         item = await self._db.run(lambda c: store.get_item(c, ident))
         if item is None:
             return None
-        source = "review" if item.spec.get("review") else "schedule"
-        return item.agent_id, item.id, source
+        return item.agent_id, item.id, "schedule"
 
     async def _timer_done(self, job_id: str) -> None:
         kind, _, ident = job_id.partition(":")
@@ -677,7 +682,10 @@ class SchedulerComponent:
             self._unwait(item_id)
             return
         spec = item.spec
-        source = "review" if spec.get("review") else "schedule"
+        # A schedule with ``review: true`` keeps the source ``schedule``
+        # (task-59). The flag only adds ``data.review``: the invocation goes
+        # through the handlers, and the fallback gets the wake-up note.
+        source = "schedule"
         agent = await self._reader.get(item.agent_id)
         waits = False
         try:
@@ -708,6 +716,8 @@ class SchedulerComponent:
             data: dict[str, Any] = {"schedule": schedule}
             if "data" in spec:
                 data["data"] = spec["data"]
+            if spec.get("review"):
+                data[REVIEW_KEY] = {"reason": SCHEDULE_REVIEW}
             request = InvocationRequest(
                 item.agent_id, source, data=data, caller={"schedule_id": item.id}
             )
@@ -936,9 +946,12 @@ class SchedulerComponent:
             "missed_count": count,
         }
         request = InvocationRequest(
-            agent_id, "review", data={"review": review}, caller={"review": "wake_up"}
+            agent_id,
+            WAKE_UP_SOURCE,
+            data={REVIEW_KEY: review},
+            caller={"review": "wake_up"},
         )
-        await self._submit(request, None, "review", due, count)
+        await self._submit(request, None, WAKE_UP_SOURCE, due, count)
 
     def _wake_view(self, agent: Agent) -> dict[str, Any]:
         """The minimum wake-up of the agent and its next time."""
