@@ -1250,6 +1250,8 @@ export const NOTES = {
     "The chat loads older entries when you scroll to the top. This button loads them too.",
   chatOlderRetry:
     "The last request for older entries failed. The chat does not try again on its own. Select to try again.",
+  chatFork:
+    "A fork is a separate turn of the agent off its main thread. It starts from the main history, and it does not block later invocations. Its turns do not go into the main history: the main history gets only a short marker with the fork ID and the outcome. The agent can find the fork with memory.search and memory.read_turn.",
   chatMoreTools:
     "This turn made more tool calls. Show them all. Each tool call opens to show its arguments and its result.",
   chatActions:

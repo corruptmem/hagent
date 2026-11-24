@@ -1480,6 +1480,17 @@ summary {
 }
 
 /* Messages to peer agents (task-55): one line each, below the row. */
+/* A fork (task-58): its own thread, marked by an accent line. */
+.chat-fork {
+  border-left: 2px solid var(--hg-color-info-text);
+}
+
+.chat-fork-origin {
+  flex: none;
+  color: var(--hg-color-text-muted);
+  font-family: var(--hg-font-family-code);
+}
+
 .chat-peer-sent {
   display: flex;
   flex-direction: column;
