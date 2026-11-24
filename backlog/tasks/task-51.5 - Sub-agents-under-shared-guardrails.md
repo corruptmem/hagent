@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-22 23:42'
-updated_date: '2026-11-24 10:44'
+updated_date: '2026-11-24 12:00'
 labels:
   - feature
 dependencies:
@@ -25,10 +25,10 @@ Read docs/decisions/2026-11-22-make-agents-self-configuring-with-skills-and-sub-
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Create/change/delete sub-agents through tools; a sub-agent can never exceed the parent's scopes, allowlist or budget (tests)
-- [ ] #2 Message, read-result and read-trace tools; sub-agent handler; failure propagation (tests)
-- [ ] #3 Sub-agents see the parent's agent-written skills; UI shows the agent tree
-- [ ] #4 docs updated; mise run check passes
+- [x] #1 Create/change/delete sub-agents through tools; a sub-agent can never exceed the parent's scopes, allowlist or budget (tests)
+- [x] #2 Message, read-result and read-trace tools; sub-agent handler; failure propagation (tests)
+- [x] #3 Sub-agents see the parent's agent-written skills; UI shows the agent tree
+- [x] #4 docs updated; mise run check passes
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -49,4 +49,48 @@ Read docs/decisions/2026-11-22-make-agents-self-configuring-with-skills-and-sub-
 
 <!-- SECTION:NOTES:BEGIN -->
 Hand-over from task-51.4 (guardrails at runtime): guardrails/runtime.py checks each handler model call against one guard (current_guard, set by the router around the handler stage). Sub-agents must nest the guards: a call of a sub-agent must pass the guard of the child and of the parent (allowlist, price limits, and the call counts of both). Do not create asyncio tasks inside a guard: a task copies the context, so it would keep the guard after the block ends. Also carry the chain depth across nested sub-agents and enforce guardrails.sub_agent_depth.
+
+Implementation (commits 1290e98, 028aff8, b28da95, 60f063b, 1e41ece, a912bef, 5be5d55, 05162b2):
+- Storage: migration 1340 adds agents.parent_agent_id and invocations.parent_invocation_id (with indexes). Agent, the agent JSON and the agents store read the parent. The store gives ancestors, sub_agents and descendant_ids.
+- Bounds: agents/bounds.py checks that a sub-agent core stays inside the core of each ancestor (tool groups, no manage, no Assist, HA level, scope and services, inputs, outputs, knowledge, models and price limits, guardrail, budget, sandbox and schedule limits, sub_agent_depth <= ancestor depth - distance, approvals). The agents store runs it in the write transaction of create, update (so API edit, manage tools, restore, reset), copy and check_draft. The router runs it again at the start of each sub-agent invocation (refusal codes exceeds_parent, parent_off, parent_not_found).
+- Guards: InvocationGuard has a parent link. admit checks every guard of the chain, then counts. note_handler and chain_room carry the chain depth across sub-agents. The router clears the guard context variables at the start of each invocation task (clear_context) and passes the parent guard on the job, never through a context variable. The live guard of a waiting parent counts; otherwise the router builds check-only guards from the current ancestor cores. The fallback turn of a sub-agent runs under check-only ancestor guards.
+- Budget: Meter.reserve checks the agent and each ancestor against the spend of its whole subtree; budget_state uses the subtree.
+- Service and tools: subagents/ (SubAgentsComponent, SubAgentService). Seven self tools (available with self on and sub_agent_depth >= 1): self.list_sub_agents, self.create_sub_agent, self.update_sub_agent, self.delete_sub_agent, self.message_sub_agent, self.sub_agent_result, self.sub_agent_trace. ToolEnv.sub_agents is the second deliberate path to a definition writer; test_tools_no_writer.py checks that only tools/sub_agent_tools.py uses it.
+- Handler: action type sub_agent (handler type sub_agent). Status ok answers; any other status, a timeout (the app cancels the sub-agent invocation) or a missing sub-agent fails the handler and passes on. HA writes before a failure stop the chain (PartialWriteError). The step names the sub-agent invocation; rule statistics include its cost (tree_cost_pusd). self.create and self.change_pipeline refuse a target that is not a live sub-agent.
+- Skills: app.py sets SkillsComponent.lineage to SubAgentService.lineage.
+- UI: the agents list shows the sub-agent tree under each agent (help text SUB_AGENTS).
+- Docs: design 7, new 7.6, 7.4, 7.5, 9.1, 10, 13.7, 17, 21; api.md (agent object, errors, delete, pipeline, sub-agent tools, rules, handler chain); link.md; app/README.md.
+
+Conservative choices (no lead input possible):
+- New invocation source parent. The link refuses it.
+- Sub-agents stay out of HA: the link does not list them, refuses invoke and set_enabled for them (agent_not_found), and sends no result events for them.
+- The fallback turn calls of a sub-agent are check-only: ancestor allowlists and price limits apply, but they do not count toward the max_model_calls of the parent. Its handler calls count toward the waiting parent invocation.
+- Backtests skip sub-agent handlers (422 not_supported) and shadow runs never start them: a call has effects of its own and no record to replay.
+- A copy of a sub-agent keeps its parent. A delete cascades to all sub-agents below. The delete tool keeps the private store by default.
+- An agent has at most 20 live sub-agents. The service checks the limit outside the write transaction; a UI copy does not check it.
+- A save that narrows a parent is not blocked by its sub-agents; the router refuses such a sub-agent at run time (exceeds_parent). A turned-off ancestor blocks its sub-agents (parent_off), except in a dry-run test invocation.
+- Default sub-agent core: a copy of the parent core with no manage, no Assist, no inputs, no outputs, no wake-up, depth one less, the parent private store not attached, the parent approvals kept.
+
+Known effects:
+- budget_state, and so the link cost sensor and the trial and shadow budget checks, include the spend of the whole subtree.
+- The cost of an invocation record, and so the cost check of the automatic rollback, holds only the own calls of the invocation, not the cost of its sub-agent invocations.
+- Reset to default on a sub-agent uses the new-agent defaults; it usually fails with definition_invalid (exceeds_parent). It never widens.
+- Backtest guards (count_calls false) have no ancestor link. The child core is inside the ancestor cores at write and run time, so the allowlist and price limits still hold.
+- The trace redacts approval secrets (scheduler/redact). It lists tool call arguments but not tool results.
+
+Housekeeping: I added the line .tmp/ to the shared info/exclude file of the main checkout by mistake and removed it again at the end.
+
+Validation (merge of impl2: already up to date at 0aa4a94): mise run lint, typecheck (284 files), typecheck-integration, test-integration (43 + 10 passed) and frontend (342 passed) pass. pytest in foreground batches on the final source: 429 + 148 + 309 + 541 (4 skipped) + 891 passed; one failure (test_every_tool_has_an_out_of_scope_case) was fixed in 60f063b, and the changed test files then passed in a rerun (471 passed). The guard-drop test fails when clear_context is removed from the router, and passes with it.
+Evidence per AC:
+- AC1: test_sub_agent_tools.py::test_a_parent_manages_its_sub_agents, ::test_an_out_of_scope_call_never_reaches_the_service (18 cases: self, own parent, another agent's child, grandchild, wider cores, depth), ::test_the_store_refuses_a_core_that_passes_a_narrowed_parent, ::test_a_sub_agent_beyond_its_narrowed_parent_does_not_run, ::test_handler_calls_of_a_sub_agent_count_toward_the_parent_invocation; test_sub_agents.py::test_a_wider_sub_agent_core_is_refused (19 parts), ::test_every_write_path_checks_the_bounds, ::test_a_sub_agent_call_must_pass_the_guard_of_the_parent, ::test_the_calls_of_a_sub_agent_count_toward_the_parent, ::test_the_spend_of_a_sub_agent_counts_toward_its_ancestors; test_tool_executor.py SUB_AGENT_CASES and test_every_tool_has_an_out_of_scope_case.
+- AC2: test_sub_agent_tools.py::test_a_message_reaches_the_sub_agent_with_the_parent_link, ::test_a_message_runs_the_sub_agent_and_counts_toward_the_parent, ::test_a_sub_agent_handler_answers_for_the_parent, ::test_a_failed_sub_agent_passes_on_to_the_next_handler, ::test_a_failed_sub_agent_goes_at_the_end_to_the_parent_fallback, ::test_a_handler_whose_sub_agent_is_gone_fails, ::test_a_sub_agent_handler_must_name_an_own_sub_agent, ::test_an_invocation_never_runs_under_the_guard_of_its_sender; test_sub_agents.py::test_the_chain_depth_carries_across_sub_agents; test_link.py::test_the_link_hides_sub_agents.
+- AC3: test_sub_agent_tools.py::test_a_sub_agent_sees_the_skills_of_its_parent; frontend AgentsList.test.tsx 'shows the sub-agents of an agent as a tree'.
+- AC4: docs/design.md (7.6 and the sections above), docs/api.md, docs/link.md, app/README.md; the checks above.
+Proposed follow-ups (not created): include sub-agent cost in the automatic rollback cost check; a sub-agent view in the agent editor and the inspect trace (link parent and sub-agent invocations); an option to show sub-agents in HA; a check of the 20 sub-agent limit inside the write transaction.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Added sub-agents (ADR 2026-11-22, design section 7.6): agents that a parent agent creates, changes, deletes and messages with seven self tools, under the guardrails of the parent. Migration 1340 links an agent to its parent and an invocation to its parent invocation. agents/bounds.py keeps a sub-agent core inside the core of each ancestor; the agents store checks it at every write and the router at every sub-agent invocation. Guards nest: a sub-agent call passes the allowlist, the price limits and the call counts of its ancestors, the chain depth carries across sub-agents, and the router clears inherited guards at the start of each invocation task. The spend of a sub-agent counts toward the budget of each ancestor. A sub_agent handler type calls a sub-agent from the pipeline; a failure passes to the next handler and at the end to the parent fallback. Sub-agents see the agent-written skills of their ancestors, stay out of HA, and show as a tree in the agents list. Verified with new tests (test_sub_agents.py, test_sub_agent_tools.py, executor scope cases, link and UI tests) and the mise check parts (all pass).
+<!-- SECTION:FINAL_SUMMARY:END -->
