@@ -1,4 +1,14 @@
 import type { ChatMessage, ChatToolCall } from "../../api/types";
+import { cutText } from "../../components/markdownText";
+
+/** The most characters and lines of a task in the line of a started fork. */
+const TASK_CUT = [160, 1] as const;
+
+/** The start of a fork task for one line: the full task can be 8000 characters. */
+export function shortTask(task: string): string {
+  const cut = cutText(task, ...TASK_CUT);
+  return cut === null ? task : `${cut}…`;
+}
 
 /** The tool that starts a fork of the agent (task-58). */
 export const SELF_FORK = "self.fork";

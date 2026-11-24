@@ -1,14 +1,11 @@
 /** Forks in the chat timeline (task-58). */
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
 import { describe, expect, it } from "vitest";
 import type { ChatMessage } from "../../api/types";
 import { AGENT_ID, fakeApi, makeAgent } from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
-import { EntryView } from "./Entries";
-import { forkOrigin, forkTitle, startedForks } from "./forkInfo";
+import { forkOrigin, forkTitle, shortTask, startedForks } from "./forkInfo";
 
 const MAIN = "2".repeat(32);
 const FORK = "3".repeat(32);
@@ -62,13 +59,27 @@ const fork = message({
   ],
 });
 
-function withClient(node: ReactNode) {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+/** A fake app whose chat timeline holds `entries`. */
+function timeline(entries: ChatMessage[]) {
+  fakeApi((call) => {
+    const path = call.path.split("?")[0];
+    if (call.method === "GET" && path === `/api/agents/${AGENT_ID}`)
+      return { status: 200, body: makeAgent() };
+    if (
+      call.method === "GET" &&
+      path === `/api/agents/${AGENT_ID}/chat/timeline`
+    )
+      return {
+        status: 200,
+        body: {
+          agent_id: AGENT_ID,
+          agent_enabled: true,
+          next_cursor: null,
+          entries,
+        },
+      };
+    return undefined;
   });
-  return render(
-    <QueryClientProvider client={client}>{node}</QueryClientProvider>,
-  );
 }
 
 describe("forks in the timeline", () => {
@@ -92,26 +103,7 @@ describe("forks in the timeline", () => {
   });
 
   it("shows a fork as its own closed thread that opens", async () => {
-    const forkEntry = { ...fork, invocation_id: FORK };
-    fakeApi((call) => {
-      const path = call.path.split("?")[0];
-      if (call.method === "GET" && path === `/api/agents/${AGENT_ID}`)
-        return { status: 200, body: makeAgent() };
-      if (
-        call.method === "GET" &&
-        path === `/api/agents/${AGENT_ID}/chat/timeline`
-      )
-        return {
-          status: 200,
-          body: {
-            agent_id: AGENT_ID,
-            agent_enabled: true,
-            next_cursor: null,
-            entries: [forkEntry],
-          },
-        };
-      return undefined;
-    });
+    timeline([{ ...fork, invocation_id: FORK }]);
     renderApp(`/agents/${AGENT_ID}/chat`);
     const title = await screen.findByText("Review the rules");
     expect(screen.getByText("Fork")).toBeInTheDocument();
@@ -129,13 +121,14 @@ describe("forks in the timeline", () => {
     expect(within(thread).getByText(/does not block/)).toBeInTheDocument();
   });
 
-  it("lists the forks that a turn started below its row", () => {
+  it("lists the forks that a turn started below its row", async () => {
+    const longTask = `Review the rules${" of the hall".repeat(40)}`;
     const main = message({
       tool_calls: [
         {
           seq: 1,
           tool: "self.fork",
-          arguments: { task: "Review the rules" },
+          arguments: { task: longTask },
           ok: true,
           error_code: null,
           result: JSON.stringify({
@@ -159,13 +152,24 @@ describe("forks in the timeline", () => {
       FORK,
       null,
     ]);
-    withClient(<EntryView agentId={AGENT_ID} entry={main} />);
-    const list = screen.getByRole("list", { name: "Started forks" });
-    const rows = within(list).getAllByRole("listitem");
-    expect(rows).toHaveLength(2);
-    expect(rows[0]).toHaveTextContent("Started a fork");
-    expect(rows[0]).toHaveTextContent("Review the rules");
-    expect(rows[1]).toHaveTextContent("No fork");
-    expect(rows[1]).toHaveTextContent("fork_limit");
+    expect(shortTask("short")).toBe("short");
+    expect(shortTask(longTask).length).toBeLessThanOrEqual(161);
+    timeline([main]);
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const list = await screen.findByRole("list", { name: "Started forks" });
+    const [first, second] = within(list).getAllByRole("listitem");
+    if (!first || !second) throw new Error("two rows expected");
+    expect(first).toHaveTextContent("Started a fork");
+    // The task is cut to one short line; the title holds all of it.
+    expect(first).not.toHaveTextContent(longTask);
+    expect(within(first).getByTitle(longTask)).toBeInTheDocument();
+    // The line links to the fork.
+    expect(within(first).getByText("Open fork")).toHaveAttribute(
+      "href",
+      expect.stringContaining(FORK) as string,
+    );
+    expect(second).toHaveTextContent("No fork");
+    expect(second).toHaveTextContent("fork_limit");
+    expect(within(second).queryByText("Open fork")).toBeNull();
   });
 });

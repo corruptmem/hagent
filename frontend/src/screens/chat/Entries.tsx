@@ -12,7 +12,7 @@ import type {
 import { OPEN, STATUS } from "./entryInfo";
 import { SentMessages } from "./PeerMessages";
 import { peerTitle } from "./peerInfo";
-import { forkOrigin, forkTitle, startedForks } from "./forkInfo";
+import { forkOrigin, forkTitle, shortTask, startedForks } from "./forkInfo";
 import { ChangeDiff } from "../../components/ChangeDiff";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { Markdown } from "../../components/Markdown";
@@ -330,7 +330,15 @@ function StartedForks({ calls }: { calls: ChatToolCall[] }) {
           <StatusChip tone={f.ok ? "info" : "error"}>
             {f.ok ? "Started a fork" : "No fork"}
           </StatusChip>{" "}
-          <span className="chat-peer-text">{f.task}</span>
+          <span className="chat-peer-text" title={f.task}>
+            {shortTask(f.task)}
+          </span>
+          {f.forkId ? (
+            <>
+              {" "}
+              <InvocationLink invocationId={f.forkId}>Open fork</InvocationLink>
+            </>
+          ) : null}
           {f.ok ? null : (
             <>
               {" "}
