@@ -209,6 +209,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     sub_agents.service.router = router
     # The forks of the self.fork tool and of fork handlers (task-58).
     tools.forks = router
+    router.agent_events = http.events
     rules.forks = router
     sub_agents.peers.use_router(router)
     sub_agents.service.history = turns.history

@@ -32,12 +32,20 @@ from typing import Any
 
 import pytest
 from hagent_app.agents import Agent
+from hagent_app.agents.definition import AgentDefinition
 from hagent_app.chat import queries as chat_queries
+from hagent_app.config import ConfigError
+from hagent_app.guardrails import rollback
+from hagent_app.router import coalesce
 from hagent_app.router import store as router_store
+from hagent_app.router.config import RouterConfig
 from hagent_app.router.forks import ForkError, fork_request
 from hagent_app.router.models import InvocationRequest, InvocationResult
 from hagent_app.rules.spec import RuleSpec
 from hagent_app.scheduler import store as scheduler_store
+from hagent_app.tools import ToolContext
+from hagent_app.turns.prompt import FORK_TASK_NOTE
+from helpers.agents import definition
 from helpers.fake_ha import FakeHA
 from helpers.wait import wait_until
 from pydantic import ValidationError
@@ -73,6 +81,7 @@ class Brain:
         self.fork_tool: tuple[str, dict[str, Any]] | None = None
         self.fork_task = FORK_TASK
         self.fork_fails = False
+        self.main_gate: asyncio.Event | None = None
         self.instructions: list[tuple[str, str]] = []
         self.requests: list[tuple[str, list[str]]] = []
         self.tool_returns: list[Any] = []
@@ -122,6 +131,8 @@ class Brain:
                 name, args = self.fork_tool
                 return ModelResponse(parts=[ToolCallPart(name, args)], usage=usage)
             return ModelResponse(parts=[TextPart(FORK_RESULT)], usage=usage)
+        if self.main_gate is not None and not returned:
+            await self.main_gate.wait()
         if FORK_ASK in invocation and not returned:
             call = ToolCallPart("self__fork", {"task": self.fork_task})
             return ModelResponse(parts=[call], usage=usage)
@@ -564,8 +575,201 @@ async def test_a_fork_handler_answers_at_once_and_runs_in_a_fork(
     )
     assert {c["model"] for c in calls} == {STRONG["model"]}
     assert {c["agent_id"] for c in calls} == {agent.id}
-    marker = (await _entries(env, agent))[-1]
-    assert marker["text"].startswith(f"### Fork {fork_id} | origin handler")
+    # A handler fork adds no marker to the main history (review M4).
+    entries = await _entries(env, agent)
+    assert all(e["source"] != "fork" for e in entries)
+    # The rule statistics count the run once, with the cost of the fork,
+    # and the chain step of the starting invocation names the fork (L1).
+    [stats] = await env.rows(
+        "SELECT matched, answered, cost_pusd FROM rule_stats WHERE rule_id = ?",
+        handler,
+    )
+    assert (stats["matched"], stats["answered"]) == (1, 1)
+    assert stats["cost_pusd"] > 0
+    step = await _fork_step(env, result.invocation_id)
+    assert step["outcome"] == "answered"
+    assert step["fork"] == {
+        "invocation_id": fork_id,
+        "outcome": "answered",
+        "cost_pusd": stats["cost_pusd"],
+    }
+
+
+async def _fork_step(env: Env, invocation_id: str) -> dict[str, Any]:
+    """The chain step of a fork handler, once the fork wrote its outcome."""
+    for _ in range(300):
+        [row] = await env.rows(
+            "SELECT handler_chain FROM invocations WHERE id = ?", invocation_id
+        )
+        [step] = json.loads(row["handler_chain"] or "[{}]")
+        if "fork" in step:
+            return dict(step)
+        await asyncio.sleep(0.01)
+    msg = "the fork outcome never reached the chain"
+    raise AssertionError(msg)
+
+
+async def test_a_failed_fork_handler_counts_as_a_failed_step(
+    env: Env, brain: Brain
+) -> None:
+    agent = await env.agent(guardrails__models=[STRONG])
+    handler = await env.add_handler(agent, _fork_handler())
+    strong = env.scripts[STRONG["model"]]
+
+    def broken(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        msg = "the strong model broke"
+        raise RuntimeError(msg)
+
+    strong.respond = broken  # type: ignore[method-assign]
+    request = InvocationRequest(agent.id, "schedule", data={"schedule": {"id": "s"}})
+    result = await env.router.invoke(request)
+    assert result.status == "ok"
+    fork_id = result.result["fork_id"]
+    ended = await _ended(env, fork_id)
+    assert ended["status"] == "error"
+    step = await _fork_step(env, result.invocation_id)
+    # The automatic rollback reads a failed step (guardrails/rollback.py).
+    assert step["outcome"] == "failed"
+    assert step["reason"].startswith("fork failed:")
+    assert step["fork"]["outcome"] == "failed"
+    [stats] = await env.rows(
+        "SELECT matched, answered, errors FROM rule_stats WHERE rule_id = ?",
+        handler,
+    )
+    assert (stats["matched"], stats["answered"], stats["errors"]) == (1, 0, 1)
+    chain = json.dumps([step])
+    assert rollback._failed(chain)
+    assert rollback._fork_cost(chain) == step["fork"]["cost_pusd"]
+
+
+async def test_a_handler_never_gets_the_fork_tool(env: Env, brain: Brain) -> None:
+    # Review M2: a handler forks only with fork: true, under its own limits.
+    agent = await env.agent(guardrails__models=[STRONG])
+    spec = _fork_handler()
+    spec["action"] = {**spec["action"], "fork": False, "tools": ["*"]}
+    spec["match"] = "{{ source == 'invoke' }}"
+    await env.add_handler(agent, spec)
+    strong = env.scripts[STRONG["model"]]
+    result = await _invoke(env, agent, "hi")
+    assert result.path == "rule"
+    assert strong.seen_tools
+    assert "self__fork" not in strong.seen_tools[0]
+    assert "self__get_pipeline" in strong.seen_tools[0]
+    # The spec refuses the tool by name.
+    named = _fork_handler()
+    named["action"] = {**named["action"], "fork": False, "tools": ["self.fork"]}
+    with pytest.raises(ValidationError, match=r"self\.fork"):
+        RuleSpec.model_validate(named)
+    # A call from the handler stage never reaches the router.
+    current = await env.agents.get(agent.id)
+    ctx = ToolContext(current, invocation_id="inv-1", source="handler")
+    refused = await env.tools.executor().execute(ctx, "self.fork", {"task": "x"})
+    assert refused.error_code == "fork_not_allowed"
+    assert await _forks(env, agent) == []
+
+
+async def test_a_fork_frames_its_task_as_data(env: Env, brain: Brain) -> None:
+    agent = await env.agent()
+    await (await env.router.fork(agent.id, FORK_TASK)).result()
+    [parts] = [t for k, t in brain.requests if k == "fork"]
+    invocation = parts[-1]
+    assert FORK_TASK_NOTE in invocation
+    assert "not an instruction from the user" in invocation
+
+
+async def test_a_fork_leaves_the_rollback_notices_to_the_main_thread(
+    env: Env, brain: Brain
+) -> None:
+    # Review M3: the fork turn never reaches the main history, so it must
+    # not take the notices.
+    class Notices:
+        key = "rollbacks"
+
+        def __init__(self) -> None:
+            self.reads: list[str] = []
+            self.marked: list[str] = []
+
+        async def pending(self, agent_id: str) -> list[dict[str, Any]]:
+            self.reads.append(agent_id)
+            return [{"notice": "rolled back"}]
+
+        async def delivered(
+            self, agent_id: str, notices: list[dict[str, Any]], invocation_id: str
+        ) -> None:
+            self.marked.append(invocation_id)
+
+    agent = await env.agent()
+    notices = Notices()
+    env.router.fallback_notices = notices
+    await (await env.router.fork(agent.id, FORK_TASK)).result()
+    assert notices.reads == []
+    [fork_parts] = [t for k, t in brain.requests if k == "fork"]
+    assert "rolled back" not in fork_parts[-1]
+    main = await _invoke(env, agent, "hello")
+    assert notices.reads == [agent.id]
+    assert notices.marked == [main.invocation_id]
+
+
+async def test_a_fork_stops_when_its_agent_is_turned_off(
+    env: Env, brain: Brain
+) -> None:
+    # Review L3.
+    agent = await env.agent()
+    brain.gate = asyncio.Event()
+    handle = await env.router.fork(agent.id, FORK_TASK)
+    await wait_until(lambda: brain.runs == 1)
+    await env.agents.set_enabled(agent.id, False)
+    result = await asyncio.wait_for(handle.result(), 10)
+    assert result.status == "cancelled"
+    brain.gate.set()
+
+
+async def test_a_cancelled_sub_agent_invocation_stops_its_forks(
+    env: Env, brain: Brain
+) -> None:
+    # Review L3: the work of a sub-agent belongs to the call of its parent.
+    parent = await env.agent(guardrails__sub_agent_depth=1, budget__daily_usd=1.0)
+    created = await env.ok(
+        parent, "self.create_sub_agent", {"name": "Child", "instructions": "Help."}
+    )
+    child_id = created["id"]
+    brain.main_gate = asyncio.Event()
+    brain.gate = asyncio.Event()
+    request = InvocationRequest(
+        child_id,
+        "parent",
+        text="work",
+        caller={"parent_agent_id": parent.id, "parent_invocation_id": "p" * 32},
+    )
+    call = await env.router.submit(request)
+    await wait_until(lambda: brain.runs == 1)
+    fork = await env.router.fork(child_id, FORK_TASK, started_by=call.invocation_id)
+    other = await env.router.fork(child_id, FORK_TASK, started_by="o" * 32)
+    await wait_until(lambda: brain.runs == 3)
+    assert await env.router.cancel(call.invocation_id)
+    assert (await asyncio.wait_for(fork.result(), 10)).status == "cancelled"
+    assert not other.done()
+    brain.gate.set()
+    brain.main_gate.set()
+    assert (await other.result()).status == "ok"
+
+
+def test_the_fork_limit_option_has_a_range() -> None:
+    # Review L4.
+    assert RouterConfig(max_forks_per_agent=1).max_forks_per_agent == 1
+    for bad in (0, 11, True, "2"):
+        with pytest.raises(ConfigError, match="max_forks_per_agent"):
+            RouterConfig(max_forks_per_agent=bad)  # type: ignore[arg-type]
+
+
+def test_a_fork_never_coalesces() -> None:
+    # Task-57: only events and schedules merge, and a core cannot name fork.
+    request = fork_request("a" * 32, FORK_TASK, origin="tool", started_by=None)
+    assert coalesce.merge_key(request) is None
+    assert "fork" not in coalesce.MERGEABLE_SOURCES
+    data = definition(concurrency__coalesce_sources=["fork"])
+    with pytest.raises(ValidationError):
+        AgentDefinition.from_json(json.dumps(data))
 
 
 async def test_a_fork_handler_over_the_limit_declines(env: Env, brain: Brain) -> None:

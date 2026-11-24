@@ -303,6 +303,9 @@ class ModelAction(_Spec):
         if len(set(self.tools)) != len(self.tools):
             msg = "tool names must be unique"
             raise ValueError(msg)
+        if "self.fork" in self.tools:
+            msg = "a handler cannot have the tool self.fork; set fork: true instead"
+            raise ValueError(msg)
         if ALL_AGENT_TOOLS in self.tools and len(self.tools) > 1:
             msg = '"*" (every tool of the agent) must be the only tool name'
             raise ValueError(msg)

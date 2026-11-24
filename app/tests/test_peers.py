@@ -26,6 +26,7 @@ from hagent_app.agents.definition import AgentDefinition
 from hagent_app.agents.models import DefinitionInvalidError
 from hagent_app.chat import queries as chat_queries
 from hagent_app.router import store as router_store
+from hagent_app.router.forks import fork_request
 from hagent_app.router.models import InvocationRequest, InvocationResult
 from helpers.fake_ha import FakeHA
 from helpers.tools import Harness, harness
@@ -344,6 +345,28 @@ async def test_the_depth_carries_across_agents(h: Harness, router: DbRouter) -> 
     result = await _send(h, sender, "Receiver", invocation_id=inv)
     assert result.error_code == "peer_depth_limit"
     assert router.submitted == []
+
+
+async def test_a_fork_keeps_the_depth_of_the_invocation_that_started_it(
+    h: Harness, router: DbRouter
+) -> None:
+    # A fork (task-58) of a peer invocation of depth 3 cannot start a new
+    # chain at depth 1: its message would be number 4.
+    sender, receiver = await _pair(h)
+    inv = await _peer_row(h, receiver, sender, depth=3)
+    fork_id = uuid.uuid4().hex
+    request = fork_request(sender.id, "answer", origin="tool", started_by=inv)
+    await h.db.run(lambda c: router_store.insert(c, fork_id, request, status="running"))
+    result = await _send(h, sender, "Receiver", invocation_id=fork_id)
+    assert result.error_code == "peer_depth_limit"
+    assert router.submitted == []
+    # A fork of a main invocation starts at depth 1.
+    plain = uuid.uuid4().hex
+    request = fork_request(sender.id, "answer", origin="tool", started_by="x" * 32)
+    await h.db.run(lambda c: router_store.insert(c, plain, request, status="running"))
+    result = await _send(h, sender, "Receiver", invocation_id=plain)
+    assert result.ok, result.error
+    assert router.submitted[-1].caller["peer"]["depth"] == 1
 
 
 async def test_the_lower_depth_limit_of_the_two_agents_applies(

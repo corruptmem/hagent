@@ -4,6 +4,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from hagent_app.config import ConfigError
+
+# The range of ``max_forks_per_agent``.
+MAX_FORKS_RANGE = (1, 10)
+
 
 @dataclass(frozen=True, slots=True)
 class RouterConfig:
@@ -21,7 +26,7 @@ class RouterConfig:
       and of the one chat queue of an agent.
     - ``max_forks_per_agent``: the most forks (task-58) that one agent runs
       at the same time. A fork runs outside the queue of the agent. A fork
-      over the limit is refused (``fork_limit``).
+      over the limit is refused (``fork_limit``). 1 to 10.
     """
 
     retry_attempts: int = 3
@@ -30,6 +35,16 @@ class RouterConfig:
     state_wait_seconds: float = 60.0
     assist_queue_size: int = 10
     max_forks_per_agent: int = 2
+
+    def __post_init__(self) -> None:
+        low, high = MAX_FORKS_RANGE
+        value: object = self.max_forks_per_agent
+        if isinstance(value, bool) or not isinstance(value, int):
+            msg = "router.max_forks_per_agent must be an integer"
+            raise ConfigError(msg)
+        if not low <= value <= high:
+            msg = f"router.max_forks_per_agent must be {low} to {high}"
+            raise ConfigError(msg)
 
 
 # Router options that an earlier version had. The router ignores them, so

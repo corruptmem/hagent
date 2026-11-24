@@ -34,6 +34,8 @@ from hagent_app.tools.stores import ForkAccess, StoreError
 # The longest task text. It matches ``router.forks.MAX_TASK_CHARS``.
 MAX_TASK_CHARS = 8000
 FORK_SOURCE = "fork"
+# The tool context source of the handler stage (``rules/stage.py``).
+HANDLER_SOURCE = "handler"
 
 Task = Annotated[
     str,
@@ -46,6 +48,22 @@ def _access(env: ToolEnv) -> ForkAccess:
         msg = "forks are not available yet"
         raise ToolUnavailableError(msg)
     return env.forks
+
+
+def _refuse_source(ctx: ToolContext) -> None:
+    """Refuse a call from a fork or from the handler stage.
+
+    A handler runs under its own tools and limits; a fork would escape them
+    (task-58 review M2). ``pipeline/models.handler_tools`` never grants the
+    tool either.
+    """
+    if ctx.source == FORK_SOURCE:
+        raise StoreError("fork_nested", "a fork cannot start a fork")
+    if ctx.source == HANDLER_SOURCE:
+        raise StoreError(
+            "fork_not_allowed",
+            "a handler cannot start a fork; set fork: true on the handler",
+        )
 
 
 class ForkArgs(Args):
@@ -67,9 +85,11 @@ class SelfFork(Tool):
         "tools, scopes, approvals and budget. Its turns do not go into your "
         "main history: when it ends, your history gets a short marker with "
         "the fork ID, the status, the cost and the start of the result. Use "
-        "memory.search or memory.read_turn to read the fork in full. A fork "
-        "cannot start a fork, and the app limits the forks that run at the "
-        "same time (fork_limit)."
+        "memory.search or memory.read_turn to read the fork in full. The "
+        "fork does not see this turn: the history holds a turn only when it "
+        "ends, so put the context that the fork needs into 'task'. A fork "
+        "cannot start a fork, a handler cannot call this tool, and the app "
+        "limits the forks that run at the same time (fork_limit)."
     )
     args_model = ForkArgs
     writes = True
@@ -79,8 +99,7 @@ class SelfFork(Tool):
         self, ctx: ToolContext, env: ToolEnv, args: ForkArgs
     ) -> Prepared:
         access = _access(env)
-        if ctx.source == FORK_SOURCE:
-            raise StoreError("fork_nested", "a fork cannot start a fork")
+        _refuse_source(ctx)
         running, limit = access.fork_room(ctx.agent.id)
         if running >= limit:
             raise StoreError(
@@ -92,8 +111,7 @@ class SelfFork(Tool):
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
         args: ForkArgs = prepared.payload
-        if ctx.source == FORK_SOURCE:
-            raise StoreError("fork_nested", "a fork cannot start a fork")
+        _refuse_source(ctx)
         try:
             return await _access(env).start_fork(
                 ctx.agent.id, args.task, started_by=ctx.invocation_id

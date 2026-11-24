@@ -36,6 +36,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sqlite3
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping
@@ -101,7 +102,7 @@ from hagent_app.rules.templates import (
     is_true,
     parse_result,
 )
-from hagent_app.storage import Database
+from hagent_app.storage import Database, transaction
 from hagent_app.tools.base import StateView, ToolContext
 from hagent_app.tools.executor import ToolExecutor
 from hagent_app.tools.registry import RegistrySnapshot, RegistryUnavailableError
@@ -109,6 +110,10 @@ from hagent_app.tools.scope import ResolvedScope, ScopeDeniedError, agent_scope
 from hagent_app.tools.stores import StoreError
 
 _LOG = logging.getLogger(__name__)
+# How long ``_mark_fork_step`` waits for the starting invocation to end:
+# at most 100 waits of 0.1 seconds.
+_SETTLE_WAITS = 100
+_SETTLE_DELAY = 0.1
 
 type Sleep = Callable[[float], Awaitable[None]]
 
@@ -251,6 +256,8 @@ class _Trace:
     turn_id: str | None = None
     # The sub-agent invocation of a sub-agent handler (task-51.5).
     invocation_id: str | None = None
+    # A fork handler started a fork (task-58): the fork records the run.
+    forked: bool = False
 
 
 class SubAgentRunner(Protocol):
@@ -386,7 +393,9 @@ class RuleEngine:
         engine = TemplateEngine(
             view, self._clock(), self._render_seconds, owner=agent.id
         )
-        ctx = ToolContext(agent, invocation_id=request.invocation_id)
+        # The source ``handler`` marks the calls of the handler stage: the
+        # fork tool refuses them (task-58).
+        ctx = ToolContext(agent, invocation_id=request.invocation_id, source="handler")
         variables: dict[str, Any] = {
             "source": request.request.source,
             "inputs": dict(request.inputs),
@@ -539,16 +548,18 @@ class RuleEngine:
                 invocation_id=run.trace.invocation_id,
             )
         cost = await self._cost(request.invocation_id) - before
-        await self._store.record(
-            rule.id,
-            rule.version,
-            RuleRun(
-                matched=True,
-                answered=True,
-                cache_hit=answer.cache_hit,
-                cost_pusd=cost,
-            ),
-        )
+        if not run.trace.forked:
+            # A fork handler records its run when the fork ends (task-58).
+            await self._store.record(
+                rule.id,
+                rule.version,
+                RuleRun(
+                    matched=True,
+                    answered=True,
+                    cache_hit=answer.cache_hit,
+                    cost_pusd=cost,
+                ),
+            )
         return RuleOutcome(
             answered=True,
             result=answer.result,
@@ -837,20 +848,34 @@ class RuleEngine:
         name = rule.spec.get("name") if isinstance(rule.spec, Mapping) else None
         task = f"Run the model-call handler {name or rule.id!r} (v{rule.version})."
 
+        started_by = request.invocation_id
+
         async def body(fork_agent: Agent, fork_id: str) -> ForkOutcome:
             executor = self._executor().without_approval()
             ctx = ToolContext(fork_agent, invocation_id=fork_id, source="fork")
-            result = await self.models.run_handler(
-                agent=fork_agent,
-                action=action,
-                executor=executor,
-                ctx=ctx,
-                values=values,
-                now=now,
-                source=source,
-                handler=handler,
-                record=True,
-            )
+            try:
+                result = await self.models.run_handler(
+                    agent=fork_agent,
+                    action=action,
+                    executor=executor,
+                    ctx=ctx,
+                    values=values,
+                    now=now,
+                    source=source,
+                    handler=handler,
+                    record=True,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as err:
+                code = getattr(err, "code", None) or type(err).__name__
+                message = getattr(err, "message", None) or str(err)
+                await self._fork_settled(
+                    rule, started_by, fork_id, error=f"{code}: {message}"
+                )
+                raise
+            declined = result.reason if result.outcome == "declined" else None
+            await self._fork_settled(rule, started_by, fork_id, declined=declined)
             return ForkOutcome(
                 answered=result.outcome == "answered",
                 result=result.result,
@@ -875,7 +900,96 @@ class RuleEngine:
             msg = f"fork: {code}: {getattr(err, 'message', str(err))}"
             raise _Declined(msg) from err
         run.trace.invocation_id = handle.invocation_id
+        run.trace.forked = True
         return {"fork_id": handle.invocation_id, "status": "started"}
+
+    async def _fork_settled(
+        self,
+        rule: ActiveRule,
+        started_by: str,
+        fork_id: str,
+        *,
+        error: str | None = None,
+        declined: str | None = None,
+    ) -> None:
+        """Record the end of a handler fork (task-58 review L1). Never raises.
+
+        The rule statistics get the run with the cost of the fork. The step
+        of the handler in the chain of the invocation that started the fork
+        gets ``fork`` (the fork ID, its outcome and its cost); a failed fork
+        turns the step into ``failed``, so that the automatic rollback sees
+        it.
+        """
+        try:
+            cost = await self._db.run(lambda c: invocations.cost_pusd(c, fork_id))
+            await self._store.record(
+                rule.id,
+                rule.version,
+                RuleRun(
+                    matched=True,
+                    answered=error is None and declined is None,
+                    declined=declined is not None,
+                    decline_reason=declined,
+                    error=error,
+                    cost_pusd=cost,
+                ),
+            )
+            outcome = "failed" if error else ("declined" if declined else "answered")
+            await self._mark_fork_step(rule, started_by, fork_id, outcome, cost, error)
+        except Exception:
+            _LOG.exception("cannot record the end of fork %s", fork_id)
+
+    async def _mark_fork_step(  # noqa: PLR0913, PLR0917 - one step, described by its parts
+        self,
+        rule: ActiveRule,
+        started_by: str,
+        fork_id: str,
+        outcome: str,
+        cost: int,
+        error: str | None,
+    ) -> None:
+        """Write the fork outcome into the chain of the starting invocation.
+
+        The starting invocation answers at once, but its row can still run
+        for a moment. Wait until it ended, so that its own chain write never
+        replaces this one.
+        """
+        for _ in range(_SETTLE_WAITS):
+            row = await self._db.run(lambda c: invocations.get(c, started_by))
+            if row is None:
+                return
+            if row["status"] not in {"queued", "running"}:
+                break
+            await asyncio.sleep(_SETTLE_DELAY)
+
+        def run(conn: sqlite3.Connection) -> None:
+            with transaction(conn):
+                found = conn.execute(
+                    "SELECT handler_chain FROM invocations WHERE id = ?",
+                    (started_by,),
+                ).fetchone()
+                if found is None or found[0] is None:
+                    return
+                chain = json.loads(found[0])
+                for step in chain:
+                    if (
+                        step.get("handler_id") == rule.id
+                        and step.get("version") == rule.version
+                    ):
+                        step["fork"] = {
+                            "invocation_id": fork_id,
+                            "outcome": outcome,
+                            "cost_pusd": cost,
+                        }
+                        if error is not None:
+                            step["outcome"] = "failed"
+                            step["reason"] = f"fork failed: {error}"[:2000]
+                conn.execute(
+                    "UPDATE invocations SET handler_chain = ? WHERE id = ?",
+                    (json.dumps(chain, default=str), started_by),
+                )
+
+        await self._db.run(run)
 
     async def _run_model(
         self, action: ModelAction, run: _Run, variables: Mapping[str, Any]

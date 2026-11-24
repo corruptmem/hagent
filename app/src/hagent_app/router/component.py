@@ -106,6 +106,7 @@ if TYPE_CHECKING:
     from hagent_app.app import AppContext
     from hagent_app.config import Config
     from hagent_app.ha import State
+    from hagent_app.http.events import ChangeEvent, ChangeEvents
     from hagent_app.storage import Database
     from hagent_app.tools import StateView, ToolsComponent
 
@@ -403,6 +404,10 @@ class RouterComponent:
         self._activity: list[ActivityListener] = []
         self._follow_ups: set[asyncio.Task[None]] = set()
         self._forks: ForkSlots[_Job] = ForkSlots()
+        # The change events of the agents (task-58): a fork stops when its
+        # agent or an ancestor is turned off or deleted. Set by the app.
+        self.agent_events: ChangeEvents | None = None
+        self._unsubscribe: Callable[[], None] | None = None
         self._stopping = False
 
     # ------------------------------------------------------------ lifecycle
@@ -421,6 +426,8 @@ class RouterComponent:
         self._lock = asyncio.Lock()
         self._forks = ForkSlots(self._config.max_forks_per_agent)
         self._stopping = False
+        if self.agent_events is not None and self._unsubscribe is None:
+            self._unsubscribe = self.agent_events.subscribe(self._on_agent_change)
         await self._recover()
 
     async def stop(self) -> None:
@@ -432,6 +439,9 @@ class RouterComponent:
         """
         async with self._lock:
             self._stopping = True
+        if self._unsubscribe is not None:
+            self._unsubscribe()
+            self._unsubscribe = None
         jobs = [j for lane in self._lanes.values() for j in lane.running]
         jobs += list(self._free)
         jobs += list(self._forks)
@@ -711,11 +721,58 @@ class RouterComponent:
                     return True
         for job in self._forks:
             if job.id == invocation_id and job.cancel_reason is None:
-                job.cancel_reason = "cancelled"
-                if job.task is not None:
-                    job.task.cancel()
+                self._cancel_fork(job)
                 return True
         return False
+
+    def _cancel_fork(self, job: _Job) -> None:
+        job.cancel_reason = "cancelled"
+        if job.task is not None:
+            job.task.cancel()
+
+    def _cancel_forks_of(self, invocation_id: str) -> None:
+        """Cancel the forks that a sub-agent invocation started. Never raises.
+
+        A fork of a main invocation is independent of it, but the work of a
+        sub-agent belongs to the call of its parent (task-58 review L3).
+        """
+        for job in list(self._forks):
+            if (
+                job.cancel_reason is None
+                and fork_block(job.request).get("started_by") == invocation_id
+            ):
+                self._cancel_fork(job)
+
+    def _on_agent_change(self, event: ChangeEvent) -> None:
+        """Check the running forks when an agent changes (task-58)."""
+        if event.topic != "agents" or not any(True for _ in self._forks):
+            return
+        task = asyncio.get_running_loop().create_task(self._check_forks())
+        self._follow_ups.add(task)
+        task.add_done_callback(self._follow_ups.discard)
+
+    async def _check_forks(self) -> None:
+        """Cancel each fork whose agent or an ancestor is off or deleted."""
+        try:
+            reader = self._agents()
+            for job in list(self._forks):
+                if job.cancel_reason is not None:
+                    continue
+                agent = await reader.get(job.request.agent_id)
+                if agent is None or not agent.enabled:
+                    self._cancel_fork(job)
+                    continue
+                if agent.parent_agent_id is None:
+                    continue
+                try:
+                    chain = await reader.ancestors(agent.id)
+                except AgentNotFoundError:
+                    self._cancel_fork(job)
+                    continue
+                if not chain or any(not a.enabled for a in chain):
+                    self._cancel_fork(job)
+        except Exception:
+            _LOG.exception("cannot check the running forks")
 
     # ------------------------------------------------------------ forks
 
@@ -867,9 +924,15 @@ class RouterComponent:
     async def _fork_marker(
         self, request: InvocationRequest, result: InvocationResult
     ) -> None:
-        """Add the marker of an ended fork to the main history. Never raises."""
+        """Add the marker of an ended fork to the main history. Never raises.
+
+        A handler fork adds no marker (task-58 review M4): a handler on a
+        frequent event would fill the main history. Its outcome goes to the
+        rule statistics and the handler chain of the invocation that started
+        it (``rules/stage.py``).
+        """
         add = getattr(self._turns, "add_fork_marker", None)
-        if add is None:
+        if add is None or fork_block(request).get("origin") == "handler":
             return
         fork_id = result.invocation_id
         try:
@@ -1092,6 +1155,8 @@ class RouterComponent:
             # The sub-agent invocations that this one sent stop too, and
             # theirs in turn (task-51.5).
             self._cancel_children(job.id)
+            if job.request.source == "parent":
+                self._cancel_forks_of(job.id)
             if job.cancel_reason == "app_stopped":
                 result = await asyncio.shield(self._fallback(job, "app_stopped"))
             else:
@@ -1329,8 +1394,12 @@ class RouterComponent:
         return None, ancestor_guards([(a.id, a.definition) for a in chain])
 
     async def _notices(self, agent_id: str, job: _Job) -> list[dict[str, Any]]:
-        """The pending notices for the fallback turn. None for a dry run."""
-        if self.fallback_notices is None or job.dry_run:
+        """The pending notices for the fallback turn.
+
+        None for a dry run, and none for a fork (task-58): the fork turn
+        never enters the main history, so the main thread must get them.
+        """
+        if self.fallback_notices is None or job.dry_run or job.fork:
             return []
         try:
             return await self.fallback_notices.pending(agent_id)
