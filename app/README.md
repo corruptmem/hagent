@@ -861,6 +861,30 @@ it (see `docs/api.md`). The sample states go to the turn through
 `TurnsComponent.run_turn(..., states=...)` and
 `ToolExecutor.with_states`, so the HA read tools see them too.
 
+### Forks
+
+A **fork** (task-58, `router/forks.py`) is an invocation with the source
+`fork` that runs outside the lanes. `router.fork(agent_id, task, ...)`
+starts one and returns its handle at once; it raises `ForkError`
+(`fork_limit`, `agent_off`, `agent_not_found`, `not_running`) when the
+fork cannot start. The `self.fork` tool calls it through `start_fork`. A
+model-call handler with `fork: true` calls it with a `body` that runs the
+handler.
+
+- A fork runs through `_run`, `_admit` and `_finish`, as a lane job does,
+  so the agent checks, the sub-agent checks and the guard of the core
+  apply. It skips the rule stage.
+- A fork turn has `TurnInput.fork`. The runner reads the epoch view
+  read-only (no epoch, no update entry), does not append the turn entry,
+  and still indexes the turn.
+- When the fork ends, the router calls `TurnsComponent.add_fork_marker`
+  with a short marker (`marker_text`).
+- `router.max_forks_per_agent` (default 2) limits the forks of one agent.
+  `stop` cancels the forks. `_recover` records a fork that did not end
+  with the fallback reason `app_restart`; it never puts it in a lane.
+- `InvocationResult.source` is `fork`: the scheduler and the link ignore
+  the result.
+
 ### Options
 
 The `router` section of `options.json` holds the keys in `RouterConfig`
