@@ -556,15 +556,23 @@ class RouterComponent:
         return await self._submit(request, follow_up=True)
 
     def _same_follow_up(self, request: InvocationRequest) -> _Job | None:
+        # A review after a change of instructions is the same review when
+        # it names the same epoch, also across sources: a queued row of an
+        # earlier version has the source ``review`` (task-59 L2).
+        epoch = review_epoch(request.data)
         for lane in self._lanes.values():
             for job in [*lane.running, *lane.waiting]:
                 if (
-                    job.follow_up
-                    and job.cancel_reason is None
-                    and job.request.agent_id == request.agent_id
-                    and job.request.source == request.source
-                    and dict(job.request.data) == dict(request.data)
+                    not job.follow_up
+                    or job.cancel_reason is not None
+                    or job.request.agent_id != request.agent_id
                 ):
+                    continue
+                if epoch is not None and review_epoch(job.request.data) == epoch:
+                    return job
+                if job.request.source == request.source and dict(
+                    job.request.data
+                ) == dict(request.data):
                     return job
         return None
 

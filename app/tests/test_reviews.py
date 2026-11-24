@@ -315,6 +315,34 @@ async def _ended(env: Env, invocation_id: str) -> None:
     raise AssertionError(invocation_id)
 
 
+async def test_a_queued_old_review_is_not_queued_twice(env: Env) -> None:
+    """Task-59 L2: after the upgrade, the pending review of the epoch comes
+    back with the source ``system``. A queued row of the old version has
+    the source ``review``. The router keeps one of them."""
+    agent = await env.agent()
+    env.turns.gated = True
+    busy = await env.router.submit(req(agent, "busy"))
+    await started(env.turns, 1)
+    old = await env.router.submit_follow_up(
+        agent.id, FollowUp("review", INSTRUCTIONS, {"review": "instructions_changed"})
+    )
+    new = await env.router.submit_follow_up(
+        agent.id, FollowUp("system", INSTRUCTIONS, {"review": "instructions_changed"})
+    )
+    assert new.invocation_id == old.invocation_id
+    # Another epoch is another review.
+    other = dict(INSTRUCTIONS["review"], epoch=3)
+    third = await env.router.submit_follow_up(
+        agent.id, FollowUp("system", {"review": other}, {})
+    )
+    assert third.invocation_id != old.invocation_id
+    env.turns.gated = False
+    env.turns.calls[0].release.set()
+    await busy.result()
+    await old.result()
+    await third.result()
+
+
 # ------------------------------------------------------------------- AC 2
 
 
