@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.3
+
+- `ha.get_state` reads up to 50 entities in one call. Any entity outside
+  the agent's scope refuses the whole call. New options `attributes`
+  (true, false, or a list of keys) and `times` keep bulk reads small. A
+  model-call handler gets a long state list cut at whole items, as valid
+  JSON.
+
 ## 0.4.2
 
 - Pipeline tab for each agent: a short view of the core, the handlers in

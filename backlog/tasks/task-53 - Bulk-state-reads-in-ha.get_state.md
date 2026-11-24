@@ -1,11 +1,11 @@
 ---
 id: TASK-53
 title: Bulk state reads in ha.get_state
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-24 10:37'
-updated_date: '2026-11-24 12:23'
+updated_date: '2026-11-24 12:26'
 labels:
   - feature
 dependencies: []
@@ -50,6 +50,8 @@ Checks after git merge impl2: ruff check and format, mypy (277 files), integrati
 Review round: ha.get_state has two optional projection arguments. attributes is true (default), false, or a list of at most 50 keys to keep. times is true (default) or false. times is an addition: with attributes false alone, 50 temperature sensors still give 10,984 characters, because the three times take most of each item. With attributes and times false they give 3,134 characters (test_a_projected_bulk_read_stays_under_the_summary_threshold); all data gives 18,284. The tool description says that a large result comes back as a summary and a workspace file, and tells the agent to project a bulk read.
 Model handlers: pipeline/models.py cut_tool_result removes whole items from the end of a states list and adds truncated (count of removed items), so the result stays valid JSON under 20,000 characters. Other results keep the old cut with ' [result cut]'. Tests: test_a_cut_states_result_keeps_whole_items_and_valid_json and test_a_handler_gets_a_large_states_list_as_valid_json; test_get_state_projects_attributes_and_times covers the projection and invalid values.
 Checks after git merge impl2 (with task-52): ruff, mypy (279 files), integration mypy and tests (10 passed), npm run check (377 tests), app pytest in seven foreground batches (2277 passed, 4 skipped).
+
+Independent review: no must-fix; optional projection (attributes, times) and whole-item cut for handler results added. Merged into impl2; frontend 377, lint, typecheck, tool/handler/eviction tests (364) and smoke-app passed. Released in app 0.4.3.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
