@@ -135,6 +135,7 @@ every default value.
 | `tools.workspace` | true or false | `false` | The workspace tools and the `output_file` argument of the data tools (see "Workspaces"). |
 | `tools.sandbox` | true or false | `false` | `sandbox.run`: bash and Python code in the isolated sandbox (see "Code sandbox"). It needs `tools.workspace`. |
 | `tools.skill` | true or false | `false` | `skill.list`, `skill.load` and `skill.write`: the skills that the agent sees, and its own skills (see "Skills"). |
+| `tools.peer` | true or false | `false` | `peer.list` and `peer.send`: messages to the peer agents of `peers.send_to` (see "Peer tools"). An agent receives messages without it. A sub-agent never has it. |
 | `tools.ha.level` | `none`, `read`, `control` or `admin` | `none` | |
 | `tools.ha.scope` | scope | empty | See "HA scope". |
 | `tools.ha.services` | list of service names | `[]` | Only for `control`. |
@@ -174,6 +175,10 @@ every default value.
 | `sandbox.run_memory_mb` | integer or `null` | `null` | 256 to 32,768. The memory of all processes of one run in MiB. The app lowers the process limit until `memory_mb` times processes fits. |
 | `sandbox.output_kb` | integer or `null` | `null` | 1 to 1024. The output of stdout and of stderr that the app reads, in KiB. |
 | `sandbox.runs_per_turn` | integer or `null` | `null` | 1 to 20. The sandbox runs in one agent turn. The `sandbox_limits` setting, or else the built-in default, is a ceiling for each `sandbox` value: a definition value can only lower it. `null` uses the ceiling (see "Code sandbox"). |
+| `peers.send_to` | list of agent IDs | `[]` | At most 50, each once. The peer agents that the agent may send messages to. Each ID names an agent that is not this agent and not a sub-agent: else `definition_invalid` with the type `peer_not_found`, `peer_self` or `peer_sub_agent`. The ID of a deleted agent passes, so that a restore works; a message to it fails. A sub-agent has an empty list. |
+| `peers.accept_from` | list of agent IDs | `[]` | As `peers.send_to`. The peer agents whose messages the agent accepts. |
+| `peers.max_depth` | integer | 3 | 1 to 10. The most messages in one chain (see "Peer tools"). The app uses the lower value of the sender and the receiver. |
+| `peers.max_per_hour` | integer | 12 | 1 to 120. The most messages from one sender to one receiver in one hour. The app uses the lower value of the sender and the receiver. |
 | `skills` | list of skill references | `[]` | At most 20, each name once. A **skill reference** is `{"name": "<skill name>", "version": <integer> | null}`. `null` loads the current version. The runtime loads each skill into every turn of the agent, after the instructions (see "Skills"). A save does not check that the skill exists: a reference that the agent cannot see gives a "Not available" line in the prompt. |
 
 Formats:
@@ -819,7 +824,8 @@ or null on the oldest page.
          "answered_by": null, "reason": null, "diff": null,
          "channel": "chat"}
       ],
-      "cost_usd": 0.0011
+      "cost_usd": 0.0011,
+      "peer": null
     },
     {
       "type": "epoch",
@@ -860,6 +866,11 @@ with `type` `epoch` marks the start of a history epoch.
   for the other sources: their requests go to the phones.
 - `cost_usd` is the cost of the provider calls of the invocation. While
   the invocation runs, it is the cost so far.
+- `peer` names the sender of a message from a peer agent (source
+  `peer`): `{"agent_id", "agent_name", "depth"}`. It is null for the
+  other sources. A message that an invocation sent is a `peer.send` tool
+  call in `tool_calls`; its `result` holds the receiver as
+  `data.to.name`.
 - `invocation_id` opens the trace ("Read an invocation trace").
 - The timeline leaves out an invocation of another source that the router
   refused at once (for example `busy`). That invocation never reached the
@@ -1160,6 +1171,44 @@ sub-agent passes the current core of an ancestor).
 
 The create, update, delete and message tools count as writes: a dry run
 records the call and does not make it.
+
+### Peer tools
+
+The `peer` group has two tools (design section 7.7). The core turns it on
+with `tools.peer`. Each tool takes the sender from the invocation. A
+**peer** is another live top-level agent.
+
+| Tool | Arguments | Result |
+|---|---|---|
+| `peer.list` | none | `{"send_to": [{"id", "name", "status"}], "accept_from": [{"id", "name"}], "max_depth", "max_per_hour"}`. `status` is `ok`, `off`, `not_found` or `not_accepted` (the peer does not list the caller in `accept_from`). |
+| `peer.send` | `to` (an agent ID or name from `send_to`), `text` (1 to 4000 characters) | `{"invocation_id", "to": {"id", "name"}, "depth", "status": "queued"}`. The tool does not wait for the receiver. |
+
+A message is an invocation of the receiver with the source `peer`. Its
+caller data holds `peer`: `{"agent_id", "agent_name", "depth",
+"invocation_id"}` of the sender. The turn data and the handler data get
+the same block as `data.peer`, next to `data.text`. The integration link
+refuses this source. The receiver pays for the invocation from its own
+budget. The invocation has no parent invocation, so a cancel of the
+sender does not reach it. In concurrency mode `restart`, a peer message
+waits as in mode `queued`.
+
+`peer.send` runs every check before the submit, with the current cores of
+both agents. A refused message submits nothing and costs nothing. The
+error codes:
+
+| Code | Meaning |
+|---|---|
+| `peer_not_allowed` | `send_to` of the caller does not name `to`. |
+| `peer_not_found` | The receiver, or the caller, is deleted. |
+| `peer_sub_agent` | The caller is a sub-agent. |
+| `peer_off` | The receiver is turned off. |
+| `peer_not_accepted` | `accept_from` of the receiver does not name the caller. |
+| `peer_depth_limit` | The message would pass the lower `peers.max_depth` of the two agents. A message from an invocation of another source has depth 1; a message from a peer invocation has its depth plus 1. |
+| `peer_rate_limit` | The caller sent the lower `peers.max_per_hour` of the two agents to this receiver in the last hour. |
+| `busy`, `queue_full` | The router refused the invocation at once (concurrency of the receiver). |
+
+`peer.send` counts as a write: a dry run records the call and does not
+make it. The audit log records each call.
 
 `self.ask_model`, `self.decide` and `self.change_pipeline` count as writes:
 a dry run (a test invocation, a backtest or a shadow run of a model-call
