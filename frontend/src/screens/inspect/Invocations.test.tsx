@@ -130,6 +130,30 @@ describe("invocation activity log", () => {
     );
   });
 
+  it("shows a coalesced row with a link to the invocation that answered it", async () => {
+    const log = makeLog(2);
+    const head = log[0];
+    const merged = log[1];
+    if (!head || !merged) throw new Error("no rows");
+    log[1] = {
+      ...merged,
+      source: "event",
+      status: "coalesced",
+      path: null,
+      cost_usd: 0,
+      result_preview: null,
+      coalesced_into: head.id,
+    };
+    renderWith({ rows: log }, "/inspect/invocations");
+    const list = await screen.findByRole("list", { name: "Invocations" });
+    const row = rows(list)[1];
+    if (!row) throw new Error("no row");
+    expect(within(row).getByText("coalesced")).toBeInTheDocument();
+    expect(
+      within(row).getByRole("link", { name: `into ${head.id.slice(0, 8)}` }),
+    ).toHaveAttribute("href", `/inspect/invocations?trace=${head.id}`);
+  });
+
   it("shows the summary of the range and filters the list to a bucket", async () => {
     const api = fakeApi(logApi({ rows: makeLog(400, Date.now(), 120_000) }));
     renderApp("/inspect/invocations");

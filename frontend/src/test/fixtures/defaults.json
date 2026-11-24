@@ -81,7 +81,10 @@
     },
     "concurrency": {
       "mode": "queued",
-      "queue_size": 10
+      "queue_size": 10,
+      "coalesce": true,
+      "coalesce_sources": ["event", "schedule"],
+      "coalesce_max_changes": 100
     },
     "on_failure": {
       "mode": "last_result",

@@ -57,7 +57,15 @@ import { Trace } from "./Trace";
 import { VirtualList } from "./VirtualList";
 
 const PATHS = ["rule", "agent_turn", "fallback"];
-const STATUSES = ["queued", "running", "ok", "fallback", "error", "cancelled"];
+const STATUSES = [
+  "queued",
+  "running",
+  "ok",
+  "fallback",
+  "error",
+  "cancelled",
+  "coalesced",
+];
 /** The height of one row of the log, in pixels (see `.activity-row`). */
 const ROW_HEIGHT = 60;
 // The browser keeps the choice to show the token counts.
@@ -88,13 +96,18 @@ interface Bucket {
 function TraceRowLink({
   invocationId,
   children,
+  className = "activity-time",
+  title,
 }: {
   invocationId: string;
   children: ReactNode;
+  className?: string;
+  title?: string;
 }) {
   const agentId = useScopedAgent();
   const props = {
-    className: "activity-time",
+    className,
+    title,
     resetScroll: false,
     search: { trace: invocationId },
   };
@@ -679,6 +692,15 @@ export function Invocations({
                     </StatusChip>
                     {inv.error_code ? (
                       <span className="activity-code">{inv.error_code}</span>
+                    ) : null}
+                    {inv.coalesced_into ? (
+                      <TraceRowLink
+                        invocationId={inv.coalesced_into}
+                        className="activity-code"
+                        title="The invocation that answered this one"
+                      >
+                        into {inv.coalesced_into.slice(0, 8)}
+                      </TraceRowLink>
                     ) : null}
                     <span className="activity-num duration" title="Duration">
                       {formatDuration(inv.started_at, inv.finished_at)}

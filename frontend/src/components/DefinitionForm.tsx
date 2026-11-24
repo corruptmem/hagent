@@ -51,6 +51,12 @@ const RESULT_TYPES: readonly ResultType[] = ["none", "text", "structured"];
 const HA_LEVELS: readonly HaLevel[] = ["none", "read", "control", "admin"];
 const RETRIEVAL: readonly RetrievalMode[] = ["off", "assist", "all"];
 const EVICTION: readonly WorkspaceEviction[] = ["lru", "off"];
+// The sources that can merge in the queued mode (task-57).
+const COALESCE_SOURCES: PickerOption[] = [
+  { value: "event", label: "event", hint: "subscriptions" },
+  { value: "schedule", label: "schedule", hint: "timers and cron schedules" },
+];
+
 const CONCURRENCY: readonly ConcurrencyMode[] = [
   "queued",
   "single",
@@ -991,6 +997,34 @@ export function DefinitionForm({
             />
           </Field>
         </div>
+        <Checkbox
+          path="concurrency.coalesce"
+          {...c("concurrency.coalesce")}
+          value={d.concurrency.coalesce}
+          disabled={d.concurrency.mode !== "queued"}
+          onChange={set("concurrency.coalesce")}
+        />
+        {picker(
+          "concurrency.coalesce_sources",
+          COALESCE_SOURCES,
+          !d.concurrency.coalesce || d.concurrency.mode !== "queued",
+        )}
+        <Field
+          path="concurrency.coalesce_max_changes"
+          {...t("concurrency.coalesce_max_changes")}
+          issues={is("concurrency.coalesce_max_changes")}
+        >
+          <NumberInput
+            path="concurrency.coalesce_max_changes"
+            value={d.concurrency.coalesce_max_changes}
+            min={10}
+            max={1000}
+            disabled={
+              !d.concurrency.coalesce || d.concurrency.mode !== "queued"
+            }
+            onChange={set("concurrency.coalesce_max_changes")}
+          />
+        </Field>
         <Field
           path="on_failure.mode"
           {...t("on_failure.mode")}

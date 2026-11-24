@@ -257,6 +257,51 @@ describe("invocation trace", () => {
     );
   });
 
+  it("links a coalesced invocation and the invocation that answered it", async () => {
+    const HEAD = "d".repeat(32);
+    const MERGED = "e".repeat(32);
+    const merged = makeTrace({
+      invocation: {
+        ...makeTrace().invocation,
+        id: MERGED,
+        source: "event",
+        status: "coalesced",
+        path: null,
+        cost_usd: 0,
+        coalesced_into: HEAD,
+      },
+      turns: [],
+    });
+    const head = makeTrace({
+      invocation: { ...makeTrace().invocation, id: HEAD, source: "event" },
+      coalesced: { count: 51, invocation_ids: [MERGED] },
+    });
+    fakeApi((call) =>
+      call.path === `/api/inspect/invocations/${MERGED}`
+        ? { status: 200, body: merged }
+        : call.path === `/api/inspect/invocations/${HEAD}`
+          ? { status: 200, body: head }
+          : undefined,
+    );
+    renderApp(`/inspect/invocations/${MERGED}`);
+    const figures = await screen.findByLabelText("Invocation", {
+      selector: "dl",
+    });
+    expect(figures).toHaveTextContent("coalesced");
+    const into = within(figures).getByRole("link", {
+      name: "invocation dddddddd",
+    });
+    expect(into).toHaveAttribute("href", `/inspect/invocations/${HEAD}`);
+
+    await userEvent.click(into);
+    const list = await screen.findByLabelText("Merged invocations");
+    expect(
+      within(list).getByRole("link", { name: "eeeeeeee" }),
+    ).toHaveAttribute("href", `/inspect/invocations/${MERGED}`);
+    expect(list).toHaveTextContent("answered 51 merged invocations");
+    expect(list).toHaveTextContent("and 50 more.");
+  });
+
   it("shows an unknown invocation as an error", async () => {
     fakeApi((call) =>
       call.path.startsWith("/api/inspect/invocations/")

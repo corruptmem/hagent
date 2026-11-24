@@ -1162,6 +1162,38 @@ as HA automation modes:
 | `restart` | The runtime cancels the current invocation, and starts the new one. A cancelled invocation writes nothing more. |
 | `parallel` | Both run. The user chooses this only for agents with no outputs. |
 
+**Coalesced invocations (task-57).** An agent that subscribes to noisy
+entities can get more events than it can answer. In mode `queued`, the
+router therefore merges waiting invocations of one agent with the same
+**merge key**: the source and the subscription ID (`event`) or the
+schedule ID (`schedule`).
+
+- A new invocation merges into the waiting invocation with its merge key.
+  It takes no queue slot, so each merge key holds at most one waiting
+  invocation.
+- When an invocation starts, it takes every other waiting invocation with
+  its merge key. This covers the queue of the last app run.
+- The invocation that runs (the head) gets the merged input: every change
+  in order, the latest state of each entity, and each fire of the
+  schedule. One rule run or one agent turn answers the whole burst.
+  `docs/api.md` ("Event and schedule data") gives the shape and the
+  limits.
+- A merged invocation (a part) ends with its head: with the status
+  `coalesced` and the ID of the head, no model call and no cost. A part of
+  a cancelled head ends `cancelled`. A part of a head that the app stop
+  interrupts stays queued, and runs after the next start.
+
+The merge key keeps the source, the subscription and the schedule of
+every part, so a rule that matches on one of them still matches. The
+definition sets the mergeable sources (`concurrency.coalesce_sources`,
+`event` and `schedule` by default), the limit of merged changes, and can
+turn the merge off (`concurrency.coalesce`). Chat, Assist,
+`hagent.invoke`, AI Task, review, peer, parent and test invocations carry
+a request that a person or another agent waits for, so they never merge.
+Follow-ups and approvals never merge either. A merge never crosses agents.
+The other modes never merge: `single` refuses, `restart` keeps only the
+newest, and `parallel` runs each one.
+
 Each Assist conversation has its own queue, so that a person does not
 wait for background work. Each agent has one chat queue for the same
 reason. The chat messages of the agent run one at a time in it, so two

@@ -80,6 +80,31 @@ def set_request(
     )
 
 
+def settle_parts(
+    conn: sqlite3.Connection, ids: list[str], head_id: str, status: str
+) -> None:
+    """End the parts that merged into ``head_id`` (task-57).
+
+    ``status`` is ``coalesced`` (no cost) or ``cancelled`` (the head was
+    cancelled). Only rows that still wait change.
+    """
+    marks = ", ".join("?" * len(ids))
+    cancelled = status == "cancelled"
+    conn.execute(
+        "UPDATE invocations SET status = ?, finished_at = ?, coalesced_into = ?,"  # noqa: S608 - marks only
+        f" cost_pusd = 0, error_code = ?, error = ? WHERE id IN ({marks})"
+        " AND status = 'queued'",
+        (
+            status,
+            now(),
+            head_id,
+            "cancelled" if cancelled else None,
+            "the invocation that it merged into was cancelled" if cancelled else None,
+            *ids,
+        ),
+    )
+
+
 def mark_running(
     conn: sqlite3.Connection, invocation_id: str, agent_version: int
 ) -> None:

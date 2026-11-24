@@ -160,7 +160,15 @@ export interface AgentDefinition {
     max_tool_calls: number;
     max_tokens: number;
   };
-  concurrency: { mode: ConcurrencyMode; queue_size: number };
+  concurrency: {
+    mode: ConcurrencyMode;
+    queue_size: number;
+    /** Merge waiting invocations of coalesce_sources (task-57). */
+    coalesce: boolean;
+    coalesce_sources: ("event" | "schedule")[];
+    /** The most changes of one merged invocation. 10 to 1000. */
+    coalesce_max_changes: number;
+  };
   on_failure: { mode: FallbackMode; value: unknown };
   scheduling: {
     min_interval_seconds: number;
@@ -755,7 +763,13 @@ export interface HaUsers {
 // Inspect (docs/api.md, "Inspect", "Rules" and "Approvals")
 
 export type InvocationStatus =
-  "queued" | "running" | "ok" | "fallback" | "error" | "cancelled";
+  | "queued"
+  | "running"
+  | "ok"
+  | "fallback"
+  | "error"
+  | "cancelled"
+  | "coalesced";
 export type InvocationPath = "rule" | "agent_turn" | "fallback";
 
 export interface InvocationSummary {
@@ -779,6 +793,8 @@ export interface InvocationSummary {
   rule_detail?: string | null;
   turn_id: string | null;
   cost_usd: number;
+  /** Status coalesced: the invocation that answered this one (task-57). */
+  coalesced_into?: string | null;
 }
 
 /**
@@ -979,6 +995,9 @@ export interface Trace {
     /** The pipeline version that the invocation used. */
     pipeline_version?: number | null;
   };
+  /** The invocations that merged into this one (task-57): the count and
+   * the first 50 IDs. */
+  coalesced?: { count: number; invocation_ids: string[] };
   turns: TraceTurn[];
   audit: AuditEntry[];
   provider_calls: ProviderCall[];
