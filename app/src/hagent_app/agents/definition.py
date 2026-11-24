@@ -39,6 +39,7 @@ _STORE_ID = re.compile(r"^[a-f0-9]{32}$")
 _TOOL_REF = re.compile(r"^(?P<group>[a-z_]+)(\.(?P<tool>[a-z_]+|\*))?$")
 _CRON_FIELD = re.compile(r"^[0-9*/,-]+$")
 _SKILL_NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+_AGENT_ID = re.compile(r"^[a-f0-9]{32}$")
 
 TOOL_GROUPS = (
     "self",
@@ -49,6 +50,7 @@ TOOL_GROUPS = (
     "workspace",
     "sandbox",
     "skill",
+    "peer",
 )
 
 # Services that run other actions. A ``read`` or ``control`` scope permits
@@ -124,6 +126,7 @@ RegistryId = Annotated[str, _match(_REGISTRY_ID, "registry ID")]
 ServiceName = Annotated[str, _match(_SERVICE, "service name (domain.service)")]
 StoreId = Annotated[str, _match(_STORE_ID, "knowledge store ID")]
 ToolRef = Annotated[str, _match(_TOOL_REF, "tool reference")]
+AgentId = Annotated[str, _match(_AGENT_ID, "agent ID")]
 Cron = Annotated[str, AfterValidator(_cron)]
 ModelName = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
@@ -144,6 +147,10 @@ ServiceList = Annotated[
 ]
 ToolRefList = Annotated[
     tuple[ToolRef, ...], Field(max_length=MAX_LIST), AfterValidator(_no_duplicates)
+]
+MAX_PEERS = 50
+AgentIdList = Annotated[
+    tuple[AgentId, ...], Field(max_length=MAX_PEERS), AfterValidator(_no_duplicates)
 ]
 
 
@@ -330,6 +337,10 @@ class Tools(_Model):
     ``skill`` turns on ``skill.list``, ``skill.load`` and ``skill.write``
     (design section 13.7). It is off by default. The fallback skills of
     the definition (``AgentDefinition.skills``) load without it.
+
+    ``peer`` turns on ``peer.list`` and ``peer.send``: messages to the
+    peer agents of ``AgentDefinition.peers`` (task-55). It is off by
+    default. An agent receives messages without it.
     """
 
     self_: bool = Field(default=False, alias="self")
@@ -340,6 +351,7 @@ class Tools(_Model):
     workspace: bool = False
     sandbox: bool = False
     skill: bool = False
+    peer: bool = False
 
     model_config = ConfigDict(
         extra="forbid", frozen=True, strict=True, populate_by_name=True
@@ -553,6 +565,29 @@ class WakeUp(_Model):
     note: PromptText | None = None
 
 
+class Peers(_Model):
+    """Messages between peer agents (task-55, ADR 2026-11-24).
+
+    A **peer** is another top-level agent (not a sub-agent). A message goes
+    from a sender to a receiver only when the sender lists the receiver in
+    ``send_to`` and the receiver lists the sender in ``accept_from``. The
+    lists hold agent IDs; the agents store refuses an ID that names no
+    agent, the agent itself or a sub-agent.
+
+    - ``max_depth``: the most messages in one chain. A message that an
+      invocation from another source sends has depth 1. A message that a
+      peer invocation sends has the depth of that invocation plus 1. The
+      app uses the lower limit of the sender and the receiver.
+    - ``max_per_hour``: the most messages from one sender to one receiver
+      in one hour. The app uses the lower limit of the two agents.
+    """
+
+    send_to: AgentIdList = ()
+    accept_from: AgentIdList = ()
+    max_depth: int = Field(default=3, ge=1, le=10)
+    max_per_hour: int = Field(default=12, ge=1, le=120)
+
+
 class AllowedModel(_Model):
     """One model that the pipeline of the agent may use (a guardrail).
 
@@ -699,6 +734,7 @@ class AgentDefinition(_Model):
     tool_results: ToolResults = ToolResults()
     sandbox: SandboxLimits = SandboxLimits()
     skills: Annotated[tuple[SkillRef, ...], Field(max_length=MAX_SKILL_REFS)] = ()
+    peers: Peers = Peers()
 
     @model_validator(mode="after")
     def _check(self) -> Self:

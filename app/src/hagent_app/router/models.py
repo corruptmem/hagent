@@ -24,6 +24,8 @@ type Path = Literal["rule", "agent_turn", "fallback"]
 # management UI. ``chat`` is a message from the chat screen of the
 # management UI. Only the chat API makes it: the link refuses it, because
 # approvals of a chat turn go to the chat and not to the approver chain.
+# ``peer`` is a message of a peer agent (task-55): only the peer service
+# makes it, and the link refuses it.
 # Rules do not answer review, Assist, chat and test invocations.
 SOURCES = frozenset(
     {
@@ -37,8 +39,13 @@ SOURCES = frozenset(
         "chat",
         "test",
         "parent",
+        "peer",
     }
 )
+PEER_SOURCE = "peer"
+# The key of the sender block in the caller data and the turn data of a
+# peer message (task-55).
+PEER_KEY = "peer"
 NO_RULE_SOURCES = frozenset({"review", "assist", "chat", "test"})
 # Sources that run in a conversation: each one needs a conversation ID.
 CONVERSATION_SOURCES = frozenset({"assist", "chat"})
@@ -133,10 +140,18 @@ class InvocationRequest:
 
     @property
     def turn_data(self) -> dict[str, Any]:
-        """The caller data for the agent turn, with ``text``."""
+        """The caller data for the agent turn, with ``text``.
+
+        A peer message also gets ``peer``: the sender block of the caller
+        data (``agent_id``, ``agent_name``, ``depth``, ``invocation_id``).
+        """
         data = dict(self.data)
         if self.text is not None:
             data["text"] = self.text
+        if self.source == PEER_SOURCE:
+            # The sender comes from the caller data that the peer service
+            # wrote, never from ``data`` (task-55).
+            data[PEER_KEY] = dict(self.caller.get(PEER_KEY) or {})
         if self.attachments:
             data["attachments"] = [a.summary for a in self.attachments]
         return data

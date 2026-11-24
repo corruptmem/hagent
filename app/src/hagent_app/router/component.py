@@ -70,6 +70,7 @@ from hagent_app.router.models import (
     NOT_RUNNING,
     PARENT_NOT_FOUND,
     PARENT_OFF,
+    PEER_SOURCE,
     QUEUE_FULL,
     FallbackReason,
     InvocationRequest,
@@ -633,6 +634,10 @@ class RouterComponent:
             # at a time, outside the concurrency mode of the agent.
             return "queued", self._config.assist_queue_size
         concurrency = agent.definition.concurrency
+        if request.source == PEER_SOURCE and concurrency.mode == "restart":
+            # A peer message never cancels the work of another agent
+            # (task-55): it waits as in mode queued.
+            return "queued", concurrency.queue_size
         return concurrency.mode, concurrency.queue_size
 
     def _pump(self, lane: _Lane) -> None:

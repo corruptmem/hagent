@@ -16,6 +16,7 @@ from hagent_app.agents.pipeline import PipelineSettings
 from hagent_app.agents.store import get_agent
 from hagent_app.ha import HAClient, StateCache
 from hagent_app.http import ChangeEvents
+from hagent_app.peers.service import PeerService
 from hagent_app.pipeline import store as pipeline_store
 from hagent_app.router.models import InvocationRequest, InvocationResult
 from hagent_app.sandbox.service import (
@@ -497,6 +498,30 @@ class SpySubAgents:
         return await self.service.trace(parent, invocation_id)
 
 
+class SpyPeers:
+    """The real peer service, with a record of each send (task-55).
+
+    ``list_peers`` and ``check`` are the reads of ``authorize``; they are
+    not recorded. ``send`` acts, so ``calls`` records it.
+    """
+
+    def __init__(self, service: PeerService) -> None:
+        self.service = service
+        self.calls: list[tuple[Any, ...]] = []
+
+    async def list_peers(self, sender: Any) -> dict[str, Any]:
+        return await self.service.list_peers(sender)
+
+    async def check(self, sender: Any, ref: str, invocation_id: str | None) -> Any:
+        return await self.service.check(sender, ref, invocation_id)
+
+    async def send(
+        self, sender: Any, ref: str, text: str, invocation_id: str | None
+    ) -> dict[str, Any]:
+        self.calls.append(("peer_send", sender.id, ref))
+        return await self.service.send(sender, ref, text, invocation_id)
+
+
 class RecordingGate:
     """An approval gate that answers with a fixed value."""
 
@@ -569,6 +594,7 @@ class Harness:
     models: FakeModels = field(default_factory=FakeModels)
     sub_agents: SpySubAgents | None = None
     sub_router: FakeSubRouter | None = None
+    peers: SpyPeers | None = None
 
     def workspace_files(self) -> list[str]:
         """Every file and link below the workspaces folder (all agents)."""
@@ -621,6 +647,7 @@ class Harness:
             + (self.skills.calls if self.skills is not None else [])
             + self.models.calls
             + (self.sub_agents.calls if self.sub_agents is not None else [])
+            + (self.peers.calls if self.peers is not None else [])
             + (
                 [("sub_submit", r.agent_id) for r, _ in self.sub_router.submitted]
                 if self.sub_router is not None
@@ -642,6 +669,8 @@ class Harness:
         self.models.calls.clear()
         if self.sub_agents is not None:
             self.sub_agents.calls.clear()
+        if self.peers is not None:
+            self.peers.calls.clear()
         if self.sub_router is not None:
             self.sub_router.submitted.clear()
 
@@ -696,6 +725,10 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
             sub_router = FakeSubRouter()
             sub_service.router = sub_router
             sub_agents = SpySubAgents(sub_service)
+            peer_service = PeerService()
+            peer_service.bind(db, agents.reader)
+            peer_service.router = sub_router
+            peers = SpyPeers(peer_service)
             env = ToolEnv(
                 ha=client,
                 states=states,
@@ -710,6 +743,7 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
                 skills=skills,
                 models=models,
                 sub_agents=sub_agents,
+                peers=peers,
             )
             audit = AuditLog(db)
             executor = ToolExecutor(env, audit, **executor_options)
@@ -733,6 +767,7 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
                 models,
                 sub_agents,
                 sub_router,
+                peers,
             )
         finally:
             await registry.stop()

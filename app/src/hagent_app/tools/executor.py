@@ -57,6 +57,7 @@ from hagent_app.tools.base import (
 from hagent_app.tools.ha_tools import HA_TOOLS
 from hagent_app.tools.manage import MANAGE_TOOLS
 from hagent_app.tools.manage_change import MANAGE_CHANGE_TOOLS
+from hagent_app.tools.peer_tools import PEER_TOOLS
 from hagent_app.tools.pipeline_tools import PIPELINE_TOOLS
 from hagent_app.tools.registry import RegistryUnavailableError
 from hagent_app.tools.sandbox_tools import SANDBOX_TOOLS
@@ -85,6 +86,7 @@ ALL_TOOLS: tuple[Tool, ...] = (
     + MANAGE_TOOLS
     + MANAGE_CHANGE_TOOLS
     + SKILL_TOOLS
+    + PEER_TOOLS
 )
 # The tools whose permitted calls change HA. The "Changes to HA" view of
 # the audit log shows only these permitted calls (design section 7).

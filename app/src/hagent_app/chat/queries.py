@@ -185,7 +185,9 @@ def describe(
     """One timeline item for each invocation row, in the same order.
 
     Each item holds the source, the text of the request, the reply, the
-    status, the tool calls of its turns and the cost. A chat item also
+    status, the tool calls of its turns and the cost. A message from a peer
+    agent (source ``peer``) also names its sender in ``peer``; else
+    ``peer`` is ``None``. A chat item also
     holds its approval requests, because the chat answers them.
     """
     ids = [r["id"] for r in rows]
@@ -260,6 +262,15 @@ def describe(
                 " WHERE invocation_id = ?",
                 (row["id"],),
             ).fetchone()[0]
+        peer = None
+        sender = (request.get("caller") or {}).get("peer")
+        if row["source"] == "peer" and isinstance(sender, dict):
+            # The sender of a message from a peer agent (task-55).
+            peer = {
+                "agent_id": sender.get("agent_id"),
+                "agent_name": sender.get("agent_name"),
+                "depth": sender.get("depth"),
+            }
         error = None
         if row["error_code"] is not None or row["error"] is not None:
             error = {"code": row["error_code"], "message": row["error"]}
@@ -281,6 +292,7 @@ def describe(
                 "tool_calls": calls.get(row["id"], []),
                 "approvals": own,
                 "cost_usd": float(from_pusd(pusd or 0)),
+                "peer": peer,
             }
         )
     return items

@@ -34,6 +34,7 @@ if TYPE_CHECKING:
         HistoryStore,
         KnowledgeStore,
         ModelCaller,
+        PeerAccess,
         PipelineStore,
         SkillAccess,
         SubAgentAccess,
@@ -153,7 +154,9 @@ class ToolEnv:
     deliberate path to a definition writer. Only
     ``tools/sub_agent_tools.py`` uses it (a test checks the source), and it
     acts only on the sub-agents of the invocation agent, inside the bounds
-    of its core.
+    of its core. ``peers`` serves the peer tools (task-55): only
+    ``tools/peer_tools.py`` uses it (a test checks the source), and it sends
+    only the messages that both cores allow.
     """
 
     ha: HAClient
@@ -172,6 +175,7 @@ class ToolEnv:
     skills: SkillAccess | None = None
     models: ModelCaller | None = None
     sub_agents: SubAgentAccess | None = None
+    peers: PeerAccess | None = None
 
 
 @dataclass(frozen=True, slots=True)
