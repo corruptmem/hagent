@@ -1062,7 +1062,7 @@ export const TERMS = {
   },
   "store.preview": {
     name: "Item preview",
-    text: "The preview formats a Markdown file or document, and shows JSON and CSV files as a tree or a table. Plain text shows the text as it is. An item with more than 20,000 characters arrives in parts: select a part, or use Previous part and Next part. Section opens one heading or page from the outline of the item, and a document also has page buttons. Edit changes the whole file, so it shows only for a file that arrives in one part, and only when the preview shows the whole file. A save names the version that you read. If an agent saved a newer version first, the save stops and you can load the current version.",
+    text: "The preview formats a Markdown file or document, and shows JSON and CSV files as a tree or a table. Plain text shows the text as it is. An item with more than 20,000 characters arrives in parts: select a part, or use Previous part and Next part. Section opens one heading or page from the outline of the item, and a document also has page buttons. Edit changes the whole file, so a part, a page or a section is always read-only. For a file in one part, Edit opens the whole text. For a file in parts, Load whole file to edit reads every part again, checks that all parts have the same version and join to the size of the file, and then opens the whole text. If the file changes during the load, the editor does not open. The editor opens files of at most 200,000 characters (10 parts), and a save sends at most 1,000,000 bytes. The editor uses LF line ends, so a save changes CRLF and CR line ends to LF. A save names the version that you read. If an agent saved a newer version first, the save stops and you can load the current version.",
   },
   "store.version": {
     name: "Version",
@@ -1131,7 +1131,17 @@ export const NOTES = {
   storeSection: (name: string) =>
     `The preview shows only ${name}. Select Whole item to see the whole item or to edit a file.`,
   storeLargeFile:
-    "Edit a file of more than one part through an agent: a save sends the whole file.",
+    "A part is read-only: a save sends the whole file, so a save of one part would delete the other parts. Load whole file to edit reads all parts and opens the whole text.",
+  storeWholeTooLarge: (parts: string) =>
+    `This file has ${parts} parts. The editor opens a file of at most 10 parts (200,000 characters), so this part stays read-only. Ask an agent to change the file, or to split it into smaller files.`,
+  storeDraftTooLarge: (chars: string) =>
+    `The text has ${chars} characters. A save permits at most 200,000 characters. Make the text shorter, or split it into smaller files.`,
+  storeDraftTooManyBytes: (bytes: string) =>
+    `A save of this text sends ${bytes} bytes. The app accepts at most 1,000,000 bytes in one save. Characters outside ASCII use 2 to 4 bytes, and control characters use up to 6. Make the text shorter, or split it into smaller files.`,
+  storeLineEnds:
+    "The file has CRLF or CR line ends. The editor shows LF line ends only, so a save writes LF line ends. A change of the line ends alone does not enable Save file.",
+  storeWholeLoaded: (parts: string) =>
+    `The editor shows the whole file, joined from ${parts} parts. A save replaces the whole file.`,
   storeBuiltin:
     "The app writes this store itself, so you can read it but not change it.",
   storeChangedWhileEditing: (version: string) =>
