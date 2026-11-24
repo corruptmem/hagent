@@ -1,10 +1,11 @@
 ---
 id: TASK-58
 title: 'Forked agent turns off the main thread, with searchable but unmerged history'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-11-24 20:31'
-updated_date: '2026-11-24 20:33'
+updated_date: '2026-11-24 20:36'
 labels:
   - feature
   - backend
@@ -31,6 +32,21 @@ Add forked turns: the agent (with a self tool) or the definition (for example: r
 - [ ] #5 docs/design.md, docs/api.md and a new ADR describe forks; tests cover start, isolation of history, search, concurrency limit, no blocking, budget, and an out-of-scope test that a fork cannot exceed the agent's core
 - [ ] #6 A model-call handler (an LLM rule in the pipeline) has a configuration parameter that runs it as a fork; a review answered by such a handler then no longer blocks the agent's queue. There is no definition-wide 'reviews fork' setting; the agent chooses per handler
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Fork = an invocation with source 'fork' (fork ID = invocation ID). Caller block 'fork' {task, origin: tool|handler, started_by, handler}. No parent_invocation_id, so no double cost and no cancel-children link.
+2. router/forks.py: a ForkPool that holds the running fork jobs per agent, outside the lanes, with the limit router.max_forks_per_agent (default 2, a router option counted per agent; a definition field is a possible follow-up). RouterComponent.fork() inserts the row, runs the job through _run/_admit/_finish (agent off, sub-agent ancestor checks with check-only guards, peers unchanged), stop() cancels forks, cancel() finds forks, _recover() records a queued or running fork as failed (app_restart) and never puts it in a lane.
+3. Turns: TurnInput.fork. A fork turn reads the epoch view read-only (no epoch start, no update entry, no summary), uses the same base prompt, history entries, tools and model as a main turn (shared cache prefix), and is not appended to the history; index_turn still runs, so memory.search and memory.read_turn find it. No review follow-ups from a fork.
+4. Marker: when a fork ends, the router appends one short history entry (kind 'turn', header '### Fork <id>', task, status, short result, cost, turn ID). No migration.
+5. self.fork tool (self group): starts a fork with a task text, returns the fork ID at once; refused in a dry run, inside a fork (no nesting) and at the limit (fork_limit).
+6. ModelAction.fork (bool, default false): the stage starts the handler run as a fork, answers the invocation at once with {fork_id}; at the limit or in a dry run (backtest, shadow) it declines. A validator forbids writes/result/cache with fork. Source 'review' still never reaches handlers: reviews built on schedules (design 14, handover) can fork.
+7. Listeners: scheduler wake-up ignores forks (not a main-thread fallback invocation); link last-result ignores forks.
+8. Chat timeline: describe() adds a 'fork' block; the frontend renders fork items as their own collapsible threads.
+9. Docs: ADR (alternatives: sub-agent per review, second queue lane, summarise-and-merge, definition-wide reviews setting rejected by the user), design 9.6/13.1/14 and rule spec, api.md.
+10. Tests: start, isolation of history, search, limit, no blocking, restart mode, budget, scope (fork cannot exceed core), handler fork, recovery.
+<!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
