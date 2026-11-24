@@ -1,11 +1,11 @@
 ---
 id: TASK-52
 title: No default per-invocation model-call cap
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-24 10:37'
-updated_date: '2026-11-24 12:09'
+updated_date: '2026-11-24 12:16'
 labels:
   - feature
 dependencies: []
@@ -47,6 +47,8 @@ Evidence: test_guardrails.py::test_no_model_call_limit_is_the_default_and_the_bu
 Checks after git merge impl2: ruff check and format, mypy (278 files), integration mypy and tests (10 passed), npm run check (342 tests), app pytest in five foreground batches (400+532+299+574+458 passed, 4 skipped; the full suite exceeds the 10-minute foreground limit).
 
 Migration 1350 also rewrites historical agent_versions rows (not only the current version), so a restore of an old version does not bring the old cap of 10 back.
+
+Independent review done and findings fixed (52: none must-fix). Merged into impl2 with 51.6/52 combined; frontend 377, lint, typecheck, full pytest in batches (one pre-existing test-data failure in test_workspace_eviction fixed in the same release), upgrade test of migration 1350 on the latest real backup (only the old default 10 changes; the Heating Controller keeps 100), smoke-app passed. Released in app 0.4.2.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

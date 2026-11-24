@@ -1,11 +1,11 @@
 ---
 id: TASK-51.6
 title: Pipeline and core management UI
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-22 23:42'
-updated_date: '2026-11-24 12:06'
+updated_date: '2026-11-24 12:16'
 labels:
   - feature
   - frontend
@@ -75,6 +75,8 @@ Known limit: a blocked automatic rollback and the notice to the agent send no ev
 Checks after git merge impl2 (already up to date): lint, mypy, typecheck-integration, test-integration (43 and 10 passed), frontend check (355 vitest passed), pytest in batches (634 + 851 (4 skipped) + 495 + 275 passed).
 
 Correction: the second git merge impl2 brought app 0.4.1 (task-54). It changed no app source. After it: lint, mypy, typecheck-integration, test-integration (43 and 10 passed), frontend check (376 vitest passed), and pytest test_knowledge_parts.py and test_pipeline.py (9 passed). The full pytest run above is from before this merge, on the same app source.
+
+Independent review done and findings fixed (52: none must-fix). Merged into impl2 with 51.6/52 combined; frontend 377, lint, typecheck, full pytest in batches (one pre-existing test-data failure in test_workspace_eviction fixed in the same release), upgrade test of migration 1350 on the latest real backup (only the old default 10 changes; the Heating Controller keeps 100), smoke-app passed. Released in app 0.4.2.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
