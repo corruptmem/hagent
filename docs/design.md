@@ -490,8 +490,10 @@ A version is checked when it is at least a quarter of the window old and
 each set holds `min_invocations` (default 30). Both sets count only
 invocations whose outcome the pipeline caused:
 
-- not chat, Assist, wake-ups, tests, forks or dry runs. Since task-59,
-  the other reviews pass the handlers, so they count;
+- not chat, Assist, wake-ups, tests, forks or dry runs;
+- not a review (`data.review`, section 14) that the fallback answered. A
+  review turn is expensive and comes at irregular times, so it would
+  cause false cost rollbacks. A review that a handler answered counts;
 - not invocations that did not run;
 - not invocations whose fallback reason is a spent budget, an unreachable
   provider, an unavailable runtime, or an app stop or restart.

@@ -108,8 +108,12 @@ match `data.schedule.id`, so they work as before.
   the fallback. A handler that must not answer reviews adds
   `and data.review is not defined` to its match. Check the pipelines of
   live agents for broad schedule matches before an upgrade.
-- The reviews other than the wake-up now count in the rule coverage, the
-  backtest cases and the automatic rollback.
+- The reviews other than the wake-up now count in the rule coverage and
+  the backtest cases. The automatic rollback counts a review only when a
+  handler answered it. A review turn of the fallback is the most expensive
+  turn of an agent and comes at irregular times. In a set of about 30
+  invocations, one such turn would change the mean cost enough for a false
+  rollback.
 
 ## More Information
 

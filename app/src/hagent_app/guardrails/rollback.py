@@ -34,8 +34,13 @@ pass the handler stage and whose outcome the pipeline caused:
 
 - no dry run, and no source of ``NO_RULE_SOURCES`` (chat, Assist, the
   wake-up with the source ``review``, test, fork): a wake-up always goes
-  to the fallback. The other reviews (task-59) pass the handlers and
-  count;
+  to the fallback;
+- no review (``data.review``, task-59) that the fallback answered. The
+  other reviews pass the handlers, but a review turn of the fallback is
+  the most expensive turn of an agent and comes at irregular times. In a
+  set of about 30 invocations, one such turn more or less would change
+  the mean cost enough for a false rollback. A review that a handler
+  answered counts, because the pipeline caused its outcome and cost;
 - no invocation that did not run (refused, busy, cancelled);
 - no invocation whose fallback reason is a spent budget, an unreachable
   provider, an unavailable runtime or an app stop or restart.
@@ -262,6 +267,10 @@ _SELECT = (
     " WHERE agent_id = ? AND dry_run = 0"
     " AND status IN ('ok', 'fallback', 'error')"
     " AND source NOT IN (SELECT value FROM json_each(?))"
+    # A review that the fallback answered (task-59): see the module text.
+    " AND NOT (source IN ('system', 'schedule')"
+    " AND path IN ('agent_turn', 'fallback')"
+    " AND json_type(request, '$.data.review') = 'object')"
 )
 # The baseline leaves out the invocations of a run that the app already
 # rolled back: they were bad, and would hide the rise of a new bad change.

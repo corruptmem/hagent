@@ -290,7 +290,8 @@ does not make a review. When no handler answers a review, the fallback
 gets the effective wake-up note as the request text, and the provider
 calls of the turn have the purpose `review`. When a handler answers the
 review after a change of instructions, that review ends, as after a review
-turn. Invocations from before task-59 keep the source `review` for every
+turn. The automatic rollback (design section 7.5) leaves out a review that
+the fallback answered, and counts a review that a handler answered. Invocations from before task-59 keep the source `review` for every
 review.
 
 **Coalesced invocations (task-57).** In mode `queued`, the router merges

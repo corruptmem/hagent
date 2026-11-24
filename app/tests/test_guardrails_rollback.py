@@ -113,6 +113,7 @@ class Env:
         reason: str = "match: bad template",
         fallback_reason: str | None = None,
         path: str | None = None,
+        request: str = "{}",
     ) -> None:
         """Add finished invocations of one pipeline version, from ``at`` on."""
 
@@ -125,7 +126,7 @@ class Env:
                     "INSERT INTO invocations (id, agent_id, queue_key, source,"
                     " source_key, dry_run, request, created_at, status, path,"
                     " fallback_reason, cost_pusd, pipeline_version, handler_chain)"
-                    " VALUES (?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, ?, ?)",
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         f"inv-{self.count}",
                         agent.id,
@@ -133,6 +134,7 @@ class Env:
                         source,
                         source,
                         int(dry_run),
+                        request,
                         (at + timedelta(seconds=i)).isoformat(),
                         "fallback" if way == "fallback" else "ok",
                         way,
@@ -530,6 +532,42 @@ async def test_chat_review_tests_and_dry_runs_do_not_count(env: Env) -> None:
     assert await env.evaluate(agent) is None
     await _after(env, agent, 3, 30)
     assert await env.evaluate(agent) is None
+
+
+REVIEW_REQUEST = json.dumps({"data": {"review": {"reason": "manual"}}})
+
+
+@pytest.mark.parametrize("source", ["system", "schedule"])
+async def test_reviews_that_the_fallback_answered_do_not_count(
+    env: Env, source: str
+) -> None:
+    """Task-59: a review turn of the fallback is not a cost of the pipeline.
+
+    A rule-only agent (mean cost 0) gets expensive reviews that no handler
+    answers. They do not count, so no false cost rollback follows.
+    """
+    agent, _ = await _changed_agent(env)
+    await _good(env, agent)
+    await _after(env, agent, 3, 30)
+    await _after(
+        env,
+        agent,
+        3,
+        5,
+        path="agent_turn",
+        cost_usd=0.5,
+        source=source,
+        request=REVIEW_REQUEST,
+    )
+    assert await env.evaluate(agent) is None
+    # The same reviews, answered by a handler, are a cost of the pipeline.
+    other, _ = await _changed_agent(env)
+    await _good(env, other)
+    await _after(env, other, 3, 30)
+    await _after(env, other, 3, 5, cost_usd=0.5, source=source, request=REVIEW_REQUEST)
+    record = await env.evaluate(other)
+    assert record is not None
+    assert "mean cost per invocation rose" in record["reason"]
 
 
 async def test_the_rollback_leaves_out_a_model_that_the_core_forbids(
