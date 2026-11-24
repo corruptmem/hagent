@@ -24,7 +24,7 @@ import {
 } from "../../components/ui";
 import { NOTES } from "../../help";
 import { InvocationLink } from "../inspect/common";
-import { formatUsd, when } from "../inspect/format";
+import { clockTime, formatUsd, when } from "../inspect/format";
 
 /** The words of an epoch reason in the timeline. */
 const REASON: Record<string, string> = {
@@ -62,6 +62,33 @@ export const EntryView = memo(EntryRow);
 // renders the content only while it is open.
 const Disclosure = LazyDetails;
 
+/**
+ * The status of a turn in its footer. A finished turn ("Done") shows no
+ * chip: only a screen reader reads the word (task-56).
+ */
+function TurnStatus({ status }: { status: ChatMessage["status"] }) {
+  const [label, tone] = STATUS[status];
+  if (status === "ok") return <span className="visually-hidden">{label}</span>;
+  return (
+    <>
+      <StatusChip tone={tone}>{label}</StatusChip>
+      {OPEN.has(status) && status !== "waiting_approval" ? (
+        <span className="spinner" aria-hidden="true" />
+      ) : null}
+    </>
+  );
+}
+
+/** A time as a short clock time, with the full time on hover. */
+function Clock({ value }: { value: string | null }) {
+  if (!value) return null;
+  return (
+    <time dateTime={value} title={when(value)}>
+      {clockTime(value)}
+    </time>
+  );
+}
+
 /** A person's message (right) and the agent reply (left). */
 function MessageRow({
   agentId,
@@ -70,7 +97,6 @@ function MessageRow({
   agentId: string;
   message: ChatMessage;
 }) {
-  const [label, tone] = STATUS[message.status];
   const text = message.text ?? "";
   return (
     <div className="chat-message">
@@ -81,41 +107,62 @@ function MessageRow({
           cut={cutText(text, ...MESSAGE_CUT)}
           render={(t) => <span className="chat-user-text">{t}</span>}
         />
-        <div className="chat-meta">{when(message.created_at)}</div>
-      </div>
-      <div className="chat-bubble agent">
-        <span className="visually-hidden">Agent: </span>
         <div className="chat-meta">
-          <StatusChip tone={tone}>{label}</StatusChip>
-          {OPEN.has(message.status) && message.status !== "waiting_approval" ? (
-            <span className="spinner" aria-hidden="true" />
-          ) : null}
+          <Clock value={message.created_at} />
+        </div>
+      </div>
+      <div className={`chat-bubble agent status-${message.status}`}>
+        <span className="visually-hidden">Agent: </span>
+        <ToolCalls calls={message.tool_calls} />
+        {message.approvals.map((a) => (
+          <ApprovalCard key={a.id} agentId={agentId} approval={a} />
+        ))}
+        <Reply message={message} />
+        <div className="chat-meta chat-foot">
+          <TurnStatus status={message.status} />
+          <Clock value={message.finished_at} />
           <span>{formatUsd(message.cost_usd)}</span>
           <InvocationLink invocationId={message.invocation_id}>
             Trace
           </InvocationLink>
         </div>
-        {message.approvals.map((a) => (
-          <ApprovalCard key={a.id} agentId={agentId} approval={a} />
-        ))}
-        <Reply message={message} />
-        <ToolCalls calls={message.tool_calls} />
       </div>
     </div>
   );
 }
 
-/** A short title for a system row: the first line of its request. */
-function rowTitle(message: ChatMessage): string {
-  const first = (message.text ?? "").split("\n", 1)[0]?.trim() ?? "";
-  if (first) return first;
-  if (message.path === "rule") return "Rule";
-  return message.path ? message.path.replace(/_/g, " ") : "";
+/** The words of each source in a system row. */
+const SOURCE: Record<string, string> = {
+  schedule: "Schedule",
+  event: "Event",
+  review: "Review",
+  invoke: "Automation",
+  automation: "Automation",
+  assist: "Assist",
+  ai_task: "AI Task",
+  rule: "Rule",
+  sub_agent: "Sub-agent",
+};
+
+/** The first line of a text, or "". */
+function firstLine(text: unknown): string {
+  if (typeof text !== "string") return "";
+  return text.split("\n", 1)[0]?.trim() ?? "";
 }
 
-/** The label of the source of a system row. */
-function sourceLabel(message: ChatMessage): string {
-  return message.path === "rule" ? `${message.source} · rule` : message.source;
+/**
+ * A short title for a system row: the first line of its request, else
+ * the first line of its reply, else what answered it.
+ */
+function rowTitle(message: ChatMessage): string {
+  const request = firstLine(message.text);
+  if (request) return request;
+  const reply =
+    message.reply != null && typeof message.reply !== "string"
+      ? JSON.stringify(message.reply)
+      : firstLine(message.reply);
+  const by = message.path === "rule" ? "Rule" : "Agent";
+  return reply ? `${by}: ${reply}` : by;
 }
 
 /**
@@ -130,17 +177,20 @@ function SystemRow({
   agentId: string;
   message: ChatMessage;
 }) {
-  const [label, tone] = STATUS[message.status];
   const title = rowTitle(message);
   return (
     <Disclosure
-      className="chat-system"
+      className={`chat-system status-${message.status}`}
       summary={
         <span className="chat-system-line">
-          <StatusChip tone="neutral">{sourceLabel(message)}</StatusChip>
-          {title ? <span className="chat-system-title">{title}</span> : null}
-          <StatusChip tone={tone}>{label}</StatusChip>
-          <span className="chat-system-time">{when(message.created_at)}</span>
+          <span className="chat-system-source">
+            {SOURCE[message.source] ?? message.source}
+          </span>
+          <span className="chat-system-title">{title}</span>
+          <TurnStatus status={message.status} />
+          <span className="chat-system-time">
+            <Clock value={message.created_at} />
+          </span>
         </span>
       }
     >
@@ -156,12 +206,15 @@ function SystemRow({
               />
             </div>
           ) : null}
+          <ToolCalls calls={message.tool_calls} />
           {message.approvals.map((a) => (
             <ApprovalCard key={a.id} agentId={agentId} approval={a} />
           ))}
           <Reply message={message} />
-          <ToolCalls calls={message.tool_calls} />
           <div className="chat-meta">
+            <span>
+              {message.path === "rule" ? "Answered by a rule" : "Agent turn"}
+            </span>
             <span>{formatUsd(message.cost_usd)}</span>
             <InvocationLink invocationId={message.invocation_id}>
               Trace
@@ -183,7 +236,7 @@ function EpochRow({ marker }: { marker: ChatEpochMarker }) {
         <div className="chat-meta">
           <strong>Epoch {marker.epoch} started</strong>
           {reasons ? <span>{reasons}</span> : null}
-          <span>{when(marker.created_at)}</span>
+          <Clock value={marker.created_at} />
           {marker.trace_invocation_id ? (
             <InvocationLink invocationId={marker.trace_invocation_id}>
               Trace

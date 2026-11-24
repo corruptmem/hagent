@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef, useState } from "react";
 import { INTROS, type FieldText, type IntroId } from "../help";
 import { helpContent, helpId } from "./helpProps";
 import { useScopedAgent } from "../screens/inspect/scope";
@@ -21,7 +22,42 @@ export function HelpText({ path, text }: { path: string; text: FieldText }) {
 export function Intro({ id }: { id: IntroId }) {
   const scoped = useScopedAgent();
   const text: { all: string; agent?: string } = INTROS[id];
+  const ref = useRef<HTMLParagraphElement>(null);
+  const [open, setOpen] = useState(false);
+  const [long, setLong] = useState(false);
+  // The text shows two lines (task-56). "More" shows the rest. The text
+  // stays in the document, so a screen reader reads all of it.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || open) return;
+    const measure = () => {
+      setLong(el.scrollHeight > el.clientHeight + 1);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+    };
+  }, [open]);
   return (
-    <p className="intro">{scoped && text.agent ? text.agent : text.all}</p>
+    <div className={open ? "intro-wrap open" : "intro-wrap"}>
+      <p className="intro" ref={ref}>
+        {scoped && text.agent ? text.agent : text.all}
+      </p>
+      {long || open ? (
+        <button
+          type="button"
+          className="link intro-more"
+          aria-expanded={open}
+          onClick={() => {
+            setOpen(!open);
+          }}
+        >
+          {open ? "Less" : "More"}
+        </button>
+      ) : null}
+    </div>
   );
 }

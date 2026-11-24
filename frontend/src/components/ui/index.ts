@@ -5,7 +5,7 @@ export { Loading } from "./Loading";
 export { PageHeader } from "./PageHeader";
 export { StatusChip, type Tone } from "./StatusChip";
 export { TableWrap } from "./TableWrap";
-export { Tabs } from "./Tabs";
+export { TabGroup, Tabs } from "./Tabs";
 export { ErrorMessage } from "../ErrorMessage";
 export { ruleTone, statusTone } from "./tones";
 export { CodeBlock } from "./CodeBlock";

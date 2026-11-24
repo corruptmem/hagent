@@ -27,6 +27,51 @@ export function when(value: string | null | undefined): string {
   return value ? new Date(value).toLocaleString() : "–";
 }
 
+/** The local time of day of an ISO time, for example "14:05". */
+export function clockTime(value: string): string {
+  return new Date(value).toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+/** The local calendar day of an ISO time, as a key. */
+export function localDay(value: string): string {
+  const d = new Date(value);
+  return `${String(d.getFullYear())}-${String(d.getMonth() + 1)}-${String(d.getDate())}`;
+}
+
+/**
+ * The local calendar day of an ISO time as a label: "Today",
+ * "Yesterday", or the date, for example "Mon, 16 Nov 2026".
+ */
+export function dayLabel(value: string, now: Date = new Date()): string {
+  const day = localDay(value);
+  if (day === localDay(now.toISOString())) return "Today";
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (day === localDay(yesterday.toISOString())) return "Yesterday";
+  return new Date(value).toLocaleDateString([], {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+}
+
+/** A count with thousands separators, for example "12,345". */
+export function formatCount(value: number): string {
+  return value.toLocaleString("en-US");
+}
+
+/** A token count in short form, for example "5.5M" or "12k". */
+export function formatTokens(value: number): string {
+  const abs = Math.abs(value);
+  if (abs >= 1e6) return `${String(Number((value / 1e6).toPrecision(3)))}M`;
+  if (abs >= 1e4) return `${String(Math.round(value / 1e3))}k`;
+  return formatCount(value);
+}
+
 /** A rate in USD per million tokens, for example "$2.5/M". */
 export function formatPerMillion(value: number): string {
   return `$${String(Number(value.toPrecision(4)))}/M`;

@@ -29,6 +29,7 @@ import { EmptyState, Loading } from "../../components/ui";
 import { useScrollFocus } from "../../components/ui/useScrollFocus";
 import { NOTES } from "../../help";
 import { EntryView } from "./Entries";
+import { dayLabel, localDay } from "../inspect/format";
 import { OPEN, STATUS, entryKey } from "./entryInfo";
 
 /** The view counts as "at the bottom" within this distance (px). */
@@ -40,7 +41,7 @@ const OLDER_ROW = 48;
 
 /** One row of the virtual list. */
 type Row =
-  | { kind: "entry"; key: string; entry: ChatEntry }
+  | { kind: "entry"; key: string; entry: ChatEntry; day?: string }
   | { kind: "pending"; key: string; text: string };
 
 function estimate(row: Row | undefined): number {
@@ -297,11 +298,15 @@ export function Thread({
   if (sent && present) setSent(null);
   const pendingText = send.isPending ? send.variables : sent?.text;
   const rows = useMemo<Row[]>(() => {
-    const list: Row[] = entries.map((entry) => ({
-      kind: "entry",
-      key: entryKey(entry),
-      entry,
-    }));
+    // A day line above the first entry of each local day (task-56).
+    let lastDay = "";
+    const list: Row[] = entries.map((entry) => {
+      const day = localDay(entry.created_at);
+      const row: Row = { kind: "entry", key: entryKey(entry), entry };
+      if (day !== lastDay) row.day = dayLabel(entry.created_at);
+      lastDay = day;
+      return row;
+    });
     if (pendingText != null) {
       list.push({ kind: "pending", key: "pending", text: pendingText });
     }
@@ -471,7 +476,14 @@ export function Thread({
                 {row.kind === "pending" ? (
                   <PendingRow text={row.text} />
                 ) : (
-                  <EntryView agentId={agentId} entry={row.entry} />
+                  <>
+                    {row.day ? (
+                      <div className="chat-day">
+                        <span>{row.day}</span>
+                      </div>
+                    ) : null}
+                    <EntryView agentId={agentId} entry={row.entry} />
+                  </>
                 )}
               </div>
             );
@@ -567,7 +579,7 @@ function Composer({
           value={text}
           maxLength={8000}
           disabled={disabled}
-          placeholder="Write a message"
+          placeholder="Write a message. Ctrl+Enter sends."
           aria-describedby="chat-text-help"
           onChange={(e) => {
             setText(e.target.value);
@@ -585,7 +597,7 @@ function Composer({
           Send
         </button>
       </div>
-      <small className="help" id="chat-text-help">
+      <small className="visually-hidden" id="chat-text-help">
         {NOTES.chatComposer}
       </small>
     </form>

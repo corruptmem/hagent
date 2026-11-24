@@ -214,20 +214,26 @@ describe("Chat", () => {
     // Oldest first: the epoch marker, the automation, the chat message.
     expect(at(items, 0)).toHaveTextContent("Epoch 2 started");
     expect(at(items, 0)).toHaveTextContent("Compact now");
-    expect(at(items, 1)).toHaveTextContent("invoke");
+    expect(at(items, 1)).toHaveTextContent("Automation");
     expect(at(items, -1)).toHaveTextContent("Newest question");
     // The automation entry is one closed line: source, status, no reply.
     const autoEntry = at(items, 1);
     const details = autoEntry.querySelector("details");
     expect(details).not.toHaveAttribute("open");
-    expect(within(autoEntry).queryByText(/brightness/)).not.toBeInTheDocument();
+    // The line shows the start of the result; the full result opens below.
+    expect(
+      autoEntry.querySelectorAll(".chat-system-title")[0],
+    ).toHaveTextContent('Agent: {"brightness":40}');
+    expect(autoEntry.querySelector(".chat-system-body")).toBeNull();
     expect(within(autoEntry).getByText("Done")).toBeInTheDocument();
     expect(
       within(autoEntry).queryByRole("link", { name: "Trace" }),
     ).not.toBeInTheDocument();
     // It opens to its result, its cost and its trace link.
-    await userEvent.click(within(autoEntry).getByText("invoke"));
-    expect(within(autoEntry).getByText(/brightness/)).toBeVisible();
+    await userEvent.click(within(autoEntry).getByText("Automation"));
+    expect(autoEntry.querySelector(".chat-system-body")).toHaveTextContent(
+      /brightness/,
+    );
     expect(within(autoEntry).getByText("$0.0020")).toBeInTheDocument();
     expect(
       within(autoEntry).getByRole("link", { name: "Trace" }),

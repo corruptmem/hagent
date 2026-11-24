@@ -2453,3 +2453,351 @@ th.hidden-label {
     margin-bottom: var(--hg-space-2);
   }
 }
+
+/* ------------------------------------------------------------ Task-56 */
+
+/* The introduction shows two lines; "More" opens the rest. */
+.intro-wrap {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--hg-space-2);
+  max-width: 80ch;
+  margin: 0 0 var(--hg-space-4);
+}
+
+.intro-wrap p.intro {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.intro-wrap.open p.intro {
+  display: block;
+}
+
+button.intro-more {
+  flex: none;
+  font-size: var(--hg-font-size-m);
+}
+
+/* The location line above the title of a screen. */
+.breadcrumb {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hg-space-2);
+  margin-bottom: var(--hg-space-1);
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-m);
+}
+
+.breadcrumb a {
+  color: var(--hg-color-primary-text);
+  text-decoration: none;
+}
+
+.breadcrumb a:hover {
+  text-decoration: underline;
+}
+
+.breadcrumb [aria-current="page"] {
+  color: var(--hg-color-text);
+}
+
+.agent-view > .page-header {
+  min-height: 40px;
+  margin-bottom: var(--hg-space-2);
+}
+
+/* Tab groups: a small label above the tabs of each group. */
+.tabs:has(.tab-group) {
+  gap: var(--hg-space-4);
+}
+
+.tab-group {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+}
+
+.tab-group + .tab-group {
+  padding-left: var(--hg-space-4);
+  border-left: 1px solid var(--hg-color-divider);
+}
+
+.tab-group-label {
+  padding: 0 var(--hg-space-3);
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.tab-group-tabs {
+  display: flex;
+}
+
+.tab-group-tabs a {
+  padding: var(--hg-space-2) var(--hg-space-3) var(--hg-space-3);
+}
+
+@media (max-width: 720px) {
+  /* One bar at phone width: the sections, then the refresh and the
+   * status. HA shows the app name above the Ingress frame. */
+  .brand {
+    display: none;
+  }
+
+  .sidebar-inner {
+    flex-wrap: nowrap;
+  }
+
+  .nav-links {
+    flex: 1 1 auto;
+    order: 1;
+    min-width: 0;
+  }
+
+  .sidebar-foot {
+    flex: none;
+  }
+
+  .sidebar-foot .refresh {
+    min-height: 32px;
+    padding: 0 var(--hg-space-3);
+  }
+
+  .sidebar-foot .status {
+    padding: var(--hg-space-2);
+  }
+
+  .page-header h1 {
+    font-size: var(--hg-font-size-xl);
+  }
+
+  .agent-view .tabs {
+    margin-bottom: var(--hg-space-3);
+  }
+}
+
+/* Small buttons for secondary actions in a dense row. */
+button.small {
+  min-height: 32px;
+  padding: 0 var(--hg-space-3);
+  font-size: var(--hg-font-size-m);
+}
+
+/* The chat tab (task-56): one line of introduction and the actions, then
+ * the conversation, which fills the rest of the window. */
+.chat-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hg-space-2) var(--hg-space-4);
+  margin-bottom: var(--hg-space-3);
+}
+
+.chat-head .intro-wrap {
+  flex: 1 1 320px;
+  margin: 0;
+}
+
+.chat-head .intro-wrap:not(.open) p.intro {
+  -webkit-line-clamp: 1;
+  line-clamp: 1;
+}
+
+.chat-head .chat-actions {
+  margin: 0;
+}
+
+.chat-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hg-space-2);
+}
+
+.chat-actions-row .actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hg-space-2);
+}
+
+.chat-scroll {
+  padding: var(--hg-space-3) var(--hg-space-4) 0;
+}
+
+.chat-row {
+  padding-bottom: var(--hg-space-2);
+}
+
+.chat-message {
+  gap: var(--hg-space-1);
+}
+
+.chat-bubble {
+  max-width: min(85%, 760px);
+  padding: var(--hg-space-2) var(--hg-space-3);
+  border-radius: 16px;
+}
+
+.chat-bubble.user {
+  border-bottom-right-radius: var(--hg-radius-s);
+}
+
+.chat-bubble.agent {
+  min-width: 0;
+  border-bottom-left-radius: var(--hg-radius-s);
+  box-shadow: none;
+}
+
+.chat-bubble.agent.status-failed,
+.chat-bubble.agent.status-budget {
+  border-color: var(--hg-color-error-text, var(--hg-color-border-control));
+}
+
+.chat-meta {
+  gap: var(--hg-space-1) var(--hg-space-2);
+  line-height: var(--hg-line-height-condensed);
+}
+
+.chat-bubble.user .chat-meta {
+  margin-top: 2px;
+}
+
+.chat-bubble.agent > .chat-meta {
+  margin-bottom: 0;
+}
+
+.chat-bubble.agent > .chat-foot {
+  margin-top: var(--hg-space-2);
+}
+
+/* Tool calls come before the reply, as one quiet line each. */
+.chat-bubble.agent > .chat-tools {
+  margin: 0 0 var(--hg-space-2);
+  padding-bottom: var(--hg-space-2);
+  border-bottom: 1px solid var(--hg-color-divider);
+}
+
+.chat-tool > summary {
+  color: var(--hg-color-text-muted);
+}
+
+.chat-tool > summary code {
+  font-size: var(--hg-font-size-s);
+}
+
+.chat-tool > summary .chip {
+  margin-left: var(--hg-space-1);
+}
+
+/* A day line above the first entry of each day. */
+.chat-day {
+  display: flex;
+  align-items: center;
+  gap: var(--hg-space-3);
+  margin: var(--hg-space-2) 0 var(--hg-space-3);
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+  font-weight: var(--hg-font-weight-medium);
+}
+
+.chat-day::before,
+.chat-day::after {
+  flex: 1;
+  border-top: 1px solid var(--hg-color-divider);
+  content: "";
+}
+
+/* A system row: one quiet line. */
+.chat-system > summary {
+  min-height: 28px;
+  padding: 0 var(--hg-space-2);
+}
+
+.chat-system-source {
+  flex: none;
+  min-width: 72px;
+  color: var(--hg-color-text-muted);
+  font-weight: var(--hg-font-weight-medium);
+}
+
+.chat-system-title {
+  color: var(--hg-color-text);
+}
+
+.chat-epoch {
+  gap: var(--hg-space-1);
+  margin: var(--hg-space-2) 0;
+}
+
+.chat-epoch-line {
+  border-top: 1px dashed var(--hg-color-border-control);
+}
+
+.chat-composer {
+  padding: var(--hg-space-2);
+}
+
+.chat-composer textarea {
+  min-height: 40px;
+}
+
+@media (max-width: 720px) {
+  .chat-scroll {
+    padding: var(--hg-space-2) var(--hg-space-2) 0;
+  }
+
+  .chat-bubble {
+    max-width: 92%;
+  }
+
+  .chat-system-time {
+    display: inline;
+  }
+
+  .chat-system-source {
+    min-width: 0;
+  }
+
+  .chat-head .intro-wrap {
+    display: none;
+  }
+}
+
+.chat-system,
+.chat-tool {
+  margin: 0;
+}
+
+.chat-system > summary,
+.chat-tool > summary {
+  font-weight: var(--hg-font-weight-normal);
+}
+
+.chat-row:has(> .chat-system) {
+  padding-bottom: 2px;
+}
+
+button.refresh {
+  gap: var(--hg-space-2);
+}
+
+@media (max-width: 720px) {
+  .refresh-label {
+    display: none;
+  }
+
+  .sidebar-foot .refresh {
+    min-width: 32px;
+    padding: 0;
+    justify-content: center;
+  }
+}
