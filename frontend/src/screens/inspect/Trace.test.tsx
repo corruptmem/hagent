@@ -274,7 +274,7 @@ describe("invocation trace", () => {
     });
     const head = makeTrace({
       invocation: { ...makeTrace().invocation, id: HEAD, source: "event" },
-      coalesced: [MERGED],
+      coalesced: { count: 51, invocation_ids: [MERGED] },
     });
     fakeApi((call) =>
       call.path === `/api/inspect/invocations/${MERGED}`
@@ -298,6 +298,8 @@ describe("invocation trace", () => {
     expect(
       within(list).getByRole("link", { name: "eeeeeeee" }),
     ).toHaveAttribute("href", `/inspect/invocations/${MERGED}`);
+    expect(list).toHaveTextContent("answered 51 merged invocations");
+    expect(list).toHaveTextContent("and 50 more.");
   });
 
   it("shows an unknown invocation as an error", async () => {

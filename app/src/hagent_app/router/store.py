@@ -80,52 +80,28 @@ def set_request(
     )
 
 
-def insert_coalesced(
-    conn: sqlite3.Connection,
-    invocation_id: str,
-    request: InvocationRequest,
-    head_id: str,
-    head_request: InvocationRequest,
+def settle_parts(
+    conn: sqlite3.Connection, ids: list[str], head_id: str, status: str
 ) -> None:
-    """Write a new invocation that merged into a waiting one (task-57).
+    """End the parts that merged into ``head_id`` (task-57).
 
-    The new row ends at once with status ``coalesced``, no cost and the ID
-    of the head. The head row gets the merged request.
+    ``status`` is ``coalesced`` (no cost) or ``cancelled`` (the head was
+    cancelled). Only rows that still wait change.
     """
-    with transaction(conn):
-        insert(conn, invocation_id, request, status="queued")
-        _mark_coalesced(conn, [invocation_id], head_id)
-        set_request(conn, head_id, head_request)
-
-
-def coalesce(
-    conn: sqlite3.Connection,
-    head_id: str,
-    head_request: InvocationRequest,
-    merged_ids: list[str],
-) -> None:
-    """Record waiting invocations that the head absorbed when it started.
-
-    Earlier rows that merged into one of ``merged_ids`` point to the head
-    too, so each link names the invocation that answered.
-    """
-    marks = ", ".join("?" * len(merged_ids))
-    with transaction(conn):
-        _mark_coalesced(conn, merged_ids, head_id)
-        conn.execute(
-            "UPDATE invocations SET coalesced_into = ?"  # noqa: S608 - marks only
-            f" WHERE coalesced_into IN ({marks})",
-            (head_id, *merged_ids),
-        )
-        set_request(conn, head_id, head_request)
-
-
-def _mark_coalesced(conn: sqlite3.Connection, ids: list[str], head_id: str) -> None:
     marks = ", ".join("?" * len(ids))
+    cancelled = status == "cancelled"
     conn.execute(
-        "UPDATE invocations SET status = 'coalesced', finished_at = ?,"  # noqa: S608 - marks only
-        f" coalesced_into = ?, cost_pusd = 0 WHERE id IN ({marks})",
-        (now(), head_id, *ids),
+        "UPDATE invocations SET status = ?, finished_at = ?, coalesced_into = ?,"  # noqa: S608 - marks only
+        f" cost_pusd = 0, error_code = ?, error = ? WHERE id IN ({marks})"
+        " AND status = 'queued'",
+        (
+            status,
+            now(),
+            head_id,
+            "cancelled" if cancelled else None,
+            "the invocation that it merged into was cancelled" if cancelled else None,
+            *ids,
+        ),
     )
 
 

@@ -820,6 +820,9 @@ class TurnHistory:
             sql = (
                 "SELECT * FROM invocations WHERE agent_id = ? AND dry_run = 0"
                 " AND created_at >= ?"
+                # A coalesced invocation is a part of the invocation that
+                # answered it (task-57): it would only fill the limit.
+                " AND status != 'coalesced'"
             )
             args: list[Any] = [agent_id, since]
             if until is not None:
@@ -899,6 +902,8 @@ def _invocation_record(row: sqlite3.Row, calls: list[dict[str, Any]]) -> dict[st
         "rule_id": row["rule_id"],
         "rule_version": row["rule_version"],
         "turn_id": row["turn_id"],
+        # The head of a part that a cancel ended (task-57), else null.
+        "coalesced_into": row["coalesced_into"],
         "cost_usd": int(row["cost_pusd"] or 0) / 1e12,
         "input": _load(row["request"]),
         "result": _load(row["result"]),

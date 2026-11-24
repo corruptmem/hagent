@@ -522,6 +522,9 @@ class Concurrency(_Model):
     coalesce_sources: list[CoalesceSource] = Field(
         default_factory=_coalesce_default, max_length=2
     )
+    # The most ``changes`` (and ``events``) entries of one merged
+    # invocation. The last change of each entity stays first.
+    coalesce_max_changes: int = Field(default=100, ge=10, le=1000)
 
     @model_validator(mode="after")
     def _unique_sources(self) -> Self:

@@ -1,31 +1,34 @@
 """Merge waiting event and schedule invocations into one (task-57).
 
-In mode ``queued``, the router merges waiting invocations of one agent with
-a mergeable source into one invocation (design section 9.6). This module
-holds the pure merge of the caller data. The router decides when to merge.
+In mode ``queued``, the router merges waiting invocations of one agent that
+have the same **merge key** (design section 9.6). The merge key is the
+source and the subscription ID (``event``) or the schedule ID
+(``schedule``). So parts of one subscription merge, and two subscriptions
+never merge. This module holds the merge key and the pure merge of the
+caller data. The router decides when to merge.
 
 Terms:
 
 - **Head**: the invocation that answers. It keeps its source, its caller
-  metadata and its own data keys.
-- **Merged-away invocation**: an invocation that the head absorbs. It ends
-  with the status ``coalesced`` and no model call.
+  metadata and its own data keys (``subscription`` or ``schedule``).
+- **Part**: an invocation that merges into a head. It ends with the head
+  (status ``coalesced``) and makes no model call.
 
-The merged data keeps the shape of a single event or schedule invocation,
+The merged data keeps the shape of a single invocation of the same source,
 so that a rule that reads ``data.changes`` or ``data.schedule`` still
-works. The merge adds these keys (``docs/api.md``, "Event and schedule
-data"):
+works. The merge changes or adds these keys (``docs/api.md``, "Event and
+schedule data"):
 
-- ``changes`` and ``events``: the entries of every part, in the order of
-  arrival. Each entry gets ``subscription_id``. Each state change gets
-  ``latest``: true for the last change of its entity.
-- ``count``: the sum of the counts of the event parts.
-- ``latest``: the new state of each entity, from its last change.
-- ``subscriptions``: each subscription that delivered a part.
-- ``schedules``: each schedule that fired, in order, with its ``data``.
-- ``coalesced``: ``invocation_ids`` (the merged-away invocations, in
-  order), ``sources`` and ``omitted`` (entries that the size limit
-  dropped).
+- ``changes`` and ``events`` (``event``): the entries of every part, in
+  the order of arrival, at most ``max_changes`` each. Each state change
+  gets ``latest``: true for the last change of its entity.
+- ``count`` (``event``): the sum of the counts of the parts.
+- ``latest`` (``event``): the new state of each entity, from its last
+  change.
+- ``schedules`` (``schedule``): each fire, in order, at most
+  ``MAX_SCHEDULES``.
+- ``coalesced``: ``count`` (the parts) and ``omitted`` (entries that a
+  limit dropped).
 """
 
 from __future__ import annotations
@@ -36,148 +39,132 @@ from typing import Any
 
 from hagent_app.router.models import InvocationRequest
 
-# The sources that a definition can mark as mergeable.
-MERGEABLE_SOURCES = frozenset({"event", "schedule"})
+# The sources that a definition can mark as mergeable, and the caller key
+# that names the subscription or the schedule of each one.
+KEY_FIELDS = {"event": "subscription_id", "schedule": "schedule_id"}
+MERGEABLE_SOURCES = frozenset(KEY_FIELDS)
 # The reserved key of the merge metadata in the caller data.
 COALESCED_KEY = "coalesced"
-# The most ``changes`` (and ``events``) entries of one merged invocation.
-# The limit keeps the last change of each entity; it drops the oldest other
-# entries first. ``count`` and ``latest`` stay complete.
-MAX_ENTRIES = 100
+# The default of ``concurrency.coalesce_max_changes``.
+MAX_CHANGES = 100
+# The most fires in ``schedules``. The newest ones stay.
+MAX_SCHEDULES = 20
+
+type MergeKey = tuple[str, str]
+
+
+def merge_key(request: InvocationRequest) -> MergeKey | None:
+    """The merge key of ``request``, or None if it cannot merge."""
+    field = KEY_FIELDS.get(request.source)
+    if field is None or request.conversation_id:
+        return None
+    ident = request.caller.get(field)
+    if not isinstance(ident, str) or not ident:
+        return None
+    return request.source, ident
 
 
 def merge(
-    head: InvocationRequest, other: InvocationRequest, other_id: str
+    head: InvocationRequest,
+    part: InvocationRequest,
+    *,
+    max_changes: int = MAX_CHANGES,
 ) -> InvocationRequest:
-    """The request of ``head`` with the data of ``other`` merged in.
+    """The request of ``head`` with the data of ``part`` merged in.
 
-    ``head`` can be the result of an earlier merge. Both requests belong to
-    the same agent; the router checks the sources.
+    ``head`` can be the result of an earlier merge. Both requests have the
+    same merge key; the router checks it.
     """
     data = _shaped(head)
-    part = _shaped(other)
-    for key in ("changes", "events"):
-        if key in part:
-            data[key] = [*data.get(key, []), *part[key]]
-    if "count" in part:
-        data["count"] = int(data.get("count") or 0) + int(part["count"])
-    for sub in part["subscriptions"]:
-        if all(s.get("id") != sub.get("id") for s in data["subscriptions"]):
-            data["subscriptions"].append(sub)
-    data["schedules"] += part["schedules"]
-    meta, more = data[COALESCED_KEY], part[COALESCED_KEY]
-    # ``other`` can hold earlier merges too (after a restart).
-    meta["invocation_ids"] += [other_id, *more["invocation_ids"]]
-    meta["sources"] += [s for s in more["sources"] if s not in meta["sources"]]
-    meta["omitted"] += more["omitted"]
-    _finish(data)
+    more = _shaped(part)
+    meta = data[COALESCED_KEY]
+    meta["count"] += 1 + more[COALESCED_KEY]["count"]
+    meta["omitted"] += more[COALESCED_KEY]["omitted"]
+    if head.source == "event":
+        for key in ("changes", "events"):
+            if key in more:
+                data[key] = [*data.get(key, []), *more[key]]
+        data["count"] = int(data.get("count") or 0) + int(more.get("count") or 0)
+        if "latest" in more:
+            data["latest"] = {**data.get("latest", {}), **more["latest"]}
+        _mark_latest(data)
+        for key in ("changes", "events"):
+            if key in data:
+                data[key] = _newest(data, data[key], max_changes)
+    else:
+        data["schedules"] = _newest(
+            data, [*data["schedules"], *more["schedules"]], MAX_SCHEDULES
+        )
     return replace(head, data=data)
 
 
 def _shaped(request: InvocationRequest) -> dict[str, Any]:
     """A copy of the data of ``request`` in the merged shape."""
-    if COALESCED_KEY in request.data:
-        return _copy(request.data)
-    return _start(request)
-
-
-def _copy(data: Mapping[str, Any]) -> dict[str, Any]:
-    out = dict(data)
-    out.setdefault("subscriptions", [])
-    out.setdefault("schedules", [])
-    for key in ("changes", "events", "subscriptions", "schedules"):
-        if key in out:
-            out[key] = [dict(e) for e in out[key]]
-    meta = dict(out[COALESCED_KEY])
-    meta["invocation_ids"] = list(meta.get("invocation_ids") or [])
-    meta["sources"] = list(meta.get("sources") or [])
-    meta["omitted"] = int(meta.get("omitted") or 0)
-    out[COALESCED_KEY] = meta
-    return out
-
-
-def _start(head: InvocationRequest) -> dict[str, Any]:
-    """The data of the head in the merged shape, before the first merge."""
-    data: dict[str, Any] = {
-        k: v for k, v in head.data.items() if k not in {"changes", "events", "count"}
-    }
-    data.setdefault("subscriptions", [])
-    data.setdefault("schedules", [])
-    data[COALESCED_KEY] = {
-        "invocation_ids": [],
-        "sources": [head.source],
-        "omitted": 0,
-    }
-    _add(data, head)
+    data = dict(request.data)
+    for key in ("changes", "events", "schedules"):
+        if isinstance(data.get(key), list):
+            data[key] = [dict(e) for e in data[key] if isinstance(e, Mapping)]
+    old = data.get(COALESCED_KEY)
+    if isinstance(old, Mapping):
+        data[COALESCED_KEY] = {
+            "count": int(old.get("count") or 0),
+            "omitted": int(old.get("omitted") or 0),
+        }
+        return data
+    data[COALESCED_KEY] = {"count": 0, "omitted": 0}
+    if request.source == "event":
+        if not isinstance(data.get("count"), int):
+            data["count"] = len(data.get("changes") or data.get("events") or [])
+    else:
+        schedule = data.get("schedule")
+        entry = dict(schedule) if isinstance(schedule, Mapping) else {}
+        if "data" in data:
+            entry["data"] = data["data"]
+        data["schedules"] = [entry]
     return data
 
 
-def _add(data: dict[str, Any], part: InvocationRequest) -> None:
-    """Append the entries of one part to the merged data."""
-    raw = part.data
-    if part.source == "event":
-        sub = raw.get("subscription")
-        sub_id = sub.get("id") if isinstance(sub, Mapping) else None
-        if isinstance(sub, Mapping) and all(
-            s.get("id") != sub_id for s in data["subscriptions"]
-        ):
-            data["subscriptions"].append(dict(sub))
-        for key in ("changes", "events"):
-            entries = raw.get(key)
-            if isinstance(entries, list):
-                data.setdefault(key, [])
-                data[key] += [
-                    {**e, "subscription_id": sub_id}
-                    for e in entries
-                    if isinstance(e, Mapping)
-                ]
-        count = raw.get("count")
-        if not isinstance(count, int):
-            count = len(raw.get("changes") or raw.get("events") or [])
-        data["count"] = int(data.get("count") or 0) + count
-    elif part.source == "schedule":
-        schedule = raw.get("schedule")
-        if isinstance(schedule, Mapping):
-            entry = dict(schedule)
-            if "data" in raw:
-                entry["data"] = raw["data"]
-            data["schedules"].append(entry)
-
-
-def _finish(data: dict[str, Any]) -> None:
-    """Mark the last change of each entity, then apply the size limit."""
-    changes: list[dict[str, Any]] = data.get("changes") or []
+def _mark_latest(data: dict[str, Any]) -> None:
+    """Mark the last change of each entity and fill the ``latest`` map."""
+    if "changes" not in data:
+        return
+    changes: list[dict[str, Any]] = data["changes"]
     last: dict[Any, int] = {}
     for index, entry in enumerate(changes):
         last[entry.get("entity_id")] = index
-    keep_last = set(last.values())
-    data_latest: dict[str, Any] = {}
+    keep = set(last.values())
+    latest: dict[str, Any] = dict(data.get("latest") or {})
     for index, entry in enumerate(changes):
-        entry["latest"] = index in keep_last
+        entry["latest"] = index in keep
         if entry["latest"] and isinstance(entry.get("entity_id"), str):
-            data_latest[entry["entity_id"]] = entry.get("new_state")
-    if "changes" in data:
-        data["latest"] = data_latest
-        data["changes"] = _cut(data, changes, keep_last)
-    if "events" in data:
-        data["events"] = _cut(data, data["events"], set())
+            latest[entry["entity_id"]] = entry.get("new_state")
+    data["latest"] = latest
 
 
-def _cut(
-    data: dict[str, Any], entries: list[dict[str, Any]], keep: set[int]
+def _newest(
+    data: dict[str, Any], entries: list[dict[str, Any]], limit: int
 ) -> list[dict[str, Any]]:
-    """Drop the oldest entries past ``MAX_ENTRIES``, except ``keep``."""
-    extra = len(entries) - MAX_ENTRIES
+    """Keep at most ``limit`` entries: the last change of each entity first,
+    then the newest others. Count the dropped entries in ``omitted``."""
+    extra = len(entries) - limit
     if extra <= 0:
         return entries
-    dropped: set[int] = set()
-    for index in range(len(entries)):
-        if len(dropped) >= extra:
-            break
-        if index not in keep:
-            dropped.add(index)
-    data[COALESCED_KEY]["omitted"] += len(dropped)
-    return [e for i, e in enumerate(entries) if i not in dropped]
+    ranked = sorted(
+        range(len(entries)),
+        key=lambda i: (bool(entries[i].get("latest")), i),
+        reverse=True,
+    )
+    kept = set(ranked[:limit])
+    data[COALESCED_KEY]["omitted"] += extra
+    return [e for i, e in enumerate(entries) if i in kept]
 
 
-__all__ = ["COALESCED_KEY", "MAX_ENTRIES", "MERGEABLE_SOURCES", "merge"]
+__all__ = [
+    "COALESCED_KEY",
+    "MAX_CHANGES",
+    "MAX_SCHEDULES",
+    "MERGEABLE_SOURCES",
+    "MergeKey",
+    "merge",
+    "merge_key",
+]

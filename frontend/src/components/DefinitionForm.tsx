@@ -1001,6 +1001,7 @@ export function DefinitionForm({
           path="concurrency.coalesce"
           {...c("concurrency.coalesce")}
           value={d.concurrency.coalesce}
+          disabled={d.concurrency.mode !== "queued"}
           onChange={set("concurrency.coalesce")}
         />
         {picker(
@@ -1008,6 +1009,22 @@ export function DefinitionForm({
           COALESCE_SOURCES,
           !d.concurrency.coalesce || d.concurrency.mode !== "queued",
         )}
+        <Field
+          path="concurrency.coalesce_max_changes"
+          {...t("concurrency.coalesce_max_changes")}
+          issues={is("concurrency.coalesce_max_changes")}
+        >
+          <NumberInput
+            path="concurrency.coalesce_max_changes"
+            value={d.concurrency.coalesce_max_changes}
+            min={10}
+            max={1000}
+            disabled={
+              !d.concurrency.coalesce || d.concurrency.mode !== "queued"
+            }
+            onChange={set("concurrency.coalesce_max_changes")}
+          />
+        </Field>
         <Field
           path="on_failure.mode"
           {...t("on_failure.mode")}

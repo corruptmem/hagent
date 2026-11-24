@@ -27,6 +27,8 @@ _LIST_COLUMNS = (
     " agent_version, rule_id, rule_version, rule_detail, turn_id, cost_pusd,"
     " pipeline_version, coalesced_into"
 )
+# The most merged invocation IDs in a trace (task-57).
+COALESCED_SHOWN = 50
 _TOKENS = ("input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens")
 # The token types that the price table prices, and their rate columns.
 _TYPES = ("input", "cache_read", "cache_write", "output")
@@ -389,15 +391,22 @@ def invocation_trace(
             (invocation_id,),
         )
     ]
-    # The invocations that merged into this one (task-57).
-    coalesced = [
-        r[0]
-        for r in conn.execute(
-            "SELECT id FROM invocations WHERE coalesced_into = ?"
-            " ORDER BY created_at, rowid",
+    # The invocations that merged into this one (task-57): the count and
+    # the first ones.
+    coalesced = {
+        "count": conn.execute(
+            "SELECT COUNT(*) FROM invocations WHERE coalesced_into = ?",
             (invocation_id,),
-        )
-    ]
+        ).fetchone()[0],
+        "invocation_ids": [
+            r[0]
+            for r in conn.execute(
+                "SELECT id FROM invocations WHERE coalesced_into = ?"
+                " ORDER BY created_at, rowid LIMIT ?",
+                (invocation_id, COALESCED_SHOWN),
+            )
+        ],
+    }
     return {
         "invocation": invocation,
         "coalesced": coalesced,

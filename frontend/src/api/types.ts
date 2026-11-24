@@ -166,6 +166,8 @@ export interface AgentDefinition {
     /** Merge waiting invocations of coalesce_sources (task-57). */
     coalesce: boolean;
     coalesce_sources: ("event" | "schedule")[];
+    /** The most changes of one merged invocation. 10 to 1000. */
+    coalesce_max_changes: number;
   };
   on_failure: { mode: FallbackMode; value: unknown };
   scheduling: {
@@ -993,8 +995,9 @@ export interface Trace {
     /** The pipeline version that the invocation used. */
     pipeline_version?: number | null;
   };
-  /** The invocations that merged into this one (task-57). */
-  coalesced?: string[];
+  /** The invocations that merged into this one (task-57): the count and
+   * the first 50 IDs. */
+  coalesced?: { count: number; invocation_ids: string[] };
   turns: TraceTurn[];
   audit: AuditEntry[];
   provider_calls: ProviderCall[];
