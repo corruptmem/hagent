@@ -171,6 +171,18 @@ conventional chat (task-44).
   quotes and lists nest at most 10 levels, and a text over 64 KiB shows
   as plain text. The parse is memoised, and an error boundary shows
   plain text when a render fails.
+- The chat tab fills the window below the tab bar. The introduction is
+  one line, and "Run review now" and "Compact now" are small buttons in
+  the same row (task-56). At phone width the introduction hides.
+- A bubble shows its tool calls first, then the reply, then a footer
+  with the clock time, the cost, the trace link and the status. A
+  finished turn ("Done") shows no status chip.
+- A day line ("Today", "Yesterday", a date) is its own row above the
+  first entry of each local day. The oldest loaded entry gets a line
+  only at the start of the history, so an older page never moves the
+  rows in view.
+- While the view is at the bottom, it follows a last row that grows (a
+  running turn that gets its reply).
 - One status region announces the end of the newest turn. The rows have
   no live region, because the virtual list mounts rows again on scroll.
 - jsdom has no layout. `src/test/layout.ts` gives the chat scroll box
@@ -336,7 +348,19 @@ fail the contrast rule. The UI cannot correct that.
 
 ### Layout rules
 
-- At 720 px wide or less, the side navigation becomes a top bar.
+- At 720 px wide or less, the side navigation becomes one top bar. The
+  Refresh button shows only its icon there.
+- The introduction of a screen (`Intro`) shows two lines and a "More"
+  button. The whole text stays in the document for a screen reader.
+- Numbers in a table cell or a figure use the `num` class: tabular
+  figures, right-aligned in a table. Use `formatCount` (thousands
+  separators), `formatTokens` (for example "15.3M"), `formatUsd`, `ago`
+  ("5 min ago", the full time as title) and `clockTime` from
+  `src/screens/inspect/format.ts`. Show words, not API identifiers
+  (for example "Agent turn", not `agent_turn`).
+- A `table.data.cards` table shows each row as a card at phone width.
+  Each cell needs `data-label` and a `col-<column>` class.
+- Key figures of a screen are a `dl.figures` list of tiles.
 - Nothing may make the page scroll sideways. Put each table in
   `TableWrap`. A scroll container takes the keyboard focus only while it
   scrolls (`useScrollFocus`).
@@ -398,6 +422,22 @@ edits it. The **pipeline** is the part that the agent owns (ADR
   the `<base>` element makes such a link open the root of the app. The
   turn IDs take a `useId` prefix, so two traces on one page never share
   an ID.
+
+### Agent view navigation
+
+The agent view (`AgentShell`) has a location line ("Agents › <agent> ›
+<tab>") and one tab bar with four labelled groups
+(`src/screens/agentTabs.ts`):
+
+| Group      | Tabs                                        |
+| ---------- | ------------------------------------------- |
+| Talk       | Chat, Workspace                             |
+| Activity   | Invocations, Approvals, Changes to HA, Cost |
+| Automation | Pipeline, Rules, Schedules                  |
+| Setup      | Definition, Versions, Permissions, Test     |
+
+Every screen of an agent is therefore two steps from the agent list: the
+agent, then the tab. The agent name in the list opens the chat.
 
 ### Inspect tabs of an agent
 

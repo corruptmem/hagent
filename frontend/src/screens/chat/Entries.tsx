@@ -36,6 +36,13 @@ const REASON: Record<string, string> = {
   manual: "Compact now",
 };
 
+/** The words of common failure reasons (task-56). */
+const FAILURE: Record<string, string> = {
+  app_stopped: "the app stopped during the turn",
+  timeout: "the turn took too long",
+  provider_error: "the model provider returned an error",
+};
+
 /** Limits for "Show more" (characters, lines). */
 const REPLY_CUT = [2500, 40] as const;
 const MESSAGE_CUT = [1500, 20] as const;
@@ -275,7 +282,10 @@ function Reply({ message }: { message: ChatMessage }) {
     // The error message already names the fallback reason.
     const detail =
       message.error?.message ??
-      (message.fallback_reason ? `reason ${message.fallback_reason}` : null);
+      (message.fallback_reason
+        ? (FAILURE[message.fallback_reason] ??
+          `reason ${message.fallback_reason}`)
+        : null);
     return (
       <p className="error">The turn failed{detail ? `: ${detail}` : "."}</p>
     );
