@@ -1,11 +1,11 @@
 ---
 id: TASK-59
 title: 'Make reviews a convention: only the fallback and the wake-up are special'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-24 21:41'
-updated_date: '2026-11-24 22:23'
+updated_date: '2026-11-24 23:00'
 labels:
   - router
   - pipeline
@@ -23,7 +23,7 @@ User decision (2026-11-24): the pipeline has one special handler, the fallback (
 <!-- AC:BEGIN -->
 - [x] #1 Instruction-change and manual reviews, and schedules with review: true, go through the handler chain like other invocations; the review flag is removed or becomes plain schedule data, with a migration for existing schedules
 - [x] #2 The minimum wake-up stays the one special trigger and the fallback the one special handler; the design states whether the wake-up passes through handlers
-- [ ] #3 Existing agents keep working after the upgrade: migrated review schedules and handlers still match, tested on a copy of a real database
+- [x] #3 Existing agents keep working after the upgrade: migrated review schedules and handlers still match, tested on a copy of a real database
 - [x] #4 Docs (design, api, ADR) and the hagent-review-loop and hagent-events skills describe the new behaviour
 <!-- AC:END -->
 
@@ -63,10 +63,12 @@ Review fixes (lead review: 2 medium, 4 low):
 - L3/L4: the chat timeline gives review (the reason); Trace and chat rows label reviews by reason (reviewText.ts). Tests: frontend Reviews.test.tsx, test_chat timeline review field.
 - N1/N2 and docs: design, api, ADR, and the skills hagent-review-loop, hagent-events and hagent-forks (json regenerated).
 mise run check passed: 2512 passed, 5 skipped; frontend 396 passed; integration 43 + 10 passed.
+
+Lead: review (2 medium, 4 low) fixed. AC3 on a copy of the live database (backup before 0.4.6): migration 1360 applied, integrity ok, 0 FK violations; review routing evaluated against the live active handler matches: heating review schedule -> its terra review handler; heating and admin system reviews -> fallback; occupancy review handler match rendered a dict (never true), so before deploy the occupancy agent was told (user-approved) to change its matches to data.review is defined / is not defined, which it did. Skills hagent-review-loop, hagent-events and hagent-forks updated to v2 live. Released in 0.4.7 on 2026-11-24.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Reviews are a convention. The instruction-change and manual reviews (new internal source system) and schedules with review: true (source schedule plus data.review) go through the handler chain. The minimum wake-up keeps the source review and is the one special trigger; the fallback is the one special handler. Reviews never merge, get the wake-up note at the fallback, and a handler answer ends a pending instruction-change review. No migration. Docs: design 9.1, 9.4, 9.6, 13.1, 14; api.md; ADR 2026-11-24 make-reviews-a-convention; the two skills in the scratchpad. Verified with new tests and mise run check.
+The fallback is the only special handler and the minimum wake-up the only special trigger. Instruction-change and manual reviews (source system) and review: true schedules (source schedule with data.review) pass the handler chain; the app owns data.review; rollback counts reviews in failure and fallback rates and leaves only app reviews out of the cost mean. Verified by tests, an independent review and its fix round, the full check, the smoke test and a live-database routing check; released in 0.4.7.
 <!-- SECTION:FINAL_SUMMARY:END -->
