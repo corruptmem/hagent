@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.7
+
+- Reviews are a convention. The fallback is the only special handler, and
+  the minimum wake-up is the only special trigger. The instruction-change
+  review and the manual review now have the source `system`, and a
+  schedule with `review: true` fires as source `schedule` with
+  `data.review`. All of them pass the handler chain, so a review handler
+  (also with `fork: true`) can answer them. Only the wake-up still goes
+  straight to the fallback. The app drops a `data.review` key that it did
+  not write. The automatic rollback counts every review in the failure and
+  fallback rates, and leaves only app reviews out of the cost mean.
+
 ## 0.4.6
 
 - Coalescing. In `queued` mode, waiting `event` and `schedule`
