@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-24 21:41'
-updated_date: '2026-11-24 22:03'
+updated_date: '2026-11-24 22:09'
 labels:
   - router
   - pipeline
@@ -51,6 +51,9 @@ Decisions (task-59):
 - Risk for live agents: a handler with a broad schedule match (for example source == 'schedule') now also answers the fires of a review: true schedule. The docs, the ADR and both skills give the fix (and data.review is not defined). Check the live pipelines before the upgrade.
 Evidence: app/tests/test_reviews.py (12 tests), test_chat (manual review through handlers and to the fallback), test_scheduler (review timer is source schedule with data.review), test_turns (cost purpose), test_handlers::test_reviews_after_the_upgrade_follow_the_convention (DB built with migration 1300 and the handover). mise run check passed (2501 passed, 5 skipped; frontend 392 passed; integration 43 + 10 passed).
 AC3: the upgrade test uses the migration-1300 fixture, not a copy of a real database. No real database copy was available, and the rules forbid access to the live system. AC3 stays unchecked for the lead.
+
+Rollback: the automatic rollback now leaves out a review (data.review, source system or schedule) that the fallback answered (path agent_turn or fallback). Such a turn is expensive and irregular and would cause false cost rollbacks after the upgrade. A review that a handler answered counts. Test: test_guardrails_rollback::test_reviews_that_the_fallback_answered_do_not_count (fails without the SQL clause). mise run check passed again: 2503 passed, 5 skipped.
+AC1 reading: 'with a migration for existing schedules' applies only when a stored row changes. No stored row changes, so 1370 stays unused.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
