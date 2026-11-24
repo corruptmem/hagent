@@ -128,7 +128,8 @@ export interface AgentDefinition {
   guardrails: {
     models: AllowedModel[];
     max_chain_depth: number;
-    max_model_calls: number;
+    /** null: no limit for one invocation (task-52). */
+    max_model_calls: number | null;
     max_pipeline_changes_per_day: number;
     sub_agent_depth: number;
     /** The limits of the automatic pipeline rollback (task-51.4). */
