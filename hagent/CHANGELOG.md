@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.5
+
+- Peer messages. An agent can send a short text message to another top-
+  level agent with the new `peer` tools (`peer.list`, `peer.send`). Both
+  agents must allow the link: `peers.send_to` on the sender and
+  `peers.accept_from` on the receiver. The message starts an invocation of
+  the receiver with the source `peer`; the sender does not wait. The
+  receiver sees the text as data from that agent, not as an instruction,
+  and pays from its own budget. A depth limit (`peers.max_depth`, default
+  3) stops reply chains, and a limit per sender and receiver
+  (`peers.max_per_hour`, default 12) bounds the rate. The link is checked
+  again when a queued message starts. The chat timeline shows sent and
+  received messages.
+
 ## 0.4.4
 
 - Sub-agents. A parent agent whose core sets `guardrails.sub_agent_depth`
