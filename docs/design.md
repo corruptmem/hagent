@@ -491,9 +491,11 @@ each set holds `min_invocations` (default 30). Both sets count only
 invocations whose outcome the pipeline caused:
 
 - not chat, Assist, wake-ups, tests, forks or dry runs;
-- not a review (`data.review`, section 14) that the fallback answered. A
-  review turn is expensive and comes at irregular times, so it would
-  cause false cost rollbacks. A review that a handler answered counts;
+- reviews (section 14) count in the failure and fallback rates. The mean
+  cost leaves out the reviews that the agent cannot choose (source
+  `system`: a change of instructions or a manual review). Such a turn is
+  expensive and irregular, so it would cause false cost rollbacks. A
+  schedule with `review: true` counts fully: the agent chooses it;
 - not invocations that did not run;
 - not invocations whose fallback reason is a spent budget, an unreachable
   provider, an unavailable runtime, or an app stop or restart.
@@ -2894,7 +2896,10 @@ skills) is the one special handler: it answers each invocation that no
 other handler answers.
 
 **Reviews are a convention.** A **review** is an invocation whose caller
-data has `review.reason`. Only the app writes this key. Each review
+data has `review.reason`. Only the app writes this key: it drops a
+`data.review` key that a caller of another source sends, as it does for
+`data.peer` and `data.fork`. A schedule invocation is a review only when
+the scheduler set the key from `review: true`. Each review
 other than the wake-up goes through the handler chain like any other
 invocation:
 
@@ -2916,7 +2921,12 @@ invocation:
   thread. A review turn can move long work off the main thread with
   `self.fork` (section 9.8).
 - When a handler answers the review after a change of instructions, the
-  pending review of the epoch ends, as after a review turn.
+  pending review of the epoch ends, as after a review turn. A fork handler
+  ends it only when its fork answers; a fork that fails, declines or is
+  lost leaves it pending. The router keeps one queued copy for each
+  epoch, also across the old source `review` and the source `system`.
+- A fork that a review turn starts with `self.fork` has the purpose
+  `turn`, not `review`.
 - A review never merges with another invocation (section 9.6).
 - `review: true` on a schedule is plain schedule data. It adds
   `data.review` and nothing more: the source stays `schedule`, and the

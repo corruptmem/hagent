@@ -22,7 +22,7 @@ periodically when nothing else invokes it.
 |---|---|
 | Fallback | The model, instructions and skills of the core. It answers each invocation that no handler answers. |
 | Minimum wake-up | An interval in the core. If the fallback had no invocation for this interval, the app invokes it once. |
-| Review | An invocation whose caller data has `review.reason`. Only the app writes this key. |
+| Review | An invocation whose caller data has `review.reason`. Only the app writes this key: the app drops a `data.review` key that a caller of another source sends. |
 | Handler chain | The active handlers of the pipeline, in order. The first handler that answers ends the chain. |
 
 ## Decision
@@ -54,16 +54,29 @@ link refuses it. A handler matches reviews with `data.review`, for example
 The app owns the convention:
 
 - `data.review` counts only for the sources `review`, `system` and
-  `schedule`. The link cannot send these sources. The scheduler puts the
+  `schedule`. The link cannot send these sources. A schedule counts only
+  when the scheduler set the key from `review: true`; the scheduler then
+  also marks the caller data (`caller.review`). The scheduler puts the
   data of a schedule item under `data.data`, so an agent cannot write
-  `data.review` of a schedule invocation. A `data.review` key from
-  `hagent.invoke` is plain caller data.
+  `data.review` of a schedule invocation.
+- The app drops `data.review` from the caller data of every other
+  invocation, as it does for `data.peer` and `data.fork`. So `hagent.invoke`,
+  an AI Task or a parent agent cannot make a review, and a handler guard
+  `data.review is not defined` holds. A turn of another source also never
+  ends a pending review.
 - When no handler answers a review, the fallback gets the effective
   wake-up note as the request text. Its provider calls have the purpose
   `review`.
 - When a handler answers the review after a change of instructions, the
   pending review of the epoch ends, as after a review turn. Else each later
-  turn would queue it again.
+  turn would queue it again. A fork handler answers at once, but the review
+  ends only when its fork answers. A fork that fails, declines or is lost
+  leaves the review pending.
+- The router keeps one queued instruction-change review for each epoch,
+  also when an old queued row has the source `review` and the new one has
+  the source `system`.
+- A fork that a review turn starts with `self.fork` has the source `fork`.
+  Its provider calls have the purpose `turn`, not `review`.
 - A review never merges with another invocation. This also covers two
   waiting fires of one schedule with `review: true`, which otherwise have
   the same merge key.
@@ -109,11 +122,15 @@ match `data.schedule.id`, so they work as before.
   `and data.review is not defined` to its match. Check the pipelines of
   live agents for broad schedule matches before an upgrade.
 - The reviews other than the wake-up now count in the rule coverage and
-  the backtest cases. The automatic rollback counts a review only when a
-  handler answered it. A review turn of the fallback is the most expensive
-  turn of an agent and comes at irregular times. In a set of about 30
-  invocations, one such turn would change the mean cost enough for a false
-  rollback.
+  the backtest cases.
+- The automatic rollback counts every review in the failure rate and the
+  fallback rate. The mean cost leaves out only the reviews that the agent
+  cannot choose: the review after a change of instructions and the manual
+  review (source `system`). Such a review is the most expensive turn of an
+  agent and comes at irregular times. In a set of about 30 invocations,
+  one such turn would change the mean cost enough for a false rollback.
+  A schedule with `review: true` counts fully: the agent chooses it and
+  its cadence, so it cannot hide a broken handler or its cost behind it.
 
 ## More Information
 

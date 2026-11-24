@@ -284,15 +284,21 @@ app writes this key, and only for these sources:
 | "Run a review now" | `system` | `manual` | Yes |
 | Schedule with `review: true` | `schedule` | `schedule` | Yes |
 
-The link refuses the sources `review` and `system`. A `data.review` key from
-another source, for example from `hagent.invoke`, is plain caller data: it
-does not make a review. When no handler answers a review, the fallback
+The link refuses the sources `review` and `system`. A schedule invocation
+is a review only when the scheduler set `data.review` from `review: true`.
+The app drops a `data.review` key from the caller data of every other
+invocation, for example from `hagent.invoke`, an AI Task or a parent agent,
+as it does for `data.peer` and `data.fork`. So such a caller cannot make a
+review, and a handler guard `data.review is not defined` holds. When no handler answers a review, the fallback
 gets the effective wake-up note as the request text, and the provider
 calls of the turn have the purpose `review`. When a handler answers the
 review after a change of instructions, that review ends, as after a review
-turn. The automatic rollback (design section 7.5) leaves out a review that
-the fallback answered, and counts a review that a handler answered. Invocations from before task-59 keep the source `review` for every
-review.
+turn. A fork handler ends it only when its fork answers. The router keeps
+one queued instruction-change review for each epoch. A fork that a review
+turn starts with `self.fork` has the purpose `turn`. The automatic rollback
+(design section 7.5) counts every review in the failure and fallback
+rates. Its mean cost leaves out the reviews with the source `system`.
+Invocations from before task-59 keep the source `review` for every review.
 
 **Coalesced invocations (task-57).** In mode `queued`, the router merges
 waiting invocations of one agent that have the same **merge key**. The
@@ -3726,7 +3732,8 @@ that is too long.
 - `provider_calls` lists every provider call of the invocation: chat,
   decision and embedding calls. Each call has the same fields.
 - `purpose` says why the app made the call: `turn`, `review` (a wake-up
-  or a review turn of the fallback), `summary` (an epoch summary), `tool_summary` (the summary of a
+  or a review turn of the fallback; a fork that a review turn starts has
+  `turn`), `summary` (an epoch summary), `tool_summary` (the summary of a
   large tool result), `decision`, `embedding` (a document passage) or
   `recall` (a search query). It is `null` for calls from
   before this field.
