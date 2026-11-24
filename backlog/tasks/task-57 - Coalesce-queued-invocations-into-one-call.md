@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-24 20:25'
-updated_date: '2026-11-24 20:51'
+updated_date: '2026-11-24 21:08'
 labels:
   - feature
   - backend
@@ -44,6 +44,8 @@ When a queued invocation starts, the router should take every other waiting invo
 6. Frontend: types, Invocations list status and link, trace link, DefinitionForm checkbox + picker, help texts, defaults fixture.
 7. Docs: api.md (definition rows, status, coalesced_into, event/schedule data shape with merge and rule migration path), design.md 9.6.
 8. Tests: merge burst, order with non-mergeable, queue_size limit, off switch, source choice, peer/review/follow-up never merged, recovery, cost, rule input shape, migration.
+
+Review round (H1, M1, M2, L1-L5): merge by merge key (source + subscription ID or schedule ID); keep part rows queued until the head ends; bound the merged data and the trace list; add concurrency.coalesce_max_changes.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -63,6 +65,18 @@ Conservative choices:
 - The chat timeline hides coalesced rows.
 - changes and events hold at most 100 entries each. The last change of each entity, count and latest stay complete; coalesced.omitted counts the dropped entries.
 Validation: mise run check passed (2446 app tests, integration 43 + 10, frontend 389).
+
+Review fixes:
+- H1: parts merge only with the same merge key: the source and caller.subscription_id (event) or caller.schedule_id (schedule). Each key holds at most one waiting invocation, so a burst on one subscription still takes one slot (AC #4). Test: test_two_subscriptions_never_merge (two subscriptions and two schedules, each rule sees its own invocation).
+- M1: data.coalesced is now {count, omitted}, with no IDs. schedules keeps the newest 20. changes/events keep at most concurrency.coalesce_max_changes (new field, default 100, 10 to 1000), also with more entities than the limit. An arrival writes only its own row; the head request is written once, when the head starts. Tests: merge limit tests, test_the_definition_sets_the_change_limit, and the burst test checks that the head row is not rewritten while it waits.
+- M2: part rows stay queued until the head ends. A stop while the head waits or runs leaves them queued, their callers get not_running, and the next start merges and runs them. Test: test_a_stop_while_the_head_runs_keeps_its_parts.
+- L1: cancelling a head ends its parts as cancelled, with coalesced_into. Test: test_a_cancelled_head_cancels_its_parts.
+- L2: if the write that ends the parts fails, the rows stay queued and the futures get not_running. Test: test_a_failed_record_of_the_parts_keeps_them_queued.
+- L3: the arrival inserts the row first and merges in memory only afterwards, so a failed insert never merges. Test: test_a_failed_insert_does_not_merge.
+- L4: memory.export_invocations leaves out coalesced rows and has coalesced_into. Tested in the burst test.
+- L5: the help text lists coalesced. The trace returns coalesced {count, invocation_ids (first 50)}; the UI shows 'and N more'. The coalesce checkbox is off when the mode is not queued.
+- A part row has no coalesced_into while it waits; the link is written when the head ends.
+Validation: mise run check passed (2455 app tests, integration 43 + 10, frontend 389).
 <!-- SECTION:NOTES:END -->
 
 ## Comments
@@ -78,5 +92,5 @@ Proposed follow-ups (not created): 1) a live UI event when an invocation coalesc
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Added coalesced invocations. In mode queued, a new event or schedule invocation merges into a waiting one, and a starting one absorbs the other waiting ones. Merged-away rows end as coalesced with coalesced_into, no model call and no cost. The head gets the merged data: every change in order with subscription_id and latest, a latest map, count, subscriptions, schedules and a coalesced block. Migration 1360 adds the status and the column. The definition has concurrency.coalesce and concurrency.coalesce_sources. The UI list and the trace show the link; the form has the two fields with help text. docs/api.md and docs/design.md 9.6 describe the behaviour, the shape and a migration path for rules. Evidence: test_router_coalesce.py (12 tests: burst with queue_size 1 and 20 events, order with invoke/review/chat, follow-up and peer never merge, off switch and source choice, single and restart unchanged, recovery, rule input, cost and inspect links, merge shape and limit), test_migration_1360.py, Trace.test.tsx and Invocations.test.tsx; mise run check passed.
+Added coalesced invocations. In mode queued, invocations with the same merge key (source plus subscription ID or schedule ID) merge: a new one merges into the waiting one, and a starting one absorbs the other waiting ones. Part rows stay queued until the head ends. Then they become coalesced (no model call, no cost, coalesced_into), or cancelled if the head was cancelled; after a stop they run again on the next start. The head gets the merged data in the single shape: changes in order with latest flags, a latest map, the summed count, the schedule fires (newest 20) and coalesced {count, omitted}. changes holds at most concurrency.coalesce_max_changes entries. Migration 1360 adds the status and the column. Definition fields: concurrency.coalesce, coalesce_sources, coalesce_max_changes. The UI list and the trace show the links (the trace shows at most 50 IDs). The form has the three fields with help text. docs/api.md and docs/design.md 9.6 describe the behaviour, the shape and a rule migration path. Evidence: test_router_coalesce.py (21 tests), test_migration_1360.py, Trace.test.tsx and Invocations.test.tsx; mise run check passed.
 <!-- SECTION:FINAL_SUMMARY:END -->
