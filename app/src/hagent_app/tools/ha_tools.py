@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
@@ -96,14 +97,30 @@ class _ReadTool(Tool):
 # ------------------------------------------------------------- read tools
 
 
+AttributeKey = Annotated[str, StringConstraints(min_length=1, max_length=255)]
+STATE_TIMES = ("last_changed", "last_updated", "last_reported")
+
+
 class GetStateArgs(Args):
     """Arguments of ``ha.get_state``.
 
     ``entity_id`` is one entity ID, or a list of 1 to 50 entity IDs
-    (task-53).
+    (task-53). ``attributes`` and ``times`` project each state:
+    ``attributes`` is true (all), false (none) or a list of the attribute
+    keys to keep; ``times`` is true (the three times) or false (none).
     """
 
     entity_id: EntityIdArg | EntityIds
+    attributes: bool | Annotated[list[AttributeKey], Field(max_length=50)] = True
+    times: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class _StateQuery:
+    entity_ids: tuple[str, ...]
+    single: bool
+    attributes: bool | tuple[str, ...]
+    times: bool
 
 
 class GetState(_ReadTool):
@@ -113,7 +130,9 @@ class GetState(_ReadTool):
     One ID outside the read scope refuses the whole call, as for the other
     list tools (``ha.get_history`` and ``ha.get_statistics``). A string
     gives one state object. A list gives ``{"states": [...]}`` in the order
-    of the request, with each ID once.
+    of the request, with each ID once. ``attributes`` and ``times`` make
+    each state smaller, so that a bulk read stays under the summary
+    threshold of large tool results.
     """
 
     name = "ha.get_state"
@@ -123,6 +142,12 @@ class GetState(_ReadTool):
         'more than one entity: the result is {"states": [...]} in the '
         "order of the list. An unknown entity has state null. One entity "
         "outside your scope refuses the whole call. "
+        "attributes: true (all, the default), false (none) or a list of the "
+        "attribute keys to keep. times: true (the default) or false (no "
+        "times). A large result (for example a list with all attributes) "
+        "comes back as a summary and a workspace file, not as the full "
+        "data. For a bulk read, set attributes to false or to the keys that "
+        "you need, and times to false when you do not need them. "
         "last_changed: the last change of the value. last_updated: the last "
         "change of the value or an attribute. last_reported: the last report, "
         "also with the same value. An old last_changed with a recent "
@@ -135,25 +160,47 @@ class GetState(_ReadTool):
     async def authorize(
         self, ctx: ToolContext, env: ToolEnv, args: GetStateArgs
     ) -> Prepared:
-        if isinstance(args.entity_id, str):
-            check_read(scope_of(ctx, env), [args.entity_id])
-            require_states(env)
-            return Prepared({"entity_id": args.entity_id}, args.entity_id)
-        ids = list(dict.fromkeys(args.entity_id))
+        single = isinstance(args.entity_id, str)
+        ids = (
+            [args.entity_id]
+            if isinstance(args.entity_id, str)
+            else list(dict.fromkeys(args.entity_id))
+        )
         check_read(scope_of(ctx, env), ids)
         require_states(env)
-        return Prepared({"entity_id": ids}, ids)
+        request: dict[str, Any] = {"entity_id": ids[0] if single else ids}
+        if args.attributes is not True:
+            request["attributes"] = args.attributes
+        if not args.times:
+            request["times"] = False
+        attributes = (
+            args.attributes
+            if isinstance(args.attributes, bool)
+            else tuple(dict.fromkeys(args.attributes))
+        )
+        query = _StateQuery(tuple(ids), single, attributes, args.times)
+        return Prepared(request, query)
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
-        if isinstance(prepared.payload, str):
-            return _one_state(env, prepared.payload)
-        return {"states": [_one_state(env, e) for e in prepared.payload]}
+        query: _StateQuery = prepared.payload
+        states = [_one_state(env, e, query) for e in query.entity_ids]
+        return states[0] if query.single else {"states": states}
 
 
-def _one_state(env: ToolEnv, entity_id: str) -> dict[str, Any]:
+def _one_state(env: ToolEnv, entity_id: str, query: _StateQuery) -> dict[str, Any]:
     data = _state_data(env, entity_id)
     if data is None:
         return {"entity_id": entity_id, "state": None}
+    if query.attributes is False:
+        del data["attributes"]
+    elif query.attributes is not True:
+        attributes = data["attributes"]
+        data["attributes"] = {
+            k: attributes[k] for k in query.attributes if k in attributes
+        }
+    if not query.times:
+        for key in STATE_TIMES:
+            del data[key]
     return data
 
 

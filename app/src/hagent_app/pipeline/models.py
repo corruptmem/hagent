@@ -480,7 +480,7 @@ class ModelAccess:
                     audit_id=result.audit_id,
                 )
             if len(text) > MAX_TOOL_RESULT_CHARS:
-                text = text[:MAX_TOOL_RESULT_CHARS] + " [result cut]"
+                text = cut_tool_result(result.to_data(), text)
             return text
 
         return ModelTool.from_schema(
@@ -490,6 +490,28 @@ class ModelAccess:
             json_schema=dict(spec.parameters),
             takes_ctx=True,
         )
+
+
+def cut_tool_result(data: dict[str, Any], text: str) -> str:
+    """Cut a tool result to ``MAX_TOOL_RESULT_CHARS`` for a handler model.
+
+    A result whose data holds a ``states`` list (``ha.get_state`` with a
+    list, task-53) loses whole items from the end. ``truncated`` gives the
+    count of removed items, and the text stays valid JSON. Any other result
+    is cut at the limit and gets `` [result cut]``.
+    """
+    body = data.get("data")
+    states = body.get("states") if isinstance(body, dict) else None
+    if isinstance(body, dict) and isinstance(states, list):
+        kept = list(states)
+        while kept:
+            kept.pop()
+            cut = {**data, "data": {**body, "states": kept}}
+            cut["data"]["truncated"] = len(states) - len(kept)
+            short = json.dumps(cut, ensure_ascii=False, default=str)
+            if len(short) <= MAX_TOOL_RESULT_CHARS:
+                return short
+    return text[:MAX_TOOL_RESULT_CHARS] + " [result cut]"
 
 
 def handler_tools(

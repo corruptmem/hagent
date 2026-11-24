@@ -1826,6 +1826,77 @@ async def test_get_state_reads_a_list_of_entities(h: Harness) -> None:
     assert one.data == {"states": [hall.data]}
 
 
+async def test_get_state_projects_attributes_and_times(h: Harness) -> None:
+    """Task-53: ``attributes`` and ``times`` make each state smaller."""
+    agent = await h.agent(tools__ha={"level": "read", "scope": {"all": True}})
+    await h.ha.set_state(
+        "sensor.room_temp", "21.5", {"unit_of_measurement": "°C", "icon": "x"}
+    )
+    await wait_until(lambda: h.states.get("sensor.room_temp") is not None)
+    full = await h.call(agent, "ha.get_state", {"entity_id": "sensor.room_temp"})
+    assert full.ok, full.error
+    keys = await h.call(
+        agent,
+        "ha.get_state",
+        {"entity_id": "sensor.room_temp", "attributes": ["unit_of_measurement", "no"]},
+    )
+    assert keys.data == {**full.data, "attributes": {"unit_of_measurement": "°C"}}
+    bare = await h.call(
+        agent,
+        "ha.get_state",
+        {"entity_id": ["sensor.room_temp", "sensor.gone"], "attributes": False},
+    )
+    hall_less = {k: v for k, v in full.data.items() if k != "attributes"}
+    assert bare.data == {
+        "states": [hall_less, {"entity_id": "sensor.gone", "state": None}]
+    }
+    plain = await h.call(
+        agent,
+        "ha.get_state",
+        {"entity_id": ["sensor.room_temp"], "attributes": False, "times": False},
+    )
+    assert plain.data == {
+        "states": [{"entity_id": "sensor.room_temp", "state": "21.5"}]
+    }
+    for bad in ("x", [""], [f"k{n}" for n in range(51)]):
+        refused = await h.call(
+            agent, "ha.get_state", {"entity_id": "sensor.room_temp", "attributes": bad}
+        )
+        assert refused.error_code == "invalid_arguments", bad
+
+
+async def test_a_projected_bulk_read_stays_under_the_summary_threshold(
+    h: Harness,
+) -> None:
+    """Task-53: 50 typical sensors with no attributes and no times give a
+    result well under the summary threshold (4000 characters). With the
+    times, or with all attributes, the result passes it."""
+    agent = await h.agent(tools__ha={"level": "read", "scope": {"all": True}})
+    ids = [f"sensor.room_{n:02d}_temperature" for n in range(50)]
+    for entity_id in ids:
+        await h.ha.set_state(
+            entity_id,
+            "21.5",
+            {
+                "unit_of_measurement": "°C",
+                "device_class": "temperature",
+                "state_class": "measurement",
+                "friendly_name": entity_id.split(".")[1].replace("_", " "),
+            },
+        )
+    await wait_until(lambda: all(h.states.get(e) is not None for e in ids))
+
+    async def size(**options: Any) -> int:
+        result = await h.call(agent, "ha.get_state", {"entity_id": ids, **options})
+        assert result.ok, result.error
+        assert [x["state"] for x in result.data["states"]] == ["21.5"] * len(ids)
+        return len(json.dumps(result.to_data(), ensure_ascii=False))
+
+    assert await size(attributes=False, times=False) < 3500
+    assert await size(attributes=False) > 4000
+    assert await size() > 4000
+
+
 async def test_a_list_with_an_id_outside_the_scope_reads_nothing(h: Harness) -> None:
     """Task-53: one ID outside the scope refuses the whole call. The error
     names only the outside ID, and no state of the list reaches the agent."""

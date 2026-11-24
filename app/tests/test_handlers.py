@@ -38,6 +38,7 @@ from hagent_app.app import App, default_components
 from hagent_app.backtest import BacktestComponent
 from hagent_app.config import DATABASE_FILE, Config
 from hagent_app.pipeline.handover import NOTICE_KEY
+from hagent_app.pipeline.models import MAX_TOOL_RESULT_CHARS, cut_tool_result
 from hagent_app.providers import (
     ConfigKeySource,
     Meter,
@@ -409,6 +410,63 @@ async def test_a_model_handler_reads_a_list_of_states_in_one_call(env: Env) -> N
     assert "out_of_scope" in content
     assert "lock.front" in content
     assert '"states"' not in content
+
+
+def test_a_cut_states_result_keeps_whole_items_and_valid_json() -> None:
+    """Task-53: a handler model gets whole states and the count of the rest."""
+    states = [{"entity_id": f"sensor.s{n}", "state": "x" * 300} for n in range(100)]
+    data = {"ok": True, "data": {"states": states}}
+    text = json.dumps(data, ensure_ascii=False)
+    assert len(text) > MAX_TOOL_RESULT_CHARS
+    cut = json.loads(cut_tool_result(data, text))
+    kept = cut["data"]["states"]
+    assert 0 < len(kept) < len(states)
+    assert kept == states[: len(kept)]
+    assert cut["data"]["truncated"] == len(states) - len(kept)
+    assert len(cut_tool_result(data, text)) <= MAX_TOOL_RESULT_CHARS
+    # Any other result is cut at the limit, as before.
+    other = {"ok": True, "data": {"rows": states}}
+    other_text = json.dumps(other)
+    assert cut_tool_result(other, other_text) == (
+        other_text[:MAX_TOOL_RESULT_CHARS] + " [result cut]"
+    )
+
+
+async def test_a_handler_gets_a_large_states_list_as_valid_json(
+    env: Env, fake_ha: FakeHA
+) -> None:
+    ids = [f"sensor.big_{n:02d}" for n in range(50)]
+    for entity_id in ids:
+        await fake_ha.set_state(entity_id, "1", {"note": "n" * 600})
+    tools = env.tools.executor().env
+    await wait_until(lambda: all(tools.states.get(e) is not None for e in ids))
+    agent = await env.agent(
+        guardrails__models=[STRONG],
+        tools__ha={"level": "read", "scope": {"all": True}},
+    )
+    await env.add_handler(agent, _model_spec(tools=["ha.get_state"]))
+    strong = env.scripts[STRONG["model"]]
+    returns: list[Any] = []
+    respond = strong.respond
+
+    def recording(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        last = messages[-1]
+        if isinstance(last, ModelRequest):
+            returns.extend(
+                p.content for p in last.parts if isinstance(p, ToolReturnPart)
+            )
+        return respond(messages, info)
+
+    strong.respond = recording  # type: ignore[method-assign]
+    strong.tool = ("ha__get_state", {"entity_id": ids})
+    result = await env.invoke(agent, "read them all")
+    assert result.status == "ok"
+    [content] = returns
+    assert len(content) <= MAX_TOOL_RESULT_CHARS
+    reply = json.loads(content)
+    kept = reply["data"]["states"]
+    assert [s["entity_id"] for s in kept] == ids[: len(kept)]
+    assert reply["data"]["truncated"] == len(ids) - len(kept) > 0
 
 
 async def test_a_handler_that_declines_or_fails_passes_on_to_the_fallback(
