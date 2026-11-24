@@ -1,11 +1,11 @@
 ---
 id: TASK-58
 title: 'Forked agent turns off the main thread, with searchable but unmerged history'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-24 20:31'
-updated_date: '2026-11-24 21:24'
+updated_date: '2026-11-24 21:29'
 labels:
   - feature
   - backend
@@ -94,6 +94,8 @@ Review round (lead findings M1-M4, L1-L6) and merge of impl2 (TASK-57 coalescing
 - L6: StartedForks cuts the task to one line of 160 chars (title holds all) and links each started fork (Forks.test.tsx).
 - Not done (user decision pending): letting review invocations reach handlers.
 Validation: lint, typecheck, pytest 2487 passed, integration tests + typecheck, frontend 392 tests pass.
+
+Lead: review (4 medium, 6 low) fixed; merged with task-57 (conflicts resolved by the builder); full check, smoke test and upgrade test passed. Released in 0.4.6 on 2026-11-24.
 <!-- SECTION:NOTES:END -->
 
 ## Comments
@@ -109,5 +111,5 @@ Proposed follow-ups (not created): (1) a per-agent fork limit in the core instea
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Added forked turns (ADR 2026-11-24 'Run forked turns off the main thread'). A fork is an invocation with the source fork that the router runs outside the agent's queue, limited by router.max_forks_per_agent (default 2, 1 to 10); forks never coalesce. self.fork starts an agent-turn fork from a read-only snapshot of the main history (same prompt prefix, so the provider cache covers it) and returns the fork ID at once; the task is framed as data from an earlier turn. A model-call handler with fork: true answers at once and runs its model call in a fork; its real outcome and cost go to the rule statistics and the starting invocation's chain step (rollback sees failures); no handler gets self.fork. A self.fork fork adds one short marker to the main history (handler forks add none); memory.search, memory.read_turn and the chat timeline (its own expandable thread) find every fork. Forks use the agent core and budget, keep the peer depth of their starter, skip on_failure and rollback notices, stop when the agent or an ancestor is off or deleted, never resume after a restart, and do not move the wake-up or send hagent_result. Verified with app/tests/test_forks.py (27), the fork peer-depth test, FORK_CASES in test_tool_executor.py, frontend Forks.test.tsx, and all check parts (lint, typecheck, pytest 2487, integration, frontend 392).
+Forked turns: self.fork and fork: true on model-call handlers run work outside the agent's queue from a snapshot of the main history; history stays separate and searchable; bounded per agent; agent core and budget apply. Verified by 27 fork tests, an independent review and its fix round, the full check and the smoke test; released in 0.4.6.
 <!-- SECTION:FINAL_SUMMARY:END -->

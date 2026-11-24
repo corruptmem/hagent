@@ -1,11 +1,11 @@
 ---
 id: TASK-57
 title: Coalesce queued invocations into one call
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-24 20:25'
-updated_date: '2026-11-24 21:08'
+updated_date: '2026-11-24 21:29'
 labels:
   - feature
   - backend
@@ -77,6 +77,8 @@ Review fixes:
 - L5: the help text lists coalesced. The trace returns coalesced {count, invocation_ids (first 50)}; the UI shows 'and N more'. The coalesce checkbox is off when the mode is not queued.
 - A part row has no coalesced_into while it waits; the link is written when the head ends.
 Validation: mise run check passed (2455 app tests, integration 43 + 10, frontend 389).
+
+Lead: review (1 high, 2 medium, 5 low) fixed and re-verified; merged (c3c9bfa); full check (2487 Python, 392 frontend), smoke test, and the upgrade test of migration 1360 on a copy of the live database (1040 invocations kept, integrity ok, 0 FK violations) passed. Released in 0.4.6 on 2026-11-24.
 <!-- SECTION:NOTES:END -->
 
 ## Comments
@@ -92,5 +94,5 @@ Proposed follow-ups (not created): 1) a live UI event when an invocation coalesc
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Added coalesced invocations. In mode queued, invocations with the same merge key (source plus subscription ID or schedule ID) merge: a new one merges into the waiting one, and a starting one absorbs the other waiting ones. Part rows stay queued until the head ends. Then they become coalesced (no model call, no cost, coalesced_into), or cancelled if the head was cancelled; after a stop they run again on the next start. The head gets the merged data in the single shape: changes in order with latest flags, a latest map, the summed count, the schedule fires (newest 20) and coalesced {count, omitted}. changes holds at most concurrency.coalesce_max_changes entries. Migration 1360 adds the status and the column. Definition fields: concurrency.coalesce, coalesce_sources, coalesce_max_changes. The UI list and the trace show the links (the trace shows at most 50 IDs). The form has the three fields with help text. docs/api.md and docs/design.md 9.6 describe the behaviour, the shape and a rule migration path. Evidence: test_router_coalesce.py (21 tests), test_migration_1360.py, Trace.test.tsx and Invocations.test.tsx; mise run check passed.
+Queued event and schedule invocations of one agent with the same subscription or schedule merge into one invocation; merged rows end as coalesced at no cost with a link; settings coalesce, coalesce_sources and coalesce_max_changes. Verified by tests, an independent review and its fix round, the full check, the smoke test and a live-database upgrade test; released in 0.4.6.
 <!-- SECTION:FINAL_SUMMARY:END -->
