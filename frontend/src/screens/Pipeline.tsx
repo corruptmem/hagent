@@ -476,7 +476,7 @@ function History({
               <ExplainedHeader label="Author" term="pipeline.author" />
               <th>Reason</th>
               <th>Handlers</th>
-              <th>
+              <th className="hidden-label">
                 <span className="visually-hidden">Actions</span>
               </th>
             </tr>
