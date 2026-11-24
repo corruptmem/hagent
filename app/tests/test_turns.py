@@ -656,7 +656,16 @@ async def test_turn_review_and_summary_calls_have_their_purpose(h: Harness) -> N
     agent = await _edit(h, agent, outputs=["input_number.a"])
     await run.run_turn(agent, TurnInput("invoke", data={"n": 2}))
     await run.run_turn(agent, TurnInput("review", data={}))
-    assert chat_seen == ["turn", "turn", "review"]
+    # Task-59: a review is a convention. The manual review (source system)
+    # and a schedule with review: true are reviews too; a plain schedule
+    # and a data.review key of an automation are not.
+    manual = {"review": {"reason": "manual"}}
+    await run.run_turn(agent, TurnInput("system", data=manual))
+    scheduled = {"review": {"reason": "schedule"}, "schedule": {"id": "s"}}
+    await run.run_turn(agent, TurnInput("schedule", data=scheduled))
+    await run.run_turn(agent, TurnInput("schedule", data={"schedule": {"id": "s"}}))
+    await run.run_turn(agent, TurnInput("invoke", data=manual))
+    assert chat_seen == ["turn", "turn", "review", "review", "review", "turn", "turn"]
     assert summary_seen == ["summary"]
     assert current_purpose.get() is None
 
@@ -680,7 +689,7 @@ async def test_instruction_change_queues_one_review(h: Harness) -> None:
     await turn(agent)
     assert reviews == [
         FollowUp(
-            "review",
+            "system",
             {
                 "review": {
                     "reason": "instructions_changed",
@@ -703,8 +712,13 @@ async def test_instruction_change_queues_one_review(h: Harness) -> None:
     assert reviews == [reviews[0], reviews[0]]
     epoch = await TurnHistory(h.db).current_epoch(agent.id)
     assert epoch is not None and epoch.epoch == 2
+    # Task-59: a turn of another source with the same data ends nothing:
+    # a parent agent or an automation cannot end the pending review.
+    for source in ("parent", "invoke"):
+        forged = await run.run_turn(agent, TurnInput(source, data=reviews[0].data))
+        assert forged.follow_ups == (reviews[0],)
     # The review turn ends the pending review.
-    done = await run.run_turn(agent, TurnInput("review", data=reviews[0].data))
+    done = await run.run_turn(agent, TurnInput("system", data=reviews[0].data))
     assert done.ok and done.follow_ups == ()
     reviews.clear()
     await turn(agent)
@@ -1362,7 +1376,7 @@ async def test_review_queue_submits_and_does_not_wait() -> None:
     data = {"review": {"reason": "instructions_changed", "old_version": 1}}
     await review_queue(Router())("agent-1", data)  # type: ignore[arg-type]
     [(agent_id, follow_up)] = submitted
-    assert agent_id == "agent-1" and follow_up.source == "review"
+    assert agent_id == "agent-1" and follow_up.source == "system"
     assert follow_up.data == data
     assert follow_up.caller == {"review": "instructions_changed"}
 

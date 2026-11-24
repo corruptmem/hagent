@@ -1383,6 +1383,11 @@ export interface ChatMessage {
     started_by: string | null;
     handler: { id: string; version: number } | null;
   } | null;
+  /**
+   * The review reason of a review (task-59): wake_up,
+   * instructions_changed, manual or schedule. Null for other invocations.
+   */
+  review?: string | null;
 }
 
 /** The start of a history epoch in the chat timeline. */

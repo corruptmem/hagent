@@ -24,3 +24,41 @@ export function nextWakeUp(w: WakeUpView): string {
 export function lastFallback(w: WakeUpView): string {
   return w.last_fallback_at ? when(w.last_fallback_at) : "none";
 }
+
+/** The words of each review reason (task-59). */
+const REVIEW_WORDS: Record<string, string> = {
+  wake_up: "wake-up",
+  instructions_changed: "review (instructions changed)",
+  manual: "review (manual)",
+  schedule: "schedule (review)",
+};
+
+/** The words of a review reason, or null when it is not a review. */
+export function reviewWords(reason: string | null | undefined): string | null {
+  if (!reason) return null;
+  return REVIEW_WORDS[reason] ?? `review (${reason})`;
+}
+
+function field(value: unknown, key: string): unknown {
+  return typeof value === "object" && value !== null
+    ? (value as Record<string, unknown>)[key]
+    : undefined;
+}
+
+/**
+ * The review reason of a stored request (task-59): the reason in
+ * `data.review` for the sources that the app writes it for. A schedule
+ * needs the mark of the scheduler in `caller.review`. An old wake-up row
+ * without a reason is a wake-up.
+ */
+export function requestReview(source: string, request: unknown): string | null {
+  if (!["review", "system", "schedule"].includes(source)) return null;
+  if (
+    source === "schedule" &&
+    field(field(request, "caller"), "review") !== "schedule"
+  )
+    return null;
+  const reason = field(field(field(request, "data"), "review"), "reason");
+  if (typeof reason === "string") return reason;
+  return source === "review" ? "wake_up" : null;
+}

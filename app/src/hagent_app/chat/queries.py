@@ -22,6 +22,7 @@ import sqlite3
 from typing import Any
 
 from hagent_app.providers.prices import from_pusd
+from hagent_app.turns.models import REVIEW_KEY, review_reason
 
 CHAT_SOURCE = "chat"
 # The one conversation ID of the chat of each agent. The router gives the
@@ -281,6 +282,7 @@ def describe(
                 "agent_name": sender.get("agent_name"),
                 "depth": sender.get("depth"),
             }
+        review = _review(row["source"], request)
         fork = None
         block = (request.get("caller") or {}).get("fork")
         if row["source"] == "fork" and isinstance(block, dict):
@@ -313,6 +315,18 @@ def describe(
                 "cost_usd": float(from_pusd(pusd or 0)),
                 "peer": peer,
                 "fork": fork,
+                "review": review,
             }
         )
     return items
+
+
+def _review(source: str, request: dict[str, Any]) -> str | None:
+    """The review reason of a stored request, or ``None`` (task-59).
+
+    A schedule carries a review only with the mark of the scheduler.
+    """
+    caller = request.get("caller") or {}
+    if source == "schedule" and caller.get(REVIEW_KEY) != "schedule":
+        return None
+    return review_reason(source, request.get("data") or {})

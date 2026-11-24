@@ -29,10 +29,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import uuid
 from collections import deque
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
@@ -100,6 +101,7 @@ from hagent_app.router.rules import (
     RuleRequest,
     RuleStage,
 )
+from hagent_app.turns.epochs import review_epoch
 from hagent_app.turns.models import FollowUp, TurnInput, TurnRecord, TurnResult
 
 if TYPE_CHECKING:
@@ -394,6 +396,10 @@ class RouterComponent:
         # The notices for the next fallback turn (task-51.4: the automatic
         # pipeline rollback), or None.
         self.fallback_notices: FallbackNotices | None = None
+        # Ends the pending review of a history epoch (task-59): a handler
+        # can answer the review after a change of instructions. Set by the
+        # app (``TurnHistory.clear_review``), or None.
+        self.clear_review: Callable[[str, int], Awaitable[None]] | None = None
         self._ctx: AppContext | None = None
         self._reader: AgentReader | None = None
         self._config = RouterConfig()
@@ -550,15 +556,23 @@ class RouterComponent:
         return await self._submit(request, follow_up=True)
 
     def _same_follow_up(self, request: InvocationRequest) -> _Job | None:
+        # A review after a change of instructions is the same review when
+        # it names the same epoch, also across sources: a queued row of an
+        # earlier version has the source ``review`` (task-59 L2).
+        epoch = review_epoch(request.data)
         for lane in self._lanes.values():
             for job in [*lane.running, *lane.waiting]:
                 if (
-                    job.follow_up
-                    and job.cancel_reason is None
-                    and job.request.agent_id == request.agent_id
-                    and job.request.source == request.source
-                    and dict(job.request.data) == dict(request.data)
+                    not job.follow_up
+                    or job.cancel_reason is not None
+                    or job.request.agent_id != request.agent_id
                 ):
+                    continue
+                if epoch is not None and review_epoch(job.request.data) == epoch:
+                    return job
+                if job.request.source == request.source and dict(
+                    job.request.data
+                ) == dict(request.data):
                     return job
         return None
 
@@ -909,6 +923,7 @@ class RouterComponent:
                     rule_version=rule_version,
                 )
             )
+        await self._fork_answered(agent.id, job)
         return await self._finish(
             self._result(
                 job,
@@ -1241,16 +1256,7 @@ class RouterComponent:
             # The pipeline version that the stage read with the rules.
             job.pipeline_version = outcome.rules_version
             if outcome.answered:
-                return await self._finish(
-                    self._result(
-                        job,
-                        "ok",
-                        path="rule",
-                        result=outcome.result,
-                        rule_id=outcome.rule_id,
-                        rule_version=outcome.rule_version,
-                    )
-                )
+                return await self._handler_answered(agent.id, job, outcome)
 
         rule_id = outcome.rule_id if outcome else None
         rule_version = outcome.rule_version if outcome else None
@@ -1437,17 +1443,69 @@ class RouterComponent:
         except Exception:
             _LOG.exception("the rule stage failed after the turn of %s", job.id)
 
+    async def _handler_answered(
+        self, agent_id: str, job: _Job, outcome: RuleOutcome
+    ) -> InvocationResult:
+        """Finish an invocation that a handler answered.
+
+        A review after a change of instructions goes through the handlers
+        (task-59). When a handler answers it, the review is done, as after
+        a review turn: the pending review of the epoch ends. Else each later
+        turn would queue it again. A fork handler answers at once, but the
+        review ends only when its fork answers (``_run_fork_body``).
+        """
+        if not job.dry_run and not outcome.forked:
+            await self._end_review(agent_id, job.request)
+        return await self._finish(
+            self._result(
+                job,
+                "ok",
+                path="rule",
+                result=outcome.result,
+                rule_id=outcome.rule_id,
+                rule_version=outcome.rule_version,
+            )
+        )
+
+    async def _end_review(self, agent_id: str, request: InvocationRequest) -> None:
+        """End the pending instruction-change review of ``request``, if any."""
+        epoch = None if request.review is None else review_epoch(request.data)
+        if epoch is None or self.clear_review is None:
+            return
+        try:
+            await self.clear_review(agent_id, epoch)
+        except Exception:
+            _LOG.exception("cannot end the pending review of %s", agent_id)
+
+    async def _fork_answered(self, agent_id: str, job: _Job) -> None:
+        """End the review that a handler fork answered (task-59 L1).
+
+        A fork that fails, declines or is lost leaves the review pending,
+        so a later turn queues it again.
+        """
+        started_by = fork_block(job.request).get("started_by")
+        if not isinstance(started_by, str) or self._ctx is None:
+            return
+        row = await self._ctx.db.run(lambda c: store.get(c, started_by))
+        if row is None or row.get("dry_run"):
+            return
+        try:
+            request = InvocationRequest.from_json(json.dumps(row["request"]))
+        except KeyError, TypeError, ValueError:
+            return
+        await self._end_review(agent_id, request)
+
     def _turn_data(self, agent: Agent, request: InvocationRequest) -> dict[str, Any]:
         """The caller data of the turn.
 
-        A review invocation with no text gets the effective wake-up note of
-        the agent as its request text (design section 14). This covers the
-        minimum wake-up, extra reviews of the ``self`` tools and the review
-        after a change of instructions. The schedule data and the reason
-        stay in the data.
+        A review invocation (``InvocationRequest.review``) with no text gets
+        the effective wake-up note of the agent as its request text (design
+        section 14). This covers the minimum wake-up, schedules with
+        ``review: true``, the manual review and the review after a change of
+        instructions. The schedule data and the reason stay in the data.
         """
         data = request.turn_data
-        if request.source == "review" and request.text is None:
+        if request.review is not None and request.text is None:
             data["text"] = effective_prompt(
                 agent.definition, "review_prompt", self.prompt_settings
             ).text

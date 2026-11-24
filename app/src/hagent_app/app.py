@@ -219,6 +219,8 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     router.definition_check = agents.definition_check
     http.add_routes(router.routes())
     turns.review_queue = review_queue(router)
+    # A handler can answer the review after a change of instructions (task-59).
+    router.clear_review = turns.history.clear_review
     # The scheduler holds the agent state of the self tools and sees each
     # agent service call, to find own writes (design section 12).
     scheduler = SchedulerComponent(router, tools, http.events)
@@ -331,12 +333,15 @@ def review_queue(
     router job. It submits a follow-up (queued semantics in every mode) and
     does not wait for the result.
     """
-    from hagent_app.turns.models import FollowUp  # noqa: PLC0415 - import cycle
+    from hagent_app.turns.models import (  # noqa: PLC0415 - import cycle
+        SYSTEM_SOURCE,
+        FollowUp,
+    )
 
     async def queue(agent_id: str, data: Mapping[str, Any]) -> None:
         reason = data.get("review", {}).get("reason")
         await router.submit_follow_up(
-            agent_id, FollowUp("review", data, {"review": reason})
+            agent_id, FollowUp(SYSTEM_SOURCE, data, {"review": reason})
         )
 
     return queue

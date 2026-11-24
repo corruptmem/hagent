@@ -93,6 +93,7 @@ from hagent_app.turns.models import (
     TurnResult,
     TurnStatus,
     TurnUsage,
+    review_reason,
 )
 from hagent_app.turns.prompt import (
     KnowledgeContextSource,
@@ -181,7 +182,7 @@ class TurnRunner:
         The meter records the chat calls of the turn with the purpose
         ``review`` for a review turn, else ``turn``.
         """
-        review = turn.source == "review" or review_epoch(turn.data) is not None
+        review = review_reason(turn.source, turn.data) is not None
         token = current_purpose.set("review" if review else "turn")
         try:
             return await self._run_turn(agent, turn, states)
@@ -371,7 +372,13 @@ class TurnRunner:
         review. Until then, each turn of the agent returns it as a
         follow-up, and the router drops a copy of a queued review.
         """
-        reviewed = review_epoch(turn.data)
+        # Only a review that the app made ends a pending review (task-59):
+        # a parent agent or an automation cannot send one.
+        reviewed = (
+            review_epoch(turn.data)
+            if review_reason(turn.source, turn.data) is not None
+            else None
+        )
         if reviewed is not None:
             await self._history.clear_review(agent.id, reviewed)
         follow_ups = tuple(

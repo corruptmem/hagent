@@ -530,8 +530,9 @@ REMOVED_MESSAGE = (
     "{name} was removed with the flexible review (task-51.1). For a review "
     "at a time you choose, use self.create with a timer or cron schedule and "
     'review: true, for example {{"type": "timer", "delay_seconds": 3600, '
-    '"review": true}}. The minimum wake-up of your core also invokes you '
-    "when you had no invocation for its interval."
+    '"review": true}}. The invocation has the source schedule and '
+    "data.review; your handlers see it first. The minimum wake-up of your "
+    "core also invokes you when you had no invocation for its interval."
 )
 
 

@@ -54,9 +54,13 @@ type MergeKey = tuple[str, str]
 
 
 def merge_key(request: InvocationRequest) -> MergeKey | None:
-    """The merge key of ``request``, or None if it cannot merge."""
+    """The merge key of ``request``, or None if it cannot merge.
+
+    A review (``data.review``, task-59) never merges: each review runs on
+    its own, also a fire of a schedule with ``review: true``.
+    """
     field = KEY_FIELDS.get(request.source)
-    if field is None or request.conversation_id:
+    if field is None or request.conversation_id or request.review is not None:
         return None
     ident = request.caller.get(field)
     if not isinstance(ident, str) or not ident:

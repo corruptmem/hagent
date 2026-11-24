@@ -1260,6 +1260,89 @@ async def test_the_old_review_model_takes_over_its_review_schedule(
         assert len(pipeline["handlers"]) == 1
 
 
+async def _ended(env: Env, agent: Agent, source: str, count: int = 1) -> dict[str, Any]:
+    """The last of ``count`` ended invocations of ``agent`` from ``source``."""
+    for _ in range(200):
+        rows = await env.rows(
+            "SELECT id, source, path, request, handler_chain FROM invocations"
+            " WHERE agent_id = ? AND source = ?"
+            " AND status NOT IN ('queued', 'running') ORDER BY created_at",
+            agent.id,
+            source,
+        )
+        if len(rows) >= count:
+            return rows[-1]
+        await asyncio.sleep(0.05)
+    raise AssertionError(source)
+
+
+async def test_reviews_after_the_upgrade_follow_the_convention(
+    fake_ha: FakeHA, tmp_path: Path
+) -> None:
+    """Task-59 AC3: the agents of the live database keep their reviews.
+
+    The database comes from migration 1300 and the handover, as the live
+    installation has it. A migrated schedule with ``review: true`` now
+    fires with the source ``schedule`` and ``data.review``. It passes the
+    handler chain, and the fallback gets the wake-up note. The handed-over
+    protected schedule still reaches its review handler (the test above).
+    The minimum wake-up skips every handler, also one that matches all.
+    """
+    _old_database(tmp_path)
+    async with app_env(fake_ha, tmp_path) as env:
+        same = await env.agents.get("e" * 32)
+        assert same is not None
+        [item] = await env.rows(
+            "SELECT id, spec FROM scheduler_items WHERE agent_id = ?", same.id
+        )
+        # The stored spec is unchanged: no migration rewrites it.
+        assert json.loads(item["spec"])["review"] is True
+        fallback = env.scripts[FALLBACK["model"]]
+        env.scheduler._clock = lambda: datetime(2026, 11, 24, 4, 0, tzinfo=UTC)
+        await env.scheduler.fire(f"item:{item['id']}")
+        done = await _ended(env, same, "schedule")
+        request = json.loads(done["request"])
+        assert request["data"]["review"] == {"reason": "schedule"}
+        assert request["data"]["schedule"]["id"] == item["id"]
+        assert done["path"] == "agent_turn"
+        assert done["handler_chain"] in {None, "[]"}
+        assert any(
+            item["id"] in p and "This is a wake-up turn" in p for p in fallback.prompts
+        )
+        [call] = await env.rows(
+            "SELECT purpose FROM provider_calls WHERE invocation_id = ?", done["id"]
+        )
+        assert call == {"purpose": "review"}
+
+        # The wake-up of the agent with the review handler skips it, and
+        # also a template handler that matches everything.
+        heating = await env.agents.get("a" * 32)
+        assert heating is not None
+        await env.add_handler(
+            heating,
+            {
+                "name": "all",
+                "match": "{{ true }}",
+                "action": {"type": "template", "template": "rule"},
+            },
+        )
+        # The start can fire an overdue wake-up: count from here.
+        before = await env.rows(
+            "SELECT id FROM invocations WHERE agent_id = ? AND source = 'review'",
+            heating.id,
+        )
+        env.scheduler._clock = lambda: datetime(2030, 1, 1, tzinfo=UTC)
+        await env.scheduler.fire(f"wake:{heating.id}")
+        wake = await _ended(env, heating, "review", len(before) + 1)
+        assert json.loads(wake["request"])["data"]["review"]["reason"] == "wake_up"
+        assert wake["path"] == "agent_turn"
+        assert wake["handler_chain"] in {None, "[]"}
+        assert any(
+            "2030-01-01" in p and "Check the heating rules." in p
+            for p in fallback.prompts
+        )
+
+
 async def _review_handler_ignores_other_invocations(  # noqa: PLR0913, PLR0917
     env: Env,
     heating: Agent,

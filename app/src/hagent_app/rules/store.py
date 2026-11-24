@@ -495,7 +495,7 @@ class RuleStore:
 
         The count includes the invocations of the last ``days`` days that
         ran (``path`` is set), that are not dry runs, and whose source a
-        rule can answer (not review, Assist, chat or test). ``by_source``
+        rule can answer (not the wake-up, Assist, chat, test or fork). ``by_source``
         splits the count by source, so that the scheduled invocations
         (source ``schedule``) show on their own. ``rules`` lists each rule
         that answered or declined an invocation in the period.

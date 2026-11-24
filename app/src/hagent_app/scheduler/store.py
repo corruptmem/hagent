@@ -218,7 +218,7 @@ def finish_run(
 def last_scheduled_run(conn: sqlite3.Connection, agent_id: str) -> str | None:
     """The time of the last submitted agent schedule run of an agent.
 
-    Runs of the definition review (``item_id IS NULL``) do not count.
+    Runs of the minimum wake-up (``item_id IS NULL``) do not count.
     """
     row = conn.execute(
         "SELECT MAX(at) FROM scheduler_runs WHERE agent_id = ? "

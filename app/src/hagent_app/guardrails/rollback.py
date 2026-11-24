@@ -32,8 +32,16 @@ version is checked when it is at least a quarter of the window old and
 both sets hold ``min_invocations``. Each set counts only invocations that
 pass the handler stage and whose outcome the pipeline caused:
 
-- no dry run, and no source of ``NO_RULE_SOURCES`` (chat, Assist, review
-  and wake-up, test): a wake-up always goes to the fallback;
+- no dry run, and no source of ``NO_RULE_SOURCES`` (chat, Assist, the
+  wake-up with the source ``review``, test, fork): a wake-up always goes
+  to the fallback;
+- the reviews of task-59 count in the failure rate and the fallback rate.
+  The mean cost leaves out the reviews that the agent cannot choose: the
+  review after a change of instructions and the manual review (source
+  ``system``). Such a review is expensive and comes at irregular times, so
+  one more or less in a set of about 30 invocations would cause a false
+  cost rollback. A schedule with ``review: true`` counts fully: the agent
+  chooses its cadence, so it cannot hide a broken handler or its cost;
 - no invocation that did not run (refused, busy, cancelled);
 - no invocation whose fallback reason is a spent budget, an unreachable
   provider, an unavailable runtime or an app stop or restart.
@@ -250,12 +258,21 @@ def _rates(rows: Iterable[sqlite3.Row]) -> Rates:
         return Rates(0, 0.0, 0.0, 0.0)
     failed = sum(_failed(r["handler_chain"]) for r in kept)
     fallback = sum(r["path"] in {"agent_turn", "fallback"} for r in kept)
-    cost = sum(int(r["cost_pusd"]) + _fork_cost(r["handler_chain"]) for r in kept)
-    return Rates(count, failed / count, fallback / count, cost / count / PUSD)
+    # The cost mean leaves out the reviews that the agent cannot choose
+    # (task-59): see the module text.
+    priced = [r for r in kept if not r["app_review"]]
+    cost = sum(int(r["cost_pusd"]) + _fork_cost(r["handler_chain"]) for r in priced)
+    mean = cost / len(priced) / PUSD if priced else 0.0
+    return Rates(count, failed / count, fallback / count, mean)
 
 
 _SELECT = (
-    "SELECT path, fallback_reason, handler_chain, cost_pusd, pipeline_version"
+    "SELECT path, fallback_reason, handler_chain, cost_pusd, pipeline_version,"
+    # A review that the app made for a reason that the agent cannot choose
+    # (task-59): a change of instructions or a manual review. Only the app
+    # makes the source ``system``.
+    " (source = 'system' AND json_extract(request, '$.data.review.reason')"
+    " IN ('instructions_changed', 'manual')) AS app_review"
     " FROM invocations"
     " WHERE agent_id = ? AND dry_run = 0"
     " AND status IN ('ok', 'fallback', 'error')"

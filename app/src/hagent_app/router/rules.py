@@ -111,6 +111,8 @@ class RuleOutcome:
     stop: bool = False
     # The invocation of a sub-agent handler run (task-51.5).
     invocation_id: str | None = None
+    # A fork handler answered (task-58): the fork still runs (task-59 L1).
+    forked: bool = False
 
 
 NO_RULE_MATCHED = RuleOutcome(answered=False, reason="no_rule_matched")

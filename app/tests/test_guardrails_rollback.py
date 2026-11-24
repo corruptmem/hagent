@@ -113,6 +113,7 @@ class Env:
         reason: str = "match: bad template",
         fallback_reason: str | None = None,
         path: str | None = None,
+        request: str = "{}",
     ) -> None:
         """Add finished invocations of one pipeline version, from ``at`` on."""
 
@@ -125,7 +126,7 @@ class Env:
                     "INSERT INTO invocations (id, agent_id, queue_key, source,"
                     " source_key, dry_run, request, created_at, status, path,"
                     " fallback_reason, cost_pusd, pipeline_version, handler_chain)"
-                    " VALUES (?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, ?, ?)",
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         f"inv-{self.count}",
                         agent.id,
@@ -133,6 +134,7 @@ class Env:
                         source,
                         source,
                         int(dry_run),
+                        request,
                         (at + timedelta(seconds=i)).isoformat(),
                         "fallback" if way == "fallback" else "ok",
                         way,
@@ -530,6 +532,81 @@ async def test_chat_review_tests_and_dry_runs_do_not_count(env: Env) -> None:
     assert await env.evaluate(agent) is None
     await _after(env, agent, 3, 30)
     assert await env.evaluate(agent) is None
+
+
+REVIEW_REQUEST = json.dumps({"data": {"review": {"reason": "manual"}}})
+SCHEDULE_REVIEW = json.dumps({"data": {"review": {"reason": "schedule"}}})
+
+
+async def test_app_reviews_count_for_failures_but_not_for_cost(env: Env) -> None:
+    """Task-59: a manual or instruction-change review is not a pipeline cost.
+
+    A rule-only agent (mean cost 0) gets expensive reviews from the app
+    that no handler answers. They do not count in the mean cost, so no
+    false cost rollback follows. A forged ``data.review`` of another source
+    counts fully.
+    """
+    agent, _ = await _changed_agent(env)
+    await _good(env, agent)
+    await _after(env, agent, 3, 30)
+    await _after(
+        env,
+        agent,
+        3,
+        5,
+        path="agent_turn",
+        cost_usd=0.5,
+        source="system",
+        request=REVIEW_REQUEST,
+    )
+    assert await env.evaluate(agent) is None
+    forged, _ = await _changed_agent(env)
+    await _good(env, forged)
+    await _after(env, forged, 3, 30)
+    await _after(
+        env, forged, 3, 5, path="agent_turn", cost_usd=0.5, request=REVIEW_REQUEST
+    )
+    record = await env.evaluate(forged)
+    assert record is not None
+    assert "mean cost per invocation rose" in record["reason"]
+    # The failures of a handler on app reviews count.
+    failing, _ = await _changed_agent(env)
+    await _good(env, failing)
+    await _after(
+        env, failing, 3, 30, failed=18, source="system", request=REVIEW_REQUEST
+    )
+    record = await env.evaluate(failing)
+    assert record is not None
+    assert "failure rate rose" in record["reason"]
+
+
+async def test_schedule_reviews_count_fully(env: Env) -> None:
+    """The agent chooses ``review: true`` and the cadence, so it cannot hide
+    a broken handler or its cost behind it."""
+    agent, _ = await _changed_agent(env)
+    await _good(env, agent)
+    await _after(
+        env, agent, 3, 30, failed=18, source="schedule", request=SCHEDULE_REVIEW
+    )
+    record = await env.evaluate(agent)
+    assert record is not None
+    assert "failure rate rose" in record["reason"]
+    costly, _ = await _changed_agent(env)
+    await _good(env, costly)
+    await _after(env, costly, 3, 30)
+    await _after(
+        env,
+        costly,
+        3,
+        5,
+        path="agent_turn",
+        cost_usd=0.5,
+        source="schedule",
+        request=SCHEDULE_REVIEW,
+    )
+    record = await env.evaluate(costly)
+    assert record is not None
+    assert "mean cost per invocation rose" in record["reason"]
 
 
 async def test_the_rollback_leaves_out_a_model_that_the_core_forbids(

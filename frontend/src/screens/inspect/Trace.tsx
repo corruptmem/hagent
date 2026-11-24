@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { requestReview, reviewWords } from "./reviewText";
 import { AskAdmin } from "../../components/AskAdmin";
 import { ExplainedHeader } from "../../components/Explain";
 import { Intro } from "../../components/helpText";
@@ -358,7 +359,8 @@ const SOURCE_WORDS: Record<string, string> = {
   chat: "chat message",
   schedule: "schedule",
   event: "event",
-  review: "review",
+  review: "wake-up",
+  system: "app",
   invoke: "automation",
   assist: "Assist",
 };
@@ -392,7 +394,10 @@ export function Trace({
       )}
       <div className="trace-head">
         <h2>
-          {agentName(inv.agent_id)}: {SOURCE_WORDS[inv.source] ?? inv.source}
+          {agentName(inv.agent_id)}:{" "}
+          {reviewWords(requestReview(inv.source, inv.request)) ??
+            SOURCE_WORDS[inv.source] ??
+            inv.source}
         </h2>
         <AskAdmin about={{ kind: "invocation", invocationId: inv.id }} />
       </div>

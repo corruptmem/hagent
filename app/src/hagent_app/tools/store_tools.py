@@ -709,7 +709,10 @@ class _ScheduleSpec(_SpecModel):
 class TimerScheduleSpec(_ScheduleSpec):
     """A timer: one invocation after ``delay_seconds``, or at ``at``.
 
-    ``review`` makes the invocation an extra review (design section 14).
+    ``review`` makes the invocation a review (design section 14): the
+    caller data gets ``review`` with the reason ``schedule``, and the
+    fallback gets the wake-up note. The source stays ``schedule``, so the
+    handlers see the invocation first (task-59).
     ``note`` and ``data`` go to the invocation as caller data.
     """
 
