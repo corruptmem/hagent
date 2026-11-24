@@ -1,3 +1,4 @@
+import { dayLabel } from "./inspect/format";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -18,7 +19,11 @@ function timelineItems(): HTMLElement[] {
   const list = screen.getByRole("list", { name: "Chat history" });
   return within(list)
     .getAllByRole("listitem")
-    .filter((row) => row.classList.contains("chat-row"))
+    .filter(
+      (row) =>
+        row.classList.contains("chat-row") &&
+        !row.classList.contains("chat-day-row"),
+    )
     .sort(
       (a, b) => Number(a.dataset.index ?? 0) - Number(b.dataset.index ?? 0),
     );
@@ -191,6 +196,37 @@ describe("Chat", () => {
     );
   });
 
+  it("shows a day line above the first entry of each day (task-56)", async () => {
+    chatApi({
+      messages: [
+        message({
+          invocation_id: "c".repeat(32),
+          text: "Second day",
+          reply: "Reply two",
+          created_at: "2026-11-21T12:00:00+00:00",
+          finished_at: "2026-11-21T12:00:05+00:00",
+        }),
+        message({
+          invocation_id: "d".repeat(32),
+          text: "First day",
+          reply: "Reply one",
+          created_at: "2026-11-19T12:00:00+00:00",
+          finished_at: "2026-11-19T12:00:05+00:00",
+        }),
+      ],
+    });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    expect(await screen.findByText("Reply two")).toBeInTheDocument();
+    const days = Array.from(document.querySelectorAll(".chat-day"));
+    expect(days.map((d) => d.textContent)).toEqual([
+      dayLabel("2026-11-19T12:00:00+00:00"),
+      dayLabel("2026-11-21T12:00:00+00:00"),
+    ]);
+    // A finished turn shows no status chip; only a screen reader reads it.
+    const done = screen.getAllByText("Done");
+    for (const el of done) expect(el).toHaveClass("visually-hidden");
+  });
+
   it("shows other sources collapsed and epoch markers in time order", async () => {
     const auto = "a".repeat(32);
     chatApi({
@@ -214,20 +250,26 @@ describe("Chat", () => {
     // Oldest first: the epoch marker, the automation, the chat message.
     expect(at(items, 0)).toHaveTextContent("Epoch 2 started");
     expect(at(items, 0)).toHaveTextContent("Compact now");
-    expect(at(items, 1)).toHaveTextContent("invoke");
+    expect(at(items, 1)).toHaveTextContent("Automation");
     expect(at(items, -1)).toHaveTextContent("Newest question");
     // The automation entry is one closed line: source, status, no reply.
     const autoEntry = at(items, 1);
     const details = autoEntry.querySelector("details");
     expect(details).not.toHaveAttribute("open");
-    expect(within(autoEntry).queryByText(/brightness/)).not.toBeInTheDocument();
+    // The line shows the start of the result; the full result opens below.
+    expect(
+      autoEntry.querySelectorAll(".chat-system-title")[0],
+    ).toHaveTextContent('Agent: {"brightness":40}');
+    expect(autoEntry.querySelector(".chat-system-body")).toBeNull();
     expect(within(autoEntry).getByText("Done")).toBeInTheDocument();
     expect(
       within(autoEntry).queryByRole("link", { name: "Trace" }),
     ).not.toBeInTheDocument();
     // It opens to its result, its cost and its trace link.
-    await userEvent.click(within(autoEntry).getByText("invoke"));
-    expect(within(autoEntry).getByText(/brightness/)).toBeVisible();
+    await userEvent.click(within(autoEntry).getByText("Automation"));
+    expect(autoEntry.querySelector(".chat-system-body")).toHaveTextContent(
+      /brightness/,
+    );
     expect(within(autoEntry).getByText("$0.0020")).toBeInTheDocument();
     expect(
       within(autoEntry).getByRole("link", { name: "Trace" }),

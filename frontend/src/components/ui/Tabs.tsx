@@ -45,3 +45,24 @@ export function Tabs({
     </nav>
   );
 }
+
+/**
+ * A group of tabs in a tab bar, with a small label above it (task-56).
+ * The label is also the accessible name of the group.
+ */
+export function TabGroup({
+  label,
+  children,
+}: {
+  label: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="tab-group" role="group" aria-label={label}>
+      <span className="tab-group-label" aria-hidden="true">
+        {label}
+      </span>
+      <div className="tab-group-tabs">{children}</div>
+    </div>
+  );
+}

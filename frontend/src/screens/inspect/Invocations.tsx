@@ -50,7 +50,7 @@ import {
   type RangeId,
 } from "./activity";
 import { AgentLink, AgentSelect, InvocationLink } from "./common";
-import { formatUsd } from "./format";
+import { formatTokens, formatUsd } from "./format";
 import { InvocationSummary } from "./InvocationSummary";
 import { useScopedAgent } from "./scope";
 import { Trace } from "./Trace";
@@ -256,13 +256,21 @@ function ChipGroup({
   );
 }
 
+/** The words of each path in a row (task-56). */
+const PATH_WORDS: Record<string, string> = {
+  agent_turn: "Agent turn",
+  fallback: "Fallback",
+  rule: "Rule",
+};
+
 function pathText(inv: InvocationListItem, ruleName: string | null): string {
-  if (inv.path === "rule") return ruleName ? `rule: ${ruleName}` : "rule";
-  return inv.path ?? "–";
+  if (inv.path === "rule") return ruleName ? `Rule: ${ruleName}` : "Rule";
+  if (!inv.path) return "–";
+  return PATH_WORDS[inv.path] ?? inv.path.replace(/_/g, " ");
 }
 
 function tokenText(inv: InvocationListItem): string {
-  return `${String(inv.uncached_input_tokens)} in · ${String(inv.cache_read_tokens)} cached · ${String(inv.output_tokens)} out`;
+  return `${formatTokens(inv.uncached_input_tokens)} in · ${formatTokens(inv.cache_read_tokens)} cached · ${formatTokens(inv.output_tokens)} out`;
 }
 
 /**
@@ -672,14 +680,14 @@ export function Invocations({
                     {inv.error_code ? (
                       <span className="activity-code">{inv.error_code}</span>
                     ) : null}
-                    <span className="activity-num" title="Duration">
+                    <span className="activity-num duration" title="Duration">
                       {formatDuration(inv.started_at, inv.finished_at)}
                     </span>
-                    <span className="activity-num" title="Cost">
+                    <span className="activity-num cost" title="Cost">
                       {formatUsd(inv.cost_usd)}
                     </span>
                     {showTokens ? (
-                      <span className="activity-num" title="Tokens">
+                      <span className="activity-num tokens" title="Tokens">
                         {tokenText(inv)}
                       </span>
                     ) : null}

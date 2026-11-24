@@ -16,7 +16,8 @@ import {
   RuleScript,
 } from "./common";
 import { TraceCost } from "./TraceCost";
-import { formatUsd, useAgentNames, when } from "./format";
+import { clockTime, formatUsd, useAgentNames, when } from "./format";
+import { formatDuration } from "./activity";
 import {
   Card,
   CodeBlock,
@@ -351,6 +352,22 @@ function TurnView({
 }
 
 /** The full trace of one invocation (design section 7.2). */
+/** The words of each source and path in the trace header (task-56). */
+const SOURCE_WORDS: Record<string, string> = {
+  chat: "chat message",
+  schedule: "schedule",
+  event: "event",
+  review: "review",
+  invoke: "automation",
+  assist: "Assist",
+};
+
+const PATH_WORDS: Record<string, string> = {
+  agent_turn: "agent turn",
+  rule: "rule",
+  fallback: "fallback",
+};
+
 export function Trace({
   invocationId,
   compact = false,
@@ -372,17 +389,43 @@ export function Trace({
           <InspectListLink tab="invocations">All invocations</InspectListLink>
         </p>
       )}
-      <h2>
-        {agentName(inv.agent_id)} · {inv.source} · {inv.path ?? "not run"} ·{" "}
-        {inv.status}
-      </h2>
-      <div className="actions">
+      <div className="trace-head">
+        <h2>
+          {agentName(inv.agent_id)}: {SOURCE_WORDS[inv.source] ?? inv.source}
+        </h2>
         <AskAdmin about={{ kind: "invocation", invocationId: inv.id }} />
       </div>
       {compact ? null : <Intro id="trace" />}
+      <dl className="figures compact" aria-label="Invocation">
+        <div>
+          <dt>Status</dt>
+          <dd>
+            <StatusChip tone={statusTone(inv.status)}>{inv.status}</StatusChip>
+          </dd>
+        </div>
+        <div>
+          <dt>Answered by</dt>
+          <dd>{inv.path ? (PATH_WORDS[inv.path] ?? inv.path) : "not run"}</dd>
+        </div>
+        <div>
+          <dt>Started</dt>
+          <dd title={when(inv.created_at)}>{clockTime(inv.created_at)}</dd>
+        </div>
+        <div>
+          <dt>Duration</dt>
+          <dd>{formatDuration(inv.started_at, inv.finished_at)}</dd>
+        </div>
+        <div>
+          <dt>Cost</dt>
+          <dd>{formatUsd(inv.cost_usd)}</dd>
+        </div>
+        <div>
+          <dt>Definition version</dt>
+          <dd>{inv.agent_version ?? "–"}</dd>
+        </div>
+      </dl>
       <p className="muted">
         Created {when(inv.created_at)}, finished {when(inv.finished_at)}.
-        Definition version {inv.agent_version ?? "–"}.
       </p>
       {inv.error ? <p className="error">{inv.error}</p> : null}
       <Card title="Inputs">

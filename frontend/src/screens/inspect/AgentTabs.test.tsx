@@ -202,24 +202,47 @@ describe("inspect tabs on the agent view", () => {
     expect(hasAgentFilter(api.calls, "/api/inspect/schedules")).toBe(true);
   });
 
-  it("shows all thirteen tabs, each with its own URL", async () => {
+  it("shows all thirteen tabs in four groups, each with its own URL", async () => {
     fakeApi(inspectReply);
     renderApp(`/agents/${AGENT_ID}`);
     const tabs = await screen.findByRole("navigation", { name: "Agent" });
-    const hrefs = within(tabs)
-      .getAllByRole("link")
-      .map((a) => a.getAttribute("href"));
-    expect(hrefs).toEqual([
-      `/agents/${AGENT_ID}`,
-      ...[
-        "versions",
-        "pipeline",
-        "test",
-        "chat",
-        "workspace",
-        ...TABS.map((t) => t.tab),
-      ].map((t) => `/agents/${AGENT_ID}/${t}`),
+    const groups = within(tabs)
+      .getAllByRole("group")
+      .map((g) => [
+        g.getAttribute("aria-label"),
+        within(g)
+          .getAllByRole("link")
+          .map((a) => a.getAttribute("href")),
+      ]);
+    const at = (t: string) => `/agents/${AGENT_ID}${t ? `/${t}` : ""}`;
+    expect(groups).toEqual([
+      ["Talk", ["chat", "workspace"].map(at)],
+      ["Activity", ["invocations", "approvals", "changes", "cost"].map(at)],
+      ["Automation", ["pipeline", "rules", "schedules"].map(at)],
+      ["Setup", ["", "versions", "permissions", "test"].map(at)],
     ]);
+    // Every inspect tab is one of them.
+    for (const { tab } of TABS) {
+      expect(
+        within(tabs)
+          .getAllByRole("link")
+          .map((a) => a.getAttribute("href")),
+      ).toContain(at(tab));
+    }
+  });
+
+  it("shows the location: agent list, agent and tab", async () => {
+    fakeApi(inspectReply);
+    renderApp(`/agents/${AGENT_ID}/cost`);
+    const place = await screen.findByRole("navigation", { name: "Location" });
+    expect(within(place).getByRole("link", { name: "Agents" })).toHaveAttribute(
+      "href",
+      "/agents",
+    );
+    expect(within(place).getByText("Cost")).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
   });
 
   it("keeps the agent context from a trace and back to the tab", async () => {

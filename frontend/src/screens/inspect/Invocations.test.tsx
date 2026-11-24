@@ -100,7 +100,7 @@ describe("invocation activity log", () => {
     const first = rows(list)[0];
     if (!first) throw new Error("no row");
     // Row 1 is a rule answer: the rule name comes from the rule routes.
-    expect(await within(first).findByText("rule: warm room")).toBeVisible();
+    expect(await within(first).findByText("Rule: warm room")).toBeVisible();
     expect(within(first).getByText("schedule")).toBeInTheDocument();
     expect(within(first).getByText("ok")).toBeInTheDocument();
     expect(within(first).getByText("1.5 s")).toBeInTheDocument();
@@ -114,7 +114,7 @@ describe("invocation activity log", () => {
     ).toHaveAttribute("href", `/agents/${AGENT_ID}/invocations`);
     const second = rows(list)[1];
     if (!second) throw new Error("no row");
-    expect(within(second).getByText("agent_turn")).toBeInTheDocument();
+    expect(within(second).getByText("Agent turn")).toBeInTheDocument();
     expect(within(second).getByText("$0.0020")).toBeInTheDocument();
     const link = within(first).getAllByRole("link")[0];
     expect(link).toHaveAttribute(

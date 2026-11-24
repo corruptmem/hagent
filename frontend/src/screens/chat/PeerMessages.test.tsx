@@ -84,7 +84,8 @@ describe("peer messages in the timeline", () => {
     expect(
       screen.getByText("From Occupancy: Room 2 is empty."),
     ).toBeInTheDocument();
-    expect(screen.getByText("peer")).toBeInTheDocument();
+    // The source shows as a word (task-56).
+    expect(screen.getByText("Peer")).toBeInTheDocument();
   });
 
   it("shows each sent message below the row, also a refused one", () => {

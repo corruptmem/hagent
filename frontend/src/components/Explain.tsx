@@ -107,12 +107,14 @@ export function Explain({ term }: { term: TermId }) {
 export function ExplainedHeader({
   label,
   term,
+  className,
 }: {
   label: string;
   term: TermId;
+  className?: string;
 }) {
   return (
-    <th aria-label={label}>
+    <th aria-label={label} className={className}>
       {label}
       <Explain term={term} />
     </th>

@@ -29,14 +29,16 @@ export function Chat({
   const off = agent.data ? !agent.data.enabled : false;
   return (
     <div className="chat">
-      <Intro id="chat" />
+      <div className="chat-head">
+        <Intro id="chat" />
+        <ChatActions agentId={agentId} disabled={off} />
+      </div>
       {off ? (
         <p className="warning-box" role="status">
           The agent is turned off. Turn it on to chat, run a review or compact
           its history.
         </p>
       ) : null}
-      <ChatActions agentId={agentId} disabled={off} />
       <Thread
         key={`${agentId}:${about ?? ""}`}
         agentId={agentId}
@@ -70,9 +72,12 @@ function ChatActions({
   });
   return (
     <div className="chat-actions" role="group" aria-label="Agent actions">
-      <div className="toolbar">
+      <div className="chat-actions-row">
         <button
           type="button"
+          className="small"
+          title={NOTES.chatActions}
+          aria-describedby="chat-actions-help"
           disabled={disabled || review.isPending}
           aria-busy={review.isPending}
           onClick={() => {
@@ -112,6 +117,9 @@ function ChatActions({
         ) : (
           <button
             type="button"
+            className="small"
+            title={NOTES.chatActions}
+            aria-describedby="chat-actions-help"
             disabled={disabled}
             onClick={() => {
               setConfirm(true);
@@ -121,7 +129,9 @@ function ChatActions({
           </button>
         )}
       </div>
-      <p className="help">{NOTES.chatActions}</p>
+      <p className="visually-hidden" id="chat-actions-help">
+        {NOTES.chatActions}
+      </p>
       <ErrorMessage error={review.error} />
       <ErrorMessage error={compact.error} />
       {review.data ? (

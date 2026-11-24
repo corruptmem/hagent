@@ -1,23 +1,12 @@
 import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, Outlet, useParams } from "@tanstack/react-router";
+import { Link, Outlet, useLocation, useParams } from "@tanstack/react-router";
 import { agentQuery } from "../api/queries";
 import { AskAdmin } from "../components/AskAdmin";
-import { PageHeader, StatusChip, Tabs } from "../components/ui";
+import { PageHeader, StatusChip, TabGroup, Tabs } from "../components/ui";
 import { ADMIN, NOTES } from "../help";
 import { useChangeEvents } from "../events";
+import { AGENT_TAB_GROUPS, agentTabOf } from "./agentTabs";
 import { InspectAgentScope } from "./inspect/common";
-import type { InspectTab } from "./inspect/scope";
-
-/** The inspect tabs of the agent view, in the order of the inspect area. */
-const AGENT_INSPECT_TABS: [InspectTab, string][] = [
-  ["invocations", "Invocations"],
-  ["rules", "Rules"],
-  ["schedules", "Schedules"],
-  ["permissions", "Permissions"],
-  ["changes", "Changes to HA"],
-  ["cost", "Cost"],
-  ["approvals", "Approvals"],
-];
 
 /** The page frame: navigation and the change-event status. */
 export function Shell() {
@@ -73,26 +62,43 @@ function RefreshButton() {
       type="button"
       className="refresh"
       title={NOTES.refresh}
+      aria-label={fetching ? "Loading" : "Refresh"}
       disabled={fetching}
       onClick={() => {
         void queryClient.invalidateQueries();
       }}
     >
-      {fetching ? "Loading" : "Refresh"}
+      <span aria-hidden="true">↻</span>
+      <span className="refresh-label">{fetching ? "Loading" : "Refresh"}</span>
     </button>
   );
 }
 
-/** The frame of one agent, with its tabs. */
+/** The frame of one agent, with its location and its tabs. */
 export function AgentShell() {
   const { agentId } = useParams({ from: "/agents/$agentId" });
   const agent = useQuery(agentQuery(agentId));
+  const pathname = useLocation({ select: (l) => l.pathname });
+  const place = agentTabOf(pathname, agentId);
+  const name = agent.data?.name ?? "Agent";
+  const chat = place?.label === "Chat";
   return (
-    <section>
+    <section className={chat ? "agent-view agent-view-chat" : "agent-view"}>
+      <nav className="breadcrumb" aria-label="Location">
+        <Link to="/agents">Agents</Link>
+        <span aria-hidden="true">›</span>
+        <span>{name}</span>
+        {place ? (
+          <>
+            <span aria-hidden="true">›</span>
+            <span aria-current="page">{place.label}</span>
+          </>
+        ) : null}
+      </nav>
       <PageHeader
         title={
           <>
-            {agent.data?.name ?? "Agent"}{" "}
+            {name}{" "}
             {agent.data && !agent.data.enabled ? (
               <StatusChip>off</StatusChip>
             ) : null}
@@ -107,58 +113,20 @@ export function AgentShell() {
         <AskAdmin about={{ kind: "agent", agentId }} />
       </PageHeader>
       <Tabs label="Agent">
-        <Link
-          to="/agents/$agentId"
-          params={{ agentId }}
-          activeOptions={{ exact: true }}
-          activeProps={{ className: "active" }}
-        >
-          Definition
-        </Link>
-        <Link
-          to="/agents/$agentId/versions"
-          params={{ agentId }}
-          activeProps={{ className: "active" }}
-        >
-          Versions
-        </Link>
-        <Link
-          to="/agents/$agentId/pipeline"
-          params={{ agentId }}
-          activeProps={{ className: "active" }}
-        >
-          Pipeline
-        </Link>
-        <Link
-          to="/agents/$agentId/test"
-          params={{ agentId }}
-          activeProps={{ className: "active" }}
-        >
-          Test
-        </Link>
-        <Link
-          to="/agents/$agentId/chat"
-          params={{ agentId }}
-          activeProps={{ className: "active" }}
-        >
-          Chat
-        </Link>
-        <Link
-          to="/agents/$agentId/workspace"
-          params={{ agentId }}
-          activeProps={{ className: "active" }}
-        >
-          Workspace
-        </Link>
-        {AGENT_INSPECT_TABS.map(([tab, label]) => (
-          <Link
-            key={tab}
-            to={`/agents/$agentId/${tab}`}
-            params={{ agentId }}
-            activeProps={{ className: "active" }}
-          >
-            {label}
-          </Link>
+        {AGENT_TAB_GROUPS.map((group) => (
+          <TabGroup key={group.label} label={group.label}>
+            {group.tabs.map(([path, label]) => (
+              <Link
+                key={path}
+                to={path ? `/agents/$agentId/${path}` : "/agents/$agentId"}
+                params={{ agentId }}
+                activeOptions={{ exact: !path }}
+                activeProps={{ className: "active" }}
+              >
+                {label}
+              </Link>
+            ))}
+          </TabGroup>
         ))}
       </Tabs>
       <InspectAgentScope agentId={agentId}>

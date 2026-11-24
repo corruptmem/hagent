@@ -24,7 +24,7 @@ import {
   RuleScript,
 } from "./common";
 import { useAgentFilter, useOpenList } from "./scope";
-import { formatRate, formatUsd, when } from "./format";
+import { ago, formatRate, formatUsd, when } from "./format";
 import {
   Dialog,
   EmptyState,
@@ -120,7 +120,11 @@ export function Rules() {
                         ? ` (latest ${String(r.latest_version)})`
                         : ""}
                     </td>
-                    <td>{when(r.updated_at)}</td>
+                    <td>
+                      <time dateTime={r.updated_at} title={when(r.updated_at)}>
+                        {ago(r.updated_at)}
+                      </time>
+                    </td>
                   </tr>
                 ))}
               </tbody>
