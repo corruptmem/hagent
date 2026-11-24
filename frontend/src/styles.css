@@ -2801,3 +2801,324 @@ button.refresh {
     justify-content: center;
   }
 }
+
+/* Numbers line up in columns. */
+.num,
+td.num,
+th.num {
+  font-variant-numeric: tabular-nums;
+}
+
+td.num,
+th.num {
+  text-align: right;
+}
+
+a.agent-name {
+  font-weight: var(--hg-font-weight-medium);
+}
+
+/* A table with the "cards" class shows each row as a card at phone width.
+ * Each cell shows its column name from data-label. */
+@media (max-width: 720px) {
+  table.data.cards thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+
+  table.data.cards,
+  table.data.cards tbody,
+  table.data.cards tr,
+  table.data.cards td {
+    display: block;
+    width: 100%;
+  }
+
+  table.data.cards tr {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: var(--hg-space-1) var(--hg-space-3);
+    padding: var(--hg-space-3);
+    border-bottom: 1px solid var(--hg-color-divider);
+  }
+
+  table.data.cards td {
+    padding: 0;
+    border: none;
+  }
+
+  table.data.cards td[data-label]:not(.col-name, .col-enabled)::before {
+    margin-right: var(--hg-space-2);
+    color: var(--hg-color-text-muted);
+    font-size: var(--hg-font-size-s);
+    content: attr(data-label);
+  }
+
+  table.data.cards td.col-name {
+    grid-column: 1;
+  }
+
+  table.data.cards td.col-enabled {
+    grid-row: 1;
+    grid-column: 2;
+    width: auto;
+  }
+
+  table.data.cards td:not(.col-name, .col-enabled) {
+    grid-column: 1 / -1;
+  }
+}
+
+/* Invocation rows (task-56): fixed column widths, so that the values
+ * line up from row to row. Numbers align right. */
+.activity-line > a:first-child {
+  flex: 0 0 6.5em;
+  font-variant-numeric: tabular-nums;
+}
+
+.activity-line > .activity-agent {
+  flex: 0 1 9em;
+}
+
+.activity-line > .activity-source {
+  flex: 0 1 5.5em;
+}
+
+.activity-line > .path-badge {
+  flex: 0 0 13em;
+  max-width: 13em;
+}
+
+.activity-line > .chip {
+  flex: 0 0 auto;
+  min-width: 4.5em;
+  text-align: center;
+}
+
+.activity-num.duration {
+  flex: 0 0 5em;
+  margin-left: auto;
+  text-align: right;
+}
+
+.activity-num.cost {
+  flex: 0 0 5.5em;
+  text-align: right;
+}
+
+.activity-num.tokens {
+  flex: 0 1 16em;
+  overflow: hidden;
+  text-align: right;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 720px) {
+  .activity-line > .path-badge {
+    flex: 0 1 9em;
+    max-width: 9em;
+  }
+
+  .activity-line > a:first-child {
+    flex-basis: auto;
+  }
+}
+
+/* Key figures as tiles (task-56). */
+dl.figures {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: var(--hg-space-3);
+  margin: 0 0 var(--hg-space-4);
+}
+
+dl.figures > div {
+  padding: var(--hg-space-3) var(--hg-space-4);
+  border: var(--hg-card-border);
+  border-radius: var(--hg-radius-card);
+  background: var(--hg-color-surface);
+}
+
+dl.figures dt {
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+}
+
+dl.figures dd {
+  display: flex;
+  flex-direction: column;
+  margin: var(--hg-space-1) 0 0;
+  font-size: var(--hg-font-size-xl);
+  font-variant-numeric: tabular-nums;
+}
+
+dl.figures dd small {
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+}
+
+/* The day chart of the cost screen. */
+.day-chart {
+  margin: 0 0 var(--hg-space-4);
+  padding: var(--hg-space-3) var(--hg-space-4);
+  border: var(--hg-card-border);
+  border-radius: var(--hg-radius-card);
+  background: var(--hg-color-surface);
+}
+
+.day-chart-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 96px;
+}
+
+.day-chart-bar {
+  display: flex;
+  flex: 1;
+  align-items: flex-end;
+  height: 100%;
+}
+
+.day-chart-bar > span {
+  width: 100%;
+  min-height: 1px;
+  border-radius: 2px 2px 0 0;
+  background: var(--hg-color-primary);
+}
+
+.day-chart figcaption {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--hg-space-2);
+  margin-top: var(--hg-space-1);
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+}
+
+/* The share of the total cost: a small bar and a percentage. */
+td.share {
+  white-space: nowrap;
+}
+
+.share-bar {
+  display: inline-block;
+  width: 64px;
+  height: 6px;
+  margin-right: var(--hg-space-2);
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--hg-color-neutral-tint);
+  vertical-align: middle;
+}
+
+.share-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--hg-color-primary);
+}
+
+.cost-table td:first-child {
+  white-space: nowrap;
+}
+
+details.cost-more > summary {
+  margin-top: var(--hg-space-4);
+  font-size: var(--hg-font-size-l);
+}
+
+table.data td.num,
+table.data th.num {
+  text-align: right;
+}
+
+@media (max-width: 720px) {
+  table.data.cards tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--hg-space-1) var(--hg-space-4);
+  }
+
+  table.data.cards td {
+    width: auto;
+  }
+
+  table.data.cards td.col-name {
+    flex: 1 1 calc(100% - 80px);
+  }
+
+  table.data.cards td.col-enabled {
+    flex: none;
+  }
+
+  table.data.cards td:not(.col-name, .col-enabled) {
+    flex: none;
+  }
+
+  table.data.cards td.col-actions {
+    flex-basis: 100%;
+    margin-top: var(--hg-space-1);
+  }
+}
+
+/* A visually hidden label in a wide table must not escape the scroll
+ * box: it is absolute, so the box needs a position (task-56). */
+.table-wrap,
+.scroll-x {
+  position: relative;
+}
+
+/* A closed section with secondary settings. */
+details.section-details {
+  margin: var(--hg-space-5) 0 0;
+  padding: var(--hg-space-2) var(--hg-space-4);
+  border: var(--hg-card-border);
+  border-radius: var(--hg-radius-card);
+  background: var(--hg-color-surface);
+}
+
+details.section-details > summary {
+  font-size: var(--hg-font-size-l);
+}
+
+details.section-details[open] > summary {
+  margin-bottom: var(--hg-space-3);
+}
+
+.trace-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hg-space-2) var(--hg-space-4);
+  margin-bottom: var(--hg-space-3);
+}
+
+.trace-head h2 {
+  margin: 0;
+}
+
+dl.figures.compact {
+  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+  gap: var(--hg-space-2);
+  margin-bottom: var(--hg-space-2);
+}
+
+dl.figures.compact > div {
+  padding: var(--hg-space-2) var(--hg-space-3);
+}
+
+dl.figures.compact dd {
+  font-size: var(--hg-font-size-l);
+}
+
+/* Token cells of the provider call table: the formula on one small line. */
+td.token-cell .formula {
+  font-size: var(--hg-font-size-s);
+  white-space: nowrap;
+}

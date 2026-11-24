@@ -61,6 +61,22 @@ function useHandlerNames(pipeline: PipelineData | undefined): NameOf {
   return (id) => names.get(id) ?? id.slice(0, 8);
 }
 
+/**
+ * A version reason with each handler ID replaced by the handler name
+ * (task-56). The full reason stays in the title.
+ */
+function ReasonText({
+  reason,
+  nameOf,
+}: {
+  reason: string | null | undefined;
+  nameOf: NameOf;
+}) {
+  if (!reason) return <>–</>;
+  const named = reason.replace(/\b[0-9a-f]{32}\b/g, (id) => `"${nameOf(id)}"`);
+  return <span title={named === reason ? undefined : reason}>{named}</span>;
+}
+
 /** The author of a version: `agent:<ID>` names another agent. */
 function AuthorText({ author }: { author: string | null }) {
   const agentName = useAgentNames();
@@ -495,7 +511,9 @@ function History({
                 <td>
                   <AuthorText author={v.author} />
                 </td>
-                <td className="pipeline-reason">{v.reason}</td>
+                <td className="pipeline-reason">
+                  <ReasonText reason={v.reason} nameOf={nameOf} />
+                </td>
                 <td>{v.handlers}</td>
                 <td className="actions">
                   <button
@@ -671,7 +689,9 @@ export function Pipeline({ agentId }: { agentId: string }) {
                   <AuthorText author={data.author} />, {when(data.created_at)}
                 </dd>
                 <dt>Reason</dt>
-                <dd className="pipeline-reason">{data.reason ?? "–"}</dd>
+                <dd className="pipeline-reason">
+                  <ReasonText reason={data.reason} nameOf={nameOf} />
+                </dd>
                 <dt>Decision model</dt>
                 <dd>{modelText(data.config.settings.decision_model)}</dd>
               </dl>

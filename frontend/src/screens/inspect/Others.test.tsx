@@ -103,8 +103,8 @@ describe("cost", () => {
         : undefined,
     );
     renderApp("/inspect/cost");
-    expect(await screen.findByText(/^Total since/)).toHaveTextContent(
-      "555 reasoning tokens of 900 output tokens",
+    expect(await screen.findByLabelText("Totals")).toHaveTextContent(
+      "Output tokens900555 reasoning",
     );
     const cases: [string, string, string][] = [
       ["Cost by agent", "901", "601"],
@@ -164,10 +164,10 @@ describe("cost", () => {
         : undefined,
     );
     renderApp("/inspect/cost");
-    expect(await screen.findByText(/^Total since/)).toHaveTextContent("$0.88");
-    expect(
-      screen.getByText(/200 cached input tokens of 300/),
-    ).toBeInTheDocument();
+    const figures = await screen.findByLabelText("Totals");
+    expect(figures).toHaveTextContent("Total since 2026-10-17$0.88");
+    // 200 of 300 input tokens came from the cache.
+    expect(figures).toHaveTextContent("30067% from the cache");
     const byAgent = screen.getByRole("table", { name: "Cost by agent" });
     expect(within(byAgent).getByText("Test agent")).toBeInTheDocument();
     expect(within(byAgent).getByText("No agent")).toBeInTheDocument();
@@ -178,16 +178,16 @@ describe("cost", () => {
       name: "Cost by day and agent",
     });
     expect(byDayAgent).toHaveTextContent("2026-11-15 · Test agent");
-    expect(within(byDayAgent).getByText("1234")).toBeInTheDocument();
+    expect(within(byDayAgent).getByText("1,234")).toBeInTheDocument();
     expect(
       within(byDayAgent).getByRole("columnheader", { name: "Uncached input" }),
     ).toBeInTheDocument();
     const byPurpose = screen.getByRole("table", { name: "Cost by purpose" });
-    expect(within(byPurpose).getByText("summary")).toBeInTheDocument();
+    expect(within(byPurpose).getByText("Epoch summary")).toBeInTheDocument();
     expect(within(byPurpose).getByText("unknown")).toBeInTheDocument();
     const byPath = screen.getByRole("table", { name: "Cost by path" });
-    expect(within(byPath).getByText("embedding")).toBeInTheDocument();
-    expect(within(byPath).getByText("rule")).toBeInTheDocument();
+    expect(within(byPath).getByText("Embedding")).toBeInTheDocument();
+    expect(within(byPath).getByText("Rule")).toBeInTheDocument();
     await userEvent.selectOptions(screen.getByLabelText("Days"), "7");
     await waitFor(() => {
       expect(api.calls.some((c) => c.path === "/api/inspect/cost?days=7")).toBe(

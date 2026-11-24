@@ -8,7 +8,7 @@ import type {
   Trace,
 } from "../../api/types";
 import { Card, LazyDetails, TableWrap } from "../../components/ui";
-import { formatPerMillion, formatRate, formatUsd } from "./format";
+import { formatCount, formatPerMillion, formatRate, formatUsd } from "./format";
 
 /** The token types in display order, with their token field. */
 const TYPES: { type: TokenType; label: string; field: keyof BilledTokens }[] = [
@@ -108,13 +108,13 @@ function TypeCell({
   reasoning?: number | undefined;
 }) {
   return (
-    <td>
-      {tokens}
+    <td className="num token-cell">
+      {formatCount(tokens)}
       {reasoning ? (
         <span className="muted"> ({reasoning} reasoning)</span>
       ) : null}
       {rates && costs ? (
-        <div className="muted">
+        <div className="muted formula">
           × {formatPerMillion(rates[type])} = {formatUsd(costs[type])}
         </div>
       ) : null}

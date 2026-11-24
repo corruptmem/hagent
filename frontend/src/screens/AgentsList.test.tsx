@@ -15,7 +15,8 @@ describe("agents list", () => {
     );
     renderApp("/agents");
     const link = await screen.findByRole("link", { name: "Test agent" });
-    expect(link).toHaveAttribute("href", `/agents/${AGENT_ID}`);
+    // The name opens the chat of the agent (task-56).
+    expect(link).toHaveAttribute("href", `/agents/${AGENT_ID}/chat`);
     await userEvent.click(screen.getByLabelText("Enabled: Test agent"));
     await waitFor(() => {
       expect(api.calls).toContainEqual({
@@ -113,7 +114,7 @@ describe("agents list", () => {
       name: SUB_AGENTS.treeLabel("Test agent"),
     });
     const child = within(tree).getByRole("link", { name: "Helper" });
-    expect(child).toHaveAttribute("href", `/agents/${childId}`);
+    expect(child).toHaveAttribute("href", `/agents/${childId}/chat`);
     expect(within(tree).getAllByText(SUB_AGENTS.mark)).toHaveLength(2);
     expect(within(tree).getByText(SUB_AGENTS.off)).toBeInTheDocument();
     const nested = within(tree).getByRole("list", {
@@ -121,7 +122,7 @@ describe("agents list", () => {
     });
     expect(
       within(nested).getByRole("link", { name: "Deep helper" }),
-    ).toHaveAttribute("href", `/agents/${grandchildId}`);
+    ).toHaveAttribute("href", `/agents/${grandchildId}/chat`);
     // Sub-agents have no row of their own: one switch, for the parent.
     expect(screen.getAllByRole("checkbox")).toHaveLength(1);
   });

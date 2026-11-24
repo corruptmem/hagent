@@ -4,7 +4,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { useCallback, useRef, useState } from "react";
 import { ApiError, api } from "../../api/client";
 import {
@@ -74,6 +74,11 @@ export function StoreView({
 
   return (
     <section>
+      <nav className="breadcrumb" aria-label="Location">
+        <Link to="/knowledge">Knowledge</Link>
+        <span aria-hidden="true">›</span>
+        <span aria-current="page">{data.name}</span>
+      </nav>
       <PageHeader
         title={
           <>
@@ -88,11 +93,16 @@ export function StoreView({
           {ADMIN.builtinStore}
         </p>
       ) : null}
-      <StoreSettings key={data.updated_at} store={data} />
-      <h2>Attached to</h2>
-      <AttachedAgents store={data} />
       <h2>Items</h2>
       <StoreItems store={data} path={path} file={file} onOpen={onOpen} />
+      {/* The settings come after the items: a person opens a store to
+          read its items (task-56). */}
+      <details className="section-details">
+        <summary>Store settings and attached agents</summary>
+        <StoreSettings key={data.updated_at} store={data} />
+        <h2>Attached to</h2>
+        <AttachedAgents store={data} />
+      </details>
     </section>
   );
 }

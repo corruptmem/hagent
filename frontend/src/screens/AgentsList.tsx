@@ -12,7 +12,8 @@ import {
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { ApiError, api } from "../api/client";
-import { agentsQuery, keys } from "../api/queries";
+import { agentsQuery, costQuery, keys } from "../api/queries";
+import { ago, formatCount, formatUsd, when } from "./inspect/format";
 import type { AgentSummary, DeleteChoice } from "../api/types";
 import { ErrorMessage } from "../components/ErrorMessage";
 import { findAdmin } from "../components/about";
@@ -73,7 +74,11 @@ function SubAgentTree({
     <ul className="agent-tree" aria-label={SUB_AGENTS.treeLabel(agent.name)}>
       {list.map((child) => (
         <li key={child.id}>
-          <Link to="/agents/$agentId" params={{ agentId: child.id }}>
+          <Link
+            to="/agents/$agentId/chat"
+            params={{ agentId: child.id }}
+            search={{}}
+          >
             {child.name}
           </Link>{" "}
           <StatusChip tone="info" title={SUB_AGENTS.title}>
@@ -152,6 +157,15 @@ export function AgentsList() {
   });
 
   const children = useMemo(() => childrenOf(agents.data ?? []), [agents.data]);
+  // The cost of each agent today (task-56). The list works without it.
+  const cost = useQuery(costQuery(1, ""));
+  const today = useMemo(
+    () =>
+      new Map(
+        (cost.data?.by_agent ?? []).map((row) => [row.agent_id ?? "", row]),
+      ),
+    [cost.data],
+  );
   const topLevel = useMemo(() => {
     const ids = new Set((agents.data ?? []).map((a) => a.id));
     return (agents.data ?? []).filter(
@@ -169,8 +183,10 @@ export function AgentsList() {
           cell: (info) => (
             <>
               <Link
-                to="/agents/$agentId"
+                to="/agents/$agentId/chat"
                 params={{ agentId: info.row.original.id }}
+                search={{}}
+                className="agent-name"
               >
                 {info.getValue()}
               </Link>
@@ -210,11 +226,33 @@ export function AgentsList() {
             </label>
           ),
         }),
+        column.display({
+          id: "today",
+          header: "Cost today",
+          cell: (info) => {
+            const row = today.get(info.row.original.id);
+            return (
+              <span className="num">
+                {row ? formatUsd(row.cost_usd) : "$0"}
+                {row ? (
+                  <span className="muted">
+                    {" "}
+                    · {formatCount(row.calls)} calls
+                  </span>
+                ) : null}
+              </span>
+            );
+          },
+        }),
         column.accessor("version", { header: "Version", sortFn: "basic" }),
         column.accessor("updated_at", {
           header: "Changed",
           sortFn: "alphanumeric",
-          cell: (info) => new Date(info.getValue()).toLocaleString(),
+          cell: (info) => (
+            <time dateTime={info.getValue()} title={when(info.getValue())}>
+              {ago(info.getValue())}
+            </time>
+          ),
         }),
         column.display({
           id: "actions",
@@ -223,6 +261,7 @@ export function AgentsList() {
             <span className="actions">
               <button
                 type="button"
+                className="small"
                 onClick={() => {
                   copy(info.row.original);
                 }}
@@ -231,7 +270,7 @@ export function AgentsList() {
               </button>
               <button
                 type="button"
-                className="danger"
+                className="small danger"
                 onClick={() => {
                   setActionError(null);
                   setDeleting(info.row.original);
@@ -243,7 +282,7 @@ export function AgentsList() {
           ),
         }),
       ]),
-    [toggle, copy, children],
+    [toggle, copy, children, today],
   );
 
   const table = useTable({
@@ -341,7 +380,7 @@ export function AgentsList() {
         <EmptyState>No agents yet.</EmptyState>
       ) : (
         <TableWrap>
-          <table className="data">
+          <table className="data cards" aria-label="Agents">
             <thead>
               {table.getHeaderGroups().map((group) => (
                 <tr key={group.id}>
@@ -368,7 +407,15 @@ export function AgentsList() {
               {table.getRowModel().rows.map((row) => (
                 <tr key={row.id}>
                   {row.getAllCells().map((cell) => (
-                    <td key={cell.id}>
+                    <td
+                      key={cell.id}
+                      className={`col-${cell.column.id}`}
+                      data-label={
+                        typeof cell.column.columnDef.header === "string"
+                          ? cell.column.columnDef.header
+                          : undefined
+                      }
+                    >
                       <table.FlexRender cell={cell} />
                     </td>
                   ))}

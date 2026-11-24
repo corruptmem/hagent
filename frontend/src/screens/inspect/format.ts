@@ -27,6 +27,17 @@ export function when(value: string | null | undefined): string {
   return value ? new Date(value).toLocaleString() : "–";
 }
 
+/** A past ISO time as a short relative text, for example "5 min ago". */
+export function ago(value: string, now: number = Date.now()): string {
+  const seconds = Math.max(0, (now - new Date(value).getTime()) / 1000);
+  if (seconds < 60) return "just now";
+  if (seconds < 3600) return `${String(Math.floor(seconds / 60))} min ago`;
+  if (seconds < 86400) return `${String(Math.floor(seconds / 3600))} h ago`;
+  if (seconds < 86400 * 30)
+    return `${String(Math.floor(seconds / 86400))} d ago`;
+  return new Date(value).toLocaleDateString();
+}
+
 /** The local time of day of an ISO time, for example "14:05". */
 export function clockTime(value: string): string {
   return new Date(value).toLocaleTimeString([], {
