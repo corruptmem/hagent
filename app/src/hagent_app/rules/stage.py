@@ -63,6 +63,7 @@ from hagent_app.providers.decisions import (
     YesNoQuestion,
 )
 from hagent_app.router import store as invocations
+from hagent_app.router.forks import ForkBody, ForkOrigin, ForkOutcome
 from hagent_app.router.models import InvocationResult
 from hagent_app.router.retry import RetryPolicy, retryable
 from hagent_app.router.rules import (
@@ -276,6 +277,24 @@ class SubAgentRunner(Protocol):
         ...
 
 
+class ForkStarter(Protocol):
+    """Starts the forks of fork handlers (task-58): ``RouterComponent``."""
+
+    async def fork(  # noqa: PLR0913 - one fork, described by its parts
+        self,
+        agent_id: str,
+        task: str,
+        *,
+        origin: ForkOrigin = "tool",
+        started_by: str | None = None,
+        handler: Mapping[str, Any] | None = None,
+        source: str | None = None,
+        body: ForkBody | None = None,
+    ) -> Any:
+        """Start a fork and return its handle at once. Raise ``ForkError``."""
+        ...
+
+
 class PartialWriteError(RuleFailure):
     """A write failed after the rule made other writes.
 
@@ -344,6 +363,8 @@ class RuleEngine:
         self._cache: OrderedDict[str, tuple[float, Any]] = OrderedDict()
         # Runs the sub-agent handlers (task-51.5). Set by the app.
         self.sub_agents: SubAgentRunner | None = None
+        # Starts the forks of fork handlers (task-58). Set by the app.
+        self.forks: ForkStarter | None = None
         self.context = ContextCollector(db, max_entries=cache_entries, clock=monotonic)
 
     async def try_rules(self, request: RuleRequest) -> RuleOutcome:
@@ -755,7 +776,12 @@ class RuleEngine:
         A handler that made a write and then declines or fails raises
         ``PartialWriteError``: the chain stops, and the fallback gets the
         names of the writing tools in the reason.
+
+        A handler with ``fork: true`` starts a fork and answers at once with
+        the fork ID (task-58). A dry run runs it inline.
         """
+        if action.fork and not run.ctx.dry_run:
+            return await self._fork_model(action, run, variables)
         try:
             result = await self._run_model(action, run, variables)
         except ModelCallError as err:
@@ -776,6 +802,80 @@ class RuleEngine:
             msg = f"model: {result.reason}"
             raise _Declined(msg)
         return result.result
+
+    async def _fork_model(
+        self, action: ModelAction, run: _Run, variables: Mapping[str, Any]
+    ) -> Any:
+        """Start a fork that runs the model-call handler (task-58).
+
+        The fork runs the handler as the handler stage does: the same
+        model, instructions, skills, tools and limits, the scope of the
+        agent, and an executor with no approval gate. It starts from the
+        agent snapshot of the fork, so a change of the core between the
+        start and the run applies. Decline if the fork cannot start (the
+        limit of forks) or if the caller needs a structured result.
+        """
+        starter = self.forks
+        if starter is None:
+            msg = "forks are not available"
+            raise RuleFailure(msg)
+        request, rule = run.request, run.rule
+        agent = request.agent
+        if (
+            request.request.result_schema is not None
+            or agent.definition.result.type == "structured"
+        ):
+            msg = (
+                "fork: the caller needs a structured result, and a fork "
+                "handler answers at once with the fork ID"
+            )
+            raise _Declined(msg)
+        values = model_values(action, variables)
+        now = run.engine.clock.now()
+        source = request.request.source
+        handler = {"id": rule.id, "version": rule.version}
+        name = rule.spec.get("name") if isinstance(rule.spec, Mapping) else None
+        task = f"Run the model-call handler {name or rule.id!r} (v{rule.version})."
+
+        async def body(fork_agent: Agent, fork_id: str) -> ForkOutcome:
+            executor = self._executor().without_approval()
+            ctx = ToolContext(fork_agent, invocation_id=fork_id, source="fork")
+            result = await self.models.run_handler(
+                agent=fork_agent,
+                action=action,
+                executor=executor,
+                ctx=ctx,
+                values=values,
+                now=now,
+                source=source,
+                handler=handler,
+                record=True,
+            )
+            return ForkOutcome(
+                answered=result.outcome == "answered",
+                result=result.result,
+                reason=result.reason,
+                turn_id=result.turn_id,
+            )
+
+        try:
+            handle = await starter.fork(
+                agent.id,
+                task,
+                origin="handler",
+                started_by=request.invocation_id,
+                handler=handler,
+                source=source,
+                body=body,
+            )
+        except Exception as err:
+            code = getattr(err, "code", None)
+            if not isinstance(code, str):
+                raise
+            msg = f"fork: {code}: {getattr(err, 'message', str(err))}"
+            raise _Declined(msg) from err
+        run.trace.invocation_id = handle.invocation_id
+        return {"fork_id": handle.invocation_id, "status": "started"}
 
     async def _run_model(
         self, action: ModelAction, run: _Run, variables: Mapping[str, Any]

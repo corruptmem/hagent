@@ -19,6 +19,9 @@ class RouterConfig:
       collects its inputs.
     - ``assist_queue_size``: the queue size of one Assist conversation,
       and of the one chat queue of an agent.
+    - ``max_forks_per_agent``: the most forks (task-58) that one agent runs
+      at the same time. A fork runs outside the queue of the agent. A fork
+      over the limit is refused (``fork_limit``).
     """
 
     retry_attempts: int = 3
@@ -26,6 +29,7 @@ class RouterConfig:
     retry_max_delay: float = 20.0
     state_wait_seconds: float = 60.0
     assist_queue_size: int = 10
+    max_forks_per_agent: int = 2
 
 
 # Router options that an earlier version had. The router ignores them, so

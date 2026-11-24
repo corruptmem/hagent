@@ -40,10 +40,13 @@ APPROVAL_COLUMNS = (
 # An invocation that the router refused at once (agent off, busy, queue
 # full) never reached the history. The timeline leaves it out, except for
 # a chat message and a peer message: the receiver sees each refused peer
-# message with its code (task-55).
+# message with its code (task-55). A fork (task-58) always shows: a router
+# never records a fork that it refused, and a fork that failed or declined
+# keeps its turn.
 _SHOWN = (
     "agent_id = ? AND dry_run = 0"
-    " AND (source IN ('chat', 'peer') OR path IS NOT NULL OR status != 'error')"
+    " AND (source IN ('chat', 'peer', 'fork') OR path IS NOT NULL"
+    " OR status != 'error')"
 )
 
 
@@ -188,7 +191,9 @@ def describe(
     Each item holds the source, the text of the request, the reply, the
     status, the tool calls of its turns and the cost. A message from a peer
     agent (source ``peer``) also names its sender in ``peer``; else
-    ``peer`` is ``None``. A chat item also
+    ``peer`` is ``None``. A fork (source ``fork``, task-58) holds its task,
+    its origin, the invocation that started it and, for a handler fork, the
+    handler in ``fork``; else ``fork`` is ``None``. A chat item also
     holds its approval requests, because the chat answers them.
     """
     ids = [r["id"] for r in rows]
@@ -272,6 +277,15 @@ def describe(
                 "agent_name": sender.get("agent_name"),
                 "depth": sender.get("depth"),
             }
+        fork = None
+        block = (request.get("caller") or {}).get("fork")
+        if row["source"] == "fork" and isinstance(block, dict):
+            fork = {
+                "task": block.get("task"),
+                "origin": block.get("origin"),
+                "started_by": block.get("started_by"),
+                "handler": block.get("handler"),
+            }
         error = None
         if row["error_code"] is not None or row["error"] is not None:
             error = {"code": row["error_code"], "message": row["error"]}
@@ -294,6 +308,7 @@ def describe(
                 "approvals": own,
                 "cost_usd": float(from_pusd(pusd or 0)),
                 "peer": peer,
+                "fork": fork,
             }
         )
     return items

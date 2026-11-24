@@ -100,6 +100,9 @@ class TurnInput:
       not make them. The turn does not go into the history.
     - ``attachments``: files for the model (AI Task attachments). The caller
       data holds their names; the model receives their content.
+    - ``fork``: a forked turn (task-58). It reads the main history and
+      writes nothing into it: no new epoch, no update entry, no turn entry.
+      The search index still gets the turn.
     """
 
     source: str
@@ -112,6 +115,7 @@ class TurnInput:
     now: datetime | None = None
     attachments: tuple[Attachment, ...] = ()
     input_times: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
+    fork: bool = False
 
 
 @dataclass(frozen=True, slots=True)

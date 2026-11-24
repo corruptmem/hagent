@@ -204,7 +204,12 @@ class TurnRunner:
         now = turn.now or datetime.now().astimezone()
         builder = PromptBuilder(executor, self.config, self._knowledge_context)
         parts = await builder.base_parts(ctx)
-        view = await self.epochs.prepare(agent, parts, dry_run=turn.dry_run)
+        # A fork reads the main history as it is now and writes nothing
+        # into it (task-58). Its prompt starts with the same base prompt
+        # and entries as a main turn, so the provider cache covers them.
+        view = await self.epochs.prepare(
+            agent, parts, dry_run=turn.dry_run or turn.fork
+        )
         self._index_written(agent.id, view)
         prompt = await builder.build(
             ctx,
@@ -228,7 +233,8 @@ class TurnRunner:
             epoch=view.epoch,
             history_seq=view.last_seq,
         )
-        await self._trace_epoch(agent.id, turn, view, state.turn_id)
+        if not turn.fork:
+            await self._trace_epoch(agent.id, turn, view, state.turn_id)
         for request in prompt.main_file_requests:
             await self._history.add_compaction(
                 state.turn_id,
@@ -295,8 +301,24 @@ class TurnRunner:
         else:
             result = await self._finish(state, messages, status="ok", output=result)
 
+        return await self._record(agent, turn, view, result, state.turn_id)
+
+    async def _record(
+        self,
+        agent: Agent,
+        turn: TurnInput,
+        view: EpochView,
+        result: TurnResult,
+        turn_id: str,
+    ) -> TurnResult:
+        """Add a finished turn to the history, and ask for pending reviews."""
+        if turn.fork:
+            # The fork turn stays out of the main history, but the search
+            # index gets it (memory.search). The router adds the marker.
+            await self._index_only(turn_id)
+            return result
         if not turn.dry_run and result.status != "cancelled":
-            await self._append(agent, state.turn_id)
+            await self._append(agent, turn_id)
         if not turn.dry_run:
             result = await self._review_follow_ups(agent, turn, view, result)
         return result
@@ -393,6 +415,12 @@ class TurnRunner:
             ),
         )
         self._spawn(self._history.index_turn(record))
+
+    async def _index_only(self, turn_id: str) -> None:
+        """Give a fork turn to the search index, in the background."""
+        record = await self._history.get(turn_id)
+        if record is not None:
+            self._spawn(self._history.index_turn(record))
 
     def _index_written(self, agent_id: str, view: EpochView) -> None:
         if view.written:

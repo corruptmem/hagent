@@ -894,6 +894,10 @@ class SchedulerComponent:
         """A fallback invocation ended: move the wake-up of its agent."""
         if result.dry_run or result.path not in {"agent_turn", "fallback"}:
             return
+        if result.source == "fork":
+            # A fork (task-58) runs off the main thread: it is no fallback
+            # invocation, so it never moves the minimum wake-up.
+            return
         if self._scheduler is None:
             return
         self._last_fallback[result.agent_id] = self._clock()

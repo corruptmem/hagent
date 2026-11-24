@@ -31,6 +31,7 @@ if TYPE_CHECKING:
     from hagent_app.tools.stores import (
         AgentStateStore,
         EntitySearch,
+        ForkAccess,
         HistoryStore,
         KnowledgeStore,
         ModelCaller,
@@ -156,7 +157,8 @@ class ToolEnv:
     acts only on the sub-agents of the invocation agent, inside the bounds
     of its core. ``peers`` serves the peer tools (task-55): only
     ``tools/peer_tools.py`` uses it (a test checks the source), and it sends
-    only the messages that both cores allow.
+    only the messages that both cores allow. ``forks`` starts the forks
+    of the ``self.fork`` tool (task-58), always for the invocation agent.
     """
 
     ha: HAClient
@@ -176,6 +178,7 @@ class ToolEnv:
     models: ModelCaller | None = None
     sub_agents: SubAgentAccess | None = None
     peers: PeerAccess | None = None
+    forks: ForkAccess | None = None
 
 
 @dataclass(frozen=True, slots=True)

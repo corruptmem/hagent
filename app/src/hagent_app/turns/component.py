@@ -14,7 +14,7 @@ from hagent_app.agents.prompts import PromptSettings
 from hagent_app.tools import StateView, ToolsComponent
 from hagent_app.turns.config import TurnsConfig
 from hagent_app.turns.epochs import EpochChange, ReviewQueue
-from hagent_app.turns.history import TurnHistory
+from hagent_app.turns.history import NewEntry, TurnHistory
 from hagent_app.turns.models import TurnInput, TurnResult
 from hagent_app.turns.prompt import KnowledgeContextSource
 from hagent_app.turns.runner import TurnRunner
@@ -111,6 +111,19 @@ class TurnsComponent:
     ) -> TurnResult:
         """Run one agent turn. See ``TurnRunner.run_turn``."""
         return await self.runner.run_turn(agent, turn, states=states)
+
+    async def add_fork_marker(
+        self, agent_id: str, text: str, turn_id: str | None
+    ) -> None:
+        """Add the marker of an ended fork to the main history (task-58).
+
+        The router calls it when a fork ends. The marker is a turn entry
+        with the source ``fork`` and a short text. The fork turn itself
+        never goes into the main history.
+        """
+        await self.history.append_entry(
+            agent_id, NewEntry("turn", text, turn_id, "fork", None)
+        )
 
     async def start_epoch(self, agent: Agent) -> EpochChange:
         """Start a new epoch of the agent history now (manual compaction).

@@ -25,8 +25,10 @@ type Path = Literal["rule", "agent_turn", "fallback"]
 # management UI. Only the chat API makes it: the link refuses it, because
 # approvals of a chat turn go to the chat and not to the approver chain.
 # ``peer`` is a message of a peer agent (task-55): only the peer service
-# makes it, and the link refuses it.
-# Rules do not answer review, Assist, chat and test invocations.
+# makes it, and the link refuses it. ``fork`` is a forked turn of an agent
+# (task-58, ADR 2026-11-24 forked turns): only the router makes it, for the
+# ``self.fork`` tool and for a model-call handler with ``fork: true``.
+# Rules do not answer review, Assist, chat, test and fork invocations.
 SOURCES = frozenset(
     {
         "invoke",
@@ -40,13 +42,18 @@ SOURCES = frozenset(
         "test",
         "parent",
         "peer",
+        "fork",
     }
 )
 PEER_SOURCE = "peer"
 # The key of the sender block in the caller data and the turn data of a
 # peer message (task-55).
 PEER_KEY = "peer"
-NO_RULE_SOURCES = frozenset({"review", "assist", "chat", "test"})
+FORK_SOURCE = "fork"
+# The key of the fork block in the caller data and the turn data of a fork
+# (task-58): the task, the origin and the invocation that started it.
+FORK_KEY = "fork"
+NO_RULE_SOURCES = frozenset({"review", "assist", "chat", "test", FORK_SOURCE})
 # Sources that run in a conversation: each one needs a conversation ID.
 CONVERSATION_SOURCES = frozenset({"assist", "chat"})
 
@@ -69,6 +76,10 @@ FOLLOW_UP_FAILED = "follow_up_failed"
 PARENT_NOT_FOUND = "parent_not_found"
 PARENT_OFF = "parent_off"
 EXCEEDS_PARENT = "exceeds_parent"
+# A fork cannot start (task-58): the agent runs the most forks that the
+# router allows, or a fork tried to start a fork.
+FORK_LIMIT = "fork_limit"
+FORK_NESTED = "fork_nested"
 
 # Fallback reasons (design section 9.7).
 type FallbackReason = Literal[
@@ -155,6 +166,10 @@ class InvocationRequest:
         data.pop(PEER_KEY, None)
         if self.source == PEER_SOURCE:
             data[PEER_KEY] = dict(self.caller.get(PEER_KEY) or {})
+        # The same holds for ``data.fork`` (task-58).
+        data.pop(FORK_KEY, None)
+        if self.source == FORK_SOURCE:
+            data[FORK_KEY] = dict(self.caller.get(FORK_KEY) or {})
         if self.attachments:
             data["attachments"] = [a.summary for a in self.attachments]
         return data
@@ -243,6 +258,9 @@ class InvocationResult:
     # The parent of a sub-agent (task-51.5). The link sends no result event
     # for a sub-agent.
     parent_agent_id: str | None = None
+    # The source of the invocation. Listeners use it to tell a fork
+    # (task-58) from a main invocation.
+    source: str | None = None
 
     @property
     def ok(self) -> bool:
