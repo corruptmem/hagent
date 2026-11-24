@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-24 20:31'
-updated_date: '2026-11-24 20:36'
+updated_date: '2026-11-24 21:01'
 labels:
   - feature
   - backend
@@ -25,12 +25,12 @@ Add forked turns: the agent (with a self tool) or the definition (for example: r
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A self tool starts a fork with a task text; the fork starts from a snapshot of the main conversation (cache-friendly), runs in its own conversation, and the call returns at once with the fork ID
-- [ ] #2 Forks run outside the agent's invocation queue, bounded by a per-agent limit on concurrent forks (with a default); a fork never blocks or cancels a main-thread invocation, and a main-thread restart does not cancel a running fork
-- [ ] #3 The fork's turns are not added to the main conversation history; the main history gets only a short marker with the fork ID and outcome; memory.search and memory.read_turn find fork turns, and the chat UI shows forks as their own expandable threads
-- [ ] #4 A fork uses the agent's own core (scope, outputs, approvals, guardrails, budget; its spend counts toward the agent's budget); pipeline and rule changes from a fork go through the normal versioned path, so concurrent changes are safe; sub-agents and peers keep their own rules
-- [ ] #5 docs/design.md, docs/api.md and a new ADR describe forks; tests cover start, isolation of history, search, concurrency limit, no blocking, budget, and an out-of-scope test that a fork cannot exceed the agent's core
-- [ ] #6 A model-call handler (an LLM rule in the pipeline) has a configuration parameter that runs it as a fork; a review answered by such a handler then no longer blocks the agent's queue. There is no definition-wide 'reviews fork' setting; the agent chooses per handler
+- [x] #1 A self tool starts a fork with a task text; the fork starts from a snapshot of the main conversation (cache-friendly), runs in its own conversation, and the call returns at once with the fork ID
+- [x] #2 Forks run outside the agent's invocation queue, bounded by a per-agent limit on concurrent forks (with a default); a fork never blocks or cancels a main-thread invocation, and a main-thread restart does not cancel a running fork
+- [x] #3 The fork's turns are not added to the main conversation history; the main history gets only a short marker with the fork ID and outcome; memory.search and memory.read_turn find fork turns, and the chat UI shows forks as their own expandable threads
+- [x] #4 A fork uses the agent's own core (scope, outputs, approvals, guardrails, budget; its spend counts toward the agent's budget); pipeline and rule changes from a fork go through the normal versioned path, so concurrent changes are safe; sub-agents and peers keep their own rules
+- [x] #5 docs/design.md, docs/api.md and a new ADR describe forks; tests cover start, isolation of history, search, concurrency limit, no blocking, budget, and an out-of-scope test that a fork cannot exceed the agent's core
+- [x] #6 A model-call handler (an LLM rule in the pipeline) has a configuration parameter that runs it as a fork; a review answered by such a handler then no longer blocks the agent's queue. There is no definition-wide 'reviews fork' setting; the agent chooses per handler
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -52,4 +52,47 @@ Add forked turns: the agent (with a self tool) or the definition (for example: r
 
 <!-- SECTION:NOTES:BEGIN -->
 Lead, user decision 2026-11-24: forking is an agent tool (self.fork) plus a configuration parameter on model-call handlers (LLM rules), not a definition-wide reviews setting. AC #2 replaced accordingly.
+
+Implemented (branch task-58):
+- Fork = invocation with source fork (fork ID = invocation ID), run by RouterComponent.fork outside the lanes (router/forks.py). It goes through _run/_admit/_finish, so agent-off, sub-agent ancestor checks and the core guard apply; it skips the rule stage.
+- Fork turn: TurnInput.fork; the runner reads the epoch view read-only (no epoch, no update entry, no trace claim), does not append the turn entry, still indexes the turn. Same base prompt, tools, model and entries as a main turn, so the provider cache covers the snapshot.
+- Marker: TurnsComponent.add_fork_marker appends one turn entry with source fork and header '### Fork <id> | origin ... | started by ...', task (200 chars), status + reason + cost, fork turn ID, result (300 chars). No migration.
+- self.fork (self group, writes + audited): refuses fork_nested (ctx.source fork) and fork_limit in authorize; dry run starts no fork.
+- ModelAction.fork (default false): the stage starts a fork with a body that runs the handler (no history, no approval gate, fork agent snapshot) and answers at once with {fork_id, status: started}. Declines at the limit and for a structured result. Dry runs (backtest, shadow) run inline. RuleSpec refuses result/writes/cache with fork.
+- Listeners: scheduler wake-up and link last-result/hagent_result ignore source fork (InvocationResult.source added). Status sensor count stays main-thread only.
+- on_failure does not apply to forks (status error). _recover records a lost fork with app_restart and adds its marker, never resumes it in a lane. Chat epoch anchor ignores fork markers.
+- Chat timeline item gets 'fork' {task, origin, started_by, handler}; UI shows forks as closed expandable threads (ForkRow) and lists started forks below the starting row.
+Conservative choices (no lead input possible):
+- The limit is a router option (router.max_forks_per_agent, default 2), counted per agent, not a definition field (avoids help text, form, sub-agent bounds work).
+- A fork over the limit is refused (fork_limit), not queued; a fork handler then declines to the next handler / fallback.
+- Handler forks get no main-history snapshot: they keep the stateless handler semantics of ADR 2026-11-22.
+- Source review never reaches handlers (design 14), so fork handlers cover schedule-built review loops; wake-up, instructions-changed and manual reviews stay on the main thread and can call self.fork.
+- An agent with no epoch yet gets no marker (append_entry needs an epoch); the timeline and index still keep the fork.
+- Rule statistics count a fork handler as answered when the fork starts.
+- The new self.fork tool changes the self tool definitions, so each agent with the self group starts one new epoch after the upgrade.
+Validation: mise run lint, typecheck, test (2454 passed + new), test-integration, typecheck-integration, frontend (36 files, 390 tests) all pass. New tests: app/tests/test_forks.py (19), FORK_CASES in test_tool_executor.py, frontend/src/screens/chat/Forks.test.tsx (3).
+
+AC evidence (pytest app/tests/test_forks.py, 19 passed; vitest Forks.test.tsx, 3 passed):
+- AC1: test_self_fork_returns_at_once_and_the_fork_runs_in_its_own_turn (main invocation ends while the fork waits; fork prompt has the same instructions and history parts as the main turn; own turn).
+- AC2: test_a_fork_never_blocks_a_main_invocation, test_mode_restart_never_cancels_a_running_fork, test_the_router_limits_the_forks_of_an_agent, test_a_fork_never_resumes_in_a_lane_after_a_restart.
+- AC3: test_the_fork_turn_stays_out_of_the_main_history_but_is_found (marker only, memory.read_turn, memory.search, timeline fork block); Forks.test.tsx (closed thread that opens, started forks list).
+- AC4: test_a_fork_cannot_leave_the_scope_of_the_agent, test_a_fork_cannot_start_a_fork, test_the_spend_of_a_fork_counts_toward_the_agent_budget, test_a_fork_changes_the_pipeline_through_the_versioned_path, test_a_sub_agent_fork_keeps_the_rules_of_its_parent; test_tool_executor FORK_CASES (out-of-scope self.fork calls never reach the router).
+- AC5: ADR docs/decisions/2026-11-24-run-forked-turns-off-the-main-thread.md (+ index), design 7 (self group), 9.1, 9.6, 9.8, 10.10, 13.1, 14; api.md Fork tool, model action fork, timeline fork; app/README Forks; tests listed above.
+- AC6: test_a_fork_handler_answers_at_once_and_runs_in_a_fork, test_a_fork_handler_over_the_limit_declines, test_a_fork_handler_has_no_result_writes_or_cache. No definition-wide reviews setting exists.
 <!-- SECTION:NOTES:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+author: @claude
+created: 2026-11-24 21:01
+---
+Proposed follow-ups (not created): (1) a per-agent fork limit in the core instead of the router option; (2) a small wait queue for forks over the limit, so a fork handler does not decline; (3) an optional main-history snapshot for fork handlers; (4) count the outcome of a fork handler in the rule statistics and the automatic rollback; (5) a marker for an agent with no epoch yet.
+---
+<!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Added forked turns (ADR 2026-11-24 'Run forked turns off the main thread'). A fork is an invocation with the source fork that the router runs outside the lanes of the agent, limited by router.max_forks_per_agent (default 2). self.fork starts an agent-turn fork from a read-only snapshot of the main history (same prompt prefix, so the provider cache covers it) and returns the fork ID at once. A model-call handler with fork: true answers at once and runs its model call in a fork; there is no definition-wide reviews setting. A fork writes nothing into the main history except one short marker (fork ID, origin, task, status, cost, turn ID, result start); memory.search, memory.read_turn and the chat timeline (its own expandable thread) find it. Forks use the agent core and budget, skip on_failure, never resume after a restart, and do not move the wake-up or send hagent_result. Verified with app/tests/test_forks.py (19), FORK_CASES in test_tool_executor.py, frontend Forks.test.tsx, and the full mise check parts (lint, typecheck, 2454+ pytest, integration tests and typecheck, frontend check).
+<!-- SECTION:FINAL_SUMMARY:END -->
