@@ -13,7 +13,7 @@ from hagent_app.turns.history import conversation_key
 from hagent_app.turns.models import Attachment, check_attachments
 
 type InvocationStatus = Literal[
-    "queued", "running", "ok", "fallback", "error", "cancelled"
+    "queued", "running", "ok", "fallback", "error", "cancelled", "coalesced"
 ]
 type Path = Literal["rule", "agent_turn", "fallback"]
 
@@ -209,7 +209,8 @@ class InvocationResult:
     """The outcome of one invocation.
 
     - ``status``: ``ok`` (a rule or an agent turn answered), ``fallback``
-      (the fallback answered), ``error`` or ``cancelled``.
+      (the fallback answered), ``error``, ``cancelled`` or ``coalesced``
+      (another invocation answered it, task-57).
     - ``path``: ``rule``, ``agent_turn`` or ``fallback``. ``None`` if the
       invocation did not run.
     - ``fallback_reason``: why the router used the fallback.
@@ -243,6 +244,8 @@ class InvocationResult:
     # The parent of a sub-agent (task-51.5). The link sends no result event
     # for a sub-agent.
     parent_agent_id: str | None = None
+    # Status ``coalesced`` (task-57): the invocation that answered this one.
+    coalesced_into: str | None = None
 
     @property
     def ok(self) -> bool:
@@ -266,4 +269,6 @@ class InvocationResult:
             data["fallback_reason"] = self.fallback_reason
         if self.error_code is not None:
             data["error"] = {"code": self.error_code, "message": self.error}
+        if self.coalesced_into is not None:
+            data["coalesced_into"] = self.coalesced_into
         return data

@@ -373,6 +373,18 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Maximum waiting calls",
     help: "The number of calls that can wait in the queued mode. When the queue is full, a new call fails. 1 to 100.",
   },
+  "concurrency.coalesce": {
+    label: "Merge waiting events and schedules",
+    help: "Only for the queued mode. A new event or schedule call joins the call of the same subscription or schedule that already waits, so one rule run or one agent turn answers the whole burst. Two subscriptions or two schedules never merge. The joined call ends with the call that answered it, with the status coalesced and a link to it. It costs nothing and takes no place in the queue. If the app stops during the answer, the joined calls run again after the start. Calls from other sources never merge.",
+  },
+  "concurrency.coalesce_max_changes": {
+    label: "Most changes in a merged call",
+    help: "The most state changes (or events) that one merged call holds. The last change of each entity stays first; the oldest other changes go. The count and the latest state of each entity stay complete. 10 to 1000.",
+  },
+  "concurrency.coalesce_sources": {
+    label: "Sources that merge",
+    help: "The sources of the calls that merge: event (subscriptions) and schedule (timers and cron schedules). Remove a source to run each of its calls alone.",
+  },
   "on_failure.mode": {
     label: "Result when the agent cannot run",
     help: "The result when the fallback cannot run an agent turn: the budget is spent, the provider is not reachable, the turn reaches a limit, or the turn fails. last_result: the last result from the same source, with no new writes. fixed: the fixed result below. no_change: an empty result and no writes. error: an error to the caller.",
@@ -996,7 +1008,7 @@ export const TERMS = {
   },
   "invocation.result": {
     name: "Result",
-    text: "queued: the invocation waits. running: it runs now. ok: it finished. fallback: the fallback result applied; the reason follows. error: it failed; the error code follows. cancelled: it stopped before the end and wrote nothing more.",
+    text: "queued: the invocation waits. running: it runs now. ok: it finished. fallback: the fallback result applied; the reason follows. error: it failed; the error code follows. cancelled: it stopped before the end and wrote nothing more. coalesced: it merged into another waiting invocation of the same subscription or schedule; that invocation answered both, and this one cost nothing.",
   },
   "tokens.uncached": {
     name: "Uncached input",
