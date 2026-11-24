@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-24 21:41'
-updated_date: '2026-11-24 21:48'
+updated_date: '2026-11-24 22:03'
 labels:
   - router
   - pipeline
@@ -21,10 +21,10 @@ User decision (2026-11-24): the pipeline has one special handler, the fallback (
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Instruction-change and manual reviews, and schedules with review: true, go through the handler chain like other invocations; the review flag is removed or becomes plain schedule data, with a migration for existing schedules
-- [ ] #2 The minimum wake-up stays the one special trigger and the fallback the one special handler; the design states whether the wake-up passes through handlers
+- [x] #1 Instruction-change and manual reviews, and schedules with review: true, go through the handler chain like other invocations; the review flag is removed or becomes plain schedule data, with a migration for existing schedules
+- [x] #2 The minimum wake-up stays the one special trigger and the fallback the one special handler; the design states whether the wake-up passes through handlers
 - [ ] #3 Existing agents keep working after the upgrade: migrated review schedules and handlers still match, tested on a copy of a real database
-- [ ] #4 Docs (design, api, ADR) and the hagent-review-loop and hagent-events skills describe the new behaviour
+- [x] #4 Docs (design, api, ADR) and the hagent-review-loop and hagent-events skills describe the new behaviour
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -38,3 +38,23 @@ User decision (2026-11-24): the pipeline has one special handler, the fallback (
 6. Tests for each AC, including an upgrade test from the 1300/handover fixture.
 7. Docs: design 9.1, 9.4, 9.6, 14; api.md; a new ADR; the two skills in the scratchpad.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Decisions (task-59):
+- The minimum wake-up keeps the source review and stays in NO_RULE_SOURCES. It skips the handler chain. Old history rows and old queued rows with the source review keep their meaning, so statistics, backtests, the rollback and the start query of the last wake-up need no change.
+- New internal source system: the review after a change of instructions and the manual review. The link refuses it (LINK_SOURCES is an allowlist). It goes through the handler chain.
+- Schedules with review: true fire with the source schedule and data.review = {reason: schedule}. The flag stays a valid spec field and is now plain schedule data. No stored row changes, so no migration; 1370 stays unused. A SQL strip of the flag would also break the one-off handover, which finds pending handovers by the flag.
+- A review is any invocation of the sources review, system or schedule whose data has review.reason (turns.models.review_reason). The router gives such a review the wake-up note when it has no text, the runner gives it the cost purpose review, and coalesce.merge_key returns None for it.
+- A handler that answers the instruction-change review now ends the pending review of the epoch (router.clear_review, wired to TurnHistory.clear_review). Else each later turn would queue it again.
+- Risk for live agents: a handler with a broad schedule match (for example source == 'schedule') now also answers the fires of a review: true schedule. The docs, the ADR and both skills give the fix (and data.review is not defined). Check the live pipelines before the upgrade.
+Evidence: app/tests/test_reviews.py (12 tests), test_chat (manual review through handlers and to the fallback), test_scheduler (review timer is source schedule with data.review), test_turns (cost purpose), test_handlers::test_reviews_after_the_upgrade_follow_the_convention (DB built with migration 1300 and the handover). mise run check passed (2501 passed, 5 skipped; frontend 392 passed; integration 43 + 10 passed).
+AC3: the upgrade test uses the migration-1300 fixture, not a copy of a real database. No real database copy was available, and the rules forbid access to the live system. AC3 stays unchecked for the lead.
+<!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Reviews are a convention. The instruction-change and manual reviews (new internal source system) and schedules with review: true (source schedule plus data.review) go through the handler chain. The minimum wake-up keeps the source review and is the one special trigger; the fallback is the one special handler. Reviews never merge, get the wake-up note at the fallback, and a handler answer ends a pending instruction-change review. No migration. Docs: design 9.1, 9.4, 9.6, 13.1, 14; api.md; ADR 2026-11-24 make-reviews-a-convention; the two skills in the scratchpad. Verified with new tests and mise run check.
+<!-- SECTION:FINAL_SUMMARY:END -->
