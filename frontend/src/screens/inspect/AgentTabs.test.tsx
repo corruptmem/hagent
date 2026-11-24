@@ -202,7 +202,7 @@ describe("inspect tabs on the agent view", () => {
     expect(hasAgentFilter(api.calls, "/api/inspect/schedules")).toBe(true);
   });
 
-  it("shows all twelve tabs, each with its own URL", async () => {
+  it("shows all thirteen tabs, each with its own URL", async () => {
     fakeApi(inspectReply);
     renderApp(`/agents/${AGENT_ID}`);
     const tabs = await screen.findByRole("navigation", { name: "Agent" });
@@ -213,6 +213,7 @@ describe("inspect tabs on the agent view", () => {
       `/agents/${AGENT_ID}`,
       ...[
         "versions",
+        "pipeline",
         "test",
         "chat",
         "workspace",

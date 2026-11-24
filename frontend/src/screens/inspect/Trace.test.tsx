@@ -1,4 +1,7 @@
 import { screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { HandlerStep, Trace } from "../../api/types";
+import { summarise } from "../../test/invocationLog";
 import { describe, expect, it } from "vitest";
 import { AGENT_ID, fakeApi } from "../../test/fakeApi";
 import {
@@ -269,5 +272,185 @@ describe("invocation trace", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "invocation_not_found",
     );
+  });
+
+  describe("handler chain", () => {
+    const OTHER = "c".repeat(32);
+    // The router reads an all-digit search value as a number, so the side
+    // panel test uses an ID with letters.
+    const PANEL_ID = "ab".repeat(16);
+    const CHAIN: HandlerStep[] = [
+      {
+        handler_id: RULE_ID,
+        type: "rule",
+        version: 2,
+        outcome: "no_match",
+        reason: null,
+        turn_id: null,
+      },
+      {
+        handler_id: OTHER,
+        type: "model",
+        version: 1,
+        outcome: "declined",
+        reason: "the request is not about the heating",
+        turn_id: "turn1",
+      },
+      {
+        handler_id: OTHER,
+        type: "model",
+        version: null,
+        outcome: "skipped",
+        reason: "the chain reached the maximum chain depth",
+        turn_id: null,
+      },
+    ];
+
+    function chainTrace(): Trace {
+      const trace = makeTrace();
+      return {
+        ...trace,
+        invocation: {
+          ...trace.invocation,
+          rule_detail: "the request is not about the heating",
+          handler_chain: CHAIN,
+          pipeline_version: 4,
+        },
+      };
+    }
+
+    function chainApi() {
+      return fakeApi((call) => {
+        const path = call.path.split("?")[0];
+        const ok = (body: unknown) => ({ status: 200, body });
+        if (
+          path === `/api/inspect/invocations/${INV_ID}` ||
+          path === `/api/inspect/invocations/${PANEL_ID}`
+        ) {
+          return ok(chainTrace());
+        }
+        if (path === "/api/inspect/invocations") {
+          return ok({
+            invocations: [makeInvocation()],
+            now: "2026-11-15T11:00:00+00:00",
+          });
+        }
+        if (path === "/api/inspect/invocations/summary") {
+          return ok(
+            summarise([makeInvocation()], new Date(0), new Date(3_600_000)),
+          );
+        }
+        if (path === `/api/agents/${AGENT_ID}/rules`) {
+          return ok({
+            rules: [
+              {
+                id: RULE_ID,
+                position: 0,
+                state: "active",
+                current_version: 2,
+                latest_version: 2,
+                updated_at: "2026-11-15T10:00:00+00:00",
+                spec: { name: "warm room" },
+              },
+            ],
+          });
+        }
+        return undefined;
+      });
+    }
+
+    function checkChain(table: HTMLElement) {
+      const rows = within(table).getAllByRole("row").slice(1);
+      expect(rows).toHaveLength(3);
+      expect(rows[0]).toHaveTextContent("warm room");
+      expect(rows[0]).toHaveTextContent("no_match");
+      // A handler that the rule list does not hold shows its short ID.
+      expect(rows[1]).toHaveTextContent(OTHER.slice(0, 8));
+      expect(rows[1]).toHaveTextContent("declined");
+      expect(rows[1]).toHaveTextContent("the request is not about the heating");
+      // A step with no version shows a dash.
+      const cells = within(rows[2] as HTMLElement).getAllByRole("cell");
+      expect(cells[3]).toHaveTextContent("–");
+      expect(rows[2]).toHaveTextContent("skipped");
+    }
+
+    /** The button of a step moves the focus to its turn, with no navigation. */
+    async function checkTurnButton(
+      table: HTMLElement,
+      router: { state: { location: { href: string } } },
+    ) {
+      const before = router.state.location.href;
+      const button = within(table).getByRole("button", { name: "model turn" });
+      // No link: under Ingress, a "#..." link opens the root of the app.
+      expect(
+        within(table).queryByRole("link", { name: "model turn" }),
+      ).toBeNull();
+      await userEvent.click(button);
+      const target = document.getElementById(
+        button.getAttribute("aria-controls") ?? "",
+      );
+      expect(target).not.toBeNull();
+      expect(document.activeElement).toBe(target);
+      expect(target).toHaveTextContent("Agent turn");
+      expect(router.state.location.href).toBe(before);
+    }
+
+    it("shows each handler with its outcome and reason on the trace page", async () => {
+      chainApi();
+      const { router } = renderApp(`/agents/${AGENT_ID}/invocations/${INV_ID}`);
+      const table = await screen.findByRole("table", { name: "Handler chain" });
+      await within(table).findByText("warm room");
+      checkChain(table);
+      await checkTurnButton(table, router);
+      expect(
+        screen.getByText(
+          /Pipeline version 4\. No handler answered, so the fallback got the invocation\./,
+        ),
+      ).toBeInTheDocument();
+      // The chain holds the reason, so the old rule line does not repeat it.
+      expect(screen.queryByLabelText("Rule outcome")).toBeNull();
+      expect(
+        within(table).getByRole("link", { name: "warm room" }),
+      ).toHaveAttribute("href", `/agents/${AGENT_ID}/rules/${RULE_ID}`);
+    });
+
+    it("shows the chain in the side panel too", async () => {
+      chainApi();
+      const { router } = renderApp(
+        `/agents/${AGENT_ID}/invocations?trace=${PANEL_ID}`,
+      );
+      const panel = await screen.findByRole("complementary", {
+        name: "Invocation trace",
+      });
+      const table = await within(panel).findByRole("table", {
+        name: "Handler chain",
+      });
+      await within(table).findByText("warm room");
+      checkChain(table);
+      await checkTurnButton(table, router);
+    });
+
+    it("says which handler answered", async () => {
+      fakeApi((call) => {
+        if (call.path === `/api/inspect/invocations/${INV_ID}`) {
+          const trace = chainTrace();
+          return {
+            status: 200,
+            body: {
+              ...trace,
+              invocation: {
+                ...trace.invocation,
+                handler_chain: [{ ...CHAIN[0], outcome: "answered" }],
+              },
+            },
+          };
+        }
+        return undefined;
+      });
+      renderApp(`/inspect/invocations/${INV_ID}`);
+      expect(
+        await screen.findByText(/A handler answered the invocation\./),
+      ).toBeInTheDocument();
+    });
   });
 });

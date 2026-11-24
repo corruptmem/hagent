@@ -1005,6 +1005,26 @@ that the action names, or `null`. `schedules` and `subscriptions` are the
 items of `self.list`. `wake_up` is the minimum wake-up of the core and its
 next time.
 
+### Read the handler statistics
+
+`GET api/agents/{id}/pipeline/stats`
+
+Returns the statistics of the current version of each live handler, in
+order, in one request (task-51.6):
+
+```json
+{"handlers": [{"handler_id": "<32 hex>", "version": 2, "created_at": "...",
+  "matched": 7, "answered": 4, "declined": 2, "cache_hits": 0,
+  "errors": 1, "cost_usd": 0.25, "last_used_at": "...",
+  "last_error": "...", "last_error_at": "...",
+  "last_decline": "...", "last_decline_at": "..."}]}
+```
+
+The counts are those of "Read a rule" for the same version. A version with
+no run has zero counts. The app replaces approval action IDs and tags in
+`last_error` and `last_decline` with `[redacted]`. Errors: 404
+`agent_not_found`.
+
 ### List pipeline versions
 
 `GET api/agents/{id}/pipeline/versions?limit=100`
@@ -3555,6 +3575,7 @@ Each later message has this form:
 | `knowledge` | `settings_changed` | none. `id` is `settings`. |
 | `settings` | `updated` | none. `id` is `settings`. The app sends it after each change of the settings or of an API key. |
 | `rules` | `updated` | `agent_id`, `version`. The app sends it after a rollback or a state change through the API. `id` is the rule ID. |
+| `pipeline` | `updated` | `version`. The app sends it after a pipeline rollback (the route or `self.rollback_pipeline`), a change of the pipeline settings, and an automatic rollback. `id` is the agent ID. The app also sends `rules` `updated` with `agent_id`. A handler change sends only the `rules` events. |
 | `rules` | `deleted` | `agent_id`. The app sends it after a delete through the API. `id` is the rule ID. |
 | `rules` | `backtest_finished` | `agent_id`, `backtest_id`. `id` is the rule ID. |
 | `invocations` | `activity` | `running`: the number of invocations of the agent that run now. The app sends it when an invocation starts or ends. `id` is the agent ID. |

@@ -140,8 +140,17 @@ step "reference store and admin agent"
 # The image must hold docs/, so that the app builds the reference store of
 # the admin agent (task-31.3). A missing document logs an error.
 docker exec "${app}" python -c '
-import sqlite3
+import sqlite3, time
 db = sqlite3.connect("/data/hagent.db")
+# The built-in component writes the store and the admin agent after the
+# HTTP server starts; wait for it up to 60 s on a slow or busy host.
+for _ in range(120):
+    admin = db.execute(
+        "SELECT count(*) FROM agents WHERE builtin_key = \"admin\" "
+        "AND deleted_at IS NULL").fetchone()[0]
+    if admin:
+        break
+    time.sleep(0.5)
 docs = db.execute(
     "SELECT count(*) FROM knowledge_items i JOIN knowledge_stores s "
     "ON s.id = i.store_id WHERE s.builtin = 1 AND i.kind = \"document\"").fetchone()[0]

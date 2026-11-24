@@ -962,6 +962,10 @@ export interface Trace {
     request: unknown;
     result: unknown;
     error: string | null;
+    /** The handlers that the invocation passed, in order (task-51.1). */
+    handler_chain?: HandlerStep[];
+    /** The pipeline version that the invocation used. */
+    pipeline_version?: number | null;
   };
   turns: TraceTurn[];
   audit: AuditEntry[];
@@ -1377,4 +1381,158 @@ export interface EpochTrace {
   summary_error: string | null;
   trace_turn_id: string | null;
   trace_invocation_id: string | null;
+}
+
+// ----------------------------------------------------------------- pipeline
+
+/** The handler type (docs/api.md, "Read the pipeline"). */
+export type HandlerType = "rule" | "decision" | "model";
+
+/** The outcome of one handler step of an invocation. */
+export type HandlerOutcome =
+  "answered" | "declined" | "failed" | "no_match" | "skipped";
+
+/** One step of the handler chain of an invocation. */
+export interface HandlerStep {
+  handler_id: string;
+  type: HandlerType;
+  /** null when the step has no handler version. */
+  version: number | null;
+  outcome: HandlerOutcome;
+  /** The decline reason or the error, if any. */
+  reason: string | null;
+  /** The turn of a model-call handler run, if it ran. */
+  turn_id: string | null;
+}
+
+/** One rule handler of a pipeline version. */
+export interface PipelineHandlerRef {
+  type: "rule";
+  rule_id: string;
+  version: number;
+  state: RuleState;
+}
+
+/** The decision model of the pipeline: an entry of the allowlist. */
+export interface PipelineModel {
+  provider: Provider;
+  model: string;
+}
+
+/** The configuration of one pipeline version. */
+export interface PipelineConfig {
+  handlers: PipelineHandlerRef[];
+  settings: { decision_model: PipelineModel | null };
+}
+
+/** One live handler of the pipeline, in order. */
+export interface HandlerView {
+  id: string;
+  type: HandlerType;
+  name: string | null;
+  version: number;
+  state: RuleState;
+  model: PipelineModel | null;
+}
+
+/** GET api/agents/{id}/pipeline. */
+export interface Pipeline {
+  agent_id: string;
+  /** 0: the agent has no pipeline version yet. */
+  version: number;
+  reason: string | null;
+  author: string | null;
+  created_at: string | null;
+  config: PipelineConfig;
+  handlers: HandlerView[];
+  schedules?: ScheduleItem[];
+  subscriptions?: ScheduleItem[];
+  wake_up?: WakeUpView;
+}
+
+/** The statistics of the current version of one live handler. */
+export interface HandlerStats {
+  handler_id: string;
+  version: number;
+  matched: number;
+  answered: number;
+  declined: number;
+  cache_hits: number;
+  errors: number;
+  cost_usd: number;
+  last_used_at: string | null;
+  last_error: string | null;
+  last_decline: string | null;
+}
+
+/** One entry of the pipeline history, newest first. */
+export interface PipelineVersionSummary {
+  version: number;
+  reason: string;
+  author: string;
+  created_at: string;
+  /** The number of handlers. */
+  handlers: number;
+}
+
+export interface PipelineVersion {
+  version: number;
+  reason: string;
+  author: string;
+  created_at: string;
+  config: PipelineConfig;
+}
+
+/** The difference between two pipeline versions. */
+export interface PipelineDiff {
+  from: number;
+  to: number;
+  diff: {
+    handlers: {
+      added: PipelineHandlerRef[];
+      removed: PipelineHandlerRef[];
+      changed: {
+        id: string;
+        from: PipelineHandlerRef;
+        to: PipelineHandlerRef;
+      }[];
+      order: { from: string[]; to: string[] } | null;
+    };
+    settings: {
+      from: PipelineConfig["settings"];
+      to: PipelineConfig["settings"];
+    } | null;
+  };
+}
+
+export interface PipelineRollbackResult {
+  version: number;
+  rolled_back_to: number;
+  changed: boolean;
+  diff: PipelineDiff["diff"];
+}
+
+/** The invocation counts of one side of a rollback comparison. */
+export interface RollbackMetrics {
+  invocations: number;
+  failure_rate: number;
+  fallback_rate: number;
+  mean_cost_usd: number;
+}
+
+/** One audit record of the automatic pipeline rollback. */
+export interface PipelineRollback {
+  id: number;
+  agent_id: string;
+  watched_version: number;
+  first_version: number;
+  target_version: number;
+  /** null when the outcome is blocked. */
+  new_version: number | null;
+  outcome: "rolled_back" | "blocked";
+  reason: string;
+  metrics: { before?: RollbackMetrics; after?: RollbackMetrics } | null;
+  created_at: string;
+  notified_at: string | null;
+  notified_invocation: string | null;
 }

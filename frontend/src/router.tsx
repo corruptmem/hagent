@@ -15,6 +15,7 @@ import { Chat } from "./screens/Chat";
 import { Workspace } from "./screens/Workspace";
 import { parseAbout } from "./components/about";
 import { Versions } from "./screens/Versions";
+import { Pipeline } from "./screens/Pipeline";
 import { Settings } from "./screens/Settings";
 import { KnowledgeList } from "./screens/knowledge/KnowledgeList";
 import { StoreView } from "./screens/knowledge/StoreView";
@@ -86,6 +87,17 @@ const agentVersionsRoute = createRoute({
   component: function AgentVersionsPage() {
     const { agentId } = agentVersionsRoute.useParams();
     return <Versions agentId={agentId} />;
+  },
+});
+
+// The agent-owned pipeline (task-51.6). Not an inspect tab: the inspect
+// area has no pipeline screen.
+const agentPipelineRoute = createRoute({
+  getParentRoute: () => agentRoute,
+  path: "/pipeline",
+  component: function AgentPipelinePage() {
+    const { agentId } = agentPipelineRoute.useParams();
+    return <Pipeline agentId={agentId} />;
   },
 });
 
@@ -405,6 +417,7 @@ export const routeTree = rootRoute.addChildren([
   agentRoute.addChildren([
     agentDefinitionRoute,
     agentVersionsRoute,
+    agentPipelineRoute,
     agentTestRoute,
     agentChatRoute,
     agentWorkspaceRoute,

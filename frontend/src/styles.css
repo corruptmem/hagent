@@ -2395,3 +2395,49 @@ dl.review-status dd {
 .trace-panel-header h2:focus {
   outline: none;
 }
+
+/* ------------------------------------------------------------ Pipeline */
+
+/* The facts of the core and of the current version (task-51.6). */
+.pipeline dl.facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--hg-space-1) var(--hg-space-4);
+  margin: 0;
+}
+
+.pipeline dl.facts dt {
+  font-weight: var(--hg-font-weight-medium);
+}
+
+.pipeline dl.facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.pipeline-reason,
+.chain-reason {
+  min-width: 16rem;
+  overflow-wrap: anywhere;
+}
+
+/* A hidden header label stays inside the scroll box of its table. Else
+   the absolute label takes the page as its box and widens the page. */
+th.hidden-label {
+  position: relative;
+}
+
+.pipeline-diff {
+  padding-left: var(--hg-space-4);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 720px) {
+  .pipeline dl.facts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pipeline dl.facts dd {
+    margin-bottom: var(--hg-space-2);
+  }
+}
