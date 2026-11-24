@@ -11,6 +11,7 @@ calls a provider or HA.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -18,6 +19,7 @@ from hagent_app.agents import Agent
 from hagent_app.link.protocol import LinkError, parse_invoke
 from hagent_app.router import InvocationRequest, RuleOutcome, RuleRequest
 from hagent_app.router.coalesce import merge_key
+from hagent_app.router.forks import ForkOutcome
 from hagent_app.router.models import NO_RULE_SOURCES, SOURCES
 from hagent_app.turns.models import FollowUp, review_reason
 from test_router import Env, env, req, started
@@ -239,6 +241,78 @@ async def test_a_forged_review_passes_the_review_guard(env: Env, source: str) ->
     # No wake-up note: it is not a review.
     assert "text" not in call.turn.data
     assert ended == []
+
+
+class ForkStage:
+    """A fork handler: it answers at once and runs its body in a fork."""
+
+    def __init__(self, env: Env, *, answer: bool) -> None:
+        self.env = env
+        self.answer = answer
+        self.release = asyncio.Event()
+        self.forks: list[str] = []
+
+    async def try_rules(self, request: RuleRequest) -> RuleOutcome:
+        async def body(agent: Agent, fork_id: str) -> ForkOutcome:
+            await self.release.wait()
+            if self.answer:
+                return ForkOutcome(answered=True, result="reviewed")
+            return ForkOutcome(answered=False, reason="nothing to do")
+
+        handle = await self.env.router.fork(
+            request.agent.id,
+            "run the handler",
+            origin="handler",
+            started_by=request.invocation_id,
+            handler={"id": "r1", "version": 1},
+            source=request.request.source,
+            body=body,
+        )
+        self.forks.append(str(handle.invocation_id))
+        return RuleOutcome(
+            answered=True,
+            result={"fork_id": handle.invocation_id, "status": "started"},
+            rule_id="r1",
+            rule_version=1,
+            forked=True,
+        )
+
+
+@pytest.mark.parametrize("answer", [True, False])
+async def test_a_fork_handler_ends_the_review_only_when_its_fork_answers(
+    env: Env, answer: bool
+) -> None:
+    """Task-59 L1: a fork that declines or fails leaves the review pending."""
+    stage = ForkStage(env, answer=answer)
+    await env.router.stop()
+    await env.restart_router(stage)
+    ended: list[tuple[str, int]] = []
+
+    async def clear_review(agent_id: str, epoch: int) -> None:
+        ended.append((agent_id, epoch))
+
+    env.router.clear_review = clear_review
+    agent = await env.agent()
+    handle = await env.router.submit_follow_up(
+        agent.id,
+        FollowUp("system", INSTRUCTIONS, {"review": "instructions_changed"}),
+    )
+    assert (await handle.result()).path == "rule"
+    # The fork runs: the review is still pending.
+    assert ended == []
+    stage.release.set()
+    [fork_id] = stage.forks
+    await _ended(env, fork_id)
+    assert ended == ([(agent.id, 2)] if answer else [])
+
+
+async def _ended(env: Env, invocation_id: str) -> None:
+    for _ in range(400):
+        row = await env.router.get(invocation_id)
+        if row is not None and row["status"] not in {"queued", "running"}:
+            return
+        await asyncio.sleep(0.005)
+    raise AssertionError(invocation_id)
 
 
 # ------------------------------------------------------------------- AC 2

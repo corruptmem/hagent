@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import uuid
 from collections import deque
@@ -914,6 +915,7 @@ class RouterComponent:
                     rule_version=rule_version,
                 )
             )
+        await self._fork_answered(agent.id, job)
         return await self._finish(
             self._result(
                 job,
@@ -1441,15 +1443,11 @@ class RouterComponent:
         A review after a change of instructions goes through the handlers
         (task-59). When a handler answers it, the review is done, as after
         a review turn: the pending review of the epoch ends. Else each later
-        turn would queue it again.
+        turn would queue it again. A fork handler answers at once, but the
+        review ends only when its fork answers (``_run_fork_body``).
         """
-        request = job.request
-        epoch = None if request.review is None else review_epoch(request.data)
-        if epoch is not None and not job.dry_run and self.clear_review is not None:
-            try:
-                await self.clear_review(agent_id, epoch)
-            except Exception:
-                _LOG.exception("cannot end the pending review of %s", agent_id)
+        if not job.dry_run and not outcome.forked:
+            await self._end_review(agent_id, job.request)
         return await self._finish(
             self._result(
                 job,
@@ -1460,6 +1458,34 @@ class RouterComponent:
                 rule_version=outcome.rule_version,
             )
         )
+
+    async def _end_review(self, agent_id: str, request: InvocationRequest) -> None:
+        """End the pending instruction-change review of ``request``, if any."""
+        epoch = None if request.review is None else review_epoch(request.data)
+        if epoch is None or self.clear_review is None:
+            return
+        try:
+            await self.clear_review(agent_id, epoch)
+        except Exception:
+            _LOG.exception("cannot end the pending review of %s", agent_id)
+
+    async def _fork_answered(self, agent_id: str, job: _Job) -> None:
+        """End the review that a handler fork answered (task-59 L1).
+
+        A fork that fails, declines or is lost leaves the review pending,
+        so a later turn queues it again.
+        """
+        started_by = fork_block(job.request).get("started_by")
+        if not isinstance(started_by, str) or self._ctx is None:
+            return
+        row = await self._ctx.db.run(lambda c: store.get(c, started_by))
+        if row is None or row.get("dry_run"):
+            return
+        try:
+            request = InvocationRequest.from_json(json.dumps(row["request"]))
+        except KeyError, TypeError, ValueError:
+            return
+        await self._end_review(agent_id, request)
 
     def _turn_data(self, agent: Agent, request: InvocationRequest) -> dict[str, Any]:
         """The caller data of the turn.

@@ -568,6 +568,7 @@ class RuleEngine:
             handler_type=kind,
             turn_id=run.trace.turn_id,
             invocation_id=run.trace.invocation_id,
+            forked=run.trace.forked,
         )
 
     # ------------------------------------------------------------- one rule
