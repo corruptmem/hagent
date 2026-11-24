@@ -27,7 +27,7 @@ import {
   TableWrap,
   statusTone,
 } from "../../components/ui";
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 
 /**
  * A disclosure of the trace. The compact trace (the side panel) renders
@@ -165,9 +165,26 @@ function outcomeTone(outcome: string) {
   return statusTone(outcome);
 }
 
-/** The ID of the panel of one turn, for the links of the handler chain. */
-function turnAnchor(turnId: string): string {
-  return `turn-${turnId}`;
+/**
+ * The element ID of the panel of one turn. `scope` comes from `useId`, so
+ * that a full trace and a side-panel trace on one page never share an ID.
+ */
+function turnAnchor(scope: string, turnId: string): string {
+  return `${scope}turn-${turnId}`;
+}
+
+/**
+ * Move to the panel of a turn. A link with a fragment does not work: the
+ * Ingress `<base>` element makes "#..." a link to the root of the app.
+ */
+function showTurn(id: string) {
+  const panel = document.getElementById(id);
+  if (!panel) return;
+  // jsdom has no scrollIntoView.
+  if (typeof panel.scrollIntoView === "function") {
+    panel.scrollIntoView({ block: "start" });
+  }
+  panel.focus();
 }
 
 /**
@@ -178,10 +195,12 @@ function HandlerChain({
   agentId,
   steps,
   pipelineVersion,
+  scope,
 }: {
   agentId: string;
   steps: HandlerStep[];
   pipelineVersion: number | null | undefined;
+  scope: string;
 }) {
   const rules = useQuery(rulesQuery(agentId));
   const names = new Map(
@@ -221,7 +240,7 @@ function HandlerChain({
                   </RuleLink>
                 </td>
                 <td>{step.type}</td>
-                <td>{step.version}</td>
+                <td>{step.version ?? "–"}</td>
                 <td>
                   <StatusChip tone={outcomeTone(step.outcome)}>
                     {step.outcome}
@@ -229,7 +248,18 @@ function HandlerChain({
                   {step.turn_id ? (
                     <>
                       {" "}
-                      <a href={`#${turnAnchor(step.turn_id)}`}>model turn</a>
+                      <button
+                        type="button"
+                        className="link"
+                        aria-controls={turnAnchor(scope, step.turn_id)}
+                        onClick={() => {
+                          if (step.turn_id) {
+                            showTurn(turnAnchor(scope, step.turn_id));
+                          }
+                        }}
+                      >
+                        model turn
+                      </button>
                     </>
                   ) : null}
                 </td>
@@ -256,15 +286,18 @@ function HandlerChain({
 function TurnView({
   turn,
   compact = false,
+  anchor,
 }: {
   turn: TraceTurn;
   compact?: boolean;
+  /** The element ID of the panel. */
+  anchor: string;
 }) {
   const denied = turn.tool_calls.filter(
     (c) => c.scope_decision === "denied",
   ).length;
   return (
-    <div className="panel" id={turnAnchor(turn.id)}>
+    <div className="panel" id={anchor} tabIndex={-1}>
       <h2>
         Agent turn {turn.dry_run ? "(dry run)" : ""}: {turn.status}
         {turn.stop_reason ? ` (${turn.stop_reason})` : ""}
@@ -327,6 +360,7 @@ export function Trace({
   compact?: boolean;
 }) {
   const trace = useQuery(traceQuery(invocationId));
+  const scope = useId();
   const agentName = useAgentNames();
   if (trace.error) return <ErrorMessage error={trace.error} />;
   if (!trace.data) return <Loading />;
@@ -359,6 +393,7 @@ export function Trace({
           agentId={inv.agent_id}
           steps={inv.handler_chain}
           pipelineVersion={inv.pipeline_version}
+          scope={scope}
         />
       ) : null}
       {inv.rule_detail && !inv.handler_chain?.length ? (
@@ -374,7 +409,12 @@ export function Trace({
         />
       ) : null}
       {trace.data.turns.map((turn) => (
-        <TurnView key={turn.id} turn={turn} compact={compact} />
+        <TurnView
+          key={turn.id}
+          turn={turn}
+          compact={compact}
+          anchor={turnAnchor(scope, turn.id)}
+        />
       ))}
       {trace.data.audit.length > 0 ? (
         <Card title="Audit rows">

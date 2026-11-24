@@ -951,6 +951,35 @@ def _add_version(
     )
 
 
+def handler_stats(conn: sqlite3.Connection, agent_id: str) -> list[dict[str, Any]]:
+    """The statistics of the current version of each live handler, in order.
+
+    One query for the pipeline view (task-51.6). A version with no run has
+    zero counts. The app redacts the last error and the last decline.
+    """
+    rows = conn.execute(
+        "SELECT r.id AS handler_id, v.version AS version,"
+        " v.created_at AS created_at, s.matched AS matched,"
+        " s.answered AS answered, s.declined AS declined,"
+        " s.cache_hits AS cache_hits, s.errors AS errors,"
+        " s.cost_pusd AS cost_pusd, s.last_used_at AS last_used_at,"
+        " s.last_error AS last_error, s.last_error_at AS last_error_at,"
+        " s.last_decline AS last_decline, s.last_decline_at AS last_decline_at"
+        " FROM rules r JOIN rule_versions v"
+        " ON v.rule_id = r.id AND v.version = r.current_version"
+        " LEFT JOIN rule_stats s"
+        " ON s.rule_id = r.id AND s.version = r.current_version"
+        " WHERE r.agent_id = ? AND r.deleted_at IS NULL ORDER BY r.position",
+        (agent_id,),
+    ).fetchall()
+    result: list[dict[str, Any]] = []
+    for row in rows:
+        data = _stats_data(row)
+        data["last_error"] = _redacted(data["last_error"])
+        result.append({"handler_id": row["handler_id"], **data})
+    return result
+
+
 def _rule_data(row: sqlite3.Row) -> dict[str, Any]:
     return {
         "id": row["id"],

@@ -1,6 +1,6 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type {
   Pipeline,
   PipelineDiff,
@@ -9,7 +9,7 @@ import type {
 } from "../api/types";
 import { INTROS, PIPELINE_FIELDS, PIPELINE_TEXT } from "../help";
 import { AGENT_ID, fakeApi, makeAgent, type Call } from "../test/fakeApi";
-import { RULE_ID, makeRule } from "../test/inspectFixtures";
+import { RULE_ID } from "../test/inspectFixtures";
 import { FakeWebSocket } from "../test/setup";
 import { renderApp } from "../test/render";
 
@@ -161,33 +161,38 @@ function pipelineApi(extra: (call: Call) => Reply = () => undefined) {
     if (path === `${BASE}/versions`) return ok({ versions: VERSIONS });
     if (path === `${BASE}/diff`) return ok(DIFF);
     if (path === `${BASE}/rollbacks`) return ok({ rollbacks: [ROLLBACK] });
-    if (path === `/api/agents/${AGENT_ID}/rules/${RULE_ID}`) {
-      return ok(makeRule());
-    }
-    if (path === `/api/agents/${AGENT_ID}/rules/${OTHER_ID}`) {
-      return ok(
-        makeRule({
-          id: OTHER_ID,
-          state: "shadow",
-          current_version: 1,
-          latest_version: 1,
-          spec: { name: "review" },
-          versions: [
-            {
-              version: 1,
-              created_at: "2026-11-21T10:00:00+00:00",
-              matched: 7,
-              answered: 0,
-              declined: 3,
-              cache_hits: 0,
-              errors: 1,
-              cost_usd: 0.25,
-              last_used_at: null,
-              last_error: "guardrail model_call_limit: 10 calls",
-            },
-          ],
-        }),
-      );
+    if (path === `${BASE}/stats`) {
+      const stat = {
+        cache_hits: 0,
+        last_used_at: null,
+        last_error: null,
+        last_decline: null,
+      };
+      return ok({
+        handlers: [
+          {
+            handler_id: RULE_ID,
+            version: 2,
+            matched: 10,
+            answered: 9,
+            declined: 1,
+            errors: 0,
+            cost_usd: 0,
+            ...stat,
+          },
+          {
+            handler_id: OTHER_ID,
+            version: 1,
+            matched: 7,
+            answered: 0,
+            declined: 3,
+            errors: 1,
+            cost_usd: 0.25,
+            ...stat,
+            last_error: "guardrail model_call_limit: 10 calls",
+          },
+        ],
+      });
     }
     return undefined;
   });
@@ -265,7 +270,10 @@ describe("pipeline tab", () => {
         name: "Changes in 2",
       }),
     );
-    const changes = await screen.findByRole("list", {
+    const region = await screen.findByRole("region", {
+      name: PIPELINE_TEXT.diffTitle("2"),
+    });
+    const changes = await within(region).findByRole("list", {
       name: "Pipeline changes",
     });
     expect(api.calls.some((c) => c.path === `${BASE}/diff?from=1&to=2`)).toBe(
@@ -470,50 +478,198 @@ describe("pipeline tab", () => {
     }
   });
 
-  it("loads the pipeline again after a pipeline, rules or finished invocation event", async () => {
+  it("reloads the pipeline of the agent once for a burst of events, and only the stats after an invocation", async () => {
     const api = pipelineApi();
     renderApp(`/agents/${AGENT_ID}/pipeline`);
     await screen.findByRole("table", { name: "Handlers" });
-    const reads = () => api.calls.filter((c) => c.path === BASE).length;
+    await screen.findByRole("table", { name: "Automatic rollbacks" });
+    const reads = (path: string) =>
+      api.calls.filter((c) => c.path.split("?")[0] === path).length;
     const socket = FakeWebSocket.instances[0];
     if (!socket) throw new Error("no socket");
     socket.emit({ topic: "events", action: "ready", id: "" });
-    const before = reads();
+    const pipeline = reads(BASE);
+    const stats = reads(`${BASE}/stats`);
+    const rules = (n: number) => {
+      for (let i = 0; i < n; i += 1) {
+        socket.emit({
+          topic: "rules",
+          action: "updated",
+          id: RULE_ID,
+          data: { agent_id: AGENT_ID, version: 3 },
+        });
+      }
+    };
+    // A pipeline event and five rules events of one change: one reload.
     socket.emit({
       topic: "pipeline",
       action: "updated",
       id: AGENT_ID,
       data: { version: 4 },
     });
+    rules(5);
     await waitFor(() => {
-      expect(reads()).toBe(before + 1);
+      expect(reads(BASE)).toBe(pipeline + 1);
     });
-    socket.emit({
-      topic: "invocations",
-      action: "finished",
-      id: "3".repeat(32),
-      data: { agent_id: AGENT_ID, status: "ok", path: "rule" },
-    });
+    expect(reads(`${BASE}/stats`)).toBe(stats + 1);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(reads(BASE)).toBe(pipeline + 1);
+    // Finished invocations reload only the statistics, once a burst.
+    for (let i = 0; i < 10; i += 1) {
+      socket.emit({
+        topic: "invocations",
+        action: "finished",
+        id: String(i).repeat(32),
+        data: { agent_id: AGENT_ID, status: "ok", path: "rule" },
+      });
+    }
     await waitFor(() => {
-      expect(reads()).toBe(before + 2);
+      expect(reads(`${BASE}/stats`)).toBe(stats + 2);
     });
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(reads(`${BASE}/stats`)).toBe(stats + 2);
+    expect(reads(BASE)).toBe(pipeline + 1);
+    // The history loaded once at the start and once after the burst.
+    expect(reads(`${BASE}/versions`)).toBe(2);
+    // Events of another agent reload nothing here.
     socket.emit({
-      topic: "rules",
+      topic: "pipeline",
       action: "updated",
-      id: RULE_ID,
-      data: { agent_id: AGENT_ID, version: 3 },
+      id: "9".repeat(32),
+      data: { version: 2 },
     });
-    await waitFor(() => {
-      expect(reads()).toBe(before + 3);
-    });
-    // An invocation of another agent does not load it again.
     socket.emit({
       topic: "invocations",
       action: "finished",
       id: "4".repeat(32),
       data: { agent_id: "9".repeat(32), status: "ok", path: "rule" },
     });
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(reads()).toBe(before + 3);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(reads(BASE)).toBe(pipeline + 1);
+    expect(reads(`${BASE}/stats`)).toBe(stats + 2);
+  });
+
+  it("loads more versions and rollbacks on request", async () => {
+    const many = (n: number) =>
+      Array.from({ length: n }, (_v, i) => ({
+        ...(VERSIONS[0] as PipelineVersionSummary),
+        version: 300 - i,
+      }));
+    const api = pipelineApi((call) => {
+      const [path, query = ""] = call.path.split("?");
+      const limit = Number(new URLSearchParams(query).get("limit"));
+      if (path === `${BASE}/versions`) {
+        return { status: 200, body: { versions: many(Math.min(limit, 250)) } };
+      }
+      if (path === `${BASE}/rollbacks`) {
+        return {
+          status: 200,
+          body: {
+            rollbacks: Array.from(
+              { length: limit === 100 ? 100 : 120 },
+              (_v, i) => ({
+                ...ROLLBACK,
+                id: i + 1,
+              }),
+            ),
+          },
+        };
+      }
+      return undefined;
+    });
+    renderApp(`/agents/${AGENT_ID}/pipeline`);
+    const table = await screen.findByRole("table", {
+      name: "Pipeline versions",
+    });
+    expect(within(table).getAllByRole("row")).toHaveLength(101);
+    expect(
+      within(table).getByRole("columnheader", { name: "Actions" }),
+    ).toBeInTheDocument();
+    const buttons = () =>
+      screen.getAllByRole("button", { name: PIPELINE_TEXT.loadMore });
+    await waitFor(() => {
+      expect(buttons()).toHaveLength(2);
+    });
+    await userEvent.click(buttons()[0] as HTMLElement);
+    await waitFor(() => {
+      expect(within(table).getAllByRole("row")).toHaveLength(201);
+    });
+    expect(api.calls.some((c) => c.path === `${BASE}/versions?limit=200`)).toBe(
+      true,
+    );
+    await userEvent.click(buttons()[0] as HTMLElement);
+    await waitFor(() => {
+      expect(within(table).getAllByRole("row")).toHaveLength(251);
+    });
+    // 250 of a limit of 300: the end of the history. Only the rollbacks
+    // button stays.
+    expect(buttons()).toHaveLength(1);
+    await userEvent.click(buttons()[0] as HTMLElement);
+    const rollbacks = screen.getByRole("table", {
+      name: "Automatic rollbacks",
+    });
+    await waitFor(() => {
+      expect(within(rollbacks).getAllByRole("row")).toHaveLength(121);
+    });
+    expect(
+      api.calls.some((c) => c.path === `${BASE}/rollbacks?limit=200`),
+    ).toBe(true);
+    expect(
+      screen.queryByRole("button", { name: PIPELINE_TEXT.loadMore }),
+    ).toBeNull();
+  });
+
+  it("keeps the dialog open while the rollback runs, then shows its error", async () => {
+    pipelineApi((call) =>
+      call.method === "POST"
+        ? {
+            status: 409,
+            body: {
+              error: {
+                code: "missing_rule",
+                message: "rule version 3 of the target does not exist",
+              },
+            },
+          }
+        : undefined,
+    );
+    // Hold the POST until the test releases it.
+    const answer = globalThis.fetch;
+    let release: () => void = () => undefined;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+      init?.method === "POST"
+        ? new Promise<Response>((resolve) => {
+            release = () => {
+              resolve(answer(input, init));
+            };
+          })
+        : answer(input, init),
+    );
+    renderApp(`/agents/${AGENT_ID}/pipeline`);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Roll back to 2" }),
+    );
+    const dialog = screen.getByRole("dialog", {
+      name: "Roll back the pipeline",
+    });
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Roll back to version 2" }),
+    );
+    await waitFor(() => {
+      expect(
+        within(dialog).getByRole("button", { name: "Cancel" }),
+      ).toBeDisabled();
+    });
+    await userEvent.keyboard("{Escape}");
+    expect(
+      screen.getByRole("dialog", { name: "Roll back the pipeline" }),
+    ).toBeInTheDocument();
+    release();
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "rule version 3 of the target does not exist (missing_rule)",
+    );
+    expect(
+      within(dialog).getByText(/keeps its versions and statistics/),
+    ).toBeInTheDocument();
   });
 });

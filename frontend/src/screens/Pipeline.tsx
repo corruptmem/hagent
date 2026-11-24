@@ -6,13 +6,16 @@ import {
   agentQuery,
   keys,
   pipelineDiffQuery,
+  PIPELINE_MAX,
+  PIPELINE_PAGE,
   pipelineQuery,
   pipelineRollbacksQuery,
   pipelineVersionsQuery,
-  ruleQuery,
+  pipelineStatsQuery,
 } from "../api/queries";
 import type {
   AgentDefinition,
+  HandlerStats,
   HandlerView,
   Pipeline as PipelineData,
   PipelineDiff,
@@ -137,15 +140,18 @@ function HandlerRow({
   agentId,
   handler,
   index,
+  stats,
+  failed,
 }: {
   agentId: string;
   handler: HandlerView;
   index: number;
+  /** undefined while the statistics load, or when they failed. */
+  stats: HandlerStats | undefined;
+  failed: boolean;
 }) {
-  const rule = useQuery(ruleQuery(agentId, handler.id));
-  const stats = rule.data?.versions.find((v) => v.version === handler.version);
   const cell = (value: number | undefined) =>
-    stats ? String(value ?? 0) : rule.isError ? "?" : "…";
+    stats ? String(value ?? 0) : failed ? "?" : "…";
   return (
     <tr>
       <td>{index + 1}</td>
@@ -178,9 +184,14 @@ function Handlers({
   agentId: string;
   handlers: HandlerView[];
 }) {
+  // One request for the statistics of every handler (task-51.6).
+  const stats = useQuery(pipelineStatsQuery(agentId));
   if (handlers.length === 0) {
     return <EmptyState>{PIPELINE_TEXT.noHandlers}</EmptyState>;
   }
+  const byId = new Map(
+    (stats.data ?? []).map((s) => [`${s.handler_id}:${String(s.version)}`, s]),
+  );
   return (
     <TableWrap>
       <table className="data" aria-label="Handlers">
@@ -201,7 +212,14 @@ function Handlers({
         </thead>
         <tbody>
           {handlers.map((h, i) => (
-            <HandlerRow key={h.id} agentId={agentId} handler={h} index={i} />
+            <HandlerRow
+              key={h.id}
+              agentId={agentId}
+              handler={h}
+              index={i}
+              stats={byId.get(`${h.id}:${String(h.version)}`)}
+              failed={stats.isError}
+            />
           ))}
         </tbody>
       </table>
@@ -289,7 +307,8 @@ function VersionChanges({
 }) {
   const diff = useQuery(pipelineDiffQuery(agentId, version - 1, version));
   return (
-    <div
+    <section
+      role="region"
       className="panel"
       aria-label={PIPELINE_TEXT.diffTitle(String(version))}
     >
@@ -304,7 +323,40 @@ function VersionChanges({
       ) : diff.isPending ? (
         <Loading />
       ) : null}
-    </div>
+    </section>
+  );
+}
+
+/**
+ * "Load more" below a list that the app returns newest first with a
+ * limit. The routes take at most PIPELINE_MAX, so the list stops there.
+ */
+function LoadMore({
+  shown,
+  limit,
+  fetching,
+  onMore,
+}: {
+  shown: number;
+  limit: number;
+  fetching: boolean;
+  onMore: () => void;
+}) {
+  if (shown < limit) return null;
+  if (limit >= PIPELINE_MAX) {
+    return <p className="muted">{PIPELINE_TEXT.maxShown}</p>;
+  }
+  return (
+    <p>
+      <button
+        type="button"
+        disabled={fetching}
+        aria-busy={fetching}
+        onClick={onMore}
+      >
+        {PIPELINE_TEXT.loadMore}
+      </button>
+    </p>
   );
 }
 
@@ -331,13 +383,18 @@ function RollbackDialog({
       ]);
     },
   });
+  // While the request runs, the dialog stays open, so that its result or
+  // its error stays in view.
+  const close = () => {
+    if (!rollback.isPending) onClose();
+  };
   return (
     <Dialog
       label="Roll back the pipeline"
-      onClose={onClose}
+      onClose={close}
       actions={
         <>
-          <button type="button" onClick={onClose}>
+          <button type="button" disabled={rollback.isPending} onClick={close}>
             Cancel
           </button>
           <button
@@ -357,8 +414,9 @@ function RollbackDialog({
       <p>
         Roll the pipeline back to version {version}? hagent adds a new version
         with the handlers, their order, versions and states, and the settings of
-        version {version}. A handler that version {version} does not hold stops,
-        but keeps its history. The later versions stay in the history.
+        version {version}. hagent deletes each handler that version {version}{" "}
+        does not hold, but keeps its versions and statistics, so a later
+        rollback can bring it back. The later versions stay in the history.
       </p>
       <div className="field">
         <label htmlFor={REASON_PATH}>
@@ -390,7 +448,8 @@ function History({
   current: number;
   nameOf: NameOf;
 }) {
-  const versions = useQuery(pipelineVersionsQuery(agentId));
+  const [limit, setLimit] = useState(PIPELINE_PAGE);
+  const versions = useQuery(pipelineVersionsQuery(agentId, limit));
   const [shown, setShown] = useState<number | null>(null);
   const [target, setTarget] = useState<number | null>(null);
   const [done, setDone] = useState<PipelineRollbackResult | null>(null);
@@ -417,7 +476,9 @@ function History({
               <ExplainedHeader label="Author" term="pipeline.author" />
               <th>Reason</th>
               <th>Handlers</th>
-              <th />
+              <th>
+                <span className="visually-hidden">Actions</span>
+              </th>
             </tr>
           </thead>
           <tbody>
@@ -463,6 +524,14 @@ function History({
           </tbody>
         </table>
       </TableWrap>
+      <LoadMore
+        shown={versions.data.length}
+        limit={limit}
+        fetching={versions.isFetching}
+        onMore={() => {
+          setLimit(Math.min(limit + PIPELINE_PAGE, PIPELINE_MAX));
+        }}
+      />
       {shown === null ? null : (
         <VersionChanges agentId={agentId} version={shown} nameOf={nameOf} />
       )}
@@ -501,57 +570,71 @@ function versionsText(r: PipelineRollback): string {
 }
 
 function Rollbacks({ agentId }: { agentId: string }) {
-  const rollbacks = useQuery(pipelineRollbacksQuery(agentId));
+  const [limit, setLimit] = useState(PIPELINE_PAGE);
+  const rollbacks = useQuery(pipelineRollbacksQuery(agentId, limit));
   if (rollbacks.error) return <ErrorMessage error={rollbacks.error} />;
   if (!rollbacks.data) return <Loading />;
   if (rollbacks.data.length === 0) {
     return <EmptyState>{PIPELINE_TEXT.noRollbacks}</EmptyState>;
   }
   return (
-    <TableWrap>
-      <table className="data" aria-label="Automatic rollbacks">
-        <thead>
-          <tr>
-            <th>Time</th>
-            <ExplainedHeader label="Outcome" term="rollback.outcome" />
-            <th>Versions</th>
-            <th>New version</th>
-            <th>Reason</th>
-            <th>Before</th>
-            <th>After</th>
-            <ExplainedHeader label="Told the agent" term="rollback.notified" />
-          </tr>
-        </thead>
-        <tbody>
-          {rollbacks.data.map((r) => (
-            <tr key={r.id}>
-              <td>{when(r.created_at)}</td>
-              <td>
-                <StatusChip
-                  tone={r.outcome === "rolled_back" ? "warning" : "error"}
-                >
-                  {r.outcome}
-                </StatusChip>
-              </td>
-              <td>{versionsText(r)}</td>
-              <td>{r.new_version ?? "–"}</td>
-              <td className="pipeline-reason">{r.reason}</td>
-              <td>{metricsText(r.metrics?.before)}</td>
-              <td>{metricsText(r.metrics?.after)}</td>
-              <td>
-                {r.notified_invocation ? (
-                  <InvocationLink invocationId={r.notified_invocation}>
-                    {when(r.notified_at)}
-                  </InvocationLink>
-                ) : (
-                  "waits"
-                )}
-              </td>
+    <>
+      <TableWrap>
+        <table className="data" aria-label="Automatic rollbacks">
+          <thead>
+            <tr>
+              <th>Time</th>
+              <ExplainedHeader label="Outcome" term="rollback.outcome" />
+              <th>Versions</th>
+              <th>New version</th>
+              <th>Reason</th>
+              <th>Before</th>
+              <th>After</th>
+              <ExplainedHeader
+                label="Told the agent"
+                term="rollback.notified"
+              />
             </tr>
-          ))}
-        </tbody>
-      </table>
-    </TableWrap>
+          </thead>
+          <tbody>
+            {rollbacks.data.map((r) => (
+              <tr key={r.id}>
+                <td>{when(r.created_at)}</td>
+                <td>
+                  <StatusChip
+                    tone={r.outcome === "rolled_back" ? "warning" : "error"}
+                  >
+                    {r.outcome}
+                  </StatusChip>
+                </td>
+                <td>{versionsText(r)}</td>
+                <td>{r.new_version ?? "–"}</td>
+                <td className="pipeline-reason">{r.reason}</td>
+                <td>{metricsText(r.metrics?.before)}</td>
+                <td>{metricsText(r.metrics?.after)}</td>
+                <td>
+                  {r.notified_invocation ? (
+                    <InvocationLink invocationId={r.notified_invocation}>
+                      {when(r.notified_at)}
+                    </InvocationLink>
+                  ) : (
+                    "waits"
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </TableWrap>
+      <LoadMore
+        shown={rollbacks.data.length}
+        limit={limit}
+        fetching={rollbacks.isFetching}
+        onMore={() => {
+          setLimit(Math.min(limit + PIPELINE_PAGE, PIPELINE_MAX));
+        }}
+      />
+    </>
   );
 }
 

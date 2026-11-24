@@ -124,6 +124,7 @@ class PipelineComponent:
         """The route table. ``HttpServer.add_routes`` takes it."""
         return [
             web.get(_BASE, self.get),
+            web.get(f"{_BASE}/stats", self.stats),
             web.get(f"{_BASE}/versions", self.versions),
             web.get(f"{_BASE}/versions/{_VERSION}", self.version),
             web.get(f"{_BASE}/diff", self.diff),
@@ -149,6 +150,12 @@ class PipelineComponent:
         """The current pipeline version and the live scheduler state."""
         agent_id = await self._agent_id(request)
         return web.json_response(await self._call(self.service.get(agent_id)))
+
+    async def stats(self, request: web.Request) -> web.Response:
+        """The statistics of the current version of each live handler."""
+        agent_id = await self._agent_id(request)
+        handlers = await self._call(self.service.stats(agent_id))
+        return web.json_response({"handlers": handlers})
 
     async def versions(self, request: web.Request) -> web.Response:
         """The versions, newest first."""

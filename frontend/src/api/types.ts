@@ -1396,7 +1396,8 @@ export type HandlerOutcome =
 export interface HandlerStep {
   handler_id: string;
   type: HandlerType;
-  version: number;
+  /** null when the step has no handler version. */
+  version: number | null;
   outcome: HandlerOutcome;
   /** The decline reason or the error, if any. */
   reason: string | null;
@@ -1447,6 +1448,21 @@ export interface Pipeline {
   schedules?: ScheduleItem[];
   subscriptions?: ScheduleItem[];
   wake_up?: WakeUpView;
+}
+
+/** The statistics of the current version of one live handler. */
+export interface HandlerStats {
+  handler_id: string;
+  version: number;
+  matched: number;
+  answered: number;
+  declined: number;
+  cache_hits: number;
+  errors: number;
+  cost_usd: number;
+  last_used_at: string | null;
+  last_error: string | null;
+  last_decline: string | null;
 }
 
 /** One entry of the pipeline history, newest first. */

@@ -23,6 +23,7 @@ import type {
   InvocationSummaryParams,
   InvocationSummaryReport,
   Permissions,
+  HandlerStats,
   Pipeline,
   PipelineDiff,
   PipelineRollback,
@@ -520,6 +521,11 @@ export const api = {
   // Pipeline (docs/api.md, "Pipeline")
   getPipeline: (agentId: string) =>
     request<Pipeline>("GET", pipelinePath(agentId)),
+  getPipelineStats: (agentId: string) =>
+    request<{ handlers: HandlerStats[] }>(
+      "GET",
+      `${pipelinePath(agentId)}/stats`,
+    ).then((r) => r.handlers),
   listPipelineVersions: (agentId: string, limit = 100) =>
     request<{ versions: PipelineVersionSummary[] }>(
       "GET",

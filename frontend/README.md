@@ -361,21 +361,31 @@ edits it. The **pipeline** is the part that the agent owns (ADR
 
 - The tab is read-only, apart from the rollback. The rule screens change
   one handler.
-- The handler statistics come from the rule route of each handler (the
-  current version). Rule coverage leaves out review invocations, so it
-  does not fit model-call handlers on a review schedule.
+- The handler statistics come from one request,
+  `GET api/agents/{id}/pipeline/stats` (the current version of each
+  handler). Rule coverage leaves out review invocations, so it does not
+  fit model-call handlers on a review schedule.
 - "Changes in <n>" loads the diff from version n-1 to version n. The
   query never leaves out `to`, so the cache of a diff never goes stale.
-- The rollback dialog sends the reason only when it is not empty. It
-  shows the error of the app, for example 422 `not_allowed` when the
-  current core forbids a model of the target version.
-- The queries are below `["pipeline", <agent ID>]`. The `pipeline` and
-  `rules` events refresh them, and so does an `invocations` `finished`
-  event of the agent: a change by the agent itself through its tools and
-  an automatic rollback follow an invocation.
+- The history and the rollbacks list load 100 entries, and "Load more"
+  asks for 100 more, up to the route limit of 1000.
+- The rollback dialog sends the reason only when it is not empty. While
+  the request runs, Cancel and Escape do not close it, so its result or
+  error stays in view. It shows the error of the app, for example 422
+  `not_allowed` when the current core forbids a model of the target
+  version.
+- The queries are below `["pipeline", <agent ID>]`. A `pipeline` event
+  of the agent, and a `rules` event with its `agent_id`, reload them. A
+  finished invocation of the agent reloads only the statistics. The
+  event hook collects the refreshes of a burst of events for 300 ms and
+  then reloads each agent once.
 - The trace shows the handler chain of the invocation (`HandlerChain` in
   `src/screens/inspect/Trace.tsx`), in the full page and in the side
-  panel. A step with a model turn links to the turn panel.
+  panel. A step with a model turn has a button that scrolls to the turn
+  panel and moves the focus there. It is not a `#` link: under Ingress,
+  the `<base>` element makes such a link open the root of the app. The
+  turn IDs take a `useId` prefix, so two traces on one page never share
+  an ID.
 
 ### Inspect tabs of an agent
 

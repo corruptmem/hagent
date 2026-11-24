@@ -1,4 +1,5 @@
 import { screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { HandlerStep, Trace } from "../../api/types";
 import { summarise } from "../../test/invocationLog";
 import { describe, expect, it } from "vitest";
@@ -295,6 +296,14 @@ describe("invocation trace", () => {
         reason: "the request is not about the heating",
         turn_id: "turn1",
       },
+      {
+        handler_id: OTHER,
+        type: "model",
+        version: null,
+        outcome: "skipped",
+        reason: "the chain reached the maximum chain depth",
+        turn_id: null,
+      },
     ];
 
     function chainTrace(): Trace {
@@ -352,26 +361,47 @@ describe("invocation trace", () => {
 
     function checkChain(table: HTMLElement) {
       const rows = within(table).getAllByRole("row").slice(1);
-      expect(rows).toHaveLength(2);
+      expect(rows).toHaveLength(3);
       expect(rows[0]).toHaveTextContent("warm room");
       expect(rows[0]).toHaveTextContent("no_match");
       // A handler that the rule list does not hold shows its short ID.
       expect(rows[1]).toHaveTextContent(OTHER.slice(0, 8));
       expect(rows[1]).toHaveTextContent("declined");
       expect(rows[1]).toHaveTextContent("the request is not about the heating");
+      // A step with no version shows a dash.
+      const cells = within(rows[2] as HTMLElement).getAllByRole("cell");
+      expect(cells[3]).toHaveTextContent("–");
+      expect(rows[2]).toHaveTextContent("skipped");
+    }
+
+    /** The button of a step moves the focus to its turn, with no navigation. */
+    async function checkTurnButton(
+      table: HTMLElement,
+      router: { state: { location: { href: string } } },
+    ) {
+      const before = router.state.location.href;
+      const button = within(table).getByRole("button", { name: "model turn" });
+      // No link: under Ingress, a "#..." link opens the root of the app.
       expect(
-        within(rows[1] as HTMLElement).getByRole("link", {
-          name: "model turn",
-        }),
-      ).toHaveAttribute("href", "#turn-turn1");
+        within(table).queryByRole("link", { name: "model turn" }),
+      ).toBeNull();
+      await userEvent.click(button);
+      const target = document.getElementById(
+        button.getAttribute("aria-controls") ?? "",
+      );
+      expect(target).not.toBeNull();
+      expect(document.activeElement).toBe(target);
+      expect(target).toHaveTextContent("Agent turn");
+      expect(router.state.location.href).toBe(before);
     }
 
     it("shows each handler with its outcome and reason on the trace page", async () => {
       chainApi();
-      renderApp(`/agents/${AGENT_ID}/invocations/${INV_ID}`);
+      const { router } = renderApp(`/agents/${AGENT_ID}/invocations/${INV_ID}`);
       const table = await screen.findByRole("table", { name: "Handler chain" });
       await within(table).findByText("warm room");
       checkChain(table);
+      await checkTurnButton(table, router);
       expect(
         screen.getByText(
           /Pipeline version 4\. No handler answered, so the fallback got the invocation\./,
@@ -379,7 +409,6 @@ describe("invocation trace", () => {
       ).toBeInTheDocument();
       // The chain holds the reason, so the old rule line does not repeat it.
       expect(screen.queryByLabelText("Rule outcome")).toBeNull();
-      expect(document.getElementById("turn-turn1")).not.toBeNull();
       expect(
         within(table).getByRole("link", { name: "warm room" }),
       ).toHaveAttribute("href", `/agents/${AGENT_ID}/rules/${RULE_ID}`);
@@ -387,7 +416,9 @@ describe("invocation trace", () => {
 
     it("shows the chain in the side panel too", async () => {
       chainApi();
-      renderApp(`/agents/${AGENT_ID}/invocations?trace=${PANEL_ID}`);
+      const { router } = renderApp(
+        `/agents/${AGENT_ID}/invocations?trace=${PANEL_ID}`,
+      );
       const panel = await screen.findByRole("complementary", {
         name: "Invocation trace",
       });
@@ -396,6 +427,7 @@ describe("invocation trace", () => {
       });
       await within(table).findByText("warm room");
       checkChain(table);
+      await checkTurnButton(table, router);
     });
 
     it("says which handler answered", async () => {

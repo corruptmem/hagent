@@ -1005,6 +1005,26 @@ that the action names, or `null`. `schedules` and `subscriptions` are the
 items of `self.list`. `wake_up` is the minimum wake-up of the core and its
 next time.
 
+### Read the handler statistics
+
+`GET api/agents/{id}/pipeline/stats`
+
+Returns the statistics of the current version of each live handler, in
+order, in one request (task-51.6):
+
+```json
+{"handlers": [{"handler_id": "<32 hex>", "version": 2, "created_at": "...",
+  "matched": 7, "answered": 4, "declined": 2, "cache_hits": 0,
+  "errors": 1, "cost_usd": 0.25, "last_used_at": "...",
+  "last_error": "...", "last_error_at": "...",
+  "last_decline": "...", "last_decline_at": "..."}]}
+```
+
+The counts are those of "Read a rule" for the same version. A version with
+no run has zero counts. The app replaces approval action IDs and tags in
+`last_error` and `last_decline` with `[redacted]`. Errors: 404
+`agent_not_found`.
+
 ### List pipeline versions
 
 `GET api/agents/{id}/pipeline/versions?limit=100`

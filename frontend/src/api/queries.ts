@@ -1,4 +1,8 @@
-import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
+import {
+  infiniteQueryOptions,
+  keepPreviousData,
+  queryOptions,
+} from "@tanstack/react-query";
 import { api } from "./client";
 import type {
   InvocationFilters,
@@ -75,6 +79,7 @@ export const keys = {
   // invocations events refresh it.
   pipeline: ["pipeline"] as const,
   agentPipeline: (agentId: string) => ["pipeline", agentId] as const,
+  pipelineStats: (agentId: string) => ["pipeline", agentId, "stats"] as const,
   approvals: ["approvals"] as const,
   approvalList: (status: string, agentId = "") =>
     ["approvals", "list", status, agentId] as const,
@@ -406,10 +411,24 @@ export const pipelineQuery = (agentId: string) =>
     queryFn: () => api.getPipeline(agentId),
   });
 
-export const pipelineVersionsQuery = (agentId: string) =>
+/** The page size of the pipeline history and the rollbacks list. */
+export const PIPELINE_PAGE = 100;
+/** The largest limit that the pipeline list routes take. */
+export const PIPELINE_MAX = 1000;
+
+/** The statistics of each handler. A finished invocation refreshes them. */
+export const pipelineStatsQuery = (agentId: string) =>
   queryOptions({
-    queryKey: [...keys.agentPipeline(agentId), "versions"],
-    queryFn: () => api.listPipelineVersions(agentId),
+    queryKey: keys.pipelineStats(agentId),
+    queryFn: () => api.getPipelineStats(agentId),
+  });
+
+/** The newest `limit` versions. "Load more" asks for a larger limit. */
+export const pipelineVersionsQuery = (agentId: string, limit: number) =>
+  queryOptions({
+    queryKey: [...keys.agentPipeline(agentId), "versions", limit],
+    queryFn: () => api.listPipelineVersions(agentId, limit),
+    placeholderData: keepPreviousData,
   });
 
 /** A version never changes, so it never goes stale. */
@@ -428,10 +447,11 @@ export const pipelineDiffQuery = (agentId: string, from: number, to: number) =>
     staleTime: Infinity,
   });
 
-export const pipelineRollbacksQuery = (agentId: string) =>
+export const pipelineRollbacksQuery = (agentId: string, limit: number) =>
   queryOptions({
-    queryKey: [...keys.agentPipeline(agentId), "rollbacks"],
-    queryFn: () => api.listPipelineRollbacks(agentId),
+    queryKey: [...keys.agentPipeline(agentId), "rollbacks", limit],
+    queryFn: () => api.listPipelineRollbacks(agentId, limit),
+    placeholderData: keepPreviousData,
   });
 
 export const approvalsQuery = (status: string, agentId = "") =>

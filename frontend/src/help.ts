@@ -799,6 +799,9 @@ export const PIPELINE_TEXT = {
   noRollbacks: "hagent has not rolled back the pipeline of this agent.",
   unchanged:
     "The current pipeline was already the same as that version, so hagent made no new version.",
+  loadMore: "Load more",
+  maxShown:
+    "The list shows the newest 1000 entries. The app keeps the older entries.",
 } as const;
 
 // ----------------------------------------------------------- test panel

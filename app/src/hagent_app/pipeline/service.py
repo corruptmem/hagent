@@ -76,6 +76,13 @@ class PipelineService:
             data["wake_up"] = dict(await self.wake_up(agent_id))
         return data
 
+    async def stats(self, agent_id: str) -> list[dict[str, Any]]:
+        """The statistics of the current version of each live handler."""
+        # Imported here: the rules package imports the pipeline store.
+        from hagent_app.rules.store import handler_stats  # noqa: PLC0415
+
+        return await self._database().run(lambda c: handler_stats(c, agent_id))
+
     async def history(self, agent_id: str, limit: int = 100) -> list[dict[str, Any]]:
         """The versions, newest first, without their configuration."""
         return await self._database().run(
