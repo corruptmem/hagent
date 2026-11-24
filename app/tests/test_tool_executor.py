@@ -1104,6 +1104,27 @@ CASES = [
     # ha
     Case("ha.get_state", {"entity_id": "light.kitchen"}, "out_of_scope", READ_HALL),
     Case("ha.get_state", {"entity_id": "light.hall"}, "tool_off"),
+    # Task-53: a list with one ID outside the scope refuses the whole call.
+    Case(
+        "ha.get_state",
+        {"entity_id": ["light.hall", "light.kitchen"]},
+        "out_of_scope",
+        READ_HALL,
+    ),
+    Case("ha.get_state", {"entity_id": ["light.hall"]}, "tool_off"),
+    Case(
+        "ha.get_state",
+        {"entity_id": [f"light.l{n}" for n in range(51)]},
+        "invalid_arguments",
+        READ_HALL,
+    ),
+    Case("ha.get_state", {"entity_id": []}, "invalid_arguments", READ_HALL),
+    Case(
+        "ha.get_state",
+        {"entity_id": ["light.hall", "Light.Bad"]},
+        "invalid_arguments",
+        READ_HALL,
+    ),
     Case("ha.find_entities", {"query": "hall"}, "tool_off"),
     Case("ha.find_entities", {"domain": "Light"}, "invalid_arguments", READ_HALL),
     Case(
@@ -1781,6 +1802,48 @@ async def test_get_state_reads_the_cache(h: Harness) -> None:
     result = await h.call(agent, "ha.get_state", {"entity_id": "light.hall"})
     assert result.ok
     assert result.data["state"] == "off"
+
+
+async def test_get_state_reads_a_list_of_entities(h: Harness) -> None:
+    """Task-53: one call reads many states, in the order of the request."""
+    agent = await h.agent(tools__ha={"level": "read", "scope": {"all": True}})
+    h.reset()
+    ids = ["switch.kettle", "light.hall", "sensor.unknown", "light.hall"]
+    result = await h.call(agent, "ha.get_state", {"entity_id": ids})
+    assert result.ok, result.error
+    states = result.data["states"]
+    assert [s["entity_id"] for s in states] == [
+        "switch.kettle",
+        "light.hall",
+        "sensor.unknown",
+    ]
+    hall = await h.call(agent, "ha.get_state", {"entity_id": "light.hall"})
+    assert states[1] == hall.data
+    assert states[2] == {"entity_id": "sensor.unknown", "state": None}
+    assert h.ha.ha_commands() == []
+    # A list of one still gives the list form.
+    one = await h.call(agent, "ha.get_state", {"entity_id": ["light.hall"]})
+    assert one.data == {"states": [hall.data]}
+
+
+async def test_a_list_with_an_id_outside_the_scope_reads_nothing(h: Harness) -> None:
+    """Task-53: one ID outside the scope refuses the whole call. The error
+    names only the outside ID, and no state of the list reaches the agent."""
+    agent = await h.agent(**READ_HALL)
+    h.reset()
+    result = await h.call(
+        agent, "ha.get_state", {"entity_id": ["light.hall", "light.kitchen"]}
+    )
+    assert not result.ok
+    assert result.error_code == "out_of_scope"
+    assert result.error is not None
+    assert "light.kitchen" in result.error
+    assert "light.hall" not in result.error
+    assert result.data is None
+    assert h.ha.ha_commands() == []
+    [entry] = await h.audit.entries(agent.id)
+    assert entry.decision == "denied"
+    assert entry.reason_code == "out_of_scope"
 
 
 async def test_read_tools_return_last_reported(h: Harness) -> None:

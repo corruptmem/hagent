@@ -97,17 +97,32 @@ class _ReadTool(Tool):
 
 
 class GetStateArgs(Args):
-    """Arguments of ``ha.get_state``."""
+    """Arguments of ``ha.get_state``.
 
-    entity_id: EntityIdArg
+    ``entity_id`` is one entity ID, or a list of 1 to 50 entity IDs
+    (task-53).
+    """
+
+    entity_id: EntityIdArg | EntityIds
 
 
 class GetState(_ReadTool):
-    """Read the current state of one entity."""
+    """Read the current state of one entity or of a list of entities.
+
+    The scope check covers every ID before the tool reads the state cache.
+    One ID outside the read scope refuses the whole call, as for the other
+    list tools (``ha.get_history`` and ``ha.get_statistics``). A string
+    gives one state object. A list gives ``{"states": [...]}`` in the order
+    of the request, with each ID once.
+    """
 
     name = "ha.get_state"
     description = (
-        "Read the current state, attributes and times of one entity. "
+        "Read the current state, attributes and times of one entity, or of a "
+        "list of up to 50 entities in one call. Give a list when you need "
+        'more than one entity: the result is {"states": [...]} in the '
+        "order of the list. An unknown entity has state null. One entity "
+        "outside your scope refuses the whole call. "
         "last_changed: the last change of the value. last_updated: the last "
         "change of the value or an attribute. last_reported: the last report, "
         "also with the same value. An old last_changed with a recent "
@@ -120,15 +135,26 @@ class GetState(_ReadTool):
     async def authorize(
         self, ctx: ToolContext, env: ToolEnv, args: GetStateArgs
     ) -> Prepared:
-        check_read(scope_of(ctx, env), [args.entity_id])
+        if isinstance(args.entity_id, str):
+            check_read(scope_of(ctx, env), [args.entity_id])
+            require_states(env)
+            return Prepared({"entity_id": args.entity_id}, args.entity_id)
+        ids = list(dict.fromkeys(args.entity_id))
+        check_read(scope_of(ctx, env), ids)
         require_states(env)
-        return Prepared({"entity_id": args.entity_id}, args.entity_id)
+        return Prepared({"entity_id": ids}, ids)
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
-        data = _state_data(env, prepared.payload)
-        if data is None:
-            return {"entity_id": prepared.payload, "state": None}
-        return data
+        if isinstance(prepared.payload, str):
+            return _one_state(env, prepared.payload)
+        return {"states": [_one_state(env, e) for e in prepared.payload]}
+
+
+def _one_state(env: ToolEnv, entity_id: str) -> dict[str, Any]:
+    data = _state_data(env, entity_id)
+    if data is None:
+        return {"entity_id": entity_id, "state": None}
+    return data
 
 
 class FindEntitiesArgs(Args):

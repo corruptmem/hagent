@@ -364,6 +364,53 @@ async def test_a_model_call_handler_answers_with_its_own_model_and_tools(
     ]
 
 
+async def test_a_model_handler_reads_a_list_of_states_in_one_call(env: Env) -> None:
+    """Task-53: a handler gets the list form of ``ha.get_state`` through the
+    executor, with the scope check of each ID."""
+    agent = await env.agent(
+        guardrails__models=[STRONG],
+        tools__ha={
+            "level": "read",
+            "scope": {"entities": ["light.hall", "switch.kettle"]},
+        },
+    )
+    await env.add_handler(agent, _model_spec(tools=["ha.get_state"]))
+    strong = env.scripts[STRONG["model"]]
+    returns: list[Any] = []
+    respond = strong.respond
+
+    def recording(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        last = messages[-1]
+        if isinstance(last, ModelRequest):
+            returns.extend(
+                p.content for p in last.parts if isinstance(p, ToolReturnPart)
+            )
+        return respond(messages, info)
+
+    strong.respond = recording  # type: ignore[method-assign]
+    strong.tool = ("ha__get_state", {"entity_id": ["switch.kettle", "light.hall"]})
+    result = await env.invoke(agent, "which are on?")
+    assert result.status == "ok"
+    assert result.result == "strong answer"
+    [content] = returns
+    reply = json.loads(content)
+    assert reply["ok"] is True
+    assert [s["entity_id"] for s in reply["data"]["states"]] == [
+        "switch.kettle",
+        "light.hall",
+    ]
+    # One ID outside the scope: the handler gets the error, and no state.
+    returns.clear()
+    strong.tool = ("ha__get_state", {"entity_id": ["light.hall", "lock.front"]})
+    await env.invoke(agent, "and the lock?")
+    [content] = returns
+    reply = json.loads(content)
+    assert reply["ok"] is False
+    assert "out_of_scope" in content
+    assert "lock.front" in content
+    assert '"states"' not in content
+
+
 async def test_a_handler_that_declines_or_fails_passes_on_to_the_fallback(
     env: Env,
 ) -> None:
