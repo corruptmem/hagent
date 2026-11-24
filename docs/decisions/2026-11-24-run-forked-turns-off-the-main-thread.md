@@ -83,6 +83,12 @@ The rules of a fork:
   schedule. The wake-up review, the review after a change of instructions
   and the manual review still run on the main thread; the fallback can
   call `self.fork` from them.
+- The rule statistics record a fork handler as `answered` when the fork
+  starts. A later decline or failure of the fork shows in the fork
+  invocation and its marker, not in the rule statistics. The automatic
+  rollback of the pipeline therefore does not see it.
+- `on_failure` of the core does not apply to a fork, because no caller
+  waits for it. A fork that fails ends with the status `error`.
 - The limit is one router option for all agents, counted for each agent.
   An agent cannot set its own limit.
 - A fork of an agent with no history yet adds no marker, because the agent

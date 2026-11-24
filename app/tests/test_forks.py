@@ -72,6 +72,7 @@ class Brain:
         self.gate: asyncio.Event | None = None
         self.fork_tool: tuple[str, dict[str, Any]] | None = None
         self.fork_task = FORK_TASK
+        self.fork_fails = False
         self.instructions: list[tuple[str, str]] = []
         self.requests: list[tuple[str, list[str]]] = []
         self.tool_returns: list[Any] = []
@@ -114,6 +115,9 @@ class Brain:
         if fork:
             if self.gate is not None:
                 await self.gate.wait()
+            if self.fork_fails:
+                msg = "the fake model broke"
+                raise RuntimeError(msg)
             if not returned and self.fork_tool is not None:
                 name, args = self.fork_tool
                 return ModelResponse(parts=[ToolCallPart(name, args)], usage=usage)
@@ -461,11 +465,28 @@ async def test_the_spend_of_a_fork_counts_toward_the_agent_budget(
     runs = brain.runs
     handle = await env.router.fork(agent.id, FORK_TASK)
     stopped = await handle.result()
-    assert stopped.status in {"fallback", "error"}
+    assert stopped.status == "error"
     assert stopped.fallback_reason == "budget"
     assert brain.runs == runs
     marker = (await _entries(env, agent))[-1]
-    assert "(budget)" in marker["text"]
+    assert "Status: error (budget)" in marker["text"]
+    assert "Result:" not in marker["text"]
+
+
+async def test_on_failure_does_not_apply_to_a_fork(env: Env, brain: Brain) -> None:
+    # A failed fork never shows the result of an earlier fork as its own.
+    agent = await env.agent(on_failure={"mode": "last_result"})
+    await _invoke(env, agent, "hello")
+    ok = await (await env.router.fork(agent.id, FORK_TASK)).result()
+    assert ok.result == FORK_RESULT
+    brain.fork_fails = True
+    failed = await (await env.router.fork(agent.id, FORK_TASK)).result()
+    assert failed.status == "error"
+    assert failed.fallback_reason == "turn_failed"
+    assert failed.result is None
+    marker = (await _entries(env, agent))[-1]
+    assert "Status: error (turn_failed)" in marker["text"]
+    assert "Result:" not in marker["text"]
 
 
 async def test_a_turned_off_agent_cannot_fork(env: Env, brain: Brain) -> None:
@@ -582,6 +603,8 @@ async def test_a_fork_never_resumes_in_a_lane_after_a_restart(
     env: Env, brain: Brain
 ) -> None:
     agent = await env.agent()
+    await _invoke(env, agent, "hello")
+    runs = brain.runs
     request = fork_request(agent.id, FORK_TASK, origin="tool", started_by=None)
 
     def insert(conn: sqlite3.Connection) -> None:
@@ -592,7 +615,11 @@ async def test_a_fork_never_resumes_in_a_lane_after_a_restart(
     [row] = await _forks(env, agent)
     assert row["status"] in {"fallback", "error"}
     assert row["fallback_reason"] == "app_restart"
-    assert brain.runs == 0
+    assert brain.runs == runs
+    # The main history gets the marker of the lost fork.
+    marker = (await _entries(env, agent))[-1]
+    assert marker["text"].startswith(f"### Fork {'f' * 32}")
+    assert "Status: error (app_restart)" in marker["text"]
 
 
 async def test_a_fork_does_not_move_the_minimum_wake_up(env: Env) -> None:

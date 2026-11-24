@@ -591,8 +591,9 @@ class RouterComponent:
             "fork_id": handle.invocation_id,
             "status": "started",
             "note": (
-                "The fork runs off your main thread. Its result does not come "
-                "back to you; your history gets a short marker when it ends."
+                "The fork runs off your main thread. Its full result does not "
+                "come back to you; your history gets a short marker with the "
+                "start of the result when it ends."
             ),
         }
 
@@ -661,6 +662,9 @@ class RouterComponent:
                 raise
             job.task = asyncio.create_task(self._run(job), name=f"fork-{job.id}")
             job.task.add_done_callback(lambda _t: self._forks.release(agent_id, job))
+        # The count of the status sensor stays that of the main thread, but
+        # the event tells the management UI that a new invocation exists.
+        self._notify_activity(agent_id)
         return InvocationHandle(job.id, job.future)
 
     async def _run_fork_body(
@@ -715,16 +719,19 @@ class RouterComponent:
             )
         )
 
-    async def _fork_marker(self, job: _Job, result: InvocationResult) -> None:
+    async def _fork_marker(
+        self, request: InvocationRequest, result: InvocationResult
+    ) -> None:
         """Add the marker of an ended fork to the main history. Never raises."""
         add = getattr(self._turns, "add_fork_marker", None)
         if add is None:
             return
+        fork_id = result.invocation_id
         try:
-            text = marker_text(job.id, fork_block(job.request), result)
-            await add(job.request.agent_id, text, result.turn_id)
+            text = marker_text(fork_id, fork_block(request), result)
+            await add(request.agent_id, text, result.turn_id)
         except Exception:
-            _LOG.exception("cannot add the marker of fork %s", job.id)
+            _LOG.exception("cannot add the marker of fork %s", fork_id)
 
     def _cancel_children(self, invocation_id: str) -> None:
         """Cancel the queued and running sub-agent invocations that an
@@ -944,7 +951,7 @@ class RouterComponent:
                 self._fallback(job, "runtime_unavailable", error=repr(err))
             )
         if job.fork:
-            await asyncio.shield(self._fork_marker(job, result))
+            await asyncio.shield(self._fork_marker(job.request, result))
         self._deliver(job, result)
 
     async def _admit(
@@ -1313,7 +1320,9 @@ class RouterComponent:
         agent = job.agent or job.agent_override
         if agent is None:
             agent = await self._agents().get(job.request.agent_id)
-        definition = None if agent is None else agent.definition
+        # No caller waits for a fork (task-58), so ``on_failure`` does not
+        # apply: a failed fork never shows the result of another one.
+        definition = None if agent is None or job.fork else agent.definition
         result = await fallback_result(
             self._db(),
             self._result(job, "fallback", **fields),
@@ -1371,10 +1380,13 @@ class RouterComponent:
                     db,
                     base,
                     row.request,
-                    None if version is None else version.definition,
+                    None if version is None or fork else version.definition,
                     "app_restart",
                 )
                 result = await self._finish(result)
+                if fork:
+                    # The main history learns that the fork ended.
+                    await self._fork_marker(row.request, result)
                 for listener in list(self._listeners):
                     try:
                         listener(result)

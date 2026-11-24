@@ -140,7 +140,8 @@ def epochs_between(
 
     ``None`` leaves that end open. The anchor of an epoch is the time of
     the oldest invocation whose turn wrote into the epoch, or the start
-    of the epoch if that is earlier. A turn can start an epoch (for
+    of the epoch if that is earlier. A fork marker does not count: a fork
+    can start long before its marker. A turn can start an epoch (for
     example the first turn of the agent), so the start of the epoch comes
     after the invocation. The anchor keeps the marker before that turn.
     """
@@ -161,7 +162,8 @@ def epochs_between(
         " JOIN invocations i ON i.id = tu.invocation_id"
         " AND i.agent_id = h.agent_id"
         " WHERE h.agent_id = e.agent_id AND h.epoch = e.epoch"
-        " AND h.kind = 'turn')), e.created_at) AS anchor"
+        " AND h.kind = 'turn' AND COALESCE(h.source, '') != 'fork'"
+        ")), e.created_at) AS anchor"
         " FROM history_epochs e"
         " LEFT JOIN turns t ON t.id = e.trace_turn_id AND t.agent_id = e.agent_id"
         f" WHERE e.agent_id = ?) WHERE 1 = 1{where} ORDER BY epoch",

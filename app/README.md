@@ -881,7 +881,8 @@ handler.
   with a short marker (`marker_text`).
 - `router.max_forks_per_agent` (default 2) limits the forks of one agent.
   `stop` cancels the forks. `_recover` records a fork that did not end
-  with the fallback reason `app_restart`; it never puts it in a lane.
+  with the reason `app_restart` and adds its marker; it never puts it in
+  a lane. `on_failure` does not apply to a fork.
 - `InvocationResult.source` is `fork`: the scheduler and the link ignore
   the result.
 

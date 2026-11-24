@@ -1245,8 +1245,11 @@ Rules:
   from a fork goes through the versioned pipeline path.
 - **Independence.** A fork has no parent invocation: a cancel of the
   invocation that started it does not reach it, and its cost does not
-  count toward that invocation. After a restart, a fork that did not end
-  gets the fallback with the reason `app_restart`. It never resumes.
+  count toward that invocation. No caller waits for a fork, so
+  `on_failure` (section 9.7) does not apply: a fork that fails ends with
+  the status `error`. After a restart, a fork that did not end gets the
+  status `error` with the reason `app_restart` and a marker. It never
+  resumes.
 - **Listeners.** A fork does not move the minimum wake-up (section 14),
   does not count in the status sensor, and sends no `hagent_result`
   event.
@@ -1659,6 +1662,9 @@ have a result template, writes or a cache: the answer of its model never
 reaches them. It declines when the agent runs the most forks, and when
 the caller needs a structured result. A backtest and a shadow run of a
 fork handler run the model call inline and start no fork.
+The rule statistics count a fork handler as `answered` when its fork
+starts. The outcome of the fork shows in the fork invocation and in its
+marker.
 
 **Run.** The runtime makes one model run with no agent history. The
 system prompt holds a fixed handler note, the result schema of a

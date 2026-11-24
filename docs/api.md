@@ -1253,8 +1253,10 @@ invocation ID.
   a cancel of that invocation does not reach it.
 - The fork never waits for, blocks or cancels an invocation of the main
   queue, and mode `restart` never cancels it. Each agent runs at most
-  `router.max_forks_per_agent` forks (default 2). After a restart, a fork
-  that did not end records the fallback with the reason `app_restart`.
+  `router.max_forks_per_agent` forks (default 2). `on_failure` does not
+  apply to a fork: a fork that fails ends with the status `error` and a
+  `fallback_reason`. After a restart, a fork that did not end ends so with
+  the reason `app_restart`, and the main history gets its marker.
 - A fork does not move the minimum wake-up, does not count in the status
   sensor, and sends no `hagent_result` event. The integration link
   refuses the source `fork`.
