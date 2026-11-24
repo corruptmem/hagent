@@ -1158,6 +1158,33 @@ as HA automation modes:
 | `restart` | The runtime cancels the current invocation, and starts the new one. A cancelled invocation writes nothing more. |
 | `parallel` | Both run. The user chooses this only for agents with no outputs. |
 
+**Coalesced invocations (task-57).** An agent that subscribes to noisy
+entities can get more events than it can answer. In mode `queued`, the
+router therefore merges waiting event and schedule invocations of one
+agent into one invocation:
+
+- A new invocation with a mergeable source merges into a waiting
+  invocation with a mergeable source. It takes no queue slot.
+- When a mergeable invocation starts, it takes every other waiting
+  mergeable invocation of the agent. This covers the queue of the last app
+  run.
+- The invocation that runs gets the merged input: every change in order,
+  the latest state of each entity, and each schedule that fired. One rule
+  run or one agent turn answers the whole burst. `docs/api.md` ("Event and
+  schedule data") gives the shape.
+- Each merged-away invocation ends at once with the status `coalesced` and
+  the ID of the invocation that answered it. It makes no model call and
+  costs nothing.
+
+The definition sets the mergeable sources (`concurrency.coalesce_sources`,
+`event` and `schedule` by default) and can turn the merge off
+(`concurrency.coalesce`). Only `event` and `schedule` can merge. Chat,
+Assist, `hagent.invoke`, AI Task, review, peer, parent and test
+invocations carry a request that a person or another agent waits for, so
+they never merge. Follow-ups and approvals never merge either. A merge
+never crosses agents. The other modes never merge: `single` refuses,
+`restart` keeps only the newest, and `parallel` runs each one.
+
 Each Assist conversation has its own queue, so that a person does not
 wait for background work. Each agent has one chat queue for the same
 reason. The chat messages of the agent run one at a time in it, so two

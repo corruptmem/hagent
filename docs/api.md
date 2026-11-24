@@ -152,6 +152,8 @@ every default value.
 | `budget.max_tokens` | integer | 200,000 | 1000 to 10,000,000. Limit for one agent turn. |
 | `concurrency.mode` | `queued`, `single`, `restart` or `parallel` | `queued` | `parallel` only for an agent with no outputs. |
 | `concurrency.queue_size` | integer | 10 | 1 to 100. |
+| `concurrency.coalesce` | true or false | `true` | Only for mode `queued`. Merge waiting invocations of `concurrency.coalesce_sources` into one invocation (see "Event and schedule data"). `false` turns the merge off. |
+| `concurrency.coalesce_sources` | list of `event` and `schedule` | `["event", "schedule"]` | The sources that merge. No other source is permitted. An empty list turns the merge off. |
 | `on_failure.mode` | `last_result`, `fixed`, `no_change` or `error` | `last_result` | The result when the fallback cannot give one (design section 9.7). The response path of this result stays `fallback`. |
 | `on_failure.value` | any JSON value | `null` | Needed for `fixed`. Not permitted for the other modes. |
 | `scheduling.min_interval_seconds` | integer | 60 | 1 to 86,400. |
@@ -227,6 +229,90 @@ The table `review_next` and the tools `self.get_next_review` and
 of these tools sees it in its tool list, and each call fails with
 `tool_removed` and a text that names `self.create` with `review: true`. An approval request that holds a patch
 with an old field fails its validation when a person accepts it.
+
+A definition from before task-57 has no `concurrency.coalesce` and no
+`concurrency.coalesce_sources`. It loads with the defaults, so the merge
+is on for each agent in mode `queued`. Set `concurrency.coalesce` to
+`false` to keep the earlier behaviour.
+
+### Event and schedule data
+
+A subscription makes an invocation with the source `event`. A timer or a
+cron schedule makes an invocation with the source `schedule`. Rules,
+pipeline handlers and agent turns receive this caller data as `data`.
+
+An `event` invocation of a `state_changed` subscription:
+
+```json
+{"subscription": {"id": "<item ID>", "event_type": "state_changed"},
+ "count": 2,
+ "changes": [{"origin": "external", "own": false, "time": "...",
+   "entity_id": "light.<room>",
+   "old_state": {"state": "off", "attributes": {}, "last_changed": "..."},
+   "new_state": {"state": "on", "attributes": {}, "last_changed": "..."}}]}
+```
+
+- `count` is the number of changes in the debounce period. `changes` holds
+  the last `scheduler.max_changes_per_delivery` of them, in order.
+- A subscription to another event type gives `events` in place of
+  `changes`. Each entry has `origin`, `own`, `time` and `data`.
+
+A `schedule` invocation:
+
+```json
+{"schedule": {"id": "<item ID>", "type": "cron", "due_at": "...",
+              "missed_count": 1, "cron": "*/5 * * * *", "note": "..."},
+ "data": {"...": "the data of the schedule item"}}
+```
+
+**Coalesced invocations (task-57).** In mode `queued`, the router merges
+waiting invocations of one agent. A **mergeable invocation** has a source
+in `concurrency.coalesce_sources`, is not a follow-up (for example a
+review after a change of instructions) and is not in an Assist or chat
+queue. The rules:
+
+- A new mergeable invocation that arrives while a mergeable invocation of
+  the same agent waits merges into the waiting one. It takes no queue
+  slot, so the queue limit never refuses it.
+- When a mergeable invocation starts, every other waiting mergeable
+  invocation of the agent merges into it. This finds the rows of the last
+  app run after a restart.
+- The invocation that runs is the **head**. Each merged-away invocation
+  ends at once with the status `coalesced`, no path, no result, no cost
+  and `coalesced_into`: the ID of the head. No model call and no rule run
+  happens for it, and the integration gets no result event for it.
+- Invocations of other sources never merge and keep their places in the
+  queue. A merged invocation runs at the place of its head, so it can run
+  before a non-mergeable invocation that arrived between its parts.
+- Merges never cross agents. Peer messages never merge, so the peer rate
+  limit counts as before.
+- If the head is cancelled, or the app stops while the head runs, the
+  merged-away invocations do not run again.
+
+The head keeps its source, its caller metadata and its own keys, for
+example `subscription` or `schedule`. The merge adds these keys:
+
+| Key | Content |
+|---|---|
+| `changes` | Every state change of each event part, in the order of arrival. Each entry also has `subscription_id` and `latest`: `true` for the last change of its entity. |
+| `events` | Every event of the other event types, in order, with `subscription_id`. |
+| `count` | The sum of `count` of the event parts. |
+| `latest` | `{"<entity ID>": <new state>}`: the new state of each entity from its last change. Only with `changes`. |
+| `subscriptions` | Each subscription that delivered a part (`id`, `event_type`). |
+| `schedules` | Each schedule that fired, in order. Each entry has the keys of `schedule`, and `data` when the schedule item has data. |
+| `coalesced` | `{"invocation_ids": [...], "sources": [...], "omitted": 0}`: the merged-away invocations in order, the sources of all parts, and the number of entries that the size limit dropped. |
+
+`changes` and `events` hold at most 100 entries each. The limit keeps the
+last change of each entity, and drops the oldest other entries first.
+`count` and `latest` stay complete.
+
+Migration path for rules. A rule that reads `data.changes` sees every
+change of the burst, so a match on any change still works. A rule that
+reads only the first or the last entry of `changes` reads `data.latest`
+instead. A rule that reads `data.schedule` sees only the schedule of the
+head: read `data.schedules` to see each schedule that fired. A rule that
+must see each event alone needs an agent with `concurrency.coalesce` set
+to `false`, or a `coalesce_sources` list without its source.
 
 ### Minimum wake-up
 
@@ -3314,7 +3400,7 @@ uses `now` as `since`, so that the client clock never counts:
   "finished_at": "...", "status": "ok", "path": "agent_turn",
   "fallback_reason": null, "error_code": null, "agent_version": 3,
   "rule_id": null, "rule_version": null, "rule_detail": null,
-  "pipeline_version": 4,
+  "pipeline_version": 4, "coalesced_into": null,
   "turn_id": "<turn ID>", "result_preview": "21.5",
   "cost_usd": 0.0021, "input_tokens": 900, "uncached_input_tokens": 300,
   "cache_read_tokens": 600, "cache_write_tokens": 0, "output_tokens": 40,
@@ -3325,7 +3411,7 @@ uses `now` as `since`, so that the client clock never counts:
 |---|---|
 | `source` | The source of the invocation, for example `invoke`, `schedule` or `assist`. |
 | `path` | `rule`, `agent_turn` or `fallback`. |
-| `status` | `queued`, `running`, `ok`, `fallback`, `error` or `cancelled`. |
+| `status` | `queued`, `running`, `ok`, `fallback`, `error`, `cancelled` or `coalesced`. |
 | `q` | The history search. A text match that ignores case, on the request, the result and the error of the invocation, and on the input and the result of its agent turns. At most 200 characters. |
 | `since` | An ISO time with a time zone, in the years 1970 to 9000. Only invocations created at or after it. With `before`, it gives a date range. |
 | `before` | An ISO time. Only invocations created before it. Use the `created_at` of the last item to load the next page. The app converts a time with another offset to UTC first. |
@@ -3338,6 +3424,10 @@ reads the first 2000 characters after the leading white space, replaces
 each whole secret, and then drops the end of a cut text that can hold a
 part of a secret. It is `null` when the
 invocation has no result and no error, for example while it runs.
+
+`coalesced_into` is the ID of the invocation that answered an invocation
+with the status `coalesced` (see "Event and schedule data"). It is `null`
+for every other invocation.
 
 `cost_usd` is the cost that the router recorded when the invocation ended.
 The trace sums the provider calls, which can include later background
@@ -3410,6 +3500,7 @@ that is too long.
 ```json
 {"invocation": {"...": "the list fields", "request": {}, "result": 21.5,
                 "error": null},
+ "coalesced": ["<32 hex>"],
  "turns": [{"id": "<turn ID>", "status": "ok", "stop_reason": null,
    "input": {}, "prompt": "...", "result": 21.5, "messages": [],
    "usage": {"requests": 2, "tool_calls": 1, "input_tokens": 900,
@@ -3451,6 +3542,8 @@ that is too long.
           "unpriced_calls": 0}}
 ```
 
+- `coalesced` lists the invocations that merged into this one (status
+  `coalesced`), in order (task-57). It is empty for most invocations.
 - `turns` lists every agent turn of the invocation, also trial turns, and
   the model run of each model-call handler (task-51.3). A handler run has
   `input.handler` (`id`, `version`, `type` `model` and `model`), and
