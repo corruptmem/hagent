@@ -44,6 +44,8 @@ APPROVAL_COLUMNS = (
 _SHOWN = (
     "agent_id = ? AND dry_run = 0"
     " AND (source IN ('chat', 'peer') OR path IS NOT NULL OR status != 'error')"
+    # A coalesced invocation shows through the invocation that answered it.
+    " AND status != 'coalesced'"
 )
 
 

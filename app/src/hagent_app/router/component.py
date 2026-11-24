@@ -53,7 +53,7 @@ from hagent_app.http.errors import ApiError
 from hagent_app.peers.rules import link_refusal, sender_refusal
 from hagent_app.providers.meter import current_invocation
 from hagent_app.providers.prices import from_pusd
-from hagent_app.router import store
+from hagent_app.router import coalesce, store
 from hagent_app.router.api import RouterApi
 from hagent_app.router.config import REMOVED_OPTIONS, RouterConfig
 from hagent_app.router.errors import RouterNotRunningError
@@ -121,6 +121,25 @@ def _mode_refusal(mode: Mode, size: int, lane: _Lane) -> tuple[str, str] | None:
     if mode == "parallel" and len(lane.active) >= size:
         return QUEUE_FULL, f"{size} invocations run"
     return None
+
+
+def _coalesce_sources(
+    agent: Agent, request: InvocationRequest, mode: Mode
+) -> frozenset[str]:
+    """The sources that merge in the lane of ``request`` (task-57).
+
+    Only the agent lane in mode ``queued`` merges. A conversation lane and
+    the other modes never merge.
+    """
+    concurrency = agent.definition.concurrency
+    if (
+        request.conversation_id
+        or mode != "queued"
+        or concurrency.mode != "queued"
+        or not concurrency.coalesce
+    ):
+        return frozenset()
+    return frozenset(concurrency.coalesce_sources) & coalesce.MERGEABLE_SOURCES
 
 
 def _agent_refusal(agent: Agent, request: InvocationRequest) -> tuple[str, str] | None:
@@ -223,6 +242,9 @@ class _Job:
     parent_guard: InvocationGuard | None = None
     # The parent of the agent of a sub-agent job, once the router read it.
     parent_agent_id: str | None = None
+    # Waiting jobs that this job absorbed when it started (task-57). The
+    # run records them as coalesced before it does anything else.
+    absorbed: list[_Job] = field(default_factory=list)
 
 
 @dataclass(eq=False, slots=True)
@@ -231,6 +253,24 @@ class _Lane:
     mode: Mode = "queued"
     running: set[_Job] = field(default_factory=set)
     waiting: deque[_Job] = field(default_factory=deque)
+    # The sources that merge in this lane (task-57). Empty: no merge.
+    coalesce: frozenset[str] = frozenset()
+
+    def mergeable(self, job: _Job) -> bool:
+        """True if ``job`` can merge with another job of this lane."""
+        return (
+            job.request.source in self.coalesce
+            and not job.follow_up
+            and not job.dry_run
+            and job.cancel_reason is None
+            and job.request.conversation_id is None
+        )
+
+    def merge_target(self, job: _Job) -> _Job | None:
+        """The first waiting job that ``job`` merges into, or None."""
+        if not self.mergeable(job):
+            return None
+        return next((w for w in self.waiting if self.mergeable(w)), None)
 
     @property
     def active(self) -> list[_Job]:
@@ -365,7 +405,7 @@ class RouterComponent:
         if self._follow_ups:
             await asyncio.gather(*list(self._follow_ups), return_exceptions=True)
         for lane in self._lanes.values():
-            for job in lane.waiting:
+            for job in [*lane.waiting, *(a for j in jobs for a in j.absorbed)]:
                 if not job.future.done():
                     job.future.set_result(
                         self._refusal(job, NOT_RUNNING, "the app stops; it runs later")
@@ -509,6 +549,13 @@ class RouterComponent:
             lane = self._lanes.setdefault(request.queue_key, _Lane(request.queue_key))
             mode, size = self._mode(agent, request)
             lane.mode = mode
+            lane.coalesce = _coalesce_sources(agent, request, mode)
+            # A mergeable invocation merges into a waiting one (task-57). It
+            # takes no queue slot, so the queue limit does not refuse it.
+            target = None if follow_up else lane.merge_target(job)
+            if target is not None:
+                await self._merge_on_arrival(job, target)
+                return handle
             # A follow-up waits as in mode queued, with no size limit (see
             # ``submit_follow_up``).
             refusal = None if follow_up else _mode_refusal(mode, size, lane)
@@ -530,6 +577,48 @@ class RouterComponent:
             lane.waiting.append(job)
             self._pump(lane)
         return handle
+
+    async def _merge_on_arrival(self, job: _Job, target: _Job) -> None:
+        """Merge a new job into a waiting one and end it as coalesced.
+
+        The merge of the request happens at once, with no wait, so that the
+        target cannot start with the data of the new job missing.
+        """
+        target.request = coalesce.merge(target.request, job.request, job.id)
+        merged = target.request
+        await self._db().run(
+            lambda c: store.insert_coalesced(c, job.id, job.request, target.id, merged)
+        )
+        job.future.set_result(self._coalesced_result(job, target.id))
+
+    def _absorb(self, lane: _Lane, head: _Job) -> None:
+        """Merge the other mergeable waiting jobs into ``head`` (task-57).
+
+        This finds work after a restart, or after a change of the setting:
+        new jobs normally merge when they arrive.
+        """
+        if not lane.mergeable(head):
+            return
+        for other in [w for w in lane.waiting if lane.mergeable(w)]:
+            lane.waiting.remove(other)
+            head.request = coalesce.merge(head.request, other.request, other.id)
+            head.absorbed.append(other)
+
+    async def _save_absorbed(self, job: _Job) -> None:
+        """Record the jobs that ``job`` absorbed as coalesced."""
+        absorbed, job.absorbed = job.absorbed, []
+        if not absorbed:
+            return
+        ids = [a.id for a in absorbed]
+        merged = job.request
+        await self._db().run(lambda c: store.coalesce(c, job.id, merged, ids))
+        for other in absorbed:
+            if not other.future.done():
+                other.future.set_result(self._coalesced_result(other, job.id))
+
+    def _coalesced_result(self, job: _Job, head_id: str) -> InvocationResult:
+        """The result of a merged-away job. No result listener gets it."""
+        return self._result(job, "coalesced", coalesced_into=head_id)
 
     async def cancel(self, invocation_id: str) -> bool:
         """Cancel a queued or running invocation. Return false if unknown.
@@ -649,7 +738,9 @@ class RouterComponent:
         if self._stopping:
             return
         while lane.waiting and (lane.mode == "parallel" or not lane.active):
-            self._start(lane, lane.waiting.popleft())
+            job = lane.waiting.popleft()
+            self._absorb(lane, job)
+            self._start(lane, job)
 
     def _start(self, lane: _Lane, job: _Job) -> None:
         lane.running.add(job)
@@ -744,6 +835,7 @@ class RouterComponent:
         # which can be the handler stage of a parent agent: drop its guard.
         clear_context()
         try:
+            await asyncio.shield(self._save_absorbed(job))
             if job.cancel_reason is not None:
                 result = await self._cancelled(job)
             else:
@@ -1208,6 +1300,10 @@ class RouterComponent:
                 len(rows) - resumed,
             )
         for lane in list(self._lanes.values()):
+            agent = None if "/" in lane.key else await reader.get(lane.key)
+            if agent is not None:
+                mode, _ = self._mode(agent, lane.waiting[0].request)
+                lane.coalesce = _coalesce_sources(agent, lane.waiting[0].request, mode)
             self._pump(lane)
 
     # ------------------------------------------------------------ helpers

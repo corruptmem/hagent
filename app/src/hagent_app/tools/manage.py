@@ -654,7 +654,10 @@ class InvocationsArgs(Args):
     source: ShortText | None = None
     path: Literal["rule", "agent_turn", "fallback"] | None = None
     status: (
-        Literal["queued", "running", "ok", "fallback", "error", "cancelled"] | None
+        Literal[
+            "queued", "running", "ok", "fallback", "error", "cancelled", "coalesced"
+        ]
+        | None
     ) = None
     query: ShortText | None = None
     before: ShortText | None = None

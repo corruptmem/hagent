@@ -502,11 +502,33 @@ class Budget(_Model):
     max_tokens: int = Field(default=200_000, ge=1000, le=10_000_000)
 
 
+type CoalesceSource = Literal["event", "schedule"]
+
+
+def _coalesce_default() -> list[CoalesceSource]:
+    return ["event", "schedule"]
+
+
 class Concurrency(_Model):
     """What happens when an invocation arrives while another runs."""
 
     mode: Literal["queued", "single", "restart", "parallel"] = "queued"
     queue_size: int = Field(default=10, ge=1, le=100)
+    # Task-57: in mode queued, merge waiting invocations of these sources
+    # into one invocation (design section 9.6). Only ``event`` and
+    # ``schedule`` can merge: other sources carry a request that a person
+    # or another agent waits for.
+    coalesce: bool = True
+    coalesce_sources: list[CoalesceSource] = Field(
+        default_factory=_coalesce_default, max_length=2
+    )
+
+    @model_validator(mode="after")
+    def _unique_sources(self) -> Self:
+        if len(set(self.coalesce_sources)) != len(self.coalesce_sources):
+            msg = "coalesce_sources lists a source twice"
+            raise ValueError(msg)
+        return self
 
 
 class OnFailure(_Model):

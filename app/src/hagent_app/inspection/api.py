@@ -29,7 +29,7 @@ _INVOCATION = "{invocation_id:[a-f0-9]{32}}"
 _BASE = "/api/inspect"
 
 INVOCATION_STATUSES = frozenset(
-    {"queued", "running", "ok", "fallback", "error", "cancelled"}
+    {"queued", "running", "ok", "fallback", "error", "cancelled", "coalesced"}
 )
 PATHS = frozenset({"rule", "agent_turn", "fallback"})
 DECISIONS = frozenset({"allowed", "denied"})

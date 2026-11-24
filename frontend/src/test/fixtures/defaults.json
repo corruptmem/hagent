@@ -81,7 +81,9 @@
     },
     "concurrency": {
       "mode": "queued",
-      "queue_size": 10
+      "queue_size": 10,
+      "coalesce": true,
+      "coalesce_sources": ["event", "schedule"]
     },
     "on_failure": {
       "mode": "last_result",
