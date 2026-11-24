@@ -1078,6 +1078,65 @@ SKILL_WRITE = {
     "instructions": "Do the task in two steps.",
 }
 
+# Sub-agents (task-51.5): a core that allows them, and targets that are not
+# a live sub-agent of the invocation agent. test_sub_agent_tools.py has the
+# cases with real targets (the caller, its parent, another agent's child).
+PARENT_CORE = {"tools__self": True, "guardrails": {"sub_agent_depth": 1}}
+SUB_AGENT_CASES = [
+    Case("self.list_sub_agents", {}, "tool_off", {"tools__self": True}),
+    Case("self.list_sub_agents", {"agent_id": "x"}, "invalid_arguments", PARENT_CORE),
+    Case(
+        "self.create_sub_agent",
+        {"name": "A", "instructions": "x", "core": {"tools": {"manage": True}}},
+        "exceeds_parent",
+        PARENT_CORE,
+    ),
+    Case(
+        "self.create_sub_agent",
+        {"name": "A", "instructions": "x", "model": STRONG},
+        "exceeds_parent",
+        PARENT_CORE,
+    ),
+    Case(
+        "self.create_sub_agent",
+        {"name": "A", "instructions": "x"},
+        "tool_off",
+        {"tools__self": True},
+    ),
+    Case(
+        "self.update_sub_agent",
+        {"sub_agent": "nobody", "instructions": "x"},
+        "not_a_sub_agent",
+        PARENT_CORE,
+    ),
+    Case("self.update_sub_agent", {"sub_agent": "x", "enabled": True}, "tool_off"),
+    Case(
+        "self.delete_sub_agent", {"sub_agent": "nobody"}, "not_a_sub_agent", PARENT_CORE
+    ),
+    Case("self.delete_sub_agent", {"sub_agent": "x"}, "tool_off"),
+    Case(
+        "self.message_sub_agent",
+        {"sub_agent": "nobody", "text": "hi"},
+        "not_a_sub_agent",
+        PARENT_CORE,
+    ),
+    Case("self.message_sub_agent", {"sub_agent": "x", "text": "hi"}, "tool_off"),
+    Case(
+        "self.sub_agent_result",
+        {"invocation_id": "0" * 32},
+        "not_a_sub_agent",
+        PARENT_CORE,
+    ),
+    Case("self.sub_agent_result", {"invocation_id": "0" * 32}, "tool_off"),
+    Case(
+        "self.sub_agent_trace",
+        {"invocation_id": "0" * 32},
+        "not_a_sub_agent",
+        PARENT_CORE,
+    ),
+    Case("self.sub_agent_trace", {"invocation_id": "0" * 32}, "tool_off"),
+]
+
 CASES = [
     # skill (task-51.2): the owner chain of the invocation agent
     Case("skill.list", {}, "tool_off"),
@@ -1444,6 +1503,7 @@ CASES = [
     *REVIEW_8_CASES,
     *WORKSPACE_CASES,
     *SANDBOX_CASES,
+    *SUB_AGENT_CASES,
 ]
 
 
@@ -1465,6 +1525,7 @@ FILTER_TOOLS = {
     "self.diff_pipeline": "test_pipeline_tools_use_the_invocation_agent",
     "self.rollback_pipeline": "test_pipeline_tools_use_the_invocation_agent",
     "skill.list": "test_skill_list_uses_the_invocation_agent",
+    "self.list_sub_agents": "test_sub_agent_list_uses_the_invocation_agent",
 }
 NOT_SCOPE_CODES = {"tool_off", "invalid_arguments", "unknown_tool"}
 # Tools whose whole scope is their group: "tool_off" is their scope denial.
@@ -1862,6 +1923,20 @@ async def test_memory_and_self_use_the_invocation_agent(h: Harness) -> None:
     assert (await h.call(agent, "self.delete", {"kind": "rule", "item_id": "r1"})).ok
     agent_ids = {call[1] for call in h.store_calls()}
     assert agent_ids == {agent.id}
+
+
+async def test_sub_agent_list_uses_the_invocation_agent(h: Harness) -> None:
+    """Task-51.5: an agent lists only its own live sub-agents."""
+    first = await h.agent(name="First", **PARENT_CORE)
+    second = await h.agent(name="Second", **PARENT_CORE)
+    created = await h.call(
+        first, "self.create_sub_agent", {"name": "Helper", "instructions": "x"}
+    )
+    assert created.ok, created.error
+    own = await h.call(first, "self.list_sub_agents", {})
+    other = await h.call(second, "self.list_sub_agents", {})
+    assert [a["name"] for a in own.data["sub_agents"]] == ["Helper"]
+    assert other.data == {"sub_agents": []}
 
 
 async def test_pipeline_tools_use_the_invocation_agent(h: Harness) -> None:
