@@ -1104,6 +1104,27 @@ CASES = [
     # ha
     Case("ha.get_state", {"entity_id": "light.kitchen"}, "out_of_scope", READ_HALL),
     Case("ha.get_state", {"entity_id": "light.hall"}, "tool_off"),
+    # Task-53: a list with one ID outside the scope refuses the whole call.
+    Case(
+        "ha.get_state",
+        {"entity_id": ["light.hall", "light.kitchen"]},
+        "out_of_scope",
+        READ_HALL,
+    ),
+    Case("ha.get_state", {"entity_id": ["light.hall"]}, "tool_off"),
+    Case(
+        "ha.get_state",
+        {"entity_id": [f"light.l{n}" for n in range(51)]},
+        "invalid_arguments",
+        READ_HALL,
+    ),
+    Case("ha.get_state", {"entity_id": []}, "invalid_arguments", READ_HALL),
+    Case(
+        "ha.get_state",
+        {"entity_id": ["light.hall", "Light.Bad"]},
+        "invalid_arguments",
+        READ_HALL,
+    ),
     Case("ha.find_entities", {"query": "hall"}, "tool_off"),
     Case("ha.find_entities", {"domain": "Light"}, "invalid_arguments", READ_HALL),
     Case(
@@ -1781,6 +1802,119 @@ async def test_get_state_reads_the_cache(h: Harness) -> None:
     result = await h.call(agent, "ha.get_state", {"entity_id": "light.hall"})
     assert result.ok
     assert result.data["state"] == "off"
+
+
+async def test_get_state_reads_a_list_of_entities(h: Harness) -> None:
+    """Task-53: one call reads many states, in the order of the request."""
+    agent = await h.agent(tools__ha={"level": "read", "scope": {"all": True}})
+    h.reset()
+    ids = ["switch.kettle", "light.hall", "sensor.unknown", "light.hall"]
+    result = await h.call(agent, "ha.get_state", {"entity_id": ids})
+    assert result.ok, result.error
+    states = result.data["states"]
+    assert [s["entity_id"] for s in states] == [
+        "switch.kettle",
+        "light.hall",
+        "sensor.unknown",
+    ]
+    hall = await h.call(agent, "ha.get_state", {"entity_id": "light.hall"})
+    assert states[1] == hall.data
+    assert states[2] == {"entity_id": "sensor.unknown", "state": None}
+    assert h.ha.ha_commands() == []
+    # A list of one still gives the list form.
+    one = await h.call(agent, "ha.get_state", {"entity_id": ["light.hall"]})
+    assert one.data == {"states": [hall.data]}
+
+
+async def test_get_state_projects_attributes_and_times(h: Harness) -> None:
+    """Task-53: ``attributes`` and ``times`` make each state smaller."""
+    agent = await h.agent(tools__ha={"level": "read", "scope": {"all": True}})
+    await h.ha.set_state(
+        "sensor.room_temp", "21.5", {"unit_of_measurement": "°C", "icon": "x"}
+    )
+    await wait_until(lambda: h.states.get("sensor.room_temp") is not None)
+    full = await h.call(agent, "ha.get_state", {"entity_id": "sensor.room_temp"})
+    assert full.ok, full.error
+    keys = await h.call(
+        agent,
+        "ha.get_state",
+        {"entity_id": "sensor.room_temp", "attributes": ["unit_of_measurement", "no"]},
+    )
+    assert keys.data == {**full.data, "attributes": {"unit_of_measurement": "°C"}}
+    bare = await h.call(
+        agent,
+        "ha.get_state",
+        {"entity_id": ["sensor.room_temp", "sensor.gone"], "attributes": False},
+    )
+    hall_less = {k: v for k, v in full.data.items() if k != "attributes"}
+    assert bare.data == {
+        "states": [hall_less, {"entity_id": "sensor.gone", "state": None}]
+    }
+    plain = await h.call(
+        agent,
+        "ha.get_state",
+        {"entity_id": ["sensor.room_temp"], "attributes": False, "times": False},
+    )
+    assert plain.data == {
+        "states": [{"entity_id": "sensor.room_temp", "state": "21.5"}]
+    }
+    for bad in ("x", [""], [f"k{n}" for n in range(51)]):
+        refused = await h.call(
+            agent, "ha.get_state", {"entity_id": "sensor.room_temp", "attributes": bad}
+        )
+        assert refused.error_code == "invalid_arguments", bad
+
+
+async def test_a_projected_bulk_read_stays_under_the_summary_threshold(
+    h: Harness,
+) -> None:
+    """Task-53: 50 typical sensors with no attributes and no times give a
+    result well under the summary threshold (4000 characters). With the
+    times, or with all attributes, the result passes it."""
+    agent = await h.agent(tools__ha={"level": "read", "scope": {"all": True}})
+    ids = [f"sensor.room_{n:02d}_temperature" for n in range(50)]
+    for entity_id in ids:
+        await h.ha.set_state(
+            entity_id,
+            "21.5",
+            {
+                "unit_of_measurement": "°C",
+                "device_class": "temperature",
+                "state_class": "measurement",
+                "friendly_name": entity_id.split(".")[1].replace("_", " "),
+            },
+        )
+    await wait_until(lambda: all(h.states.get(e) is not None for e in ids))
+
+    async def size(**options: Any) -> int:
+        result = await h.call(agent, "ha.get_state", {"entity_id": ids, **options})
+        assert result.ok, result.error
+        assert [x["state"] for x in result.data["states"]] == ["21.5"] * len(ids)
+        return len(json.dumps(result.to_data(), ensure_ascii=False))
+
+    assert await size(attributes=False, times=False) < 3500
+    assert await size(attributes=False) > 4000
+    assert await size() > 4000
+
+
+async def test_a_list_with_an_id_outside_the_scope_reads_nothing(h: Harness) -> None:
+    """Task-53: one ID outside the scope refuses the whole call. The error
+    names only the outside ID, and no state of the list reaches the agent."""
+    agent = await h.agent(**READ_HALL)
+    h.reset()
+    result = await h.call(
+        agent, "ha.get_state", {"entity_id": ["light.hall", "light.kitchen"]}
+    )
+    assert not result.ok
+    assert result.error_code == "out_of_scope"
+    assert result.error is not None
+    assert "light.kitchen" in result.error
+    assert "light.hall" not in result.error
+    assert result.data is None
+    assert h.ha.ha_commands() == []
+    [entry] = await h.audit.entries(agent.id)
+    assert entry.decision == "denied"
+    assert entry.reason_code == "out_of_scope"
 
 
 async def test_read_tools_return_last_reported(h: Harness) -> None:
