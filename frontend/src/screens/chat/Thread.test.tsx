@@ -25,7 +25,9 @@ function id(n: number): string {
  * on is a schedule turn, the others are chat messages.
  */
 function entry(n: number): ChatMessage {
-  const time = new Date(Date.UTC(2026, 0, 1) + n * 60_000).toISOString();
+  // 20 s apart from 04:00 UTC: 3000 entries stay on one day (task-56
+  // day lines).
+  const time = new Date(Date.UTC(2026, 0, 1, 4) + n * 20_000).toISOString();
   const chat = n % 5 !== 2;
   return {
     type: "turn",
@@ -119,7 +121,9 @@ function scroller(): HTMLElement {
 }
 
 function rows(): HTMLElement[] {
-  return Array.from(scroller().querySelectorAll<HTMLElement>(".chat-row"));
+  return Array.from(
+    scroller().querySelectorAll<HTMLElement>(".chat-row:not(.chat-day-row)"),
+  );
 }
 
 function maxTop(): number {

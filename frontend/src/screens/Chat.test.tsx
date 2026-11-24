@@ -1,3 +1,4 @@
+import { dayLabel } from "./inspect/format";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -18,7 +19,11 @@ function timelineItems(): HTMLElement[] {
   const list = screen.getByRole("list", { name: "Chat history" });
   return within(list)
     .getAllByRole("listitem")
-    .filter((row) => row.classList.contains("chat-row"))
+    .filter(
+      (row) =>
+        row.classList.contains("chat-row") &&
+        !row.classList.contains("chat-day-row"),
+    )
     .sort(
       (a, b) => Number(a.dataset.index ?? 0) - Number(b.dataset.index ?? 0),
     );
@@ -189,6 +194,37 @@ describe("Chat", () => {
       "href",
       `/agents/${AGENT_ID}/invocations/${INV}`,
     );
+  });
+
+  it("shows a day line above the first entry of each day (task-56)", async () => {
+    chatApi({
+      messages: [
+        message({
+          invocation_id: "c".repeat(32),
+          text: "Second day",
+          reply: "Reply two",
+          created_at: "2026-11-21T12:00:00+00:00",
+          finished_at: "2026-11-21T12:00:05+00:00",
+        }),
+        message({
+          invocation_id: "d".repeat(32),
+          text: "First day",
+          reply: "Reply one",
+          created_at: "2026-11-19T12:00:00+00:00",
+          finished_at: "2026-11-19T12:00:05+00:00",
+        }),
+      ],
+    });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    expect(await screen.findByText("Reply two")).toBeInTheDocument();
+    const days = Array.from(document.querySelectorAll(".chat-day"));
+    expect(days.map((d) => d.textContent)).toEqual([
+      dayLabel("2026-11-19T12:00:00+00:00"),
+      dayLabel("2026-11-21T12:00:00+00:00"),
+    ]);
+    // A finished turn shows no status chip; only a screen reader reads it.
+    const done = screen.getAllByText("Done");
+    for (const el of done) expect(el).toHaveClass("visually-hidden");
   });
 
   it("shows other sources collapsed and epoch markers in time order", async () => {

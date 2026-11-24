@@ -23,6 +23,8 @@ export const LAYOUT = {
   system: 48,
   epoch: 72,
   pending: 120,
+  /** A day line (task-56). 0 keeps the height sums of the tests simple. */
+  day: 0,
 };
 export const layout = { ...LAYOUT };
 
@@ -50,6 +52,7 @@ function rowHeight(el: Element): number {
   if (kind?.contains("chat-system")) return layout.system;
   if (kind?.contains("chat-epoch")) return layout.epoch;
   if (kind?.contains("chat-pending")) return layout.pending;
+  if (kind?.contains("chat-day")) return layout.day;
   return layout.message;
 }
 

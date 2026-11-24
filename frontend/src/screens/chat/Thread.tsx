@@ -41,11 +41,13 @@ const OLDER_ROW = 48;
 
 /** One row of the virtual list. */
 type Row =
-  | { kind: "entry"; key: string; entry: ChatEntry; day?: string }
+  | { kind: "entry"; key: string; entry: ChatEntry }
+  | { kind: "day"; key: string; label: string }
   | { kind: "pending"; key: string; text: string };
 
 function estimate(row: Row | undefined): number {
   if (!row || row.kind === "pending") return 120;
+  if (row.kind === "day") return 40;
   const entry = row.entry;
   if (entry.type === "epoch") return 72;
   return entry.source === "chat" ? 180 : 48;
@@ -245,6 +247,10 @@ export function Thread({
   const hasOlder = older
     ? history.hasNextPage
     : Boolean(head.data?.next_cursor);
+  // The list holds the oldest entry of the history.
+  const atStart = older
+    ? history.isSuccess && !history.hasNextPage && !history.isFetching
+    : head.data != null && !head.data.next_cursor;
   const fetchingOlder =
     older != null &&
     !olderFailed &&
@@ -298,20 +304,31 @@ export function Thread({
   if (sent && present) setSent(null);
   const pendingText = send.isPending ? send.variables : sent?.text;
   const rows = useMemo<Row[]>(() => {
-    // A day line above the first entry of each local day (task-56).
-    let lastDay = "";
-    const list: Row[] = entries.map((entry) => {
+    // A day line above the first entry of each local day (task-56). The
+    // oldest loaded entry gets one only at the start of the history: an
+    // older page that arrives later must not remove a line, or the rows
+    // in view would move.
+    let lastDay = !atStart && entries[0] ? localDay(entries[0].created_at) : "";
+    const list: Row[] = [];
+    for (const entry of entries) {
       const day = localDay(entry.created_at);
-      const row: Row = { kind: "entry", key: entryKey(entry), entry };
-      if (day !== lastDay) row.day = dayLabel(entry.created_at);
+      if (day !== lastDay) {
+        // Its own row: an older page that adds a day line above the rows
+        // in view does not move them (the list anchors to the end).
+        list.push({
+          kind: "day",
+          key: `day:${day}`,
+          label: dayLabel(entry.created_at),
+        });
+      }
       lastDay = day;
-      return row;
-    });
+      list.push({ kind: "entry", key: entryKey(entry), entry });
+    }
     if (pendingText != null) {
       list.push({ kind: "pending", key: "pending", text: pendingText });
     }
     return list;
-  }, [entries, pendingText]);
+  }, [entries, pendingText, atStart]);
 
   // The virtualizer returns new values on each render, so the React
   // Compiler does not memoize this component. That is correct here.
@@ -351,6 +368,18 @@ export function Thread({
       virtualizer.scrollToEnd();
     }
   }, [lastKey, virtualizer]);
+
+  // A row at the bottom can grow after it arrived (a running turn gets its
+  // reply and its footer). While the view is at the bottom, it follows
+  // (task-56): followOnAppend reacts only to new rows.
+  const totalSize = virtualizer.getTotalSize();
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!atEnd || !el) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight > 1) {
+      virtualizer.scrollToEnd();
+    }
+  }, [totalSize, atEnd, virtualizer]);
 
   // New entries below the view while the person reads older ones.
   const [seenKey, setSeenKey] = useState(lastKey);
@@ -470,20 +499,19 @@ export function Thread({
                 data-index={item.index}
                 ref={virtualizer.measureElement}
                 role="listitem"
-                className="chat-row"
+                className={
+                  row.kind === "day" ? "chat-row chat-day-row" : "chat-row"
+                }
                 style={{ transform: `translateY(${String(item.start)}px)` }}
               >
                 {row.kind === "pending" ? (
                   <PendingRow text={row.text} />
+                ) : row.kind === "day" ? (
+                  <div className="chat-day">
+                    <span>{row.label}</span>
+                  </div>
                 ) : (
-                  <>
-                    {row.day ? (
-                      <div className="chat-day">
-                        <span>{row.day}</span>
-                      </div>
-                    ) : null}
-                    <EntryView agentId={agentId} entry={row.entry} />
-                  </>
+                  <EntryView agentId={agentId} entry={row.entry} />
                 )}
               </div>
             );
