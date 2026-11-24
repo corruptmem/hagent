@@ -1212,8 +1212,9 @@ design section 7.5).
   backtests set one that counts no calls. `Meter.call` calls
   `check_call` before each reservation: a chat or decision call needs a
   model that the core allows, a rate under its price limit, and a free
-  slot of `max_model_calls`. Else it raises `GuardrailError`, which the
-  retry policy never retries.
+  slot of `max_model_calls` (when it is null, the default, no limit
+  applies). Else it raises `GuardrailError`, which the retry policy never
+  retries.
 - `rollback.py`: the detection on the `invocations` table, the revert
   through `pipeline/store.rollback` (author `app`) and the audit rows of
   `pipeline_rollbacks` (migration `1330`), which are also the notices.
@@ -1482,6 +1483,7 @@ range of your area:
 | 1000–1099 | Settings | task-20 |
 | 1300–1309 | Agent core and pipeline | task-51.1 |
 | 1330–1339 | Guardrails and automatic rollback | task-51.4 |
+| 1350 | No default limit of model calls per invocation | task-52 |
 
 The ranges do not set the merge order. Version 0100 can merge before version
 0002. The runner therefore applies every version that is not in the

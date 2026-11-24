@@ -625,7 +625,8 @@ class Guardrails(_Model):
       always allowed.
     - ``max_chain_depth``: the most handlers that one invocation passes.
     - ``max_model_calls``: the most model calls of handlers in one
-      invocation.
+      invocation. ``None`` (the default) sets no limit for one invocation:
+      the daily budget and the price limits still apply (task-52).
     - ``max_pipeline_changes_per_day``: the most pipeline versions that the
       agent makes in one day.
     - ``sub_agent_depth``: the nesting depth of sub-agents. 0 means that
@@ -640,7 +641,7 @@ class Guardrails(_Model):
         tuple[AllowedModel, ...], Field(max_length=50), AfterValidator(_distinct_models)
     ] = ()
     max_chain_depth: int = Field(default=10, ge=1, le=50)
-    max_model_calls: int = Field(default=10, ge=0, le=200)
+    max_model_calls: int | None = Field(default=None, ge=0, le=200)
     max_pipeline_changes_per_day: int = Field(default=50, ge=0, le=1000)
     sub_agent_depth: int = Field(default=0, ge=0, le=3)
     rollback: RollbackLimits = RollbackLimits()
