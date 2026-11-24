@@ -568,6 +568,236 @@ describe("store view", () => {
       within(panel).queryByRole("button", { name: "Save file" }),
     ).toBeNull();
     expect(panel).toHaveTextContent("The preview shows part 1 of 3");
+    // The note explains why and offers the whole-file action.
+    expect(panel).toHaveTextContent("A part is read-only");
+    expect(
+      within(panel).getByRole("button", { name: "Load whole file to edit" }),
+    ).toBeEnabled();
+  });
+
+  describe("whole-file edit of a file in parts", () => {
+    // Three parts of 4, 4 and 2 characters: "aaaabbbbcc", 10 bytes.
+    const TEXTS = ["aaaa", "bbbb", "cc"];
+    const BIG = { ...must(ITEMS[0]), size: 10 };
+
+    function partsApi(
+      versionOf: (part: number) => number,
+      extra: (call: Call) => unknown = () => undefined,
+    ) {
+      return knowledgeApi((call) => {
+        const special = extra(call);
+        if (special) return special;
+        const url = new URL(call.path, "http://x");
+        if (call.method !== "GET" || url.pathname !== `${BASE}/items/MAIN.md`)
+          return undefined;
+        const part = Number(
+          (url.searchParams.get("section") ?? "part 1").slice(5),
+        );
+        return ok(
+          content({ ...BIG, version: versionOf(part) }, must(TEXTS[part - 1]), {
+            part,
+            parts: 3,
+            outline: [],
+          }),
+        );
+      });
+    }
+
+    const partReads = (calls: Call[]) =>
+      calls.filter((c) =>
+        c.path.startsWith(`${BASE}/items/MAIN.md?section=part`),
+      );
+
+    it("loads every part, edits the whole text and saves it with base_version", async () => {
+      const api = partsApi(
+        () => 4,
+        (call) =>
+          call.method === "PUT"
+            ? ok({ store_id: SHARED_ID, path: "MAIN.md", version: 5, size: 11 })
+            : undefined,
+      );
+      renderApp(`/knowledge/${SHARED_ID}?file=MAIN.md`);
+      const panel = await screen.findByRole("region", { name: "Item MAIN.md" });
+      await within(panel).findByText("aaaa");
+      await userEvent.click(
+        within(panel).getByRole("button", { name: "Load whole file to edit" }),
+      );
+      const editor = await within(panel).findByLabelText("File content");
+      expect(editor).toHaveValue("aaaabbbbcc");
+      expect(panel).toHaveTextContent("joined from 3 parts");
+      // Each part comes from the server, also the part on the screen.
+      for (const n of [1, 2, 3])
+        expect(api.calls.map((c) => c.path)).toContain(
+          `${BASE}/items/MAIN.md?section=part%20${String(n)}`,
+        );
+      await userEvent.type(editor, "!");
+      await userEvent.click(
+        within(panel).getByRole("button", { name: "Save file" }),
+      );
+      await waitFor(() => {
+        expect(api.calls).toContainEqual({
+          method: "PUT",
+          path: `${BASE}/files/MAIN.md`,
+          body: { content: "aaaabbbbcc!", base_version: 4 },
+        });
+      });
+      // No note about a newer version: the version did not change.
+      expect(panel).not.toHaveTextContent("Another change saved version");
+    });
+
+    it("aborts the load when the version changes between parts", async () => {
+      let changed = true;
+      const api = partsApi((part) => (changed && part >= 2 ? 5 : 4));
+      renderApp(`/knowledge/${SHARED_ID}?file=MAIN.md`);
+      const panel = await screen.findByRole("region", { name: "Item MAIN.md" });
+      await within(panel).findByText("aaaa");
+      await userEvent.click(
+        within(panel).getByRole("button", { name: "Load whole file to edit" }),
+      );
+      const alert = await within(panel).findByRole("alert");
+      expect(alert).toHaveTextContent(
+        "The file changed while the editor loaded its parts: part 1 had version 4, part 2 had version 5. The editor did not open. Try again.",
+      );
+      expect(within(panel).queryByLabelText("File content")).toBeNull();
+      expect(api.calls.some((c) => c.method === "PUT")).toBe(false);
+      // The action stays, so the user can try again.
+      changed = false;
+      await userEvent.click(
+        within(panel).getByRole("button", { name: "Load whole file to edit" }),
+      );
+      expect(await within(panel).findByLabelText("File content")).toHaveValue(
+        "aaaabbbbcc",
+      );
+      expect(within(panel).queryByRole("alert")).toBeNull();
+    });
+
+    it("compares the newer-version note with the loaded version", async () => {
+      // The preview shows part 1 of version 4. Then the file changes to
+      // version 5 before the load: every part has version 5.
+      let version = 4;
+      const api = partsApi(
+        () => version,
+        (call) =>
+          call.method === "PUT"
+            ? ok({ store_id: SHARED_ID, path: "MAIN.md", version: 6, size: 11 })
+            : undefined,
+      );
+      renderApp(`/knowledge/${SHARED_ID}?file=MAIN.md`);
+      const panel = await screen.findByRole("region", { name: "Item MAIN.md" });
+      await within(panel).findByText("aaaa");
+      version = 5;
+      await userEvent.click(
+        within(panel).getByRole("button", { name: "Load whole file to edit" }),
+      );
+      const editor = await within(panel).findByLabelText("File content");
+      await waitFor(() => {
+        expect(panel).toHaveTextContent("version 5");
+      });
+      expect(panel).not.toHaveTextContent("Another change saved version");
+      await userEvent.type(editor, "!");
+      await userEvent.click(
+        within(panel).getByRole("button", { name: "Save file" }),
+      );
+      await waitFor(() => {
+        expect(api.calls).toContainEqual({
+          method: "PUT",
+          path: `${BASE}/files/MAIN.md`,
+          body: { content: "aaaabbbbcc!", base_version: 5 },
+        });
+      });
+    });
+
+    it("aborts the load when the parts do not join to the size", async () => {
+      knowledgeApi((call) => {
+        const url = new URL(call.path, "http://x");
+        if (url.pathname !== `${BASE}/items/MAIN.md`) return undefined;
+        const part = Number(
+          (url.searchParams.get("section") ?? "part 1").slice(5),
+        );
+        return ok(
+          content({ ...BIG, size: 99 }, must(TEXTS[part - 1]), {
+            part,
+            parts: 3,
+            outline: [],
+          }),
+        );
+      });
+      renderApp(`/knowledge/${SHARED_ID}?file=MAIN.md`);
+      const panel = await screen.findByRole("region", { name: "Item MAIN.md" });
+      await within(panel).findByText("aaaa");
+      await userEvent.click(
+        within(panel).getByRole("button", { name: "Load whole file to edit" }),
+      );
+      expect(await within(panel).findByRole("alert")).toHaveTextContent(
+        "The parts do not join to the whole file",
+      );
+      expect(within(panel).queryByLabelText("File content")).toBeNull();
+    });
+
+    it("keeps a file above the limit read-only with a clear note", async () => {
+      const api = knowledgeApi((call) =>
+        call.path === `${BASE}/items/MAIN.md`
+          ? ok(
+              content(BIG, "part one text", {
+                part: 1,
+                parts: 11,
+                outline: [],
+              }),
+            )
+          : undefined,
+      );
+      renderApp(`/knowledge/${SHARED_ID}?file=MAIN.md`);
+      const panel = await screen.findByRole("region", { name: "Item MAIN.md" });
+      await within(panel).findByText("part one text");
+      expect(panel).toHaveTextContent(
+        "This file has 11 parts. The editor opens a file of at most 10 parts (200,000 characters)",
+      );
+      expect(
+        within(panel).queryByRole("button", {
+          name: "Load whole file to edit",
+        }),
+      ).toBeNull();
+      expect(within(panel).queryByRole("button", { name: "Edit" })).toBeNull();
+      expect(partReads(api.calls)).toEqual([]);
+    });
+
+    it("blocks a save of a draft above the limit", async () => {
+      partsApi(() => 4);
+      renderApp(`/knowledge/${SHARED_ID}?file=MAIN.md`);
+      const panel = await screen.findByRole("region", { name: "Item MAIN.md" });
+      await within(panel).findByText("aaaa");
+      await userEvent.click(
+        within(panel).getByRole("button", { name: "Load whole file to edit" }),
+      );
+      const editor = await within(panel).findByLabelText("File content");
+      await userEvent.click(editor);
+      await userEvent.paste("x".repeat(200_000));
+      expect(panel).toHaveTextContent(
+        "The text has 200,010 characters. A save permits at most 200,000 characters.",
+      );
+      expect(
+        within(panel).getByRole("button", { name: "Save file" }),
+      ).toBeDisabled();
+    });
+
+    it("offers no whole-file action in a read-only store", async () => {
+      partsApi(
+        () => 4,
+        (call) =>
+          call.path === BASE
+            ? ok({ ...makeStore(), builtin: true })
+            : undefined,
+      );
+      renderApp(`/knowledge/${SHARED_ID}?file=MAIN.md`);
+      const panel = await screen.findByRole("region", { name: "Item MAIN.md" });
+      await within(panel).findByText("aaaa");
+      expect(
+        within(panel).queryByRole("button", {
+          name: "Load whole file to edit",
+        }),
+      ).toBeNull();
+      expect(panel).not.toHaveTextContent("A part is read-only");
+    });
   });
 
   it("shows an earlier version and restores it", async () => {

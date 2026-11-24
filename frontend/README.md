@@ -78,10 +78,19 @@ To test the build with the app, run `npm run build`. The app serves
   store ID instead.
 - Never show an API key. The settings API returns only a hint. The key
   field is a password field, and it is empty again after a save.
-- An item that arrives in parts (more than 20000 characters) is
-  read-only. A save sends the whole file, so a save of one part would lose
-  the other parts. For the same reason, the editor opens only when the
-  preview shows the whole file: never on a part, a page or a section.
+- A part of an item (more than 20000 characters) is read-only. A save
+  sends the whole file, so a save of one part would lose the other parts.
+  For the same reason, the editor opens only on the whole text: never on a
+  part, a page or a section.
+- A file in parts opens in the editor only through "Load whole file to
+  edit" (`src/screens/knowledge/wholeFile.ts`, task-54). The UI reads every
+  part from the server again, never from the query cache. The load stops,
+  and no editor opens, when the parts have different versions, the part
+  count changes, or the joined text does not have the UTF-8 size of the
+  item. The save sends the version of the parts as `base_version`. The
+  editor opens at most 10 parts (200,000 characters) and refuses a save of
+  a longer draft. The UI joins the parts itself, so the app needs no
+  second read route that skips the part rule.
 - The inspect screens read rules only through the rule routes, and
   approval requests only through the approval routes. The answer route
   takes the HA user from the Ingress header, so the UI posts only the
