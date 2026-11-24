@@ -467,7 +467,9 @@ async def test_output_file_result_lists_evicted_files(h: Harness) -> None:
     agent = await h.agent(**WS)
     assert h.workspaces is not None
     ws = h.workspaces.for_agent(agent)
-    await ws.write_bytes("old.bin", b"x" * (ws.quota_bytes - 5 * KIB))
+    # Fill the quota up to the last bytes, so that even a tiny output file
+    # (an empty search result) needs an eviction.
+    await ws.write_bytes("old.bin", b"x" * (ws.quota_bytes - 64))
     _age(ws, "old.bin", 1000)
     result = await h.call(
         agent, "memory.search", {"query": "q", "output_file": "h.json"}
