@@ -1,11 +1,11 @@
 ---
 id: TASK-54
 title: Edit large knowledge files as one whole text
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-24 10:37'
-updated_date: '2026-11-24 11:53'
+updated_date: '2026-11-24 12:00'
 labels:
   - feature
   - frontend
@@ -57,6 +57,8 @@ Review round (lead, optional items):
 3. Messages: '1 part' in the singular; a load error now shows 'Load the current version'; a 404 on a part gives 'The file changed while the editor loaded its parts: part N is not there now.' Vitest and unit tests cover each.
 4. Byte limit: a draft whose JSON save body is above 1,000,000 bytes (below the 1 MiB aiohttp client_max_size) disables Save file with a note that gives the byte count. The 200,000-character limit stays. Vitest: 'blocks a save above the byte limit of the app'; unit test of saveBodyBytes.
 Checks: mise run frontend (362 tests), lint, typecheck, typecheck-integration, test-integration (43 + 10) passed. pytest: the knowledge, API doc and HTTP server files passed (66). impl2 had no new commits since the last merge, and the app code did not change (one new test file only), so the full pytest run of the last round still applies.
+
+Independent review: no must-fix (the join is provably exact); optional items done (CRLF note, server-contract test, messages, byte limit). Merged into impl2; frontend 362 tests, lint, knowledge tests and smoke-app passed. Released in app 0.4.1.
 <!-- SECTION:NOTES:END -->
 
 ## Comments

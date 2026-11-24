@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.1
+
+- Knowledge stores: a file that arrives in parts can be loaded whole and
+  edited. The editor reads every part again, checks that they belong to
+  one version and add up to the file, and saves the whole text with the
+  usual version check. A change of line endings alone does not count as an
+  edit. Partial views stay read-only, with a clearer note.
+
 ## 0.4.0
 
 Self-configuring agents (see `docs/decisions/`).
