@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { keys } from "../../api/queries";
@@ -780,6 +780,60 @@ describe("store view", () => {
       ).toBeDisabled();
     });
 
+    it("stops with a clear message when a later part is gone", async () => {
+      let gone = true;
+      const api = partsApi(
+        () => 4,
+        (call) =>
+          gone && call.path === `${BASE}/items/MAIN.md?section=part%202`
+            ? notFound
+            : undefined,
+      );
+      renderApp(`/knowledge/${SHARED_ID}?file=MAIN.md`);
+      const panel = await screen.findByRole("region", { name: "Item MAIN.md" });
+      await within(panel).findByText("aaaa");
+      await userEvent.click(
+        within(panel).getByRole("button", { name: "Load whole file to edit" }),
+      );
+      expect(await within(panel).findByRole("alert")).toHaveTextContent(
+        "The file changed while the editor loaded its parts: part 2 is not there now.",
+      );
+      expect(within(panel).queryByLabelText("File content")).toBeNull();
+      // The reload action reads the item again and clears the error.
+      gone = false;
+      const reads = () =>
+        api.calls.filter((c) => c.path === `${BASE}/items/MAIN.md`).length;
+      const before = reads();
+      await userEvent.click(
+        within(panel).getByRole("button", { name: "Load the current version" }),
+      );
+      await waitFor(() => {
+        expect(reads()).toBeGreaterThan(before);
+      });
+      expect(within(panel).queryByRole("alert")).toBeNull();
+    });
+
+    it("blocks a save above the byte limit of the app", async () => {
+      partsApi(() => 4);
+      renderApp(`/knowledge/${SHARED_ID}?file=MAIN.md`);
+      const panel = await screen.findByRole("region", { name: "Item MAIN.md" });
+      await within(panel).findByText("aaaa");
+      await userEvent.click(
+        within(panel).getByRole("button", { name: "Load whole file to edit" }),
+      );
+      const editor = await within(panel).findByLabelText("File content");
+      // 170,000 characters, below the character limit. JSON sends each
+      // control character as \u0001: 6 bytes each.
+      fireEvent.change(editor, { target: { value: "\u0001".repeat(170_000) } });
+      expect(panel).toHaveTextContent("A save of this text sends 1,020,0");
+      expect(panel).toHaveTextContent(
+        "The app accepts at most 1,000,000 bytes in one save.",
+      );
+      expect(
+        within(panel).getByRole("button", { name: "Save file" }),
+      ).toBeDisabled();
+    });
+
     it("offers no whole-file action in a read-only store", async () => {
       partsApi(
         () => 4,
@@ -797,6 +851,37 @@ describe("store view", () => {
         }),
       ).toBeNull();
       expect(panel).not.toHaveTextContent("A part is read-only");
+    });
+  });
+
+  it("does not save a change of line ends alone", async () => {
+    const api = knowledgeApi((call) =>
+      call.path === `${BASE}/items/MAIN.md`
+        ? ok(content(must(ITEMS[0]), "one\r\ntwo\rthree"))
+        : call.method === "PUT"
+          ? ok({ store_id: SHARED_ID, path: "MAIN.md", version: 5 })
+          : undefined,
+    );
+    renderApp(`/knowledge/${SHARED_ID}?file=MAIN.md`);
+    const panel = await screen.findByRole("region", { name: "Item MAIN.md" });
+    await userEvent.click(
+      await within(panel).findByRole("button", { name: "Edit" }),
+    );
+    const editor = await within(panel).findByLabelText("File content");
+    expect(panel).toHaveTextContent("a save writes LF line ends");
+    const save = within(panel).getByRole("button", { name: "Save file" });
+    // The textarea gives LF line ends: the same text with LF is no change.
+    fireEvent.change(editor, { target: { value: "one\ntwo\nthree" } });
+    expect(save).toBeDisabled();
+    fireEvent.change(editor, { target: { value: "one\ntwo\nthree!" } });
+    expect(save).toBeEnabled();
+    await userEvent.click(save);
+    await waitFor(() => {
+      expect(api.calls).toContainEqual({
+        method: "PUT",
+        path: `${BASE}/files/MAIN.md`,
+        body: { content: "one\ntwo\nthree!", base_version: 4 },
+      });
     });
   });
 

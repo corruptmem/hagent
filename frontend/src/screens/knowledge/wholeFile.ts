@@ -1,4 +1,4 @@
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import type { ItemContent } from "../../api/types";
 import { NOTES } from "../../help";
 
@@ -25,6 +25,13 @@ export const MAX_WHOLE_PARTS = 10;
 /** The most characters of a whole-file edit, also for the draft. */
 export const MAX_WHOLE_CHARS = 200_000;
 
+/**
+ * The most bytes of the JSON body of a save. The app refuses a body above
+ * 1 MiB (1,048,576 bytes, the aiohttp default `client_max_size`). The
+ * margin keeps room for headers of a proxy and for rounding.
+ */
+export const MAX_SAVE_BYTES = 1_000_000;
+
 /** The whole text of a file and the version that all its parts had. */
 export interface WholeFile {
   text: string;
@@ -45,6 +52,46 @@ export function charCount(text: string): number {
 
 function utf8Size(text: string): number {
   return new TextEncoder().encode(text).length;
+}
+
+/** The UTF-8 bytes of the JSON body that a save of `content` sends. */
+export function saveBodyBytes(content: string, baseVersion: number): number {
+  return utf8Size(JSON.stringify({ content, base_version: baseVersion }));
+}
+
+/**
+ * The text with each CRLF and CR line end as LF. A textarea gives LF line
+ * ends only, so a draft and its loaded text compare in this form.
+ */
+export function withLf(text: string): string {
+  return text.replace(/\r\n?/g, "\n");
+}
+
+function partsText(n: number): string {
+  return n === 1 ? "1 part" : `${String(n)} parts`;
+}
+
+async function readPart(
+  read: (
+    storeId: string,
+    path: string,
+    section: string,
+  ) => Promise<ItemContent>,
+  storeId: string,
+  path: string,
+  number: number,
+): Promise<ItemContent> {
+  try {
+    return await read(storeId, path, `part ${String(number)}`);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404)
+      throw new WholeFileError(
+        number === 1
+          ? "The file is not there now. The editor did not open. Load the current version."
+          : `The file changed while the editor loaded its parts: part ${String(number)} is not there now. The editor did not open. Load the current version and try again.`,
+      );
+    throw error;
+  }
 }
 
 /** True when the editor can load a file of `parts` parts. */
@@ -72,7 +119,7 @@ export async function loadWholeFile(
   const texts: string[] = [];
   let first: ItemContent | null = null;
   for (let number = 1; number <= parts; number += 1) {
-    const part = await read(storeId, path, `part ${number}`);
+    const part = await readPart(read, storeId, path, number);
     first ??= part;
     if (part.kind !== "file")
       throw new WholeFileError(
@@ -84,7 +131,7 @@ export async function loadWholeFile(
       );
     if (part.parts !== parts || part.part !== number)
       throw new WholeFileError(
-        `The file now has ${String(part.parts ?? 1)} parts, not ${String(parts)}. The editor did not open. Load the current version and try again.`,
+        `The file now has ${partsText(part.parts ?? 1)}, not ${partsText(parts)}. The editor did not open. Load the current version and try again.`,
       );
     texts.push(part.content);
   }

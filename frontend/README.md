@@ -87,9 +87,12 @@ To test the build with the app, run `npm run build`. The app serves
   part from the server again, never from the query cache. The load stops,
   and no editor opens, when the parts have different versions, the part
   count changes, or the joined text does not have the UTF-8 size of the
-  item. The save sends the version of the parts as `base_version`. The
-  editor opens at most 10 parts (200,000 characters) and refuses a save of
-  a longer draft. The UI joins the parts itself, so the app needs no
+  item, or a part is not there (404). The save sends the version of the
+  parts as `base_version`. The editor opens at most 10 parts (200,000
+  characters). It refuses a save of a draft above 200,000 characters or
+  above 1,000,000 bytes of JSON body: the app refuses a body above 1 MiB.
+  A textarea gives LF line ends, so a draft compares with the loaded text
+  with LF line ends, and the editor tells the user that a save writes LF. The UI joins the parts itself, so the app needs no
   second read route that skips the part rule.
 - The inspect screens read rules only through the rule routes, and
   approval requests only through the approval routes. The answer route

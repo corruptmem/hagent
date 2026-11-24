@@ -7,7 +7,10 @@ import {
   WholeFileError,
   charCount,
   loadWholeFile,
+  saveBodyBytes,
+  withLf,
 } from "./wholeFile";
+import { ApiError } from "../../api/client";
 
 const NOW = "2026-11-24T12:00:00+00:00";
 
@@ -76,12 +79,32 @@ describe("loadWholeFile", () => {
     expect(sections).toEqual(["part 1", "part 2"]);
   });
 
+  it("names one part in the singular", async () => {
+    const { read } = reader(["ab", "cd", "e"], (n) =>
+      n === 2 ? { parts: 1 } : {},
+    );
+    await expect(loadWholeFile("s", "notes.md", 3, read)).rejects.toThrow(
+      "The file now has 1 part, not 3 parts.",
+    );
+  });
+
+  it("reports a missing later part as a change during the load", async () => {
+    const { read } = reader(["ab", "cd", "e"]);
+    const failing = (s: string, p: string, section: string) =>
+      section === "part 3"
+        ? Promise.reject(new ApiError(404, "not_found", "no part 3"))
+        : read(s, p, section);
+    await expect(loadWholeFile("s", "notes.md", 3, failing)).rejects.toThrow(
+      "The file changed while the editor loaded its parts: part 3 is not there now.",
+    );
+  });
+
   it("stops when the part count changes", async () => {
     const { read } = reader(["ab", "cd", "e"], (n) =>
       n === 3 ? { parts: 4 } : {},
     );
     await expect(loadWholeFile("s", "notes.md", 3, read)).rejects.toThrow(
-      "The file now has 4 parts, not 3.",
+      "The file now has 4 parts, not 3 parts.",
     );
   });
 
@@ -119,5 +142,13 @@ describe("loadWholeFile", () => {
     expect(NOTES.storeDraftTooLarge("1")).toContain(
       MAX_WHOLE_CHARS.toLocaleString("en"),
     );
+  });
+
+  it("compares line ends as LF and counts the JSON bytes of a save", () => {
+    expect(withLf("a\r\nb\rc\n")).toBe("a\nb\nc\n");
+    // {"content":"é","base_version":3}: é is 2 bytes in UTF-8.
+    expect(saveBodyBytes("\u00e9", 3)).toBe(33);
+    // A control character is \u0001 in JSON: 6 bytes.
+    expect(saveBodyBytes("\u0001", 3)).toBe(37);
   });
 });

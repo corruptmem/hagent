@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { ApiError, HEADING, api } from "../../api/client";
 import { historyQuery, itemQuery, keys } from "../../api/queries";
 import type {
@@ -30,10 +30,13 @@ import {
 } from "../../components/ui";
 import { NOTES } from "../../help";
 import {
+  MAX_SAVE_BYTES,
   MAX_WHOLE_CHARS,
   charCount,
   loadWholeFile,
+  saveBodyBytes,
   wholeFileFits,
+  withLf,
 } from "./wholeFile";
 
 /** What a delete needs to know about an item. */
@@ -235,7 +238,16 @@ function ItemBody({
     },
   });
   const draftChars = editing ? charCount(draft) : 0;
-  const draftTooLarge = draftChars > MAX_WHOLE_CHARS;
+  const draftBytes = useMemo(
+    () => (edit ? saveBodyBytes(draft, edit.base) : 0),
+    [draft, edit],
+  );
+  const draftTooManyChars = draftChars > MAX_WHOLE_CHARS;
+  const draftTooManyBytes = draftBytes > MAX_SAVE_BYTES;
+  const draftTooLarge = draftTooManyChars || draftTooManyBytes;
+  // A textarea gives LF line ends: a change of the line ends alone is no
+  // change of the text.
+  const unchanged = edit !== null && withLf(draft) === withLf(edit.text);
   const save = useMutation({
     mutationFn: () => {
       if (!edit) throw new Error("No edit is open.");
@@ -320,7 +332,20 @@ function ItemBody({
           </button>
         )}
       </div>
-      {editing ? null : <ErrorMessage error={loadWhole.error} />}
+      {loadWhole.error && !editing ? (
+        <div className="item-actions">
+          <ErrorMessage error={loadWhole.error} />
+          <button
+            type="button"
+            onClick={() => {
+              loadWhole.reset();
+              onReload();
+            }}
+          >
+            Load the current version
+          </button>
+        </div>
+      ) : null}
       {editing ? (
         <div className="item-editor">
           {edit.parts > 1 ? (
@@ -335,9 +360,16 @@ function ItemBody({
               setDraft(e.target.value);
             }}
           />
-          {draftTooLarge ? (
+          {edit.text.includes("\r") ? (
+            <p className="help">{NOTES.storeLineEnds}</p>
+          ) : null}
+          {draftTooManyChars ? (
             <p className="warning" role="note">
               {NOTES.storeDraftTooLarge(draftChars.toLocaleString("en"))}
+            </p>
+          ) : draftTooManyBytes ? (
+            <p className="warning" role="note">
+              {NOTES.storeDraftTooManyBytes(draftBytes.toLocaleString("en"))}
             </p>
           ) : null}
           {item.version > edit.base && !conflict ? (
@@ -366,7 +398,7 @@ function ItemBody({
             <button
               type="button"
               className="primary"
-              disabled={draft === edit.text || draftTooLarge || save.isPending}
+              disabled={unchanged || draftTooLarge || save.isPending}
               aria-busy={save.isPending}
               onClick={() => {
                 save.mutate();
