@@ -10,6 +10,8 @@ import type {
   ChatToolCall,
 } from "../../api/types";
 import { OPEN, STATUS } from "./entryInfo";
+import { SentMessages } from "./PeerMessages";
+import { peerTitle } from "./peerInfo";
 import { ChangeDiff } from "../../components/ChangeDiff";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { Markdown } from "../../components/Markdown";
@@ -46,10 +48,19 @@ const TOOLS_SHOWN = 3;
 /** One entry of the timeline: a chat message, a system row or an epoch. */
 function EntryRow({ agentId, entry }: { agentId: string; entry: ChatEntry }) {
   if (entry.type === "epoch") return <EpochRow marker={entry} />;
-  if (entry.source === "chat") {
-    return <MessageRow agentId={agentId} message={entry} />;
-  }
-  return <SystemRow agentId={agentId} message={entry} />;
+  const row =
+    entry.source === "chat" ? (
+      <MessageRow agentId={agentId} message={entry} />
+    ) : (
+      <SystemRow agentId={agentId} message={entry} />
+    );
+  // The messages to peer agents stay visible below the row (task-55).
+  return (
+    <>
+      {row}
+      <SentMessages calls={entry.tool_calls} />
+    </>
+  );
 }
 
 /**
@@ -131,7 +142,7 @@ function SystemRow({
   message: ChatMessage;
 }) {
   const [label, tone] = STATUS[message.status];
-  const title = rowTitle(message);
+  const title = peerTitle(message) ?? rowTitle(message);
   return (
     <Disclosure
       className="chat-system"

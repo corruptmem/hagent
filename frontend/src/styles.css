@@ -1479,6 +1479,21 @@ summary {
   list-style: none;
 }
 
+/* Messages to peer agents (task-55): one line each, below the row. */
+.chat-peer-sent {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hg-space-1);
+  margin: var(--hg-space-1) 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--hg-font-size-s);
+}
+
+.chat-peer-text {
+  overflow-wrap: anywhere;
+}
+
 .chat-tool > summary {
   cursor: pointer;
   font-size: var(--hg-font-size-s);

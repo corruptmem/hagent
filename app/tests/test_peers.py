@@ -481,6 +481,9 @@ async def test_a_message_wakes_the_receiver_and_it_pays(env: Env) -> None:
     page = await env.db.run(lambda c: chat_queries.timeline(c, sender.id, None, 10))
     [sent] = [e for e in page["entries"] if e["type"] == "turn"]
     assert [c["tool"] for c in sent["tool_calls"]] == ["peer.send"]
+    # The UI reads the receiver name from the stored result.
+    stored = json.loads(sent["tool_calls"][0]["result"])
+    assert stored["data"]["to"]["name"] == "Receiver"
     page = await env.db.run(lambda c: chat_queries.timeline(c, receiver.id, None, 10))
     [received] = [e for e in page["entries"] if e["type"] == "turn"]
     assert received["peer"]["agent_name"] == "Sender"

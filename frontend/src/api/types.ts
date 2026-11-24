@@ -146,6 +146,8 @@ export interface AgentDefinition {
     workspace: boolean;
     sandbox: boolean;
     skill: boolean;
+    /** The peer tools: messages to peer agents (task-55). */
+    peer: boolean;
     ha: { level: HaLevel; scope: HaScope; services: string[] };
   };
   knowledge: KnowledgeAttachment[];
@@ -187,6 +189,13 @@ export interface AgentDefinition {
   sandbox: SandboxLimits<number | null>;
   /** The fallback skills of the core (design section 13.7). */
   skills: SkillRef[];
+  /** Messages between peer agents (task-55): agent IDs and limits. */
+  peers: {
+    send_to: string[];
+    accept_from: string[];
+    max_depth: number;
+    max_per_hour: number;
+  };
 }
 
 /** A skill that a definition loads. version null: the current version. */
@@ -1339,6 +1348,12 @@ export interface ChatMessage {
   tool_calls: ChatToolCall[];
   approvals: ChatApproval[];
   cost_usd: number;
+  /** The sender of a message from a peer agent (task-55), else null. */
+  peer?: {
+    agent_id: string | null;
+    agent_name: string | null;
+    depth: number | null;
+  } | null;
 }
 
 /** The start of a history epoch in the chat timeline. */
