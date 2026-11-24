@@ -1,11 +1,11 @@
 ---
 id: TASK-51.5
 title: Sub-agents under shared guardrails
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-22 23:42'
-updated_date: '2026-11-24 12:30'
+updated_date: '2026-11-24 12:37'
 labels:
   - feature
 dependencies:
@@ -101,6 +101,8 @@ Security review round (commit 71361c7; impl2 0.4.3 merged in dc5f00d, with TASK-
 - O6: test_a_dry_run_never_reaches_a_sub_agent_or_ha (a test invocation whose fallback messages a sub-agent: the call is recorded as a dry run, no sub-agent invocation, no HA command).
 Changed behaviour: test_handler_calls_of_a_sub_agent_count_toward_the_parent_invocation now uses max_model_calls 2, because the message counts too.
 Validation: mise run lint, typecheck (286 files), typecheck-integration, test-integration (43 + 10), frontend (378 passed); pytest in three foreground batches: 435 + 466 + 1492 passed, 5 skipped.
+
+Independent security review: 3 must-fix (services widening, cancel/timeout writes, unbounded limits) and optional items fixed; re-review found no must-fix. Merged into impl2; frontend 378, lint, typecheck, integration, full pytest in 4 batches (2393 passed), smoke-app passed. Upgrade test on the latest real backup: migration 1340 applied, no rows changed, all 47 stored agent versions validate. Released in app 0.4.4. Optional left: a bounded wait after cancelling a timed-out child before ha_writes; a docs line on the free rollback window.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

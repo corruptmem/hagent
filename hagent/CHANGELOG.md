@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.4
+
+- Sub-agents. A parent agent whose core sets `guardrails.sub_agent_depth`
+  can create, change, delete and message sub-agents with new `self` tools,
+  and use a `sub_agent` handler in its pipeline. A sub-agent's core always
+  stays inside every ancestor's core (scopes, services, tools, models and
+  prices, budgets, quotas, rollback, concurrency, wake-up, scheduling),
+  checked on every write and again at run time; its spend counts toward
+  each ancestor's budget. Cancelling a parent cancels its sub-agents. Sub-
+  agents have no HA entities. A core that allows sub-agents needs a daily
+  budget. At most 20 sub-agents per parent and 50 per tree.
+
 ## 0.4.3
 
 - `ha.get_state` reads up to 50 entities in one call. Any entity outside
