@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-24 10:37'
-updated_date: '2026-11-24 11:41'
+updated_date: '2026-11-24 11:42'
 labels:
   - feature
   - frontend
@@ -48,6 +48,8 @@ Limit: 10 parts (200,000 characters). Above it the part note says so and offers 
 Help: store.preview and NOTES.storeLargeFile now describe the action. New NOTES: storeWholeTooLarge, storeDraftTooLarge, storeWholeLoaded. frontend/README.md rule updated.
 Evidence: vitest Knowledge.test.tsx (7 new tests in 'whole-file edit of a file in parts', extended 'does not edit a file that arrives in parts') and wholeFile.test.ts (8 tests). A mutation check (version check removed) made the version-change test fail. Phone width: Playwright with Chrome at 375 x 812 against the Vite dev server with a faked API. The editor opened on the exact joined text (59,500 characters, equal to the source). The preview pane is 351 px wide with 349 px content, so it does not overflow. The new button wraps in the action row. The page itself scrolls to 685 px because of the store items table (771 px) and one top link: this is older behaviour outside this task.
 Checks after merge of impl2: mise run frontend (32 files, 356 tests), lint, typecheck, typecheck-integration, test-integration (43 + 10) passed. pytest ran in five batches because the full run exceeds 10 minutes: 429 + 339 + 435 + 354 (4 skipped, need root) + 697 passed.
+
+Correction to the phone-width note: the page overflow was not measured at the base commit. This change did not cause it: git diff 0aa4a94..HEAD touches no CSS and no table code (only help.ts, README, ItemPreview.tsx, wholeFile.ts and tests). Screenshots stay outside the repository.
 <!-- SECTION:NOTES:END -->
 
 ## Comments
