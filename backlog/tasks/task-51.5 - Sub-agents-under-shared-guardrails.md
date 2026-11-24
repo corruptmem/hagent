@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-22 23:42'
-updated_date: '2026-11-24 12:00'
+updated_date: '2026-11-24 12:30'
 labels:
   - feature
 dependencies:
@@ -87,6 +87,20 @@ Evidence per AC:
 - AC3: test_sub_agent_tools.py::test_a_sub_agent_sees_the_skills_of_its_parent; frontend AgentsList.test.tsx 'shows the sub-agents of an agent as a tree'.
 - AC4: docs/design.md (7.6 and the sections above), docs/api.md, docs/link.md, app/README.md; the checks above.
 Proposed follow-ups (not created): include sub-agent cost in the automatic rollback cost check; a sub-agent view in the agent editor and the inspect trace (link parent and sub-agent invocations); an option to show sub-agents in HA; a check of the 20 sub-agent limit inside the write transaction.
+
+Security review round (commit 71361c7; impl2 0.4.3 merged in dc5f00d, with TASK-52 max_model_calls null = no cap):
+- M1: bounds.py _check_services follows tools/scope.py service_permitted. At control an empty child list is refused when the parent has a list; a <domain>.* entry needs <domain>.* (or an empty list) at the parent; an indirect service needs its exact name; a parent with an empty control list covers every non-indirect service. A read child below a parent at control with a services list is refused (the read path has the built-in response-only services). Tests: test_the_services_list_of_a_sub_agent_is_inside_the_parents (8 cases both ways), WIDER cases empty services, service wildcard, read under a services list.
+- M2: SubAgentService.call and message cancel the sub-agent invocation on any BaseException of the wait; the router cancels the queued and running jobs with source parent whose parent_invocation_id is a cancelled job (each cancelled running job does the same, so every depth stops); a timeout raises SubAgentError with the invocation_id, and the stage then reads ha_writes and raises PartialWriteError when the sub-agent wrote. Tests: test_a_cancelled_parent_cancels_its_sub_agent, test_a_cancelled_parent_cancels_the_grandchild, test_a_timeout_after_a_write_stops_the_chain (with and without a write).
+- M3: workspace.quota_mb (empty when the parent uses the setting, else not higher), rollback (on when the parent's is on; max_* thresholds, min_cost_increase_usd and min_invocations not higher; window free), concurrency (no parallel below a non-parallel parent; queue_size not higher), wake_up (off below an off parent, else interval not shorter), scheduling debounce and interval not shorter. Tests: WIDER cases and test_a_wider_wake_up_and_workspace_inside_the_parent_pass.
+- TASK-52: inherit_limits fills an empty or null max_model_calls, daily_usd, workspace quota and sandbox limits with the parent's value in create and update. Tests: test_an_empty_limit_takes_the_value_of_the_parent, test_an_empty_limit_in_a_core_patch_takes_the_parents_value.
+- O1: a definition with sub_agent_depth >= 1 needs budget.daily_usd (validator; help text). Each message (tool or handler) counts as one model call of the sender (InvocationGuard.count_message), when a limit is set. Tests: test_an_agent_that_can_have_sub_agents_needs_a_daily_budget, test_a_message_counts_toward_the_call_limit_of_the_sender, test_each_message_counts_toward_the_call_limit_of_the_parent.
+- O2: the price-limit rule was already in place ('no price limit' case). Backtest decision calls of a sub-agent now run under check-only ancestor guards (guarded(parent=...), ancestor_guards). No dedicated test for the backtest path.
+- O3: InvocationResult.parent_agent_id; the link skips such results even before it saw the sub-agent (test_the_link_hides_sub_agents clears the cached set first).
+- O4: the store checks 20 live sub-agents per parent and 50 in the tree of the top agent before the insert, in the create transaction, so copy is covered (sub_agent_limit, 409). Test: test_the_store_limits_the_sub_agents_of_a_parent.
+- O5: AgentService.delete returns every deleted ID; self.delete_sub_agent returns them. Test: test_a_delete_returns_the_whole_subtree.
+- O6: test_a_dry_run_never_reaches_a_sub_agent_or_ha (a test invocation whose fallback messages a sub-agent: the call is recorded as a dry run, no sub-agent invocation, no HA command).
+Changed behaviour: test_handler_calls_of_a_sub_agent_count_toward_the_parent_invocation now uses max_model_calls 2, because the message counts too.
+Validation: mise run lint, typecheck (286 files), typecheck-integration, test-integration (43 + 10), frontend (378 passed); pytest in three foreground batches: 435 + 466 + 1492 passed, 5 skipped.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
