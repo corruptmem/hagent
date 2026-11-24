@@ -1461,6 +1461,48 @@ permitted, and `404` with `not_found` for a missing entry.
 `DELETE api/agents/{id}/workspace` deletes every entry of the workspace.
 It returns `{"cleared": true, "entries": <count of top-level entries>}`.
 
+### HA state reads
+
+`ha.get_state` reads the state cache. It does not send a command to HA.
+`entity_id` is one entity ID, or a list of 1 to 50 entity IDs (task-53).
+
+- A string returns one object: `entity_id`, `state`, `attributes`,
+  `last_changed`, `last_updated` and `last_reported`.
+- A list returns `{"states": [...]}`. The objects keep the order of the
+  list. Each ID occurs once: the tool removes a repeated ID.
+- An entity that the cache does not hold gives
+  `{"entity_id": "<id>", "state": null}`.
+- The scope check covers each ID before the tool reads the cache. One ID
+  outside the read scope refuses the whole call with `out_of_scope`. The
+  message names only the IDs outside the scope. The result holds no state.
+  `ha.get_history` and `ha.get_statistics` do the same for their lists.
+- A list with more than 50 IDs, an empty list or a bad ID fails with
+  `invalid_arguments`.
+
+Two optional arguments make each state smaller (a projection):
+
+| Argument | Values | Effect |
+|---|---|---|
+| `attributes` | `true` (default), `false`, or a list of at most 50 attribute keys | `true` keeps all attributes. `false` removes the `attributes` object. A list keeps only those keys; a key that the entity does not have is left out. |
+| `times` | `true` (default) or `false` | `false` removes `last_changed`, `last_updated` and `last_reported`. |
+
+A result larger than the summary threshold (4000 characters by default)
+comes back to the fallback turn as a summary and a workspace file (see
+"Large tool results"). A list with all attributes passes the threshold
+quickly. A test measures 50 temperature sensors: 18,284 characters with all
+data, 10,984 with `attributes` false, and 3,134 with `attributes` and
+`times` false. The tool description therefore tells the agent to project a
+bulk read.
+
+A model handler gets at most 20,000 characters of one tool result. For a
+result with a `states` list, the app removes whole items from the end and
+adds `"truncated": <count of removed items>`, so the result stays valid
+JSON. Any other result is cut at the limit and ends with ` [result cut]`.
+
+A model handler that names `ha.get_state` in its tools gets the same tool.
+No rule context item uses `ha.get_state`: rule templates read the states of
+the read scope directly.
+
 ### HA state times
 
 The state cache keeps three times for each entity. `ha.get_state` returns
