@@ -14,6 +14,15 @@
   again when a queued message starts. The chat timeline shows sent and
   received messages.
 
+- Management UI redesign, checked in a real browser at phone and desktop
+  width in light and dark mode. Each agent page shows its location and
+  groups its tabs (Talk, Activity, Automation, Setup). The chat fills the
+  window, shows tool calls before the reply and keeps its place while
+  older pages load. The agent list shows today's cost. The cost,
+  invocation, trace and pipeline views have aligned and formatted numbers,
+  summary tiles and readable labels. No page scrolls sideways at phone
+  width.
+
 ## 0.4.4
 
 - Sub-agents. A parent agent whose core sets `guardrails.sub_agent_depth`
