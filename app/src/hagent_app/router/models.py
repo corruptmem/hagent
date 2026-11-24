@@ -11,6 +11,8 @@ from typing import Any, Literal
 
 from hagent_app.turns.history import conversation_key
 from hagent_app.turns.models import (
+    REVIEW_KEY,
+    REVIEW_SOURCES,
     WAKE_UP_SOURCE,
     Attachment,
     check_attachments,
@@ -154,8 +156,22 @@ class InvocationRequest:
         return conversation_key(self.source, self.conversation_id)
 
     @property
+    def app_review(self) -> bool:
+        """True if the app wrote ``data.review`` of this invocation (task-59).
+
+        Only the sources of ``REVIEW_SOURCES`` carry a review. A schedule
+        carries one only when the scheduler set it from ``review: true``:
+        it then also marks the caller data (``caller.review``).
+        """
+        if self.source not in REVIEW_SOURCES:
+            return False
+        return self.source != "schedule" or self.caller.get(REVIEW_KEY) == "schedule"
+
+    @property
     def review(self) -> str | None:
         """The review reason of the invocation, or ``None`` (task-59)."""
+        if not self.app_review:
+            return None
         return review_reason(self.source, self.data)
 
     @property
@@ -172,7 +188,8 @@ class InvocationRequest:
 
         A peer message also gets ``peer``: the sender block of the caller
         data (``agent_id``, ``agent_name``, ``depth``, ``invocation_id``).
-        Every other source drops a ``peer`` key of ``data``.
+        Every other source drops a ``peer`` key of ``data``. ``fork`` and
+        ``review`` work the same way (``app_review``).
         """
         data = dict(self.data)
         if self.text is not None:
@@ -187,6 +204,11 @@ class InvocationRequest:
         data.pop(FORK_KEY, None)
         if self.source == FORK_SOURCE:
             data[FORK_KEY] = dict(self.caller.get(FORK_KEY) or {})
+        # The app owns ``data.review`` too (task-59): a caller of another
+        # source cannot make a review, so a handler guard such as
+        # ``data.review is not defined`` holds.
+        if not self.app_review:
+            data.pop(REVIEW_KEY, None)
         if self.attachments:
             data["attachments"] = [a.summary for a in self.attachments]
         return data

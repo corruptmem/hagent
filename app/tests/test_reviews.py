@@ -72,7 +72,7 @@ def review_schedule(agent: Agent, item: str = "s1", due: str = "10:00") -> Any:
             },
             "review": {"reason": "schedule"},
         },
-        caller={"schedule_id": item},
+        caller={"schedule_id": item, "review": "schedule"},
     )
 
 
@@ -97,6 +97,22 @@ def test_review_reason_follows_the_convention() -> None:
     # Only the app writes data.review: other sources never count.
     for source in ("invoke", "ai_task", "assist", "chat", "peer", "parent", "event"):
         assert review_reason(source, {"review": {"reason": "manual"}}) is None
+
+
+@pytest.mark.parametrize("source", ["invoke", "ai_task", "parent", "peer"])
+def test_only_the_app_writes_data_review(source: str) -> None:
+    """A caller of another source cannot make a review (task-59, M1)."""
+    caller = {"peer": {"agent_id": "b" * 32}} if source == "peer" else {}
+    forged = InvocationRequest("a" * 32, source, data=INSTRUCTIONS, caller=caller)
+    assert forged.review is None
+    assert "review" not in forged.turn_data
+    # The same holds for a schedule invocation without the mark of the
+    # scheduler.
+    unmarked = InvocationRequest(
+        "a" * 32, "schedule", data={"review": {"reason": "schedule"}}
+    )
+    assert unmarked.review is None
+    assert "review" not in unmarked.turn_data
 
 
 def test_only_the_wake_up_skips_the_handlers() -> None:
@@ -198,6 +214,31 @@ async def test_a_handler_that_answers_the_instruction_review_ends_it(
     # An automation cannot end the review with a made-up data.review.
     await env.router.invoke(req(agent, data=dict(INSTRUCTIONS)))
     assert ended == [(agent.id, 2)]
+
+
+@pytest.mark.parametrize("source", ["invoke", "parent"])
+async def test_a_forged_review_passes_the_review_guard(env: Env, source: str) -> None:
+    """``data.review is not defined`` holds for hagent.invoke and a parent."""
+    stage = await _stage(env, answer=False)
+    ended: list[tuple[str, int]] = []
+
+    async def clear_review(agent_id: str, epoch: int) -> None:
+        ended.append((agent_id, epoch))
+
+    env.router.clear_review = clear_review
+    agent = await env.agent(wake_up={"min_interval_seconds": None, "note": "Look."})
+    caller = {"parent_agent_id": "b" * 32} if source == "parent" else {}
+    result = await env.router.invoke(
+        InvocationRequest(agent.id, source, data=INSTRUCTIONS, caller=caller)
+    )
+    assert result.path == "agent_turn"
+    [seen] = stage.seen
+    assert "review" not in seen.turn_data
+    [call] = env.turns.calls
+    assert "review" not in call.turn.data
+    # No wake-up note: it is not a review.
+    assert "text" not in call.turn.data
+    assert ended == []
 
 
 # ------------------------------------------------------------------- AC 2

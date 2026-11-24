@@ -712,8 +712,13 @@ async def test_instruction_change_queues_one_review(h: Harness) -> None:
     assert reviews == [reviews[0], reviews[0]]
     epoch = await TurnHistory(h.db).current_epoch(agent.id)
     assert epoch is not None and epoch.epoch == 2
+    # Task-59: a turn of another source with the same data ends nothing:
+    # a parent agent or an automation cannot end the pending review.
+    for source in ("parent", "invoke"):
+        forged = await run.run_turn(agent, TurnInput(source, data=reviews[0].data))
+        assert forged.follow_ups == (reviews[0],)
     # The review turn ends the pending review.
-    done = await run.run_turn(agent, TurnInput("review", data=reviews[0].data))
+    done = await run.run_turn(agent, TurnInput("system", data=reviews[0].data))
     assert done.ok and done.follow_ups == ()
     reviews.clear()
     await turn(agent)

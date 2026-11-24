@@ -372,7 +372,13 @@ class TurnRunner:
         review. Until then, each turn of the agent returns it as a
         follow-up, and the router drops a copy of a queued review.
         """
-        reviewed = review_epoch(turn.data)
+        # Only a review that the app made ends a pending review (task-59):
+        # a parent agent or an automation cannot send one.
+        reviewed = (
+            review_epoch(turn.data)
+            if review_reason(turn.source, turn.data) is not None
+            else None
+        )
         if reviewed is not None:
             await self._history.clear_review(agent.id, reviewed)
         follow_ups = tuple(

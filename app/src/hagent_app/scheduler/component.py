@@ -718,9 +718,11 @@ class SchedulerComponent:
                 data["data"] = spec["data"]
             if spec.get("review"):
                 data[REVIEW_KEY] = {"reason": SCHEDULE_REVIEW}
-            request = InvocationRequest(
-                item.agent_id, source, data=data, caller={"schedule_id": item.id}
-            )
+            caller: dict[str, Any] = {"schedule_id": item.id}
+            if spec.get("review"):
+                # The mark that the app wrote ``data.review`` (task-59).
+                caller[REVIEW_KEY] = SCHEDULE_REVIEW
+            request = InvocationRequest(item.agent_id, source, data=data, caller=caller)
             await self._submit(request, item.id, source, due, count)
         finally:
             if spec.get("type") == "timer" and not waits:
