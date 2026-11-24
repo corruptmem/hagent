@@ -24,6 +24,7 @@ from typing import Any
 import aiohttp
 import pytest
 from hagent_app.agents import Agent, AgentDefinition, AgentService
+from hagent_app.agents.bounds import child_definition_data
 from hagent_app.app import AppContext, Component, default_components
 from hagent_app.config import Config
 from hagent_app.http import HttpServer
@@ -446,6 +447,33 @@ async def test_invoke_errors_pass_the_router_code(env: Env) -> None:
     assert missing["data"]["error"]["code"] == "agent_not_found"
 
 
+async def test_the_link_hides_sub_agents(env: Env) -> None:
+    """Sub-agents get no HA entities and no link commands (task-51.5)."""
+    parent = await env.agent(name="Parent", guardrails__sub_agent_depth=1)
+    data = child_definition_data(parent.definition, None)
+    data["name"] = "Child"
+    child = await env.agents.create(
+        AgentDefinition.model_validate(data, strict=False, by_alias=True),
+        parent_agent_id=parent.id,
+    )
+    ws = await env.connect()
+    hello = await receive_type(ws, "hello")
+    assert [a["id"] for a in hello["agents"]] == [parent.id]
+    resp = await command(ws, 1, "invoke", agent_id=child.id)
+    assert resp["success"] is False
+    assert resp["error"]["code"] == "agent_not_found"
+    resp = await command(ws, 2, "set_enabled", agent_id=child.id, enabled=False)
+    assert resp["success"] is False
+    assert resp["error"]["code"] == "agent_not_found"
+    assert env.turns.calls == []
+    # A result of the sub-agent sends no result event.
+    await env.router.invoke(InvocationRequest(child.id, "parent", text="x"))
+    await env.router.invoke(InvocationRequest(parent.id, "invoke", text="y"))
+    msg = await receive_type(ws, "result")
+    assert msg["result"]["agent_id"] == parent.id
+    await ws.close()
+
+
 @pytest.mark.parametrize(
     "fields",
     [
@@ -457,6 +485,8 @@ async def test_invoke_errors_pass_the_router_code(env: Env) -> None:
         {"agent_id": "a", "on_timeout": "later"},
         {"agent_id": "a", "data": [1]},
         {"agent_id": "a", "source": "assist"},
+        # Only a parent agent sends this source (task-51.5).
+        {"agent_id": "a", "source": "parent"},
         {"agent_id": "a", "attachments": [{"name": "x", "mime_type": "image/png"}]},
         {
             "agent_id": "a",
