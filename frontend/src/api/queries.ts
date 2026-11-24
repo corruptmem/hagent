@@ -71,6 +71,10 @@ export const keys = {
   agentRules: (agentId: string) => ["rules", agentId] as const,
   rule: (agentId: string, ruleId: string) =>
     ["rules", agentId, ruleId] as const,
+  // The pipeline of an agent (task-51.6). The pipeline, rules and
+  // invocations events refresh it.
+  pipeline: ["pipeline"] as const,
+  agentPipeline: (agentId: string) => ["pipeline", agentId] as const,
   approvals: ["approvals"] as const,
   approvalList: (status: string, agentId = "") =>
     ["approvals", "list", status, agentId] as const,
@@ -394,6 +398,40 @@ export const ruleCoverageQuery = (agentId: string, days = 7) =>
   queryOptions({
     queryKey: [...keys.agentRules(agentId), "coverage", days],
     queryFn: () => api.getRuleCoverage(agentId, days),
+  });
+
+export const pipelineQuery = (agentId: string) =>
+  queryOptions({
+    queryKey: [...keys.agentPipeline(agentId), "current"],
+    queryFn: () => api.getPipeline(agentId),
+  });
+
+export const pipelineVersionsQuery = (agentId: string) =>
+  queryOptions({
+    queryKey: [...keys.agentPipeline(agentId), "versions"],
+    queryFn: () => api.listPipelineVersions(agentId),
+  });
+
+/** A version never changes, so it never goes stale. */
+export const pipelineVersionQuery = (agentId: string, version: number) =>
+  queryOptions({
+    queryKey: [...keys.agentPipeline(agentId), "version", version],
+    queryFn: () => api.getPipelineVersion(agentId, version),
+    staleTime: Infinity,
+  });
+
+/** A diff between two fixed versions never changes. */
+export const pipelineDiffQuery = (agentId: string, from: number, to: number) =>
+  queryOptions({
+    queryKey: [...keys.agentPipeline(agentId), "diff", from, to],
+    queryFn: () => api.diffPipeline(agentId, from, to),
+    staleTime: Infinity,
+  });
+
+export const pipelineRollbacksQuery = (agentId: string) =>
+  queryOptions({
+    queryKey: [...keys.agentPipeline(agentId), "rollbacks"],
+    queryFn: () => api.listPipelineRollbacks(agentId),
   });
 
 export const approvalsQuery = (status: string, agentId = "") =>

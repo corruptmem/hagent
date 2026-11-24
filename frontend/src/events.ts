@@ -7,6 +7,7 @@ interface ChangeEvent {
   topic: string;
   action: string;
   id: string;
+  data?: Record<string, unknown>;
 }
 
 export type EventsStatus = "connecting" | "open" | "closed";
@@ -69,8 +70,24 @@ export function useChangeEvents(): EventsStatus {
           // New and finished invocations change the lists, the traces and
           // the cost.
           void client.invalidateQueries({ queryKey: keys.inspect });
+          // An agent changes its own pipeline through its tools, and an
+          // automatic rollback follows an invocation. Neither sends a
+          // pipeline event of its own each time.
+          const agent = event.data?.agent_id;
+          if (event.action === "finished" && typeof agent === "string") {
+            void client.invalidateQueries({
+              queryKey: keys.agentPipeline(agent),
+            });
+          }
+        } else if (event.topic === "pipeline") {
+          void client.invalidateQueries({
+            queryKey: keys.agentPipeline(event.id),
+          });
+          void client.invalidateQueries({ queryKey: keys.rules });
         } else if (event.topic === "rules") {
           void client.invalidateQueries({ queryKey: keys.rules });
+          // A rule change through the rule routes adds a pipeline version.
+          void client.invalidateQueries({ queryKey: keys.pipeline });
         } else if (event.topic === "approvals") {
           void client.invalidateQueries({ queryKey: keys.approvals });
           // The chat shows the approval cards of its turns, also on its

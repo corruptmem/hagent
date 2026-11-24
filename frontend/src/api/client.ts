@@ -23,6 +23,12 @@ import type {
   InvocationSummaryParams,
   InvocationSummaryReport,
   Permissions,
+  Pipeline,
+  PipelineDiff,
+  PipelineRollback,
+  PipelineRollbackResult,
+  PipelineVersion,
+  PipelineVersionSummary,
   RuleCoverage,
   RuleDetail,
   RuleState,
@@ -511,6 +517,36 @@ export const api = {
       `api/inspect/agents/${encodeURIComponent(agentId)}/permissions`,
     ),
 
+  // Pipeline (docs/api.md, "Pipeline")
+  getPipeline: (agentId: string) =>
+    request<Pipeline>("GET", pipelinePath(agentId)),
+  listPipelineVersions: (agentId: string, limit = 100) =>
+    request<{ versions: PipelineVersionSummary[] }>(
+      "GET",
+      `${pipelinePath(agentId)}/versions?limit=${String(limit)}`,
+    ).then((r) => r.versions),
+  getPipelineVersion: (agentId: string, version: number) =>
+    request<PipelineVersion>(
+      "GET",
+      `${pipelinePath(agentId)}/versions/${String(version)}`,
+    ),
+  diffPipeline: (agentId: string, from: number, to: number) =>
+    request<PipelineDiff>(
+      "GET",
+      `${pipelinePath(agentId)}/diff?from=${String(from)}&to=${String(to)}`,
+    ),
+  rollbackPipeline: (agentId: string, version: number, reason: string) =>
+    request<PipelineRollbackResult>(
+      "POST",
+      `${pipelinePath(agentId)}/versions/${String(version)}/rollback`,
+      reason ? { reason } : {},
+    ),
+  listPipelineRollbacks: (agentId: string, limit = 100) =>
+    request<{ rollbacks: PipelineRollback[] }>(
+      "GET",
+      `${pipelinePath(agentId)}/rollbacks?limit=${String(limit)}`,
+    ).then((r) => r.rollbacks),
+
   // Rules
   listRules: (agentId: string) =>
     request<{ rules: RuleSummary[] }>("GET", rulesPath(agentId)).then(
@@ -614,6 +650,10 @@ function query(params: Record<string, string | undefined>): string {
   }
   const text = search.toString();
   return text ? `?${text}` : "";
+}
+
+function pipelinePath(agentId: string): string {
+  return `api/agents/${encodeURIComponent(agentId)}/pipeline`;
 }
 
 function rulesPath(agentId: string, ruleId?: string): string {

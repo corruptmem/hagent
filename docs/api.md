@@ -3533,6 +3533,7 @@ Each later message has this form:
 | `knowledge` | `settings_changed` | none. `id` is `settings`. |
 | `settings` | `updated` | none. `id` is `settings`. The app sends it after each change of the settings or of an API key. |
 | `rules` | `updated` | `agent_id`, `version`. The app sends it after a rollback or a state change through the API. `id` is the rule ID. |
+| `pipeline` | `updated` | `version`. The app sends it after a pipeline rollback (the route or `self.rollback_pipeline`), a change of the pipeline settings, and an automatic rollback. `id` is the agent ID. The app also sends `rules` `updated` with `agent_id`. A handler change sends only the `rules` events. |
 | `rules` | `deleted` | `agent_id`. The app sends it after a delete through the API. `id` is the rule ID. |
 | `rules` | `backtest_finished` | `agent_id`, `backtest_id`. `id` is the rule ID. |
 | `invocations` | `activity` | `running`: the number of invocations of the agent that run now. The app sends it when an invocation starts or ends. `id` is the agent ID. |

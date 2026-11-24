@@ -766,6 +766,41 @@ export const SKILL_TEXT = {
   files: "Files",
 } as const;
 
+// ------------------------------------------------------------- pipeline
+
+/** The fields of the pipeline screen (task-51.6). */
+export const PIPELINE_FIELDS = {
+  rollback_reason: {
+    label: "Reason",
+    help: "Optional. Why you roll the pipeline back, at most 500 characters. hagent adds it to the reason of the new version, and the agent sees it in its pipeline history.",
+  },
+} satisfies Record<string, FieldText>;
+
+/** The other texts of the pipeline screen (task-51.6). */
+export const PIPELINE_TEXT = {
+  core: "Core",
+  coreNote:
+    "You own the core: the fallback instructions and model, the guardrails and the minimum wake-up. The agent cannot change it. Edit it in the Definition tab.",
+  editCore: "Edit the core",
+  current: "Current version",
+  noVersion:
+    "The pipeline has no version yet. The agent makes the first version when it adds a handler.",
+  handlers: "Handlers",
+  noHandlers:
+    "The pipeline has no handlers. The fallback answers each invocation.",
+  scheduler: "Schedules and subscriptions",
+  schedulerNote:
+    "Schedules and subscriptions start invocations. They are live scheduler state, so they have no versions. See the Schedules tab.",
+  history: "Version history",
+  noHistory: "No versions.",
+  diffTitle: (to: string) => `Changes in version ${to}`,
+  noDiff: "This version changed no handler and no setting.",
+  rollbacks: "Automatic rollbacks",
+  noRollbacks: "hagent has not rolled back the pipeline of this agent.",
+  unchanged:
+    "The current pipeline was already the same as that version, so hagent made no new version.",
+} as const;
+
 // ----------------------------------------------------------- test panel
 
 export const TEST_FIELDS = {
@@ -802,10 +837,13 @@ export const INTROS = {
     all: "Write the instructions, select the models and set what the agent can reach. The app also creates a private knowledge store for the agent.",
   },
   definition: {
-    all: "The definition is the configuration of the agent. Each save makes a new version. Changes take effect between invocations, never during one.",
+    all: "The definition is the core of the agent: the fallback instructions and model, the guardrails, the minimum wake-up and the access of the agent. You own the core, and the agent cannot change it. The agent changes only its pipeline (see the Pipeline tab). Each save makes a new version. Changes take effect between invocations, never during one.",
   },
   versions: {
     all: "Each save of the definition makes a version. Compare two versions, and restore an earlier one as a new version.",
+  },
+  pipeline: {
+    all: "The pipeline is the part of the agent that the agent owns and changes itself. It holds the handlers: rules, decision handlers and model-call handlers. hagent tries the handlers in order for each invocation. The first handler that answers gives the result. When no handler answers, the fallback (the core instructions and model) runs an agent turn. Each change makes a new version with a reason. Compare a version with the version before it, or roll the pipeline back to an earlier version.",
   },
   test: {
     all: "Run one agent turn with sample data. The turn uses the current definition. The app records each service call, but does not send it to HA.",
@@ -1031,6 +1069,34 @@ export const TERMS = {
   "wake.next": {
     name: "Next wake-up",
     text: "When the app invokes the fallback of the agent if it has no other fallback invocation before then: the last fallback invocation plus the minimum wake-up interval. An invocation that a rule answers does not move it.",
+  },
+  "pipeline.handler_type": {
+    name: "Type",
+    text: "rule: a rule with a template or python action. It answers with no model call. decision: a rule that asks the decision model of the pipeline a fixed set of questions. model: a model-call handler. It runs one model turn with a model from the allowlist of the core. The action of the current version sets the type.",
+  },
+  "pipeline.handler_state": {
+    name: "State",
+    text: "active: the handler can answer invocations. shadow: the handler runs next to the fallback turn and hagent compares the results, but the handler never answers and never writes. draft: the handler waits for its backtest and does not run. off: the handler does not run.",
+  },
+  "pipeline.stats": {
+    name: "Statistics",
+    text: "The counts of the current version of the handler since hagent made that version. Matched: the match condition was true. Answered: the handler gave the result. Declined: the handler passed the invocation on. Errors: the handler failed. Open the handler for each version, its backtests and its shadow runs.",
+  },
+  "pipeline.author": {
+    name: "Author",
+    text: "Who made the version. agent: the agent itself, through its self tools. agent with a name: another agent, through its manage tools. user: a person, through this UI or the API. app: hagent itself, for example an automatic rollback. migration: an update of hagent.",
+  },
+  "pipeline.chain": {
+    name: "Outcome",
+    text: "The result of each handler that the invocation reached, in order. answered: the handler gave the result, and no later handler ran. declined: the handler passed the invocation on to the next handler. failed: the handler had an error, and the invocation went on. no_match: the match condition was false. It does not count toward the chain depth. skipped: the chain reached the maximum chain depth of the core. When no handler answers, the fallback gets the invocation and the reasons of the steps.",
+  },
+  "rollback.outcome": {
+    name: "Outcome",
+    text: "rolled_back: hagent made the last good version current again, as a new version. blocked: hagent could not restore it, for example because the core no longer allows a model of that version. The pipeline then stays as it is.",
+  },
+  "rollback.notified": {
+    name: "Told the agent",
+    text: "The fallback invocation that received the reason of the rollback. Empty while the notice waits for the next fallback invocation.",
   },
   "schedule.kind": {
     name: "Kind",

@@ -123,6 +123,13 @@ export function AgentShell() {
           Versions
         </Link>
         <Link
+          to="/agents/$agentId/pipeline"
+          params={{ agentId }}
+          activeProps={{ className: "active" }}
+        >
+          Pipeline
+        </Link>
+        <Link
           to="/agents/$agentId/test"
           params={{ agentId }}
           activeProps={{ className: "active" }}

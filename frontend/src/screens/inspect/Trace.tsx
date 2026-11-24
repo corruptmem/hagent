@@ -3,8 +3,10 @@ import { AskAdmin } from "../../components/AskAdmin";
 import { ExplainedHeader } from "../../components/Explain";
 import { Intro } from "../../components/helpText";
 import { api } from "../../api/client";
-import { traceQuery } from "../../api/queries";
-import type { TraceToolCall, TraceTurn } from "../../api/types";
+import { rulesQuery, traceQuery } from "../../api/queries";
+import type { HandlerStep, TraceToolCall, TraceTurn } from "../../api/types";
+import { ShowMore } from "../../components/ShowMore";
+import { cutText } from "../../components/markdownText";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import {
   ApprovalLink,
@@ -21,7 +23,9 @@ import {
   EmptyState,
   LazyDetails,
   Loading,
+  StatusChip,
   TableWrap,
+  statusTone,
 } from "../../components/ui";
 import type { ReactNode } from "react";
 
@@ -153,6 +157,102 @@ function RuleSpec({
   );
 }
 
+/** The chip tone of a handler step outcome. */
+function outcomeTone(outcome: string) {
+  if (outcome === "answered") return statusTone("ok");
+  if (outcome === "failed") return statusTone("error");
+  if (outcome === "skipped") return statusTone("fallback");
+  return statusTone(outcome);
+}
+
+/** The ID of the panel of one turn, for the links of the handler chain. */
+function turnAnchor(turnId: string): string {
+  return `turn-${turnId}`;
+}
+
+/**
+ * The handlers that the invocation passed, in order (task-51.6): which
+ * handler answered, and why each earlier handler did not.
+ */
+function HandlerChain({
+  agentId,
+  steps,
+  pipelineVersion,
+}: {
+  agentId: string;
+  steps: HandlerStep[];
+  pipelineVersion: number | null | undefined;
+}) {
+  const rules = useQuery(rulesQuery(agentId));
+  const names = new Map(
+    (rules.data ?? []).map((r) => [
+      r.id,
+      typeof r.spec.name === "string" ? r.spec.name : r.id.slice(0, 8),
+    ]),
+  );
+  const answered = steps.some((s) => s.outcome === "answered");
+  return (
+    <Card title="Handler chain">
+      <p className="muted">
+        {pipelineVersion ? `Pipeline version ${String(pipelineVersion)}. ` : ""}
+        {answered
+          ? "A handler answered the invocation."
+          : "No handler answered, so the fallback got the invocation."}
+      </p>
+      <TableWrap>
+        <table className="data" aria-label="Handler chain">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Handler</th>
+              <th>Type</th>
+              <th>Version</th>
+              <ExplainedHeader label="Outcome" term="pipeline.chain" />
+              <th>Reason</th>
+            </tr>
+          </thead>
+          <tbody>
+            {steps.map((step, i) => (
+              <tr key={`${step.handler_id}-${String(i)}`}>
+                <td>{i + 1}</td>
+                <td>
+                  <RuleLink agentId={agentId} ruleId={step.handler_id}>
+                    {names.get(step.handler_id) ?? step.handler_id.slice(0, 8)}
+                  </RuleLink>
+                </td>
+                <td>{step.type}</td>
+                <td>{step.version}</td>
+                <td>
+                  <StatusChip tone={outcomeTone(step.outcome)}>
+                    {step.outcome}
+                  </StatusChip>
+                  {step.turn_id ? (
+                    <>
+                      {" "}
+                      <a href={`#${turnAnchor(step.turn_id)}`}>model turn</a>
+                    </>
+                  ) : null}
+                </td>
+                <td className="chain-reason">
+                  {step.reason ? (
+                    <ShowMore
+                      full={step.reason}
+                      cut={cutText(step.reason, 300, 4)}
+                      render={(t) => <span>{t}</span>}
+                    />
+                  ) : (
+                    "–"
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </TableWrap>
+    </Card>
+  );
+}
+
 function TurnView({
   turn,
   compact = false,
@@ -164,7 +264,7 @@ function TurnView({
     (c) => c.scope_decision === "denied",
   ).length;
   return (
-    <div className="panel">
+    <div className="panel" id={turnAnchor(turn.id)}>
       <h2>
         Agent turn {turn.dry_run ? "(dry run)" : ""}: {turn.status}
         {turn.stop_reason ? ` (${turn.stop_reason})` : ""}
@@ -254,7 +354,14 @@ export function Trace({
       <Card title="Inputs">
         <Json label="Request" value={inv.request} />
       </Card>
-      {inv.rule_detail ? (
+      {inv.handler_chain && inv.handler_chain.length > 0 ? (
+        <HandlerChain
+          agentId={inv.agent_id}
+          steps={inv.handler_chain}
+          pipelineVersion={inv.pipeline_version}
+        />
+      ) : null}
+      {inv.rule_detail && !inv.handler_chain?.length ? (
         <p className="muted" aria-label="Rule outcome">
           The rule did not answer: {inv.rule_detail}
         </p>
