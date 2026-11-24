@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-22 23:42'
-updated_date: '2026-11-24 12:04'
+updated_date: '2026-11-24 12:06'
 labels:
   - feature
   - frontend
@@ -73,6 +73,8 @@ Review round 1 (all items fixed):
 8. HandlerStep.version is number or null and shows a dash.
 Known limit: a blocked automatic rollback and the notice to the agent send no event of their own. The stats reload after each invocation does not reload the rollbacks list; Refresh does.
 Checks after git merge impl2 (already up to date): lint, mypy, typecheck-integration, test-integration (43 and 10 passed), frontend check (355 vitest passed), pytest in batches (634 + 851 (4 skipped) + 495 + 275 passed).
+
+Correction: the second git merge impl2 brought app 0.4.1 (task-54). It changed no app source. After it: lint, mypy, typecheck-integration, test-integration (43 and 10 passed), frontend check (376 vitest passed), and pytest test_knowledge_parts.py and test_pipeline.py (9 passed). The full pytest run above is from before this merge, on the same app source.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
