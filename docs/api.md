@@ -3482,7 +3482,8 @@ bucket. A **bucket** is one hour or one local day of the range.
   `since` and `before` of "List invocations" to list the invocations of
   one bucket.
 - `by_path` counts each path. `none` counts the invocations without a
-  path, for example the invocations that run or that the router refused.
+  path, for example the invocations that run, that the router refused, or
+  that merged into another invocation (`coalesced`).
   `by_source` and `by_status` hold only the values that occur.
 - `cost_usd` and the token fields have the same meaning as in "List
   invocations".
