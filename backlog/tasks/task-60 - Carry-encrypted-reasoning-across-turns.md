@@ -1,9 +1,11 @@
 ---
 id: TASK-60
 title: Carry encrypted reasoning across turns
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-11-26 00:28'
+updated_date: '2026-11-26 00:51'
 labels:
   - turns
   - history
@@ -19,10 +21,37 @@ User decision (2026-11-26): carry the provider's encrypted reasoning from one tu
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each later turn of the same epoch receives the encrypted reasoning of earlier turns of that agent in the form the provider accepts (replayed reasoning items), for the same provider and model only; a model or provider change, or a missing signature, falls back to today's text entries
-- [ ] #2 The prompt prefix stays append-only, so the provider prompt cache still covers earlier turns; tested
-- [ ] #3 A bound per turn and per epoch (definition setting, sensible default) limits the replayed reasoning; compaction (new epoch) drops it, and the summary keeps working; forks get the snapshot with the reasoning
-- [ ] #4 Handlers, rules, backtests, shadow and trial runs are unchanged; dry runs never write reasoning into history
-- [ ] #5 Spike result recorded: whether the provider actually uses reasoning replayed across turns (documented behaviour and a measured check plan), with the decision in an ADR
-- [ ] #6 Docs (design 13.1, api, ADR) updated; tests need no provider
+- [x] #1 Each later turn of the same epoch receives the encrypted reasoning of earlier turns of that agent in the form the provider accepts (replayed reasoning items), for the same provider and model only; a model or provider change, or a missing signature, falls back to today's text entries
+- [x] #2 The prompt prefix stays append-only, so the provider prompt cache still covers earlier turns; tested
+- [x] #3 A bound per turn and per epoch (definition setting, sensible default) limits the replayed reasoning; compaction (new epoch) drops it, and the summary keeps working; forks get the snapshot with the reasoning
+- [x] #4 Handlers, rules, backtests, shadow and trial runs are unchanged; dry runs never write reasoning into history
+- [x] #5 Spike result recorded: whether the provider actually uses reasoning replayed across turns (documented behaviour and a measured check plan), with the decision in an ADR
+- [x] #6 Docs (design 13.1, api, ADR) updated; tests need no provider
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Spike (docs + installed Pydantic AI 2.68): record in a new ADR how the Responses API treats replayed reasoning items (reasoning.context all_turns on GPT-5.6+, turn_boundary on older models, prefix_mismatch from GPT-6.2, model_mismatch), what Pydantic AI sends (encrypted_content with item ID, openai_reasoning_context default all_turns), cost, and a measurement plan.
+2. Migration 1370: nullable column history_entries.reasoning (JSON: provider, model, chars, serialized tail messages).
+3. Write path: after an ok main turn (not dry run, not fork), take the final ModelResponse; store it only if it has a signed ThinkingPart, a TextPart and no tool calls, the model profile supports encrypted reasoning and reasoning context, and it fits the per-turn and the per-epoch bound (checked at write time only, in the same transaction as the entry). Moved and carried entries of a new epoch never carry it.
+4. Read path: EpochView carries the stored reasoning aligned with the entries. The runner replays it as a ModelResponse after its turn entry (message_history) only if provider+model match the current fallback, the profile supports it and the bounds are not 0. Without replay the request stays byte-identical. Replayed messages stay out of usage and messages_json.
+5. Definition setting history.reasoning_turn_max_chars and history.reasoning_epoch_max_chars (0 turns it off), with help text, form fields, fixture, api.md and design 13.1/9.8.
+6. Tests: wire test (reasoning item followed by its message, prefix stability across turns, model change fallback), bounds, new epoch drop, forks, dry runs, migration.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Spike (docs and installed Pydantic AI 2.68, no provider call): GPT-5.6 and later render earlier-turn reasoning by default (reasoning.context all_turns, which Pydantic AI sends by default); older models remove it (turn_boundary). The response field input_transformations lists removed items (model_mismatch, prefix_mismatch from GPT-6.2, and others); Pydantic AI reads it only for Anthropic. Pydantic AI replays a ThinkingPart as a reasoning item with its ID and encrypted_content, so the replay must hold the whole final response (reasoning plus message), else the API refuses it. hagent does not set openai_store, so requests are not stateless today.
+Design: migration 1370 adds history_entries.reasoning. An ok main turn whose final response holds signed reasoning and a text answer (no tool call) stores that response, if the model profile supports encrypted reasoning and reasoning context. Later turns of the epoch replay it after its entry through Pydantic AI message_history, for the same provider and model only. Bounds history.reasoning_turn_max_chars (20,000) and history.reasoning_epoch_max_chars (100,000) apply at write time only, so a stored replay stays until the epoch ends (lead rule: never omit a replay later in the same epoch). 0 is the kill switch. New epoch, moved and carried entries drop it. Replayed messages stay out of turn usage and messages_json.
+Decisions: structured results (output tool call) store no replay; OpenRouter routes with OpenAI profile flags also replay (Pydantic AI maps them); built-ins used are listed in the ADR (lead rule of 2026-11-26).
+
+Validation: mise run check passed after git merge impl2 (2534 passed, 5 skipped; ruff, mypy strict, integration checks, frontend npm run check). Evidence per AC: AC1 test_reasoning_carry (later turns get the replay; model change, unsupported profile, missing signature, structured result, failed turn fall back) and test_reasoning_wire (reasoning item with encrypted_content followed by its message item; other model and gpt-5-mini send text entries). AC2 test_replay_keeps_the_prompt_prefix and test_next_turn_repeats_the_items_of_the_turn_before (OpenAI request bodies). AC3 bound tests, zero bound, new epoch drop with summary, fork snapshot test. AC4 only TurnRunner calls epochs.prepare and user_prompt (grep); full suite unchanged; dry-run test reads replays and writes none. AC5 ADR 2026-11-26 spike section and measurement plan. AC6 design 13.1 and 9.8, api.md definition rows, ADR; tests use FunctionModel and the fake provider. Migration test test_migration_1370.
+<!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Turn entries can now carry the final model response of an ok main turn with its encrypted reasoning (history_entries.reasoning, migration 1370). Later turns of the same epoch replay it after the entry through Pydantic AI message history, only for the same provider and model and only on models with encrypted reasoning and reasoning.context support. Bounds history.reasoning_turn_max_chars (20,000) and history.reasoning_epoch_max_chars (100,000) apply at write time, so the prompt stays append-only; 0 turns it off. A new epoch, dry runs and forks write none; forks and dry runs read the replays. ADR 2026-11-26 records the spike, the built-ins used and a production measurement plan. Verified with new unit, wire and migration tests and mise run check.
+<!-- SECTION:FINAL_SUMMARY:END -->
