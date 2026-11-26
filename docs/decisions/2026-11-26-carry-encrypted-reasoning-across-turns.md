@@ -144,6 +144,40 @@ Trade-offs:
   it also gets replays. Pydantic AI maps them to OpenRouter reasoning
   details. The user uses OpenAI directly.
 
+### Built-ins and own code
+
+hagent uses the Pydantic AI built-ins for the reasoning itself:
+
+- `ThinkingPart.signature` and the part IDs hold the encrypted reasoning.
+  hagent does not read or change them.
+- `ModelMessagesTypeAdapter` stores and loads the final response whole.
+- `Agent.run(message_history=...)` replays it. The `OpenAIResponsesModel`
+  mapping turns it into a reasoning item and a message item, and checks
+  with `accepts_stateless_artifacts` that the provider accepts the data.
+- The default of `openai_reasoning_context` sends `all_turns`. The
+  reasoning effort goes out as the unified `thinking` setting, as before
+  (`providers/reasoning.py`).
+- The model profile flags `openai_supports_encrypted_reasoning_content`
+  and `openai_responses_supports_reasoning_context` decide which models
+  get replays.
+
+hagent keeps its own code only for the rules of its history:
+
+- **Storage.** Pydantic AI does not persist messages. The harness
+  `StepPersistence` keeps a snapshot of the whole message history of one
+  run. The history of an agent is a list of entries from many runs and
+  sources, in finish order, so one column on the turn entry holds the
+  replay. The trace (`turns.messages`) still holds the whole run.
+- **Position, bounds and scope.** The replay goes after its entry, the
+  bounds apply at write time, and only the same provider and model get
+  it. These rules keep the epoch prompt append-only for the cache.
+
+**Provider-native compaction.** A separate task evaluates
+`responses.compact`. Note the interaction: the Pydantic AI mapping drops
+all history before a `CompactionPart` (`_trim_before_compaction`). A
+compaction item in the epoch history would therefore also drop the
+replays before it. A new epoch drops them today anyway.
+
 ## Alternatives Considered
 
 - **Keep text entries only.** No cost, but turns keep re-deriving and
@@ -157,9 +191,11 @@ Trade-offs:
 - **Drop old replays at the epoch bound.** It keeps the newest reasoning,
   but it rewrites the start of the prompt on each turn and so stops the
   provider prompt cache.
-- **Use `responses.compact` for the epoch summary.** A `CompactionPart`
-  could replace the summary text later. It needs a metered compaction
-  call and keeps the summary unreadable for the user. Not now.
+- **Use the harness `StepPersistence` as the store.** It saves whole run
+  histories, not one response for each entry of an epoch, so it does not
+  fit the entry history.
+- **Use `responses.compact` for the epoch summary.** A separate task
+  evaluates it (see above).
 
 ## More Information
 
