@@ -9,7 +9,7 @@
 #   and mount. The sandbox needs no other privilege: no "privileged", no
 #   "full_access" (spikes/task-34/README.md, design section 19.1).
 name: hagent
-version: "0.4.7"
+version: "0.4.8"
 slug: hagent
 description: Persistent AI agents that work with your home.
 url: https://github.com/corruptmem/hagent
