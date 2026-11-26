@@ -1,0 +1,187 @@
+# Carry encrypted reasoning across turns
+
+## Context and Problem Statement
+
+Each agent has one append-only history in epochs (design section 13.1).
+Each finished turn adds one text entry: the request, the inputs, the tool
+names, the status and the result. The reasoning of the model, the tool
+arguments and the tool results do not go into later turns. Later turns
+therefore derive earlier decisions again, and sometimes reverse them.
+
+The user decided: "carry the encrypted reasoning across turns, we never
+switch provider anyway". The history must stay append-only, because the
+provider prompt cache covers most of the input. On the live installation,
+the last 44 turns of one agent read 89 percent of their input tokens from
+the cache (68.8M of 77.3M). One turn sends about 1.8M input tokens on
+average, because each model request of a turn sends the whole context
+again.
+
+### Terms
+
+| Term | Meaning |
+|---|---|
+| Reasoning item | An output item of type `reasoning` of the OpenAI Responses API. |
+| Encrypted reasoning | The `encrypted_content` of a reasoning item: the reasoning in an opaque form that only the provider can read. Pydantic AI keeps it in `ThinkingPart.signature`. |
+| Replay | The final model response of an earlier turn, with its encrypted reasoning, sent again in the prompt of a later turn. |
+| Reasoning context | The request field `reasoning.context`: `current_turn` or `all_turns`. With `all_turns`, the model renders compatible reasoning items of earlier turns. |
+| Stateless mode | Requests with `store` false (or Zero Data Retention). The provider keeps no response, so the request must carry the encrypted reasoning itself. |
+
+## Spike result
+
+Sources: the OpenAI reasoning guide (`developers.openai.com`, read on
+2026-11-26) and the installed Pydantic AI 2.68 and `openai` packages. No
+provider call.
+
+**Provider behaviour (documented).**
+
+- Reasoning items carry `encrypted_content` by default. The legacy
+  `include: ["reasoning.encrypted_content"]` value still works.
+- Models before GPT-5.6 render only the reasoning of the current turn.
+  GPT-5.6 and later (also GPT-6 and GPT-6.1) render compatible reasoning
+  of earlier turns by default. `reasoning.context` selects the behaviour
+  on supported models.
+- The response field `input_transformations` lists each reasoning item
+  that the provider removed, with a reason:
+  - `turn_boundary`: an earlier-turn item on a model that uses only
+    current-turn reasoning;
+  - `model_mismatch`: another model family, or a less capable model of
+    the same family;
+  - `organization_mismatch`: another organization or user;
+  - `end_user_mismatch` (GPT-6.2 and later): another `safety_identifier`;
+  - `prefix_mismatch` (GPT-6.2 and later): an edit or an insert before
+    the reasoning item.
+- A removed item is not rendered. The guide does not say how rendered
+  earlier-turn reasoning is billed. It does say that reasoning tokens use
+  space in the context window.
+
+**Pydantic AI behaviour (installed code).**
+
+- `OpenAIResponsesModel` asks for the encrypted content on each model
+  with encrypted reasoning support, and keeps it in
+  `ThinkingPart.signature`. hagent already stores it in the trace
+  (`turns.messages`).
+- When it is not set, Pydantic AI sends `reasoning.context` `all_turns`
+  to each model that supports it (`openai_reasoning_context`).
+- A replayed `ThinkingPart` goes out as a reasoning item with its item ID
+  and `encrypted_content` (`openai_send_reasoning_ids`, on by default for
+  reasoning models). The docstring warns that the API refuses a reasoning
+  item without the item that followed it. So a replay must hold the whole
+  response.
+- Pydantic AI reads `input_transformations` only for Anthropic, not for
+  OpenAI. So no record shows today whether OpenAI rendered or removed a
+  replayed item.
+- `responses.compact` (`OpenAIResponsesModel.compact_messages`) returns
+  one `CompactionPart` with encrypted content. `MeteredModel` refuses it,
+  because it is a model call outside the meter.
+
+**Store mode.** hagent does not set `openai_store`, so OpenAI keeps the
+responses (`store` true, the API default). The requests are not stateless.
+They carry both the item IDs and the encrypted content, and both work.
+
+**Token cost.** A replay adds its reasoning to the input of each model
+request of each later turn of the epoch. After the first request, the
+provider cache holds it, so most of it costs the cache-read price (0.1
+times the input price). The stored size is characters of base64 text,
+not tokens. The ratio of characters to rendered tokens is not documented,
+so the bounds count characters and the measurement plan below finds the
+ratio.
+
+## Decision
+
+Carry the final response of each ok main turn, with its encrypted
+reasoning, after the turn entry in later turns of the same epoch.
+
+- **What.** The final `ModelResponse` of the turn, whole: the signed
+  `ThinkingPart`s and the `TextPart` answer. A turn whose final response
+  has a tool call (for example the output tool of a structured result)
+  stores nothing, because the tool call needs its tool return. Failed,
+  stopped and cancelled turns, dry runs and forks store nothing.
+- **Where.** A nullable column `history_entries.reasoning` (migration
+  1370), written in the same transaction as the turn entry. It holds the
+  provider, the model and the Pydantic AI message JSON with the usage set
+  to zero.
+- **When.** Only when the chat model profile supports encrypted reasoning
+  and the reasoning context, and only for the same provider and model as
+  the current fallback model. Else the prompt is the text entries only,
+  in the same form as before. A model change therefore causes one cache
+  miss, as it does without replays.
+- **Prompt form.** The history becomes Pydantic AI message history: a user
+  message with the entries up to a turn entry with a replay, then the
+  replay as an assistant message, and so on. The entries after the last
+  replay, a cache point and the invocation form the user message of the
+  turn. The next turn repeats all these messages and adds to the end, so
+  the prompt stays append-only. A test of the OpenAI request bodies
+  checks this (`app/tests/test_reasoning_wire.py`).
+- **Bounds.** `history.reasoning_turn_max_chars` (default 20,000) and
+  `history.reasoning_epoch_max_chars` (default 100,000) in the definition.
+  The runtime checks them only when it writes an entry. A stored replay is
+  never dropped from a later prompt of the same epoch, so the cache prefix
+  never changes. A value of 0 turns the replays off. It is the kill switch
+  if the provider refuses replays: that change rewrites the prompt once.
+- **Epochs.** A new epoch drops all replays. The summary model reads only
+  the entry texts, so the summary works as before.
+- **Forks.** A fork gets the same replays as a main turn, so its snapshot
+  matches the cache. It writes none.
+- **Records.** The replayed messages stay out of the usage and the trace
+  of the turn.
+
+The default bounds follow from the live numbers. A full epoch adds at
+most 100,000 characters to each model request. Each request of a turn
+sends them again, nearly all from the cache. One turn sends about 1.8M
+input tokens today, so the replays add a small share at the cache-read
+price. The per-turn bound keeps one long reasoning from filling the
+epoch. The measurement plan checks the real size and cost.
+
+Trade-offs:
+
+- The replay of a turn does not have its original invocation and tool
+  loop before it. On GPT-6.2 and later, the provider can therefore remove
+  it with `prefix_mismatch`. The cost is then only the stored characters
+  in the request, and the measurement plan shows it.
+- The meter reservation counts the base64 characters as input tokens, so
+  it reserves more than the request costs.
+- An OpenRouter route of an OpenAI model has the same profile flags, so
+  it also gets replays. Pydantic AI maps them to OpenRouter reasoning
+  details. The user uses OpenAI directly.
+
+## Alternatives Considered
+
+- **Keep text entries only.** No cost, but turns keep re-deriving and
+  reversing decisions. The user refused it.
+- **Replay the whole tool loop of each turn.** It would keep the prefix
+  rule of GPT-6.2 and later, but it makes the history many times larger
+  and repeats tool results that the history keeps short on purpose.
+- **Use `previous_response_id`.** The provider chains stored responses,
+  but each agent turn starts its own conversation from the epoch history,
+  and concurrent turns and forks would need one chain each.
+- **Drop old replays at the epoch bound.** It keeps the newest reasoning,
+  but it rewrites the start of the prompt on each turn and so stops the
+  provider prompt cache.
+- **Use `responses.compact` for the epoch summary.** A `CompactionPart`
+  could replace the summary text later. It needs a metered compaction
+  call and keeps the summary unreadable for the user. Not now.
+
+## More Information
+
+**Measurement plan (production).** The lead runs these checks on the live
+installation after the release:
+
+1. **Stored size.** The replay chars of each epoch:
+   `SELECT agent_id, epoch, COUNT(reasoning), SUM(LENGTH(reasoning)),
+   MAX(LENGTH(reasoning)) FROM history_entries GROUP BY agent_id, epoch`.
+   The same query on the turn traces before the release gives the size
+   that the old turns would have stored: the length of the last response
+   in `turns.messages`.
+2. **Input and cache tokens.** Compare `provider_calls` input,
+   cache-read and cache-write tokens for each turn before and after the
+   release, per agent and per epoch position. The cache-read share must
+   stay near the 89 percent of today. Input tokens that grow with the
+   replay count show that the provider renders the replays.
+3. **Rendered or removed.** Add a small override of the OpenAI Responses
+   model that copies `input_transformations` into the response
+   `provider_details`, as `OpenRouterChatModel` overrides private
+   methods. Then count the removal reasons in the traces. Proposed as a
+   follow-up task.
+4. **Decision consistency.** Count turns that reverse a decision of the
+   turn before, for example a heating target that flips back within one
+   hour without an input change, before and after the release.
