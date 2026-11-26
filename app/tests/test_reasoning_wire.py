@@ -17,6 +17,7 @@ from hagent_app.turns.reasoning import (
     capture,
     first_request_parts,
     history_messages,
+    supports_replay,
 )
 from helpers.fake_providers import Reply, fixture, route
 from helpers.providers_env import ProvidersEnv
@@ -124,6 +125,10 @@ async def test_next_turn_repeats_the_items_of_the_turn_before(
     second, third = items(bodies[1]), items(bodies[2])
     # All items of turn 1 before its own invocation message.
     assert third[: len(second) - 1] == second[:-1]
+    # The instructions open each request in the same form.
+    system = [strip_marks(b["input"][0]) for b in bodies]
+    assert system[0]["role"] == "system"
+    assert system[1:] == system[:1] * 2
     assert [i.get("id") for i in third if i.get("type") == "reasoning"] == [
         "rs_0",
         "rs_1",
@@ -148,3 +153,11 @@ async def test_model_without_reasoning_context_sends_text_entries(
     env = await providers_env()
     bodies = await run_turns(env, "gpt-5-mini", 2, replay_model="gpt-5-mini")
     assert len(items(bodies[1])) == 1
+
+
+async def test_openrouter_route_never_replays(providers_env: StartEnv) -> None:
+    """The OpenRouter replay form is not verified, so it is off."""
+    env = await providers_env()
+    metered = env.component.chat_model("openrouter", "openai/gpt-6-luna", agent_id="a1")
+    assert metered.profile.get("openai_supports_encrypted_reasoning_content")
+    assert not supports_replay(metered)

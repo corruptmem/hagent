@@ -440,3 +440,31 @@ def test_capture_needs_a_text_answer() -> None:
     assert capture([call], REF, model) is None
     only = ModelResponse(parts=[ThinkingPart("", id="rs_1", signature="sig")])
     assert capture([only], REF, model) is None
+
+
+# The size query of the ADR (measurement plan, step 1). It reads the turn
+# traces, so it shows the size that turns would store before the release.
+SIZE_QUERY = """
+SELECT t.agent_id, t.epoch, COUNT(*) AS ok_turns,
+  SUM(json_extract(t.messages, '$[#-1].kind') = 'response') AS text_answers,
+  SUM(LENGTH(json_extract(t.messages, '$[#-1]'))) AS last_chars,
+  MAX(LENGTH(json_extract(t.messages, '$[#-1]'))) AS max_last_chars,
+  SUM((SELECT SUM(LENGTH(json_extract(p.value, '$.signature')))
+       FROM json_each(t.messages, '$[#-1].parts') AS p
+       WHERE json_extract(p.value, '$.part_kind') = 'thinking')) AS signature_chars
+FROM turns AS t
+WHERE t.status = 'ok' AND t.dry_run = 0 AND t.messages IS NOT NULL
+GROUP BY t.agent_id, t.epoch
+"""
+
+
+async def test_adr_size_query_reads_the_traces(h: Harness) -> None:
+    agent = await make_agent(h)
+    models = Models(Script())
+    await three_turns(h, models, agent)
+    rows = await h.db.run(lambda c: c.execute(SIZE_QUERY).fetchall())
+    [row] = rows
+    assert row["ok_turns"] == 3
+    assert row["text_answers"] == 3
+    assert row["signature_chars"] == 3 * 40
+    assert row["max_last_chars"] > 40

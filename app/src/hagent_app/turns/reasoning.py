@@ -52,6 +52,8 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.models import Model
+from pydantic_ai.models.openrouter import OpenRouterModel
+from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.usage import RequestUsage
 
 from hagent_app.agents.definition import ModelRef
@@ -107,8 +109,16 @@ def supports_replay(model: Model) -> bool:
     """True when the provider model renders replayed encrypted reasoning.
 
     The Pydantic AI profile must support encrypted reasoning content and
-    the reasoning context (``all_turns``).
+    the reasoning context (``all_turns``). OpenRouter models never replay.
     """
+    inner = model
+    while isinstance(inner, WrapperModel):
+        inner = inner.wrapped
+    if isinstance(inner, OpenRouterModel):
+        # An OpenRouter route of an OpenAI model has the same profile flags,
+        # but its replay (reasoning details in chat completions) is not
+        # verified. A refused replay would fail each later turn.
+        return False
     profile = model.profile
     return bool(
         profile.get("openai_supports_encrypted_reasoning_content", False)

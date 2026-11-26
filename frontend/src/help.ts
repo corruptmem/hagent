@@ -277,7 +277,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "history.reasoning_turn_max_chars": {
     label: "Carried reasoning per turn (characters)",
-    help: "After a turn, the history can keep the final answer of the model with its encrypted reasoning. Later turns of the same history epoch get it again after the entry of that turn, so the model can see why it decided. Only the same provider and model get it, and only an OpenAI model that supports reasoning from earlier turns (GPT-5.6 and later). A turn whose stored answer has more characters than this keeps no reasoning. The count is characters of encrypted text, not tokens. A change applies to new turns only. 0 turns the carried reasoning off. 0 to 1,000,000.",
+    help: "After a turn, the history can keep the final answer of the model with its encrypted reasoning. Later turns of the same history epoch get it again after the entry of that turn, so the model can see why it decided. Only the same provider and model get it, and only a direct OpenAI model that supports reasoning from earlier turns (reasoning.context). A turn with a structured result keeps no reasoning. A turn whose stored answer has more characters than this keeps no reasoning. The count is characters of encrypted text, not tokens. A change applies to new turns only. 0 turns the carried reasoning off. 0 to 1,000,000.",
   },
   "history.reasoning_epoch_max_chars": {
     label: "Carried reasoning per epoch (characters)",

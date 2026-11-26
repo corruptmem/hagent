@@ -125,12 +125,15 @@ reasoning, after the turn entry in later turns of the same epoch.
 - **Records.** The replayed messages stay out of the usage and the trace
   of the turn.
 
-The default bounds follow from the live numbers. A full epoch adds at
-most 100,000 characters to each model request. Each request of a turn
-sends them again, nearly all from the cache. One turn sends about 1.8M
-input tokens today, so the replays add a small share at the cache-read
-price. The per-turn bound keeps one long reasoning from filling the
-epoch. The measurement plan checks the real size and cost.
+The default bounds are not validated. No live data was read for this
+task. A full epoch adds at most 100,000 characters to each model request,
+and each request of a turn sends them again, mostly from the cache. The
+number of tokens for these characters is not known: base64 text can
+need one token for each one to three characters, and the rendered
+reasoning can differ again. So the added input of a full epoch is between
+a small share and about the size of today's input (about 1.8M tokens for
+each turn). Step 1 of the measurement plan gives the real sizes from the
+traces before the release. Choose the bounds again from that result.
 
 Trade-offs:
 
@@ -140,9 +143,19 @@ Trade-offs:
   in the request, and the measurement plan shows it.
 - The meter reservation counts the base64 characters as input tokens, so
   it reserves more than the request costs.
-- An OpenRouter route of an OpenAI model has the same profile flags, so
-  it also gets replays. Pydantic AI maps them to OpenRouter reasoning
-  details. The user uses OpenAI directly.
+- An OpenRouter route of an OpenAI model has the same profile flags. Its
+  replay form (reasoning details in chat completions) is not verified, so
+  OpenRouter models never replay. The user uses OpenAI directly.
+- A turn with a structured result ends with the output-tool call, so it
+  stores no replay. Neither does an AI Task with a result schema. For
+  such agents the feature does nothing until a follow-up replays the
+  output call with its tool return.
+- When the provider refuses a replay, each later turn of the epoch fails
+  until the user sets a bound to 0 or starts a new epoch. An automatic
+  fallback to text entries is a proposed follow-up.
+- The trace of a turn (`turns.messages`) holds only its own messages. The
+  entries before the last replay are in the message history, not in the
+  trace.
 
 ### Built-ins and own code
 
@@ -159,7 +172,7 @@ hagent uses the Pydantic AI built-ins for the reasoning itself:
   (`providers/reasoning.py`).
 - The model profile flags `openai_supports_encrypted_reasoning_content`
   and `openai_responses_supports_reasoning_context` decide which models
-  get replays.
+  get replays. hagent adds one rule: OpenRouter models never replay.
 
 hagent keeps its own code only for the rules of its history:
 
@@ -202,12 +215,27 @@ replays before it. A new epoch drops them today anyway.
 **Measurement plan (production).** The lead runs these checks on the live
 installation after the release:
 
-1. **Stored size.** The replay chars of each epoch:
-   `SELECT agent_id, epoch, COUNT(reasoning), SUM(LENGTH(reasoning)),
-   MAX(LENGTH(reasoning)) FROM history_entries GROUP BY agent_id, epoch`.
-   The same query on the turn traces before the release gives the size
-   that the old turns would have stored: the length of the last response
-   in `turns.messages`.
+1. **Stored size.** Before the release, this query on the turn traces
+   gives the size that each ok turn would store, the signature characters,
+   and the share of text answers (a test runs it,
+   `app/tests/test_reasoning_carry.py`):
+
+   ```sql
+   SELECT t.agent_id, t.epoch, COUNT(*) AS ok_turns,
+     SUM(json_extract(t.messages, '$[#-1].kind') = 'response') AS text_answers,
+     SUM(LENGTH(json_extract(t.messages, '$[#-1]'))) AS last_chars,
+     MAX(LENGTH(json_extract(t.messages, '$[#-1]'))) AS max_last_chars,
+     SUM((SELECT SUM(LENGTH(json_extract(p.value, '$.signature')))
+          FROM json_each(t.messages, '$[#-1].parts') AS p
+          WHERE json_extract(p.value, '$.part_kind') = 'thinking')) AS signature_chars
+   FROM turns AS t
+   WHERE t.status = 'ok' AND t.dry_run = 0 AND t.messages IS NOT NULL
+   GROUP BY t.agent_id, t.epoch;
+   ```
+
+   After the release, `SELECT agent_id, epoch, COUNT(reasoning),
+   SUM(LENGTH(reasoning)), MAX(LENGTH(reasoning)) FROM history_entries
+   GROUP BY agent_id, epoch` gives the stored size.
 2. **Input and cache tokens.** Compare `provider_calls` input,
    cache-read and cache-write tokens for each turn before and after the
    release, per agent and per epoch position. The cache-read share must

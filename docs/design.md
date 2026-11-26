@@ -2040,9 +2040,12 @@ of the turn: its final model response with the encrypted reasoning (ADR
 - **Write.** Only an ok main turn writes a replay. Its final response
   must hold signed reasoning and a text answer, and no tool call. The
   provider refuses a reasoning item without the item that followed it, so
-  the whole response goes back. The chat model must support encrypted
-  reasoning and the request field `reasoning.context` (OpenAI GPT-5.6 and
-  later). The entry stores the provider and the model with the replay.
+  the whole response goes back. The OpenAI chat model must support
+  encrypted reasoning and the request field `reasoning.context` in its
+  Pydantic AI profile. OpenRouter models never replay: their replay form
+  is not verified. A structured result ends with a tool call, so it
+  stores no replay. The entry stores the provider and the model with the
+  replay.
 - **Read.** The prompt of each later turn of the epoch puts the replay
   directly after its turn entry, as an assistant message. Only the same
   provider and model get it. Else the prompt holds the text entries only,
