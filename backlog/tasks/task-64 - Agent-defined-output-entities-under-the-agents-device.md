@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-26 01:36'
-updated_date: '2026-11-26 02:28'
+updated_date: '2026-11-26 03:41'
 labels:
   - app
   - integration
@@ -43,6 +43,8 @@ User request (2026-11-26): agents should be able to define their own output enti
 8. Frontend: managed outputs table with delete on the Pipeline screen; guardrail field and help text.
 9. Docs: ADR, link.md, link-messages.json, design.md, api.md; scratchpad skill skills/hagent-outputs/SKILL.md.
 10. Merge impl2, mise run check, notes, final summary.
+
+11. Review round: fix M1, M2, L1 to L4 and N1 to N3 with tests; drop the HA restore of output entities (L2, replaces the restore in step 7); fix the wall-clock dependency of the upgrade review test; answer the scheduler question in the notes.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -54,25 +56,40 @@ Implementation (branch task-64, migration 1380, link protocol 1 revision 2):
 - App: new package outputs/ (spec, store, OutputsComponent with the routes GET and DELETE api/agents/{id}/outputs). Kind output in self.list/create/update/delete. New tool output.set (group self, changes_ha, audited, dry run stops it). Rule writes {output, value} go through output.set; the static check, the backtest and the shadow run use its authorize step. Guardrail guardrails.max_outputs (default 100, at most 500). Agent delete deletes the outputs.
 - Link: protocol stays 1, because the shipped integration closes the link on any other number. hello gets revision 2, and each agent snapshot gets the complete outputs list with values. An output change sends the agent snapshot again. A confirmation sends nothing.
 - Own writes: output.set makes a ULID context ID and gives it to the scheduler call observer; the integration writes the state with that context.
-- Integration: sensor and binary_sensor entities under the agent device, unique ID <agent>_output_<key>, RestoreSensor/RestoreEntity, unavailable while the link is down, removal when an output leaves the list (also after a reconnect). A snapshot without outputs (revision 1 app) changes no output entity.
+- Integration: sensor and binary_sensor entities under the agent device, unique ID <agent>_output_<key>, unavailable while the link is down, removal when an output leaves the list (also after a reconnect). A snapshot without outputs changes no output entity. After a hello of revision 2, the integration keeps the last output list of the agent. No HA restore (review round, L2).
 - UI: managed outputs table with delete on the Pipeline screen; max_outputs field with help text; output.set as an approval ref.
 - Docs: ADR docs/decisions/2026-11-26-let-agents-define-their-own-output-entities.md, link.md, link-messages.json, design.md (sections 7, 7.1, 8, 11, 13.1), api.md, app/README.md. Scratchpad skill skills/hagent-outputs/SKILL.md (outside the repo).
 Decisions (conservative): key and platform are fixed after create; outputs have no on/off state (self.set_enabled returns not_supported); sub-agents and agents with concurrency parallel cannot create outputs (checked at create only); has_outputs and the on_timeout default still count only definition outputs; output.set is audited as a change; approval refs output, output.* and output.set map to the self group; the spec model stays strict (TASK-65 adds optional fields to it).
 Limits: a value that the link delivers after an outage longer than the own-write TTL (60 s) arrives as external; the value reset on a spec change is not tracked as an own write. The new tool and the changed self tool descriptions change the tool definitions, so each agent with self starts one new epoch at its first turn after the deploy.
-Pre-existing, not caused here: test_handlers.py::test_reviews_after_the_upgrade_follow_the_convention fails about 1 run in 6 also on a clean impl2 copy (timing). A standalone import of hagent_app.skills.store hits a circular import also on c27c012.
-Validation: mise run check passed (ruff, mypy app 309 files, integration mypy HA 2026.11.1, integration tests 49 + 10, frontend 397 tests, app 2602 passed).
+Fixed in the review round: test_handlers.py::test_reviews_after_the_upgrade_follow_the_convention failed about 1 run in 4 under load (wall-clock dependency, see below). Pre-existing, not caused here: a standalone import of hagent_app.skills.store hits a circular import also on c27c012.
+Validation (review round, after git merge impl2): mise run check passed (ruff, mypy app 309 files, integration mypy 15 files, integration tests 50 + 10, frontend 397 tests, app 2618 passed, 5 skipped).
 
 AC evidence:
 #1 app/tests/test_outputs.py (create, update, fixed_field, delete), integration/tests/test_outputs.py::test_outputs_appear_under_the_agent_device and test_outputs_update_with_the_app_context_and_go_away (unique ID <agent>_output_<key>), app/tests/test_turns.py::test_output_changes_go_into_the_history_as_update_entries.
 #2 test_output_set_stores_changed_and_confirmed_values, test_output_set_never_writes_the_output_of_another_agent, test_tool_executor.py output.set cases (unknown_output for a foreign key, no store call, no change event), test_manage_item_tools_cannot_touch_managed_outputs; the entity has no HA service.
 #3 test_an_active_rule_writes_a_managed_output, test_a_rule_cannot_name_an_unknown_output, test_a_rule_write_that_needs_approval_fails, test_a_backtest_checks_output_writes_and_stores_nothing, test_a_shadow_rule_never_writes_a_managed_output, test_a_dry_run_of_output_set_stores_nothing.
-#4 values in managed_outputs (migration 1380), snapshot read from the database (test_link.py output tests); integration test_outputs_restore_their_last_state_after_an_ha_restart and test_outputs_are_unavailable_while_the_link_is_down.
-#5 test_the_definition_limit_and_the_key_checks, test_a_bad_spec_fails, out-of-scope cases in test_tool_executor.py.
-#6 test_link.py::test_hello_keeps_protocol_1_and_adds_revision_2 and test_an_app_of_revision_1_keeps_the_output_entities; integration create, update, delete and restore tests; docs updated. Note for review: the bump is the revision (1 to 2), not the protocol number, because an old integration closes the link on another protocol number.
+#4 The app store meets it: values in managed_outputs (migration 1380), and each snapshot reads them from the database (test_link.py output tests). The integration has no HA restore any more (review L2). Integration test_outputs_take_the_app_value_after_an_ha_restart, test_a_snapshot_without_outputs_keeps_the_last_values and test_outputs_are_unavailable_while_the_link_is_down.
+#5 test_the_definition_limit_and_the_key_checks, test_a_bad_spec_fails (also Cc/Cf characters, unknown device classes, options over 4096 bytes), test_the_spec_kinds_and_their_values (large ints), test_value_changes_have_a_rate_bound_for_each_agent, test_output_set_reports_the_rate_bound, out-of-scope cases in test_tool_executor.py.
+#6 test_link.py::test_hello_keeps_protocol_1_and_adds_revision_2, test_a_failed_output_read_leaves_the_outputs_field_out, test_a_too_large_snapshot_goes_without_its_outputs, test_a_too_large_hello_leaves_out_the_outputs_of_the_largest_agents; integration test_an_app_of_revision_1_keeps_the_output_entities; integration create, update, delete and restore tests; docs updated. Note for review: the bump is the revision (1 to 2), not the protocol number, because an old integration closes the link on another protocol number.
+
+Review round (findings in the reviewer scratchpad, 2 medium, 4 low, 3 nit):
+- M1: on an output read failure, the snapshot has no outputs field (None means no field). The integration of revision 2 keeps the last output list, so the entities keep their values and stay available.
+- M2: options at most 4096 bytes (UTF-8) for each output. The link sends an agent snapshot over 1 MiB without outputs, and leaves out outputs of the largest agents while a hello is over 16 MiB. It logs an error in each case. Options still go in every snapshot: the integration needs the complete list, and a spec-change-only form needs a cache on both sides and a link change. The bounds make that unnecessary now.
+- L1: a number has at most 255 characters; an int past the float range is invalid_value, not an internal error.
+- L2: no HA restore for output entities. Before its first value, an output is unknown.
+- L3: documented in the ADR (Limits): a reconnect, a name/unit/icon change and a value reset arrive as external changes.
+- L4: each agent changes at most 120 values in 60 s (output.set and rule writes together). A write past the bound fails with rate_limited and stores nothing. A confirmation does not count. The bound is in memory, per app process, and resets on restart. The bound counts a change before the transaction commits, so a failed write uses up quota (acceptable).
+- N1: name, unit and options refuse Unicode classes Cc and Cf (unicodedata check, not a regex).
+- N2: device_class must be in the HA Core 2026.10 list of the platform. A unit/device_class pair that HA does not expect still only gives an HA warning (documented in api.md).
+- N3: an update with the same spec writes nothing and publishes no event.
+- Flaky test: the fake scheduler clock ran behind the real clock, so APScheduler fired an overdue wake-up job by itself, in parallel with the manual fire. The test now pauses APScheduler, waits until the agent is idle, and finds the wake-up by its due time. 24 of 24 runs passed with 8 in parallel.
+- Production question (can the scheduler arm the same past wake-up date again and again?): no. _wake_trigger arms max(last fallback + interval, now). _fire_wake, _on_result and _missed_at_runtime set the last fallback to now before they arm again, and _fire_wake does it before the submit, so a review that does not end does not matter. Only EVENT_JOB_MISSED has a listener (scheduler/component.py:424); a max-instances skip arms nothing. _submit returns after router.submit and does not wait for the end. The loop in the test came from a fixed fake clock behind the real clock: each re-arm gave the same past date.
+- Skill text (scratchpad skills/hagent-outputs/SKILL.md) updated: options size, Cc/Cf, device classes, rate bound, external changes.
+- Possible follow-up: a rule write that fails with rate_limited is a rule failure, so the pipeline goes on to the next handler or the fallback. A rule on a fast sensor past the bound can therefore start agent turns. Coalescing and budgets limit them, but a rule could treat rate_limited as a stop.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Agents now define their own HA output entities (managed outputs) with the self tools (kind output) and set them with output.set or rule writes {output, value}. The app stores spec, value, value_at and last_confirmed (migration 1380), enforces guardrails.max_outputs (default 100) and resolves every key for the invocation agent only. The link keeps protocol 1 and adds revision 2: each agent snapshot carries the complete output list with values and an app-made HA context ID. The integration creates read-only sensor and binary_sensor entities under the agent device with RestoreSensor/RestoreEntity, unavailable while the link is down. The Pipeline screen lists outputs and deletes one. ADR, link.md, design.md, api.md and a scratchpad skill describe it. Verified with mise run check (app 2602 passed, integration 49 + 10, frontend 397, both type checks).
+Agents now define their own HA output entities (managed outputs) with the self tools (kind output) and set them with output.set or rule writes {output, value}. The app stores spec, value, value_at and last_confirmed (migration 1380), enforces guardrails.max_outputs (default 100) and resolves every key for the invocation agent only. The link keeps protocol 1 and adds revision 2: each agent snapshot carries the complete output list with values and an app-made HA context ID. The integration creates read-only sensor and binary_sensor entities under the agent device without HA restore (the app holds the value), unavailable while the link is down. The Pipeline screen lists outputs and deletes one. ADR, link.md, design.md, api.md and a scratchpad skill describe it. Review round: no outputs field on a read failure or a too large snapshot (the integration keeps the last list), spec bounds (options 4096 bytes, Cc/Cf, HA device classes, numbers of at most 255 characters), a per-agent rate bound of 120 changes in 60 s, no event for an unchanged spec, ADR limits, and a fix for the wall-clock dependency of the upgrade review test. Verified with mise run check (app 2618 passed, integration 50 + 10, frontend 397, both type checks).
 <!-- SECTION:FINAL_SUMMARY:END -->
