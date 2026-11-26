@@ -2057,13 +2057,32 @@ of the turn: its final model response with the encrypted reasoning (ADR
   limit the stored characters. The runtime checks them only when it writes
   an entry. A stored replay stays in each prompt until the epoch ends, so
   the prompt stays append-only and the provider prompt cache covers it.
-  A value of 0 turns the replays off. The replays do not count toward
-  `turns.history_max_chars`.
-- **Epochs.** A new epoch drops all replays. The summary model reads the
-  entry texts only. The carried messages and the moved entries of a new
-  epoch carry no replay.
+  A value of 0 turns the replays off. It also stops the replays that are
+  already stored, so the prompt changes once. The replays do not count
+  toward `turns.history_max_chars`.
+- **Epochs.** A new epoch drops the replays of the old epoch. The summary
+  model reads the entry texts only. The carried messages and the moved
+  entries of a new epoch carry no replay. A turn that started in an older
+  epoch and finishes in a new one writes its entry without a replay.
+- **Refusal.** The provider can refuse a request with replays, for
+  example when it cannot verify a reasoning item. A refusal is an HTTP
+  client error (4xx) that is not a key, permission, quota, rate limit or
+  timeout error. When the refusal comes before the first model response
+  of the turn, the turn runs once more without replays. A main turn then
+  sets `replays_off` on the epoch, so each later turn of the epoch sends
+  the text entries only, and the prompt changes once. A test invocation
+  and a fork run again, but do not set it. A refusal after a tool call
+  fails the turn, because a tool can change HA. The next epoch sends
+  replays again.
 - **Records.** The replayed messages are not part of the turn: the usage
-  and the trace of a turn hold only its own requests.
+  and the trace of a turn hold only its own requests. A compaction of
+  kind `in_turn` with the strategy `replay` tells how many replays and
+  entries came before the trace. The strategy `replay_off` records a
+  refusal with its error. The OpenAI chat model copies the response field
+  `input_transformations` into the provider details of each response. It
+  lists each reasoning item that the model did not see, with the reason.
+- **Double text.** The entry holds the answer of the turn (`Result:`), and
+  the replay holds it again as its text part. The bounds count both.
 
 Test invocations (dry runs) and cancelled turns do not go into the history.
 A test invocation reads the history, but never starts an epoch or writes an

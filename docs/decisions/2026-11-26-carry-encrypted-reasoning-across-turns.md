@@ -68,11 +68,20 @@ provider call.
   item without the item that followed it. So a replay must hold the whole
   response.
 - Pydantic AI reads `input_transformations` only for Anthropic, not for
-  OpenAI. So no record shows today whether OpenAI rendered or removed a
-  replayed item.
+  OpenAI. hagent therefore copies it (see "Records" below).
 - `responses.compact` (`OpenAIResponsesModel.compact_messages`) returns
   one `CompactionPart` with encrypted content. `MeteredModel` refuses it,
   because it is a model call outside the meter.
+
+**Live models.** The live installation uses `gpt-6-luna` and
+`gpt-6.1-terra`. Both are GPT-6 models before GPT-6.2, so
+`prefix_mismatch` does not apply to them. The installed Pydantic AI
+profile of each sets both flags
+(`openai_supports_encrypted_reasoning_content` and
+`openai_responses_supports_reasoning_context`), so both get replays. A
+local check of the profiles confirmed this (no provider call). The
+expected result is "rendered". The profile of `gpt-6.2` in the installed
+Pydantic AI sets neither flag, so that model gets no replay today.
 
 **Store mode.** hagent does not set `openai_store`, so OpenAI keeps the
 responses (`store` true, the API default). The requests are not stateless.
@@ -116,14 +125,35 @@ reasoning, after the turn entry in later turns of the same epoch.
   `history.reasoning_epoch_max_chars` (default 100,000) in the definition.
   The runtime checks them only when it writes an entry. A stored replay is
   never dropped from a later prompt of the same epoch, so the cache prefix
-  never changes. A value of 0 turns the replays off. It is the kill switch
-  if the provider refuses replays: that change rewrites the prompt once.
+  never changes. A value of 0 turns the replays off, also the stored
+  ones. It is the manual kill switch for all epochs: that change rewrites
+  the prompt once. The automatic fallback (see "Refusal") covers a
+  refusal in one epoch.
 - **Epochs.** A new epoch drops all replays. The summary model reads only
-  the entry texts, so the summary works as before.
+  the entry texts, so the summary works as before. A turn that started in
+  an older epoch and finishes in a new one stores no replay.
+- **Refusal.** When the provider refuses a request with replays before
+  the first model response of the turn, the turn runs once more without
+  replays. A refusal is an HTTP client error (4xx) that is not a key,
+  permission, quota, rate limit or timeout error. A 404 counts, because
+  OpenAI can answer it for an item ID of a stored response that it
+  deleted. A main turn also sets `history_epochs.replays_off` (migration
+  1370), so the rest of the epoch sends text entries only. The prompt
+  then changes once, not on each turn. A refusal after a tool call fails
+  the turn, because a run again would repeat the tool calls.
 - **Forks.** A fork gets the same replays as a main turn, so its snapshot
   matches the cache. It writes none.
 - **Records.** The replayed messages stay out of the usage and the trace
-  of the turn.
+  of the turn. A compaction row (kind `in_turn`, strategy `replay`)
+  records for each turn the number of replays, their characters and the
+  number of entries in the message history. The strategy `replay_off`
+  records a refusal with its error. `HagentResponsesModel`
+  (`providers/chat.py`) copies `input_transformations` into the response
+  `provider_details`, so the trace shows each removed item and its
+  reason. The stored replay drops the response-level provider details,
+  because they describe the original request only.
+- **Default.** The feature is on by default. The user decided this,
+  because the live models are below GPT-6.2 (see "Live models").
 
 The default bounds are not validated. No live data was read for this
 task. A full epoch adds at most 100,000 characters to each model request,
@@ -140,7 +170,7 @@ Trade-offs:
 - The replay of a turn does not have its original invocation and tool
   loop before it. On GPT-6.2 and later, the provider can therefore remove
   it with `prefix_mismatch`. The cost is then only the stored characters
-  in the request, and the measurement plan shows it.
+  in the request. `input_transformations` in the trace shows it.
 - The meter reservation counts the base64 characters as input tokens, so
   it reserves more than the request costs.
 - An OpenRouter route of an OpenAI model has the same profile flags. Its
@@ -150,12 +180,17 @@ Trade-offs:
   stores no replay. Neither does an AI Task with a result schema. For
   such agents the feature does nothing until a follow-up replays the
   output call with its tool return.
-- When the provider refuses a replay, each later turn of the epoch fails
-  until the user sets a bound to 0 or starts a new epoch. An automatic
-  fallback to text entries is a proposed follow-up.
+- A refused replay costs one failed request. A client error that the
+  replay did not cause (for example a bad tool definition) also sets
+  `replays_off`. The epoch then loses its replays until the next epoch.
+  This errs on the safe side.
 - The trace of a turn (`turns.messages`) holds only its own messages. The
   entries before the last replay are in the message history, not in the
-  trace.
+  trace. The `replay` compaction row tells how many.
+- The answer of a turn is in the prompt twice: in the entry text
+  (`Result:`) and as the text part of the replay. The bounds count both.
+  The text part must stay, because the provider refuses a reasoning item
+  without the item that followed it.
 
 ### Built-ins and own code
 
@@ -173,6 +208,12 @@ hagent uses the Pydantic AI built-ins for the reasoning itself:
 - The model profile flags `openai_supports_encrypted_reasoning_content`
   and `openai_responses_supports_reasoning_context` decide which models
   get replays. hagent adds one rule: OpenRouter models never replay.
+- The documented subclass hook
+  `OpenAIResponsesModel._process_provider_details` adds
+  `input_transformations`. Pydantic AI calls it for plain and streamed
+  responses.
+- The error classes of Pydantic AI (`ModelHTTPError` and its categories,
+  for example `ModelRateLimitError`) decide what counts as a refusal.
 
 hagent keeps its own code only for the rules of its history:
 
@@ -241,11 +282,13 @@ installation after the release:
    release, per agent and per epoch position. The cache-read share must
    stay near the 89 percent of today. Input tokens that grow with the
    replay count show that the provider renders the replays.
-3. **Rendered or removed.** Add a small override of the OpenAI Responses
-   model that copies `input_transformations` into the response
-   `provider_details`, as `OpenRouterChatModel` overrides private
-   methods. Then count the removal reasons in the traces. Proposed as a
-   follow-up task.
+3. **Rendered or removed.** Count the removal reasons in
+   `provider_details.input_transformations` of the response messages in
+   the traces, and the `replay` and `replay_off` compaction rows. A
+   replayed `rs_` ID that no response lists as removed was rendered.
+   Include an epoch that is older than the stored-response retention of
+   OpenAI: it shows if the provider accepts the item IDs of a deleted
+   response when the content is inline.
 4. **Decision consistency.** Count turns that reverse a decision of the
    turn before, for example a heating target that flips back within one
    hour without an input change, before and after the release.

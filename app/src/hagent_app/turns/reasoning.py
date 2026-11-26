@@ -31,6 +31,10 @@ replays, each replay follows its entry as an assistant message, and the
 entries between two replays go into one user message. The prompt of the
 next turn repeats these messages and adds to the end, so the provider
 prompt cache still covers the earlier turns.
+
+``refused_replay`` tells if a provider error can be a refusal of a
+replay. The runner then runs the turn again without replays, and marks
+the epoch ``replays_off`` (``TurnHistory.turn_replays_off``).
 """
 
 from __future__ import annotations

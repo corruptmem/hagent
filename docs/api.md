@@ -163,8 +163,8 @@ every default value.
 | `wake_up.min_interval_seconds` | integer or `null` | `null` | 300 to 2,592,000. The **minimum wake-up**: if the fallback had no invocation for this time, the app invokes it once (see "Minimum wake-up"). `null` turns it off. The app supplies no global value. |
 | `wake_up.note` | text or `null` | `null` | 1 to 20,000 characters, not blank. The request text of each wake-up invocation, and of each review that reaches the fallback with no text. `null` uses the wake-up note of the settings (`review_prompt`), or else the built-in default (see "Prompts"). |
 | `summary.instructions` | text or `null` | `null` | 1 to 20,000 characters, not blank. The instructions of the summary model. `null` uses the summary instructions of the settings, or else the built-in default (see "Prompts"). |
-| `history.reasoning_turn_max_chars` | integer | `20000` | 0 to 1,000,000. The carried reasoning (design section 13.1): a turn whose stored final response (JSON with the encrypted reasoning) has more characters keeps no reasoning. `0` turns the carried reasoning off. Characters, not tokens. The app checks it when it writes the entry. |
-| `history.reasoning_epoch_max_chars` | integer | `100000` | 0 to 10,000,000. When the stored reasoning of the current epoch would go over this many characters, later turns of the epoch keep none. Stored reasoning stays until the epoch ends. `0` turns the carried reasoning off. |
+| `history.reasoning_turn_max_chars` | integer | `20000` | 0 to 1,000,000. The carried reasoning (design section 13.1): a turn whose stored final response (JSON with the encrypted reasoning) has more characters keeps no reasoning. `0` turns the carried reasoning off, also for the reasoning that is already stored. Characters, not tokens. The app checks a non-zero value when it writes the entry. |
+| `history.reasoning_epoch_max_chars` | integer | `100000` | 0 to 10,000,000. When the stored reasoning of the current epoch would go over this many characters, later turns of the epoch keep none. Stored reasoning stays until the epoch ends. `0` turns the carried reasoning off, also for the reasoning that is already stored. |
 | `workspace.quota_mb` | integer or `null` | `null` | 1 to 100,000. The quota of the agent workspace in MiB. `null` uses `workspace_quota_mb` of the settings (see "Workspaces"). |
 | `workspace.eviction` | `lru` or `off` | `lru` | `lru`: a write that would pass the quota or the entry limit first evicts the least recently used files that are not pinned (see "Eviction"). `off`: such a write fails and writes nothing. |
 | `tool_results.summaries` | true or false | `true` | Automatic summaries of large tool results (see "Large tool results"). `false`: the model receives each result in full, up to the hard limit. |
@@ -3722,7 +3722,20 @@ that is too long.
   collapse replaced earlier tool results with their compact form;
   `collapsed_tool_results`, `tools`, `chars` (the full results) and
   `kept_chars` (the compact forms) describe it. `tool_calls[].result` and
-  the recorded messages keep the full results in both cases.
+  the recorded messages keep the full results in both cases. Two more
+  strategies describe the carried reasoning (design section 13.1).
+  `replay`: the request had replays of earlier turns. `replays`,
+  `replay_chars` (their stored characters), `history_entries` (the
+  entries in the message history, which the recorded messages leave out)
+  and `tail_entries` (the entries in the first user message of the turn)
+  describe it. `replay_off`: the provider refused the request with
+  replays, and the turn ran again without them. `replays`, `replay_chars`,
+  `epoch`, `epoch_marked` (true when later turns of the epoch send no
+  replay) and `error` describe it.
+- The response messages of an OpenAI chat model have
+  `provider_details.input_transformations`: the reasoning items of the
+  input that the model did not see, each with `id`, `action` (`removed`),
+  `reason` and `type`. An empty list means that the model saw each item.
 - A compaction of kind `tool_result_cut` records one large tool result.
   `detail` holds `tool`, `tool_call_id`, `mode` (the result mode),
   `action` (`summary`, `preview`, `file` or `cut`), `chars`, `kept_chars`,
