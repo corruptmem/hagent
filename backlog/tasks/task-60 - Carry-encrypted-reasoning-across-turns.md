@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-26 00:28'
-updated_date: '2026-11-26 01:33'
+updated_date: '2026-11-26 01:42'
 labels:
   - turns
   - history
@@ -52,6 +52,18 @@ Decisions: structured results (output tool call) store no replay; OpenRouter rou
 Validation: mise run check passed after git merge impl2 (2534 passed, 5 skipped; ruff, mypy strict, integration checks, frontend npm run check). Evidence per AC: AC1 test_reasoning_carry (later turns get the replay; model change, unsupported profile, missing signature, structured result, failed turn fall back) and test_reasoning_wire (reasoning item with encrypted_content followed by its message item; other model and gpt-5-mini send text entries). AC2 test_replay_keeps_the_prompt_prefix and test_next_turn_repeats_the_items_of_the_turn_before (OpenAI request bodies). AC3 bound tests, zero bound, new epoch drop with summary, fork snapshot test. AC4 only TurnRunner calls epochs.prepare and user_prompt (grep); full suite unchanged; dry-run test reads replays and writes none. AC5 ADR 2026-11-26 spike section and measurement plan. AC6 design 13.1 and 9.8, api.md definition rows, ADR; tests use FunctionModel and the fake provider. Migration test test_migration_1370.
 
 Review follow-up: OpenRouter models never replay (their reasoning-details form is not verified; test_openrouter_route_never_replays). ADR now states that the default bounds are not validated (no live data read) and gives a size query on turns.messages that a test runs. AC1 exception: turns with a structured result and AI Tasks with a result schema end with the output-tool call, so they store no replay; the AC names only model, provider and signature fallbacks. Proposed follow-ups (not created): (1) replay the output call with its tool return, or use native output; (2) capture OpenAI input_transformations in provider_details to see rendered or removed items; (3) automatic fallback to text entries when the provider refuses a replay; (4) verify and turn on the OpenRouter replay form. The trace of a turn now holds only its own messages (entries before the last replay are message history). A stray file outside the worktree was created by mistake and deleted at once.
+
+Fix round 2 (review60, M1, M2, L1 to L5):
+- M1: a turn whose request with replays gets a refusal (ModelHTTPError or ProviderHTTPError 4xx, not 401, 403, 408, 429, quota or key error) before the first model response and before any tool call runs once more without replays, in a new capture_run_messages context. A main turn sets history_epochs.replays_off, so later turns of the epoch send text entries only. A dry run and a fork run again but do not set it. A compaction row in_turn/replay_off holds the error. A refusal after a tool call fails the turn (no repeated HA changes). 404 counts as a refusal (an item ID of a deleted stored response). Tests: test_reasoning_fallback.py (fake 400 then text form, next turn one request without replay; 401/403/429; refusal after a tool call; dry run; new epoch sends replays again).
+- Migration: the lead brief said to amend 1370 (not released), which overrides the common rule 'never edit a migration'. 1370 now also adds history_epochs.replays_off INTEGER NOT NULL DEFAULT 0. test_migration_1370 covers it.
+- M2: default stays on (user decision). Each turn with replays writes in_turn/replay (replays, replay_chars, history_entries, tail_entries). HagentResponsesModel (providers/chat.py) copies input_transformations into provider_details through the documented _process_provider_details hook. ADR names the live models gpt-6-luna and gpt-6.1-terra; a local profile check (no provider call) shows both flags True for both; gpt-6.2 has both False in the installed Pydantic AI.
+- L1: append_entry gets turn_epoch; an entry written into a newer epoch, or into a replays_off epoch, keeps no reasoning.
+- L2: compaction marker above; strip_history removed.
+- L3: wire tests for a mixed epoch (summary, replay, no replay, replay; content-part prefix, checked by a mutation) and byte identity with a copy of the pre-task-60 user_prompt (no history, entries, attachments, other-model replay).
+- L4: help text and api.md say that 0 also stops stored replays.
+- L5: the stored replay drops the response-level provider_details; the double answer text is documented in the ADR and design 13.1.
+- N7: from_json dumps with ensure_ascii=False.
+Validation: git merge impl2, then mise run check passed (2554 passed, 5 skipped).
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
