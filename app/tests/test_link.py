@@ -713,8 +713,8 @@ async def test_app_messages_match_the_shared_fixture(env: Env) -> None:
     assert set(hello["agents"][0]) == set(fixture["hello"]["agents"][0])
     assert hello["agents"][0]["outputs"] == []
     await env.outputs.create(agent.id, "output", ROOM_SPEC)
-    snap = await receive_type(ws, "agent")
-    [output] = snap["agent"]["outputs"]
+    created = await _snapshot_of(ws, agent.id, None)
+    [output] = created["outputs"]
     assert set(output) == set(fixture["agent"]["agent"]["outputs"][0])
     resp = await command(ws, 1, "invoke", agent_id=agent.id, text="ok")
     assert set(resp) == set(fixture["invoke_response"])
@@ -888,6 +888,21 @@ async def test_hello_keeps_protocol_1_and_adds_revision_2(env: Env) -> None:
     assert resp["success"] is True
 
 
+async def _snapshot_of(
+    ws: aiohttp.ClientWebSocketResponse, agent_id: str, value: Any
+) -> dict[str, Any]:
+    """The next ``agent`` snapshot of ``agent_id`` whose first output has
+    ``value``. Agent creates send snapshots too, in any order."""
+    while True:
+        snap = await receive_type(ws, "agent")
+        outputs = snap["agent"]["outputs"]
+        if snap["agent"]["id"] != agent_id:
+            continue
+        if (outputs[0]["value"] if outputs else "<none>") == value:
+            found: dict[str, Any] = snap["agent"]
+            return found
+
+
 async def test_an_output_change_sends_the_agent_snapshot(env: Env) -> None:
     agent = await env.agent(name="Heating")
     other = await env.agent(name="Other")
@@ -896,21 +911,16 @@ async def test_an_output_change_sends_the_agent_snapshot(env: Env) -> None:
     ws = await env.connect()
     await receive_type(ws, "hello")
     await env.outputs.set_values(agent.id, {"room": "Hall"}, context_id="ctx-1")
-    snap = await receive_type(ws, "agent")
-    assert snap["agent"]["id"] == agent.id
-    [output] = snap["agent"]["outputs"]
-    assert (output["value"], output["context_id"]) == ("Hall", "ctx-1")
-    # The write of one agent sends no snapshot of the other agent.
+    snap = await _snapshot_of(ws, agent.id, "Hall")
+    assert snap["outputs"][0]["context_id"] == "ctx-1"
     await env.outputs.set_values(agent.id, {"room": "Lounge"}, context_id="ctx-2")
-    snap = await receive_type(ws, "agent")
-    assert snap["agent"]["id"] == agent.id
-    assert snap["agent"]["outputs"][0]["value"] == "Lounge"
+    snap = await _snapshot_of(ws, agent.id, "Lounge")
+    assert snap["outputs"][0]["context_id"] == "ctx-2"
+    # The write of one agent never changes the output of the other agent.
     [other_out] = await env.outputs.link_outputs(other.id)
     assert other_out["value"] is None
     # A delete sends the snapshot without the output.
     [row] = await env.outputs.list_items(agent.id, "output")
     await env.outputs.delete(agent.id, "output", row["id"])
-    snap = await receive_type(ws, "agent")
-    while snap["agent"]["outputs"]:
-        snap = await receive_type(ws, "agent")
-    assert snap["agent"]["id"] == agent.id
+    snap = await _snapshot_of(ws, agent.id, "<none>")
+    assert snap["outputs"] == []
