@@ -12,6 +12,9 @@ LINK_PATH: Final = "/api/link/ws"
 PROTOCOL_VERSION: Final = 1
 # The link revision that added managed outputs (task-64).
 OUTPUTS_REVISION: Final = 2
+# An agent snapshot field (review R2): the app left out the outputs for their
+# size. The output entities then show unavailable.
+OUTPUTS_WITHHELD: Final = "outputs_withheld"
 # Attachments travel as base64 in an invoke command (see docs/link.md).
 MAX_MESSAGE_BYTES: Final = 16 * 1024 * 1024
 # The app accepts at most this many attachment bytes per invocation.

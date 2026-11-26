@@ -27,6 +27,7 @@ output of another agent.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import time
 from collections import deque
@@ -60,10 +61,35 @@ _KEY = "{key:" + KEY_PATTERN.strip("^$") + "}"
 _BASE = f"/api/agents/{_ID}/outputs"
 MAX_CHANGES_PER_WINDOW = 120
 RATE_WINDOW_SECONDS = 60.0
+# The room for the value of one output in the link form (review R2): a text
+# of 255 characters is at most 1530 bytes as JSON (``\\u`` escapes), and
+# ``value_at`` adds about 30 bytes.
+VALUE_ROOM_BYTES = 1600
 
 
 def _now() -> str:
     return datetime.now(UTC).isoformat()
+
+
+def _check_link_size(conn: sqlite3.Connection, agent_id: str) -> None:
+    """Refuse a spec change that makes the outputs too large for the link.
+
+    The link leaves out the outputs of an agent whose list has more than
+    ``MAX_OUTPUTS_BYTES`` (review R2). This check counts each value at its
+    largest size, so that no later value write can pass the link bound.
+    """
+    from hagent_app.link.protocol import MAX_OUTPUTS_BYTES  # noqa: PLC0415 - cycle
+
+    rows = store.list_for(conn, agent_id)
+    specs = [{**r.link(), "value": None} for r in rows]
+    size = len(json.dumps(specs, ensure_ascii=False).encode())
+    size += len(rows) * VALUE_ROOM_BYTES
+    if size > MAX_OUTPUTS_BYTES:
+        raise StoreError(
+            "outputs_too_large",
+            f"your outputs can have up to {size} bytes in the HA link, more "
+            f"than {MAX_OUTPUTS_BYTES}; delete outputs or shorten their options",
+        )
 
 
 class OutputsComponent:
@@ -158,11 +184,13 @@ class OutputsComponent:
                         f"the agent can have at most {limit} managed outputs",
                     )
                 try:
-                    return store.insert(conn, agent_id, spec, now)
+                    row = store.insert(conn, agent_id, spec, now)
                 except sqlite3.IntegrityError:
                     raise StoreError(
                         "key_in_use", f"you already have an output {spec['key']!r}"
                     ) from None
+                _check_link_size(conn, agent_id)
+                return row
 
         row = await self._db().run(insert)
         self._publish("created", agent_id, row.key)
@@ -180,7 +208,7 @@ class OutputsComponent:
         """Replace the spec. ``key`` and ``platform`` stay the same."""
         now = _now()
 
-        def update(conn: sqlite3.Connection) -> OutputRow | None:
+        def update(conn: sqlite3.Connection) -> tuple[OutputRow, bool]:
             with transaction(conn):
                 if guard is not None:
                     guard(conn)
@@ -190,7 +218,9 @@ class OutputsComponent:
                         "not_owner", "the output does not belong to the agent"
                     )
                 if dict(spec) == current.spec:
-                    return None
+                    # The same spec: no change (N3). The row comes from the
+                    # transaction, so a parallel delete cannot hide it (R5).
+                    return current, False
                 for field in ("key", "platform"):
                     if spec.get(field) != current.spec.get(field):
                         raise StoreError(
@@ -229,16 +259,15 @@ class OutputsComponent:
                     context_id=context_id,
                     now=now,
                 )
-            got = store.get(conn, item_id)
+                _check_link_size(conn, agent_id)
+                got = store.get(conn, item_id)
             assert got is not None  # noqa: S101 - written above
-            return got
+            return got, True
 
-        row = await self._db().run(update)
-        if row is None:
-            # The same spec: no change, so no event and no snapshot (N3).
-            same = await self._db().run(lambda c: store.get(c, item_id))
-            assert same is not None  # noqa: S101 - read in the transaction
-            return same.public()
+        row, changed = await self._db().run(update)
+        if not changed:
+            # The same spec: no event and no snapshot (N3).
+            return row.public()
         self._publish("updated", agent_id, row.key)
         return row.public()
 
@@ -306,6 +335,7 @@ class OutputsComponent:
         def write(conn: sqlite3.Connection) -> tuple[list[str], list[str]]:
             changed: list[str] = []
             confirmed: list[str] = []
+            at = self._clock()
             with transaction(conn):
                 rows = {r.key: r for r in store.list_for(conn, agent_id)}
                 checked: list[tuple[OutputRow, Any]] = []
@@ -319,13 +349,14 @@ class OutputsComponent:
                         checked.append((row, check_value(row.parsed(), raw)))
                     except OutputValueError as err:
                         raise StoreError("invalid_value", str(err)) from None
-                self._reserve(
+                self._check_rate(
                     agent_id,
                     sum(
                         1
                         for row, value in checked
                         if row.value_at is None or row.value != value
                     ),
+                    at,
                 )
                 for row, value in checked:
                     if row.value_at is not None and row.value == value:
@@ -336,6 +367,10 @@ class OutputsComponent:
                             conn, row.id, value, context_id=context_id, now=now
                         )
                         changed.append(row.key)
+            # Count the changes only after the commit, so that a failed
+            # transaction uses no quota (review R3). This runs on the
+            # database worker thread, as the check does.
+            self._count(agent_id, len(changed), at)
             return changed, confirmed
 
         changed, confirmed = await self._db().run(write)
@@ -343,12 +378,11 @@ class OutputsComponent:
             self._publish("value", agent_id, key)
         return {"changed": changed, "confirmed": confirmed, "at": now}
 
-    def _reserve(self, agent_id: str, count: int) -> None:
-        """Count ``count`` value changes, or raise ``rate_limited``."""
+    def _check_rate(self, agent_id: str, count: int, now: float) -> None:
+        """Raise ``rate_limited`` if ``count`` more changes pass the bound."""
         if count == 0:
             return
-        now = self._clock()
-        times = self._changes.setdefault(agent_id, deque())
+        times = self._changes.get(agent_id, deque())
         while times and times[0] <= now - self._window:
             times.popleft()
         if len(times) + count > self._max_changes:
@@ -359,7 +393,14 @@ class OutputsComponent:
                 f"{self._window:g} s; try again in {wait:.0f} s, and write a "
                 "value only when it changes",
             )
-        times.extend([now] * count)
+
+    def _count(self, agent_id: str, count: int, now: float) -> None:
+        """Record ``count`` committed changes. Forget idle agents (R3)."""
+        for other, times in list(self._changes.items()):
+            if not times or times[-1] <= now - self._window:
+                del self._changes[other]
+        if count:
+            self._changes.setdefault(agent_id, deque()).extend([now] * count)
 
     async def link_outputs(self, agent_id: str) -> list[dict[str, Any]]:
         """The outputs of the agent for the agent snapshot of the link."""

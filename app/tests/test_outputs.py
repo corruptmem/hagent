@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 import sqlite3
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -23,6 +24,7 @@ from hagent_app.agents import Agent
 from hagent_app.agents.store import delete_agent
 from hagent_app.http import ChangeEvents, HttpServer
 from hagent_app.outputs import OutputsComponent, OutputSpec, check_value
+from hagent_app.outputs import store as store_module
 from hagent_app.outputs.spec import OutputValueError
 from hagent_app.outputs.store import new_context_id
 from hagent_app.rules.spec import RuleSpec
@@ -443,6 +445,94 @@ async def test_value_changes_have_a_rate_bound_for_each_agent(
         assert (await outputs.link_outputs(agent.id))[0]["value"] == "c"
 
 
+async def test_a_failed_write_uses_no_quota_and_idle_agents_go(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review R3: the bound counts only committed changes, and it forgets
+    an agent with no change inside the window."""
+    now = [0.0]
+    async with _start(tmp_path) as env:
+        outputs = OutputsComponent(max_changes=1, window=60, clock=lambda: now[0])
+        outputs.bind(env.h.db)
+        agent = await env.agent(name="Fast")
+        other = await env.agent(name="Other")
+        for owner in (agent, other):
+            await outputs.create(owner.id, "output", OutputSpec(**ROOM).to_data())
+        real = store_module.set_value
+
+        def broken(*args: Any, **kwargs: Any) -> None:
+            msg = "database is locked"
+            raise sqlite3.OperationalError(msg)
+
+        monkeypatch.setattr(store_module, "set_value", broken)
+        with pytest.raises(sqlite3.OperationalError):
+            await outputs.set_values(agent.id, {"room": "a"}, context_id="c")
+        monkeypatch.setattr(store_module, "set_value", real)
+        # The failed write stored nothing and used no quota.
+        await outputs.set_values(agent.id, {"room": "a"}, context_id="c")
+        assert set(outputs._changes) == {agent.id}
+        # After the window, a write of another agent forgets the idle one.
+        now[0] = 61.0
+        await outputs.set_values(other.id, {"room": "b"}, context_id="c")
+        assert set(outputs._changes) == {other.id}
+
+
+async def test_outputs_that_do_not_fit_the_link_fail_at_create(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review R2: a create or an update that can make the outputs too large
+    for the link fails with a clear error. Values count at their largest
+    size, so a later value write can never pass the link bound."""
+    from hagent_app.link import protocol  # noqa: PLC0415 - patched below
+    from hagent_app.outputs import component  # noqa: PLC0415 - read below
+
+    agent = await env.agent()
+    room = await _create(env, agent, ROOM)
+    one = len(json.dumps([{**(await env.outputs.link_outputs(agent.id))[0]}]))
+    monkeypatch.setattr(protocol, "MAX_OUTPUTS_BYTES", one + component.VALUE_ROOM_BYTES)
+    result = await _tool(
+        env, agent, "self.create", {"kind": "output", "spec": TEMP_OUT}
+    )
+    assert result.error_code == "outputs_too_large"
+    assert "bytes" in (result.error or "")
+    assert set(await _values(env, agent)) == {"room"}
+    # An update that makes the spec larger also fails and changes nothing.
+    result = await _tool(
+        env,
+        agent,
+        "self.update",
+        {"kind": "output", "item_id": room["id"], "spec": {**ROOM, "name": "R" * 64}},
+    )
+    assert result.error_code == "outputs_too_large"
+    assert (await _values(env, agent))["room"]["name"] == "Room"
+    # At the default bound, the default limit of 100 outputs with the
+    # largest options fits.
+    monkeypatch.setattr(protocol, "MAX_OUTPUTS_BYTES", 1024 * 1024)
+    options = [f"{i:03d}" + "o" * 37 for i in range(100)]
+    spec = OutputSpec(**{**ZONE, "options": options}).to_data()
+    assert len(json.dumps(options)) >= 4000
+    for i in range(99):
+        await env.outputs.create(agent.id, "output", {**spec, "key": f"zone{i}"})
+
+
+async def test_an_update_with_the_same_spec_after_a_delete_is_not_found(
+    env: Env,
+) -> None:
+    """Review R5: the row of a same-spec update comes from the transaction."""
+    agent = await env.agent()
+    row = await _create(env, agent, ROOM)
+    same = await env.outputs.update(
+        agent.id, "output", row["id"], OutputSpec(**ROOM).to_data()
+    )
+    assert same["id"] == row["id"]
+    await env.outputs.delete(agent.id, "output", row["id"])
+    with pytest.raises(StoreError) as err:
+        await env.outputs.update(
+            agent.id, "output", row["id"], OutputSpec(**ROOM).to_data()
+        )
+    assert err.value.code == "not_owner"
+
+
 async def test_output_set_reports_the_rate_bound(env: Env) -> None:
     agent = await env.agent()
     await _create(env, agent, ROOM)
@@ -489,6 +579,52 @@ async def test_an_active_rule_writes_a_managed_output(env: Env) -> None:
     result = await env.invoke(agent)
     assert (result.status, result.path) == ("ok", "rule"), result.error
     assert (await _values(env, agent))["zone"]["value"] == "away"
+
+
+@pytest.mark.parametrize("bound", [0, 1])
+async def test_a_rate_limited_rule_write_ends_the_invocation(
+    env: Env, bound: int
+) -> None:
+    """Review R1: a rule write past the write-rate bound ends the invocation
+    with ``rate_limited``. The next handler and the fallback do not run, and
+    the rollback does not count it. Bound 0 fails the first write; bound 1
+    fails the second write of a rule with two writes."""
+    agent = await env.agent()
+    await _create(env, agent, ZONE)
+    await _create(env, agent, ROOM)
+    component: OutputsComponent = env.outputs
+    component._max_changes = bound
+    first = await env.rule(
+        agent,
+        activate=True,
+        action={"type": "template", "template": "away"},
+        writes=[
+            {"output": "zone", "value": "{{ result }}"},
+            {"output": "room", "value": "Hall"},
+        ],
+    )
+    second = await env.rule(
+        agent,
+        activate=True,
+        name="next",
+        action={"type": "template", "template": "home"},
+        writes=[{"output": "zone", "value": "{{ result }}"}],
+    )
+    result = await env.invoke(agent)
+    assert (result.status, result.error_code) == ("error", "rate_limited")
+    assert result.path is None
+    assert result.rule_id == first
+    assert "rate_limited" in (result.error or "")
+    assert env.turns.turns == []
+    assert [step["outcome"] for step in result.handler_chain] == ["failed"]
+    [version] = (await env.rule_stats(agent, first))["versions"]
+    assert (version["matched"], version["errors"]) == (1, 1)
+    assert "rate_limited" in version["last_error"]
+    [unused] = (await env.rule_stats(agent, second))["versions"]
+    assert unused["matched"] == 0
+    values = await _values(env, agent)
+    assert values["zone"]["value"] == ("away" if bound else None)
+    assert values["room"]["value"] is None
 
 
 async def test_a_rule_cannot_name_an_unknown_output(env: Env) -> None:

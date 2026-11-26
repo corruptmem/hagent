@@ -102,6 +102,7 @@ user deleted while the link was down.
 | `cost_today_usd` | The spend of the agent today, or `null` if the app does not know it. |
 | `last_result` | The last finished invocation, or `null`. |
 | `outputs` | Revision 2. The complete list of the managed outputs of the agent, with their values (see "Managed outputs"). An app before revision 2 sends no `outputs`. |
+| `outputs_withheld` | Revision 2. `true` when the app left out `outputs` for their size (see "Size limits"). Else the field is not there. |
 
 The app sets `status` in this order:
 
@@ -155,8 +156,10 @@ The integration does this:
 - The entity shows the app value when `value_at` is set. Before that, it
   is `unknown`. The integration uses no HA restore: the app holds the
   value.
-- The entity is unavailable while the link is down, and while its agent or
-  its output is gone.
+- The entity is unavailable while the link is down, while its agent or
+  its output is gone, and while the snapshot has `outputs_withheld: true`.
+  The status sensor of the agent then has the attribute
+  `outputs_withheld: true`.
 - When `value_at` changes, the entity writes the new state with the HA
   context `context_id`. The app knows this context ID, so that it can
   tell a write of the agent from an external change (design section 12).
@@ -165,10 +168,13 @@ The integration does this:
 
 Size limits: the frame limit is 16 MiB in both directions. A larger frame
 closes the link. So the app sends an agent snapshot without `outputs` when
-the snapshot is larger than 1 MiB. When a `hello` is larger than 16 MiB,
-the app also leaves out `outputs` of the largest agents until it fits.
-The app logs an error in both cases. The spec limits (at most 4096 bytes
-of options for each output) keep a normal snapshot far below these limits.
+the `outputs` list is larger than 1 MiB. When a `hello` is larger than
+16 MiB, the app also leaves out `outputs` of the largest agents until it
+fits. In both cases the snapshot has `outputs_withheld: true`, and the app
+logs one error when an agent goes into this state and one line when it
+comes out. A create or an update of an output that can pass the 1 MiB
+bound fails (`outputs_too_large`), so the bound only protects against
+bugs.
 - The entity offers no service. No HA user, automation or other agent can
   set its value. Other agents read it as a normal HA entity.
 

@@ -14,7 +14,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import STATE_MAX_CHARS
+from .const import OUTPUTS_WITHHELD, STATE_MAX_CHARS
 from .entity import (
     HagentAgentEntity,
     HagentConfigEntry,
@@ -64,11 +64,18 @@ class AgentStatusSensor(HagentAgentEntity, SensorEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        """The number of running invocations and the definition version."""
-        return {
+        """The number of running invocations and the definition version.
+
+        ``outputs_withheld`` is true while the app leaves out the managed
+        outputs of the agent for their size (review R2).
+        """
+        attributes: dict[str, Any] = {
             "running": self.agent.get("running", 0),
             "version": self.agent.get("version"),
         }
+        if self.agent.get(OUTPUTS_WITHHELD):
+            attributes[OUTPUTS_WITHHELD] = True
+        return attributes
 
 
 class AgentLastResultSensor(HagentAgentEntity, SensorEntity):

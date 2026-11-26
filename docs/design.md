@@ -1843,9 +1843,14 @@ budget.
     each entity is unavailable.
   - Each agent changes at most 120 output values in 60 s. A write past
     this bound fails with `rate_limited`. A confirmation does not count.
-  - When the app cannot read the outputs of an agent, or the snapshot is
-    too large, the link snapshot has no `outputs` field. The integration
-    then keeps the entities and their last values (`docs/link.md`).
+    A rule write past the bound ends the invocation with the error
+    `rate_limited`, with no fallback turn.
+  - When the app cannot read the outputs of an agent, the link snapshot
+    has no `outputs` field. The integration then keeps the entities and
+    their last values. When the outputs are too large for the link, the
+    snapshot also has `outputs_withheld: true`, and the entities show
+    unavailable (`docs/link.md`). A create or an update that can make the
+    outputs too large fails.
   - The user sees the outputs in the pipeline screen and can delete one.
     Deleting the agent deletes its outputs.
 - **Text and structured results.** The agent returns the result to the

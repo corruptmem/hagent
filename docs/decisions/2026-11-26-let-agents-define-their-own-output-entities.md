@@ -61,7 +61,13 @@ schedules and subscriptions. It reuses the generic parts:
   characters (Unicode classes Cc and Cf, for example bidi overrides). The
   device class must be one that HA Core 2026.10 knows. Each agent changes
   at most 120 values in 60 s. A write past this bound fails with
-  `rate_limited` and stores nothing. A confirmation does not count.
+  `rate_limited` and stores nothing. A confirmation does not count. Only
+  a committed change counts. A rule write past the bound ends the
+  invocation with the error `rate_limited`, with no next handler and no
+  fallback turn, because a fallback turn costs a model call and gets the
+  same answer. The automatic rollback does not count such an invocation.
+  A create or an update fails with `outputs_too_large` when the link list
+  of the outputs of the agent can pass 1 MiB.
 
 The scope rule is absolute. The agent ID comes from the invocation, never
 from the arguments. `output.set` and the rule check resolve each key among
@@ -87,11 +93,15 @@ The app also leaves out `outputs` when it cannot read the outputs of an
 agent, for example when the database is locked. An empty list would tell
 the integration to delete each output entity, and the user would lose
 the entity customisations. The integration of revision 2 then keeps the
-last output list of the agent. The app also leaves out `outputs` when an
-agent snapshot is larger than 1 MiB, and when a `hello` is larger than
-the 16 MiB frame limit (then for the largest agents first). It logs an
-error in both cases. A frame larger than the limit would close the link
-for all agents, again at each connect.
+last output list of the agent. The app also leaves out `outputs` when the
+`outputs` list of an agent is larger than 1 MiB, and when a `hello` is
+larger than the 16 MiB frame limit (then for the largest agents first).
+A frame larger than the limit would close the link for all agents, again
+at each connect. In this case the snapshot has `outputs_withheld: true`.
+The integration keeps the entities, but shows them as unavailable, and
+the status sensor of the agent gets the attribute `outputs_withheld`. So
+HA never shows a frozen value as current. The app logs one error when an
+agent goes into this state.
 
 **Own writes.** A value does not go through an HA service call, so HA makes
 no context that the app could see. The app therefore makes an HA context

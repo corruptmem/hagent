@@ -249,6 +249,30 @@ async def test_a_snapshot_without_outputs_keeps_the_last_values(
     assert output_entity(hass, "sensor", "room") is not None
 
 
+async def test_withheld_outputs_show_unavailable_and_a_status_attribute(
+    hass: HomeAssistant, fake_app: FakeApp
+) -> None:
+    """Review R2: when the app leaves out the outputs for their size, the
+    entities stay, but show unavailable. The status sensor says why."""
+    fake_app.agents = [agent(outputs=[output(), HOME])]
+    await setup_entry(hass, fake_app)
+    await wait_for(hass, lambda: value(hass, "binary_sensor", "home") == STATE_ON)
+    status = er.async_get(hass).async_get_entity_id("sensor", DOMAIN, f"{AGENT}_status")
+    assert status is not None
+    assert "outputs_withheld" not in hass.states.get(status).attributes
+    withheld = agent(outputs_withheld=True)
+    del withheld["outputs"]
+    await fake_app.push({"type": "agent", "agent": withheld})
+    await wait_for(hass, lambda: value(hass, "sensor", "room") == STATE_UNAVAILABLE)
+    assert value(hass, "binary_sensor", "home") == STATE_UNAVAILABLE
+    assert hass.states.get(status).attributes["outputs_withheld"] is True
+    assert output_entity(hass, "sensor", "room") is not None
+    # When the outputs fit again, the entities show the values again.
+    await fake_app.push({"type": "agent", "agent": agent(outputs=[output(), HOME])})
+    await wait_for(hass, lambda: value(hass, "sensor", "room") == "Hall")
+    assert "outputs_withheld" not in hass.states.get(status).attributes
+
+
 async def test_an_app_of_revision_1_keeps_the_output_entities(
     hass: HomeAssistant, fake_app: FakeApp
 ) -> None:

@@ -28,11 +28,17 @@ LINK_PATH = "/api/link/ws"
 # Attachments travel as base64 inside an invoke command. The app accepts
 # 8 MiB of attachments (``ATTACHMENT_MAX_BYTES``), which is 11 MiB as base64.
 MAX_MESSAGE_BYTES = 16 * 1024 * 1024
-# The largest agent snapshot that the app sends (review M2). A larger
-# snapshot goes without its ``outputs`` field. The ``hello`` holds each
-# agent, so it can still pass MAX_MESSAGE_BYTES: the app then also leaves out
-# ``outputs`` of the largest agents until the ``hello`` fits.
-MAX_AGENT_SNAPSHOT_BYTES = 1024 * 1024
+# The largest ``outputs`` list of one agent snapshot that the app sends
+# (review M2, R2). A larger list stays out of the snapshot, and the field
+# ``outputs_withheld`` is true. The ``hello`` holds each agent, so it can
+# still pass MAX_MESSAGE_BYTES: the app then also leaves out ``outputs`` of
+# the largest agents until the ``hello`` fits. A create or an update of an
+# output that can pass this bound fails (``outputs_too_large``).
+MAX_OUTPUTS_BYTES = 1024 * 1024
+# The snapshot field that tells the integration that the app left out the
+# outputs for their size (review R2). The integration then keeps the last
+# list, but shows each output entity as unavailable.
+OUTPUTS_WITHHELD = "outputs_withheld"
 DEFAULT_TIMEOUT = 30.0
 MAX_TIMEOUT = 3600.0
 # The integration can invoke from these sources only.

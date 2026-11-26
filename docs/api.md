@@ -1485,8 +1485,8 @@ refuses the current value, the value becomes `null`.
 | Tool | Arguments | Result |
 |---|---|---|
 | `self.list` | `kind: "output"` | Each output: `id`, `agent_id`, `key`, `name`, `platform`, `spec`, `value`, `value_at`, `last_confirmed`, `unique_id`, `created_at`, `updated_at`. |
-| `self.create` | `kind: "output"`, `spec` | The output. Errors: `invalid_spec`, `sub_agent` (a sub-agent has no HA entities), `parallel_agent` (concurrency `parallel`), `limit_reached` (`guardrails.max_outputs`), `key_in_use`. |
-| `self.update` | `kind: "output"`, `item_id`, `spec` | The output. An unchanged spec changes nothing and sends no snapshot. Errors: `not_owner`, `invalid_spec`, `fixed_field`. |
+| `self.create` | `kind: "output"`, `spec` | The output. Errors: `invalid_spec`, `sub_agent` (a sub-agent has no HA entities), `parallel_agent` (concurrency `parallel`), `limit_reached` (`guardrails.max_outputs`), `key_in_use`, `outputs_too_large` (see below). |
+| `self.update` | `kind: "output"`, `item_id`, `spec` | The output. An unchanged spec changes nothing and sends no snapshot. Errors: `not_owner`, `invalid_spec`, `fixed_field`, `outputs_too_large`. |
 | `self.delete` | `kind: "output"`, `item_id` | `{"deleted": "<item ID>"}`. HA removes the entity. Error: `not_owner`. |
 | `self.set_enabled` | `kind: "output"` | Always `not_supported`: an output has no on and off state. |
 | `output.set` | `values`: an object from key to value, 1 to 50 keys | `{"changed": [keys], "confirmed": [keys], "at": "<time>"}`. Errors: `unknown_output`, `invalid_value`, `rate_limited`. |
@@ -1499,7 +1499,14 @@ before it stores one: a call with one bad value stores none.
 Each agent changes at most 120 values in 60 s, with `output.set` and rule
 writes together. A call past this bound fails with `rate_limited` and
 stores nothing. A confirmation does not count. Write a value only when it
-changes.
+changes. Only a committed change counts: a write that fails stores nothing
+and uses none of the bound.
+
+The link to HA sends the outputs of one agent as one list of at most
+1 MiB. A create or an update fails with `outputs_too_large` when the list
+can pass this bound. The check counts each value at its largest size
+(1600 bytes), so that no later value write can pass it. The default limit
+of 100 outputs, each with 4096 bytes of options, fits.
 
 - `value_at` is the time of the last change of the value.
 - `last_confirmed` is the time of the last write. A write of an unchanged
@@ -1532,6 +1539,12 @@ A rule write can name a managed output instead of a service:
 - A backtest and a shadow run check the rendered value with the checks of
   `output.set`, and record `{"output", "value"}` in `writes`. They never
   store the value.
+- A write past the write-rate bound ends the invocation with status
+  `error` and the error code `rate_limited`. This is also true when the
+  rule made other writes first. The next handler and the fallback do not
+  run: their writes would get the same answer, and a fallback turn costs a
+  model call. The rule statistics record the error. The invocation has no
+  `path`, so the automatic rollback does not count it.
 
 ### List and delete outputs
 

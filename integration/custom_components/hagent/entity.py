@@ -12,7 +12,13 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import DOMAIN, MANUFACTURER, signal_agents, signal_connection
+from .const import (
+    DOMAIN,
+    MANUFACTURER,
+    OUTPUTS_WITHHELD,
+    signal_agents,
+    signal_connection,
+)
 from .runtime import (
     Agent,
     HagentRuntime,
@@ -135,8 +141,17 @@ class HagentOutputEntity(HagentAgentEntity):
 
     @property
     def available(self) -> bool:
-        """Available while the link is open and the agent has the output."""
-        return super().available and self.output is not None
+        """Available while the link is open and the agent has the output.
+
+        When the app leaves out the outputs for their size, the entity keeps
+        its last spec but shows unavailable, so that no automation acts on
+        a frozen value (review R2).
+        """
+        return (
+            super().available
+            and self.output is not None
+            and not self.agent.get(OUTPUTS_WITHHELD)
+        )
 
     @property
     def name(self) -> str | None:

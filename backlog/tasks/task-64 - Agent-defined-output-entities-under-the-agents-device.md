@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-26 01:36'
-updated_date: '2026-11-26 03:41'
+updated_date: '2026-11-26 03:48'
 labels:
   - app
   - integration
@@ -45,6 +45,8 @@ User request (2026-11-26): agents should be able to define their own output enti
 10. Merge impl2, mise run check, notes, final summary.
 
 11. Review round: fix M1, M2, L1 to L4 and N1 to N3 with tests; drop the HA restore of output entities (L2, replaces the restore in step 7); fix the wall-clock dependency of the upgrade review test; answer the scheduler question in the notes.
+
+12. Re-review round (review64b): R1 a rate_limited rule write ends the invocation as error rate_limited, with no next handler and no fallback, and counts in the rule statistics; R2 a create/update bound on the link size of the outputs, a snapshot flag outputs_withheld that makes the output entities unavailable and shows on the status sensor, one log line for each change of state; R3 count only committed writes and forget idle agents; R4 note; R5 update returns the row from the transaction; R6 measure only the outputs list and encode each agent once in the hello fit.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes

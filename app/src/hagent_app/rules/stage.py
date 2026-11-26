@@ -319,6 +319,21 @@ class PartialWriteError(RuleFailure):
         )
 
 
+class RateLimitedWrite(RuleFailure):
+    """A managed output write of the rule passed the write-rate bound.
+
+    The invocation ends at once with the error ``rate_limited`` (review R1).
+    The next handler and the fallback do not run: their own writes would
+    get the same answer, and a fallback turn costs a model call each time.
+    """
+
+    def __init__(self, written: list[str], error: str) -> None:
+        self.written = list(written)
+        if written:
+            error = f"{error}; the rule already wrote {', '.join(written)}"
+        super().__init__(error)
+
+
 @dataclass(frozen=True, slots=True)
 class _Run:
     """What one rule run uses."""
@@ -532,6 +547,9 @@ class RuleEngine:
                 turn_id=run.trace.turn_id,
                 invocation_id=run.trace.invocation_id,
             )
+            if isinstance(err, RateLimitedWrite):
+                # The invocation ends here, with no fallback (review R1).
+                return replace(failed, stop=True, final=True, reason="rate_limited")
             if isinstance(err, PartialWriteError):
                 return replace(failed, stop=True)
             return failed
@@ -694,6 +712,8 @@ class RuleEngine:
                 raise PartialWriteError(written, internal_error(err)) from err
             if not outcome.ok:
                 msg = f"write to {target}: {outcome.error_code}: {outcome.error}"
+                if outcome.error_code == "rate_limited":
+                    raise RateLimitedWrite(written, msg)
                 if written:
                     raise PartialWriteError(written, msg)
                 raise RuleFailure(msg)

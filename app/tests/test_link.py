@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import logging
 import stat
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -950,20 +951,44 @@ async def test_a_failed_output_read_leaves_the_outputs_field_out(
 async def test_a_too_large_snapshot_goes_without_its_outputs(
     env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Review M2: the app never sends a frame that the peer refuses."""
+    """Review M2 and R2: the app never sends a frame that the peer refuses.
+    The snapshot says that it left out the outputs, and the log gets one
+    line for each change of that state, not one for each snapshot."""
+    caplog.set_level(logging.INFO, logger="hagent_app.link.component")
     agent = await env.agent(name="Heating")
     small = await env.agent(name="Small")
     await env.outputs.create(agent.id, "output", ROOM_SPEC)
     await env.outputs.set_values(agent.id, {"room": "x" * 255}, context_id="c-1")
     await env.outputs.create(small.id, "output", ROOM_SPEC)
-    monkeypatch.setattr(link_component, "MAX_AGENT_SNAPSHOT_BYTES", 600)
+    monkeypatch.setattr(link_component, "MAX_OUTPUTS_BYTES", 400)
     ws = await env.connect()
     hello = await receive_type(ws, "hello")
     by_id = {a["id"]: a for a in hello["agents"]}
     assert "outputs" not in by_id[agent.id]
+    assert by_id[agent.id]["outputs_withheld"] is True
     assert [o["key"] for o in by_id[small.id]["outputs"]] == ["room"]
+    assert "outputs_withheld" not in by_id[small.id]
+    # Review R6: a large last result does not hide small outputs.
+    link = env.link
+    link._last[small.id] = {"status": "ok", "result": "y" * 2000}
+    snap = await link._snapshot(await env.agents.get(small.id))
+    assert "outputs" in snap
+    # More snapshots of the large agent add no log line.
+    for _ in range(3):
+        await link._snapshot(await env.agents.get(agent.id))
+    errors = [
+        r
+        for r in caplog.records
+        if r.levelname == "ERROR" and agent.id in r.getMessage()
+    ]
+    assert len(errors) == 1
+    # When the outputs fit again, the snapshot has them and no flag.
+    monkeypatch.setattr(link_component, "MAX_OUTPUTS_BYTES", 1024 * 1024)
+    snap = await link._snapshot(await env.agents.get(agent.id))
+    assert snap["outputs"][0]["value"] == "x" * 255
+    assert "outputs_withheld" not in snap
     assert any(
-        r.levelname == "ERROR" and agent.id in r.getMessage() for r in caplog.records
+        r.levelname == "INFO" and "again" in r.getMessage() for r in caplog.records
     )
 
 
@@ -978,10 +1003,21 @@ def test_a_too_large_hello_leaves_out_the_outputs_of_the_largest_agents(
         "agents": [snap("small", 10), snap("big", 2000), snap("mid", 900)],
     }
     monkeypatch.setattr(link_component, "MAX_MESSAGE_BYTES", 1500)
-    link_component._fit_hello(hello)
+    assert link_component._fit_hello(hello) == ["big"]
     kept = [a["id"] for a in hello["agents"] if "outputs" in a]
     assert kept == ["small", "mid"]
+    assert [a.get("outputs_withheld") for a in hello["agents"]] == [None, True, None]
     assert link_component._size(hello) <= 1500
+    # Review R6: the sum of the agent sizes is the exact size of the hello.
+    big: dict[str, Any] = {
+        "type": "hello",
+        "agents": [snap("a", 600), snap("b", 600), snap("c", 10)],
+    }
+    exact = link_component._size(big)
+    monkeypatch.setattr(link_component, "MAX_MESSAGE_BYTES", exact)
+    assert link_component._fit_hello(big) == []
+    monkeypatch.setattr(link_component, "MAX_MESSAGE_BYTES", exact - 1)
+    assert link_component._fit_hello(big) == ["b"]
     # A hello that fits stays the same.
     fits: dict[str, Any] = {"type": "hello", "agents": [snap("small", 10)]}
     link_component._fit_hello(fits)

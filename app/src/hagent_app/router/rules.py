@@ -96,6 +96,9 @@ class RuleOutcome:
       the turn row of its model call, if it has one.
     - ``stop``: true when the chain ended before the last handler because
       a rule failed after it made writes. The fallback gets the invocation.
+    - ``final``: true when the invocation ends with the handler, with no
+      fallback: a managed output write passed the write-rate bound
+      (``reason`` ``rate_limited``, review R1). ``stop`` is also true.
     """
 
     answered: bool
@@ -109,6 +112,7 @@ class RuleOutcome:
     handler_type: str = "rule"
     turn_id: str | None = None
     stop: bool = False
+    final: bool = False
     # The invocation of a sub-agent handler run (task-51.5).
     invocation_id: str | None = None
     # A fork handler answered (task-58): the fork still runs (task-59 L1).
