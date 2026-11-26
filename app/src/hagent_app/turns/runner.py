@@ -40,7 +40,7 @@ import asyncio
 import json
 import logging
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
@@ -171,6 +171,28 @@ class _TurnState:
         self.replay = None
 
 
+@dataclass(frozen=True, slots=True)
+class _Refusal:
+    """A refused request with replays, kept for its record after the retry."""
+
+    turn_id: str
+    replays: int
+    chars: int
+    error_type: str
+    error: str
+
+    @classmethod
+    def of(cls, state: _TurnState, err: BaseException) -> _Refusal:
+        history = state.history
+        return cls(
+            turn_id=state.turn_id,
+            replays=history.replays if history is not None else 0,
+            chars=history.replay_chars if history is not None else 0,
+            error_type=type(err).__name__,
+            error=f"{type(err).__name__}: {err}"[:2000],
+        )
+
+
 class TurnRunner:
     """Run agent turns. One instance serves every agent."""
 
@@ -276,33 +298,35 @@ class TurnRunner:
             )
 
         messages: list[ModelMessage] = []
-        try:
-            try:
-                with capture_run_messages() as messages:
-                    result = await self._run(
+
+        async def attempt(replays: bool) -> Any:
+            # A new capture for each attempt: one capture keeps only its
+            # first run. ``messages`` gets the messages of the last attempt.
+            with capture_run_messages() as captured:
+                try:
+                    return await self._run(
                         agent,
                         turn,
                         ctx=ctx,
                         prompt=prompt,
                         executor=executor,
                         state=state,
-                        replays=not view.replays_off,
+                        replays=replays,
                     )
+                finally:
+                    messages[:] = captured
+
+        try:
+            try:
+                result = await attempt(not view.replays_off)
             except (ProviderError, ModelAPIError) as err:
                 if not _retry_without_replays(state, messages, err):
                     raise
-                await self._replays_off(agent, turn, view, state, err)
-                # A new capture: one capture keeps only its first run.
-                with capture_run_messages() as messages:
-                    result = await self._run(
-                        agent,
-                        turn,
-                        ctx=ctx,
-                        prompt=prompt,
-                        executor=executor,
-                        state=state,
-                        replays=False,
-                    )
+                refused = _Refusal.of(state, err)
+                state.reset_attempt()
+                result = await self._run_without_replays(
+                    agent, turn, view, refused, attempt
+                )
         except asyncio.CancelledError:
             await asyncio.shield(
                 self._finish(
@@ -451,51 +475,75 @@ class TurnRunner:
         assert view.change is not None  # noqa: S101 - manual always starts one
         return view.change
 
+    async def _run_without_replays(
+        self,
+        agent: Agent,
+        turn: TurnInput,
+        view: EpochView,
+        refused: _Refusal,
+        attempt: Callable[[bool], Awaitable[Any]],
+    ) -> Any:
+        """Run a turn once more without replays, after a refusal.
+
+        The runtime retries once only: an error of this attempt goes to the
+        caller. Each outcome writes the ``replay_off`` record.
+        """
+        try:
+            result = await attempt(False)
+        except BaseException:
+            await asyncio.shield(
+                self._replays_off(agent, turn, view, refused, retry_ok=False)
+            )
+            raise
+        await self._replays_off(agent, turn, view, refused, retry_ok=True)
+        return result
+
     async def _replays_off(
         self,
         agent: Agent,
         turn: TurnInput,
         view: EpochView,
-        state: _TurnState,
-        err: BaseException,
+        refused: _Refusal,
+        *,
+        retry_ok: bool,
     ) -> None:
-        """Turn off the carried reasoning of the epoch after a refusal.
+        """Record a refused replay, and turn off the replays of the epoch.
 
-        The provider refused a request with replays before any tool call.
-        The turn runs again without replays, as before task-60. A main turn
-        also marks the epoch, so later turns send the text entries only and
-        the prompt changes once. A dry run and a fork only read the history,
-        so they do not mark it.
+        The provider refused a request with replays before any tool call,
+        and the turn ran again without replays, as before task-60. Only a
+        retry that succeeds shows that the replays caused the refusal. Then
+        a main turn or a fork marks the epoch, so later turns send the text
+        entries only and the prompt changes once. A dry run does not mark
+        it: a test invocation must not change the agent. A failed retry
+        marks nothing, so a one-off error of one turn keeps the replays.
         """
-        history = state.history
-        replays = history.replays if history is not None else 0
-        chars = history.replay_chars if history is not None else 0
         marked = False
-        if view.epoch is not None and not (turn.dry_run or turn.fork):
+        if retry_ok and view.epoch is not None and not turn.dry_run:
             marked = await self._history.turn_replays_off(agent.id, view.epoch)
         _LOG.warning(
             "agent %s: the provider refused a request with %d replays of "
-            "carried reasoning (%s); the turn runs again without them%s",
+            "carried reasoning (%s); the turn ran again without them (%s)%s",
             agent.id,
-            replays,
-            type(err).__name__,
+            refused.replays,
+            refused.error_type,
+            "ok" if retry_ok else "failed",
             ", and the epoch sends none from now on" if marked else "",
         )
         await self._history.add_compaction(
-            state.turn_id,
+            refused.turn_id,
             # Kind ``in_turn``: the database allows no new kind without a
             # migration. ``strategy`` tells them apart.
             "in_turn",
             {
                 "strategy": "replay_off",
-                "replays": replays,
-                "replay_chars": chars,
+                "replays": refused.replays,
+                "replay_chars": refused.chars,
                 "epoch": view.epoch,
+                "retry_ok": retry_ok,
                 "epoch_marked": marked,
-                "error": f"{type(err).__name__}: {err}"[:2000],
+                "error": refused.error,
             },
         )
-        state.reset_attempt()
 
     async def _append(
         self, agent: Agent, turn_id: str, replay: Replay | None = None

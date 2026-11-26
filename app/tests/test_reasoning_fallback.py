@@ -1,8 +1,8 @@
 """Tests of the fallback and the records of the carried reasoning (task-60).
 
 A provider can refuse a request with replays. The turn then runs again
-without them, and the epoch sends none from then on. Each turn with
-replays records them in a compaction row. The models are Pydantic AI
+without them. When that retry succeeds, the epoch sends none from then
+on. Each turn with replays records them in a compaction row. The models are Pydantic AI
 ``FunctionModel`` scripts. No test calls a provider.
 """
 
@@ -102,6 +102,7 @@ async def test_refused_replay_runs_again_and_turns_the_epoch_off(
     [row] = await compactions(h, result.turn_id)
     assert row["strategy"] == "replay_off"
     assert row["replays"] == 3
+    assert row["retry_ok"] is True
     assert row["epoch_marked"] is True
     assert "ModelHTTPError" in row["error"]
     assert await replays_off(h, agent.id) == [1]
@@ -129,6 +130,66 @@ async def test_new_epoch_sends_replays_again(h: Harness) -> None:
         await run.run_turn(agent, TurnInput("invoke", now=NOW))
     assert await replays_off(h, agent.id) == [1, 0]
     assert len(replayed(models.chat.calls[-1])) == 1
+
+
+async def test_failed_retry_fails_the_turn_and_keeps_the_replays(
+    h: Harness,
+) -> None:
+    """L6 and N8: the same 400 without replays shows that they did not cause it."""
+    agent = await make_agent(h)
+    models = Models(Script())
+    run = await three_turns(h, models, agent)
+
+    def refuse(_call: Call) -> ModelResponse:
+        raise ModelHTTPError(400, "chat-model", REFUSAL)
+
+    models.chat.default = refuse
+    result = await run.run_turn(agent, TurnInput("invoke", now=NOW))
+    assert result.status == "failed"
+    assert result.stop_reason == "provider_error"
+    # One request with replays and exactly one retry without them.
+    refused, retry = models.chat.calls[3:]
+    assert len(replayed(refused)) == 3
+    assert replayed(retry) == []
+    [row] = await compactions(h, result.turn_id)
+    assert row["strategy"] == "replay_off"
+    assert row["retry_ok"] is False
+    assert row["epoch_marked"] is False
+    assert await replays_off(h, agent.id) == [0]
+    # The next turn sends the replays again.
+    models.chat.default = None
+    models.chat.replies.append(reasoned("answer 4", 4))
+    before = len(models.chat.calls)
+    result = await run.run_turn(agent, TurnInput("invoke", now=NOW))
+    assert result.status == "ok"
+    [only] = models.chat.calls[before:]
+    assert len(replayed(only)) == 3
+
+
+async def test_fork_refusal_runs_again_and_marks_the_epoch(h: Harness) -> None:
+    """L7: a fork marks the epoch too, so later forks send no refused request."""
+    agent = await make_agent(h)
+    models = Models(Script())
+    run = await three_turns(h, models, agent)
+    before = await stored(h, agent)
+    models.chat.default = refuse_replays()
+    fork = TurnInput("fork", data={"text": "check"}, fork=True, now=NOW)
+    result = await run.run_turn(agent, fork)
+    assert result.status == "ok"
+    refused, retry = models.chat.calls[3:]
+    assert len(replayed(refused)) == 3
+    assert replayed(retry) == []
+    [row] = await compactions(h, result.turn_id)
+    assert row["retry_ok"] is True
+    assert row["epoch_marked"] is True
+    assert await replays_off(h, agent.id) == [1]
+    assert await stored(h, agent) == before
+    # The next fork sends the text form at once.
+    calls = len(models.chat.calls)
+    result = await run.run_turn(agent, fork)
+    assert result.status == "ok"
+    [only] = models.chat.calls[calls:]
+    assert replayed(only) == []
 
 
 @pytest.mark.parametrize("status", [401, 403, 429])
@@ -172,6 +233,7 @@ async def test_dry_run_runs_again_but_does_not_mark_the_epoch(h: Harness) -> Non
     result = await run.run_turn(agent, TurnInput("invoke", dry_run=True, now=NOW))
     assert result.status == "ok"
     [row] = await compactions(h, result.turn_id)
+    assert row["retry_ok"] is True
     assert row["epoch_marked"] is False
     assert await replays_off(h, agent.id) == [0]
     assert await stored(h, agent) == before

@@ -2068,10 +2068,12 @@ of the turn: its final model response with the encrypted reasoning (ADR
   example when it cannot verify a reasoning item. A refusal is an HTTP
   client error (4xx) that is not a key, permission, quota, rate limit or
   timeout error. When the refusal comes before the first model response
-  of the turn, the turn runs once more without replays. A main turn then
-  sets `replays_off` on the epoch, so each later turn of the epoch sends
-  the text entries only, and the prompt changes once. A test invocation
-  and a fork run again, but do not set it. A refusal after a tool call
+  of the turn, the turn runs once more without replays. When this retry
+  succeeds, a main turn or a fork sets `replays_off` on the epoch, so
+  each later turn of the epoch sends the text entries only, and the
+  prompt changes once. A test invocation runs again, but does not set
+  it. When the retry fails, the turn fails and the epoch keeps its
+  replays. The runtime retries once only. A refusal after a tool call
   fails the turn, because a tool can change HA. The next epoch sends
   replays again.
 - **Records.** The replayed messages are not part of the turn: the usage

@@ -137,12 +137,22 @@ reasoning, after the turn entry in later turns of the same epoch.
   permission, quota, rate limit or timeout error. A 404 counts, because
   OpenAI may answer it for an item ID of a stored response that it
   deleted (not verified, see the measurement plan). A 404 for a bad
-  model name costs only the replays of one epoch. A main turn also sets `history_epochs.replays_off` (migration
+  model name costs only the replays of one epoch. When the retry
+  succeeds, the turn also sets `history_epochs.replays_off` (migration
   1370), so the rest of the epoch sends text entries only. The prompt
-  then changes once, not on each turn. A refusal after a tool call fails
-  the turn, because a run again would repeat the tool calls.
+  then changes once, not on each turn. When the retry fails, the turn
+  fails and the epoch keeps its replays: the failed retry shows that the
+  replays did not cause the error. The runtime retries once only. A
+  refusal after a tool call fails the turn, because a run again would
+  repeat the tool calls.
 - **Forks.** A fork gets the same replays as a main turn, so its snapshot
-  matches the cache. It writes none.
+  matches the cache. It writes none. After a refusal and a retry that
+  succeeds, a fork sets `replays_off` like a main turn. The flag only
+  removes replays, so it does not change the fork's view more than a main
+  turn would. A dry run (test invocation) also runs again without
+  replays, but never sets the flag, because a test invocation must not
+  change the agent. Until a main turn or a fork marks the epoch, each dry
+  run sends one refused request.
 - **Records.** The replayed messages stay out of the usage and the trace
   of the turn. A compaction row (kind `in_turn`, strategy `replay`)
   records for each turn the number of replays, their characters and the
@@ -181,9 +191,11 @@ Trade-offs:
   such agents the feature does nothing until a follow-up replays the
   output call with its tool return.
 - A refused replay costs one failed request. A client error that the
-  replay did not cause (for example a bad tool definition) also sets
+  replay did not cause, and that the retry does not repeat, also sets
   `replays_off`. The epoch then loses its replays until the next epoch.
-  This errs on the safe side.
+  This errs on the safe side. A lasting error (for example a bad tool
+  definition) fails the retry too, so it marks nothing. It costs one
+  more request on each turn until the cause is fixed.
 - The trace of a turn (`turns.messages`) holds only its own messages. The
   entries before the last replay are in the message history, not in the
   trace. The `replay` compaction row tells how many.
