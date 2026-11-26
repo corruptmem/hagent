@@ -149,8 +149,9 @@ The integration does this:
   removes each output entity that no agent lists.
 - A snapshot without `outputs` adds and removes no output entity. An app
   before revision 2 never sends the field. An app of revision 2 leaves it
-  out when it cannot read the outputs of the agent, or when the snapshot
-  is too large (see below). After a `hello` of revision 2, the
+  out when it cannot read the outputs of the agent, or when the outputs
+  list is too large (see below). In the second case the snapshot has
+  `outputs_withheld: true`. After a `hello` of revision 2, the
   integration then keeps the last output list of the agent, so that the
   entities keep their values.
 - The entity shows the app value when `value_at` is set. Before that, it

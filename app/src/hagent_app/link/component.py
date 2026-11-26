@@ -406,8 +406,8 @@ class LinkComponent:
             "installation_id": self._ctx.installation_id,
             "agents": [await self._snapshot(a) for a in agents],
         }
-        for agent_id in _fit_hello(hello):
-            self._note_withheld(agent_id, withheld=True)
+        for agent_id, size in _fit_hello(hello):
+            self._note_withheld(agent_id, withheld=True, size=size)
         return hello
 
     def _note_withheld(self, agent_id: str, *, withheld: bool, size: int = 0) -> None:
@@ -415,12 +415,14 @@ class LinkComponent:
         if withheld and agent_id not in self._withheld:
             self._withheld.add(agent_id)
             _LOG.error(
-                "the link leaves out the managed outputs of agent %s (%d bytes, "
-                "more than %d); HA shows them as unavailable; delete outputs or "
-                "shorten their options",
+                "the link leaves out the managed outputs of agent %s (%d bytes; "
+                "the bounds are %d for the outputs and %d for the hello); HA "
+                "shows them as unavailable; delete outputs or shorten their "
+                "options",
                 agent_id,
                 size,
                 MAX_OUTPUTS_BYTES,
+                MAX_MESSAGE_BYTES,
             )
         elif not withheld and agent_id in self._withheld:
             self._withheld.discard(agent_id)
@@ -645,19 +647,20 @@ def _size(message: dict[str, Any]) -> int:
     return len(_encode(message).encode())
 
 
-def _fit_hello(hello: dict[str, Any]) -> list[str]:
+def _fit_hello(hello: dict[str, Any]) -> list[tuple[str, int]]:
     """Leave out ``outputs`` of the largest agents until the hello fits.
 
     The peer refuses a frame larger than MAX_MESSAGE_BYTES and closes the
     link. It then connects again and gets the same hello. So the app never
     sends such a frame (review M2). Each agent is encoded once to measure
-    it (review R6). Return the IDs of the agents that lost their outputs.
+    it (review R6). Return the ID and the snapshot size of each agent that
+    lost its outputs.
     """
     agents: list[dict[str, Any]] = hello["agents"]
     sizes = [_size(a) for a in agents]
     # The JSON text of the list adds ", " between two agents.
     total = _size({**hello, "agents": []}) + sum(sizes) + 2 * max(len(agents) - 1, 0)
-    withheld: list[str] = []
+    withheld: list[tuple[str, int]] = []
     order = sorted(
         ((sizes[i], i) for i, a in enumerate(agents) if "outputs" in a),
         reverse=True,
@@ -668,7 +671,7 @@ def _fit_hello(hello: dict[str, Any]) -> list[str]:
         agent = agents[index]
         del agent["outputs"]
         agent[OUTPUTS_WITHHELD] = True
-        withheld.append(str(agent["id"]))
+        withheld.append((str(agent["id"]), size))
         total -= size - _size(agent)
     return withheld
 

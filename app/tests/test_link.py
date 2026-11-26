@@ -1003,7 +1003,7 @@ def test_a_too_large_hello_leaves_out_the_outputs_of_the_largest_agents(
         "agents": [snap("small", 10), snap("big", 2000), snap("mid", 900)],
     }
     monkeypatch.setattr(link_component, "MAX_MESSAGE_BYTES", 1500)
-    assert link_component._fit_hello(hello) == ["big"]
+    assert [i for i, _ in link_component._fit_hello(hello)] == ["big"]
     kept = [a["id"] for a in hello["agents"] if "outputs" in a]
     assert kept == ["small", "mid"]
     assert [a.get("outputs_withheld") for a in hello["agents"]] == [None, True, None]
@@ -1017,7 +1017,7 @@ def test_a_too_large_hello_leaves_out_the_outputs_of_the_largest_agents(
     monkeypatch.setattr(link_component, "MAX_MESSAGE_BYTES", exact)
     assert link_component._fit_hello(big) == []
     monkeypatch.setattr(link_component, "MAX_MESSAGE_BYTES", exact - 1)
-    assert link_component._fit_hello(big) == ["b"]
+    assert [i for i, _ in link_component._fit_hello(big)] == ["b"]
     # A hello that fits stays the same.
     fits: dict[str, Any] = {"type": "hello", "agents": [snap("small", 10)]}
     link_component._fit_hello(fits)
