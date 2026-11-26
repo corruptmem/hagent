@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.9
+
+- Agent-defined output entities. An agent creates, changes and deletes its
+  own read-only `sensor` and `binary_sensor` entities with its `self`
+  tools (kind `output`), and sets their values with `output.set` or rule
+  writes. The hagent integration shows them under the agent's device. Only
+  the owning agent can write them; other agents read them as normal HA
+  entities. An unchanged value counts as a confirmation. Limits:
+  `guardrails.max_outputs` (default 100), option and link sizes, and 120
+  value changes per agent per minute; a rate-limited rule write fails the
+  invocation without a paid fallback turn. Migration 1380 adds the store.
+  The link keeps protocol 1 and adds revision 2, so the app and the
+  integration can be upgraded in either order.
+- Integration 0.3.0: creates the output entities. Copy it to
+  `custom_components` and restart Home Assistant to get them.
+
 ## 0.4.8
 
 - Carried reasoning. Each later turn of an epoch gets the encrypted
