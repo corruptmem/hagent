@@ -69,6 +69,7 @@ from hagent_app.rules.spec import (
     HistoryItem,
     InvocationHistoryItem,
     ModelAction,
+    OutputWriteSpec,
     PythonAction,
     RuleSpec,
     StoreFileItem,
@@ -98,6 +99,7 @@ from hagent_app.storage import Database
 from hagent_app.tools.base import ToolContext
 from hagent_app.tools.executor import ToolExecutor, needs_approval
 from hagent_app.tools.ha_tools import CallService, CallServiceArgs, scope_of
+from hagent_app.tools.output_tools import OutputSet, OutputSetArgs
 from hagent_app.tools.scope import ScopeDeniedError, check_read
 
 _LOG = logging.getLogger(__name__)
@@ -347,6 +349,7 @@ def _json_value(value: Any) -> Any:
 
 
 _CALL_SERVICE = CallService()
+_OUTPUT_SET = OutputSet()
 
 
 async def _check_write(
@@ -377,6 +380,25 @@ async def _check_write(
     prepared = await _CALL_SERVICE.authorize(ctx, executor.env, args)
     if needs_approval(ctx.definition, _CALL_SERVICE, prepared):
         msg = f"the write to {entity_id} needs approval"
+        raise ScopeDeniedError("approval_required", msg)
+
+
+async def _check_output_write(
+    ctx: ToolContext, executor: ToolExecutor, key: str, value: Any
+) -> None:
+    """The checks of one rendered managed output write (task-64).
+
+    It runs the ``authorize`` step of ``output.set``, as the executor does
+    for a live write. It never stores the value and writes no audit row.
+    """
+    try:
+        args = OutputSetArgs.model_validate({"values": {key: value}})
+    except ValidationError as err:
+        msg = f"write to output {key}: invalid_arguments: {err.error_count()} errors"
+        raise RuleFailure(msg) from err
+    prepared = await _OUTPUT_SET.authorize(ctx, executor.env, args)
+    if needs_approval(ctx.definition, _OUTPUT_SET, prepared):
+        msg = f"the write to output {key} needs approval"
         raise ScopeDeniedError("approval_required", msg)
 
 
@@ -579,6 +601,11 @@ class DryRunEvaluator:
             result = _json_value(variables["output"])
         variables["result"] = result
         for write in spec.writes:
+            if isinstance(write, OutputWriteSpec):
+                value = _json_value(await engine.render_value(write.value, variables))
+                await _check_output_write(ctx, executor, write.output, value)
+                case.writes.append({"output": write.output, "value": value})
+                continue
             data = {
                 k: _json_value(await engine.render_value(v, variables))
                 for k, v in write.data.items()

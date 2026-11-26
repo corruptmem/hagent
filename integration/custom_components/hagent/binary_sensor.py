@@ -1,4 +1,5 @@
-"""The connectivity sensor of the hagent device (design section 6)."""
+"""The connectivity sensor of the hagent device (design section 6), and the
+managed output binary sensors (task-64)."""
 
 from __future__ import annotations
 
@@ -13,7 +14,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import MANUFACTURER, signal_connection
-from .entity import HagentConfigEntry
+from .entity import HagentConfigEntry, HagentOutputEntity, setup_output_platform
 from .runtime import HagentRuntime
 
 
@@ -22,8 +23,11 @@ async def async_setup_entry(
     entry: HagentConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Add the connectivity sensor."""
+    """Add the connectivity sensor and the managed output binary sensors."""
     async_add_entities([HagentConnectivity(entry.runtime_data)])
+    setup_output_platform(
+        hass, entry, async_add_entities, "binary_sensor", HagentOutputBinarySensor
+    )
 
 
 class HagentConnectivity(BinarySensorEntity):
@@ -69,3 +73,31 @@ class HagentConnectivity(BinarySensorEntity):
     @callback
     def _async_connection(self, _connected: bool) -> None:
         self.async_write_ha_state()
+
+
+class HagentOutputBinarySensor(HagentOutputEntity, BinarySensorEntity):
+    """A managed output binary sensor.
+
+    The app database holds the value. The entity exists only after the
+    first agent snapshot, so it never needs an HA restore (review L2).
+    """
+
+    @property
+    def is_on(self) -> bool | None:
+        """The app value, or ``None`` (unknown) before the first value."""
+        output = self.output
+        if output is not None and output.get("value_at") is not None:
+            value = output.get("value")
+            return value if isinstance(value, bool) else None
+        return None
+
+    @property
+    def device_class(self) -> BinarySensorDeviceClass | None:
+        """The device class of the output, if this HA Core knows it."""
+        value = (self.output or {}).get("device_class")
+        if value is None:
+            return None
+        try:
+            return BinarySensorDeviceClass(value)
+        except ValueError:
+            return None

@@ -1,4 +1,4 @@
-"""Messages of the integration link, version 1. See ``docs/link.md``.
+"""Messages of the integration link, version 1, revision 2. See ``docs/link.md``.
 
 Each message is one JSON object in one WebSocket text frame. ``type`` names
 the message. A command from the integration has an integer ``id``. The app
@@ -19,11 +19,26 @@ from hagent_app.agents import Agent
 from hagent_app.router.models import InvocationRequest, InvocationResult
 from hagent_app.turns.models import Attachment
 
+# An integration closes the link when ``protocol`` is not the number that it
+# knows. A change that an old integration can ignore therefore raises the
+# revision only (task-64: revision 2 adds the managed outputs).
 PROTOCOL_VERSION = 1
+PROTOCOL_REVISION = 2
 LINK_PATH = "/api/link/ws"
 # Attachments travel as base64 inside an invoke command. The app accepts
 # 8 MiB of attachments (``ATTACHMENT_MAX_BYTES``), which is 11 MiB as base64.
 MAX_MESSAGE_BYTES = 16 * 1024 * 1024
+# The largest ``outputs`` list of one agent snapshot that the app sends
+# (review M2, R2). A larger list stays out of the snapshot, and the field
+# ``outputs_withheld`` is true. The ``hello`` holds each agent, so it can
+# still pass MAX_MESSAGE_BYTES: the app then also leaves out ``outputs`` of
+# the largest agents until the ``hello`` fits. A create or an update of an
+# output that can pass this bound fails (``outputs_too_large``).
+MAX_OUTPUTS_BYTES = 1024 * 1024
+# The snapshot field that tells the integration that the app left out the
+# outputs for their size (review R2). The integration then keeps the last
+# list, but shows each output entity as unavailable.
+OUTPUTS_WITHHELD = "outputs_withheld"
 DEFAULT_TIMEOUT = 30.0
 MAX_TIMEOUT = 3600.0
 # The integration can invoke from these sources only.
@@ -190,17 +205,25 @@ def last_result_data(result: InvocationResult, finished_at: str) -> dict[str, An
     return data
 
 
-def agent_snapshot(
+def agent_snapshot(  # noqa: PLR0913
     agent: Agent,
     *,
     status: str,
     running: int,
     cost_today_usd: float | None,
     last_result: Mapping[str, Any] | None,
+    outputs: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """The ``agent`` object of the ``hello`` and ``agent`` messages."""
+    """The ``agent`` object of the ``hello`` and ``agent`` messages.
+
+    ``outputs`` is the complete list of the managed outputs of the agent,
+    with their values (revision 2, task-64). ``None`` leaves the field out:
+    the integration then changes no output entity. The app sends ``None``
+    when it cannot read the outputs, so that a read failure never deletes
+    the output entities (review M1).
+    """
     definition = agent.definition
-    return {
+    snapshot = {
         "id": agent.id,
         "name": agent.name,
         "enabled": agent.enabled,
@@ -213,3 +236,6 @@ def agent_snapshot(
         "cost_today_usd": cost_today_usd,
         "last_result": None if last_result is None else dict(last_result),
     }
+    if outputs is not None:
+        snapshot["outputs"] = list(outputs)
+    return snapshot

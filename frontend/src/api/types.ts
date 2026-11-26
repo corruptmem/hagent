@@ -134,6 +134,8 @@ export interface AgentDefinition {
     sub_agent_depth: number;
     /** The limits of the automatic pipeline rollback (task-51.4). */
     rollback: RollbackLimits;
+    /** The most managed outputs of the agent (task-64). */
+    max_outputs: number;
   };
   inputs: { entities: string[]; devices: string[] };
   outputs: string[];
@@ -1052,6 +1054,22 @@ export interface ScheduleRun {
   invocation_id: string | null;
   result_status?: string | null;
   result_code?: string | null;
+}
+
+/** A managed output: an HA entity that the agent defines (task-64). */
+export interface ManagedOutput {
+  id: string;
+  agent_id: string;
+  key: string;
+  name: string;
+  platform: "sensor" | "binary_sensor";
+  spec: Record<string, unknown>;
+  value: string | number | boolean | null;
+  value_at: string | null;
+  last_confirmed: string | null;
+  unique_id: string;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface ScheduleItem {

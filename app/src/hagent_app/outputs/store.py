@@ -1,0 +1,218 @@
+"""The ``managed_outputs`` table (migration 1380, task-64)."""
+
+from __future__ import annotations
+
+import json
+import secrets
+import sqlite3
+import time
+import uuid
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any
+
+from hagent_app.outputs.spec import OutputSpec
+
+_COLUMNS = (
+    "id, agent_id, key, spec, value, value_at, last_confirmed, context_id,"
+    " created_at, updated_at"
+)
+_CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+
+def new_context_id() -> str:
+    """A new HA context ID: a ULID (48-bit time in ms, 80 random bits)."""
+    value = (time.time_ns() // 1_000_000 << 80) | secrets.randbits(80)
+    return "".join(_CROCKFORD[(value >> (5 * i)) & 31] for i in reversed(range(26)))
+
+
+def unique_id(agent_id: str, key: str) -> str:
+    """The HA unique ID of a managed output."""
+    return f"{agent_id}_output_{key}"
+
+
+@dataclass(frozen=True, slots=True)
+class OutputRow:
+    """One managed output with its current value."""
+
+    id: str
+    agent_id: str
+    key: str
+    spec: dict[str, Any]
+    value: Any
+    value_at: str | None
+    last_confirmed: str | None
+    context_id: str | None
+    created_at: str
+    updated_at: str
+
+    def parsed(self) -> OutputSpec:
+        """The spec as a model."""
+        return OutputSpec.model_validate(self.spec)
+
+    def public(self) -> dict[str, Any]:
+        """The JSON form for the tools and the management API."""
+        return {
+            "id": self.id,
+            "agent_id": self.agent_id,
+            "key": self.key,
+            "name": self.spec.get("name"),
+            "platform": self.spec.get("platform"),
+            "spec": dict(self.spec),
+            "value": self.value,
+            "value_at": self.value_at,
+            "last_confirmed": self.last_confirmed,
+            "unique_id": unique_id(self.agent_id, self.key),
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+        }
+
+    def link(self) -> dict[str, Any]:
+        """The JSON form of the agent snapshot of the link."""
+        spec = self.spec
+        return {
+            "key": self.key,
+            "name": spec.get("name"),
+            "platform": spec.get("platform"),
+            "unit": spec.get("unit"),
+            "device_class": spec.get("device_class"),
+            "state_class": spec.get("state_class"),
+            "options": spec.get("options"),
+            "icon": spec.get("icon"),
+            "value": self.value,
+            "value_at": self.value_at,
+            "context_id": self.context_id,
+        }
+
+
+def _row(row: sqlite3.Row | tuple[Any, ...]) -> OutputRow:
+    (
+        item_id,
+        agent_id,
+        key,
+        spec,
+        value,
+        value_at,
+        confirmed,
+        context_id,
+        created,
+        updated,
+    ) = tuple(row)
+    return OutputRow(
+        item_id,
+        agent_id,
+        key,
+        json.loads(spec),
+        None if value is None else json.loads(value),
+        value_at,
+        confirmed,
+        context_id,
+        created,
+        updated,
+    )
+
+
+def _json(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True)
+
+
+def get(conn: sqlite3.Connection, item_id: str) -> OutputRow | None:
+    """One output by item ID, or ``None``."""
+    row = conn.execute(
+        f"SELECT {_COLUMNS} FROM managed_outputs WHERE id = ?",  # noqa: S608
+        (item_id,),
+    ).fetchone()
+    return None if row is None else _row(row)
+
+
+def list_for(conn: sqlite3.Connection, agent_id: str | None) -> list[OutputRow]:
+    """The outputs of one agent, or of every agent, by key."""
+    sql = f"SELECT {_COLUMNS} FROM managed_outputs"  # noqa: S608
+    params: tuple[Any, ...] = ()
+    if agent_id is not None:
+        sql += " WHERE agent_id = ?"
+        params = (agent_id,)
+    sql += " ORDER BY agent_id, key"
+    return [_row(r) for r in conn.execute(sql, params)]
+
+
+def count(conn: sqlite3.Connection, agent_id: str) -> int:
+    """The number of outputs of the agent."""
+    (found,) = conn.execute(
+        "SELECT COUNT(*) FROM managed_outputs WHERE agent_id = ?", (agent_id,)
+    ).fetchone()
+    return int(found)
+
+
+def insert(
+    conn: sqlite3.Connection, agent_id: str, spec: Mapping[str, Any], now: str
+) -> OutputRow:
+    """Insert an output. Raise ``sqlite3.IntegrityError`` for a used key."""
+    item_id = uuid.uuid4().hex
+    key = str(spec["key"])
+    conn.execute(
+        f"INSERT INTO managed_outputs ({_COLUMNS}) "  # noqa: S608
+        "VALUES (?, ?, ?, ?, NULL, NULL, NULL, NULL, ?, ?)",
+        (item_id, agent_id, key, _json(spec), now, now),
+    )
+    return OutputRow(
+        item_id, agent_id, key, dict(spec), None, None, None, None, now, now
+    )
+
+
+def replace_spec(  # noqa: PLR0913
+    conn: sqlite3.Connection,
+    item_id: str,
+    spec: Mapping[str, Any],
+    *,
+    value: Any,
+    value_at: str | None,
+    context_id: str | None,
+    now: str,
+) -> None:
+    """Replace the spec, and the value when the new spec refuses it."""
+    conn.execute(
+        "UPDATE managed_outputs SET spec = ?, value = ?, value_at = ?,"
+        " context_id = ?, updated_at = ? WHERE id = ?",
+        (
+            _json(spec),
+            None if value is None else _json(value),
+            value_at,
+            context_id,
+            now,
+            item_id,
+        ),
+    )
+
+
+def set_value(
+    conn: sqlite3.Connection,
+    item_id: str,
+    value: Any,
+    *,
+    context_id: str,
+    now: str,
+) -> None:
+    """Store a changed value."""
+    conn.execute(
+        "UPDATE managed_outputs SET value = ?, value_at = ?, last_confirmed = ?,"
+        " context_id = ? WHERE id = ?",
+        (None if value is None else _json(value), now, now, context_id, item_id),
+    )
+
+
+def confirm(conn: sqlite3.Connection, item_id: str, now: str) -> None:
+    """Record an unchanged value: only ``last_confirmed`` changes."""
+    conn.execute(
+        "UPDATE managed_outputs SET last_confirmed = ? WHERE id = ?", (now, item_id)
+    )
+
+
+def delete(conn: sqlite3.Connection, item_id: str) -> None:
+    """Delete one output."""
+    conn.execute("DELETE FROM managed_outputs WHERE id = ?", (item_id,))
+
+
+def delete_agent(conn: sqlite3.Connection, agent_id: str) -> None:
+    """Delete every output of an agent."""
+    conn.execute("DELETE FROM managed_outputs WHERE agent_id = ?", (agent_id,))

@@ -64,13 +64,15 @@ class KnowledgeContextSource(Protocol):
 
 
 MAIN_FILE = "MAIN.md"
-_STATE_KINDS = ("rule", "schedule", "subscription")
+_STATE_KINDS = ("rule", "schedule", "subscription", "output")
 _STATE_LIST_MAX = 50
 _STATE_LINE_MAX = 200
-# Only these fields of a rule, schedule or subscription go into the base
-# prompt and the update entries. Fields such as the last run time change
-# between invocations, and would stop the provider prompt cache from working.
-_STATE_FIELDS = ("id", "name", "title", "description", "enabled")
+# Only these fields of a rule, schedule, subscription or managed output go
+# into the base prompt and the update entries. Fields such as the last run
+# time or the value of an output change between invocations, and would stop
+# the provider prompt cache from working.
+_STATE_FIELDS = ("id", "key", "name", "platform", "title", "description", "enabled")
+_STATE_LABELS = {"output": "Managed outputs"}
 _RECALL_QUERY_MAX = 500
 
 HISTORY_NOTE = (
@@ -200,7 +202,8 @@ class BaseParts:
         lines = ["# Your rules, schedules and scopes", "", self.scopes]
         for kind in _STATE_KINDS if self.items is not None else ():
             items = (self.items or {}).get(kind, {})
-            lines.append(f"\n{kind.capitalize()}s ({len(items)}):")
+            label = _STATE_LABELS.get(kind, f"{kind.capitalize()}s")
+            lines.append(f"\n{label} ({len(items)}):")
             lines += [f"- {items[i]}" for i in sorted(items)[:_STATE_LIST_MAX]]
             if len(items) > _STATE_LIST_MAX:
                 lines.append(f"- ... {len(items) - _STATE_LIST_MAX} more.")

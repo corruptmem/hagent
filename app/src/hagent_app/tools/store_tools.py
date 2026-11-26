@@ -41,6 +41,7 @@ from pydantic import (
 )
 
 from hagent_app.agents.definition import Cron, KnowledgeAttachment
+from hagent_app.outputs.spec import OutputSpec
 from hagent_app.tools.base import (
     Args,
     Prepared,
@@ -597,7 +598,7 @@ class ExportInvocations(Tool):
 
 # -------------------------------------------------------------------- self
 
-Kind = Literal["rule", "schedule", "subscription"]
+Kind = Literal["rule", "schedule", "subscription", "output"]
 Spec = dict[str, JsonValue]
 
 
@@ -775,6 +776,20 @@ def _rule_spec(ctx: ToolContext, env: ToolEnv, spec: Spec) -> dict[str, Any]:
     return check_rule_spec(ctx, env, spec)
 
 
+def _output_spec(ctx: ToolContext, env: ToolEnv, spec: Spec) -> dict[str, Any]:
+    """Check a managed output spec (task-64). Sub-agents have no HA
+    entities, so they have no outputs."""
+    if ctx.agent.parent_agent_id is not None:
+        raise ScopeDeniedError(
+            "sub_agent", "a sub-agent has no HA entities, so it has no outputs"
+        )
+    try:
+        checked = OutputSpec.model_validate(spec)
+    except ValidationError as err:
+        raise ScopeDeniedError("invalid_spec", _spec_message(err)) from err
+    return checked.to_data()
+
+
 # The seam for the spec kinds. A kind without an entry is not supported yet.
 # Rules (task-13): rules/checks.py, checked again before each rule run.
 # The scheduler runs the subscription check again before each delivery.
@@ -782,6 +797,7 @@ SPEC_CHECKS: dict[StateKind, SpecCheck] = {
     "subscription": _subscription_spec,
     "schedule": _schedule_spec,
     "rule": _rule_spec,
+    "output": _output_spec,
 }
 
 
@@ -796,10 +812,12 @@ async def check_spec_skills(
     from hagent_app.rules.checks import (  # noqa: PLC0415
         check_handler_skills,
         check_handler_sub_agent,
+        check_output_keys,
     )
 
     await check_handler_skills(ctx, env, spec)
     await check_handler_sub_agent(ctx, env, spec)
+    await check_output_keys(ctx, env, spec)
 
 
 def _require_supported(kind: StateKind) -> SpecCheck:
@@ -831,7 +849,10 @@ class SelfList(Tool):
 
     name = "self.list"
     group = "self"
-    description = "List your rules, schedules or subscriptions."
+    description = (
+        "List your rules, schedules, subscriptions or managed outputs (kind "
+        "output, with their current values)."
+    )
     args_model = SelfListArgs
 
     async def authorize(
@@ -870,7 +891,12 @@ class SelfCreate(Tool):
         "with self.backtest_rule (coverage and unmatched cases) and "
         "self.test_template, then set it to shadow with "
         "self.set_rule_state to compare it with your live turns without "
-        "any effect, then set it to active."
+        "any effect, then set it to active. A managed output (kind output) "
+        "is an HA entity under your device: spec has key (a-z, 0-9, _), "
+        "name, platform (sensor or binary_sensor) and optional unit, "
+        "device_class, state_class, options (an enum sensor) and icon "
+        "(mdi:...). Set its value with output.set or a rule write "
+        "{output: key, value: template}."
     )
     args_model = SelfCreateArgs
     writes = True
@@ -901,7 +927,10 @@ class SelfUpdate(Tool):
 
     name = "self.update"
     group = "self"
-    description = "Change one of your rules, schedules or subscriptions."
+    description = (
+        "Change one of your rules, schedules, subscriptions or managed "
+        "outputs. The key and the platform of an output cannot change."
+    )
     args_model = SelfUpdateArgs
     writes = True
 
@@ -965,7 +994,10 @@ class SelfDelete(Tool):
 
     name = "self.delete"
     group = "self"
-    description = "Delete one of your rules, schedules or subscriptions."
+    description = (
+        "Delete one of your rules, schedules, subscriptions or managed "
+        "outputs. HA removes the entity of a deleted output."
+    )
     args_model = SelfDeleteArgs
     writes = True
 

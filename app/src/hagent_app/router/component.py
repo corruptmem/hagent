@@ -1255,7 +1255,7 @@ class RouterComponent:
             job.chain = tuple(step.to_data() for step in outcome.chain)
             # The pipeline version that the stage read with the rules.
             job.pipeline_version = outcome.rules_version
-            if outcome.answered:
+            if outcome.answered or outcome.final:
                 return await self._handler_answered(agent.id, job, outcome)
 
         rule_id = outcome.rule_id if outcome else None
@@ -1453,7 +1453,12 @@ class RouterComponent:
         a review turn: the pending review of the epoch ends. Else each later
         turn would queue it again. A fork handler answers at once, but the
         review ends only when its fork answers (``_run_fork_body``).
+
+        A handler can also end the invocation with no answer
+        (``outcome.final``): see ``_handler_final``.
         """
+        if not outcome.answered:
+            return await self._handler_final(job, outcome)
         if not job.dry_run and not outcome.forked:
             await self._end_review(agent_id, job.request)
         return await self._finish(
@@ -1462,6 +1467,26 @@ class RouterComponent:
                 "ok",
                 path="rule",
                 result=outcome.result,
+                rule_id=outcome.rule_id,
+                rule_version=outcome.rule_version,
+            )
+        )
+
+    async def _handler_final(self, job: _Job, outcome: RuleOutcome) -> InvocationResult:
+        """Finish an invocation that a handler ended with no fallback.
+
+        A rule write past the managed-output write-rate bound ends the
+        invocation with the error ``rate_limited`` (review R1). The result
+        has no ``path``, so the automatic rollback (task-51.4) does not
+        count it: the cause is the load of a sensor, not the pipeline
+        version. The rule statistics record the error.
+        """
+        return await self._finish(
+            self._result(
+                job,
+                "error",
+                error_code=outcome.reason or "rule_error",
+                error=outcome.detail,
                 rule_id=outcome.rule_id,
                 rule_version=outcome.rule_version,
             )

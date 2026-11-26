@@ -83,6 +83,7 @@ from hagent_app.rules.spec import (
     HandlerType,
     Include,
     ModelAction,
+    OutputWriteSpec,
     PythonAction,
     RuleSpec,
     ScoreSpec,
@@ -318,6 +319,21 @@ class PartialWriteError(RuleFailure):
         )
 
 
+class RateLimitedWrite(RuleFailure):
+    """A managed output write of the rule passed the write-rate bound.
+
+    The invocation ends at once with the error ``rate_limited`` (review R1).
+    The next handler and the fallback do not run: their own writes would
+    get the same answer, and a fallback turn costs a model call each time.
+    """
+
+    def __init__(self, written: list[str], error: str) -> None:
+        self.written = list(written)
+        if written:
+            error = f"{error}; the rule already wrote {', '.join(written)}"
+        super().__init__(error)
+
+
 @dataclass(frozen=True, slots=True)
 class _Run:
     """What one rule run uses."""
@@ -531,6 +547,9 @@ class RuleEngine:
                 turn_id=run.trace.turn_id,
                 invocation_id=run.trace.invocation_id,
             )
+            if isinstance(err, RateLimitedWrite):
+                # The invocation ends here, with no fallback (review R1).
+                return replace(failed, stop=True, final=True, reason="rate_limited")
             if isinstance(err, PartialWriteError):
                 return replace(failed, stop=True)
             return failed
@@ -654,22 +673,37 @@ class RuleEngine:
         engine, ctx, executor = run.engine, run.ctx, run.executor
         written: list[str] = []
         for write in spec.writes:
+            target = (
+                f"output {write.output}"
+                if isinstance(write, OutputWriteSpec)
+                else write.entity_id
+            )
             try:
-                data = {
-                    k: _json_value(await engine.render_value(v, variables))
-                    for k, v in write.data.items()
-                }
-                domain, service = write.service.split(".", 1)
-                outcome = await executor.execute(
-                    ctx,
-                    "ha.call_service",
-                    {
-                        "domain": domain,
-                        "service": service,
-                        "target": {"entity_id": [write.entity_id]},
-                        "data": data,
-                    },
-                )
+                if isinstance(write, OutputWriteSpec):
+                    # A managed output (task-64): the same tool and checks
+                    # as an output.set call of the agent.
+                    value = _json_value(
+                        await engine.render_value(write.value, variables)
+                    )
+                    outcome = await executor.execute(
+                        ctx, "output.set", {"values": {write.output: value}}
+                    )
+                else:
+                    data = {
+                        k: _json_value(await engine.render_value(v, variables))
+                        for k, v in write.data.items()
+                    }
+                    domain, service = write.service.split(".", 1)
+                    outcome = await executor.execute(
+                        ctx,
+                        "ha.call_service",
+                        {
+                            "domain": domain,
+                            "service": service,
+                            "target": {"entity_id": [write.entity_id]},
+                            "data": data,
+                        },
+                    )
             except asyncio.CancelledError:
                 raise
             except Exception as err:
@@ -677,13 +711,13 @@ class RuleEngine:
                     raise
                 raise PartialWriteError(written, internal_error(err)) from err
             if not outcome.ok:
-                msg = (
-                    f"write to {write.entity_id}: {outcome.error_code}: {outcome.error}"
-                )
+                msg = f"write to {target}: {outcome.error_code}: {outcome.error}"
+                if outcome.error_code == "rate_limited":
+                    raise RateLimitedWrite(written, msg)
                 if written:
                     raise PartialWriteError(written, msg)
                 raise RuleFailure(msg)
-            written.append(write.entity_id)
+            written.append(target)
 
     async def _action(
         self, spec: RuleSpec, run: _Run, variables: dict[str, Any]

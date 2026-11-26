@@ -1176,7 +1176,36 @@ FORK_CASES = [
     Case("self.fork", {"task": "review"}, "fork_limit", SELF, "forks_full"),
 ]
 
+ROOM_OUTPUT = {"key": "room", "name": "Room", "platform": "sensor"}
+SELF_ONLY = {"tools__self": True}
+
 CASES = [
+    # output.set (task-64): only the outputs of the invocation agent
+    Case("output.set", {"values": {"room": "Hall"}}, "tool_off"),
+    Case(
+        "output.set",
+        {"values": {"room": "Hall"}},
+        "unknown_output",
+        SELF_ONLY,
+        "other_output",
+    ),
+    Case(
+        "output.set",
+        {"values": {"room": "Hall"}, "agent_id": "<other agent>"},
+        "invalid_arguments",
+        SELF_ONLY,
+        "other_output",
+    ),
+    Case(
+        "output.set",
+        {"values": {"room": "Hall", "zone": "home"}},
+        "unknown_output",
+        SELF_ONLY,
+        "own_output",
+    ),
+    Case(
+        "output.set", {"values": {"room": 3}}, "invalid_value", SELF_ONLY, "own_output"
+    ),
     # skill (task-51.2): the owner chain of the invocation agent
     Case("skill.list", {}, "tool_off"),
     Case("skill.list", {"agent_id": "<other agent>"}, "invalid_arguments", SKILL),
@@ -1711,10 +1740,22 @@ async def _agent_for(h: Harness, case: Case) -> Agent:
         h.agent_state.owners["i1"] = "another-agent"
     if case.setup == "own_item":
         h.agent_state.owners["s1"] = agent.id
+    await _output_setup(h, case, agent)
     if case.setup == "symlink":
         _plant_symlink(h, agent)
     _sandbox_setup(h, case, agent)
     return agent
+
+
+async def _output_setup(h: Harness, case: Case, agent: Agent) -> None:
+    """ "other_output": another agent owns the output room (task-64).
+    "own_output": the probe owns the text output room."""
+    assert h.outputs is not None
+    if case.setup == "other_output":
+        other = await h.agent(name="Other", tools__self=True)
+        await h.outputs.component.create(other.id, "output", ROOM_OUTPUT)
+    if case.setup == "own_output":
+        await h.outputs.component.create(agent.id, "output", ROOM_OUTPUT)
 
 
 async def _skill_setup(h: Harness, case: Case) -> None:
@@ -1769,6 +1810,9 @@ async def test_out_of_scope_call_never_reaches_ha_or_a_store(
     assert result.error_code == case.code, result.error
     assert h.ha.ha_commands() == []
     assert h.store_calls() == []
+    # No managed output changes, so the link sends nothing (task-64).
+    assert h.outputs is not None
+    assert h.outputs.published == []
     # No workspace file appears, changes or goes (task-35).
     assert h.workspace_files() == files
     if case.setup.endswith("symlink"):

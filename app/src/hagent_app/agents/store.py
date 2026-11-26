@@ -820,6 +820,9 @@ def _delete_one(
     # Shadow runs hold rule and turn results: they go with the agent
     # (task-42 review M1).
     conn.execute("DELETE FROM rule_shadow_runs WHERE agent_id = ?", (agent.id,))
+    # Managed outputs (task-64) belong to the agent: the integration removes
+    # the agent device, and so their entities.
+    conn.execute("DELETE FROM managed_outputs WHERE agent_id = ?", (agent.id,))
 
 
 # ------------------------------------------------------------------ diff

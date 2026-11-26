@@ -117,6 +117,11 @@ export function useChangeEvents(): EventsStatus {
           // older pages, which no other event refetches.
           void client.invalidateQueries({ queryKey: keys.chat });
           void client.invalidateQueries({ queryKey: keys.chatHistory });
+        } else if (event.topic === "outputs") {
+          // A managed output of the agent changed (task-64).
+          void client.invalidateQueries({
+            queryKey: keys.agentOutputs(event.id),
+          });
         } else if (event.topic === "tools") {
           void client.invalidateQueries({ queryKey: keys.inspect });
         }

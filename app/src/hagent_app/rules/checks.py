@@ -42,6 +42,7 @@ from hagent_app.rules.spec import (
     DecisionAction,
     HistoryItem,
     ModelAction,
+    OutputWriteSpec,
     PythonAction,
     RuleSpec,
     StoreFileItem,
@@ -57,6 +58,7 @@ from hagent_app.tools.ha_tools import (
     scope_of,
     snapshot_or_none,
 )
+from hagent_app.tools.output_tools import OutputSet
 from hagent_app.tools.registry import RegistryUnavailableError
 from hagent_app.tools.scope import (
     ScopeDeniedError,
@@ -66,6 +68,7 @@ from hagent_app.tools.scope import (
 )
 
 _CALL_SERVICE = CallService()
+_OUTPUT_SET = OutputSet()
 
 
 def parse_spec(spec: Any) -> RuleSpec:
@@ -317,7 +320,57 @@ def check_write(ctx: ToolContext, env: ToolEnv, write: WriteSpec) -> Prepared:
     return prepared
 
 
+def check_output_write(ctx: ToolContext, write: OutputWriteSpec) -> Prepared:
+    """Check one managed output write (task-64) without the store.
+
+    The value is a template, so the value check runs at each write, in
+    ``output.set``. ``check_output_keys`` checks the key when the agent
+    writes the rule. Rules cannot wait for approval.
+    """
+    if not _OUTPUT_SET.available(ctx.definition):
+        raise ScopeDeniedError(
+            "tool_off", f"the write to output {write.output} needs the self tools"
+        )
+    prepared = Prepared({"values": {write.output: None}}, None)
+    if needs_approval(ctx.definition, _OUTPUT_SET, prepared):
+        raise ScopeDeniedError(
+            "approval_required",
+            f"the write to output {write.output} needs approval, and rules "
+            "cannot wait for approval",
+        )
+    return prepared
+
+
 def check_writes(ctx: ToolContext, env: ToolEnv, rule: RuleSpec) -> None:
     """Check every write of the rule."""
     for write in rule.writes:
-        check_write(ctx, env, write)
+        if isinstance(write, OutputWriteSpec):
+            check_output_write(ctx, write)
+        else:
+            check_write(ctx, env, write)
+
+
+async def check_output_keys(ctx: ToolContext, env: ToolEnv, spec: Any) -> None:
+    """Check that each output write names an output of the agent.
+
+    ``spec`` is a spec that ``check_rule_spec`` returned. The lookup takes
+    the agent ID of the invocation, so a key of another agent is unknown.
+    Raise ``ScopeDeniedError`` with ``unknown_output``.
+    """
+    keys = [
+        w["output"]
+        for w in spec.get("writes") or ()
+        if isinstance(w, dict) and "output" in w
+    ]
+    if not keys:
+        return
+    if env.outputs is None:
+        raise ScopeDeniedError("unknown_output", "managed outputs are not available")
+    own = await env.outputs.output_specs(ctx.agent.id)
+    for key in keys:
+        if key not in own:
+            raise ScopeDeniedError(
+                "unknown_output",
+                f"you have no output {key!r}; create it with self.create "
+                "(kind output) first",
+            )

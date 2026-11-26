@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import logging
 import stat
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -38,7 +39,10 @@ from hagent_app.link import (
     post_discovery,
     secret_matches,
 )
+from hagent_app.link import component as link_component
+from hagent_app.outputs import OutputsComponent
 from hagent_app.router import InvocationRequest, RouterComponent
+from hagent_app.tools.stores import StoreError
 from hagent_app.turns import Attachment, TurnInput, TurnResult
 from hagent_app.turns.models import TurnRecord
 from hagent_app.turns.runner import user_prompt
@@ -101,6 +105,7 @@ class Env:
     http: HttpServer
     session: aiohttp.ClientSession
     costs: dict[str, tuple[Decimal, Decimal]]
+    outputs: OutputsComponent
 
     @property
     def base(self) -> str:
@@ -136,15 +141,26 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
 
         guard = IngressGuard(exempt_paths=LinkComponent.exempt_paths)
         http.add_middleware(guard.middleware)
-        link = LinkComponent(events, router, cost=cost)
+        outputs = OutputsComponent(events)
+        link = LinkComponent(events, router, cost=cost, outputs=outputs)
         http.add_routes(link.routes())
-        components: list[Component] = [guard, router, link, http]
+        components: list[Component] = [guard, outputs, router, link, http]
         for component in components:
             await component.start(ctx)
         try:
             async with aiohttp.ClientSession() as session:
                 yield Env(
-                    h, ctx, events, agents, turns, router, link, http, session, costs
+                    h,
+                    ctx,
+                    events,
+                    agents,
+                    turns,
+                    router,
+                    link,
+                    http,
+                    session,
+                    costs,
+                    outputs,
                 )
         finally:
             _BACKLOG.clear()
@@ -698,6 +714,11 @@ async def test_app_messages_match_the_shared_fixture(env: Env) -> None:
     hello = await receive_type(ws, "hello")
     assert set(hello) == set(fixture["hello"])
     assert set(hello["agents"][0]) == set(fixture["hello"]["agents"][0])
+    assert hello["agents"][0]["outputs"] == []
+    await env.outputs.create(agent.id, "output", ROOM_SPEC)
+    created = await _snapshot_of(ws, agent.id, None)
+    [output] = created["outputs"]
+    assert set(output) == set(fixture["agent"]["agent"]["outputs"][0])
     resp = await command(ws, 1, "invoke", agent_id=agent.id, text="ok")
     assert set(resp) == set(fixture["invoke_response"])
     assert set(resp["data"]) == set(fixture["invoke_response"]["data"])
@@ -843,3 +864,161 @@ async def test_assist_is_refused_for_an_agent_without_assist(env: Env) -> None:
     assert resp["data"]["error"]["code"] == "assist_off"
     assert env.turns.calls == []
     await ws.close()
+
+
+# ------------------------------------------- managed outputs (task-64)
+
+ROOM_SPEC = {"key": "room", "name": "Room", "platform": "sensor"}
+
+
+async def test_hello_keeps_protocol_1_and_adds_revision_2(env: Env) -> None:
+    """An integration of revision 1 checks ``protocol == 1`` only, and
+    ignores the new fields: it still connects."""
+    agent = await env.agent(name="Heating")
+    await env.outputs.create(agent.id, "output", ROOM_SPEC)
+    ws = await env.connect()
+    hello = await receive_type(ws, "hello")
+    assert (hello["protocol"], hello["revision"]) == (1, 2)
+    [snapshot] = hello["agents"]
+    [output] = snapshot["outputs"]
+    assert (output["key"], output["platform"], output["value"]) == (
+        "room",
+        "sensor",
+        None,
+    )
+    # The old commands still work on the same link.
+    resp = await command(ws, 1, "ping")
+    assert resp["success"] is True
+
+
+async def _snapshot_of(
+    ws: aiohttp.ClientWebSocketResponse, agent_id: str, value: Any
+) -> dict[str, Any]:
+    """The next ``agent`` snapshot of ``agent_id`` whose first output has
+    ``value``. Agent creates send snapshots too, in any order."""
+    while True:
+        snap = await receive_type(ws, "agent")
+        outputs = snap["agent"]["outputs"]
+        if snap["agent"]["id"] != agent_id:
+            continue
+        if (outputs[0]["value"] if outputs else "<none>") == value:
+            found: dict[str, Any] = snap["agent"]
+            return found
+
+
+async def test_an_output_change_sends_the_agent_snapshot(env: Env) -> None:
+    agent = await env.agent(name="Heating")
+    other = await env.agent(name="Other")
+    await env.outputs.create(agent.id, "output", ROOM_SPEC)
+    await env.outputs.create(other.id, "output", ROOM_SPEC)
+    ws = await env.connect()
+    await receive_type(ws, "hello")
+    await env.outputs.set_values(agent.id, {"room": "Hall"}, context_id="ctx-1")
+    snap = await _snapshot_of(ws, agent.id, "Hall")
+    assert snap["outputs"][0]["context_id"] == "ctx-1"
+    await env.outputs.set_values(agent.id, {"room": "Lounge"}, context_id="ctx-2")
+    snap = await _snapshot_of(ws, agent.id, "Lounge")
+    assert snap["outputs"][0]["context_id"] == "ctx-2"
+    # The write of one agent never changes the output of the other agent.
+    [other_out] = await env.outputs.link_outputs(other.id)
+    assert other_out["value"] is None
+    # A delete sends the snapshot without the output.
+    [row] = await env.outputs.list_items(agent.id, "output")
+    await env.outputs.delete(agent.id, "output", row["id"])
+    snap = await _snapshot_of(ws, agent.id, "<none>")
+    assert snap["outputs"] == []
+
+
+async def test_a_failed_output_read_leaves_the_outputs_field_out(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review M1: an empty list would delete each output entity in HA. A
+    missing field tells the integration to change no output entity."""
+    agent = await env.agent(name="Heating")
+    await env.outputs.create(agent.id, "output", ROOM_SPEC)
+
+    async def fail(agent_id: str) -> list[dict[str, Any]]:
+        raise StoreError("unavailable", "database is locked")
+
+    monkeypatch.setattr(env.outputs, "link_outputs", fail)
+    ws = await env.connect()
+    hello = await receive_type(ws, "hello")
+    [snapshot] = hello["agents"]
+    assert "outputs" not in snapshot
+    assert snapshot["id"] == agent.id
+
+
+async def test_a_too_large_snapshot_goes_without_its_outputs(
+    env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Review M2 and R2: the app never sends a frame that the peer refuses.
+    The snapshot says that it left out the outputs, and the log gets one
+    line for each change of that state, not one for each snapshot."""
+    caplog.set_level(logging.INFO, logger="hagent_app.link.component")
+    agent = await env.agent(name="Heating")
+    small = await env.agent(name="Small")
+    await env.outputs.create(agent.id, "output", ROOM_SPEC)
+    await env.outputs.set_values(agent.id, {"room": "x" * 255}, context_id="c-1")
+    await env.outputs.create(small.id, "output", ROOM_SPEC)
+    monkeypatch.setattr(link_component, "MAX_OUTPUTS_BYTES", 400)
+    ws = await env.connect()
+    hello = await receive_type(ws, "hello")
+    by_id = {a["id"]: a for a in hello["agents"]}
+    assert "outputs" not in by_id[agent.id]
+    assert by_id[agent.id]["outputs_withheld"] is True
+    assert [o["key"] for o in by_id[small.id]["outputs"]] == ["room"]
+    assert "outputs_withheld" not in by_id[small.id]
+    # Review R6: a large last result does not hide small outputs.
+    link = env.link
+    link._last[small.id] = {"status": "ok", "result": "y" * 2000}
+    snap = await link._snapshot(await env.agents.get(small.id))
+    assert "outputs" in snap
+    # More snapshots of the large agent add no log line.
+    for _ in range(3):
+        await link._snapshot(await env.agents.get(agent.id))
+    errors = [
+        r
+        for r in caplog.records
+        if r.levelname == "ERROR" and agent.id in r.getMessage()
+    ]
+    assert len(errors) == 1
+    # When the outputs fit again, the snapshot has them and no flag.
+    monkeypatch.setattr(link_component, "MAX_OUTPUTS_BYTES", 1024 * 1024)
+    snap = await link._snapshot(await env.agents.get(agent.id))
+    assert snap["outputs"][0]["value"] == "x" * 255
+    assert "outputs_withheld" not in snap
+    assert any(
+        r.levelname == "INFO" and "again" in r.getMessage() for r in caplog.records
+    )
+
+
+def test_a_too_large_hello_leaves_out_the_outputs_of_the_largest_agents(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def snap(agent_id: str, size: int) -> dict[str, Any]:
+        return {"id": agent_id, "outputs": [{"key": "a", "value": "x" * size}]}
+
+    hello: dict[str, Any] = {
+        "type": "hello",
+        "agents": [snap("small", 10), snap("big", 2000), snap("mid", 900)],
+    }
+    monkeypatch.setattr(link_component, "MAX_MESSAGE_BYTES", 1500)
+    assert [i for i, _ in link_component._fit_hello(hello)] == ["big"]
+    kept = [a["id"] for a in hello["agents"] if "outputs" in a]
+    assert kept == ["small", "mid"]
+    assert [a.get("outputs_withheld") for a in hello["agents"]] == [None, True, None]
+    assert link_component._size(hello) <= 1500
+    # Review R6: the sum of the agent sizes is the exact size of the hello.
+    big: dict[str, Any] = {
+        "type": "hello",
+        "agents": [snap("a", 600), snap("b", 600), snap("c", 10)],
+    }
+    exact = link_component._size(big)
+    monkeypatch.setattr(link_component, "MAX_MESSAGE_BYTES", exact)
+    assert link_component._fit_hello(big) == []
+    monkeypatch.setattr(link_component, "MAX_MESSAGE_BYTES", exact - 1)
+    assert [i for i, _ in link_component._fit_hello(big)] == ["b"]
+    # A hello that fits stays the same.
+    fits: dict[str, Any] = {"type": "hello", "agents": [snap("small", 10)]}
+    link_component._fit_hello(fits)
+    assert "outputs" in fits["agents"][0]

@@ -27,7 +27,7 @@ import sqlite3
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 import aiohttp
 from aiohttp import WSMsgType, web
@@ -42,7 +42,10 @@ from hagent_app.link.protocol import (
     INVALID_MESSAGE,
     LINK_PATH,
     MAX_MESSAGE_BYTES,
+    MAX_OUTPUTS_BYTES,
     NOT_FOUND,
+    OUTPUTS_WITHHELD,
+    PROTOCOL_REVISION,
     PROTOCOL_VERSION,
     STATUS_BUDGET,
     STATUS_ERROR,
@@ -75,6 +78,14 @@ DISCOVERY_SERVICE = "hagent"
 SEND_QUEUE_SIZE = 1024
 
 type CostSource = Callable[[str], Awaitable[tuple[Decimal, Decimal]]]
+
+
+class OutputSource(Protocol):
+    """The managed outputs of an agent for its snapshot (task-64)."""
+
+    async def link_outputs(self, agent_id: str) -> list[dict[str, Any]]:
+        """The outputs with their values, in the link form."""
+        ...
 
 
 class _Connection:
@@ -117,10 +128,13 @@ class LinkComponent:
         router: RouterComponent,
         *,
         cost: CostSource | None = None,
+        outputs: OutputSource | None = None,
     ) -> None:
         self._events = events
         self._router = router
         self._cost = cost
+        # The managed outputs of each agent (task-64): ``OutputsComponent``.
+        self._outputs = outputs
         self._ctx: AppContext | None = None
         self._config = LinkConfig()
         self._secret = ""
@@ -131,6 +145,9 @@ class LinkComponent:
         self._dirty: set[str] = set()
         self._wake = asyncio.Event()
         self._last: dict[str, dict[str, Any]] = {}
+        # The agents whose outputs the link leaves out for their size, so
+        # that the log gets one line for each change (review R2).
+        self._withheld: set[str] = set()
         # Invocations that an invoke command waits for, and invocations
         # whose caller got an error (on_timeout: cancel).
         self._waiting: set[str] = set()
@@ -205,6 +222,7 @@ class LinkComponent:
                 "path": LINK_PATH,
                 "secret": self._secret,
                 "protocol": PROTOCOL_VERSION,
+                "revision": PROTOCOL_REVISION,
                 "connections": len(self._connections),
             }
         )
@@ -243,9 +261,7 @@ class LinkComponent:
     async def _sender(conn: _Connection) -> None:
         while (message := await conn.queue.get()) is not None:
             try:
-                await conn.ws.send_str(
-                    json.dumps(message, ensure_ascii=False, default=str)
-                )
+                await conn.ws.send_str(_encode(message))
             except ConnectionError, RuntimeError:
                 break
         await conn.ws.close()
@@ -383,12 +399,34 @@ class LinkComponent:
                 agents.append(agent)
             else:
                 self._sub_agents.add(agent.id)
-        return {
+        hello = {
             "type": "hello",
             "protocol": PROTOCOL_VERSION,
+            "revision": PROTOCOL_REVISION,
             "installation_id": self._ctx.installation_id,
             "agents": [await self._snapshot(a) for a in agents],
         }
+        for agent_id, size in _fit_hello(hello):
+            self._note_withheld(agent_id, withheld=True, size=size)
+        return hello
+
+    def _note_withheld(self, agent_id: str, *, withheld: bool, size: int = 0) -> None:
+        """Log a change of the withheld state of the outputs of an agent."""
+        if withheld and agent_id not in self._withheld:
+            self._withheld.add(agent_id)
+            _LOG.error(
+                "the link leaves out the managed outputs of agent %s (%d bytes; "
+                "the bounds are %d for the outputs and %d for the hello); HA "
+                "shows them as unavailable; delete outputs or shorten their "
+                "options",
+                agent_id,
+                size,
+                MAX_OUTPUTS_BYTES,
+                MAX_MESSAGE_BYTES,
+            )
+        elif not withheld and agent_id in self._withheld:
+            self._withheld.discard(agent_id)
+            _LOG.info("the link sends the managed outputs of agent %s again", agent_id)
 
     async def _snapshot(self, agent: Agent) -> dict[str, Any]:
         running = self._router.running_count(agent.id)
@@ -414,13 +452,40 @@ class LinkComponent:
             status = STATUS_ERROR
         else:
             status = STATUS_IDLE
-        return agent_snapshot(
+        # None leaves the field out, so the integration keeps the output
+        # entities (review M1).
+        outputs: list[dict[str, Any]] | None = None
+        if self._outputs is not None:
+            try:
+                outputs = await self._outputs.link_outputs(agent.id)
+            except Exception:
+                _LOG.warning("no output data for agent %s", agent.id, exc_info=True)
+        snapshot = agent_snapshot(
             agent,
             status=status,
             running=running,
             cost_today_usd=None if cost is None else float(cost),
             last_result=last,
+            outputs=outputs,
         )
+        if outputs is not None:
+            self._fit_outputs(snapshot, outputs)
+        return snapshot
+
+    def _fit_outputs(
+        self, snapshot: dict[str, Any], outputs: list[dict[str, Any]]
+    ) -> None:
+        """Leave out ``outputs`` above MAX_OUTPUTS_BYTES (review R2).
+
+        Only the outputs list can be large, so only it is measured (review
+        R6). A large last result does not hide the outputs.
+        """
+        size = len(_encode_value(outputs).encode())
+        withheld = size > MAX_OUTPUTS_BYTES
+        if withheld:
+            del snapshot["outputs"]
+            snapshot[OUTPUTS_WITHHELD] = True
+        self._note_withheld(str(snapshot["id"]), withheld=withheld, size=size)
 
     async def _load_last(self, agent_id: str) -> dict[str, Any] | None:
         assert self._ctx is not None  # noqa: S101 - set before connections
@@ -453,7 +518,8 @@ class LinkComponent:
         self._wake.set()
 
     def _on_change(self, event: ChangeEvent) -> None:
-        if event.topic == "agents":
+        # ``outputs`` (task-64): a managed output of the agent changed.
+        if event.topic in {"agents", "outputs"}:
             self._mark(event.id)
 
     def _on_activity(self, agent_id: str, _running: int) -> None:
@@ -495,6 +561,7 @@ class LinkComponent:
                         if agent_id in self._sub_agents:
                             continue
                         self._last.pop(agent_id, None)
+                        self._withheld.discard(agent_id)
                         self._broadcast({"type": "agent_removed", "agent_id": agent_id})
                     else:
                         snapshot = await self._snapshot(agent)
@@ -563,6 +630,50 @@ async def post_discovery(
         if attempt + 1 < attempts:
             await asyncio.sleep(delay)
     return False
+
+
+def _encode_value(value: Any) -> str:
+    """The JSON text of a link message or a part of one."""
+    return json.dumps(value, ensure_ascii=False, default=str)
+
+
+def _encode(message: dict[str, Any]) -> str:
+    """The JSON text of a link message."""
+    return _encode_value(message)
+
+
+def _size(message: dict[str, Any]) -> int:
+    """The UTF-8 size of a link message in bytes."""
+    return len(_encode(message).encode())
+
+
+def _fit_hello(hello: dict[str, Any]) -> list[tuple[str, int]]:
+    """Leave out ``outputs`` of the largest agents until the hello fits.
+
+    The peer refuses a frame larger than MAX_MESSAGE_BYTES and closes the
+    link. It then connects again and gets the same hello. So the app never
+    sends such a frame (review M2). Each agent is encoded once to measure
+    it (review R6). Return the ID and the snapshot size of each agent that
+    lost its outputs.
+    """
+    agents: list[dict[str, Any]] = hello["agents"]
+    sizes = [_size(a) for a in agents]
+    # The JSON text of the list adds ", " between two agents.
+    total = _size({**hello, "agents": []}) + sum(sizes) + 2 * max(len(agents) - 1, 0)
+    withheld: list[tuple[str, int]] = []
+    order = sorted(
+        ((sizes[i], i) for i, a in enumerate(agents) if "outputs" in a),
+        reverse=True,
+    )
+    for size, index in order:
+        if total <= MAX_MESSAGE_BYTES:
+            break
+        agent = agents[index]
+        del agent["outputs"]
+        agent[OUTPUTS_WITHHELD] = True
+        withheld.append((str(agent["id"]), size))
+        total -= size - _size(agent)
+    return withheld
 
 
 def _last_row(conn: sqlite3.Connection, agent_id: str) -> tuple[Any, ...] | None:

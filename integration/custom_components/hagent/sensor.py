@@ -1,4 +1,5 @@
-"""The status, last-result and cost-today sensors of each agent."""
+"""The status, last-result and cost-today sensors of each agent, and the
+managed output sensors (task-64)."""
 
 from __future__ import annotations
 
@@ -13,8 +14,15 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import STATE_MAX_CHARS
-from .entity import HagentAgentEntity, HagentConfigEntry, setup_agent_platform, short
+from .const import OUTPUTS_WITHHELD, STATE_MAX_CHARS
+from .entity import (
+    HagentAgentEntity,
+    HagentConfigEntry,
+    HagentOutputEntity,
+    setup_agent_platform,
+    setup_output_platform,
+    short,
+)
 from .runtime import HagentRuntime
 
 STATUS_OPTIONS = ["idle", "running", "budget_spent", "off", "error"]
@@ -35,6 +43,7 @@ async def async_setup_entry(
         ]
 
     setup_agent_platform(hass, entry, async_add_entities, "sensor", factory)
+    setup_output_platform(hass, entry, async_add_entities, "sensor", HagentOutputSensor)
 
 
 class AgentStatusSensor(HagentAgentEntity, SensorEntity):
@@ -55,11 +64,18 @@ class AgentStatusSensor(HagentAgentEntity, SensorEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        """The number of running invocations and the definition version."""
-        return {
+        """The number of running invocations and the definition version.
+
+        ``outputs_withheld`` is true while the app leaves out the managed
+        outputs of the agent for their size (review R2).
+        """
+        attributes: dict[str, Any] = {
             "running": self.agent.get("running", 0),
             "version": self.agent.get("version"),
         }
+        if self.agent.get(OUTPUTS_WITHHELD):
+            attributes[OUTPUTS_WITHHELD] = True
+        return attributes
 
 
 class AgentLastResultSensor(HagentAgentEntity, SensorEntity):
@@ -104,3 +120,55 @@ class AgentCostSensor(HagentAgentEntity, SensorEntity):
         """The spend of today."""
         value = self.agent.get("cost_today_usd")
         return None if value is None else float(value)
+
+
+def _enum[T](kind: type[T], value: Any) -> T | None:
+    """``kind(value)``, or ``None`` for a value that this HA Core lacks."""
+    if value is None:
+        return None
+    try:
+        return kind(value)  # type: ignore[call-arg]
+    except ValueError:
+        return None
+
+
+class HagentOutputSensor(HagentOutputEntity, SensorEntity):
+    """A managed output sensor: numeric, text or enum.
+
+    The app database holds the value. The entity exists only after the
+    first agent snapshot, so it never needs an HA restore. A restore could
+    show the value of a deleted output with the same entity ID (review L2).
+    """
+
+    @property
+    def native_value(self) -> Any:
+        """The app value, or ``None`` (unknown) before the first value."""
+        output = self.output
+        if output is not None and output.get("value_at") is not None:
+            value = output.get("value")
+            if isinstance(value, str):
+                return short(value, STATE_MAX_CHARS)
+            return value
+        return None
+
+    @property
+    def device_class(self) -> SensorDeviceClass | None:
+        """The device class of the output."""
+        return _enum(SensorDeviceClass, (self.output or {}).get("device_class"))
+
+    @property
+    def state_class(self) -> SensorStateClass | None:
+        """The state class of the output."""
+        return _enum(SensorStateClass, (self.output or {}).get("state_class"))
+
+    @property
+    def native_unit_of_measurement(self) -> str | None:
+        """The unit of the output."""
+        unit = (self.output or {}).get("unit")
+        return str(unit) if unit else None
+
+    @property
+    def options(self) -> list[str] | None:
+        """The options of an enum output."""
+        options = (self.output or {}).get("options")
+        return [str(o) for o in options] if isinstance(options, list) else None

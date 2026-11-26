@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { api } from "../api/client";
+import { ManagedOutputs } from "./ManagedOutputs";
 import {
   agentQuery,
   keys,
@@ -126,6 +127,8 @@ function CoreSummary({
           </dd>
           <dt>Changes by the agent</dt>
           <dd>at most {d.guardrails.max_pipeline_changes_per_day} a day</dd>
+          <dt>Managed outputs</dt>
+          <dd>at most {d.guardrails.max_outputs}</dd>
           <dt>Automatic rollback</dt>
           <dd>
             {d.guardrails.rollback.enabled
@@ -706,6 +709,8 @@ export function Pipeline({ agentId }: { agentId: string }) {
               {`${String(scheduled)} items`}
             </InspectListLink>
           </p>
+          <h3>{PIPELINE_TEXT.outputs}</h3>
+          <ManagedOutputs agentId={agentId} />
           <h3>{PIPELINE_TEXT.history}</h3>
           <History agentId={agentId} current={data.version} nameOf={nameOf} />
         </>

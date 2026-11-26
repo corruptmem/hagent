@@ -509,6 +509,57 @@ async def test_state_changes_go_into_the_history_as_update_entries(
     assert epoch is not None and epoch.epoch == 1
 
 
+async def test_output_changes_go_into_the_history_as_update_entries(
+    h: Harness,
+) -> None:
+    """Task-64: a managed output change is an update entry; a value is not."""
+    agent = await make_agent(h, tools__self=True)
+    outputs: list[dict[str, Any]] = []
+
+    async def list_items(agent_id: str, kind: str) -> list[dict[str, Any]]:
+        return list(outputs) if kind == "output" else []
+
+    h.agent_state.list_items = list_items  # type: ignore[method-assign]
+    chat = Script(default=text("ok"))
+    run = runner(h, Models(chat))
+    await run.run_turn(agent, TurnInput("invoke", now=NOW))
+    assert "Managed outputs (0):" in (chat.calls[0].info.instructions or "")
+
+    item = {
+        "id": "o1",
+        "key": "zone",
+        "name": "Zone",
+        "platform": "sensor",
+        "value": None,
+        "value_at": None,
+        "last_confirmed": None,
+    }
+    outputs.append(item)
+    await run.run_turn(agent, TurnInput("invoke", now=NOW))
+    update = chat.calls[1].history[-1]
+    assert update.startswith("### Update")
+    assert (
+        '- output added: {"id":"o1","key":"zone","name":"Zone","platform":"sensor"}'
+        in update
+    )
+
+    # A new value is no update entry.
+    outputs[0] = {**item, "value": "home", "value_at": "t1", "last_confirmed": "t1"}
+    await run.run_turn(agent, TurnInput("invoke", now=NOW))
+    assert not chat.calls[2].history[-1].startswith("### Update")
+
+    # A spec change is.
+    outputs[0] = {**outputs[0], "name": "Where"}
+    await run.run_turn(agent, TurnInput("invoke", now=NOW))
+    update = chat.calls[3].history[-1]
+    assert update.startswith("### Update")
+    assert '- output changed: {"id":"o1","key":"zone","name":"Where"' in update
+
+    outputs.clear()
+    await run.run_turn(agent, TurnInput("invoke", now=NOW))
+    assert "- output removed: o1" in chat.calls[4].history[-1]
+
+
 async def test_base_change_starts_one_epoch_at_the_next_turn(h: Harness) -> None:
     """AC6: lazy compaction, many changes between two turns cost one."""
     agent = await make_agent(h, models=TWO_MODELS)

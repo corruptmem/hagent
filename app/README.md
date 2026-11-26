@@ -31,6 +31,7 @@ SIGINT.
 | `src/hagent_app/scheduler/` | `SchedulerComponent`: timers, cron schedules, reviews, event subscriptions and own-write filtering (task-15). See "Schedules and subscriptions" below. |
 | `src/hagent_app/inspection/` | `InspectComponent`: the read-only inspect routes (invocations, traces, history search, audit log, permissions, schedules, cost) and the `invocations` change events (task-19). See "Inspect routes" below. |
 | `src/hagent_app/subagents/` | `SubAgentsComponent` and `SubAgentService`: sub-agents that a parent agent creates, changes, deletes and messages, and the skill lineage (task-51.5, design section 7.6). The bounds check of a sub-agent core is in `agents/bounds.py`. |
+| `src/hagent_app/outputs/` | `OutputsComponent`: managed outputs, the HA entities that an agent defines (task-64, ADR 2026-11-26). It holds the kind `output` of the `self` tools, the values of `output.set` and rule writes, and the routes `api/agents/{id}/outputs`. The tool is in `tools/output_tools.py`. |
 | `src/hagent_app/link/` | `LinkComponent`: the integration link WebSocket, its shared secret and the Supervisor discovery (task-17). See "The integration link" below and `docs/link.md`. |
 | `src/hagent_app/own_writes.py` | `OwnWriteTracker`. It links state changes to the service calls that caused them (task-2). |
 | `tests/` | The tests. |
@@ -1394,7 +1395,8 @@ at runtime is skipped, and the next wake-up is an interval later.
 `SchedulerStateStore` is `ToolsComponent.agent_state`. It handles the kinds
 `schedule` and `subscription`. `default_components()` sets
 `scheduler.state_store.rules` to `RulesComponent.agent_state`, which
-handles the kind `rule`.
+handles the kind `rule`, and `scheduler.state_store.outputs` to
+`OutputsComponent`, which handles the kind `output` (task-64).
 
 The component follows `agents` change events. A change of the minimum
 wake-up moves or removes the wake-up job. A deleted agent loses its jobs,

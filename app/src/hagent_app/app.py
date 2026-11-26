@@ -84,6 +84,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         ManageComponent,
         ManageWriterComponent,
     )
+    from hagent_app.outputs import OutputsComponent  # noqa: PLC0415 - import cycle
     from hagent_app.pipeline.component import (  # noqa: PLC0415 - import cycle
         PipelineComponent,
     )
@@ -132,6 +133,11 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     http.add_routes(approvals.routes())
     tools = ToolsComponent(http.events)
     tools.approval = approvals.gate
+    # Managed outputs (task-64): the kind output of the self tools, the
+    # values of output.set and rule writes, and the user routes.
+    outputs = OutputsComponent(http.events)
+    tools.outputs = outputs
+    http.add_routes(outputs.routes())
     # One analysis workspace for each agent (task-35). It removes the
     # folder when the agent is deleted.
     workspaces = WorkspacesComponent(
@@ -226,6 +232,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     scheduler = SchedulerComponent(router, tools, http.events)
     tools.agent_state = scheduler.state_store
     scheduler.state_store.rules = rules.agent_state
+    scheduler.state_store.outputs = outputs
     tools.calls = scheduler.calls
     # The agent-owned pipeline (task-51.1): its routes, and the service of
     # the self pipeline tools. It shows the live scheduler items and the
@@ -245,7 +252,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         state = await providers.meter.budget_state(agent_id)
         return state.spent_usd, state.remaining_usd
 
-    link = LinkComponent(http.events, router, cost=agent_cost)
+    link = LinkComponent(http.events, router, cost=agent_cost, outputs=outputs)
     http.add_routes(link.routes())
 
     def inspect_secrets() -> list[str]:
@@ -299,6 +306,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         guard,
         agents,
         approvals,
+        outputs,
         workspaces,
         sandbox,
         tools,

@@ -80,6 +80,8 @@ class FakeApp:
         self._runner: web.AppRunner | None = None
         self._tasks: set[asyncio.Task[None]] = set()
         self.port = 0
+        # The link revision in the hello (2 adds managed outputs).
+        self.revision = 2
 
     async def start(self) -> None:
         app = web.Application()
@@ -119,6 +121,7 @@ class FakeApp:
         self.sockets.append(ws)
         hello = messages()["hello"]
         hello["installation_id"] = self.installation_id
+        hello["revision"] = self.revision
         hello["agents"] = copy.deepcopy(self.agents)
         await ws.send_json(hello)
         try:

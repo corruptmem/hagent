@@ -15,7 +15,7 @@ import sqlite3
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Literal, Protocol
 
-type StateKind = Literal["rule", "schedule", "subscription"]
+type StateKind = Literal["rule", "schedule", "subscription", "output"]
 type WriteMode = Literal["create", "append", "replace"]
 # A check that runs in the same database call as a write, before it. It
 # raises ``StoreError`` with the code ``stale`` when the state that a change
@@ -459,4 +459,80 @@ class SkillAccess(Protocol):
         base_version: int | None = None,
     ) -> tuple[Any, bool]:
         """Create or change a skill of the agent (``SkillLibrary``)."""
+        ...
+
+
+class OutputAccess(Protocol):
+    """The managed outputs of ``output.set`` (task-64): ``OutputsComponent``.
+
+    Each call takes the agent ID of the invocation. The store reads and
+    writes the outputs of that agent only.
+    """
+
+    async def output_specs(self, agent_id: str) -> Mapping[str, Any]:
+        """The ``OutputSpec`` of each output of the agent, by key."""
+        ...
+
+    async def set_values(
+        self, agent_id: str, values: Mapping[str, Any], *, context_id: str
+    ) -> dict[str, Any]:
+        """Store the values. Raise ``StoreError`` for a key or a bad value."""
+        ...
+
+
+class ItemStore(Protocol):
+    """The item part of ``AgentStateStore``: the store of one kind."""
+
+    async def owner(self, kind: StateKind, item_id: str) -> str | None:
+        """The ID of the agent that owns the item, or ``None``."""
+        ...
+
+    async def list_items(self, agent_id: str, kind: StateKind) -> list[dict[str, Any]]:
+        """The items of one kind that the agent owns."""
+        ...
+
+    async def create(
+        self,
+        agent_id: str,
+        kind: StateKind,
+        spec: Mapping[str, Any],
+        *,
+        guard: Guard | None = None,
+    ) -> dict[str, Any]:
+        """Create an item."""
+        ...
+
+    async def update(
+        self,
+        agent_id: str,
+        kind: StateKind,
+        item_id: str,
+        spec: Mapping[str, Any],
+        *,
+        guard: Guard | None = None,
+    ) -> dict[str, Any]:
+        """Change an item."""
+        ...
+
+    async def set_enabled(
+        self,
+        agent_id: str,
+        kind: StateKind,
+        item_id: str,
+        enabled: bool,
+        *,
+        guard: Guard | None = None,
+    ) -> None:
+        """Turn an item on or off."""
+        ...
+
+    async def delete(
+        self,
+        agent_id: str,
+        kind: StateKind,
+        item_id: str,
+        *,
+        guard: Guard | None = None,
+    ) -> None:
+        """Delete an item."""
         ...

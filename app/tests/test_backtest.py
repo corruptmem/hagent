@@ -25,6 +25,7 @@ from hagent_app.config import Config
 from hagent_app.guardrails.runtime import InvocationGuard, current_guard
 from hagent_app.http import HttpServer
 from hagent_app.inspection import queries as inspect_queries
+from hagent_app.outputs import OutputsComponent
 from hagent_app.providers.decisions import (
     DecisionRequest,
     DecisionResult,
@@ -181,6 +182,8 @@ class Env:
     turns: FakeTurns
     providers: FakeProviders
     results: list[InvocationResult] = field(default_factory=list)
+    # The managed outputs (task-64).
+    outputs: Any = None
 
     @property
     def decisions(self) -> FakeDecisions:
@@ -280,6 +283,11 @@ async def _start(tmp_path: Path, sandbox: Any = None) -> AsyncIterator[Env]:
         turns = FakeTurns(tools)
         backtest.turns = turns
         tools.agent_state = rules.agent_state
+        # Managed outputs (task-64): the kind output and output.set.
+        outputs = OutputsComponent()
+        outputs.bind(h.db)
+        tools.outputs = outputs
+        rules.agent_state.stores["output"] = outputs
         # memory.rule_stats reads the rule store through the history.
         history = TurnHistory(h.db)
         history.rules = rules.store
@@ -293,7 +301,9 @@ async def _start(tmp_path: Path, sandbox: Any = None) -> AsyncIterator[Env]:
             lambda: tools.registry is not None and not tools.registry.stale
         )
         try:
-            yield Env(h, tools, rules, backtest, router, turns, providers)
+            yield Env(
+                h, tools, rules, backtest, router, turns, providers, outputs=outputs
+            )
         finally:
             await router.stop()
             await backtest.stop()

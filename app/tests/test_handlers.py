@@ -1276,6 +1276,40 @@ async def _ended(env: Env, agent: Agent, source: str, count: int = 1) -> dict[st
     raise AssertionError(source)
 
 
+async def _idle(env: Env, agent: Agent) -> None:
+    """Wait until ``agent`` has no queued or running invocation."""
+    for _ in range(200):
+        rows = await env.rows(
+            "SELECT id FROM invocations WHERE agent_id = ?"
+            " AND status IN ('queued', 'running')",
+            agent.id,
+        )
+        if not rows:
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError(agent.id)
+
+
+async def _ended_due(
+    env: Env, agent: Agent, source: str, due_prefix: str
+) -> dict[str, Any]:
+    """The ended invocation of ``agent`` whose review is due at the prefix."""
+    for _ in range(200):
+        rows = await env.rows(
+            "SELECT id, source, path, request, handler_chain FROM invocations"
+            " WHERE agent_id = ? AND source = ?"
+            " AND status NOT IN ('queued', 'running') ORDER BY created_at",
+            agent.id,
+            source,
+        )
+        for row in rows:
+            review = json.loads(row["request"])["data"].get("review") or {}
+            if str(review.get("due_at", "")).startswith(due_prefix):
+                return row
+        await asyncio.sleep(0.05)
+    raise AssertionError(due_prefix)
+
+
 async def test_reviews_after_the_upgrade_follow_the_convention(
     fake_ha: FakeHA, tmp_path: Path
 ) -> None:
@@ -1287,9 +1321,16 @@ async def test_reviews_after_the_upgrade_follow_the_convention(
     handler chain, and the fallback gets the wake-up note. The handed-over
     protected schedule still reaches its review handler (the test above).
     The minimum wake-up skips every handler, also one that matches all.
+
+    The test sets a fake scheduler clock, but APScheduler uses the real
+    clock. A wake-up job at a fake date in the past would fire by itself at
+    any time, concurrently with the manual fires below. So the test pauses
+    APScheduler and fires the jobs itself. It finds the wake-up invocation
+    by its due time, not by a count.
     """
     _old_database(tmp_path)
     async with app_env(fake_ha, tmp_path) as env:
+        env.scheduler._jobs.pause()
         same = await env.agents.get("e" * 32)
         assert same is not None
         [item] = await env.rows(
@@ -1326,14 +1367,12 @@ async def test_reviews_after_the_upgrade_follow_the_convention(
                 "action": {"type": "template", "template": "rule"},
             },
         )
-        # The start can fire an overdue wake-up: count from here.
-        before = await env.rows(
-            "SELECT id FROM invocations WHERE agent_id = ? AND source = 'review'",
-            heating.id,
-        )
+        # The start can fire an overdue wake-up. Let it end first, so that
+        # the manual fire below is not coalesced into it.
+        await _idle(env, heating)
         env.scheduler._clock = lambda: datetime(2030, 1, 1, tzinfo=UTC)
         await env.scheduler.fire(f"wake:{heating.id}")
-        wake = await _ended(env, heating, "review", len(before) + 1)
+        wake = await _ended_due(env, heating, "review", "2030-01-01")
         assert json.loads(wake["request"])["data"]["review"]["reason"] == "wake_up"
         assert wake["path"] == "agent_turn"
         assert wake["handler_chain"] in {None, "[]"}

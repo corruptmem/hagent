@@ -69,7 +69,13 @@ from hagent_app.tools.store_tools import (
     MAX_TIMER_DELAY,
     SPEC_CHECKS,
 )
-from hagent_app.tools.stores import AgentStateStore, Guard, StateKind, StoreError
+from hagent_app.tools.stores import (
+    AgentStateStore,
+    Guard,
+    ItemStore,
+    StateKind,
+    StoreError,
+)
 from hagent_app.turns.models import REVIEW_KEY, WAKE_UP_SOURCE
 
 if TYPE_CHECKING:
@@ -198,11 +204,23 @@ class SchedulerStateStore:
     def __init__(self, component: SchedulerComponent) -> None:
         self._component = component
         self.rules: AgentStateStore | None = None
+        # The managed outputs (task-64): ``OutputsComponent``.
+        self.outputs: ItemStore | None = None
 
     def _rules(self) -> AgentStateStore:
         if self.rules is None:
             raise StoreError("not_supported", "rules are not supported yet")
         return self.rules
+
+    def _other(self, kind: StateKind) -> ItemStore | None:
+        """The store of a kind that the scheduler does not hold."""
+        if kind == "rule":
+            return self._rules()
+        if kind == "output":
+            if self.outputs is None:
+                raise StoreError("not_supported", "outputs are not supported yet")
+            return self.outputs
+        return None
 
     async def owner(self, kind: StateKind, item_id: str) -> str | None:
         if kind == "rule":
@@ -211,12 +229,17 @@ class SchedulerStateStore:
             if self.rules is None:
                 return None
             return await self.rules.owner(kind, item_id)
+        if kind == "output":
+            if self.outputs is None:
+                return None
+            return await self.outputs.owner(kind, item_id)
         item = await self._component.get_item(item_id)
         return item.agent_id if item is not None and item.kind == kind else None
 
     async def list_items(self, agent_id: str, kind: StateKind) -> list[dict[str, Any]]:
-        if kind == "rule":
-            return await self._rules().list_items(agent_id, kind)
+        other = self._other(kind)
+        if other is not None:
+            return await other.list_items(agent_id, kind)
         return await self._component.list_public(agent_id, kind)
 
     async def create(
@@ -227,8 +250,9 @@ class SchedulerStateStore:
         *,
         guard: Guard | None = None,
     ) -> dict[str, Any]:
-        if kind == "rule":
-            return await self._rules().create(agent_id, kind, spec, guard=guard)
+        other = self._other(kind)
+        if other is not None:
+            return await other.create(agent_id, kind, spec, guard=guard)
         return await self._component.create_item(agent_id, kind, spec, guard=guard)
 
     async def update(
@@ -240,10 +264,9 @@ class SchedulerStateStore:
         *,
         guard: Guard | None = None,
     ) -> dict[str, Any]:
-        if kind == "rule":
-            return await self._rules().update(
-                agent_id, kind, item_id, spec, guard=guard
-            )
+        other = self._other(kind)
+        if other is not None:
+            return await other.update(agent_id, kind, item_id, spec, guard=guard)
         return await self._component.update_item(
             agent_id, kind, item_id, spec, guard=guard
         )
@@ -257,10 +280,9 @@ class SchedulerStateStore:
         *,
         guard: Guard | None = None,
     ) -> None:
-        if kind == "rule":
-            await self._rules().set_enabled(
-                agent_id, kind, item_id, enabled, guard=guard
-            )
+        other = self._other(kind)
+        if other is not None:
+            await other.set_enabled(agent_id, kind, item_id, enabled, guard=guard)
             return
         await self._component.set_item_enabled(
             agent_id, kind, item_id, enabled, guard=guard
@@ -274,8 +296,9 @@ class SchedulerStateStore:
         *,
         guard: Guard | None = None,
     ) -> None:
-        if kind == "rule":
-            await self._rules().delete(agent_id, kind, item_id, guard=guard)
+        other = self._other(kind)
+        if other is not None:
+            await other.delete(agent_id, kind, item_id, guard=guard)
             return
         await self._component.delete_item(agent_id, kind, item_id, guard=guard)
 
