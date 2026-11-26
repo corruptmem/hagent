@@ -80,8 +80,7 @@ profile of each sets both flags
 (`openai_supports_encrypted_reasoning_content` and
 `openai_responses_supports_reasoning_context`), so both get replays. A
 local check of the profiles confirmed this (no provider call). The
-expected result is "rendered". The profile of `gpt-6.2` in the installed
-Pydantic AI sets neither flag, so that model gets no replay today.
+expected result is "rendered".
 
 **Store mode.** hagent does not set `openai_store`, so OpenAI keeps the
 responses (`store` true, the API default). The requests are not stateless.
@@ -136,8 +135,9 @@ reasoning, after the turn entry in later turns of the same epoch.
   the first model response of the turn, the turn runs once more without
   replays. A refusal is an HTTP client error (4xx) that is not a key,
   permission, quota, rate limit or timeout error. A 404 counts, because
-  OpenAI can answer it for an item ID of a stored response that it
-  deleted. A main turn also sets `history_epochs.replays_off` (migration
+  OpenAI may answer it for an item ID of a stored response that it
+  deleted (not verified, see the measurement plan). A 404 for a bad
+  model name costs only the replays of one epoch. A main turn also sets `history_epochs.replays_off` (migration
   1370), so the rest of the epoch sends text entries only. The prompt
   then changes once, not on each turn. A refusal after a tool call fails
   the turn, because a run again would repeat the tool calls.

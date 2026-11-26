@@ -158,6 +158,9 @@ async def test_refusal_after_a_tool_call_does_not_run_again(h: Harness) -> None:
     assert result.status == "failed"
     assert len(models.chat.calls) == 5
     assert await replays_off(h, agent.id) == [0]
+    record = await TurnHistory(h.db).get(result.turn_id)
+    assert record is not None
+    assert len(record.tool_call_records) == 1
 
 
 async def test_dry_run_runs_again_but_does_not_mark_the_epoch(h: Harness) -> None:

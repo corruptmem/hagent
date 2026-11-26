@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-26 00:28'
-updated_date: '2026-11-26 01:42'
+updated_date: '2026-11-26 01:47'
 labels:
   - turns
   - history
@@ -64,10 +64,22 @@ Fix round 2 (review60, M1, M2, L1 to L5):
 - L5: the stored replay drops the response-level provider_details; the double answer text is documented in the ADR and design 13.1.
 - N7: from_json dumps with ensure_ascii=False.
 Validation: git merge impl2, then mise run check passed (2554 passed, 5 skipped).
+
+Round 2 additions: test_adapter_error_of_a_refusal_counts_as_a_refused_replay checks the error class that the OpenAI adapter raises (400 yes, 401 and 429 no). The tool-call test asserts one recorded tool call. ADR: 404 wording marked not verified; gpt-6.2 sentence removed (no known 6.2 ID in the installed Pydantic AI). Final check: mise run check exit 0 (2557 passed, 5 skipped; integration 43 + 10; frontend 396).
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Turn entries can now carry the final model response of an ok main turn with its encrypted reasoning (history_entries.reasoning, migration 1370). Later turns of the same epoch replay it after the entry through Pydantic AI message history, only for the same provider and model and only on models with encrypted reasoning and reasoning.context support. Bounds history.reasoning_turn_max_chars (20,000) and history.reasoning_epoch_max_chars (100,000) apply at write time, so the prompt stays append-only; 0 turns it off. A new epoch, dry runs and forks write none; forks and dry runs read the replays. ADR 2026-11-26 records the spike, the built-ins used and a production measurement plan. Verified with new unit, wire and migration tests and mise run check.
+Turn entries can now carry the final model response of an ok main turn with its encrypted reasoning (history_entries.reasoning, migration 1370). Later turns of the same epoch replay it after the entry through Pydantic AI message history. Only the same provider and model get it, and only models with encrypted reasoning and reasoning.context support. Bounds history.reasoning_turn_max_chars (20,000) and history.reasoning_epoch_max_chars (100,000) apply at write time, so the prompt stays append-only. 0 turns it off. A new epoch, dry runs and forks write none. Forks and dry runs read the replays. A turn that finishes in a newer epoch stores none.
+
+Refusal fallback: when the provider refuses a request with replays (a 4xx that is not a key, quota, rate limit or timeout error) before the first model response, the turn runs once more without replays. A main turn then sets history_epochs.replays_off (migration 1370), so the rest of the epoch sends text entries only. A refusal after a tool call fails the turn.
+
+Records: each turn with replays writes an in_turn compaction with the strategy replay (replays, characters, entries). A refusal writes the strategy replay_off with the error. HagentResponsesModel copies OpenAI input_transformations into the response provider_details, so traces show rendered or removed items. The feature stays on by default (user decision). The live models gpt-6-luna and gpt-6.1-terra support it.
+
+AC1 exception: turns with a structured result and AI Tasks with a result schema end with the output-tool call, so they store no replay. Task-63 covers this.
+
+Proposed follow-ups 2 (input_transformations) and 3 (automatic fallback) of round 1 are done. Follow-up 1 is task-63. Follow-up 4 (OpenRouter replay form) stays open.
+
+ADR 2026-11-26 records the spike, the built-ins used, the live models and a production measurement plan. Verified with unit, wire and migration tests and mise run check.
 <!-- SECTION:FINAL_SUMMARY:END -->

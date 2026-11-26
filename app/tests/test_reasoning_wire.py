@@ -21,6 +21,7 @@ from hagent_app.turns.reasoning import (
     capture,
     first_request_parts,
     history_messages,
+    refused_replay,
     supports_replay,
 )
 from hagent_app.turns.runner import user_prompt
@@ -347,3 +348,19 @@ async def test_fallback_request_body_is_the_old_body(
     assert len(bodies) == 3
     assert bodies[0] == bodies[2]
     assert bodies[1] == bodies[2]
+
+
+@pytest.mark.parametrize(
+    ("status", "refused"), [(400, True), (401, False), (429, False)]
+)
+async def test_adapter_error_of_a_refusal_counts_as_a_refused_replay(
+    providers_env: StartEnv, status: int, *, refused: bool
+) -> None:
+    """The error that the OpenAI adapter raises for a 4xx reply."""
+    env = await providers_env()
+    body = {"error": {"message": "bad item", "type": "invalid_request_error"}}
+    env.fake.reply(route("openai", "/responses"), Reply(status=status, json_body=body))
+    metered = env.component.chat_model("openai", MODEL, agent_id="a1")
+    with pytest.raises(Exception) as caught:
+        await Agent(metered).run("invocation")
+    assert refused_replay(caught.value) is refused
