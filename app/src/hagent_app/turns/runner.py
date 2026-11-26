@@ -110,6 +110,7 @@ from hagent_app.turns.reasoning import (
     capture,
     first_request_parts,
     history_messages,
+    refused_replay,
 )
 from hagent_app.turns.summaries import ModelFactory
 from hagent_app.turns.tool_results import (
@@ -160,6 +161,14 @@ class _TurnState:
     ref: ModelRef | None = None
     # The final response of an ok turn, for the history entry.
     replay: Replay | None = None
+
+    def reset_attempt(self) -> None:
+        """Clear what one run attempt set, before the turn runs again."""
+        self.tool_calls = 0
+        self.invalid_result = False
+        self.collapse = None
+        self.history = None
+        self.replay = None
 
 
 class TurnRunner:
@@ -268,10 +277,32 @@ class TurnRunner:
 
         messages: list[ModelMessage] = []
         try:
-            with capture_run_messages() as messages:
-                result = await self._run(
-                    agent, turn, ctx=ctx, prompt=prompt, executor=executor, state=state
-                )
+            try:
+                with capture_run_messages() as messages:
+                    result = await self._run(
+                        agent,
+                        turn,
+                        ctx=ctx,
+                        prompt=prompt,
+                        executor=executor,
+                        state=state,
+                        replays=not view.replays_off,
+                    )
+            except (ProviderError, ModelAPIError) as err:
+                if not _retry_without_replays(state, messages, err):
+                    raise
+                await self._replays_off(agent, turn, view, state, err)
+                # A new capture: one capture keeps only its first run.
+                with capture_run_messages() as messages:
+                    result = await self._run(
+                        agent,
+                        turn,
+                        ctx=ctx,
+                        prompt=prompt,
+                        executor=executor,
+                        state=state,
+                        replays=False,
+                    )
         except asyncio.CancelledError:
             await asyncio.shield(
                 self._finish(
@@ -420,6 +451,52 @@ class TurnRunner:
         assert view.change is not None  # noqa: S101 - manual always starts one
         return view.change
 
+    async def _replays_off(
+        self,
+        agent: Agent,
+        turn: TurnInput,
+        view: EpochView,
+        state: _TurnState,
+        err: BaseException,
+    ) -> None:
+        """Turn off the carried reasoning of the epoch after a refusal.
+
+        The provider refused a request with replays before any tool call.
+        The turn runs again without replays, as before task-60. A main turn
+        also marks the epoch, so later turns send the text entries only and
+        the prompt changes once. A dry run and a fork only read the history,
+        so they do not mark it.
+        """
+        history = state.history
+        replays = history.replays if history is not None else 0
+        chars = history.replay_chars if history is not None else 0
+        marked = False
+        if view.epoch is not None and not (turn.dry_run or turn.fork):
+            marked = await self._history.turn_replays_off(agent.id, view.epoch)
+        _LOG.warning(
+            "agent %s: the provider refused a request with %d replays of "
+            "carried reasoning (%s); the turn runs again without them%s",
+            agent.id,
+            replays,
+            type(err).__name__,
+            ", and the epoch sends none from now on" if marked else "",
+        )
+        await self._history.add_compaction(
+            state.turn_id,
+            # Kind ``in_turn``: the database allows no new kind without a
+            # migration. ``strategy`` tells them apart.
+            "in_turn",
+            {
+                "strategy": "replay_off",
+                "replays": replays,
+                "replay_chars": chars,
+                "epoch": view.epoch,
+                "epoch_marked": marked,
+                "error": f"{type(err).__name__}: {err}"[:2000],
+            },
+        )
+        state.reset_attempt()
+
     async def _append(
         self, agent: Agent, turn_id: str, replay: Replay | None = None
     ) -> None:
@@ -454,6 +531,7 @@ class TurnRunner:
                 reasoning,
             ),
             reasoning_epoch_max_chars=bounds.reasoning_epoch_max_chars,
+            turn_epoch=record.epoch,
         )
         self._spawn(self._history.index_turn(record))
 
@@ -476,6 +554,7 @@ class TurnRunner:
         prompt: Prompt,
         executor: ToolExecutor,
         state: _TurnState,
+        replays: bool = True,
     ) -> Any:
         definition = agent.definition
         schema: Mapping[str, Any] | None = turn.result_schema
@@ -511,7 +590,7 @@ class TurnRunner:
             [Replay.from_json(r) for r in prompt.reasoning],
             ref,
             model,
-            enabled=definition.history.carries_reasoning,
+            enabled=replays and definition.history.carries_reasoning,
         )
         state.history, state.model, state.ref = history, model, ref
         early: list[AbstractCapability[None]] = []
@@ -748,6 +827,20 @@ class TurnRunner:
             messages = messages[len(state.history.messages) :]
         if status == "ok" and state.ref is not None and state.model is not None:
             state.replay = capture(messages, state.ref, state.model)
+        if state.history is not None and state.history.replays:
+            # The trace holds only the messages of this turn. This row tells
+            # what history came before them (task-60).
+            await self._history.add_compaction(
+                state.turn_id,
+                "in_turn",
+                {
+                    "strategy": "replay",
+                    "replays": state.history.replays,
+                    "replay_chars": state.history.replay_chars,
+                    "history_entries": state.history.entries,
+                    "tail_entries": len(state.history.tail),
+                },
+            )
         usage = _usage(messages, state.tool_calls)
         cleared = [
             part.tool_name
@@ -843,6 +936,25 @@ def _usage(messages: list[ModelMessage], tool_calls: int) -> TurnUsage:
         cache_write_tokens=sum(r.usage.cache_write_tokens for r in responses),
         output_tokens=sum(r.usage.output_tokens for r in responses),
     )
+
+
+def _retry_without_replays(
+    state: _TurnState, messages: Sequence[ModelMessage], err: BaseException
+) -> bool:
+    """True when a failed run attempt can run again without replays.
+
+    The attempt sent replays, the provider refused the request with a
+    client error that a replay can cause, and the attempt has no model
+    response and no tool call yet. A tool can change HA, so the runtime
+    never runs a turn again after a tool call.
+    """
+    history = state.history
+    if history is None or history.replays == 0 or state.tool_calls:
+        return False
+    own = messages[len(history.messages) :]
+    if any(isinstance(m, ModelResponse) for m in own):
+        return False
+    return refused_replay(err)
 
 
 def user_prompt(

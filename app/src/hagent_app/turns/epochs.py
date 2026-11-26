@@ -110,7 +110,8 @@ class EpochView:
     ``follow_ups`` holds the pending review of the epoch, if any: each turn
     asks the router for it until a review turn for the epoch finishes.
     ``reasoning`` holds the carried reasoning of each entry (task-60), in
-    the order of ``entries``: the JSON text, or None.
+    the order of ``entries``: the JSON text, or None. ``replays_off`` is
+    true when the epoch sends no carried reasoning (a provider refused it).
     """
 
     base: str
@@ -121,6 +122,7 @@ class EpochView:
     written: tuple[HistoryEntry, ...] = field(default=())
     follow_ups: tuple[FollowUp, ...] = ()
     reasoning: tuple[str | None, ...] = ()
+    replays_off: bool = False
 
 
 class EpochManager:
@@ -189,6 +191,7 @@ class EpochManager:
             written=tuple(written),
             follow_ups=pending_review(epoch),
             reasoning=tuple(e.reasoning for e in entries),
+            replays_off=epoch.replays_off,
         )
 
     async def _read_view(
@@ -203,13 +206,23 @@ class EpochManager:
         last = entries[-1].seq if entries else None
         if _changed_parts(current, parts):
             return EpochView(
-                parts.render(), tuple(texts), current.epoch, last, reasoning=reasoning
+                parts.render(),
+                tuple(texts),
+                current.epoch,
+                last,
+                reasoning=reasoning,
+                replays_off=current.replays_off,
             )
         lines = update_lines(current.state, parts, self._config.record_max_chars)
         if lines:
             texts.append(update_entry(lines, now_iso()))
         return EpochView(
-            current.base, tuple(texts), current.epoch, last, reasoning=reasoning
+            current.base,
+            tuple(texts),
+            current.epoch,
+            last,
+            reasoning=reasoning,
+            replays_off=current.replays_off,
         )
 
     async def _reasons(

@@ -1,8 +1,9 @@
-"""Migration 1370: the carried reasoning column of history entries (task-60).
+"""Migration 1370: the carried reasoning columns (task-60).
 
 The test builds a database at migration 1360 with history entries of each
 kind. Then it applies migration 1370 and checks that the rows stay, that
 the new column is NULL for each old row, and that a new row can set it.
+It also checks that each old epoch gets ``replays_off`` 0.
 """
 
 from __future__ import annotations
@@ -71,3 +72,29 @@ def test_old_rows_stay_and_get_no_reasoning(tmp_path: Path) -> None:
         " text, reasoning) VALUES (?, 9, 1, ?, 'turn', 'entry', '{}')",
         (A, NOW),
     )
+
+
+def test_old_epochs_send_replays(tmp_path: Path) -> None:
+    """``history_epochs.replays_off`` is 0 for each epoch before 1370."""
+    conn = _db_at_1360(tmp_path)
+    conn.execute(
+        "INSERT INTO agents (id, name, current_version, created_at, updated_at)"
+        " VALUES (?, 'Agent', 1, ?, ?)",
+        (A, NOW, NOW),
+    )
+    for epoch in (1, 2):
+        conn.execute(
+            "INSERT INTO history_epochs (agent_id, epoch, created_at, reasons,"
+            " agent_version, instructions_sha256, fingerprint, parts, base, state)"
+            " VALUES (?, ?, ?, '[\"first\"]', 1, 'x', 'y', '{}', 'base', '{}')",
+            (A, epoch, NOW),
+        )
+    migrate(conn, default_source())
+    flags = [
+        r[0]
+        for r in conn.execute(
+            "SELECT replays_off FROM history_epochs ORDER BY epoch"
+        ).fetchall()
+    ]
+    assert flags == [0, 0]
+    conn.execute("UPDATE history_epochs SET replays_off = 1 WHERE epoch = 2")

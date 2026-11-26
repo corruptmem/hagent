@@ -8,3 +8,9 @@
 -- existed before this migration. A new epoch never copies it.
 
 ALTER TABLE history_entries ADD COLUMN reasoning TEXT;
+
+-- An epoch with replays_off = 1 sends no replay. The runtime sets it when
+-- the provider refuses a request with replays (a client error that is not
+-- a rate limit or a key error). Later turns of the epoch then use the text
+-- entries only, so the prompt changes once.
+ALTER TABLE history_epochs ADD COLUMN replays_off INTEGER NOT NULL DEFAULT 0;

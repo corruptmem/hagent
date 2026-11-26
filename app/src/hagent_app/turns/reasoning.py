@@ -38,8 +38,13 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from typing import Any
 
+from pydantic_ai.exceptions import (
+    ModelAuthenticationError,
+    ModelHTTPError,
+    ModelQuotaExceededError,
+    ModelRateLimitError,
+)
 from pydantic_ai.messages import (
     BinaryContent,
     CachePoint,
@@ -57,6 +62,7 @@ from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.usage import RequestUsage
 
 from hagent_app.agents.definition import ModelRef
+from hagent_app.providers.errors import ProviderHTTPError
 
 type PromptPart = str | BinaryContent | CachePoint
 
@@ -91,7 +97,9 @@ class Replay:
             return cls(
                 provider=str(data["provider"]),
                 model=str(data["model"]),
-                messages=json.dumps(data["messages"], separators=(",", ":")),
+                messages=json.dumps(
+                    data["messages"], ensure_ascii=False, separators=(",", ":")
+                ),
             )
         except ValueError, KeyError, TypeError:
             return None
@@ -143,8 +151,11 @@ def capture(
     if not (signed and texts and only):
         return None
     # The usage belongs to the turn that made the response, not to a turn
-    # that replays it.
-    stored = replace(last, usage=RequestUsage())
+    # that replays it. The response-level provider details (finish reason,
+    # timestamp, cache diagnostics, input transformations) describe that
+    # request only. The request mapping of a replay does not read them, so
+    # they are not stored. The parts keep their own provider details.
+    stored = replace(last, usage=RequestUsage(), provider_details=None)
     text = ModelMessagesTypeAdapter.dump_json([stored]).decode()
     return Replay(provider=ref.provider, model=ref.model, messages=text)
 
@@ -155,13 +166,16 @@ class HistoryPrompt:
 
     ``messages`` goes to Pydantic AI as the message history. It is empty
     without a replay. ``tail`` holds the entries after the last replay, as
-    text parts of the user message of the turn.
+    text parts of the user message of the turn. ``replays`` and
+    ``replay_chars`` count the replays in ``messages`` and the characters
+    of their stored JSON. ``entries`` counts the entries in ``messages``.
     """
 
     messages: tuple[ModelMessage, ...]
     tail: tuple[str, ...]
     replays: int = 0
     replay_chars: int = 0
+    entries: int = 0
 
 
 def history_messages(
@@ -197,7 +211,9 @@ def history_messages(
         pending = []
         count += 1
         chars += len(item.messages)
-    return HistoryPrompt(tuple(messages), tuple(pending), count, chars)
+    return HistoryPrompt(
+        tuple(messages), tuple(pending), count, chars, len(entries) - len(pending)
+    )
 
 
 def first_request_parts(
@@ -219,6 +235,33 @@ def first_request_parts(
     return parts
 
 
-def strip_history(messages: list[ModelMessage], history: HistoryPrompt) -> list[Any]:
-    """The messages of the turn itself, without the replayed history."""
-    return messages[len(history.messages) :]
+# Client errors that a replay cannot cause: a key or permission error, a
+# rate limit and a timeout.
+_NOT_REPLAY_STATUS = frozenset({401, 403, 408, 429})
+_CLIENT_ERROR = range(400, 500)
+
+
+def refused_replay(err: BaseException) -> bool:
+    """True when ``err`` can be a provider refusal of a replayed item.
+
+    That is an HTTP client error (4xx) that is not a key, permission, quota,
+    rate limit or timeout error. Examples: a reasoning item that the
+    provider cannot verify (400), an item ID that it does not know (404),
+    or a request that is too large (400 or 413).
+    """
+    if isinstance(err, ProviderHTTPError):
+        status = err.status
+    elif isinstance(err, ModelHTTPError):
+        if isinstance(
+            err,
+            ModelRateLimitError | ModelQuotaExceededError | ModelAuthenticationError,
+        ):
+            return False
+        status = err.status_code
+    else:
+        return False
+    return (
+        status is not None
+        and status in _CLIENT_ERROR
+        and (status not in _NOT_REPLAY_STATUS)
+    )

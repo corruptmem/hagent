@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-26 00:28'
-updated_date: '2026-11-26 00:55'
+updated_date: '2026-11-26 01:33'
 labels:
   - turns
   - history
@@ -38,6 +38,8 @@ User decision (2026-11-26): carry the provider's encrypted reasoning from one tu
 4. Read path: EpochView carries the stored reasoning aligned with the entries. The runner replays it as a ModelResponse after its turn entry (message_history) only if provider+model match the current fallback, the profile supports it and the bounds are not 0. Without replay the request stays byte-identical. Replayed messages stay out of usage and messages_json.
 5. Definition setting history.reasoning_turn_max_chars and history.reasoning_epoch_max_chars (0 turns it off), with help text, form fields, fixture, api.md and design 13.1/9.8.
 6. Tests: wire test (reasoning item followed by its message, prefix stability across turns, model change fallback), bounds, new epoch drop, forks, dry runs, migration.
+
+Fix round 2 (review60): M1 refused replay: a turn whose replays get a provider 4xx (not 401, 403, 404, 429, quota) before any tool call retries once without replays; the epoch gets replays_off (amended migration 1370, history_epochs.replays_off); compaction row in_turn/replay_off with the error. M2 keep default on; compaction row in_turn/replay per turn (replays, replay_chars, history entries); OpenAI Responses subclass copies input_transformations into provider_details (_process_provider_details hook); ADR names the live models. L1 null the reasoning when the epoch changed during the turn. L2 marker row, remove strip_history. L3 mixed-epoch prefix test and byte-identity test against the old user_prompt. L4 help text. L5 drop response-level provider_details from the stored replay, document the double answer text. N7 same JSON dump settings.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
