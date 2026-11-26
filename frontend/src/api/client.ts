@@ -1,5 +1,6 @@
 import { appUrl } from "../base";
 import type {
+  ManagedOutput,
   CacheLifetimeTable,
   WorkspaceFilePart,
   WorkspaceFolder,
@@ -570,6 +571,16 @@ export const api = {
       "POST",
       `${rulesPath(agentId, ruleId)}/state`,
       { state },
+    ),
+  listManagedOutputs: (agentId: string) =>
+    request<{ items: ManagedOutput[] }>(
+      "GET",
+      `api/agents/${encodeURIComponent(agentId)}/outputs`,
+    ),
+  deleteManagedOutput: (agentId: string, key: string) =>
+    request<{ deleted: string }>(
+      "DELETE",
+      `api/agents/${encodeURIComponent(agentId)}/outputs/${encodeURIComponent(key)}`,
     ),
   deleteRule: (agentId: string, ruleId: string) =>
     request<{ deleted: string }>("DELETE", rulesPath(agentId, ruleId)),

@@ -66,12 +66,14 @@ const CONCURRENCY: readonly ConcurrencyMode[] = [
 type LimitPath =
   | "guardrails.max_chain_depth"
   | "guardrails.max_pipeline_changes_per_day"
-  | "guardrails.sub_agent_depth";
+  | "guardrails.sub_agent_depth"
+  | "guardrails.max_outputs";
 /** The bounds of each recursion limit of the guardrails (docs/api.md). */
 const LIMITS: readonly { path: LimitPath; min: number; max: number }[] = [
   { path: "guardrails.max_chain_depth", min: 1, max: 50 },
   { path: "guardrails.max_pipeline_changes_per_day", min: 0, max: 1000 },
   { path: "guardrails.sub_agent_depth", min: 0, max: 3 },
+  { path: "guardrails.max_outputs", min: 0, max: 500 },
 ];
 type RollbackPath =
   | "guardrails.rollback.window_seconds"

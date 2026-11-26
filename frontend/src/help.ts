@@ -91,6 +91,10 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Maximum pipeline changes per day",
     help: "The most pipeline versions that the agent itself makes in 24 hours, also with its manage tools on itself. hagent refuses a change past the limit, and the change does not happen. Changes by the user, by other agents with the manage tools and by automatic rollbacks do not count. 0 refuses every change by an agent. 0 to 1000.",
   },
+  "guardrails.max_outputs": {
+    label: "Maximum managed outputs",
+    help: "The most managed outputs that the agent defines itself. A managed output is an HA sensor or binary sensor under the device of the agent. The agent creates, changes and deletes it with its self tools, and sets its value. hagent refuses a new output past the limit. 0 refuses every new output. 0 to 500.",
+  },
   "guardrails.rollback.enabled": {
     label: "Roll back bad pipeline changes automatically",
     help: "On: after the agent changes its pipeline, hagent compares the invocations after the change with the invocations before it. When failures, cost or fallback invocations rise past the limits below, hagent makes the last good pipeline version current again and tells the fallback why in its next invocation. Only invocations that pass the handlers count: not chat, Assist, reviews, wake-ups, tests or dry runs. Changes by the user, and manage changes that a person approved, are never rolled back. Off: hagent never rolls back the pipeline.",
@@ -824,6 +828,10 @@ export const PIPELINE_TEXT = {
   scheduler: "Schedules and subscriptions",
   schedulerNote:
     "Schedules and subscriptions start invocations. They are live scheduler state, so they have no versions. See the Schedules tab.",
+  outputs: "Managed outputs",
+  outputsNote:
+    "The agent defines these HA entities itself, under its device, and sets their values. Only this agent writes them. Delete an output here: HA then removes its entity.",
+  noOutputs: "The agent has no managed outputs.",
   history: "Version history",
   noHistory: "No versions.",
   diffTitle: (to: string) => `Changes in version ${to}`,

@@ -673,3 +673,55 @@ describe("pipeline tab", () => {
     ).toBeInTheDocument();
   });
 });
+
+describe("managed outputs (task-64)", () => {
+  const OUTPUTS = `/api/agents/${AGENT_ID}/outputs`;
+  const output = {
+    id: "9".repeat(32),
+    agent_id: AGENT_ID,
+    key: "zone",
+    name: "Zone",
+    platform: "sensor",
+    spec: { key: "zone", name: "Zone", platform: "sensor" },
+    value: "home",
+    value_at: "2026-11-22T10:00:00+00:00",
+    last_confirmed: "2026-11-22T11:00:00+00:00",
+    unique_id: `${AGENT_ID}_output_zone`,
+    created_at: "2026-11-22T09:00:00+00:00",
+    updated_at: "2026-11-22T09:00:00+00:00",
+  };
+
+  it("lists the outputs and deletes one after a confirmation", async () => {
+    let items = [output];
+    const api = pipelineApi((call) => {
+      if (call.method === "GET" && call.path === OUTPUTS) {
+        return { status: 200, body: { items } };
+      }
+      if (call.method === "DELETE" && call.path === `${OUTPUTS}/zone`) {
+        items = [];
+        return { status: 200, body: { deleted: "zone" } };
+      }
+      return undefined;
+    });
+    renderApp(`/agents/${AGENT_ID}/pipeline`);
+    const table = await screen.findByRole("table", {
+      name: PIPELINE_TEXT.outputs,
+    });
+    const [row] = within(table).getAllByRole("row").slice(1);
+    expect(row).toHaveTextContent("zone");
+    expect(row).toHaveTextContent("home");
+    await userEvent.click(
+      within(row as HTMLElement).getByRole("button", { name: "Delete" }),
+    );
+    expect(api.calls.filter((c) => c.method === "DELETE")).toEqual([]);
+    await userEvent.click(
+      within(row as HTMLElement).getByRole("button", { name: "Delete zone" }),
+    );
+    expect(
+      await screen.findByText(PIPELINE_TEXT.noOutputs),
+    ).toBeInTheDocument();
+    expect(
+      api.calls.filter((c) => c.method === "DELETE").map((c) => c.path),
+    ).toEqual([`${OUTPUTS}/zone`]);
+  });
+});

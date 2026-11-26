@@ -79,6 +79,9 @@ export const keys = {
   // invocations events refresh it.
   pipeline: ["pipeline"] as const,
   agentPipeline: (agentId: string) => ["pipeline", agentId] as const,
+  // The managed outputs of an agent (task-64).
+  outputs: ["outputs"] as const,
+  agentOutputs: (agentId: string) => ["outputs", agentId] as const,
   pipelineStats: (agentId: string) => ["pipeline", agentId, "stats"] as const,
   approvals: ["approvals"] as const,
   approvalList: (status: string, agentId = "") =>
@@ -403,6 +406,13 @@ export const ruleCoverageQuery = (agentId: string, days = 7) =>
   queryOptions({
     queryKey: [...keys.agentRules(agentId), "coverage", days],
     queryFn: () => api.getRuleCoverage(agentId, days),
+  });
+
+/** The managed outputs of an agent, with their values (task-64). */
+export const managedOutputsQuery = (agentId: string) =>
+  queryOptions({
+    queryKey: keys.agentOutputs(agentId),
+    queryFn: () => api.listManagedOutputs(agentId),
   });
 
 export const pipelineQuery = (agentId: string) =>

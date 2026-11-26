@@ -26,7 +26,8 @@
         "max_cost_ratio": 2.0,
         "min_cost_increase_usd": 0.001,
         "max_new_cost_usd": 0.01
-      }
+      },
+      "max_outputs": 100
     },
     "inputs": {
       "entities": [],
