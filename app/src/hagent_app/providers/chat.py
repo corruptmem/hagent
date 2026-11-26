@@ -1,7 +1,9 @@
 """Chat model adapters (design section 16).
 
 Pydantic AI supplies the chat models: ``OpenAIResponsesModel`` for OpenAI
-and ``OpenRouterModel`` for OpenRouter (``OpenRouterChatModel`` in
+(``HagentResponsesModel`` here adds the ``input_transformations`` of each
+response to its provider details) and ``OpenRouterModel`` for OpenRouter
+(``OpenRouterChatModel`` in
 ``breakpoints.py`` moves the conversation cache breakpoint in a turn with
 collapsed tool results). ``build_chat_model`` creates one with
 the key from the ``KeySource``.
@@ -41,6 +43,7 @@ from typing import Any
 
 import httpx2
 from openai import AsyncOpenAI
+from openai.types import responses
 from pydantic_ai.messages import (
     CachePoint,
     ModelMessage,
@@ -70,6 +73,31 @@ from hagent_app.providers.prices import TokenUsage
 CHARS_PER_TOKEN = 3
 
 
+class HagentResponsesModel(OpenAIResponsesModel):
+    """``OpenAIResponsesModel`` that records the input transformations.
+
+    The Responses API lists in ``input_transformations`` each reasoning item
+    of the input that the model did not see, with the reason (for example
+    ``prefix_mismatch`` or ``model_mismatch``). Pydantic AI does not map the
+    field for OpenAI. This model copies it into the provider details of the
+    response, so the trace shows if the carried reasoning of earlier turns
+    (task-60) reached the model. An empty list means that no item was
+    removed. The override uses the ``_process_provider_details`` hook,
+    which Pydantic AI calls for plain and for streamed responses.
+    """
+
+    def _process_provider_details(
+        self, response: responses.Response
+    ) -> dict[str, Any] | None:
+        details = dict(super()._process_provider_details(response) or {})
+        items = response.input_transformations
+        if items is not None:
+            details["input_transformations"] = [
+                item.model_dump(mode="json") for item in items
+            ]
+        return details or None
+
+
 def build_chat_model(  # noqa: PLR0913
     provider: Provider,
     model: str,
@@ -89,7 +117,7 @@ def build_chat_model(  # noqa: PLR0913
         raise MissingKeyError(msg)
     base_url = config.base_url(provider)
     if provider == "openai":
-        return OpenAIResponsesModel(
+        return HagentResponsesModel(
             model,
             provider=OpenAIProvider(
                 openai_client=AsyncOpenAI(

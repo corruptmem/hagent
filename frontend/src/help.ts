@@ -275,6 +275,14 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Collapse with unverified cache forms",
     help: "The app skips the collapse when the chat model uses a provider prompt cache form that is not verified with it: OpenAI GPT-5.6 and later (direct or through OpenRouter), and OpenRouter routes that keep the cache breakpoint on the newest result (Gemini). There, the collapse could make the cache write the whole turn again on each request. On: collapse there too. Use it only for a live check of the cache reads and writes in the provider calls of the trace.",
   },
+  "history.reasoning_turn_max_chars": {
+    label: "Carried reasoning per turn (characters)",
+    help: "After a turn, the history can keep the final answer of the model with its encrypted reasoning. Later turns of the same history epoch get it again after the entry of that turn, so the model can see why it decided. Only the same provider and model get it, and only a direct OpenAI model that supports reasoning from earlier turns (reasoning.context). A turn with a structured result keeps no reasoning. A turn whose stored answer has more characters than this keeps no reasoning. The count is characters of encrypted text, not tokens. A change of a non-zero value applies to new turns only. 0 also stops the replays that are already stored. If the provider refuses the carried reasoning, the turn runs again without it, and the rest of the epoch sends none. 0 to 1,000,000.",
+  },
+  "history.reasoning_epoch_max_chars": {
+    label: "Carried reasoning per epoch (characters)",
+    help: "When the stored reasoning of the current history epoch reaches this many characters, later turns of the epoch keep no reasoning. Stored reasoning stays in each prompt until the epoch ends, so the provider prompt cache keeps working. Each model request of a turn sends it again, mostly from the cache. A new epoch drops all of it. A change of a non-zero value applies to new turns only. 0 also stops the replays that are already stored. 0 to 10,000,000.",
+  },
   "tools.ha.level": {
     label: "Home Assistant access",
     help: "none: no HA tools. The agent sees only its inputs, and can set its outputs. read: read the states, history and statistics of the entities in the scope, find entities by description, and call a short list of data-only services (for example weather.get_forecasts) on them. control: read, and call services on the entities in the scope. admin: full access to all of HA, also changes to automations, scripts, helpers, scenes and dashboards. admin has no scope, because an automation runs with full rights. A change starts a new history epoch.",

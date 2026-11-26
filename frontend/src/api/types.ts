@@ -178,6 +178,11 @@ export interface AgentDefinition {
   /** min_interval_seconds null: no wake-up. note null: the inherited text. */
   wake_up: { min_interval_seconds: number | null; note: string | null };
   summary: { instructions: string | null };
+  /** The bounds of the carried reasoning (task-60). 0 turns it off. */
+  history: {
+    reasoning_turn_max_chars: number;
+    reasoning_epoch_max_chars: number;
+  };
   /** quota_mb null: the workspace_quota_mb setting. */
   workspace: { quota_mb: number | null; eviction: WorkspaceEviction };
   /** threshold_chars null: the tool_result_threshold_chars setting. */

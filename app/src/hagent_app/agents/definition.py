@@ -722,6 +722,35 @@ class Summary(_Model):
     instructions: PromptText | None = None
 
 
+class History(_Model):
+    """The carried reasoning of the agent history (design section 13.1).
+
+    After a turn, the history can keep the final model response of the
+    turn with the encrypted reasoning of the provider. Later turns of the
+    same epoch get it again after the turn entry, when the fallback model
+    is the same. The bounds count the characters of the stored response
+    JSON, which holds the encrypted reasoning. Characters are not tokens.
+
+    - ``reasoning_turn_max_chars``: a turn whose response is larger keeps
+      no reasoning. 0 turns the carried reasoning off.
+    - ``reasoning_epoch_max_chars``: when the stored reasoning of the epoch
+      reaches this size, later turns of the epoch keep none. 0 turns the
+      carried reasoning off.
+
+    The runtime checks both bounds only when it writes. A stored response
+    stays in the prompt until the epoch ends, so the provider prompt cache
+    keeps working.
+    """
+
+    reasoning_turn_max_chars: int = Field(default=20_000, ge=0, le=1_000_000)
+    reasoning_epoch_max_chars: int = Field(default=100_000, ge=0, le=10_000_000)
+
+    @property
+    def carries_reasoning(self) -> bool:
+        """True when neither bound is 0."""
+        return self.reasoning_turn_max_chars > 0 and self.reasoning_epoch_max_chars > 0
+
+
 Name = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)
 ]
@@ -755,6 +784,7 @@ class AgentDefinition(_Model):
     scheduling: Scheduling = Scheduling()
     wake_up: WakeUp = WakeUp()
     summary: Summary = Summary()
+    history: History = History()
     workspace: WorkspaceConfig = WorkspaceConfig()
     tool_results: ToolResults = ToolResults()
     sandbox: SandboxLimits = SandboxLimits()
