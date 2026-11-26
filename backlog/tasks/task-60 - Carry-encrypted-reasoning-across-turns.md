@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-26 00:28'
-updated_date: '2026-11-26 00:51'
+updated_date: '2026-11-26 00:55'
 labels:
   - turns
   - history
@@ -48,6 +48,8 @@ Design: migration 1370 adds history_entries.reasoning. An ok main turn whose fin
 Decisions: structured results (output tool call) store no replay; OpenRouter routes with OpenAI profile flags also replay (Pydantic AI maps them); built-ins used are listed in the ADR (lead rule of 2026-11-26).
 
 Validation: mise run check passed after git merge impl2 (2534 passed, 5 skipped; ruff, mypy strict, integration checks, frontend npm run check). Evidence per AC: AC1 test_reasoning_carry (later turns get the replay; model change, unsupported profile, missing signature, structured result, failed turn fall back) and test_reasoning_wire (reasoning item with encrypted_content followed by its message item; other model and gpt-5-mini send text entries). AC2 test_replay_keeps_the_prompt_prefix and test_next_turn_repeats_the_items_of_the_turn_before (OpenAI request bodies). AC3 bound tests, zero bound, new epoch drop with summary, fork snapshot test. AC4 only TurnRunner calls epochs.prepare and user_prompt (grep); full suite unchanged; dry-run test reads replays and writes none. AC5 ADR 2026-11-26 spike section and measurement plan. AC6 design 13.1 and 9.8, api.md definition rows, ADR; tests use FunctionModel and the fake provider. Migration test test_migration_1370.
+
+Review follow-up: OpenRouter models never replay (their reasoning-details form is not verified; test_openrouter_route_never_replays). ADR now states that the default bounds are not validated (no live data read) and gives a size query on turns.messages that a test runs. AC1 exception: turns with a structured result and AI Tasks with a result schema end with the output-tool call, so they store no replay; the AC names only model, provider and signature fallbacks. Proposed follow-ups (not created): (1) replay the output call with its tool return, or use native output; (2) capture OpenAI input_transformations in provider_details to see rendered or removed items; (3) automatic fallback to text entries when the provider refuses a replay; (4) verify and turn on the OpenRouter replay form. The trace of a turn now holds only its own messages (entries before the last replay are message history). A stray file outside the worktree was created by mistake and deleted at once.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
