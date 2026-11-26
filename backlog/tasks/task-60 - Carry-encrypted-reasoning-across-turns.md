@@ -1,11 +1,11 @@
 ---
 id: TASK-60
 title: Carry encrypted reasoning across turns
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-26 00:28'
-updated_date: '2026-11-26 01:58'
+updated_date: '2026-11-26 02:05'
 labels:
   - turns
   - history
@@ -74,6 +74,8 @@ Fix round 3 (review60b, L6 to L8, N8, N9):
 - N8: both new tests above cover the no-loop property and the fork refusal.
 - N9: a local database that ran the first version of migration 1370 has no history_epochs.replays_off column, and _epoch then raises IndexError. No such database is in the worktree, and no release has the migration. Delete any local test database made from task-60 before 2026-11-26 round 2. No code change.
 Validation: git merge impl2, then mise run check exit 0 (2559 passed, 5 skipped; integration 43 + 10; frontend 396).
+
+Lead: two review rounds (first: 2 medium, 5 low; re-review: 3 low, 2 nits) fixed and verified; merged (d02b884); full check (2559 Python, 53 integration, 396 frontend), smoke test, and the upgrade test of migration 1370 on a copy of the live database (rows kept, integrity ok, 0 FK violations, idempotent) passed. Size check on live data: final responses average 7.2k chars, so the defaults keep about 14 turns of reasoning per epoch. Released in 0.4.8 on 2026-11-26. AC1 exception (structured results) tracked in TASK-63.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
