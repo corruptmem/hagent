@@ -344,7 +344,12 @@ def _check_limits(
 ) -> list[dict[str, Any]]:
     errors: list[dict[str, Any]] = []
     own, top = child.guardrails, parent.guardrails
-    for key in ("max_chain_depth", "max_model_calls", "max_pipeline_changes_per_day"):
+    for key in (
+        "max_chain_depth",
+        "max_model_calls",
+        "max_pipeline_changes_per_day",
+        "max_outputs",
+    ):
         errors += _not_above(
             ["guardrails", key], getattr(own, key), getattr(top, key), name
         )

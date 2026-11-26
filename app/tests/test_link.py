@@ -38,6 +38,7 @@ from hagent_app.link import (
     post_discovery,
     secret_matches,
 )
+from hagent_app.outputs import OutputsComponent
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.turns import Attachment, TurnInput, TurnResult
 from hagent_app.turns.models import TurnRecord
@@ -101,6 +102,7 @@ class Env:
     http: HttpServer
     session: aiohttp.ClientSession
     costs: dict[str, tuple[Decimal, Decimal]]
+    outputs: OutputsComponent
 
     @property
     def base(self) -> str:
@@ -136,15 +138,26 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
 
         guard = IngressGuard(exempt_paths=LinkComponent.exempt_paths)
         http.add_middleware(guard.middleware)
-        link = LinkComponent(events, router, cost=cost)
+        outputs = OutputsComponent(events)
+        link = LinkComponent(events, router, cost=cost, outputs=outputs)
         http.add_routes(link.routes())
-        components: list[Component] = [guard, router, link, http]
+        components: list[Component] = [guard, outputs, router, link, http]
         for component in components:
             await component.start(ctx)
         try:
             async with aiohttp.ClientSession() as session:
                 yield Env(
-                    h, ctx, events, agents, turns, router, link, http, session, costs
+                    h,
+                    ctx,
+                    events,
+                    agents,
+                    turns,
+                    router,
+                    link,
+                    http,
+                    session,
+                    costs,
+                    outputs,
                 )
         finally:
             _BACKLOG.clear()
@@ -698,6 +711,11 @@ async def test_app_messages_match_the_shared_fixture(env: Env) -> None:
     hello = await receive_type(ws, "hello")
     assert set(hello) == set(fixture["hello"])
     assert set(hello["agents"][0]) == set(fixture["hello"]["agents"][0])
+    assert hello["agents"][0]["outputs"] == []
+    await env.outputs.create(agent.id, "output", ROOM_SPEC)
+    snap = await receive_type(ws, "agent")
+    [output] = snap["agent"]["outputs"]
+    assert set(output) == set(fixture["agent"]["agent"]["outputs"][0])
     resp = await command(ws, 1, "invoke", agent_id=agent.id, text="ok")
     assert set(resp) == set(fixture["invoke_response"])
     assert set(resp["data"]) == set(fixture["invoke_response"]["data"])
@@ -843,3 +861,56 @@ async def test_assist_is_refused_for_an_agent_without_assist(env: Env) -> None:
     assert resp["data"]["error"]["code"] == "assist_off"
     assert env.turns.calls == []
     await ws.close()
+
+
+# ------------------------------------------- managed outputs (task-64)
+
+ROOM_SPEC = {"key": "room", "name": "Room", "platform": "sensor"}
+
+
+async def test_hello_keeps_protocol_1_and_adds_revision_2(env: Env) -> None:
+    """An integration of revision 1 checks ``protocol == 1`` only, and
+    ignores the new fields: it still connects."""
+    agent = await env.agent(name="Heating")
+    await env.outputs.create(agent.id, "output", ROOM_SPEC)
+    ws = await env.connect()
+    hello = await receive_type(ws, "hello")
+    assert (hello["protocol"], hello["revision"]) == (1, 2)
+    [snapshot] = hello["agents"]
+    [output] = snapshot["outputs"]
+    assert (output["key"], output["platform"], output["value"]) == (
+        "room",
+        "sensor",
+        None,
+    )
+    # The old commands still work on the same link.
+    resp = await command(ws, 1, "ping")
+    assert resp["success"] is True
+
+
+async def test_an_output_change_sends_the_agent_snapshot(env: Env) -> None:
+    agent = await env.agent(name="Heating")
+    other = await env.agent(name="Other")
+    await env.outputs.create(agent.id, "output", ROOM_SPEC)
+    await env.outputs.create(other.id, "output", ROOM_SPEC)
+    ws = await env.connect()
+    await receive_type(ws, "hello")
+    await env.outputs.set_values(agent.id, {"room": "Hall"}, context_id="ctx-1")
+    snap = await receive_type(ws, "agent")
+    assert snap["agent"]["id"] == agent.id
+    [output] = snap["agent"]["outputs"]
+    assert (output["value"], output["context_id"]) == ("Hall", "ctx-1")
+    # The write of one agent sends no snapshot of the other agent.
+    await env.outputs.set_values(agent.id, {"room": "Lounge"}, context_id="ctx-2")
+    snap = await receive_type(ws, "agent")
+    assert snap["agent"]["id"] == agent.id
+    assert snap["agent"]["outputs"][0]["value"] == "Lounge"
+    [other_out] = await env.outputs.link_outputs(other.id)
+    assert other_out["value"] is None
+    # A delete sends the snapshot without the output.
+    [row] = await env.outputs.list_items(agent.id, "output")
+    await env.outputs.delete(agent.id, "output", row["id"])
+    snap = await receive_type(ws, "agent")
+    while snap["agent"]["outputs"]:
+        snap = await receive_type(ws, "agent")
+    assert snap["agent"]["id"] == agent.id

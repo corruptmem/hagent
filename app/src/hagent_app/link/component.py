@@ -27,7 +27,7 @@ import sqlite3
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 import aiohttp
 from aiohttp import WSMsgType, web
@@ -43,6 +43,7 @@ from hagent_app.link.protocol import (
     LINK_PATH,
     MAX_MESSAGE_BYTES,
     NOT_FOUND,
+    PROTOCOL_REVISION,
     PROTOCOL_VERSION,
     STATUS_BUDGET,
     STATUS_ERROR,
@@ -75,6 +76,14 @@ DISCOVERY_SERVICE = "hagent"
 SEND_QUEUE_SIZE = 1024
 
 type CostSource = Callable[[str], Awaitable[tuple[Decimal, Decimal]]]
+
+
+class OutputSource(Protocol):
+    """The managed outputs of an agent for its snapshot (task-64)."""
+
+    async def link_outputs(self, agent_id: str) -> list[dict[str, Any]]:
+        """The outputs with their values, in the link form."""
+        ...
 
 
 class _Connection:
@@ -117,10 +126,13 @@ class LinkComponent:
         router: RouterComponent,
         *,
         cost: CostSource | None = None,
+        outputs: OutputSource | None = None,
     ) -> None:
         self._events = events
         self._router = router
         self._cost = cost
+        # The managed outputs of each agent (task-64): ``OutputsComponent``.
+        self._outputs = outputs
         self._ctx: AppContext | None = None
         self._config = LinkConfig()
         self._secret = ""
@@ -205,6 +217,7 @@ class LinkComponent:
                 "path": LINK_PATH,
                 "secret": self._secret,
                 "protocol": PROTOCOL_VERSION,
+                "revision": PROTOCOL_REVISION,
                 "connections": len(self._connections),
             }
         )
@@ -386,6 +399,7 @@ class LinkComponent:
         return {
             "type": "hello",
             "protocol": PROTOCOL_VERSION,
+            "revision": PROTOCOL_REVISION,
             "installation_id": self._ctx.installation_id,
             "agents": [await self._snapshot(a) for a in agents],
         }
@@ -414,12 +428,19 @@ class LinkComponent:
             status = STATUS_ERROR
         else:
             status = STATUS_IDLE
+        outputs: list[dict[str, Any]] = []
+        if self._outputs is not None:
+            try:
+                outputs = await self._outputs.link_outputs(agent.id)
+            except Exception:
+                _LOG.warning("no output data for agent %s", agent.id, exc_info=True)
         return agent_snapshot(
             agent,
             status=status,
             running=running,
             cost_today_usd=None if cost is None else float(cost),
             last_result=last,
+            outputs=outputs,
         )
 
     async def _load_last(self, agent_id: str) -> dict[str, Any] | None:
@@ -453,7 +474,8 @@ class LinkComponent:
         self._wake.set()
 
     def _on_change(self, event: ChangeEvent) -> None:
-        if event.topic == "agents":
+        # ``outputs`` (task-64): a managed output of the agent changed.
+        if event.topic in {"agents", "outputs"}:
             self._mark(event.id)
 
     def _on_activity(self, agent_id: str, _running: int) -> None:

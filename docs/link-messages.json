@@ -1,8 +1,9 @@
 {
-  "_comment": "Example messages of the integration link, protocol 1 (see docs/link.md). The app tests check that the app sends messages with these keys. The integration tests replay them from a fake app. IDs and values are placeholders.",
+  "_comment": "Example messages of the integration link, protocol 1, revision 2 (see docs/link.md). The app tests check that the app sends messages with these keys. The integration tests replay them from a fake app. IDs and values are placeholders.",
   "hello": {
     "type": "hello",
     "protocol": 1,
+    "revision": 2,
     "installation_id": "installation-1",
     "agents": [
       {
@@ -22,7 +23,22 @@
           "path": "agent_turn",
           "result": "The rooms are warm.",
           "finished_at": "2026-01-01T08:00:00+00:00"
-        }
+        },
+        "outputs": [
+          {
+            "key": "room",
+            "name": "Room",
+            "platform": "sensor",
+            "unit": null,
+            "device_class": null,
+            "state_class": null,
+            "options": null,
+            "icon": "mdi:map-marker",
+            "value": "Hall",
+            "value_at": "2026-01-01T08:04:00+00:00",
+            "context_id": "01JABCDEFGHJKMNPQRSTVWXYZ0"
+          }
+        ]
       }
     ]
   },
@@ -45,16 +61,49 @@
         "path": "agent_turn",
         "result": "ok",
         "finished_at": "2026-01-01T08:05:00+00:00"
-      }
+      },
+      "outputs": [
+        {
+          "key": "room",
+          "name": "Room",
+          "platform": "sensor",
+          "unit": null,
+          "device_class": null,
+          "state_class": null,
+          "options": null,
+          "icon": "mdi:map-marker",
+          "value": "Lounge",
+          "value_at": "2026-01-01T08:04:00+00:00",
+          "context_id": "01JABCDEFGHJKMNPQRSTVWXYZ0"
+        },
+        {
+          "key": "home",
+          "name": "Someone home",
+          "platform": "binary_sensor",
+          "unit": null,
+          "device_class": "occupancy",
+          "state_class": null,
+          "options": null,
+          "icon": null,
+          "value": true,
+          "value_at": "2026-01-01T08:05:00+00:00",
+          "context_id": "01JABCDEFGHJKMNPQRSTVWXYZ1"
+        }
+      ]
     }
   },
-  "agent_removed": {"type": "agent_removed", "agent_id": "agent-1"},
+  "agent_removed": {
+    "type": "agent_removed",
+    "agent_id": "agent-1"
+  },
   "invoke": {
     "type": "invoke",
     "id": 1,
     "agent_id": "agent-1",
     "source": "invoke",
-    "data": {"reason": "test"},
+    "data": {
+      "reason": "test"
+    },
     "wait": true,
     "timeout": 30,
     "on_timeout": "continue"
@@ -76,7 +125,10 @@
     "type": "response",
     "id": 2,
     "success": false,
-    "error": {"code": "invalid_message", "message": "'timeout' must be a number from 0 to 3600"}
+    "error": {
+      "code": "invalid_message",
+      "message": "'timeout' must be a number from 0 to 3600"
+    }
   },
   "result": {
     "type": "result",

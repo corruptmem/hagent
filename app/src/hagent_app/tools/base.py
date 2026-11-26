@@ -35,6 +35,7 @@ if TYPE_CHECKING:
         HistoryStore,
         KnowledgeStore,
         ModelCaller,
+        OutputAccess,
         PeerAccess,
         PipelineStore,
         SkillAccess,
@@ -159,6 +160,8 @@ class ToolEnv:
     ``tools/peer_tools.py`` uses it (a test checks the source), and it sends
     only the messages that both cores allow. ``forks`` starts the forks
     of the ``self.fork`` tool (task-58), always for the invocation agent.
+    ``outputs`` stores the values of ``output.set`` (task-64), always for
+    the invocation agent.
     """
 
     ha: HAClient
@@ -179,6 +182,7 @@ class ToolEnv:
     sub_agents: SubAgentAccess | None = None
     peers: PeerAccess | None = None
     forks: ForkAccess | None = None
+    outputs: OutputAccess | None = None
 
 
 @dataclass(frozen=True, slots=True)

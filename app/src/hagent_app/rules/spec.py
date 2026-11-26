@@ -20,7 +20,8 @@ Spec parts:
   handler type has the same versions, states, backtests and shadow runs.
 - ``result``: a template that builds the final result. It can render
   ``decline``. Without it, the result is the action output.
-- ``writes``: service calls on output entities, with data templates.
+- ``writes``: service calls on output entities, with data templates, and
+  values of managed outputs (``output`` and a ``value`` template, task-64).
 - ``cache``: the rule result cache.
 - ``agreement`` and ``trial``: for backtests and trials (``hagent_app.backtest``).
 """
@@ -393,6 +394,21 @@ class WriteSpec(_Spec):
     )
 
 
+class OutputWriteSpec(_Spec):
+    """One value of a managed output of the agent (task-64).
+
+    ``output`` is the key of one of the agent's own outputs. ``value`` is a
+    template. It receives ``result`` and the other variables, and its
+    rendered value goes through ``output.set``, with the same checks.
+    """
+
+    output: Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,47}$")]
+    value: Template
+
+
+type AnyWrite = WriteSpec | OutputWriteSpec
+
+
 class CacheSpec(_Spec):
     """The rule result cache (design section 10.1).
 
@@ -423,7 +439,7 @@ class RuleSpec(_Spec):
     )
     action: Action
     result: Template | None = None
-    writes: Annotated[list[WriteSpec], Field(max_length=MAX_WRITES)] = Field(
+    writes: Annotated[list[AnyWrite], Field(max_length=MAX_WRITES)] = Field(
         default_factory=list
     )
     cache: CacheSpec | None = None
@@ -467,6 +483,9 @@ class RuleSpec(_Spec):
         if self.result is not None:
             found.append(("result", self.result))
         for i, write in enumerate(self.writes):
+            if isinstance(write, OutputWriteSpec):
+                found.append((f"writes.{i}.value", write.value))
+                continue
             found += [(f"writes.{i}.data.{k}", v) for k, v in write.data.items()]
         if self.agreement is not None:
             found.append(("agreement", self.agreement))

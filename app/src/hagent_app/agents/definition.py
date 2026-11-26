@@ -41,6 +41,8 @@ _CRON_FIELD = re.compile(r"^[0-9*/,-]+$")
 _SKILL_NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 _AGENT_ID = re.compile(r"^[a-f0-9]{32}$")
 
+# Tool name prefixes that are not a group: the group of their tools.
+TOOL_NAMESPACES = {"output": "self"}
 TOOL_GROUPS = (
     "self",
     "knowledge",
@@ -693,6 +695,8 @@ class Guardrails(_Model):
       the agent cannot create sub-agents. A depth of 1 or more needs
       ``budget.daily_usd``.
     - ``rollback``: the limits of the automatic pipeline rollback.
+    - ``max_outputs``: the most managed outputs that the agent defines with
+      the ``self`` tools (task-64).
 
     The app enforces the limits outside the agent (task-51.4,
     ``guardrails/``). Task-51.5 enforces ``sub_agent_depth``.
@@ -706,6 +710,7 @@ class Guardrails(_Model):
     max_pipeline_changes_per_day: int = Field(default=50, ge=0, le=1000)
     sub_agent_depth: int = Field(default=0, ge=0, le=3)
     rollback: RollbackLimits = RollbackLimits()
+    max_outputs: int = Field(default=100, ge=0, le=500)
 
     def allows(self, provider: str, model: str) -> bool:
         """True if the allowlist names the model."""
@@ -782,7 +787,8 @@ class AgentDefinition(_Model):
         for ref in self.approval.tools:
             match = _TOOL_REF.fullmatch(ref)
             assert match is not None  # noqa: S101 - checked by ToolRef
-            group = match["group"]
+            # output.set (task-64) belongs to the self group.
+            group = TOOL_NAMESPACES.get(match["group"], match["group"])
             if group not in TOOL_GROUPS:
                 msg = f"approval: unknown tool group {group!r}"
                 raise ValueError(msg)

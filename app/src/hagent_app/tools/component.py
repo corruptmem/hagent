@@ -26,6 +26,7 @@ from hagent_app.tools.stores import (
     HistoryStore,
     KnowledgeStore,
     ModelCaller,
+    OutputAccess,
     PeerAccess,
     PipelineStore,
     SkillAccess,
@@ -80,6 +81,8 @@ class ToolsComponent:
         self.peers: PeerAccess | None = None
         # The forks of ``self.fork`` (task-58): the router.
         self.forks: ForkAccess | None = None
+        # The managed outputs of ``output.set`` (task-64).
+        self.outputs: OutputAccess | None = None
         self.registry: HARegistry | None = None
         # The narrow view of the registry for other components.
         self.registry_handle = RegistryHandle()
@@ -126,6 +129,7 @@ class ToolsComponent:
             sub_agents=self.sub_agents,
             peers=self.peers,
             forks=self.forks,
+            outputs=self.outputs,
         )
         self._executor = ToolExecutor(env, self.audit, approval=self.approval)
         await self.registry.start()

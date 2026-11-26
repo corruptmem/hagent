@@ -83,6 +83,7 @@ from hagent_app.rules.spec import (
     HandlerType,
     Include,
     ModelAction,
+    OutputWriteSpec,
     PythonAction,
     RuleSpec,
     ScoreSpec,
@@ -654,22 +655,37 @@ class RuleEngine:
         engine, ctx, executor = run.engine, run.ctx, run.executor
         written: list[str] = []
         for write in spec.writes:
+            target = (
+                f"output {write.output}"
+                if isinstance(write, OutputWriteSpec)
+                else write.entity_id
+            )
             try:
-                data = {
-                    k: _json_value(await engine.render_value(v, variables))
-                    for k, v in write.data.items()
-                }
-                domain, service = write.service.split(".", 1)
-                outcome = await executor.execute(
-                    ctx,
-                    "ha.call_service",
-                    {
-                        "domain": domain,
-                        "service": service,
-                        "target": {"entity_id": [write.entity_id]},
-                        "data": data,
-                    },
-                )
+                if isinstance(write, OutputWriteSpec):
+                    # A managed output (task-64): the same tool and checks
+                    # as an output.set call of the agent.
+                    value = _json_value(
+                        await engine.render_value(write.value, variables)
+                    )
+                    outcome = await executor.execute(
+                        ctx, "output.set", {"values": {write.output: value}}
+                    )
+                else:
+                    data = {
+                        k: _json_value(await engine.render_value(v, variables))
+                        for k, v in write.data.items()
+                    }
+                    domain, service = write.service.split(".", 1)
+                    outcome = await executor.execute(
+                        ctx,
+                        "ha.call_service",
+                        {
+                            "domain": domain,
+                            "service": service,
+                            "target": {"entity_id": [write.entity_id]},
+                            "data": data,
+                        },
+                    )
             except asyncio.CancelledError:
                 raise
             except Exception as err:
@@ -677,13 +693,11 @@ class RuleEngine:
                     raise
                 raise PartialWriteError(written, internal_error(err)) from err
             if not outcome.ok:
-                msg = (
-                    f"write to {write.entity_id}: {outcome.error_code}: {outcome.error}"
-                )
+                msg = f"write to {target}: {outcome.error_code}: {outcome.error}"
                 if written:
                     raise PartialWriteError(written, msg)
                 raise RuleFailure(msg)
-            written.append(write.entity_id)
+            written.append(target)
 
     async def _action(
         self, spec: RuleSpec, run: _Run, variables: dict[str, Any]

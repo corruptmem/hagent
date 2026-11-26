@@ -1,4 +1,4 @@
-"""Messages of the integration link, version 1. See ``docs/link.md``.
+"""Messages of the integration link, version 1, revision 2. See ``docs/link.md``.
 
 Each message is one JSON object in one WebSocket text frame. ``type`` names
 the message. A command from the integration has an integer ``id``. The app
@@ -19,7 +19,11 @@ from hagent_app.agents import Agent
 from hagent_app.router.models import InvocationRequest, InvocationResult
 from hagent_app.turns.models import Attachment
 
+# An integration closes the link when ``protocol`` is not the number that it
+# knows. A change that an old integration can ignore therefore raises the
+# revision only (task-64: revision 2 adds the managed outputs).
 PROTOCOL_VERSION = 1
+PROTOCOL_REVISION = 2
 LINK_PATH = "/api/link/ws"
 # Attachments travel as base64 inside an invoke command. The app accepts
 # 8 MiB of attachments (``ATTACHMENT_MAX_BYTES``), which is 11 MiB as base64.
@@ -190,15 +194,20 @@ def last_result_data(result: InvocationResult, finished_at: str) -> dict[str, An
     return data
 
 
-def agent_snapshot(
+def agent_snapshot(  # noqa: PLR0913
     agent: Agent,
     *,
     status: str,
     running: int,
     cost_today_usd: float | None,
     last_result: Mapping[str, Any] | None,
+    outputs: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """The ``agent`` object of the ``hello`` and ``agent`` messages."""
+    """The ``agent`` object of the ``hello`` and ``agent`` messages.
+
+    ``outputs`` is the complete list of the managed outputs of the agent,
+    with their values (revision 2, task-64).
+    """
     definition = agent.definition
     return {
         "id": agent.id,
@@ -212,4 +221,5 @@ def agent_snapshot(
         "running": running,
         "cost_today_usd": cost_today_usd,
         "last_result": None if last_result is None else dict(last_result),
+        "outputs": list(outputs or ()),
     }
