@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-26 00:28'
-updated_date: '2026-11-26 01:47'
+updated_date: '2026-11-26 01:58'
 labels:
   - turns
   - history
@@ -39,7 +39,7 @@ User decision (2026-11-26): carry the provider's encrypted reasoning from one tu
 5. Definition setting history.reasoning_turn_max_chars and history.reasoning_epoch_max_chars (0 turns it off), with help text, form fields, fixture, api.md and design 13.1/9.8.
 6. Tests: wire test (reasoning item followed by its message, prefix stability across turns, model change fallback), bounds, new epoch drop, forks, dry runs, migration.
 
-Fix round 2 (review60): M1 refused replay: a turn whose replays get a provider 4xx (not 401, 403, 404, 429, quota) before any tool call retries once without replays; the epoch gets replays_off (amended migration 1370, history_epochs.replays_off); compaction row in_turn/replay_off with the error. M2 keep default on; compaction row in_turn/replay per turn (replays, replay_chars, history entries); OpenAI Responses subclass copies input_transformations into provider_details (_process_provider_details hook); ADR names the live models. L1 null the reasoning when the epoch changed during the turn. L2 marker row, remove strip_history. L3 mixed-epoch prefix test and byte-identity test against the old user_prompt. L4 help text. L5 drop response-level provider_details from the stored replay, document the double answer text. N7 same JSON dump settings.
+Fix round 2 (review60): M1 refused replay: a turn whose replays get a provider 4xx (not 401, 403, 408, 429, quota or key error; 404 counts) before any tool call retries once without replays; the epoch gets replays_off (amended migration 1370, history_epochs.replays_off); compaction row in_turn/replay_off with the error. M2 keep default on; compaction row in_turn/replay per turn (replays, replay_chars, history entries); OpenAI Responses subclass copies input_transformations into provider_details (_process_provider_details hook); ADR names the live models. L1 null the reasoning when the epoch changed during the turn. L2 marker row, remove strip_history. L3 mixed-epoch prefix test and byte-identity test against the old user_prompt. L4 help text. L5 drop response-level provider_details from the stored replay, document the double answer text. N7 same JSON dump settings.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -66,6 +66,14 @@ Fix round 2 (review60, M1, M2, L1 to L5):
 Validation: git merge impl2, then mise run check passed (2554 passed, 5 skipped).
 
 Round 2 additions: test_adapter_error_of_a_refusal_counts_as_a_refused_replay checks the error class that the OpenAI adapter raises (400 yes, 401 and 429 no). The tool-call test asserts one recorded tool call. ADR: 404 wording marked not verified; gpt-6.2 sentence removed (no known 6.2 ID in the installed Pydantic AI). Final check: mise run check exit 0 (2557 passed, 5 skipped; integration 43 + 10; frontend 396).
+
+Fix round 3 (review60b, L6 to L8, N8, N9):
+- L6: the runtime marks the epoch replays_off only after the retry without replays succeeds. A failed retry fails the turn, and the epoch keeps its replays. Both cases write the in_turn/replay_off row with retry_ok and epoch_marked. Test: test_failed_retry_fails_the_turn_and_keeps_the_replays (same 400 again, turn failed, provider_error, exactly one retry, replays_off stays 0, next turn replays again).
+- L7: a fork sets replays_off after a successful retry. A dry run never sets it; the ADR Forks bullet states this and its cost (one refused request on each dry run until a main turn or a fork marks the epoch). Test: test_fork_refusal_runs_again_and_marks_the_epoch.
+- L8: the plan line now says not 401, 403, 408, 429, quota or key error; 404 counts.
+- N8: both new tests above cover the no-loop property and the fork refusal.
+- N9: a local database that ran the first version of migration 1370 has no history_epochs.replays_off column, and _epoch then raises IndexError. No such database is in the worktree, and no release has the migration. Delete any local test database made from task-60 before 2026-11-26 round 2. No code change.
+Validation: git merge impl2, then mise run check exit 0 (2559 passed, 5 skipped; integration 43 + 10; frontend 396).
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
