@@ -595,6 +595,23 @@ async def test_manage_sets_a_rule_to_shadow(running: Running) -> None:
     assert schedule.error_code == "invalid_arguments"
 
 
+async def test_manage_item_tools_cannot_touch_managed_outputs(
+    running: Running,
+) -> None:
+    """Task-64: only the owning agent changes its managed outputs."""
+    admin = await running.admin()
+    target = await running.agent(name="Target", tools__self=True)
+    spec = {"key": "room", "name": "Room", "platform": "sensor"}
+    cases: list[tuple[str, dict[str, Any]]] = [
+        ("manage.create_agent_item", {"kind": "output", "spec": spec}),
+        ("manage.update_agent_item", {"kind": "output", "item_id": "o1", "spec": spec}),
+        ("manage.delete_agent_item", {"kind": "output", "item_id": "o1"}),
+    ]
+    for tool, args in cases:
+        result = await running.call(admin, tool, {"agent_id": target.id, **args})
+        assert result.error_code == "invalid_arguments", (tool, result.error)
+
+
 async def test_item_spec_must_pass_the_scope_of_the_target(running: Running) -> None:
     """The check uses the definition of the target agent, not of the caller."""
     admin = await running.admin(tools__ha={"level": "read", "scope": {"all": True}})

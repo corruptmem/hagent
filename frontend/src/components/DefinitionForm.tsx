@@ -166,6 +166,8 @@ const TOOL_REFS: PickerOption[] = [
     value: `manage.${t}`,
     label: `manage.${t}`,
   })),
+  // The value writes of managed outputs (task-64), in the self group.
+  { value: "output.set", label: "output.set (managed output values)" },
 ];
 /**
  * The cache lifetime of the chat model. The list holds only the lifetimes

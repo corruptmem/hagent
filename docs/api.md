@@ -1503,8 +1503,8 @@ before it stores one: a call with one bad value stores none.
 - The audit log records each permitted `output.set` call as a change.
 - A dry run (a test invocation, a backtest or a shadow run) checks the
   call and stores nothing.
-- Approval rules can name `output.set`, `self.*` or `self`. A rule cannot
-  write an output that needs approval.
+- Approval rules can name `output.set`, `output.*`, `output`, `self.*` or
+  `self`. A rule cannot write an output that needs approval.
 
 Each change of the spec or the value goes into the agent history as an
 update entry, as for schedules (design section 13.1). The update entry

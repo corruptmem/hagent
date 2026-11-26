@@ -1810,6 +1810,9 @@ async def test_out_of_scope_call_never_reaches_ha_or_a_store(
     assert result.error_code == case.code, result.error
     assert h.ha.ha_commands() == []
     assert h.store_calls() == []
+    # No managed output changes, so the link sends nothing (task-64).
+    assert h.outputs is not None
+    assert h.outputs.published == []
     # No workspace file appears, changes or goes (task-35).
     assert h.workspace_files() == files
     if case.setup.endswith("symlink"):

@@ -90,6 +90,8 @@ class OutputSet(Tool):
     args_model = OutputSetArgs
     changes_ha = True
     writes = True
+    # Approval rules can name the prefix: output and output.*.
+    approval_refs = ("output",)
 
     async def authorize(
         self, ctx: ToolContext, env: ToolEnv, args: OutputSetArgs

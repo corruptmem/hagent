@@ -26,7 +26,7 @@ from hagent_app.outputs import OutputsComponent, OutputSpec, check_value
 from hagent_app.outputs.spec import OutputValueError
 from hagent_app.outputs.store import new_context_id
 from hagent_app.rules.spec import RuleSpec
-from hagent_app.tools import ToolContext, ToolResult
+from hagent_app.tools import ToolContext, ToolExecutor, ToolResult
 from hagent_app.turns.prompt import _identity
 from helpers.wait import wait_until
 from pydantic import ValidationError
@@ -408,8 +408,9 @@ async def test_a_rule_cannot_name_an_unknown_output(env: Env) -> None:
     assert result.error_code == "unknown_output"
 
 
-async def test_a_rule_write_that_needs_approval_fails(env: Env) -> None:
-    agent = await env.agent(approval__tools=["output.set"])
+@pytest.mark.parametrize("ref", ["output.set", "output.*", "output"])
+async def test_a_rule_write_that_needs_approval_fails(env: Env, ref: str) -> None:
+    agent = await env.agent(approval__tools=[ref])
     await _create(env, agent, ZONE)
     spec = {
         "name": "probe",
@@ -419,6 +420,10 @@ async def test_a_rule_write_that_needs_approval_fails(env: Env) -> None:
     }
     result = await _tool(env, agent, "self.create", {"kind": "rule", "spec": spec})
     assert result.error_code == "approval_required"
+    # Without an approval gate, a held output.set call is refused.
+    held = await _tool(env, agent, "output.set", {"values": {"zone": "home"}})
+    assert held.error_code == "approval_unavailable"
+    assert (await _values(env, agent))["zone"]["value"] is None
 
 
 async def test_a_backtest_checks_output_writes_and_stores_nothing(env: Env) -> None:
@@ -513,3 +518,37 @@ async def test_an_agent_delete_removes_its_outputs(env: Env) -> None:
         return int(conn.execute("SELECT COUNT(*) FROM managed_outputs").fetchone()[0])
 
     assert await env.h.db.run(run) == 0
+
+
+class RecordingCalls:
+    """A ``ServiceCallObserver`` that records each call (design section 12)."""
+
+    def __init__(self) -> None:
+        self.started: list[str] = []
+        self.finished: list[str | None] = []
+
+    def call_started(self, agent_id: str) -> int:
+        self.started.append(agent_id)
+        return len(self.started)
+
+    def call_finished(self, token: int, context_id: str | None) -> None:
+        self.finished.append(context_id)
+
+
+async def test_output_set_gives_its_context_id_to_the_own_write_tracker(
+    env: Env,
+) -> None:
+    agent = await env.agent()
+    await _create(env, agent, ZONE)
+    calls = RecordingCalls()
+    base = env.tools.executor()
+    assert env.tools.audit is not None
+    executor = ToolExecutor(dataclasses.replace(base.env, calls=calls), env.tools.audit)
+    ctx = ToolContext(agent, invocation_id="inv-ctx")
+    result = await executor.execute(ctx, "output.set", {"values": {"zone": "home"}})
+    assert result.ok, result.error
+    assert calls.started == [agent.id]
+    [context_id] = calls.finished
+    assert context_id is not None
+    [link] = await env.outputs.link_outputs(agent.id)
+    assert link["context_id"] == context_id
