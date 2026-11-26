@@ -1,8 +1,9 @@
 # hagent integration link
 
 This document is the contract between the hagent app and the hagent
-integration. It describes the link protocol, version 1. Design sections 6,
-9.2, 9.3 and 15 set the behaviour that the link carries.
+integration. It describes the link protocol, version 1, revision 2.
+Design sections 6, 9.2, 9.3, 11 and 15 set the behaviour that the link
+carries.
 
 ## Terms
 
@@ -19,6 +20,11 @@ integration. It describes the link protocol, version 1. Design sections 6,
   the agent device.
 - **Delivered result**: a result that the app sent back as response data to
   a waiting `invoke` command.
+- **Revision**: the number of a change to protocol version 1 that an older
+  integration can ignore. Revision 2 adds managed outputs.
+- **Managed output**: an HA entity that an agent defines with its `self`
+  tools (design section 11, ADR 2026-11-26). The integration creates it
+  under the agent device. Only the owning agent sets its value.
 
 ## Connection
 
@@ -59,12 +65,15 @@ secret in one of two ways:
 After the upgrade, the app sends one `hello` message:
 
 ```json
-{"type": "hello", "protocol": 1, "installation_id": "<ID>",
+{"type": "hello", "protocol": 1, "revision": 2, "installation_id": "<ID>",
  "agents": [<agent snapshot>, ...]}
 ```
 
 - `protocol` is the protocol version. The integration closes the link if
   the version is not 1.
+- `revision` is the revision of version 1. An app before revision 2 sends
+  no `revision`. The integration reads the revision from the fields that
+  it finds, not from this number.
 - `installation_id` is the ID of the app installation. The config flow uses
   it as the unique ID of the config entry.
 - `agents` holds every live agent, except sub-agents. A **sub-agent** is
@@ -92,6 +101,7 @@ user deleted while the link was down.
 | `running` | The number of invocations of the agent that run now. |
 | `cost_today_usd` | The spend of the agent today, or `null` if the app does not know it. |
 | `last_result` | The last finished invocation, or `null`. |
+| `outputs` | Revision 2. The complete list of the managed outputs of the agent, with their values (see "Managed outputs"). An app before revision 2 sends no `outputs`. |
 
 The app sets `status` in this order:
 
@@ -106,12 +116,57 @@ The app sets `status` in this order:
 invocation. If the JSON text of `result` has more than 16000 characters,
 `result` is `null` and `result_clipped` is true.
 
+## Managed outputs
+
+Each item of `outputs` has these fields:
+
+| Field | Content |
+|---|---|
+| `key` | The key of the output inside its agent. |
+| `name` | The entity name. HA shows it after the device name. |
+| `platform` | `sensor` or `binary_sensor`. |
+| `unit` | The unit of a numeric sensor, or `null`. |
+| `device_class` | An HA device class, or `null`. An enum sensor has `enum`. |
+| `state_class` | `measurement`, `total`, `total_increasing` or `null`. |
+| `options` | The options of an enum sensor, or `null`. |
+| `icon` | An `mdi:` icon, or `null`. |
+| `value` | The value: a boolean, a number, a text or `null`. |
+| `value_at` | The time of the last change of the value, or `null` before the first write. |
+| `context_id` | The HA context ID of the last change, or `null`. |
+
+The app sends an `agent` message for the agent after each change of an
+output: a create, a spec change, a delete or a new value. A write of an
+unchanged value (a confirmation) sends no message.
+
+The integration does this:
+
+- It adds one entity for each output, on the platform that `platform`
+  names. The unique ID is `<agent ID>_output_<key>`, so the entity ID
+  stays the same across restarts. The entity belongs to the agent device.
+- It removes the entity of each output that leaves the list of its agent.
+  The `hello` list is complete: after a connect, the integration also
+  removes each output entity that no agent lists.
+- A snapshot without `outputs` (an app before revision 2) adds and
+  removes no output entity.
+- The entity shows the app value when `value_at` is set. Before that, it
+  shows the state that HA restored after a restart (`RestoreSensor` and
+  `RestoreEntity`).
+- The entity is unavailable while the link is down, and while its agent or
+  its output is gone.
+- When `value_at` changes, the entity writes the new state with the HA
+  context `context_id`. The app knows this context ID, so that it can
+  tell a write of the agent from an external change (design section 12).
+- The integration drops a `device_class` or `state_class` that its HA Core
+  does not know.
+- The entity offers no service. No HA user, automation or other agent can
+  set its value. Other agents read it as a normal HA entity.
+
 ## Messages from the app
 
 | Type | When | Fields |
 |---|---|---|
 | `hello` | Once, after the upgrade. | See above. |
-| `agent` | An agent is created or changed, an invocation starts or ends, or the periodic refresh runs (every 300 seconds by default). | `agent`: the agent snapshot. |
+| `agent` | An agent is created or changed, an invocation starts or ends, a managed output of the agent changes, or the periodic refresh runs (every 300 seconds by default). | `agent`: the agent snapshot. |
 | `agent_removed` | The user deleted the agent. | `agent_id`. |
 | `result` | Each invocation ends, also one that no command waits for. | `delivered`, `result`. |
 | `response` | The answer to one command. | See "Responses". |
@@ -248,6 +303,7 @@ Error codes of the link:
   seconds. The app answers first with its own timeout result.
 - HA limits a state to 255 characters. The last-result sensor cuts its
   state. Its attributes hold the full `last_result` object.
+- Managed output entities follow the rules in "Managed outputs".
 
 ## HA features
 
@@ -303,6 +359,19 @@ command from the app to the integration.
 
 ## Version changes
 
-A change that an old integration cannot read needs a new protocol number.
-New optional fields and new message types do not need one. The integration
-ignores message types that it does not know.
+An integration closes the link when `protocol` is not the number that it
+knows. A new protocol number therefore stops every older integration.
+
+- A change that an old integration cannot read needs a new protocol
+  number.
+- A change that an old integration can ignore keeps the protocol number
+  and raises `revision`. New optional fields and new message types are
+  such changes. The integration ignores fields and message types that it
+  does not know.
+- A new integration accepts an app of an older revision. It reads each new
+  field only when the app sends it.
+
+| Revision | Change |
+|---|---|
+| 1 | The first version. The `hello` message has no `revision`. |
+| 2 | Managed outputs: `hello.revision`, the snapshot field `outputs`, and the `agent` message after each output change (task-64). |

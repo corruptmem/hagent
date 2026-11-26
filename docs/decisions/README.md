@@ -23,3 +23,4 @@ An Architecture Decision Record (ADR) captures an important architecture decisio
 - [Let peer agents send asynchronous messages](2026-11-24-let-peer-agents-send-asynchronous-messages.md) (2026-11-24)
 - [Run forked turns off the main thread](2026-11-24-run-forked-turns-off-the-main-thread.md) (2026-11-24)
 - [Make reviews a convention](2026-11-24-make-reviews-a-convention.md) (2026-11-24)
+- [Let agents define their own output entities](2026-11-26-let-agents-define-their-own-output-entities.md) (2026-11-26)

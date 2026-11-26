@@ -114,6 +114,7 @@ every default value.
 | `guardrails.max_chain_depth` | integer | 10 | 1 to 50. The most handlers that run in one invocation. A handler whose match is false does not count. The next handler gets the step outcome `skipped`, and the fallback gets the invocation. |
 | `guardrails.max_model_calls` | integer or null | null | 0 to 200, or null. The most model calls of handlers in one invocation. null sets no limit for one invocation: the daily budget and the price limits still apply. Each retry is a call. The fallback turn does not count. Migration 1350 changes a stored value of exactly 10 (the old default) to null. |
 | `guardrails.max_pipeline_changes_per_day` | integer | 50 | 0 to 1000. The most pipeline versions that the agent itself makes in the last 24 hours: author `agent`, and `agent:<its own ID>` for its `manage` item tools on itself. Changes by other agents through the `manage` tools, by the user and by the app do not count. |
+| `guardrails.max_outputs` | integer | 100 | 0 to 500. The most managed outputs that the agent defines with its `self` tools (see "Managed outputs"). 0 refuses each new output. |
 | `guardrails.sub_agent_depth` | integer | 0 | 0 to 3. The nesting depth of sub-agents. 0: no sub-agents. A value of 1 or more needs `budget.daily_usd`: the spend of the sub-agents counts toward it. |
 | `guardrails.rollback.enabled` | boolean | `true` | The automatic pipeline rollback (see "Automatic rollback"). |
 | `guardrails.rollback.window_seconds` | integer | 86400 | 600 to 2592000. How long the app watches an agent change of the pipeline. |
@@ -1437,6 +1438,104 @@ refused whole. Past the limit, every tool of
 the agent that changes its own pipeline (the rule tools and the pipeline
 tools of `self`, and the `manage` item tools on itself) returns the error
 `change_limit`, and the change does not happen.
+
+## Managed outputs
+
+A **managed output** is an HA entity that an agent defines itself
+(task-64, ADR 2026-11-26). The hagent integration creates it under the
+device of the agent, through the link (`docs/link.md`, revision 2). Only
+the owning agent writes its value. Other agents read it as a normal HA
+entity.
+
+### Output spec
+
+`self.create` and `self.update` with `kind: "output"` take this spec.
+Unknown keys fail with `invalid_spec`.
+
+| Field | Content |
+|---|---|
+| `key` | Required. `a-z`, `0-9` and `_`, at most 48 characters, starts with a letter. Unique for the agent. The HA unique ID is `<agent ID>_output_<key>`. |
+| `name` | Required. 1 to 64 characters. HA shows it after the device name. |
+| `platform` | Required. `sensor` or `binary_sensor`. |
+| `unit` | Optional. The unit of a numeric sensor. |
+| `device_class` | Optional. An HA device class, for example `temperature` or `occupancy`. The integration drops a class that its HA Core does not know. `date` and `timestamp` are not supported. |
+| `state_class` | Optional. `measurement`, `total` or `total_increasing`. |
+| `options` | Optional. 1 to 100 unique texts. It makes an **enum sensor**: the device class becomes `enum`, and `unit` and `state_class` must be empty. |
+| `icon` | Optional. An `mdi:` icon. |
+
+`key` and `platform` cannot change: `self.update` returns `fixed_field`.
+A binary_sensor has no `unit`, `state_class` or `options`.
+
+The kind of the value follows from the spec:
+
+| Output | Value |
+|---|---|
+| `binary_sensor` | `true` or `false` |
+| Enum sensor | One of `options` |
+| Sensor with `unit`, `state_class`, or a `device_class` other than `enum` | A finite number |
+| Other sensor | A text of at most 255 characters |
+
+Each output also takes `null`: HA then shows `unknown`. When a spec change
+refuses the current value, the value becomes `null`.
+
+### Self tools for outputs
+
+| Tool | Arguments | Result |
+|---|---|---|
+| `self.list` | `kind: "output"` | Each output: `id`, `agent_id`, `key`, `name`, `platform`, `spec`, `value`, `value_at`, `last_confirmed`, `unique_id`, `created_at`, `updated_at`. |
+| `self.create` | `kind: "output"`, `spec` | The output. Errors: `invalid_spec`, `sub_agent` (a sub-agent has no HA entities), `parallel_agent` (concurrency `parallel`), `limit_reached` (`guardrails.max_outputs`), `key_in_use`. |
+| `self.update` | `kind: "output"`, `item_id`, `spec` | The output. Errors: `not_owner`, `invalid_spec`, `fixed_field`. |
+| `self.delete` | `kind: "output"`, `item_id` | `{"deleted": "<item ID>"}`. HA removes the entity. Error: `not_owner`. |
+| `self.set_enabled` | `kind: "output"` | Always `not_supported`: an output has no on and off state. |
+| `output.set` | `values`: an object from key to value, 1 to 50 keys | `{"changed": [keys], "confirmed": [keys], "at": "<time>"}`. Errors: `unknown_output`, `invalid_value`. |
+
+`output.set` belongs to the `self` group. The agent ID comes from the
+invocation, so a key resolves among the outputs of the calling agent only.
+A key of another agent is `unknown_output`. The tool checks every value
+before it stores one: a call with one bad value stores none.
+
+- `value_at` is the time of the last change of the value.
+- `last_confirmed` is the time of the last write. A write of an unchanged
+  value is a **confirmation**: only `last_confirmed` changes. HA sees no
+  state change, and the link sends no snapshot.
+- The audit log records each permitted `output.set` call as a change.
+- A dry run (a test invocation, a backtest or a shadow run) checks the
+  call and stores nothing.
+- Approval rules can name `output.set`, `self.*` or `self`. A rule cannot
+  write an output that needs approval.
+
+Each change of the spec or the value goes into the agent history as an
+update entry, as for schedules (design section 13.1). The update entry
+shows the key, the name and the platform, never the value.
+
+### Rule writes to outputs
+
+A rule write can name a managed output instead of a service:
+
+```json
+{"writes": [{"output": "zone", "value": "{{ result }}"}]}
+```
+
+- `value` is a template, as each value of `data`.
+- `self.create` and `self.update` check that the agent has the output
+  (`unknown_output`) and that the write needs no approval
+  (`approval_required`).
+- The live rule stage sends the rendered value through `output.set`, with
+  the same checks.
+- A backtest and a shadow run check the rendered value with the checks of
+  `output.set`, and record `{"output", "value"}` in `writes`. They never
+  store the value.
+
+### List and delete outputs
+
+`GET api/agents/{id}/outputs` returns `{"items": [...]}`: the outputs of
+the agent, as `self.list` returns them.
+
+`DELETE api/agents/{id}/outputs/{key}` deletes one output. The response is
+`{"deleted": "<key>"}`. HA removes the entity. Errors: `agent_not_found`
+(404), `not_found` (404, the agent has no output with this key).
+
+Deleting an agent deletes its outputs.
 
 ## Workspaces
 
@@ -3081,12 +3180,15 @@ administrators can read the secret.
 
 ```json
 {"host": "<app host name>", "port": 8099, "path": "/api/link/ws",
- "secret": "<shared secret>", "protocol": 1, "connections": 1}
+ "secret": "<shared secret>", "protocol": 1, "revision": 2,
+ "connections": 1}
 ```
 
 - `host`: the host name of the app on the internal network.
 - `secret`: the shared secret. The app creates it on the first start and
   keeps it in the file `link_secret` in the data directory (mode 0600).
+- `protocol` and `revision`: the link protocol version and its revision
+  (`docs/link.md`).
 - `connections`: the number of open link connections.
 
 ### Link options
@@ -3436,8 +3538,9 @@ Returns `{"shadow_runs": [...]}`: the newest 50 shadow runs of the rule
   the retention period (option `backtest.retention_days`).
 - `created_at` is the time of the invocation. `rule_result` never reached
   the caller.
-- `writes` lists the service calls that the rule would make. The app
-  checked them against the scope and never sent them.
+- `writes` lists the service calls and the managed output values
+  (`{"output", "value"}`) that the rule would make. The app checked them
+  against the scope and never sent them.
 
 ### Read the rule coverage
 
@@ -3940,6 +4043,7 @@ Each later message has this form:
 | `invocations` | `activity` | `running`: the number of invocations of the agent that run now. The app sends it when an invocation starts or ends. `id` is the agent ID. |
 | `invocations` | `finished` | `agent_id`, `status`, `path`. The app sends it when an invocation ends. `id` is the invocation ID. |
 | `workspaces` | `changed` | none. The app sends it after a file of the agent workspace changes through a tool or the API, and after the app removes the workspace. `id` is the agent ID. |
+| `outputs` | `created`, `updated`, `deleted`, `value` | `key`. The app sends it after each change of a managed output: its spec, or its value (`value`). A confirmation sends none. `id` is the agent ID. |
 | `tools` | `scope_grown` | `version`, `added_read`, `added_control`: lists of entity IDs. The app sends it when an HA registry change makes the scope of an agent grow. `id` is the agent ID. |
 
 Rules for the UI:

@@ -204,7 +204,7 @@ on that group.
 | Knowledge store content: files and documents | Shared | Files: agents with `read_write` access, and the user. Documents: the user only. |
 | Shared skills (section 13.7) | The user | The user, in the management UI: write, import, update, promote and delete. Agents only read them. |
 | Agent skills (section 13.7) | The agent | The agent, through `skill.write`. The agent and its sub-agents read them. The user can promote or delete them. |
-| Agent state: the pipeline, schedules and subscriptions | The agent | The agent, through its tools. Each rule change creates a new rule version and a new pipeline version (section 7.4). The user can also turn off, delete or roll back rules, schedules and the pipeline. An agent with the `manage` group can change the rules, schedules and subscriptions of any agent. |
+| Agent state: the pipeline, schedules, subscriptions and managed outputs | The agent | The agent, through its tools. A managed output is an HA entity that the agent defines (section 11). Only the agent sets its value. The user can delete it. Each rule change creates a new rule version and a new pipeline version (section 7.4). The user can also turn off, delete or roll back rules, schedules and the pipeline. An agent with the `manage` group can change the rules, schedules and subscriptions of any agent. |
 | History | The runtime | The runtime records it. Agents and the user only read it. Retention deletes old records (section 13). |
 
 An agent can read its own definition. Only the `manage` change tools
@@ -233,7 +233,7 @@ API keys. An agent with the `manage` group can change the other settings.
 |---|---|
 | Name and instructions | What the agent is for, in plain text. The instructions are the fallback instructions. |
 | Models | The fallback model (`models.chat`), and an optional low-cost model for compaction summaries. The summary model defaults to the fallback model. Each model has a provider and an optional reasoning effort (section 16). The decision model of rule handlers is a pipeline setting (section 7.4). |
-| Guardrails | The model allowlist: the models that handlers may use, each with optional input and output price limits. The fallback model and the summary model are always allowed, also as handler models. The recursion limits: the handler chain depth (default 10), the model calls of handlers in one invocation (default: no limit, because the daily budget limits the cost), the pipeline changes in one day (default 50), and the nesting depth of sub-agents (default 0). The limits of the automatic pipeline rollback. The app enforces them outside the agent (section 7.5). The budget, scopes and approval rules are guardrails too. |
+| Guardrails | The model allowlist: the models that handlers may use, each with optional input and output price limits. The fallback model and the summary model are always allowed, also as handler models. The recursion limits: the handler chain depth (default 10), the model calls of handlers in one invocation (default: no limit, because the daily budget limits the cost), the pipeline changes in one day (default 50), and the nesting depth of sub-agents (default 0), and the number of managed outputs (default 100, section 11). The limits of the automatic pipeline rollback. The app enforces them outside the agent (section 7.5). The budget, scopes and approval rules are guardrails too. |
 | Inputs | Entities or devices whose current values go into every invocation. |
 | Outputs | Entities that the agent may set. |
 | Result type | `none`, `text`, or `structured` with a JSON schema. |
@@ -764,6 +764,10 @@ The definition turns on tool groups. hagent supplies nine groups.
   filter.
 - Start a fork with `self.fork` (section 9.8). The fork runs as the agent.
   A test invocation starts no fork.
+- Create, change and delete managed outputs (kind `output`), and set their
+  values with `output.set` (section 11). The scope is the agent's own
+  outputs: the agent ID comes from the invocation, and a key resolves
+  among the outputs of that agent only.
 
 **`knowledge`** — knowledge stores (section 13.4): list, read, search,
 write and delete. The scope is the set of attached stores, with the access of
@@ -1808,6 +1812,37 @@ budget.
   limits, for example a maximum change per step, writes them into its rules
   and into its notes in a knowledge store. The user can also enforce limits
   in HA.
+- **Managed outputs** (task-64, ADR 2026-11-26). A managed output is an HA
+  entity that the agent defines itself, with no helper that the user makes
+  by hand. The agent creates, changes and deletes it with the `self` tools
+  (kind `output`). The hagent integration creates the entity under the
+  device of the agent, through the link (`docs/link.md`, revision 2). The
+  platform is a read-only `sensor` (numeric, text or enum) or a
+  `binary_sensor`. The rules:
+  - Only the owning agent writes the value: with `output.set`, or with a
+    rule write `{output, value}`. The entity offers no HA service, so no
+    other agent, user or automation can set it. Other agents read it as a
+    normal HA entity.
+  - The key and the platform are fixed. The HA unique ID is
+    `<agent ID>_output_<key>`.
+  - `guardrails.max_outputs` limits the number of outputs (default 100).
+    A sub-agent has no outputs, because it has no HA entities. An agent
+    with the concurrency `parallel` has none either.
+  - The app stores each value, the time of its last change and the time of
+    its last write (`last_confirmed`). A write of an unchanged value is a
+    confirmation: it changes no HA state.
+  - A dry run, a backtest and a shadow run check a write and never store
+    it. A rule cannot write an output that needs approval.
+  - Each change of an output goes into the history as an update entry, as
+    for schedules (section 13.1). The value stays out of the update entry.
+  - Each value write gets an HA context ID that the app makes. The
+    integration writes the state with it, and the own-write tracker knows
+    it (section 12).
+  - After an app restart, the app sends the stored values. After an HA
+    restart, each entity shows its restored state until the app sends its
+    value. While the link is down, each entity is unavailable.
+  - The user sees the outputs in the pipeline screen and can delete one.
+    Deleting the agent deletes its outputs.
 - **Text and structured results.** The agent returns the result to the
   caller. The runtime validates a structured result against the JSON schema.
   If it fails, the runtime asks the model once to correct it, then reports an
@@ -1997,8 +2032,9 @@ the new epoch, so no entry is lost. The trace of the turn that starts an
 epoch shows the epoch change, its reason and the summary.
 
 **Update entries.** Parts that change often do not start a new epoch.
-Changes to rules, schedules, subscriptions, store files, the store index
-and main files go into the history as short update entries. At the start
+Changes to rules, schedules, subscriptions, managed outputs, store files,
+the store index and main files go into the history as short update
+entries. At the start
 of each turn, the runtime compares the current state with the state of the
 epoch, and writes one update entry for the differences. A changed main file
 appears in the update entry as a clipped data block. The next epoch takes
