@@ -1,11 +1,11 @@
 ---
 id: TASK-64
 title: Agent-defined output entities under the agent's device
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-26 01:36'
-updated_date: '2026-11-26 04:02'
+updated_date: '2026-11-26 04:08'
 labels:
   - app
   - integration
@@ -101,6 +101,8 @@ Re-review round (review64b: 1 medium, 3 low, 3 nit):
 Validation: mise run check passed (lint, mypy app 309 files and integration 15 files, integration tests 51 + 10, frontend 397, app 2623 passed, 5 skipped).
 
 Re-review round, after the advisor check: the hello fit now logs the real agent size. The link.md bullet names outputs_withheld. The scratchpad skill skills/hagent-outputs/SKILL.md (outside the repo) has three new lines: rule writes past the bound end the invocation, outputs_too_large, withheld outputs show unavailable. Consumers of the new error result: on_failure applies only to fallback results, so it does not apply; retry.py retries only provider HTTP errors; the scheduler marks a scheduled run with an error code as refused (scheduler/store.py finish_run). Nothing turns the agent off or retries. The agent status in HA shows error after such an invocation. mise run check passed again (app 2623 passed, 5 skipped; integration 51 + 10; frontend 397; both type checks).
+
+Lead: two review rounds (first: 2 medium, 4 low, 3 nit; re-review: 1 medium, 2 low, 3 nit) fixed; merged (9b58516); full check (2623 app, 61 integration, 397 frontend), smoke test, and the upgrade test of migrations 1370+1380 on a copy of the live database passed. App 0.4.9 deployed 2026-11-26 04:08; integration 0.3.0 copied to /config/custom_components (old copy at /root/hagent-integration.old); HA restart pending the user's OK.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
