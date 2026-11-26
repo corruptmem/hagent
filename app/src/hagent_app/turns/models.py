@@ -270,6 +270,9 @@ class HistoryEntry:
     source: str | None
     conversation_id: str | None
     text: str
+    # The carried reasoning of a turn entry (``turns/reasoning.py``), as the
+    # JSON text of the column, or None. Never part of an API response.
+    reasoning: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
