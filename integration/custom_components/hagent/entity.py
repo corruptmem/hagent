@@ -6,14 +6,20 @@ from collections.abc import Callable
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import Context, HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import DOMAIN, MANUFACTURER, signal_agents, signal_connection
-from .runtime import Agent, HagentRuntime, device_version
+from .runtime import (
+    Agent,
+    HagentRuntime,
+    device_version,
+    find_output,
+    output_unique_id,
+)
 
 type HagentConfigEntry = ConfigEntry[HagentRuntime]
 
@@ -89,6 +95,96 @@ def setup_agent_platform(  # noqa: PLR0913, PLR0917
             if agent_id not in tracked and wanted(agent):
                 tracked.add(agent_id)
                 new.extend(factory(runtime, agent_id))
+        if new:
+            async_add_entities(new)
+
+    entry.async_on_unload(
+        async_dispatcher_connect(hass, signal_agents(entry.entry_id), add_new)
+    )
+    add_new()
+
+
+class HagentOutputEntity(HagentAgentEntity):
+    """A managed output of an agent (link revision 2, task-64).
+
+    The agent defines it and sets its value. Only the app writes it: the
+    entity offers no service. The app value wins. Before the app sends a
+    value, the entity shows the state that HA restored after a restart.
+    While the link is down, the entity is unavailable.
+
+    Each value change carries the HA context ID that the app made for the
+    write. The entity writes the new state with this context, so that the
+    app knows the change as a write of the agent (design section 12).
+    """
+
+    def __init__(self, runtime: HagentRuntime, agent_id: str, key: str) -> None:
+        super().__init__(runtime, agent_id, f"output_{key}")
+        self.key = key
+        self._value_at: Any = None
+
+    @property
+    def output(self) -> dict[str, Any] | None:
+        """The output in the agent snapshot, or ``None`` if it is gone."""
+        return find_output(self.agent, self.key)
+
+    @property
+    def has_value(self) -> bool:
+        """True if the app has a value for the output."""
+        output = self.output
+        return output is not None and output.get("value_at") is not None
+
+    @property
+    def available(self) -> bool:
+        """Available while the link is open and the agent has the output."""
+        return super().available and self.output is not None
+
+    @property
+    def name(self) -> str | None:
+        """The name that the agent gave the output."""
+        output = self.output or {}
+        return str(output.get("name") or self.key)
+
+    @property
+    def icon(self) -> str | None:
+        """The icon of the output, if the agent set one."""
+        output = self.output or {}
+        icon = output.get("icon")
+        return str(icon) if icon else None
+
+    @callback
+    def _async_changed(self) -> None:
+        output = self.output
+        if output is not None and output.get("value_at") != self._value_at:
+            self._value_at = output.get("value_at")
+            context_id = output.get("context_id")
+            if context_id:
+                self.async_set_context(Context(id=str(context_id)))
+        self.async_write_ha_state()
+
+
+def setup_output_platform(
+    hass: HomeAssistant,
+    entry: HagentConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
+    platform: str,
+    factory: Callable[[HagentRuntime, str, str], Entity],
+) -> None:
+    """Add an entity for each new managed output of ``platform``."""
+    runtime = entry.runtime_data
+
+    @callback
+    def add_new() -> None:
+        tracked = runtime.tracked(f"output_{platform}")
+        new: list[Entity] = []
+        for agent_id, agent in runtime.agents.items():
+            for output in agent.get("outputs") or ():
+                if not isinstance(output, dict) or output.get("platform") != platform:
+                    continue
+                key = str(output.get("key"))
+                unique_id = output_unique_id(agent_id, key)
+                if unique_id not in tracked:
+                    tracked.add(unique_id)
+                    new.append(factory(runtime, agent_id, key))
         if new:
             async_add_entities(new)
 

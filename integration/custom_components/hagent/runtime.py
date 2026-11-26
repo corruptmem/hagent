@@ -12,6 +12,12 @@ sends. It keeps HA in step with the app:
   conversation entity.
 - A ``result`` message that no caller received as response data fires the
   ``hagent_result`` event (design section 9.2).
+- Managed outputs (link revision 2, task-64): each agent snapshot holds
+  the complete list of the managed outputs of the agent. The runtime
+  removes the entity of each output that left the list. After a connect,
+  it also removes each output entity of an agent whose list does not name
+  it. A snapshot without the field ``outputs`` (an app of revision 1)
+  changes no output entity.
 """
 
 from __future__ import annotations
@@ -39,6 +45,35 @@ from .link import LinkClient
 _LOGGER = logging.getLogger(__name__)
 
 type Agent = dict[str, Any]
+
+OUTPUT_PLATFORMS = ("sensor", "binary_sensor")
+
+
+def output_unique_id(agent_id: str, key: str) -> str:
+    """The unique ID of a managed output entity."""
+    return f"{agent_id}_output_{key}"
+
+
+def output_ids(agent: Mapping[str, Any]) -> set[tuple[str, str]] | None:
+    """The (platform, unique ID) of each managed output of the agent, or
+    ``None`` if the snapshot has no output list (an app of revision 1)."""
+    outputs = agent.get("outputs")
+    if not isinstance(outputs, list):
+        return None
+    agent_id = str(agent["id"])
+    return {
+        (str(o.get("platform")), output_unique_id(agent_id, str(o.get("key"))))
+        for o in outputs
+        if isinstance(o, Mapping)
+    }
+
+
+def find_output(agent: Mapping[str, Any], key: str) -> dict[str, Any] | None:
+    """The managed output ``key`` of the agent snapshot, or ``None``."""
+    for output in agent.get("outputs") or ():
+        if isinstance(output, Mapping) and output.get("key") == key:
+            return dict(output)
+    return None
 
 
 def device_version(agent: Mapping[str, Any]) -> str:
@@ -96,6 +131,7 @@ class HagentRuntime:
                 self._remove_conversation(agent_id)
         self.agents = agents
         self._remove_stale_devices()
+        self._remove_stale_outputs()
         for agent in agents.values():
             self._update_device(agent)
         async_dispatcher_send(self.hass, signal_agents(self.entry.entry_id))
@@ -111,6 +147,8 @@ class HagentRuntime:
             if old is not None and old.get("assist") and not agent.get("assist"):
                 self._remove_conversation(agent_id)
             self.agents[agent_id] = agent
+            if old is not None:
+                self._remove_gone_outputs(old, agent)
             self._update_device(agent)
             async_dispatcher_send(self.hass, signal_agents(self.entry.entry_id))
         elif kind == "agent_removed":
@@ -127,6 +165,8 @@ class HagentRuntime:
         """Remove the device of ``agent_id`` and all its entities."""
         for ids in self.added.values():
             ids.discard(agent_id)
+            prefix = output_unique_id(agent_id, "")
+            ids.difference_update({i for i in ids if i.startswith(prefix)})
         devices = dr.async_get(self.hass)
         device = devices.async_get_device_by_identifier(
             (DOMAIN, agent_id), self.entry.entry_id
@@ -160,6 +200,38 @@ class HagentRuntime:
         )
         if entity_id is not None:
             entities.async_remove(entity_id)
+
+    def _remove_output_entity(self, platform: str, unique_id: str) -> None:
+        self.tracked(f"output_{platform}").discard(unique_id)
+        entities = er.async_get(self.hass)
+        entity_id = entities.async_get_entity_id(platform, DOMAIN, unique_id)
+        if entity_id is not None:
+            entities.async_remove(entity_id)
+
+    def _remove_gone_outputs(self, old: Agent, new: Agent) -> None:
+        """Remove the entity of each output that the new snapshot dropped."""
+        before, after = output_ids(old), output_ids(new)
+        if before is None or after is None:
+            return
+        for platform, unique_id in before - after:
+            self._remove_output_entity(platform, unique_id)
+
+    def _remove_stale_outputs(self) -> None:
+        """Remove output entities that the full agent list does not name."""
+        wanted: set[tuple[str, str]] = set()
+        for agent in self.agents.values():
+            ids = output_ids(agent)
+            if ids is None:
+                return  # An app of revision 1: keep every output entity.
+            wanted |= ids
+        entities = er.async_get(self.hass)
+        for entry in er.async_entries_for_config_entry(entities, self.entry.entry_id):
+            if "_output_" not in (entry.unique_id or ""):
+                continue
+            if entry.domain not in OUTPUT_PLATFORMS:
+                continue
+            if (entry.domain, entry.unique_id) not in wanted:
+                self._remove_output_entity(entry.domain, entry.unique_id)
 
     def _remove_stale_devices(self) -> None:
         """Remove agent devices that HA kept from an earlier run."""

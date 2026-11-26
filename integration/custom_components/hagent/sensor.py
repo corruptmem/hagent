@@ -1,10 +1,12 @@
-"""The status, last-result and cost-today sensors of each agent."""
+"""The status, last-result and cost-today sensors of each agent, and the
+managed output sensors (task-64)."""
 
 from __future__ import annotations
 
 from typing import Any
 
 from homeassistant.components.sensor import (
+    RestoreSensor,
     SensorDeviceClass,
     SensorEntity,
     SensorStateClass,
@@ -14,7 +16,14 @@ from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import STATE_MAX_CHARS
-from .entity import HagentAgentEntity, HagentConfigEntry, setup_agent_platform, short
+from .entity import (
+    HagentAgentEntity,
+    HagentConfigEntry,
+    HagentOutputEntity,
+    setup_agent_platform,
+    setup_output_platform,
+    short,
+)
 from .runtime import HagentRuntime
 
 STATUS_OPTIONS = ["idle", "running", "budget_spent", "off", "error"]
@@ -35,6 +44,7 @@ async def async_setup_entry(
         ]
 
     setup_agent_platform(hass, entry, async_add_entities, "sensor", factory)
+    setup_output_platform(hass, entry, async_add_entities, "sensor", HagentOutputSensor)
 
 
 class AgentStatusSensor(HagentAgentEntity, SensorEntity):
@@ -104,3 +114,61 @@ class AgentCostSensor(HagentAgentEntity, SensorEntity):
         """The spend of today."""
         value = self.agent.get("cost_today_usd")
         return None if value is None else float(value)
+
+
+def _enum[T](kind: type[T], value: Any) -> T | None:
+    """``kind(value)``, or ``None`` for a value that this HA Core lacks."""
+    if value is None:
+        return None
+    try:
+        return kind(value)  # type: ignore[call-arg]
+    except ValueError:
+        return None
+
+
+class HagentOutputSensor(HagentOutputEntity, RestoreSensor):
+    """A managed output sensor: numeric, text or enum."""
+
+    def __init__(self, runtime: HagentRuntime, agent_id: str, key: str) -> None:
+        super().__init__(runtime, agent_id, key)
+        self._restored: Any = None
+
+    async def async_added_to_hass(self) -> None:
+        """Read the restored value, then follow the agent snapshots."""
+        await super().async_added_to_hass()
+        last = await self.async_get_last_sensor_data()
+        if last is not None:
+            self._restored = last.native_value
+
+    @property
+    def native_value(self) -> Any:
+        """The app value, or the restored value before the first app value."""
+        output = self.output
+        if output is not None and output.get("value_at") is not None:
+            value = output.get("value")
+            if isinstance(value, str):
+                return short(value, STATE_MAX_CHARS)
+            return value
+        return self._restored
+
+    @property
+    def device_class(self) -> SensorDeviceClass | None:
+        """The device class of the output."""
+        return _enum(SensorDeviceClass, (self.output or {}).get("device_class"))
+
+    @property
+    def state_class(self) -> SensorStateClass | None:
+        """The state class of the output."""
+        return _enum(SensorStateClass, (self.output or {}).get("state_class"))
+
+    @property
+    def native_unit_of_measurement(self) -> str | None:
+        """The unit of the output."""
+        unit = (self.output or {}).get("unit")
+        return str(unit) if unit else None
+
+    @property
+    def options(self) -> list[str] | None:
+        """The options of an enum output."""
+        options = (self.output or {}).get("options")
+        return [str(o) for o in options] if isinstance(options, list) else None
