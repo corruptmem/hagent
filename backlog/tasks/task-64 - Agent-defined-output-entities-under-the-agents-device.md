@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-26 01:36'
-updated_date: '2026-11-26 03:48'
+updated_date: '2026-11-26 03:56'
 labels:
   - app
   - integration
@@ -88,6 +88,17 @@ Review round (findings in the reviewer scratchpad, 2 medium, 4 low, 3 nit):
 - Production question (can the scheduler arm the same past wake-up date again and again?): no. _wake_trigger arms max(last fallback + interval, now). _fire_wake, _on_result and _missed_at_runtime set the last fallback to now before they arm again, and _fire_wake does it before the submit, so a review that does not end does not matter. Only EVENT_JOB_MISSED has a listener (scheduler/component.py:424); a max-instances skip arms nothing. _submit returns after router.submit and does not wait for the end. The loop in the test came from a fixed fake clock behind the real clock: each re-arm gave the same past date.
 - Skill text (scratchpad skills/hagent-outputs/SKILL.md) updated: options size, Cc/Cf, device classes, rate bound, external changes.
 - Possible follow-up: a rule write that fails with rate_limited is a rule failure, so the pipeline goes on to the next handler or the fallback. A rule on a fast sensor past the bound can therefore start agent turns. Coalescing and budgets limit them, but a rule could treat rate_limited as a stop.
+
+Re-review round (review64b: 1 medium, 3 low, 3 nit):
+- R1 (lead decision): a rule write to a managed output that gets rate_limited raises RateLimitedWrite. The rule stage returns final=True (also after earlier writes of the rule). The router ends the invocation with status error, error code rate_limited and no path. The next handler and the fallback do not run. The rule statistics record the error. The automatic rollback does not count the invocation, because it has no path. Test: test_a_rate_limited_rule_write_ends_the_invocation (bound 0: first write; bound 1: second of two writes; no turn, the second rule never matched).
+- R2: self.create and self.update fail with outputs_too_large when the link list of the agent's outputs can pass 1 MiB. The check counts each value at 1600 bytes, so no later value write passes it. The default limit (100 outputs, 4096 bytes of options each) fits. The snapshot gets outputs_withheld: true when the app leaves out outputs for their size (snapshot or hello). The integration keeps the entities, shows them unavailable, and adds outputs_withheld to the status sensor attributes. The app logs one error when an agent goes into this state and one info line when it comes out. Tests: test_outputs_that_do_not_fit_the_link_fail_at_create, test_a_too_large_snapshot_goes_without_its_outputs, integration test_withheld_outputs_show_unavailable_and_a_status_attribute.
+- R3: the rate check stays in the transaction; the count happens after the commit, on the database worker thread. Each count drops agents with no change inside the window. Test: test_a_failed_write_uses_no_quota_and_idle_agents_go.
+- R4: the production answer is in the notes of the first review round (Production question: no loop; _wake_trigger arms max(last fallback + interval, now)). No new test.
+- R5: update returns the row from its transaction. Test: test_an_update_with_the_same_spec_after_a_delete_is_not_found.
+- R6: the snapshot measures only the outputs list (a large last result no longer hides small outputs). _fit_hello encodes each agent once and sums the sizes. Tests in test_link.py. The sender still encodes the snapshot once more (not cached).
+- Docs: api.md (outputs_too_large, rate_limited rule writes), link.md (outputs_withheld), design.md, ADR. link-messages.json is an example fixture and has no schema, so it is unchanged.
+- Not done: the reviewer's optional notice to the agent about rate_limited rule invocations in the next fallback _pipeline. Possible follow-up.
+Validation: mise run check passed (lint, mypy app 309 files and integration 15 files, integration tests 51 + 10, frontend 397, app 2623 passed, 5 skipped).
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
