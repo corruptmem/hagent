@@ -29,7 +29,7 @@ import logging
 import sqlite3
 import sys
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
@@ -74,6 +74,8 @@ class NewEntry:
     turn_id: str | None = None
     source: str | None = None
     conversation_id: str | None = None
+    # The carried reasoning of a turn entry (``turns/reasoning.py``).
+    reasoning: str | None = None
 
 
 def now_iso() -> str:
@@ -528,12 +530,28 @@ class TurnHistory:
             )
         )
 
-    async def append_entry(self, agent_id: str, entry: NewEntry) -> HistoryEntry | None:
+    async def append_entry(
+        self,
+        agent_id: str,
+        entry: NewEntry,
+        *,
+        reasoning_epoch_max_chars: int = 0,
+        turn_epoch: int | None = None,
+    ) -> HistoryEntry | None:
         """Add one entry to the end of the current epoch of the agent.
 
         The entry goes into the epoch that is current when it is written,
         so concurrent turns get into the history in finish order. Return
         ``None`` if the agent has no epoch yet.
+
+        The entry keeps its reasoning (task-60) only when all of these are
+        true. The checks run in the same transaction as the write.
+
+        - The stored reasoning of the epoch stays at or below
+          ``reasoning_epoch_max_chars``.
+        - The epoch is ``turn_epoch``, the epoch that the turn started in.
+          A new epoch drops the reasoning of the turns that ran before it.
+        - The epoch does not have ``replays_off``.
         """
 
         def run(conn: sqlite3.Connection) -> HistoryEntry | None:
@@ -544,7 +562,18 @@ class TurnHistory:
                 ).fetchone()
                 if row is None or row[0] is None:
                     return None
-                return _insert_entry(conn, agent_id, int(row[0]), entry)
+                epoch = int(row[0])
+                written = entry
+                if entry.reasoning is not None and not _keeps_reasoning(
+                    conn,
+                    agent_id,
+                    epoch,
+                    chars=len(entry.reasoning),
+                    epoch_max_chars=reasoning_epoch_max_chars,
+                    turn_epoch=turn_epoch,
+                ):
+                    written = replace(entry, reasoning=None)
+                return _insert_entry(conn, agent_id, epoch, written)
 
         return await self.db.run(run)
 
@@ -577,6 +606,22 @@ class TurnHistory:
                 return _insert_entry(conn, agent_id, epoch, entry)
 
         return await self.db.run(run)
+
+    async def turn_replays_off(self, agent_id: str, epoch: int) -> bool:
+        """Stop the carried reasoning for the rest of one epoch (task-60).
+
+        Return True if this call changed the epoch.
+        """
+        changed = await self.db.run(
+            lambda c: (
+                c.execute(
+                    "UPDATE history_epochs SET replays_off = 1 WHERE agent_id = ?"
+                    " AND epoch = ? AND replays_off = 0",
+                    (agent_id, epoch),
+                ).rowcount
+            )
+        )
+        return bool(changed)
 
     async def create_epoch(
         self,
@@ -631,6 +676,7 @@ class TurnHistory:
                         " AND epoch = ? AND seq > ?",
                         (epoch.agent_id, epoch.epoch - 1, after_seq),
                     )
+                # A moved entry keeps no reasoning: a new epoch drops it.
                 moved = [
                     NewEntry(
                         r["kind"],
@@ -1036,6 +1082,29 @@ def _fallback_hit(row: sqlite3.Row) -> dict[str, Any]:
     return hit
 
 
+def _keeps_reasoning(  # noqa: PLR0913
+    conn: sqlite3.Connection,
+    agent_id: str,
+    epoch: int,
+    *,
+    chars: int,
+    epoch_max_chars: int,
+    turn_epoch: int | None,
+) -> bool:
+    """True when a new entry of ``epoch`` can keep its reasoning."""
+    if turn_epoch is not None and turn_epoch != epoch:
+        return False
+    row = conn.execute(
+        "SELECT replays_off, (SELECT COALESCE(SUM(LENGTH(reasoning)), 0)"
+        " FROM history_entries WHERE agent_id = ? AND epoch = ?)"
+        " FROM history_epochs WHERE agent_id = ? AND epoch = ?",
+        (agent_id, epoch, agent_id, epoch),
+    ).fetchone()
+    if row is None or row[0]:
+        return False
+    return int(row[1]) + chars <= epoch_max_chars
+
+
 def _insert_entry(
     conn: sqlite3.Connection, agent_id: str, epoch: int, entry: NewEntry
 ) -> HistoryEntry:
@@ -1047,8 +1116,8 @@ def _insert_entry(
     created_at = now_iso()
     conn.execute(
         "INSERT INTO history_entries (agent_id, seq, epoch, created_at, kind,"
-        " turn_id, source, conversation_id, text)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        " turn_id, source, conversation_id, text, reasoning)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             agent_id,
             seq,
@@ -1059,6 +1128,7 @@ def _insert_entry(
             entry.source,
             entry.conversation_id,
             entry.text,
+            entry.reasoning,
         ),
     )
     return HistoryEntry(
@@ -1070,6 +1140,7 @@ def _insert_entry(
         source=entry.source,
         conversation_id=entry.conversation_id,
         text=entry.text,
+        reasoning=entry.reasoning,
     )
 
 
@@ -1083,6 +1154,7 @@ def _entry(row: sqlite3.Row) -> HistoryEntry:
         source=row["source"],
         conversation_id=row["conversation_id"],
         text=row["text"],
+        reasoning=row["reasoning"],
     )
 
 
@@ -1104,6 +1176,7 @@ def _epoch(row: sqlite3.Row) -> EpochRecord:
         summary_model=row["summary_model"],
         summary_error=row["summary_error"],
         review=_load(row["review"]),
+        replays_off=bool(row["replays_off"]),
     )
 
 

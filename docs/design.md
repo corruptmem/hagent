@@ -1273,8 +1273,8 @@ the agent and its one history. A fork is an invocation with the source
 - The tool `self.fork` with a task text. The tool returns the fork ID at
   once. The fork is an agent turn with the fallback model. Its prompt
   starts with the base prompt and the history entries of the current
-  epoch, as a main turn does, so the provider prompt cache covers this
-  **snapshot**. The task follows as the invocation.
+  epoch, with their replays of reasoning (section 13.1), as a main turn
+  does, so the provider prompt cache covers this **snapshot**. The task follows as the invocation.
 - A model-call handler with `fork: true` (section 10.10). The handler
   answers the invocation at once with the fork ID. The model call of the
   handler runs in the fork.
@@ -2065,14 +2065,72 @@ does not pause or change them. A restore of an earlier version counts as a
 change of instructions when its instructions differ. Changes to other
 fields, for example the budget, do not start an epoch or queue a review.
 
+**Carried reasoning.** A turn entry holds text only. So the model of a
+later turn does not see why an earlier turn decided, and it can reverse an
+earlier decision. **Encrypted reasoning** is the reasoning of an OpenAI
+reasoning model in an opaque form: the `encrypted_content` of a reasoning
+item of the Responses API. The entry of a turn can carry the **replay**
+of the turn: its final model response with the encrypted reasoning (ADR
+2026-11-26 "Carry encrypted reasoning across turns"). Rules:
+
+- **Write.** Only an ok main turn writes a replay. Its final response
+  must hold signed reasoning and a text answer, and no tool call. The
+  provider refuses a reasoning item without the item that followed it, so
+  the whole response goes back. The OpenAI chat model must support
+  encrypted reasoning and the request field `reasoning.context` in its
+  Pydantic AI profile. OpenRouter models never replay: their replay form
+  is not verified. A structured result ends with a tool call, so it
+  stores no replay. The entry stores the provider and the model with the
+  replay.
+- **Read.** The prompt of each later turn of the epoch puts the replay
+  directly after its turn entry, as an assistant message. Only the same
+  provider and model get it. Else the prompt holds the text entries only,
+  in the same form as without replays. Pydantic AI sends
+  `reasoning.context` `all_turns`, so the model renders the reasoning of
+  earlier turns.
+- **Bounds.** `history.reasoning_turn_max_chars` (default 20,000) and
+  `history.reasoning_epoch_max_chars` (default 100,000) of the definition
+  limit the stored characters. The runtime checks them only when it writes
+  an entry. A stored replay stays in each prompt until the epoch ends, so
+  the prompt stays append-only and the provider prompt cache covers it.
+  A value of 0 turns the replays off. It also stops the replays that are
+  already stored, so the prompt changes once. The replays do not count
+  toward `turns.history_max_chars`.
+- **Epochs.** A new epoch drops the replays of the old epoch. The summary
+  model reads the entry texts only. The carried messages and the moved
+  entries of a new epoch carry no replay. A turn that started in an older
+  epoch and finishes in a new one writes its entry without a replay.
+- **Refusal.** The provider can refuse a request with replays, for
+  example when it cannot verify a reasoning item. A refusal is an HTTP
+  client error (4xx) that is not a key, permission, quota, rate limit or
+  timeout error. When the refusal comes before the first model response
+  of the turn, the turn runs once more without replays. When this retry
+  succeeds, a main turn or a fork sets `replays_off` on the epoch, so
+  each later turn of the epoch sends the text entries only, and the
+  prompt changes once. A test invocation runs again, but does not set
+  it. When the retry fails, the turn fails and the epoch keeps its
+  replays. The runtime retries once only. A refusal after a tool call
+  fails the turn, because a tool can change HA. The next epoch sends
+  replays again.
+- **Records.** The replayed messages are not part of the turn: the usage
+  and the trace of a turn hold only its own requests. A compaction of
+  kind `in_turn` with the strategy `replay` tells how many replays and
+  entries came before the trace. The strategy `replay_off` records a
+  refusal with its error. The OpenAI chat model copies the response field
+  `input_transformations` into the provider details of each response. It
+  lists each reasoning item that the model did not see, with the reason.
+- **Double text.** The entry holds the answer of the turn (`Result:`), and
+  the replay holds it again as its text part. The bounds count both.
+
 Test invocations (dry runs) and cancelled turns do not go into the history.
 A test invocation reads the history, but never starts an epoch or writes an
-entry.
+entry. It sees the replays, but never writes one.
 
 **Forks.** A fork turn (section 9.8) also reads the history and never
 starts an epoch or writes an update entry. Its prompt starts with the
-same base prompt and entries as a main turn, so the provider cache covers
-them. Its turn does not go into the history: when the fork ends, the
+same base prompt and entries as a main turn, with the same replays, so the
+provider cache covers them. Its turn does not go into the history and
+writes no replay: when the fork ends, the
 history gets one short marker entry (a turn entry with the source `fork`
 and the header `### Fork <fork ID>`). The marker never holds the turns of
 the fork, so a fork does not grow the context of later turns. An agent

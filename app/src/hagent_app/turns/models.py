@@ -270,6 +270,9 @@ class HistoryEntry:
     source: str | None
     conversation_id: str | None
     text: str
+    # The carried reasoning of a turn entry (``turns/reasoning.py``), as the
+    # JSON text of the column, or None. Never part of an API response.
+    reasoning: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -297,3 +300,6 @@ class EpochRecord:
     summary_error: str | None
     # The caller data of the pending review, or ``None`` (migration 0402).
     review: Mapping[str, Any] | None = None
+    # True when the epoch sends no carried reasoning (migration 1370): the
+    # provider refused a request with replays in this epoch (task-60).
+    replays_off: bool = False

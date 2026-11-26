@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.8
+
+- Carried reasoning. Each later turn of an epoch gets the encrypted
+  reasoning of the earlier turns of the same agent, for the same provider
+  and model (OpenAI only for now), through the Pydantic AI message
+  history. The prompt stays append-only, so the provider cache still
+  covers it. Settings: `history.reasoning_turn_max_chars` (default
+  20,000) and `history.reasoning_epoch_max_chars` (default 100,000); 0
+  turns the feature off. If the provider refuses a replay, the turn runs
+  once more without replays and the epoch then sends text entries only.
+  Each turn records its replays, and traces show the OpenAI
+  `input_transformations`. Migration 1370 adds the storage.
+
 ## 0.4.7
 
 - Reviews are a convention. The fallback is the only special handler, and

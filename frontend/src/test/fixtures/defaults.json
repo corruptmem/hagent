@@ -103,6 +103,10 @@
     "summary": {
       "instructions": null
     },
+    "history": {
+      "reasoning_turn_max_chars": 20000,
+      "reasoning_epoch_max_chars": 100000
+    },
     "workspace": {
       "quota_mb": null,
       "eviction": "lru"

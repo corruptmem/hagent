@@ -225,6 +225,8 @@ class Prompt:
     history: tuple[str, ...] = ()
     main_file_requests: tuple[MainFileRequest, ...] = ()
     input_data: dict[str, Any] = field(default_factory=dict)
+    # The carried reasoning of each history entry, or None (task-60).
+    reasoning: tuple[str | None, ...] = ()
 
 
 class PromptBuilder:
@@ -299,6 +301,7 @@ class PromptBuilder:
         base: str,
         history: Sequence[str],
         requests: Sequence[MainFileRequest] = (),
+        reasoning: Sequence[str | None] = (),
     ) -> Prompt:
         """Build the prompt for one invocation from the epoch view."""
         input_data = {
@@ -323,6 +326,7 @@ class PromptBuilder:
             history=tuple(history),
             main_file_requests=tuple(requests),
             input_data=input_data,
+            reasoning=tuple(reasoning),
         )
 
     # ------------------------------------------------------------ stores

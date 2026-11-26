@@ -4,7 +4,7 @@ title: Rule quality and output-write clarity
 status: To Do
 assignee: []
 created_date: '2026-11-26 00:33'
-updated_date: '2026-11-26 01:36'
+updated_date: '2026-11-26 01:52'
 labels:
   - rules
   - turns
@@ -29,4 +29,5 @@ From the 2026-11-25 live review of the heating and occupancy agents. (a) The ha.
 - [ ] #6 An optional short per-turn note (for example a note field the turn sets via a tool, bounded) is added to that turn's history entry so the next turn sees the agent's intent
 - [ ] #7 Docs (design, api, ADR where needed) and tests
 - [ ] #8 An active rule that answers without writes, for invocations whose agent turns did write outputs, is flagged in rule statistics and refused at promotion (live case: the occupancy main rule answered every event for 11 hours with no writes)
+- [ ] #9 An edit of an active or shadow handler or rule through self.update or a change_pipeline edit without set_state warns the agent in the tool result that the new version is a draft and no longer answers, and a draft review handler that receives no review is flagged (live case: the occupancy review handler stayed in draft after an edit, so every review went to the fallback)
 <!-- AC:END -->

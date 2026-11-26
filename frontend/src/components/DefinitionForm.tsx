@@ -535,7 +535,7 @@ export function DefinitionForm({
 
       <FormSection
         legend={SECTION.tools}
-        paths={["tools", "workspace", "tool_results", "sandbox"]}
+        paths={["tools", "workspace", "tool_results", "history", "sandbox"]}
       >
         <div className="row">
           <Checkbox
@@ -675,6 +675,34 @@ export function DefinitionForm({
             value={d.tool_results.collapse_unverified_providers}
             onChange={set("tool_results.collapse_unverified_providers")}
           />
+        </div>
+        <div className="row">
+          <Field
+            path="history.reasoning_turn_max_chars"
+            {...t("history.reasoning_turn_max_chars")}
+            issues={is("history.reasoning_turn_max_chars")}
+          >
+            <NumberInput
+              path="history.reasoning_turn_max_chars"
+              value={d.history.reasoning_turn_max_chars}
+              min={0}
+              max={1_000_000}
+              onChange={set("history.reasoning_turn_max_chars")}
+            />
+          </Field>
+          <Field
+            path="history.reasoning_epoch_max_chars"
+            {...t("history.reasoning_epoch_max_chars")}
+            issues={is("history.reasoning_epoch_max_chars")}
+          >
+            <NumberInput
+              path="history.reasoning_epoch_max_chars"
+              value={d.history.reasoning_epoch_max_chars}
+              min={0}
+              max={10_000_000}
+              onChange={set("history.reasoning_epoch_max_chars")}
+            />
+          </Field>
         </div>
         <Checkbox
           path="tools.sandbox"
