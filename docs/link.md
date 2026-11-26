@@ -146,11 +146,15 @@ The integration does this:
 - It removes the entity of each output that leaves the list of its agent.
   The `hello` list is complete: after a connect, the integration also
   removes each output entity that no agent lists.
-- A snapshot without `outputs` (an app before revision 2) adds and
-  removes no output entity.
+- A snapshot without `outputs` adds and removes no output entity. An app
+  before revision 2 never sends the field. An app of revision 2 leaves it
+  out when it cannot read the outputs of the agent, or when the snapshot
+  is too large (see below). After a `hello` of revision 2, the
+  integration then keeps the last output list of the agent, so that the
+  entities keep their values.
 - The entity shows the app value when `value_at` is set. Before that, it
-  shows the state that HA restored after a restart (`RestoreSensor` and
-  `RestoreEntity`).
+  is `unknown`. The integration uses no HA restore: the app holds the
+  value.
 - The entity is unavailable while the link is down, and while its agent or
   its output is gone.
 - When `value_at` changes, the entity writes the new state with the HA
@@ -158,6 +162,13 @@ The integration does this:
   tell a write of the agent from an external change (design section 12).
 - The integration drops a `device_class` or `state_class` that its HA Core
   does not know.
+
+Size limits: the frame limit is 16 MiB in both directions. A larger frame
+closes the link. So the app sends an agent snapshot without `outputs` when
+the snapshot is larger than 1 MiB. When a `hello` is larger than 16 MiB,
+the app also leaves out `outputs` of the largest agents until it fits.
+The app logs an error in both cases. The spec limits (at most 4096 bytes
+of options for each output) keep a normal snapshot far below these limits.
 - The entity offers no service. No HA user, automation or other agent can
   set its value. Other agents read it as a normal HA entity.
 

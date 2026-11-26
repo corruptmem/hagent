@@ -7,12 +7,11 @@ from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
     BinarySensorEntity,
 )
-from homeassistant.const import STATE_OFF, STATE_ON, EntityCategory
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
-from homeassistant.helpers.restore_state import RestoreEntity
 
 from .const import MANUFACTURER, signal_connection
 from .entity import HagentConfigEntry, HagentOutputEntity, setup_output_platform
@@ -76,28 +75,21 @@ class HagentConnectivity(BinarySensorEntity):
         self.async_write_ha_state()
 
 
-class HagentOutputBinarySensor(HagentOutputEntity, BinarySensorEntity, RestoreEntity):
-    """A managed output binary sensor."""
+class HagentOutputBinarySensor(HagentOutputEntity, BinarySensorEntity):
+    """A managed output binary sensor.
 
-    def __init__(self, runtime: HagentRuntime, agent_id: str, key: str) -> None:
-        super().__init__(runtime, agent_id, key)
-        self._restored: bool | None = None
-
-    async def async_added_to_hass(self) -> None:
-        """Read the restored state, then follow the agent snapshots."""
-        await super().async_added_to_hass()
-        last = await self.async_get_last_state()
-        if last is not None and last.state in {STATE_ON, STATE_OFF}:
-            self._restored = last.state == STATE_ON
+    The app database holds the value. The entity exists only after the
+    first agent snapshot, so it never needs an HA restore (review L2).
+    """
 
     @property
     def is_on(self) -> bool | None:
-        """The app value, or the restored state before the first app value."""
+        """The app value, or ``None`` (unknown) before the first value."""
         output = self.output
         if output is not None and output.get("value_at") is not None:
             value = output.get("value")
             return value if isinstance(value, bool) else None
-        return self._restored
+        return None
 
     @property
     def device_class(self) -> BinarySensorDeviceClass | None:

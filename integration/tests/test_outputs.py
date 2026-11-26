@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from custom_components.hagent import const
 from custom_components.hagent.const import DOMAIN
-from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE
+from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -175,10 +175,15 @@ async def test_outputs_are_unavailable_while_the_link_is_down(
     await wait_for(hass, lambda: value(hass, "sensor", "room") == "Hall")
 
 
-async def test_outputs_restore_their_last_state_after_an_ha_restart(
+async def test_outputs_take_the_app_value_after_an_ha_restart(
     hass: HomeAssistant, fake_app: FakeApp
 ) -> None:
-    """Before the app sends a value, an output shows its restored state."""
+    """The app database holds the value, so HA needs no restore.
+
+    Review L2: an old HA state of the same entity ID (for example of a
+    deleted output) never shows. Before its first value, an output is
+    unknown.
+    """
     room_id = "sensor.heating_room"
     home_id = "binary_sensor.heating_someone_home"
     mock_restore_cache_with_extra_data(
@@ -213,12 +218,35 @@ async def test_outputs_restore_their_last_state_after_an_ha_restart(
     fake_app.agents = [agent(outputs=[output(**no_value), {**HOME, **no_value}])]
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
-    await wait_for(hass, lambda: value(hass, "sensor", "room") == "Garden")
-    assert value(hass, "binary_sensor", "home") == STATE_OFF
-    # The first app value wins.
+    await wait_for(hass, lambda: value(hass, "sensor", "room") == STATE_UNKNOWN)
+    assert value(hass, "binary_sensor", "home") == STATE_UNKNOWN
+    # The app value shows.
     await fake_app.push({"type": "agent", "agent": agent(outputs=[output(), HOME])})
     await wait_for(hass, lambda: value(hass, "sensor", "room") == "Hall")
     assert value(hass, "binary_sensor", "home") == STATE_ON
+
+
+async def test_a_snapshot_without_outputs_keeps_the_last_values(
+    hass: HomeAssistant, fake_app: FakeApp
+) -> None:
+    """Review M1: an app of revision 2 leaves ``outputs`` out when it cannot
+    read them. The entities stay, with their last values."""
+    fake_app.agents = [agent(outputs=[output(), HOME])]
+    await setup_entry(hass, fake_app)
+    await wait_for(hass, lambda: value(hass, "binary_sensor", "home") == STATE_ON)
+    failed = agent(status="running")
+    del failed["outputs"]
+    await fake_app.push({"type": "agent", "agent": failed})
+    await hass.async_block_till_done()
+    assert value(hass, "sensor", "room") == "Hall"
+    assert value(hass, "binary_sensor", "home") == STATE_ON
+    # Also after a reconnect whose hello has no outputs.
+    fake_app.agents = [failed]
+    await fake_app.drop()
+    await wait_for(hass, lambda: fake_app.connects >= 2)
+    await wait_for(hass, lambda: value(hass, "sensor", "room") == "Hall")
+    assert value(hass, "binary_sensor", "home") == STATE_ON
+    assert output_entity(hass, "sensor", "room") is not None
 
 
 async def test_an_app_of_revision_1_keeps_the_output_entities(
@@ -231,6 +259,7 @@ async def test_an_app_of_revision_1_keeps_the_output_entities(
     old = agent()
     del old["outputs"]
     fake_app.agents = [old]
+    fake_app.revision = 1
     await fake_app.drop()
     await wait_for(hass, lambda: fake_app.connects >= 2)
     await hass.async_block_till_done()

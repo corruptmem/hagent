@@ -38,8 +38,10 @@ from hagent_app.link import (
     post_discovery,
     secret_matches,
 )
+from hagent_app.link import component as link_component
 from hagent_app.outputs import OutputsComponent
 from hagent_app.router import InvocationRequest, RouterComponent
+from hagent_app.tools.stores import StoreError
 from hagent_app.turns import Attachment, TurnInput, TurnResult
 from hagent_app.turns.models import TurnRecord
 from hagent_app.turns.runner import user_prompt
@@ -924,3 +926,63 @@ async def test_an_output_change_sends_the_agent_snapshot(env: Env) -> None:
     await env.outputs.delete(agent.id, "output", row["id"])
     snap = await _snapshot_of(ws, agent.id, "<none>")
     assert snap["outputs"] == []
+
+
+async def test_a_failed_output_read_leaves_the_outputs_field_out(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review M1: an empty list would delete each output entity in HA. A
+    missing field tells the integration to change no output entity."""
+    agent = await env.agent(name="Heating")
+    await env.outputs.create(agent.id, "output", ROOM_SPEC)
+
+    async def fail(agent_id: str) -> list[dict[str, Any]]:
+        raise StoreError("unavailable", "database is locked")
+
+    monkeypatch.setattr(env.outputs, "link_outputs", fail)
+    ws = await env.connect()
+    hello = await receive_type(ws, "hello")
+    [snapshot] = hello["agents"]
+    assert "outputs" not in snapshot
+    assert snapshot["id"] == agent.id
+
+
+async def test_a_too_large_snapshot_goes_without_its_outputs(
+    env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Review M2: the app never sends a frame that the peer refuses."""
+    agent = await env.agent(name="Heating")
+    small = await env.agent(name="Small")
+    await env.outputs.create(agent.id, "output", ROOM_SPEC)
+    await env.outputs.set_values(agent.id, {"room": "x" * 255}, context_id="c-1")
+    await env.outputs.create(small.id, "output", ROOM_SPEC)
+    monkeypatch.setattr(link_component, "MAX_AGENT_SNAPSHOT_BYTES", 600)
+    ws = await env.connect()
+    hello = await receive_type(ws, "hello")
+    by_id = {a["id"]: a for a in hello["agents"]}
+    assert "outputs" not in by_id[agent.id]
+    assert [o["key"] for o in by_id[small.id]["outputs"]] == ["room"]
+    assert any(
+        r.levelname == "ERROR" and agent.id in r.getMessage() for r in caplog.records
+    )
+
+
+def test_a_too_large_hello_leaves_out_the_outputs_of_the_largest_agents(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def snap(agent_id: str, size: int) -> dict[str, Any]:
+        return {"id": agent_id, "outputs": [{"key": "a", "value": "x" * size}]}
+
+    hello: dict[str, Any] = {
+        "type": "hello",
+        "agents": [snap("small", 10), snap("big", 2000), snap("mid", 900)],
+    }
+    monkeypatch.setattr(link_component, "MAX_MESSAGE_BYTES", 1500)
+    link_component._fit_hello(hello)
+    kept = [a["id"] for a in hello["agents"] if "outputs" in a]
+    assert kept == ["small", "mid"]
+    assert link_component._size(hello) <= 1500
+    # A hello that fits stays the same.
+    fits: dict[str, Any] = {"type": "hello", "agents": [snap("small", 10)]}
+    link_component._fit_hello(fits)
+    assert "outputs" in fits["agents"][0]

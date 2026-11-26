@@ -10,6 +10,8 @@ CONF_SECRET: Final = "secret"  # noqa: S105 - a key name, not a secret
 DEFAULT_PORT: Final = 8099
 LINK_PATH: Final = "/api/link/ws"
 PROTOCOL_VERSION: Final = 1
+# The link revision that added managed outputs (task-64).
+OUTPUTS_REVISION: Final = 2
 # Attachments travel as base64 in an invoke command (see docs/link.md).
 MAX_MESSAGE_BYTES: Final = 16 * 1024 * 1024
 # The app accepts at most this many attachment bytes per invocation.

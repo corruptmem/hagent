@@ -41,6 +41,7 @@ from hagent_app.link.config import LinkConfig
 from hagent_app.link.protocol import (
     INVALID_MESSAGE,
     LINK_PATH,
+    MAX_AGENT_SNAPSHOT_BYTES,
     MAX_MESSAGE_BYTES,
     NOT_FOUND,
     PROTOCOL_REVISION,
@@ -256,9 +257,7 @@ class LinkComponent:
     async def _sender(conn: _Connection) -> None:
         while (message := await conn.queue.get()) is not None:
             try:
-                await conn.ws.send_str(
-                    json.dumps(message, ensure_ascii=False, default=str)
-                )
+                await conn.ws.send_str(_encode(message))
             except ConnectionError, RuntimeError:
                 break
         await conn.ws.close()
@@ -396,13 +395,15 @@ class LinkComponent:
                 agents.append(agent)
             else:
                 self._sub_agents.add(agent.id)
-        return {
+        hello = {
             "type": "hello",
             "protocol": PROTOCOL_VERSION,
             "revision": PROTOCOL_REVISION,
             "installation_id": self._ctx.installation_id,
             "agents": [await self._snapshot(a) for a in agents],
         }
+        _fit_hello(hello)
+        return hello
 
     async def _snapshot(self, agent: Agent) -> dict[str, Any]:
         running = self._router.running_count(agent.id)
@@ -428,13 +429,15 @@ class LinkComponent:
             status = STATUS_ERROR
         else:
             status = STATUS_IDLE
-        outputs: list[dict[str, Any]] = []
+        # None leaves the field out, so the integration keeps the output
+        # entities (review M1).
+        outputs: list[dict[str, Any]] | None = None
         if self._outputs is not None:
             try:
                 outputs = await self._outputs.link_outputs(agent.id)
             except Exception:
                 _LOG.warning("no output data for agent %s", agent.id, exc_info=True)
-        return agent_snapshot(
+        snapshot = agent_snapshot(
             agent,
             status=status,
             running=running,
@@ -442,6 +445,18 @@ class LinkComponent:
             last_result=last,
             outputs=outputs,
         )
+        size = _size(snapshot)
+        if "outputs" in snapshot and size > MAX_AGENT_SNAPSHOT_BYTES:
+            _LOG.error(
+                "the snapshot of agent %s has %d bytes, more than %d: the link "
+                "sends it without its managed outputs; delete outputs or "
+                "shorten their options",
+                agent.id,
+                size,
+                MAX_AGENT_SNAPSHOT_BYTES,
+            )
+            del snapshot["outputs"]
+        return snapshot
 
     async def _load_last(self, agent_id: str) -> dict[str, Any] | None:
         assert self._ctx is not None  # noqa: S101 - set before connections
@@ -585,6 +600,45 @@ async def post_discovery(
         if attempt + 1 < attempts:
             await asyncio.sleep(delay)
     return False
+
+
+def _encode(message: dict[str, Any]) -> str:
+    """The JSON text of a link message."""
+    return json.dumps(message, ensure_ascii=False, default=str)
+
+
+def _size(message: dict[str, Any]) -> int:
+    """The UTF-8 size of a link message in bytes."""
+    return len(_encode(message).encode())
+
+
+def _fit_hello(hello: dict[str, Any]) -> None:
+    """Leave out ``outputs`` of the largest agents until the hello fits.
+
+    The peer refuses a frame larger than MAX_MESSAGE_BYTES and closes the
+    link. It then connects again and gets the same hello. So the app never
+    sends such a frame (review M2).
+    """
+    agents: list[dict[str, Any]] = hello["agents"]
+    total = _size(hello)
+    if total <= MAX_MESSAGE_BYTES:
+        return
+    sizes = sorted(
+        ((_size(a), i) for i, a in enumerate(agents) if "outputs" in a),
+        reverse=True,
+    )
+    for size, index in sizes:
+        agent = agents[index]
+        del agent["outputs"]
+        _LOG.error(
+            "the hello has more than %d bytes: the link sends agent %s "
+            "without its managed outputs",
+            MAX_MESSAGE_BYTES,
+            agent["id"],
+        )
+        total -= size - _size(agent)
+        if total <= MAX_MESSAGE_BYTES:
+            return
 
 
 def _last_row(conn: sqlite3.Connection, agent_id: str) -> tuple[Any, ...] | None:

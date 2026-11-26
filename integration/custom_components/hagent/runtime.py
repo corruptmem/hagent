@@ -17,7 +17,10 @@ sends. It keeps HA in step with the app:
   removes the entity of each output that left the list. After a connect,
   it also removes each output entity of an agent whose list does not name
   it. A snapshot without the field ``outputs`` (an app of revision 1)
-  changes no output entity.
+  changes no output entity. An app of revision 2 leaves the field out when
+  it cannot read the outputs or when the snapshot is too large. The
+  runtime then keeps the last output list of the agent, so the entities
+  keep their values.
 """
 
 from __future__ import annotations
@@ -36,6 +39,7 @@ from .const import (
     COMMAND_TIMEOUT,
     DOMAIN,
     EVENT_RESULT,
+    OUTPUTS_REVISION,
     TRANSPORT_GRACE,
     signal_agents,
     signal_connection,
@@ -90,6 +94,7 @@ class HagentRuntime:
         self.agents: dict[str, Agent] = {}
         self.client: LinkClient | None = None
         self.installation_id: str | None = entry.unique_id
+        self.revision = 1
         # Agent IDs that each platform added entities for.
         self.added: dict[str, set[str]] = {}
 
@@ -122,7 +127,11 @@ class HagentRuntime:
     def on_hello(self, hello: Mapping[str, Any]) -> None:
         """Replace the agent list with the full list from the app."""
         self.installation_id = str(hello.get("installation_id") or "") or None
+        revision = hello.get("revision")
+        self.revision = revision if isinstance(revision, int) else 1
         agents = {str(a["id"]): dict(a) for a in hello.get("agents") or []}
+        for agent_id, agent in agents.items():
+            self._keep_outputs(self.agents.get(agent_id), agent)
         for agent_id in set(self.agents) - set(agents):
             self._forget(agent_id)
         for agent_id, agent in agents.items():
@@ -146,6 +155,7 @@ class HagentRuntime:
             old = self.agents.get(agent_id)
             if old is not None and old.get("assist") and not agent.get("assist"):
                 self._remove_conversation(agent_id)
+            self._keep_outputs(old, agent)
             self.agents[agent_id] = agent
             if old is not None:
                 self._remove_gone_outputs(old, agent)
@@ -158,6 +168,16 @@ class HagentRuntime:
             async_dispatcher_send(self.hass, signal_agents(self.entry.entry_id))
         elif kind == "result" and not msg.get("delivered"):
             self.hass.bus.async_fire(EVENT_RESULT, dict(msg.get("result") or {}))
+
+    def _keep_outputs(self, old: Agent | None, new: dict[str, Any]) -> None:
+        """Keep the last output list if an app of revision 2 left it out."""
+        if (
+            self.revision >= OUTPUTS_REVISION
+            and "outputs" not in new
+            and old is not None
+            and "outputs" in old
+        ):
+            new["outputs"] = old["outputs"]
 
     # ---------------------------------------------------------- registry
 

@@ -85,7 +85,8 @@ class OutputSet(Tool):
         "one of its options, a sensor with a unit, state_class or numeric "
         "device_class a number, and another sensor a text of at most 255 "
         "characters. null sets the state unknown. Send an unchanged value to "
-        "confirm it. Create outputs with self.create (kind output)."
+        "confirm it; a confirmation does not count against the limit of 120 "
+        "changed values in 60 s. Create outputs with self.create (kind output)."
     )
     args_model = OutputSetArgs
     changes_ha = True

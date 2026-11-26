@@ -9,7 +9,15 @@ It holds the kind ``output`` of the ``self`` tools, the values that
 Each change publishes the change event ``outputs`` with the agent ID. The
 integration link listens to it and sends the agent snapshot again, with the
 complete output list. A write with an unchanged value only records
-``last_confirmed``: it publishes no event, so HA sees no state change.
+``last_confirmed``: it publishes no event, so HA sees no state change. An
+update with the same spec also publishes no event.
+
+Write-rate bound (review L4): each agent can change at most
+``MAX_CHANGES_PER_WINDOW`` values in ``RATE_WINDOW_SECONDS``. A write past
+the bound fails with ``rate_limited`` and stores nothing. A confirmation
+does not count. Each changed value is one database transaction, one audit
+row and one HA recorder row, so the bound keeps a rule on a fast sensor
+from filling them.
 
 Scope: every method takes the agent ID from the caller (the invocation of
 the tool, or the route), never from a spec. A value write names keys only,
@@ -20,7 +28,9 @@ output of another agent.
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Mapping
+import time
+from collections import deque
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -48,6 +58,8 @@ TOPIC = "outputs"
 _ID = "{agent_id:[a-f0-9]{32}}"
 _KEY = "{key:" + KEY_PATTERN.strip("^$") + "}"
 _BASE = f"/api/agents/{_ID}/outputs"
+MAX_CHANGES_PER_WINDOW = 120
+RATE_WINDOW_SECONDS = 60.0
 
 
 def _now() -> str:
@@ -59,9 +71,22 @@ class OutputsComponent:
 
     name = "outputs"
 
-    def __init__(self, events: ChangeEvents | None = None) -> None:
+    def __init__(
+        self,
+        events: ChangeEvents | None = None,
+        *,
+        max_changes: int = MAX_CHANGES_PER_WINDOW,
+        window: float = RATE_WINDOW_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         self._events = events
         self._database: Database | None = None
+        self._max_changes = max_changes
+        self._window = window
+        self._clock = clock
+        # The times of the recent value changes of each agent. Only the
+        # database worker thread reads and writes it.
+        self._changes: dict[str, deque[float]] = {}
 
     def bind(self, database: Database | None) -> None:
         """Use ``database``, or none."""
@@ -155,7 +180,7 @@ class OutputsComponent:
         """Replace the spec. ``key`` and ``platform`` stay the same."""
         now = _now()
 
-        def update(conn: sqlite3.Connection) -> OutputRow:
+        def update(conn: sqlite3.Connection) -> OutputRow | None:
             with transaction(conn):
                 if guard is not None:
                     guard(conn)
@@ -164,6 +189,8 @@ class OutputsComponent:
                     raise StoreError(
                         "not_owner", "the output does not belong to the agent"
                     )
+                if dict(spec) == current.spec:
+                    return None
                 for field in ("key", "platform"):
                     if spec.get(field) != current.spec.get(field):
                         raise StoreError(
@@ -207,6 +234,11 @@ class OutputsComponent:
             return got
 
         row = await self._db().run(update)
+        if row is None:
+            # The same spec: no change, so no event and no snapshot (N3).
+            same = await self._db().run(lambda c: store.get(c, item_id))
+            assert same is not None  # noqa: S101 - read in the transaction
+            return same.public()
         self._publish("updated", agent_id, row.key)
         return row.public()
 
@@ -287,6 +319,14 @@ class OutputsComponent:
                         checked.append((row, check_value(row.parsed(), raw)))
                     except OutputValueError as err:
                         raise StoreError("invalid_value", str(err)) from None
+                self._reserve(
+                    agent_id,
+                    sum(
+                        1
+                        for row, value in checked
+                        if row.value_at is None or row.value != value
+                    ),
+                )
                 for row, value in checked:
                     if row.value_at is not None and row.value == value:
                         store.confirm(conn, row.id, now)
@@ -302,6 +342,24 @@ class OutputsComponent:
         for key in changed:
             self._publish("value", agent_id, key)
         return {"changed": changed, "confirmed": confirmed, "at": now}
+
+    def _reserve(self, agent_id: str, count: int) -> None:
+        """Count ``count`` value changes, or raise ``rate_limited``."""
+        if count == 0:
+            return
+        now = self._clock()
+        times = self._changes.setdefault(agent_id, deque())
+        while times and times[0] <= now - self._window:
+            times.popleft()
+        if len(times) + count > self._max_changes:
+            wait = max(0.0, times[0] + self._window - now) if times else 0.0
+            raise StoreError(
+                "rate_limited",
+                f"you can change at most {self._max_changes} output values in "
+                f"{self._window:g} s; try again in {wait:.0f} s, and write a "
+                "value only when it changes",
+            )
+        times.extend([now] * count)
 
     async def link_outputs(self, agent_id: str) -> list[dict[str, Any]]:
         """The outputs of the agent for the agent snapshot of the link."""

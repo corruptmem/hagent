@@ -55,6 +55,13 @@ schedules and subscriptions. It reuses the generic parts:
   The value stays out, so the prompt cache keeps working.
 - **Guardrail.** `guardrails.max_outputs` in the core (default 100, at
   most 500). Sub-agents have no outputs, because they have no HA entities.
+- **Bounds.** The options of one output have at most 4096 bytes in total.
+  A number has at most 255 characters, the HA limit for a state. The
+  name, the unit and the options refuse control characters and format
+  characters (Unicode classes Cc and Cf, for example bidi overrides). The
+  device class must be one that HA Core 2026.10 knows. Each agent changes
+  at most 120 values in 60 s. A write past this bound fails with
+  `rate_limited` and stores nothing. A confirmation does not count.
 
 The scope rule is absolute. The agent ID comes from the invocation, never
 from the arguments. `output.set` and the rule check resolve each key among
@@ -76,15 +83,41 @@ with their values. The app sends the snapshot again after each change. An
 old integration ignores the new fields. A new integration changes no
 output entity when an app of revision 1 sends no `outputs`.
 
+The app also leaves out `outputs` when it cannot read the outputs of an
+agent, for example when the database is locked. An empty list would tell
+the integration to delete each output entity, and the user would lose
+the entity customisations. The integration of revision 2 then keeps the
+last output list of the agent. The app also leaves out `outputs` when an
+agent snapshot is larger than 1 MiB, and when a `hello` is larger than
+the 16 MiB frame limit (then for the largest agents first). It logs an
+error in both cases. A frame larger than the limit would close the link
+for all agents, again at each connect.
+
 **Own writes.** A value does not go through an HA service call, so HA makes
 no context that the app could see. The app therefore makes an HA context
 ID (a ULID) for each value write, and gives it to the own-write tracker
 of the scheduler. The integration writes the new state with this context.
 A subscription of the agent then sees the change as its own write.
 
-**Restore.** The app value always wins. Before the app sends a value, the
-entity shows the state that HA restored after a restart. While the link is
-down, the entity is unavailable.
+**Restore.** The app database holds the value. The integration makes an
+output entity only after the first agent snapshot, so it never uses the
+HA restore. A restored state could also show the value of a deleted
+output that had the same entity ID. Before its first value, an output is
+`unknown`. While the link is down, the entity is unavailable.
+
+**Limits.** In these cases the owning agent sees a change of its own
+output as an external change:
+
+- A value that the link delivers more than 60 s after the write (the
+  time that the own-write tracker keeps an ID). This includes the first
+  snapshot after a reconnect or an HA restart: the entity writes the
+  stored value with the stored context ID, which the tracker forgot.
+- A change of the name, the unit or the icon. HA writes the new
+  attributes with a new HA context.
+- A spec change that resets the value to `unknown`.
+
+A subscription of an agent on its own outputs therefore needs a
+condition that ignores these changes.
 
 ## Alternatives Considered
 

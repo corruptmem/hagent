@@ -27,6 +27,7 @@ from hagent_app.outputs.spec import OutputValueError
 from hagent_app.outputs.store import new_context_id
 from hagent_app.rules.spec import RuleSpec
 from hagent_app.tools import ToolContext, ToolExecutor, ToolResult
+from hagent_app.tools.stores import StoreError
 from hagent_app.turns.prompt import _identity
 from helpers.wait import wait_until
 from pydantic import ValidationError
@@ -100,9 +101,17 @@ def test_the_spec_kinds_and_their_values() -> None:
         (HOME, "on"),
         (ROOM, 3),
         (ROOM, "x" * 256),
+        # Review L1: an int past the float range, and one longer than an
+        # HA state, fail as a bad value, not as an internal error.
+        (TEMP_OUT, 10**400),
+        (TEMP_OUT, 10**300),
+        (TEMP_OUT, 10**256),
+        (TEMP_OUT, float("inf")),
     ]:
         with pytest.raises(OutputValueError):
             check_value(OutputSpec.model_validate(spec), value)
+    # The longest number that HA keeps as a state still passes.
+    assert check_value(OutputSpec.model_validate(TEMP_OUT), 10**254) == 10**254
 
 
 @pytest.mark.parametrize(
@@ -119,11 +128,32 @@ def test_the_spec_kinds_and_their_values() -> None:
         {**ROOM, "device_class": "enum"},
         {**ROOM, "device_class": "timestamp"},
         {**ROOM, "icon": "fa:house"},
+        # Review N1: control and format characters (bidi, zero-width, C1).
+        {**ROOM, "name": "Sta\u202etus"},
+        {**ROOM, "name": "Ro\u200bom"},
+        {**ROOM, "name": "Ro\x85om"},
+        {**ROOM, "name": "Room\x7f"},
+        {**TEMP_OUT, "unit": "\u2066C"},
+        {**ZONE, "options": ["home", "a\ufeffway"]},
+        # Review N2: a device class that HA does not know.
+        {**ROOM, "device_class": "banana"},
+        {**HOME, "device_class": "temperature"},
+        # Review M2: the options are at most 4096 bytes in total.
+        {**ZONE, "options": [f"{i:03d}" + "\U0001f600" * 24 for i in range(50)]},
     ],
 )
 def test_a_bad_spec_fails(spec: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         OutputSpec.model_validate(spec)
+
+
+def test_a_good_spec_with_unicode_text_passes() -> None:
+    spec = OutputSpec.model_validate(
+        {**ZONE, "name": "Zône 😀", "options": ["à la maison", "away"]}
+    )
+    assert spec.name == "Zône 😀"
+    big = [f"{i:02d}" + "x" * 38 for i in range(100)]
+    assert OutputSpec.model_validate({**ZONE, "options": big}).options == big
 
 
 def test_a_context_id_is_a_ulid() -> None:
@@ -354,6 +384,73 @@ async def test_the_change_events_skip_a_confirmation(tmp_path: Path) -> None:
         assert (link["value"], link["context_id"]) == ("Hall", "c1")
         [other] = await outputs.link_outputs(second.id)
         assert other["value"] is None
+
+
+async def test_an_update_with_the_same_spec_publishes_nothing(
+    tmp_path: Path,
+) -> None:
+    """Review N3: no event, so the link sends no snapshot."""
+    async with _start(tmp_path) as env:
+        events = ChangeEvents()
+        seen: list[Any] = []
+        events.subscribe(seen.append)
+        outputs = OutputsComponent(events)
+        outputs.bind(env.h.db)
+        agent = await env.agent()
+        spec = OutputSpec(**ROOM).to_data()
+        row = await outputs.create(agent.id, "output", spec)
+        await outputs.set_values(agent.id, {"room": "Hall"}, context_id="c1")
+        seen.clear()
+        same = await outputs.update(agent.id, "output", row["id"], dict(spec))
+        assert same["value"] == "Hall"
+        assert seen == []
+        await outputs.update(agent.id, "output", row["id"], {**spec, "name": "Where"})
+        assert [(e.topic, e.action) for e in seen] == [("outputs", "updated")]
+
+
+async def test_value_changes_have_a_rate_bound_for_each_agent(
+    tmp_path: Path,
+) -> None:
+    """Review L4: a write past the bound stores nothing and says why. A
+    confirmation does not count. The bound is per agent."""
+    now = [0.0]
+    async with _start(tmp_path) as env:
+        outputs = OutputsComponent(max_changes=3, window=60, clock=lambda: now[0])
+        outputs.bind(env.h.db)
+        agent = await env.agent(name="Fast")
+        other = await env.agent(name="Other")
+        for owner in (agent, other):
+            for spec in (ROOM, TEMP_OUT):
+                await outputs.create(owner.id, "output", OutputSpec(**spec).to_data())
+        await outputs.set_values(agent.id, {"room": "a", "temp": 1}, context_id="c")
+        await outputs.set_values(agent.id, {"room": "a"}, context_id="c")  # confirm
+        await outputs.set_values(agent.id, {"room": "b"}, context_id="c")
+        with pytest.raises(StoreError) as err:
+            await outputs.set_values(agent.id, {"room": "c"}, context_id="c")
+        assert err.value.code == "rate_limited"
+        assert "at most 3" in err.value.message
+        assert {r["key"]: r["value"] for r in await outputs.link_outputs(agent.id)} == {
+            "room": "b",
+            "temp": 1,
+        }
+        # Two changes in one call count as two and fail together.
+        await outputs.set_values(other.id, {"room": "x", "temp": 2}, context_id="c")
+        with pytest.raises(StoreError):
+            await outputs.set_values(other.id, {"room": "y", "temp": 3}, context_id="c")
+        # After the window, the agent can write again.
+        now[0] = 61.0
+        await outputs.set_values(agent.id, {"room": "c"}, context_id="c")
+        assert (await outputs.link_outputs(agent.id))[0]["value"] == "c"
+
+
+async def test_output_set_reports_the_rate_bound(env: Env) -> None:
+    agent = await env.agent()
+    await _create(env, agent, ROOM)
+    component: OutputsComponent = env.outputs
+    component._max_changes = 1
+    assert (await _tool(env, agent, "output.set", {"values": {"room": "a"}})).ok
+    result = await _tool(env, agent, "output.set", {"values": {"room": "b"}})
+    assert result.error_code == "rate_limited"
 
 
 # ------------------------------------------------------------ rule writes

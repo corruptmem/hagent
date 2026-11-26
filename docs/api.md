@@ -1457,12 +1457,12 @@ Unknown keys fail with `invalid_spec`.
 | Field | Content |
 |---|---|
 | `key` | Required. `a-z`, `0-9` and `_`, at most 48 characters, starts with a letter. Unique for the agent. The HA unique ID is `<agent ID>_output_<key>`. |
-| `name` | Required. 1 to 64 characters. HA shows it after the device name. |
+| `name` | Required. 1 to 64 characters. HA shows it after the device name. No control or format characters (Unicode classes Cc and Cf). |
 | `platform` | Required. `sensor` or `binary_sensor`. |
-| `unit` | Optional. The unit of a numeric sensor. |
-| `device_class` | Optional. An HA device class, for example `temperature` or `occupancy`. The integration drops a class that its HA Core does not know. `date` and `timestamp` are not supported. |
+| `unit` | Optional. The unit of a numeric sensor. 1 to 32 characters, no control or format characters. |
+| `device_class` | Optional. An HA device class of the platform, for example `temperature` or `occupancy`. The app accepts the classes of HA Core 2026.10 only. `date` and `timestamp` are not supported. HA can log a warning for a pair of `device_class` and `unit` that it does not expect. |
 | `state_class` | Optional. `measurement`, `total` or `total_increasing`. |
-| `options` | Optional. 1 to 100 unique texts. It makes an **enum sensor**: the device class becomes `enum`, and `unit` and `state_class` must be empty. |
+| `options` | Optional. 1 to 100 unique texts of 1 to 100 characters, at most 4096 bytes (UTF-8) in total, no control or format characters. It makes an **enum sensor**: the device class becomes `enum`, and `unit` and `state_class` must be empty. |
 | `icon` | Optional. An `mdi:` icon. |
 
 `key` and `platform` cannot change: `self.update` returns `fixed_field`.
@@ -1474,7 +1474,7 @@ The kind of the value follows from the spec:
 |---|---|
 | `binary_sensor` | `true` or `false` |
 | Enum sensor | One of `options` |
-| Sensor with `unit`, `state_class`, or a `device_class` other than `enum` | A finite number |
+| Sensor with `unit`, `state_class`, or a `device_class` other than `enum` | A finite number of at most 255 characters |
 | Other sensor | A text of at most 255 characters |
 
 Each output also takes `null`: HA then shows `unknown`. When a spec change
@@ -1486,15 +1486,20 @@ refuses the current value, the value becomes `null`.
 |---|---|---|
 | `self.list` | `kind: "output"` | Each output: `id`, `agent_id`, `key`, `name`, `platform`, `spec`, `value`, `value_at`, `last_confirmed`, `unique_id`, `created_at`, `updated_at`. |
 | `self.create` | `kind: "output"`, `spec` | The output. Errors: `invalid_spec`, `sub_agent` (a sub-agent has no HA entities), `parallel_agent` (concurrency `parallel`), `limit_reached` (`guardrails.max_outputs`), `key_in_use`. |
-| `self.update` | `kind: "output"`, `item_id`, `spec` | The output. Errors: `not_owner`, `invalid_spec`, `fixed_field`. |
+| `self.update` | `kind: "output"`, `item_id`, `spec` | The output. An unchanged spec changes nothing and sends no snapshot. Errors: `not_owner`, `invalid_spec`, `fixed_field`. |
 | `self.delete` | `kind: "output"`, `item_id` | `{"deleted": "<item ID>"}`. HA removes the entity. Error: `not_owner`. |
 | `self.set_enabled` | `kind: "output"` | Always `not_supported`: an output has no on and off state. |
-| `output.set` | `values`: an object from key to value, 1 to 50 keys | `{"changed": [keys], "confirmed": [keys], "at": "<time>"}`. Errors: `unknown_output`, `invalid_value`. |
+| `output.set` | `values`: an object from key to value, 1 to 50 keys | `{"changed": [keys], "confirmed": [keys], "at": "<time>"}`. Errors: `unknown_output`, `invalid_value`, `rate_limited`. |
 
 `output.set` belongs to the `self` group. The agent ID comes from the
 invocation, so a key resolves among the outputs of the calling agent only.
 A key of another agent is `unknown_output`. The tool checks every value
 before it stores one: a call with one bad value stores none.
+
+Each agent changes at most 120 values in 60 s, with `output.set` and rule
+writes together. A call past this bound fails with `rate_limited` and
+stores nothing. A confirmation does not count. Write a value only when it
+changes.
 
 - `value_at` is the time of the last change of the value.
 - `last_confirmed` is the time of the last write. A write of an unchanged

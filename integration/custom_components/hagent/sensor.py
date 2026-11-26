@@ -6,7 +6,6 @@ from __future__ import annotations
 from typing import Any
 
 from homeassistant.components.sensor import (
-    RestoreSensor,
     SensorDeviceClass,
     SensorEntity,
     SensorStateClass,
@@ -126,30 +125,24 @@ def _enum[T](kind: type[T], value: Any) -> T | None:
         return None
 
 
-class HagentOutputSensor(HagentOutputEntity, RestoreSensor):
-    """A managed output sensor: numeric, text or enum."""
+class HagentOutputSensor(HagentOutputEntity, SensorEntity):
+    """A managed output sensor: numeric, text or enum.
 
-    def __init__(self, runtime: HagentRuntime, agent_id: str, key: str) -> None:
-        super().__init__(runtime, agent_id, key)
-        self._restored: Any = None
-
-    async def async_added_to_hass(self) -> None:
-        """Read the restored value, then follow the agent snapshots."""
-        await super().async_added_to_hass()
-        last = await self.async_get_last_sensor_data()
-        if last is not None:
-            self._restored = last.native_value
+    The app database holds the value. The entity exists only after the
+    first agent snapshot, so it never needs an HA restore. A restore could
+    show the value of a deleted output with the same entity ID (review L2).
+    """
 
     @property
     def native_value(self) -> Any:
-        """The app value, or the restored value before the first app value."""
+        """The app value, or ``None`` (unknown) before the first value."""
         output = self.output
         if output is not None and output.get("value_at") is not None:
             value = output.get("value")
             if isinstance(value, str):
                 return short(value, STATE_MAX_CHARS)
             return value
-        return self._restored
+        return None
 
     @property
     def device_class(self) -> SensorDeviceClass | None:

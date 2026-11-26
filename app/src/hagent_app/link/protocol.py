@@ -28,6 +28,11 @@ LINK_PATH = "/api/link/ws"
 # Attachments travel as base64 inside an invoke command. The app accepts
 # 8 MiB of attachments (``ATTACHMENT_MAX_BYTES``), which is 11 MiB as base64.
 MAX_MESSAGE_BYTES = 16 * 1024 * 1024
+# The largest agent snapshot that the app sends (review M2). A larger
+# snapshot goes without its ``outputs`` field. The ``hello`` holds each
+# agent, so it can still pass MAX_MESSAGE_BYTES: the app then also leaves out
+# ``outputs`` of the largest agents until the ``hello`` fits.
+MAX_AGENT_SNAPSHOT_BYTES = 1024 * 1024
 DEFAULT_TIMEOUT = 30.0
 MAX_TIMEOUT = 3600.0
 # The integration can invoke from these sources only.
@@ -206,10 +211,13 @@ def agent_snapshot(  # noqa: PLR0913
     """The ``agent`` object of the ``hello`` and ``agent`` messages.
 
     ``outputs`` is the complete list of the managed outputs of the agent,
-    with their values (revision 2, task-64).
+    with their values (revision 2, task-64). ``None`` leaves the field out:
+    the integration then changes no output entity. The app sends ``None``
+    when it cannot read the outputs, so that a read failure never deletes
+    the output entities (review M1).
     """
     definition = agent.definition
-    return {
+    snapshot = {
         "id": agent.id,
         "name": agent.name,
         "enabled": agent.enabled,
@@ -221,5 +229,7 @@ def agent_snapshot(  # noqa: PLR0913
         "running": running,
         "cost_today_usd": cost_today_usd,
         "last_result": None if last_result is None else dict(last_result),
-        "outputs": list(outputs or ()),
     }
+    if outputs is not None:
+        snapshot["outputs"] = list(outputs)
+    return snapshot

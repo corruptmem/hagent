@@ -1838,9 +1838,14 @@ budget.
   - Each value write gets an HA context ID that the app makes. The
     integration writes the state with it, and the own-write tracker knows
     it (section 12).
-  - After an app restart, the app sends the stored values. After an HA
-    restart, each entity shows its restored state until the app sends its
-    value. While the link is down, each entity is unavailable.
+  - After an app restart or an HA restart, the app sends the stored
+    values. The integration uses no HA restore. While the link is down,
+    each entity is unavailable.
+  - Each agent changes at most 120 output values in 60 s. A write past
+    this bound fails with `rate_limited`. A confirmation does not count.
+  - When the app cannot read the outputs of an agent, or the snapshot is
+    too large, the link snapshot has no `outputs` field. The integration
+    then keeps the entities and their last values (`docs/link.md`).
   - The user sees the outputs in the pipeline screen and can delete one.
     Deleting the agent deletes its outputs.
 - **Text and structured results.** The agent returns the result to the

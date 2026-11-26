@@ -21,9 +21,11 @@ Each kind also takes ``null``: HA then shows the state ``unknown``.
 from __future__ import annotations
 
 import math
+import unicodedata
 from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -36,23 +38,39 @@ KEY_PATTERN = r"^[a-z][a-z0-9_]{0,47}$"
 # HA limits a state to 255 characters.
 TEXT_MAX_CHARS = 255
 MAX_OPTIONS = 100
+# The total UTF-8 size of the options of one output (review M2). It keeps the
+# link form of one output small, so the agent snapshot stays small.
+MAX_OPTIONS_BYTES = 4096
 DEFAULT_MAX_OUTPUTS = 100
+# A cheap bound before ``str(int)``: 850 bits are more than 255 digits.
+_MAX_INT_BITS = 850
 
+
+def _safe_text(value: str) -> str:
+    """Refuse control and format characters (review N1).
+
+    Unicode class Cc holds the C0 and C1 controls and DEL. Class Cf holds
+    the format characters, for example bidi overrides and zero-width
+    characters. A name with them can look like another name in HA.
+    """
+    for char in value:
+        if unicodedata.category(char) in {"Cc", "Cf"}:
+            msg = f"the text has a control or format character U+{ord(char):04X}"
+            raise ValueError(msg)
+    return value
+
+
+SafeText = AfterValidator(_safe_text)
 Key = Annotated[str, StringConstraints(pattern=KEY_PATTERN)]
 OutputName = Annotated[
     str,
-    StringConstraints(
-        strip_whitespace=True, min_length=1, max_length=64, pattern=r"^[^\x00-\x1f]+$"
-    ),
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=64),
+    SafeText,
 ]
 Slug = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,39}$")]
-Unit = Annotated[
-    str, StringConstraints(min_length=1, max_length=32, pattern=r"^[^\x00-\x1f]+$")
-]
+Unit = Annotated[str, StringConstraints(min_length=1, max_length=32), SafeText]
 Icon = Annotated[str, StringConstraints(pattern=r"^mdi:[a-z0-9-]{1,60}$")]
-Option = Annotated[
-    str, StringConstraints(min_length=1, max_length=100, pattern=r"^[^\x00-\x1f]+$")
-]
+Option = Annotated[str, StringConstraints(min_length=1, max_length=100), SafeText]
 Platform = Literal["sensor", "binary_sensor"]
 StateClass = Literal["measurement", "total", "total_increasing"]
 
@@ -60,6 +78,36 @@ StateClass = Literal["measurement", "total", "total_increasing"]
 # support date and timestamp sensors: their HA value is a date object.
 _TEXT_DEVICE_CLASSES = frozenset({"enum"})
 _DENIED_DEVICE_CLASSES = frozenset({"date", "timestamp"})
+
+# The device classes of HA Core 2026.10 (review N2). The integration drops a
+# device class that its HA Core does not know, so the app refuses it early.
+SENSOR_DEVICE_CLASSES = frozenset(
+    {
+        "absolute_humidity", "apparent_power", "aqi", "area",
+        "atmospheric_pressure", "battery", "blood_glucose_concentration",
+        "carbon_dioxide", "carbon_monoxide", "conductivity", "current",
+        "data_rate", "data_size", "distance", "duration", "energy",
+        "energy_distance", "energy_storage", "enum", "frequency", "gas",
+        "humidity", "illuminance", "irradiance", "moisture", "monetary",
+        "nitrogen_dioxide", "nitrogen_monoxide", "nitrous_oxide", "ozone", "ph",
+        "pm1", "pm10", "pm25", "pm4", "power", "power_factor", "precipitation",
+        "precipitation_intensity", "pressure", "radon", "reactive_energy",
+        "reactive_power", "signal_strength", "sound_pressure", "speed",
+        "sulphur_dioxide", "temperature", "temperature_delta", "uptime",
+        "volatile_organic_compounds", "volatile_organic_compounds_parts",
+        "voltage", "volume", "volume_flow_rate", "volume_storage", "water",
+        "weight", "wind_direction", "wind_speed",
+    }
+)  # fmt: skip
+BINARY_SENSOR_DEVICE_CLASSES = frozenset(
+    {
+        "battery", "battery_charging", "carbon_monoxide", "cold",
+        "connectivity", "door", "garage_door", "gas", "glass_break", "heat",
+        "light", "lock", "moisture", "motion", "moving", "occupancy",
+        "opening", "plug", "power", "presence", "problem", "running", "safety",
+        "smoke", "sound", "tamper", "update", "vibration", "window",
+    }
+)  # fmt: skip
 
 type ValueKind = Literal["bool", "enum", "number", "text"]
 
@@ -91,11 +139,29 @@ class OutputSpec(BaseModel):
                 if getattr(self, field) is not None:
                     msg = f"a binary_sensor has no {field}"
                     raise ValueError(msg)
+            if (
+                self.device_class is not None
+                and self.device_class not in BINARY_SENSOR_DEVICE_CLASSES
+            ):
+                msg = (
+                    f"device_class {self.device_class} is not an HA binary_sensor class"
+                )
+                raise ValueError(msg)
             return self
         if self.device_class in _DENIED_DEVICE_CLASSES:
             msg = f"device_class {self.device_class} is not supported"
             raise ValueError(msg)
+        if (
+            self.device_class is not None
+            and self.device_class not in SENSOR_DEVICE_CLASSES
+        ):
+            msg = f"device_class {self.device_class} is not an HA sensor class"
+            raise ValueError(msg)
         if self.options is not None:
+            size = sum(len(o.encode()) for o in self.options)
+            if size > MAX_OPTIONS_BYTES:
+                msg = f"the options have at most {MAX_OPTIONS_BYTES} bytes in total"
+                raise ValueError(msg)
             if len(set(self.options)) != len(self.options):
                 msg = "options must be unique"
                 raise ValueError(msg)
@@ -154,9 +220,7 @@ def check_value(spec: OutputSpec, value: Any) -> Any:
         if isinstance(value, bool) or not isinstance(value, int | float):
             msg = f"{spec.key}: this sensor takes a number"
             raise OutputValueError(msg)
-        if not math.isfinite(value):
-            msg = f"{spec.key}: the number must be finite"
-            raise OutputValueError(msg)
+        _check_number(spec, value)
         return value
     if not isinstance(value, str):
         msg = f"{spec.key}: this sensor takes a text"
@@ -173,6 +237,26 @@ def check_value(spec: OutputSpec, value: Any) -> Any:
     return value
 
 
+def _check_number(spec: OutputSpec, value: int | float) -> None:
+    """Refuse a number that is not finite or longer than an HA state.
+
+    A very large int makes ``math.isfinite`` raise ``OverflowError``. An
+    int with more than 255 digits makes HA show ``unknown`` (review L1).
+    """
+    too_long = f"{spec.key}: the number has at most {TEXT_MAX_CHARS} characters"
+    if isinstance(value, int):
+        if value.bit_length() > _MAX_INT_BITS or len(str(value)) > TEXT_MAX_CHARS:
+            raise OutputValueError(too_long)
+        return
+    try:
+        finite = math.isfinite(value)
+    except OverflowError:
+        finite = False
+    if not finite:
+        msg = f"{spec.key}: the number must be finite"
+        raise OutputValueError(msg)
+
+
 def parse_spec(data: Any) -> OutputSpec:
     """Validate a spec. Raise ``ValidationError``."""
     return OutputSpec.model_validate(data)
@@ -181,6 +265,7 @@ def parse_spec(data: Any) -> OutputSpec:
 __all__ = [
     "DEFAULT_MAX_OUTPUTS",
     "KEY_PATTERN",
+    "MAX_OPTIONS_BYTES",
     "OutputSpec",
     "OutputValueError",
     "ValidationError",
