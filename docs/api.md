@@ -185,6 +185,12 @@ every default value.
 | `sandbox.run_memory_mb` | integer or `null` | `null` | 256 to 32,768. The memory of all processes of one run in MiB. The app lowers the process limit until `memory_mb` times processes fits. |
 | `sandbox.output_kb` | integer or `null` | `null` | 1 to 1024. The output of stdout and of stderr that the app reads, in KiB. |
 | `sandbox.runs_per_turn` | integer or `null` | `null` | 1 to 20. The sandbox runs in one agent turn. The `sandbox_limits` setting, or else the built-in default, is a ceiling for each `sandbox` value: a definition value can only lower it. `null` uses the ceiling (see "Code sandbox"). |
+| `worker.processes` | integer | `32` | 1 to 64. Code agents only. The most threads of the worker. The app adds 2 for bwrap itself. |
+| `worker.idle_cpu_seconds` | integer | `10` | 1 to 600. Code agents only. The most CPU time of the worker while no invocation runs, for each idle period. |
+| `worker.idle_minutes` | integer | `30` | 1 to 1440. Code agents only. A worker with no invocation for this time stops. |
+| `worker.life_hours` | integer | `24` | 1 to 168. Code agents only. The app replaces the worker after this time, at the next idle moment. |
+| `worker.life_invocations` | integer | `10000` | 1 to 1,000,000. Code agents only. The app replaces the worker after this count of invocations. |
+| `worker.output_kb` | integer | `64` | 1 to 1024. Code agents only. The stdout and the stderr of one invocation that the record keeps, in KiB. The app cuts the rest and records the cut. |
 | `peers.send_to` | list of agent IDs | `[]` | At most 50, each once. The peer agents that the agent may send messages to. Each ID names an agent that is not this agent and not a sub-agent: else `definition_invalid` with the type `peer_not_found`, `peer_self` or `peer_sub_agent`. The ID of a deleted agent passes, so that a restore works; a message to it fails. A sub-agent has an empty list. |
 | `peers.accept_from` | list of agent IDs | `[]` | As `peers.send_to`. The peer agents whose messages the agent accepts. |
 | `peers.max_depth` | integer | 3 | 1 to 10. The most messages in one chain (see "Peer tools"). The app uses the lower value of the sender and the receiver. |
@@ -492,9 +498,10 @@ The defaults are `read` and `false`.
 ### Code agents
 
 A **code agent** is an agent with the kind `code`. It keeps its logic as
-Python code in its own git repository (`docs/design-code-first.md`). This
-version makes the repository, keeps its protected files and builds the
-Python environment of the agent. It does not run code agents yet.
+Python code in its own git repository (`docs/design-code-first.md`). The
+app makes the repository, keeps its protected files, builds the Python
+environment of the agent, and runs each invocation in a warm worker (see
+"Code agent invocations").
 
 - The setting `code_agents` is the feature flag. It is off by default.
   Only a person changes it: `manage.change_settings` refuses it with
@@ -503,9 +510,11 @@ Python environment of the agent. It does not run code agents yet.
   `code_agents_off`, and no behaviour changes. A code agent that exists
   stays, and the app keeps its protected files.
 - A code agent cannot be a sub-agent.
-- An invocation of a code agent, also a test invocation, ends with the
-  status `error` and the router code `code_runtime_missing`. A code agent
-  never runs as a pipeline agent.
+- With the flag off, an invocation of a code agent, also a test
+  invocation, ends with the status `error` and the router code
+  `code_runtime_missing`. A code agent never runs as a pipeline agent.
+- A code agent cannot use the concurrency mode `parallel`:
+  `definition_invalid`.
 - The app makes the repository when it makes the agent. The **working
   tree** is `<data folder>/agents/<agent ID>/tree/`. The **git
   directory**, which holds the history, is
@@ -553,6 +562,85 @@ Python environment of the agent. It does not run code agents yet.
   the two files) and the build folder, and the event `env_build_failed`
   with the digest, the failed step (`files`, `interpreter`, `uv`, `sync`,
   `verify`, `compile` or `check`) and the error text.
+- The import check runs as an outer UID of its own, not as the UID of the
+  worker of the agent. So the check does not use the thread limit of a
+  running worker. The app keeps each build that a live worker uses, also
+  when the build is no longer `current` or `previous`.
+
+### Code agent invocations
+
+With the flag on, the router sends each invocation of a code agent to the
+code runtime. A **worker** is one long-lived Python process in the code
+sandbox. It imports the **entry function** `handle` of the module `agent`
+in `src/` once, and then runs one invocation at a time. The function gets
+the invocation data and returns a result. The function is `def` or
+`async def`.
+
+- The runtime runs the sources `event`, `schedule`, `invoke`, `ai_task`,
+  `ai_task_evaluate`, `assist` and `peer`. The invocation kind is
+  `event`, `schedule`, `call` (the four call sources) or `peer`. Each other
+  source (`test`, `chat`, `review`, `system`, `fork`, `parent`) and each
+  test invocation ends with the status `error` and the router code
+  `code_source_unsupported`.
+- The **invocation data** is a JSON object: `id`, `agent_id`, `kind`,
+  `now` (an ISO time in the HA time zone), `mode` (`live`), `commit`
+  (`sha` and `dirty` of the run tree), `text`, `data` (the caller data of
+  the router), `caller` and `result_schema`. The client library of a
+  later version adds a typed form.
+- The **result** is an object, or `None` for an empty result. It can have
+  `outputs` (values of managed outputs, by key), `response` (the answer of
+  a call), `attention` (a text of at most 2000 characters) and `log`. The
+  app checks each result: each output key names an output of the agent,
+  each value fits its output, a call of an agent with the result type
+  `text` or `structured` has a `response` of that type, and the result
+  has at most 1 MiB. The app sets the outputs of a valid result.
+- A valid result ends the invocation with the status `ok` and the path
+  `code`. Its `result` is the `response`.
+- An exception, a limit or a worker that does not start ends the
+  invocation with the on-failure result of the definition and the
+  fallback reason `code_failed`. An invalid result gets the fallback
+  reason `invalid_result`. `error` says why.
+- The worker runs at nice 10, without SCHED_IDLE. It cannot start a child
+  process: `fork`, `vfork` and `clone` without `CLONE_THREAD` fail. It
+  sees the run tree at `/code` (read-only), the working tree at `/repo`
+  (read-write, the protected files read-only), and the environment at
+  `/env` (read-only). Its working folder is `/repo`.
+- The limits of one invocation: `sandbox.wall_seconds` (default 60) and
+  `sandbox.cpu_seconds` (default 30) of the definition, under the
+  `sandbox_limits` ceiling. The app reads the CPU clock of the worker
+  process. Past a limit the app stops the worker, and the next invocation
+  starts a new worker. The address space of the worker is
+  `sandbox.run_memory_mb` (default 4096). The `worker` fields of the
+  definition set the other limits.
+- The app also checks the worker between invocations: the CPU time of an
+  idle period (`worker.idle_cpu_seconds`), the free disk space, and the
+  quota of the working tree (`workspace.quota_mb`). The file size limit
+  of the worker follows the free quota.
+- A **reload** copies the files of `src/` and `agent.toml` that git
+  tracks or does not ignore into a new **run tree**, and starts a new
+  worker on it. The copy follows no symlink and refuses a file with more
+  than one link. An edit of the working tree changes the running code
+  only at a reload. The reload points of this version: an app start, a
+  change of the definition, and a new environment build. If the new
+  worker cannot import the entry function, the old worker stays, and the
+  app records the event `import_failed` with the fingerprint and the
+  traceback. A worker that does not start for another reason gives the
+  event `worker_start_failed`.
+- At app start, after the HA connection is up, the app starts the workers
+  of the most recently invoked code agents, one at a time, at most
+  `max_workers`. Each other agent starts its worker on its first
+  invocation. At `max_workers` the least recently used idle worker stops
+  first. A worker with no invocation for `worker.idle_minutes` stops. The
+  app replaces a worker after `worker.life_hours` or
+  `worker.life_invocations`.
+- The app records each invocation of a code agent: the kind, the commit
+  SHA and the dirty flag of the run tree, the environment build, the
+  times, the CPU time, stdout and stderr (cut at `worker.output_kb`), the
+  checked result, and the failure with its **fingerprint**: a short key
+  that names one kind of failure, for example
+  `exception:ValueError:agent/__init__.py:handle`, `limit:timeout:event`,
+  `limit:thread_start:event` (a timeout after a failed thread start) or
+  `invalid_result:unknown_output:outputs.flow`.
 
 ## Agent object
 
@@ -2228,8 +2316,10 @@ signal or the app sets it:
 | `killed` | SIGKILL: the CPU hard limit or the kernel OOM killer. |
 
 `limit_hint` is `memory`, `processes` or `file_size` when a failed run has
-the matching error text (for example `MemoryError`). These limits make a
-system call fail; they do not stop the run. The code can write any text,
+the matching error text (for example `MemoryError`). The `processes` text
+also covers a thread pool that cannot start a thread ("can't spawn ...
+thread", "Resource temporarily unavailable (os error 11)"). These limits
+make a system call fail; they do not stop the run. The code can write any text,
 so `limit_hint` is only a hint.
 
 After a run that passes the quota or the entry limit, the run still
@@ -2864,7 +2954,8 @@ The app never writes a key to the log.
     "sandbox_min_free_disk_mb": null,
     "rule_backtest_cases": null,
     "rule_backtest_seconds": null,
-    "code_agents": null
+    "code_agents": null,
+    "max_workers": null
   },
   "defaults": {
     "installation_daily_budget_usd": 5.0,
@@ -2886,6 +2977,7 @@ The app never writes a key to the log.
     "rule_backtest_cases": 50,
     "rule_backtest_seconds": 120,
     "code_agents": false,
+    "max_workers": 4,
     "sandbox_limits": {"cpu_seconds": 30, "wall_seconds": 60,
                        "memory_mb": 1024, "processes": 8,
                        "run_memory_mb": 4096,
@@ -2928,6 +3020,7 @@ The settings:
 | `rule_backtest_cases` | The default `limit` of a backtest of a python rule, 1 to 1000. Each case starts one sandbox run. The default is 50. |
 | `rule_backtest_seconds` | The time budget of one backtest of a python rule in seconds, 10 to 3600. At the budget the backtest stops the running case and ends with the status `time_limit`. The default is 120. |
 | `code_agents` | `true` lets the app make agents with the kind `code` (see "Code agents"). The default is `false`. |
+| `max_workers` | The most warm workers of code agents at the same time, 1 to 32. At the limit, the least recently used idle worker stops first (see "Code agent invocations"). The default is 4. |
 
 A change takes effect for the next call. It needs no restart.
 
@@ -3740,7 +3833,7 @@ uses `now` as `since`, so that the client clock never counts:
 | Parameter | Content |
 |---|---|
 | `source` | The source of the invocation, for example `invoke`, `schedule` or `assist`. |
-| `path` | `rule`, `agent_turn` or `fallback`. |
+| `path` | `rule`, `agent_turn`, `fallback` or `code`. |
 | `status` | `queued`, `running`, `ok`, `fallback`, `error`, `cancelled` or `coalesced`. |
 | `q` | The history search. A text match that ignores case, on the request, the result and the error of the invocation, and on the input and the result of its agent turns. At most 200 characters. |
 | `since` | An ISO time with a time zone, in the years 1970 to 9000. Only invocations created at or after it. With `before`, it gives a date range. |
@@ -3784,7 +3877,8 @@ bucket. A **bucket** is one hour or one local day of the range.
 {"since": "2026-11-20T10:00:00+00:00", "until": "2026-11-21T10:00:00+00:00",
  "bucket": "hour",
  "total": {"count": 40, "cost_usd": 0.42,
-           "by_path": {"rule": 30, "agent_turn": 8, "fallback": 1, "none": 1},
+           "by_path": {"rule": 30, "agent_turn": 8, "fallback": 1,
+                       "code": 0, "none": 1},
            "by_source": {"invoke": 12, "schedule": 28},
            "by_status": {"ok": 38, "fallback": 1, "running": 1},
            "input_tokens": 50000, "uncached_input_tokens": 20000,
@@ -4108,8 +4202,8 @@ by local day of HA, with today included:
 
 - `by_agent` has `agent_id` `null` for cost that belongs to no agent, for
   example a document embedding.
-- `path` is the path of the linked invocation: `rule`, `agent_turn` or
-  `fallback`. A call without an invocation has `embedding` or `other`. An
+- `path` is the path of the linked invocation: `rule`, `agent_turn`,
+  `fallback` or `code`. A call without an invocation has `embedding` or `other`. An
   invocation that did not finish has `none`.
 - `call_type` is `chat`, `decision` or `embedding`.
 - `purpose` has the values of `purpose` in the trace. `null` groups the

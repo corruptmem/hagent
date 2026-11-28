@@ -475,7 +475,9 @@ are pyarrow (170 MiB), polars (164 MiB), scipy (110 MiB) and pandas
   **digest** is the SHA-256 of the two approved files. After a good build,
   the app moves the link `current` to the new folder with one atomic
   rename. The link `previous` keeps the build before it, so a worker that
-  still runs on it keeps its files. The app removes older builds. At
+  still runs on it keeps its files. The app also keeps each build that a
+  live worker uses, so two builds in quick succession never remove the
+  build of a running worker. The app removes the other builds. At
   start, it removes each folder that the two links do not name.
 - The app builds one environment at a time. It builds when the approved
   digest differs from the digest of the current build. After a failed
@@ -620,7 +622,15 @@ Section 23 states the risks of this choice.
 
 The worker runs a small bootstrap from the client library. The bootstrap
 imports the entry function once, then waits for invocations on the
-channel. One invocation runs at a time. The concurrency mode of the core
+channel. TASK-66.4 builds the bootstrap with the standard library only,
+and the entry function receives the invocation as a plain JSON object.
+TASK-66.5 adds the typed `Invocation` of the client library. Until
+TASK-66.6 reads `agent.toml`, the entry is always `agent:handle`.
+
+As root, the worker runs as the outer UID of the agent, which owns the
+working tree (section 5.1). The import check of a new build (section 8.3)
+and the test runs (section 9.5) use other outer UIDs, so they do not use
+the thread limit of the worker. One invocation runs at a time. The concurrency mode of the core
 applies before the worker, in the router queue, as today. Mode
 `parallel` is not available for code-first agents in the first version.
 
@@ -661,6 +671,20 @@ Reload points:
 - each commit;
 - an approved package or core change;
 - an app start.
+
+A **run folder** `run/<name>/` holds the run tree in `code/` and app
+copies of the approved protected files in `protected/`. The sandbox binds
+these copies read-only over `/repo`, never the files in the tree, because
+bwrap follows a symlink in a bind source. The copy reads the tree with the
+rules of section 5.4, except the mode rule: the code of the agent sets the
+modes of its files. The record of the run tree names each refused file
+with the reason only. As root, the run folder and the repository folder
+belong to the app with the group of the outer UID (modes 0750 and 0710),
+so bwrap can reach `tree/` and `run/`. The git directory stays 0700.
+
+TASK-66.4 builds the reload points at an app start, at a change of the
+definition and at a new environment build. The conversation (TASK-66.8)
+and the change requests (TASK-66.9) add the other points.
 
 Thus the current code keeps running while a fix is in progress (C8).
 There is no deploy step and no test gate: the code at the end of a turn
@@ -715,7 +739,10 @@ A long-lived worker changes these parts of the current sandbox:
   RLIMIT_FSIZE to the lower of the `file_size` limit and the free quota.
   So the file size limit stays in step with the quota. The app runs as
   root, so it can lower the limit of a running process. One call covers
-  the worker, because rlimits apply to the whole process.
+  the worker, because rlimits apply to the whole process. The disk check
+  and the CPU check run every 0.1 s. Without root (development only), the
+  kernel refuses a higher hard limit, so only the soft limit follows the
+  quota when it grows again.
 - **Lock.** The current workspace lock lasts for a whole run. A worker
   lives for hours, so it holds no lock. The app takes a short repository
   lock only for git commands and for the copy of a reload.
@@ -1008,10 +1035,13 @@ any other pending turn, so it often costs no turn of its own.
 
 ## 14. Logs, index and search
 
-- **Invocation records.** The current `invocations` table records each
-  code invocation: kind, input, result, outputs, tool calls, LLM calls,
-  stdout and stderr (cut at the limit), wall time, CPU time, commit SHA
-  and dirty flag, mode, and the failure with its fingerprint. Retention
+- **Invocation records.** The `invocations` table keeps the router
+  outcome of each code invocation, with the path `code`. The table
+  `code_invocations` (TASK-66.4) adds the worker side: kind, result,
+  outputs, attention, stdout and stderr (cut at the limit), wall time,
+  CPU time, commit SHA and dirty flag, the environment build, mode, and
+  the failure with its fingerprint. TASK-66.5 adds the tool calls and the
+  LLM calls. Retention
   follows the history retention (`docs/design.md` section 13).
 - **LLM calls.** The meter records each call of the conversation and of
   Python, as today.
