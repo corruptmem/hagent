@@ -118,7 +118,9 @@ every default value.
 | `guardrails.max_chain_depth` | integer | 10 | 1 to 50. The most handlers that run in one invocation. A handler whose match is false does not count. The next handler gets the step outcome `skipped`, and the fallback gets the invocation. |
 | `guardrails.max_model_calls` | integer or null | null | 0 to 200, or null. The most model calls of handlers in one invocation. null sets no limit for one invocation: the daily budget and the price limits still apply. Each retry is a call. The fallback turn does not count. Migration 1350 changes a stored value of exactly 10 (the old default) to null. |
 | `guardrails.max_pipeline_changes_per_day` | integer | 50 | 0 to 1000. The most pipeline versions that the agent itself makes in the last 24 hours: author `agent`, and `agent:<its own ID>` for its `manage` item tools on itself. Changes by other agents through the `manage` tools, by the user and by the app do not count. |
-| `guardrails.max_outputs` | integer | 100 | 0 to 500. The most managed outputs that the agent defines with its `self` tools (see "Managed outputs"). 0 refuses each new output. |
+| `guardrails.max_outputs` | integer | 100 | 0 to 500. The most managed outputs that the agent defines with its `self` tools or in `agent.toml` (see "Managed outputs"). 0 refuses each new output. |
+| `guardrails.output_keys` | list of key patterns | `[]` | The **outputs allowlist** of keys: at most 50 patterns of the characters `a-z`, `0-9`, `_`, `*` and `?` (shell patterns). A new output needs a key that matches one pattern. `[]` permits each key. The outputs store refuses another key with `not_allowed`. |
+| `guardrails.output_platforms` | list of platforms | `[]` | The outputs allowlist of platforms: `sensor`, `binary_sensor` or both. `[]` permits both. The outputs store refuses another platform with `not_allowed`. |
 | `guardrails.sub_agent_depth` | integer | 0 | 0 to 3. The nesting depth of sub-agents. 0: no sub-agents. A value of 1 or more needs `budget.daily_usd`: the spend of the sub-agents counts toward it. |
 | `guardrails.rollback.enabled` | boolean | `true` | The automatic pipeline rollback (see "Automatic rollback"). |
 | `guardrails.rollback.window_seconds` | integer | 86400 | 600 to 2592000. How long the app watches an agent change of the pipeline. |
@@ -573,10 +575,11 @@ environment of the agent, and runs each invocation in a warm worker (see
 
 With the flag on, the router sends each invocation of a code agent to the
 code runtime. A **worker** is one long-lived Python process in the code
-sandbox. It imports the **entry function** `handle` of the module `agent`
-in `src/` once, and then runs one invocation at a time. The function gets
-the invocation data and returns a result. The function is `def` or
-`async def`.
+sandbox. It imports the **entry function** once, and then runs one
+invocation at a time. `entry` in `agent.toml` names it (see "agent.toml";
+default `agent:handle`, the function `handle` of the module `agent` in
+`src/`). The function gets the invocation and returns a result. The
+function is `def` or `async def`.
 
 - The runtime runs the sources `event`, `schedule`, `invoke`, `ai_task`,
   `ai_task_evaluate`, `assist` and `peer`. The invocation kind is
@@ -587,9 +590,17 @@ the invocation data and returns a result. The function is `def` or
 - The **invocation data** is a JSON object: `id`, `agent_id`, `kind`,
   `now` (an ISO time in the HA time zone), `mode` (`live`), `commit`
   (`sha` and `dirty` of the run tree), `text`, `data` (the caller data of
-  the router), `caller` and `result_schema`. The client library gives a
-  typed form: `hagent.Invocation.model_validate(invocation)`. The entry
-  function still gets the JSON object.
+  the router), `caller` and `result_schema`. With `invocation = "typed"`
+  in `agent.toml`, the entry function gets the typed `hagent.Invocation`
+  instead: a union on `kind` (`EventInvocation`, `ScheduleInvocation`,
+  `CallInvocation`, `PeerInvocation`, `TestInvocation`). The typed form
+  needs the client library in the environment; without it the import of
+  the worker fails. Without the line, the function gets the JSON object,
+  and `hagent.parse_invocation(invocation)` gives the typed value.
+- For a declared schedule, `data.schedule.id` is its ID in `agent.toml`
+  and `data.schedule.item_id` the ID of the scheduler item. For a declared
+  subscription, `data.subscription.id` and `data.subscription.item_id`
+  are the same pair.
 - The **result** is an object, or `None` for an empty result. It can have
   `outputs` (values of managed outputs, by key), `response` (the answer of
   a call), `attention` (a text of at most 2000 characters) and `log`. The
@@ -634,11 +645,13 @@ the invocation data and returns a result. The function is `def` or
   worker on it. The copy follows no symlink and refuses a file with more
   than one link. An edit of the working tree changes the running code
   only at a reload. The reload points of this version: an app start, a
-  change of the definition, and a new environment build. If the new
-  worker cannot import the entry function, the old worker stays, and the
-  app records the event `import_failed` with the fingerprint and the
+  change of the definition, a new environment build, and each other start
+  of a worker (the first invocation, and the start after a stop). If the
+  new worker cannot import the entry function, the old worker stays, and
+  the app records the event `import_failed` with the fingerprint and the
   traceback. A worker that does not start for another reason gives the
-  event `worker_start_failed`.
+  event `worker_start_failed`. Each start also checks and syncs
+  `agent.toml` (see "agent.toml").
 - At app start, after the HA connection is up, the app starts the workers
   of the most recently invoked code agents, one at a time, at most
   `max_workers`. Each other agent starts its worker on its first
@@ -654,6 +667,99 @@ the invocation data and returns a result. The function is `def` or
   `exception:ValueError:agent/__init__.py:handle`, `limit:timeout:event`,
   `limit:thread_start:event` (a timeout after a failed thread start) or
   `invalid_result:unknown_output:outputs.flow`.
+
+### agent.toml
+
+`agent.toml` at the top of the working tree holds the **declarations** of a
+code agent (design-code-first section 6). The agent owns the file. The app
+reads the copy in the run tree at each worker start, never the working
+tree directly. The copy follows no symlink and refuses a file with more
+than one link, so a link never reaches the parser.
+
+```toml
+entry = "agent:handle"          # module:function in src/
+invocation = "typed"            # "typed" or "dict" (the default)
+
+[wake]
+cron = "0 5 * * *"              # own conversation schedule; default 24 h
+
+[[subscriptions]]
+id = "rooms"
+kind = "state"                  # state | event
+entities = ["sensor.room_a_temperature"]
+debounce_seconds = 30
+include_own_writes = false
+
+[[subscriptions]]
+id = "door"
+kind = "event"
+event_type = "door_opened"      # admin level only
+
+[[schedules]]
+id = "tick"
+every_seconds = 300             # or cron = "*/5 * * * *"
+note = "control step"
+data = { purpose = "control step" }
+
+[outputs.flow_target]           # the table name is the output key
+platform = "sensor"
+name = "Flow target"
+unit = "°C"
+device_class = "temperature"
+
+[tools]
+llm_hidden = ["ha.get_history"]
+
+[index]
+exclude = ["workspace/raw/**"]
+```
+
+- **Form.** Unknown keys fail. An `id` is 1 to 64 characters of `a-z`,
+  `0-9` and `_`, and starts with a letter. Each `id` is unique within
+  `subscriptions` and within `schedules`. `entities` holds exact entity
+  IDs: a pattern such as `sensor.room_*` fails. A schedule sets exactly
+  one of `cron` (5 fields, local time zone) and `every_seconds` (1 to
+  31622400). An output has the fields of the `self.create` output spec
+  without `key`. `[tools].llm_hidden` and `[index].exclude` hold at most
+  200 entries each. The file has at most 64 KiB, is UTF-8, and holds no
+  NaN, no infinite number and no TOML date or time.
+- **Core.** The declarations stay inside the core of the agent. A
+  subscription passes the scope check of `self.create` (the read scope;
+  another event type only at the `admin` level; never `call_service`).
+  Subscriptions and schedules together count toward
+  `scheduling.max_schedules`. A schedule fires at most each
+  `scheduling.min_interval_seconds`. `scheduling.debounce_seconds` is the
+  floor of each debounce. The outputs count toward
+  `guardrails.max_outputs` and pass the outputs allowlist
+  (`guardrails.output_keys`, `guardrails.output_platforms`). The platform
+  of an existing output cannot change. The `[wake]` schedule fires at most
+  each 300 seconds. Each name in `llm_hidden` is a tool that the core
+  turns on.
+- **Sync.** A valid file starts the worker with its entry function. After
+  the new worker imported the entry function, the app deletes, then
+  changes, then creates each subscription, schedule and managed output
+  that differs from the file. A start with no change writes nothing. The
+  file owns each subscription, schedule and output of a code agent: an
+  item that the file does not declare goes. The app stores the file as the
+  **last valid version**. `[wake]`, `llm_hidden` and `exclude` are stored
+  only; the conversation and the index use them in later versions.
+- **Invalid file.** A file that fails a check, a missing file and a file
+  that the copy refused change nothing. The worker starts with the entry
+  function of the last valid version (else `agent:handle` and the dict
+  form). If the import fails, the old worker and the old declarations
+  stay.
+- **Interval schedules.** The `interval` schedule type (`every_seconds`)
+  exists only for `agent.toml`. `self.create` refuses it with
+  `invalid_spec`.
+
+The repository events of `agent.toml`, with the path `agent.toml`:
+
+| Kind | `detail` |
+|---|---|
+| `agent_toml_applied` | `sha256` of the file, `changes` (one line for each change, for example `- schedule added: tick (every 300 s)`), `commit` and `dirty` of the run tree. |
+| `agent_toml_invalid` | `fingerprint` (`agent_toml:invalid`), `sha256` (`null` for a missing or refused file), `errors` (each with `loc` and `msg`, at most 20), `kept_sha256` (the last valid version, or `null`), `commit`, `dirty`. The app records it once for each file and messages. A message never holds the content of a refused file. |
+| `agent_toml_apply_failed` | `sha256`, `changes` before the failure, `error`, `commit`. A store refused a change after the check. The next start tries again. |
+| `library_shadowed` | `paths` and `message`. The run tree holds `src/hagent/` or `src/hagent.*`: it shadows the client library in the worker. Recorded once for each set of paths. |
 
 ### Client library
 
@@ -1717,7 +1823,7 @@ refuses the current value, the value becomes `null`.
 | Tool | Arguments | Result |
 |---|---|---|
 | `self.list` | `kind: "output"` | Each output: `id`, `agent_id`, `key`, `name`, `platform`, `spec`, `value`, `value_at`, `last_confirmed`, `unique_id`, `created_at`, `updated_at`. |
-| `self.create` | `kind: "output"`, `spec` | The output. Errors: `invalid_spec`, `sub_agent` (a sub-agent has no HA entities), `parallel_agent` (concurrency `parallel`), `limit_reached` (`guardrails.max_outputs`), `key_in_use`, `outputs_too_large` (see below). |
+| `self.create` | `kind: "output"`, `spec` | The output. Errors: `invalid_spec`, `sub_agent` (a sub-agent has no HA entities), `parallel_agent` (concurrency `parallel`), `limit_reached` (`guardrails.max_outputs`), `not_allowed` (the outputs allowlist, `guardrails.output_keys` and `guardrails.output_platforms`), `key_in_use`, `outputs_too_large` (see below). |
 | `self.update` | `kind: "output"`, `item_id`, `spec` | The output. An unchanged spec changes nothing and sends no snapshot. Errors: `not_owner`, `invalid_spec`, `fixed_field`, `outputs_too_large`. |
 | `self.delete` | `kind: "output"`, `item_id` | `{"deleted": "<item ID>"}`. HA removes the entity. Error: `not_owner`. |
 | `self.set_enabled` | `kind: "output"` | Always `not_supported`: an output has no on and off state. |

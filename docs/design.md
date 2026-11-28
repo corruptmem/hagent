@@ -1939,6 +1939,11 @@ Task-2 verified the `call_service` behaviour against HA Core 2026.11.1 and
 the HA Core `dev` source (commit `fa470750`). `spikes/task-2/` holds the
 probe and its result.
 
+A code agent declares its schedules and subscriptions in `agent.toml`
+instead (`docs/design-code-first.md` section 6). Its schedules can also be
+of the type `interval` (`every_seconds`). The `self` tools refuse that
+type.
+
 **Missed schedules.** If the app was stopped when a schedule was due, the
 schedule runs once when the app starts, if it is less than 10 minutes late.
 Otherwise the runtime skips it and records the skip.

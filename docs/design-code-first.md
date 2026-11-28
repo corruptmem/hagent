@@ -251,6 +251,7 @@ the file at each reload point (section 9.3), not at each save.
 
 ```toml
 entry = "agent:handle"          # module:function in src/
+invocation = "typed"            # typed hagent.Invocation; default "dict"
 
 [wake]
 cron = "0 5 * * *"              # own conversation schedule (C7)
@@ -259,7 +260,7 @@ cron = "0 5 * * *"              # own conversation schedule (C7)
 [[subscriptions]]
 id = "rooms"
 kind = "state"                  # state | event
-entities = ["sensor.room_*_temperature"]
+entities = ["sensor.room_a_temperature", "sensor.room_b_temperature"]
 debounce_seconds = 30
 
 [[schedules]]
@@ -285,18 +286,52 @@ The schema reuses the current spec models where they exist:
 - A subscription and a schedule use the spec models of the `self`
   scheduling tools (`docs/design.md` section 12). The scheduling limits
   of the core apply: minimum interval, maximum count and debounce.
+  `kind` and `entities` map to `event_type` and `entity_ids` of the spec.
+  `entities` holds exact entity IDs, because the scheduler matches each
+  ID exactly. A subscription passes the scope check of the `self` tools.
+- `every_seconds` is the schedule type `interval`. Only `agent.toml`
+  declares it: a timer fires once, so a sync would make it again at each
+  reload. The `self` tools keep timers and cron schedules.
 - An output uses the managed output spec (ADR 2026-11-26). The key and
-  the platform stay fixed. `guardrails.max_outputs` of the core applies.
+  the platform stay fixed. `guardrails.max_outputs` and the outputs
+  allowlist of the core apply (`guardrails.output_keys`,
+  `guardrails.output_platforms`).
 - `[tools]` can only narrow the tool set of the core. A tool in
   `llm_hidden` stays available to Python.
 
 **Sync.** At a reload point, the app validates `agent.toml` with a strict
-Pydantic model. Then it computes the difference to the last valid
-version and applies it: it creates, changes and deletes subscriptions,
-schedules and managed outputs. Each change goes into the history as an
-update entry, as today. An invalid file changes nothing. The app keeps
-the last valid version in force and starts an error turn with the
-validation errors (section 12).
+Pydantic model, and then against the core. It reads the copy in the new
+run tree (section 9.3), so the read rules of section 5.4 apply, and the
+file matches the code of the new worker. The worker starts with the entry
+function of the valid file. After the new worker imported the entry
+function, the app computes the difference to the current stores and
+applies it: it deletes, then changes, then creates subscriptions,
+schedules and managed outputs. A swap at a limit thus never passes the
+limit in between, and a reload with no change writes nothing. A failed
+import changes nothing: the old code and the old declarations stay
+together.
+
+The file owns each subscription, schedule and output of a code agent. The
+scheduler item keeps the ID of the file (`declared_id`), and the
+invocation shows that ID. The app stores the checked file as the last
+valid version (table `code_declarations`).
+
+The app records each applied change as a line in the form of an update
+entry, in the repository event `agent_toml_applied`. A code agent has no
+turn and no epoch before TASK-66.8. The items live in the stores that the
+epoch state reads, so the first turn also writes the update entry into the
+history, as today.
+
+An invalid file, a missing file and a file that the copy refused change
+nothing. The app keeps the last valid version in force, starts the worker
+with its entry function, and records `agent_toml_invalid` with the
+validation errors, once for each file. TASK-66.8 starts the error turn
+from that event (section 12). A message names the location and the kind of
+error. It never quotes a file that the copy refused.
+
+`[wake]`, `[tools].llm_hidden` and `[index].exclude` are checked and
+stored only. The conversation (TASK-66.8) and the index (TASK-66.10) use
+them.
 
 ## 7. Operator settings and protected files
 
@@ -521,11 +556,11 @@ directly in the management UI, with the same steps from step 3.
 
 ### 9.1 Contract
 
-This section shows the target contract. The current build (TASK-66.4 and
-TASK-66.5) defers the typed form. The entry function gets the invocation
-as a dict, and `hagent.Invocation` is one model with a `Literal` field
-`kind`, not a discriminated union. A change of the argument type breaks
-the code of current agents, so it needs its own task.
+`invocation = "typed"` in `agent.toml` gives the entry function the typed
+`Invocation` of this section. Without the line, the function gets the
+invocation as a plain JSON object, as in TASK-66.4, so older code keeps
+working; `hagent.parse_invocation` then gives the typed value. A new
+repository opts in (section 5.2).
 
 ```python
 from hagent import Invocation, Result
@@ -541,7 +576,9 @@ def handle(invocation: Invocation) -> Result:
 ```
 
 The entry function can be `def` or `async def`. `Invocation` is a
-Pydantic discriminated union on `kind`:
+Pydantic discriminated union on `kind` (`EventInvocation`,
+`ScheduleInvocation`, `CallInvocation`, `PeerInvocation`,
+`TestInvocation`):
 
 | Kind | Source | Data |
 |---|---|---|
@@ -639,10 +676,12 @@ imports the entry function once, then waits for invocations on the
 channel. TASK-66.4 builds the bootstrap with the standard library only,
 and the entry function receives the invocation as a plain JSON object.
 TASK-66.5 adds the types `Invocation` and `Result` to the client library.
-The entry function still receives the JSON object, so that code without
-the library keeps working; `Invocation.model_validate(invocation)` gives
-the typed value. Until TASK-66.6 reads `agent.toml`, the entry is always
-`agent:handle`.
+`entry` in `agent.toml` names the entry function. With `invocation =
+"typed"`, the bootstrap also imports `hagent.types` and passes the typed
+value. Without it, the function receives the JSON object, so that code
+without the library keeps working. A tree with a top-level `hagent`
+package or module shadows the client library, because `/code/src` comes
+first on `sys.path`. The app then records the event `library_shadowed`.
 
 As root, the worker runs as the outer UID of the agent, which owns the
 working tree (section 5.1). The import check of a new build (section 8.3)
@@ -702,7 +741,9 @@ belong to the app with the group of the outer UID (modes 0750 and 0710),
 so bwrap can reach `tree/` and `run/`. The git directory stays 0700.
 
 TASK-66.4 builds the reload points at an app start, at a change of the
-definition and at a new environment build. The conversation (TASK-66.8)
+definition and at a new environment build. TASK-66.6 reads `agent.toml`
+at each start of a worker, so the first invocation and the start after a
+stop also read it (section 6). The conversation (TASK-66.8)
 and the change requests (TASK-66.9) add the other points.
 
 Thus the current code keeps running while a fix is in progress (C8).
