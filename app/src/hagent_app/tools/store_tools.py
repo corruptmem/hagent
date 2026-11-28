@@ -45,6 +45,7 @@ from hagent_app.outputs.spec import OutputSpec
 from hagent_app.tools.base import (
     Args,
     Prepared,
+    ShadowAction,
     Tool,
     ToolContext,
     ToolEnv,
@@ -150,6 +151,19 @@ def _attachment(
                 )
             return attachment
     raise ScopeDeniedError("store_not_attached", "the store is not attached")
+
+
+async def _shadow_store_action(
+    ctx: ToolContext, env: ToolEnv, store_id: str
+) -> ShadowAction:
+    """A shadow write runs on a private store of the agent itself only.
+
+    Design-code-first 16: the agent keeps its own model in shadow mode. A
+    shared store with write access is read-only, so that a shadow agent
+    cannot change what other agents read.
+    """
+    owner = await _knowledge(env).private_owner(store_id)
+    return "run" if owner == ctx.agent.id else "refuse"
 
 
 class KnowledgeListArgs(Args):
@@ -326,6 +340,12 @@ class KnowledgeWrite(Tool):
         request["content_length"] = len(args.content)
         return Prepared(request, args)
 
+    async def shadow_action(
+        self, ctx: ToolContext, env: ToolEnv, prepared: Prepared
+    ) -> ShadowAction:
+        args: KnowledgeWriteArgs = prepared.payload
+        return await _shadow_store_action(ctx, env, args.store_id)
+
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
         args: KnowledgeWriteArgs = prepared.payload
         return await _knowledge(env).write(
@@ -361,6 +381,12 @@ class KnowledgeDelete(Tool):
     ) -> Prepared:
         _attachment(ctx, args.store_id, write=True)
         return Prepared(args.model_dump(), args)
+
+    async def shadow_action(
+        self, ctx: ToolContext, env: ToolEnv, prepared: Prepared
+    ) -> ShadowAction:
+        args: KnowledgeDeleteArgs = prepared.payload
+        return await _shadow_store_action(ctx, env, args.store_id)
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
         args: KnowledgeDeleteArgs = prepared.payload

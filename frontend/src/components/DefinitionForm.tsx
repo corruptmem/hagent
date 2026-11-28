@@ -4,6 +4,7 @@ import type {
   CacheLifetime,
   CacheLifetimeTable,
   AgentKind,
+  AgentMode,
   ConcurrencyMode,
   FallbackMode,
   HaLevel,
@@ -59,6 +60,7 @@ const COALESCE_SOURCES: PickerOption[] = [
 ];
 
 const KINDS: readonly AgentKind[] = ["pipeline", "code"];
+const MODES: readonly AgentMode[] = ["live", "shadow"];
 
 const CONCURRENCY: readonly ConcurrencyMode[] = [
   "queued",
@@ -396,7 +398,13 @@ export function DefinitionForm({
     <div className="definition-form">
       <FormSection
         legend={SECTION.general}
-        paths={["name", "kind", "instructions", "operator_instructions"]}
+        paths={[
+          "name",
+          "kind",
+          "mode",
+          "instructions",
+          "operator_instructions",
+        ]}
       >
         <Field path="name" {...t("name")} issues={is("name")}>
           <TextInput path="name" value={d.name} onChange={set("name")} />
@@ -410,6 +418,16 @@ export function DefinitionForm({
             // The kind is fixed when the agent is made.
             disabled={agentId !== null}
             onChange={set("kind")}
+          />
+        </Field>
+        <Field path="mode" {...t("mode")} issues={is("mode")}>
+          <Select
+            path="mode"
+            labels={DEFINITION_OPTIONS.mode}
+            value={d.mode}
+            options={MODES}
+            disabled={d.kind !== "code"}
+            onChange={set("mode")}
           />
         </Field>
         <Field

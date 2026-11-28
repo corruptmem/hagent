@@ -888,6 +888,11 @@ class KnowledgeService:
             for s in stores
         ]
 
+    async def private_owner(self, store_id: str) -> str | None:
+        """The owner of a private store, else ``None``."""
+        store = await self._db.run(lambda c: get_store(c, store_id))
+        return store.owner_agent_id if store.private else None
+
     async def list_items(self, store_id: str) -> list[dict[str, Any]]:
         """The files and documents in one store, sorted by path."""
 

@@ -21,6 +21,8 @@ when the setting ``code_agents`` is on. The runtime:
   (``check_idle``).
 - checks each result (``contract.check_result``), sets the managed outputs
   of a valid result in live mode, and stores the record of each invocation.
+  In shadow mode (design-code-first 16) it stores the outputs of a valid
+  result as would-be writes (``tools/shadow.py``) and sets none of them.
 - serves the calls of the client library during each invocation
   (``code/calls.py``) through the tool executor of ``for_code``.
 
@@ -83,6 +85,7 @@ from hagent_app.repos.render import PROTECTED_PATHS
 from hagent_app.repos.service import RepoService
 from hagent_app.sandbox.launcher import MIB, SANDBOX_PYTHON, Runtime
 from hagent_app.sandbox.service import UID_BASE, effective_limits
+from hagent_app.tools.shadow import ShadowLog
 
 if TYPE_CHECKING:
     from hagent_app.agents.definition import AgentDefinition
@@ -287,7 +290,7 @@ class CodeRuntime:
                 try:
                     worker = await self._start(agent)
                 except _StartFailedError as err:
-                    base = self._base(agent.id, invocation_id, kind, None)
+                    base = self._base(agent, invocation_id, kind, None)
                     return await self._start_failure(base, started_at, started, err)
                 self._adopt(agent.id, worker)
                 # The run folder of a worker that stopped at a limit goes.
@@ -298,7 +301,7 @@ class CodeRuntime:
                 agent_id=agent.id,
                 kind=kind,
                 now=datetime.now(self.parts.time_zone()),
-                mode="live",
+                mode=agent.definition.mode,
                 commit=run_tree.commit,
                 dirty=run_tree.dirty,
                 text=request.text,
@@ -312,13 +315,14 @@ class CodeRuntime:
                 agent,
                 invocation_id,
                 request.source,
+                shadow=agent.definition.mode == "shadow",
             )
             try:
                 out = await worker.invoke(invocation_id, data, calls)
             except asyncio.CancelledError:
                 await asyncio.shield(
                     self._store(
-                        self._base(agent.id, invocation_id, kind, worker)
+                        self._base(agent, invocation_id, kind, worker)
                         | {
                             "started_at": started_at,
                             "ended_at": _now(),
@@ -330,21 +334,21 @@ class CodeRuntime:
                     )
                 )
                 raise
-            base = self._base(agent.id, invocation_id, kind, worker)
+            base = self._base(agent, invocation_id, kind, worker)
             outcome = await self._finish(agent, request, base, out)
         if worker.alive and worker.due(self.parts.clock()):
             self._spawn(self.reload(agent.id, "life", start_if_idle=True))
         return outcome
 
     def _base(
-        self, agent_id: str, invocation_id: str, kind: str, worker: Worker | None
+        self, agent: Agent, invocation_id: str, kind: str, worker: Worker | None
     ) -> dict[str, Any]:
         tree = None if worker is None else worker.config.run_tree
         return {
             "invocation_id": invocation_id,
-            "agent_id": agent_id,
+            "agent_id": agent.id,
             "kind": kind,
-            "mode": "live",
+            "mode": agent.definition.mode,
             "commit_sha": None if tree is None else tree.commit,
             "dirty": None if tree is None else tree.dirty,
             "build": None if worker is None else worker.build.name,
@@ -472,7 +476,27 @@ class CodeRuntime:
             "attention": result.attention,
             "log": result.log,
         }
-        if result.outputs and self.parts.set_outputs is not None:
+        if result.outputs and definition.mode == "shadow":
+            # Shadow mode (design-code-first 16): the record keeps the values,
+            # and each value becomes a would-be write. No value reaches HA.
+            try:
+                await ShadowLog(self.parts.db).record_outputs(
+                    agent.id, fields["invocation_id"], result.outputs
+                )
+            except Exception as err:
+                fields |= {
+                    "failure": "outputs",
+                    "fingerprint": f"outputs:{type(err).__name__}",
+                    "error": f"the shadow outputs were not stored: {err}"[:2000],
+                }
+                _LOG.warning(
+                    "code agent %s: invocation %s: the shadow outputs were not "
+                    "stored: %s",
+                    agent.id,
+                    fields["invocation_id"],
+                    str(err)[:500],
+                )
+        elif result.outputs and self.parts.set_outputs is not None:
             try:
                 await self.parts.set_outputs(agent.id, result.outputs)
             except Exception as err:

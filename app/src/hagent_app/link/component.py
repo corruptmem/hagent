@@ -428,6 +428,23 @@ class LinkComponent:
             self._withheld.discard(agent_id)
             _LOG.info("the link sends the managed outputs of agent %s again", agent_id)
 
+    async def _link_outputs(self, agent: Agent) -> list[dict[str, Any]] | None:
+        """The outputs of the snapshot. ``None`` leaves the field out, so the
+        integration keeps the output entities (review M1)."""
+        if agent.definition.mode == "shadow":
+            # A code agent in shadow mode has no output entity in HA
+            # (design-code-first 16): its outputs exist in hagent only. The
+            # empty list makes the integration remove the entities of a live
+            # agent that changes to shadow.
+            return []
+        if self._outputs is None:
+            return None
+        try:
+            return await self._outputs.link_outputs(agent.id)
+        except Exception:
+            _LOG.warning("no output data for agent %s", agent.id, exc_info=True)
+            return None
+
     async def _snapshot(self, agent: Agent) -> dict[str, Any]:
         running = self._router.running_count(agent.id)
         last = self._last.get(agent.id)
@@ -452,14 +469,7 @@ class LinkComponent:
             status = STATUS_ERROR
         else:
             status = STATUS_IDLE
-        # None leaves the field out, so the integration keeps the output
-        # entities (review M1).
-        outputs: list[dict[str, Any]] | None = None
-        if self._outputs is not None:
-            try:
-                outputs = await self._outputs.link_outputs(agent.id)
-            except Exception:
-                _LOG.warning("no output data for agent %s", agent.id, exc_info=True)
+        outputs = await self._link_outputs(agent)
         snapshot = agent_snapshot(
             agent,
             status=status,

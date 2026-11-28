@@ -19,7 +19,14 @@ from pydantic import Field, JsonValue, StringConstraints
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.ha.client import HAClient
 from hagent_app.tools.admin import CHANGE_COMMANDS, READ_COMMANDS
-from hagent_app.tools.base import Args, Prepared, Tool, ToolContext, ToolEnv
+from hagent_app.tools.base import (
+    Args,
+    Prepared,
+    ShadowEntry,
+    Tool,
+    ToolContext,
+    ToolEnv,
+)
 from hagent_app.tools.registry import RegistrySnapshot, RegistryUnavailableError
 from hagent_app.tools.scope import (
     AgentScope,
@@ -655,6 +662,12 @@ class AdminChange(_AdminTool):
             previous=previous.value,
             previous_note=previous.note,
         )
+
+    def shadow_entries(self, prepared: Prepared) -> list[ShadowEntry]:
+        command = dict(prepared.request)
+        return [
+            ShadowEntry(kind="ha_write", target=str(command["type"]), arguments=command)
+        ]
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
         ha: HAClient = env.ha

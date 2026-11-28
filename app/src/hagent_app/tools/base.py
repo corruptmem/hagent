@@ -15,7 +15,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, ClassVar, Protocol
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict
 
@@ -38,6 +38,7 @@ if TYPE_CHECKING:
         OutputAccess,
         PeerAccess,
         PipelineStore,
+        ShadowRecorder,
         SkillAccess,
         SubAgentAccess,
     )
@@ -65,7 +66,9 @@ class ToolContext:
     the client library (design-code-first 10.2), else ``None``. The
     executor then records each call in the audit log, and it refuses a call
     that needs approval with ``approval_required``: the code cannot wait for
-    a person.
+    a person. ``shadow`` marks a call of a code agent in shadow mode
+    (design-code-first 16): the executor runs the scope and approval checks,
+    and then acts on a write as ``Tool.shadow_action`` says.
     """
 
     agent: Agent
@@ -73,6 +76,7 @@ class ToolContext:
     dry_run: bool = False
     source: str | None = None
     origin: str | None = None
+    shadow: bool = False
 
     @property
     def definition(self) -> AgentDefinition:
@@ -167,7 +171,8 @@ class ToolEnv:
     only the messages that both cores allow. ``forks`` starts the forks
     of the ``self.fork`` tool (task-58), always for the invocation agent.
     ``outputs`` stores the values of ``output.set`` (task-64), always for
-    the invocation agent.
+    the invocation agent. ``shadow`` stores the would-be writes of code
+    agents in shadow mode (task-66.7).
     """
 
     ha: HAClient
@@ -189,6 +194,7 @@ class ToolEnv:
     peers: PeerAccess | None = None
     forks: ForkAccess | None = None
     outputs: OutputAccess | None = None
+    shadow: ShadowRecorder | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -243,6 +249,32 @@ def call_changes_ha(tool: Tool, prepared: Prepared) -> bool:
     return tool.changes_ha and not prepared.read_only
 
 
+# What the executor does with a write in shadow mode (design-code-first 16):
+# ``record`` stores it as a would-be write and does not run it, ``run`` runs
+# it for real (a write that stays in the agent's own data), ``refuse`` fails
+# it with ``shadow_read_only``.
+type ShadowAction = Literal["record", "run", "refuse"]
+# The kinds of a would-be write.
+type ShadowKind = Literal["ha_write", "output", "peer_message", "write"]
+
+
+@dataclass(frozen=True, slots=True)
+class ShadowEntry:
+    """One would-be write of a shadow call, for one target.
+
+    ``target`` names what the write acts on: the service, the admin command,
+    the output key or the peer agent ID. ``arguments`` is the JSON form of
+    the call, in the form of the audit request. ``value`` is the value of an
+    output. ``entities`` are the HA entities that the call names.
+    """
+
+    kind: ShadowKind
+    target: str | None
+    arguments: Mapping[str, Any]
+    value: Any = None
+    entities: frozenset[str] = frozenset()
+
+
 @dataclass(frozen=True, slots=True)
 class ToolResult:
     """The result of one tool call, for the model."""
@@ -295,6 +327,28 @@ class Tool(ABC):
         if self.group == "ha":
             return definition.tools.ha.level
         return self.group
+
+    async def shadow_action(
+        self, ctx: ToolContext, env: ToolEnv, prepared: Prepared
+    ) -> ShadowAction:
+        """What a shadow call of this write does (design-code-first 16).
+
+        The default records the call and never runs it: a new write tool
+        never reaches HA in shadow mode unless it says otherwise.
+        """
+        return "record"
+
+    def shadow_entries(self, prepared: Prepared) -> list[ShadowEntry]:
+        """The would-be writes of one recorded shadow call."""
+        services = sorted(prepared.services)
+        return [
+            ShadowEntry(
+                kind="ha_write" if self.changes_ha else "write",
+                target=services[0] if len(services) == 1 else None,
+                arguments=dict(prepared.request),
+                entities=prepared.entities,
+            )
+        ]
 
     @abstractmethod
     async def authorize(self, ctx: ToolContext, env: ToolEnv, args: Any) -> Prepared:

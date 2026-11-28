@@ -833,6 +833,10 @@ OperatorInstructions = Annotated[
 # The kinds of agent (design-code-first section 17). ``pipeline`` is the
 # current kind. ``code`` is a code-first agent with its own repository.
 type AgentKind = Literal["pipeline", "code"]
+# The modes of a code agent (design-code-first section 16). ``live`` carries
+# out each write. ``shadow`` runs the code on real invocations and records
+# each write, but carries out none.
+type AgentMode = Literal["live", "shadow"]
 
 
 class AgentDefinition(_Model):
@@ -846,11 +850,14 @@ class AgentDefinition(_Model):
     ``kind`` is fixed when the agent is made. For a ``code`` agent,
     ``instructions`` is the first text of ``AGENTS.md`` in the agent
     repository, and ``operator_instructions`` is the text of the protected
-    file ``OPERATOR.md`` (design-code-first sections 5 and 7).
+    file ``OPERATOR.md`` (design-code-first sections 5 and 7). ``mode`` is
+    ``live`` or, for a ``code`` agent only, ``shadow`` (design-code-first
+    section 16).
     """
 
     name: Name
     kind: AgentKind = "pipeline"
+    mode: AgentMode = "live"
     instructions: Instructions
     operator_instructions: OperatorInstructions | None = None
     models: Models
@@ -881,6 +888,9 @@ class AgentDefinition(_Model):
     def _check(self) -> Self:
         if self.operator_instructions is not None and self.kind != "code":
             msg = "operator_instructions is only for agents of the kind 'code'"
+            raise ValueError(msg)
+        if self.mode == "shadow" and self.kind != "code":
+            msg = "mode 'shadow' is only for agents of the kind 'code'"
             raise ValueError(msg)
         if self.concurrency.mode == "parallel" and self.kind == "code":
             # One worker runs one invocation at a time (design-code-first

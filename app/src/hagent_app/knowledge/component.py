@@ -261,6 +261,9 @@ class _ToolsStore:
     async def describe(self, store_ids: Sequence[str]) -> list[dict[str, Any]]:
         return await _running(self._component).describe(store_ids)
 
+    async def private_owner(self, store_id: str) -> str | None:
+        return await _running(self._component).private_owner(store_id)
+
     async def list_items(self, store_id: str) -> list[dict[str, Any]]:
         return await _running(self._component).list_items(store_id)
 

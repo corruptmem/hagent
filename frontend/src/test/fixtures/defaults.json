@@ -2,6 +2,7 @@
   "definition": {
     "name": "New agent",
     "kind": "pipeline",
+    "mode": "live",
     "instructions": "Describe what the agent is for.",
     "operator_instructions": null,
     "models": {

@@ -117,11 +117,15 @@ export interface RollbackLimits {
  */
 /** The kind of an agent (design-code-first section 17). */
 export type AgentKind = "pipeline" | "code";
+/** live, or shadow for a code agent (task-66.7). */
+export type AgentMode = "live" | "shadow";
 
 export interface AgentDefinition {
   name: string;
   /** Fixed when the agent is made. */
   kind: AgentKind;
+  /** shadow records each write of a code agent and carries out none. */
+  mode: AgentMode;
   /** The fallback instructions. */
   instructions: string;
   /** The text of OPERATOR.md of a code agent (task-66.2). */

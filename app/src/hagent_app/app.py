@@ -184,6 +184,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         outputs=outputs,
         tools=tools,
     )
+    http.add_routes(code.routes())
     knowledge = KnowledgeComponent(
         http.events, providers=providers, registry=tools.registry_handle
     )

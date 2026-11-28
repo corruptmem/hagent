@@ -34,7 +34,10 @@ from datetime import UTC, tzinfo
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from aiohttp import web
+
 from hagent_app.agents.service import AgentReader
+from hagent_app.code.api import CodeApi
 from hagent_app.code.runtime import CodeOutcome, CodeRuntime, RuntimeParts, quota_of
 from hagent_app.code.runtree import remove_others
 from hagent_app.outputs.store import new_context_id
@@ -109,6 +112,10 @@ class CodeComponent:
         # The scheduler of the declared subscriptions and schedules. The app
         # builds it after this component, so it binds here later.
         self.scheduler: Scheduler | None = None
+
+    def routes(self) -> list[web.RouteDef]:
+        """The management routes of code agents (``code/api.py``)."""
+        return CodeApi(lambda: None if self._ctx is None else self._ctx.db).routes()
 
     @property
     def runtime(self) -> CodeRuntime | None:

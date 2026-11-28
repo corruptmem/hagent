@@ -13,7 +13,10 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
+
+if TYPE_CHECKING:
+    from hagent_app.tools.base import ShadowEntry, ToolContext
 
 type StateKind = Literal["rule", "schedule", "subscription", "output"]
 type WriteMode = Literal["create", "append", "replace"]
@@ -61,6 +64,12 @@ class KnowledgeStore(Protocol):
 
     async def describe(self, store_ids: Sequence[str]) -> list[dict[str, Any]]:
         """Name, description and size of each store."""
+        ...
+
+    async def private_owner(self, store_id: str) -> str | None:
+        """The ID of the agent that owns the store, when the store is
+        private, else ``None``. A shadow write runs only on such a store of
+        the invocation agent (task-66.7)."""
         ...
 
     async def list_items(self, store_id: str) -> list[dict[str, Any]]:
@@ -477,6 +486,26 @@ class OutputAccess(Protocol):
         self, agent_id: str, values: Mapping[str, Any], *, context_id: str
     ) -> dict[str, Any]:
         """Store the values. Raise ``StoreError`` for a key or a bad value."""
+        ...
+
+
+class ShadowRecorder(Protocol):
+    """The would-be writes of code agents in shadow mode (task-66.7):
+    ``code.shadow.ShadowLog``.
+
+    The executor calls it for each write of a shadow invocation that it does
+    not carry out. Each entry becomes one row with the time, the invocation
+    ID and the arguments.
+    """
+
+    async def record(
+        self,
+        ctx: ToolContext,
+        tool: str,
+        entries: Sequence[ShadowEntry],
+        audit_id: int | None,
+    ) -> None:
+        """Store the entries. Raise on a failure: the call then fails."""
         ...
 
 

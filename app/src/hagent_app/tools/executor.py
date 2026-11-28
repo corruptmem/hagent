@@ -28,10 +28,20 @@ for a denial or a tool error: it returns a ``ToolResult`` for the model.
 
 **Calls from code** (design-code-first 10.2). A call from the code of a code
 agent has ``ToolContext.origin`` ``code``. It takes the same steps, with two
-changes. In step 5, a call that needs approval fails at once with
-``approval_required``: the gate never sees it, so it never reaches the
-approval queue. In step 6, each call gets an audit row, also a read. The
-executor of ``for_code`` knows only the tools of ``CODE_TOOL_NAMES``.
+changes. A call that needs approval fails at once with
+``approval_required``, before step 4: the gate never sees it, so it never
+reaches the approval queue. In step 6, each call gets an audit row, also a
+read. The executor of ``for_code`` knows only the tools of
+``CODE_TOOL_NAMES``.
+
+**Shadow calls** (design-code-first 16). A call with ``ToolContext.shadow``
+takes steps 1 to 3 and the approval refusal of a call from code. Then a call
+that writes does what ``Tool.shadow_action`` says: ``record`` writes the
+audit row with status ``dry_run`` and one row of ``code_shadow_writes`` for
+each target (``ToolEnv.shadow``), and returns ``shadow: true`` without
+``run``; ``refuse`` fails with ``shadow_read_only``; ``run`` goes on to step
+6. Without a recorder, the call fails with ``shadow_unavailable``. A read
+runs as in live mode.
 """
 
 from __future__ import annotations
@@ -129,6 +139,9 @@ CODE_TOOL_NAMES: frozenset[str] = frozenset(
 # keeps the same value: it cannot import this module (an import cycle).
 CODE_ORIGIN = "code"
 APPROVAL_REQUIRED = "approval_required"
+# The refusals of a shadow write (design-code-first 16).
+SHADOW_READ_ONLY = "shadow_read_only"
+SHADOW_UNAVAILABLE = "shadow_unavailable"
 
 # The tools whose permitted calls change HA. The "Changes to HA" view of
 # the audit log shows only these permitted calls (design section 7).
@@ -368,20 +381,29 @@ class ToolExecutor:
 
         approval_needed = needs_approval(ctx.definition, tool, prepared)
 
-        # A dry run stops here for a call that writes or needs approval. It
-        # sends no approval request, because a test invocation must not
-        # reach approvers.
-        if ctx.dry_run and (call_writes(tool, prepared) or approval_needed):
-            return await self._dry_run(call, tool, prepared, approval_needed)
-
         # Code cannot wait for a person: no approval request, no queue entry.
-        if approval_needed and from_code:
+        # This check comes before the dry run and the shadow step, so that a
+        # shadow call gets the same refusal as a live call (task-66.7).
+        if approval_needed and (from_code or ctx.shadow):
             return await self._deny(
                 call,
                 APPROVAL_REQUIRED,
                 "the call needs approval, and a call from code cannot wait for "
                 "it; the conversation of the agent can ask for an approved call",
             )
+
+        # A dry run stops here for a call that writes or needs approval. It
+        # sends no approval request, because a test invocation must not
+        # reach approvers.
+        if ctx.dry_run and (call_writes(tool, prepared) or approval_needed):
+            return await self._dry_run(call, tool, prepared, approval_needed)
+
+        # A shadow write records the call, or fails, or runs for real when
+        # it stays in the agent's own data (design-code-first 16).
+        if ctx.shadow and call_writes(tool, prepared):
+            shadow = await self._shadow(ctx, call, tool, prepared)
+            if shadow is not None:
+                return shadow
 
         # The approval hook.
         if approval_needed:
@@ -508,6 +530,67 @@ class ToolExecutor:
             "needs_approval": approval_needed,
             "request": dict(prepared.request),
         }
+        return ToolResult(True, data, audit_id=audit_id)
+
+    async def _shadow(
+        self, ctx: ToolContext, call: AuditCall, tool: Tool, prepared: Prepared
+    ) -> ToolResult | None:
+        """Handle a write of a shadow call. ``None``: run it for real."""
+        try:
+            action = await tool.shadow_action(ctx, self._env, prepared)
+        except ToolUnavailableError as err:
+            return await self._deny(call, "unavailable", str(err))
+        except StoreError as err:
+            return await self._deny(call, err.code, err.message)
+        except Exception:
+            _LOG.exception("the shadow check of tool %s failed", tool.name)
+            return await self._deny(
+                call, "check_failed", "the check failed because of an internal error"
+            )
+        if action == "run":
+            return None
+        if action == "refuse":
+            return await self._deny(
+                call,
+                SHADOW_READ_ONLY,
+                "in shadow mode, the agent writes only to its own private stores",
+            )
+        return await self._record_shadow(ctx, call, tool, prepared)
+
+    async def _record_shadow(
+        self, ctx: ToolContext, call: AuditCall, tool: Tool, prepared: Prepared
+    ) -> ToolResult:
+        """Record a shadow write in the audit log and as would-be writes."""
+        recorder = self._env.shadow
+        if recorder is None:
+            # Fail closed: a write that the app cannot record does not run.
+            return await self._deny(
+                call, SHADOW_UNAVAILABLE, "the app cannot record shadow writes"
+            )
+        try:
+            audit_id = await self._audit.begin(
+                call, previous=prepared.previous, previous_note=prepared.previous_note
+            )
+        except Exception:
+            _LOG.exception("cannot write the audit log; the call stops")
+            return ToolResult(
+                False, error_code="audit_failed", error="the audit log failed"
+            )
+        try:
+            await recorder.record(
+                ctx, tool.name, tool.shadow_entries(prepared), audit_id
+            )
+        except Exception as err:
+            _LOG.exception("cannot record the shadow write of %s", tool.name)
+            await self._finish(audit_id, "error", f"the shadow record failed: {err}")
+            return ToolResult(
+                False,
+                error_code=SHADOW_UNAVAILABLE,
+                error="the app cannot record shadow writes",
+                audit_id=audit_id,
+            )
+        await self._finish(audit_id, "dry_run", None)
+        data = {"shadow": True, "request": dict(prepared.request)}
         return ToolResult(True, data, audit_id=audit_id)
 
     async def _finish(

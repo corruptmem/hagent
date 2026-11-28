@@ -9,7 +9,9 @@ among the outputs of the invocation agent. A key of another agent is
 therefore an unknown key: no call can reach the output of another agent.
 Each value passes the check of its spec in ``authorize``, before ``run``.
 A dry run (a test invocation, a backtest or a shadow run) stops after
-``authorize``, so it never stores a value or reaches the link.
+``authorize``, so it never stores a value or reaches the link. A code agent
+in shadow mode (task-66.7) records each checked value as a would-be write,
+one for each key.
 
 Each write gets a new HA context ID. The integration uses it for the state
 write, and the own-write tracker of the scheduler knows it, so that a
@@ -28,6 +30,7 @@ from hagent_app.outputs.store import new_context_id
 from hagent_app.tools.base import (
     Args,
     Prepared,
+    ShadowEntry,
     Tool,
     ToolContext,
     ToolEnv,
@@ -74,6 +77,16 @@ async def check_values(
     return checked
 
 
+def output_entries(values: dict[str, Any]) -> list[ShadowEntry]:
+    """One would-be write for each checked output value."""
+    return [
+        ShadowEntry(
+            kind="output", target=key, arguments={"key": key, "value": v}, value=v
+        )
+        for key, v in values.items()
+    ]
+
+
 class OutputSet(Tool):
     """Set the values of one or more of the agent's managed outputs."""
 
@@ -105,6 +118,10 @@ class OutputSet(Tool):
     ) -> Prepared:
         checked = await check_values(ctx, env, dict(args.values))
         return Prepared({"values": checked}, checked)
+
+    def shadow_entries(self, prepared: Prepared) -> list[ShadowEntry]:
+        values: dict[str, Any] = prepared.payload
+        return output_entries(values)
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
         values: dict[str, Any] = prepared.payload

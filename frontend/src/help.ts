@@ -64,6 +64,10 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Kind",
     help: "pipeline: the agent answers with its pipeline of handlers and with agent turns. code: a code agent keeps its logic as Python code in its own git repository. You select the kind when you make the agent. Later it cannot change. The settings must allow code agents.",
   },
+  mode: {
+    label: "Mode",
+    help: "Only for a code agent. live: the app carries out each write of the code. shadow: the code runs on real invocations, and the app records each HA write, output value and peer message, but carries out none. In shadow, the outputs of the agent are not in HA, and a write to a shared knowledge store fails. Use shadow to compare a new code agent with an old agent before a switch.",
+  },
   operator_instructions: {
     label: "Operator instructions",
     help: "Only for a code agent. Rules that the agent must follow. The app writes them to the file OPERATOR.md in the repository of the agent. The agent can read the file and cannot change it. Empty: no operator instructions.",
@@ -519,6 +523,10 @@ export const DEFINITION_OPTIONS = {
   kind: {
     pipeline: "pipeline",
     code: "code: Python code in a repository",
+  },
+  mode: {
+    live: "live: carry out the writes",
+    shadow: "shadow: record the writes only",
   },
   "concurrency.mode": {
     queued: "queued: wait",

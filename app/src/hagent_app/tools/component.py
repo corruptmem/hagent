@@ -19,6 +19,7 @@ from hagent_app.tools.manage import ManageReader
 from hagent_app.tools.manage_change import ManageWriter
 from hagent_app.tools.monitor import ScopeMonitor
 from hagent_app.tools.registry import HARegistry, RegistryHandle
+from hagent_app.tools.shadow import ShadowLog
 from hagent_app.tools.stores import (
     AgentStateStore,
     EntitySearch,
@@ -130,6 +131,7 @@ class ToolsComponent:
             peers=self.peers,
             forks=self.forks,
             outputs=self.outputs,
+            shadow=ShadowLog(ctx.db),
         )
         self._executor = ToolExecutor(env, self.audit, approval=self.approval)
         await self.registry.start()

@@ -109,6 +109,7 @@ every default value.
 |---|---|---|---|
 | `name` | text | (needed) | 1 to 64 characters. Unique among live agents. |
 | `kind` | `pipeline` or `code` | `pipeline` | The kind of agent (see "Code agents"). The kind is fixed when the agent is made: an edit, a restore or a reset cannot change it. A definition without this field is a `pipeline` agent. |
+| `mode` | `live` or `shadow` | `live` | `shadow` only for the kind `code`, else `definition_invalid`. In `live` mode the app carries out each write of the code. In `shadow` mode the code runs on real invocations, and the app records each write but carries out none (see "Shadow mode"). |
 | `instructions` | text | (needed) | 1 to 100,000 characters. The fallback instructions. For a code agent, the first text of `AGENTS.md` in its repository. |
 | `operator_instructions` | text or `null` | `null` | 1 to 100,000 characters, not blank. Only for the kind `code`, else `definition_invalid`. The text of the protected file `OPERATOR.md` (see "Code agents"). |
 | `models.chat` | model | (needed) | The **fallback model**: the model of each agent turn. |
@@ -588,7 +589,8 @@ function is `def` or `async def`.
   test invocation ends with the status `error` and the router code
   `code_source_unsupported`.
 - The **invocation data** is a JSON object: `id`, `agent_id`, `kind`,
-  `now` (an ISO time in the HA time zone), `mode` (`live`), `commit`
+  `now` (an ISO time in the HA time zone), `mode` (`live` or `shadow`, from
+  the definition), `commit`
   (`sha` and `dirty` of the run tree), `text`, `data` (the caller data of
   the router), `caller` and `result_schema`. With `invocation = "typed"`
   in `agent.toml`, the entry function gets the typed `hagent.Invocation`
@@ -832,6 +834,77 @@ the agent environments names this path and pins the hash of the wheel.
   Outside the worker, each call fails with `no_channel`.
 - `hagent.Result` is the result type, and `hagent.files.write_atomic`
   writes a file atomically.
+
+### Shadow mode
+
+A code agent with `mode` `shadow` in its definition runs in **shadow
+mode** (design-code-first section 16). The code runs on real invocations.
+The app records each write of the code, but carries out none. A **would-be
+write** is one write that the app recorded and did not carry out. Shadow
+mode lets a new code agent run beside an old agent before a switch.
+
+- **Checks.** Each call takes the same checks as in live mode: the tool
+  group, the arguments and the scope check of the tool. A call that needs
+  approval fails with `approval_required`. A refused call writes no
+  would-be write.
+- **HA writes.** `ha.call_service` (except a call on the read path) and
+  `ha.admin_change` do not reach HA. The result is
+  `{"shadow": true, "request": <the audit request>}`.
+- **Outputs.** `output.set` checks each value against its output spec, and
+  then records it. The outputs of a valid result are recorded the same
+  way, and the invocation record keeps them in `outputs`. The app sets no
+  value. A code agent in shadow mode has no output entity in HA: the link
+  sends an empty output list for it. When a live code agent changes to
+  shadow, the integration removes its output entities. The output specs
+  stay in hagent.
+- **Peer messages.** `peer.send` checks the peer as in live mode, and then
+  records the message with its text. The peer gets no invocation.
+- **Knowledge.** `knowledge.write` and `knowledge.delete` run for real on a
+  private store that the agent owns. On another store they fail with
+  `shadow_read_only`. The files of the agent repository are not tool
+  writes: the code writes them for real.
+- **Reads and LLM calls** run for real. LLM calls cost money under the
+  budget of the agent.
+- **Other write tools.** A write tool that the list above does not name is
+  recorded and does not run.
+- **Audit.** Each recorded call has an audit row with the status
+  `dry_run`. When the app cannot record the call, it fails with
+  `shadow_unavailable` and does not run.
+- The invocation record has `mode` `shadow`.
+
+#### List the would-be writes
+
+`GET api/agents/{id}/shadow/writes` returns
+`{"writes": [<would-be write>, ...]}`, newest first. A **would-be write**
+is one row for each target:
+
+| Field | Meaning |
+|---|---|
+| `id` | The row ID. |
+| `agent_id` | The agent. |
+| `invocation_id` | The invocation that made the write. |
+| `created_at` | The ISO time in UTC when the app recorded the write. |
+| `kind` | `ha_write`, `output`, `peer_message` or `write`. |
+| `tool` | The tool name, or `result` for the outputs of a result. |
+| `target` | The service (`climate.set_temperature`), the admin command type, the output key, or the peer agent ID. `null` when a call names no single target. |
+| `entities` | The HA entities that the call names, sorted. |
+| `arguments` | The call in the form of its audit request. A peer message also has `text`. An output has `key` and `value`. A call with more than 64 KiB of arguments has `{"cut": true, "chars": <length>}`. |
+| `value` | The value of an output, else `null`. |
+| `audit_id` | The audit row of the call, or `null` for the outputs of a result. |
+
+The query parameters are optional:
+
+| Parameter | Meaning |
+|---|---|
+| `since` | An ISO time with a time zone offset. Only writes at or after it. |
+| `until` | An ISO time with a time zone offset. Only writes before it. |
+| `kind` | One kind. |
+| `invocation_id` | One invocation. |
+| `before` | A row ID. Only older rows: the next page. |
+| `limit` | 1 to 1000, default 200. |
+
+An unknown agent gives 404 `agent_not_found`. A bad parameter gives 400
+`invalid_query`. The route works also with `code_agents` off.
 
 ## Agent object
 

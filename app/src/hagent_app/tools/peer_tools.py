@@ -28,6 +28,7 @@ from pydantic import StringConstraints
 from hagent_app.tools.base import (
     Args,
     Prepared,
+    ShadowEntry,
     Tool,
     ToolContext,
     ToolEnv,
@@ -113,6 +114,19 @@ class PeerSend(Tool):
             "depth": delivery.depth,
         }
         return Prepared(request, args)
+
+    def shadow_entries(self, prepared: Prepared) -> list[ShadowEntry]:
+        # The audit request has the length of the text only. A shadow
+        # message keeps the text, so that it can be compared.
+        args: SendArgs = prepared.payload
+        request = dict(prepared.request)
+        return [
+            ShadowEntry(
+                kind="peer_message",
+                target=str(request["to"]),
+                arguments={**request, "text": args.text},
+            )
+        ]
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
         args: SendArgs = prepared.payload

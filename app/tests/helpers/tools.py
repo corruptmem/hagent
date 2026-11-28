@@ -32,6 +32,7 @@ from hagent_app.subagents.service import SubAgentService
 from hagent_app.tools import AuditLog, HARegistry, ToolContext, ToolExecutor, ToolResult
 from hagent_app.tools.base import Prepared, ToolEnv
 from hagent_app.tools.manage import ManageReader
+from hagent_app.tools.shadow import ShadowLog
 from hagent_app.tools.stores import StateKind
 from hagent_app.workspace import Workspaces
 
@@ -48,10 +49,16 @@ class FakeKnowledge:
         self.calls: list[tuple[Any, ...]] = []
         self.contents: dict[tuple[str, str], dict[str, Any]] = {}
         self.written: dict[tuple[str, str], str] = {}
+        # The owner of each private store (``private_owner``).
+        self.owners: dict[str, str] = {}
 
     async def describe(self, store_ids: Sequence[str]) -> list[dict[str, Any]]:
         self.calls.append(("describe", tuple(store_ids)))
         return [{"id": s, "name": s[:6]} for s in store_ids]
+
+    async def private_owner(self, store_id: str) -> str | None:
+        self.calls.append(("private_owner", store_id))
+        return self.owners.get(store_id)
 
     async def list_items(self, store_id: str) -> list[dict[str, Any]]:
         self.calls.append(("list_items", store_id))
@@ -806,6 +813,7 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
                 peers=peers,
                 forks=forks,
                 outputs=outputs,
+                shadow=ShadowLog(db),
             )
             audit = AuditLog(db)
             executor = ToolExecutor(env, audit, **executor_options)

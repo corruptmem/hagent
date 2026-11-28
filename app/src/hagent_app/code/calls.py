@@ -22,8 +22,11 @@ handles the calls of one invocation:
   invocation applies to each model call as well: the model allowlist, the
   price limits, the ``max_model_calls`` guardrail and the daily budget
   (``guardrails/`` and the meter).
-- **Mode.** This version runs live invocations only. A test or shadow
-  invocation (TASK-66.7) sets ``dry_run``.
+- **Mode.** In shadow mode (design-code-first 16, TASK-66.7) the context
+  has ``shadow``. The executor runs the scope and approval checks, and then
+  records each write as a would-be write and does not carry it out. Reads,
+  LLM calls and writes to the agent's own private stores run for real. A
+  test invocation (TASK-66.8) sets ``dry_run``.
 
 The handler runs in the task of the invocation (``Worker.invoke``), so the
 guard and ``current_invocation`` of the router apply to each call.
@@ -66,6 +69,7 @@ class CodeCalls:
     invocation_id: str
     source: str | None
     dry_run: bool = False
+    shadow: bool = False
     tool_calls: int = 0
     model_calls: int = 0
     # The limits that have their audit row in this invocation.
@@ -82,6 +86,7 @@ class CodeCalls:
             dry_run=self.dry_run,
             source=self.source,
             origin=CODE_ORIGIN,
+            shadow=self.shadow,
         )
 
     async def __call__(self, frame: CallFrame) -> dict[str, Any]:
