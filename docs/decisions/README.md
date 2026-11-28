@@ -25,3 +25,4 @@ An Architecture Decision Record (ADR) captures an important architecture decisio
 - [Make reviews a convention](2026-11-24-make-reviews-a-convention.md) (2026-11-24)
 - [Carry encrypted reasoning across turns](2026-11-26-carry-encrypted-reasoning-across-turns.md) (2026-11-26)
 - [Let agents define their own output entities](2026-11-26-let-agents-define-their-own-output-entities.md) (2026-11-26)
+- [Make agents code-first](2026-11-28-make-agents-code-first.md) (2026-11-28)

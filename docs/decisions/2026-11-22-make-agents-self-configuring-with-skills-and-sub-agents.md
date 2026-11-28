@@ -193,3 +193,7 @@ load a skill.
 - 2026-11-24: [Let peer agents send asynchronous messages](2026-11-24-let-peer-agents-send-asynchronous-messages.md)
   narrows the non-goal "agents that call agents they did not create": a
   top-level agent can message a peer when both cores allow it.
+- 2026-11-28: [Make agents code-first](2026-11-28-make-agents-code-first.md)
+  adds a second agent kind. For code agents it replaces the pipeline,
+  rules and fallback of this decision. The core stays with the user.
+  Pipeline agents keep this decision.

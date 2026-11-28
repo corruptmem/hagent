@@ -1,0 +1,31 @@
+---
+id: TASK-66.10
+title: Repository index and search
+status: To Do
+assignee: []
+created_date: '2026-11-28 04:39'
+labels:
+  - code-first
+dependencies:
+  - TASK-66.8
+documentation:
+  - docs/design-code-first.md
+parent_task_id: TASK-66
+priority: medium
+type: feature
+ordinal: 87000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Index the text files of each code agent repository in the existing hybrid search index as source kind `repo`, at each commit and reload point (design section 14). Give the conversation and the client library one `search` over the tree, invocation records and turns.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 With `code_agents` off, no behaviour changes, and a test proves it
+- [ ] #2 Only changed files are embedded again; binary files, files over 1 MiB, ignored files and index excludes are skipped
+- [ ] #3 Embedding cost counts toward the agent budget
+- [ ] #4 Search results never include another agent's repository or records
+<!-- AC:END -->

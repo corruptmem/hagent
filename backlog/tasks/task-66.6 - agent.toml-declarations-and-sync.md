@@ -1,0 +1,31 @@
+---
+id: TASK-66.6
+title: agent.toml declarations and sync
+status: To Do
+assignee: []
+created_date: '2026-11-28 04:39'
+labels:
+  - code-first
+dependencies:
+  - TASK-66.4
+documentation:
+  - docs/design-code-first.md
+parent_task_id: TASK-66
+priority: high
+type: feature
+ordinal: 83000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Validate `agent.toml` at each reload point and sync subscriptions, schedules, managed outputs, the wake schedule, hidden LLM tools and index excludes (design section 6). Reuse the current spec models and limits.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 With `code_agents` off, no behaviour changes, and a test proves it
+- [ ] #2 A valid change creates, changes and deletes exactly the differing subscriptions, schedules and outputs, with update entries in the history
+- [ ] #3 An invalid file changes nothing, keeps the last valid version and records an error with the validation messages
+- [ ] #4 Declarations past the core limits (counts, intervals, outputs allowlist) are refused
+<!-- AC:END -->

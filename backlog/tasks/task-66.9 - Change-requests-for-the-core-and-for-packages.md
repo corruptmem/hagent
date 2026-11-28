@@ -1,0 +1,33 @@
+---
+id: TASK-66.9
+title: Change requests for the core and for packages
+status: To Do
+assignee: []
+created_date: '2026-11-28 04:39'
+labels:
+  - code-first
+dependencies:
+  - TASK-66.8
+  - TASK-66.3
+documentation:
+  - docs/design-code-first.md
+parent_task_id: TASK-66
+priority: high
+type: feature
+ordinal: 86000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Read `requests/core.toml` and `requests/packages.toml` at each commit, validate them, store them as pending requests, notify the operator, and apply or reject them (design sections 7.3 and 8.3). An approved core change creates a definition version; an approved package change locks, builds, checks and commits the environment. The decision goes to `requests/decisions/` and starts a `request_decision` turn.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 With `code_agents` off, no behaviour changes, and a test proves it
+- [ ] #2 No request changes a setting or installs a package before the operator approves it
+- [ ] #3 An approved core request creates a new definition version and re-renders `core.toml` as `operator`
+- [ ] #4 An approved package request shows the lock diff before the build, and a failed build rejects the request with the error
+- [ ] #5 The operator can edit a request before approval
+<!-- AC:END -->

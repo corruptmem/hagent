@@ -1,0 +1,980 @@
+# hagent design: code-first agents
+
+Status: draft for review. Nothing in this document is built yet. ADR
+2026-11-28 "Make agents code-first" records the decision.
+`docs/design.md` describes the current architecture. This document
+describes only what changes. A section of `docs/design.md` that this
+document does not name stays valid for both kinds of agent.
+
+## 1. Purpose
+
+A pipeline agent (the current kind) answers most invocations with an LLM
+turn or with rules that it writes in Jinja and in small JSON specs. A
+heating controller agent on the live system showed the limits of this
+model:
+
+- An LLM turn takes seconds to minutes and costs money on each
+  invocation that no rule answers.
+- Numeric control logic in Jinja and in rule specs is hard to write, to
+  test and to review.
+- A rule change, a rollback and a review interact in ways that the agent
+  cannot see well. The agent then repeats failed changes.
+
+A **code-first agent** keeps its logic as ordinary Python code in a git
+repository. The app runs the code for each invocation, without an LLM.
+The LLM runs only to write and to fix the code: on a schedule, on
+errors, and in a conversation with the user. Normal software practice
+then applies to agent logic: files, tests, commits, diffs and history.
+
+## 2. Terms
+
+| Term | Meaning |
+|---|---|
+| Pipeline agent | An agent of the current kind: a core, a pipeline of handlers, and a fallback (`docs/design.md` section 7). |
+| Code-first agent | An agent whose logic is a Python function in its own repository. |
+| Agent repository | The git repository of one code-first agent. Its **working tree** is the folder of files that the agent edits. The **git directory** holds the history. |
+| Entry function | The Python function that the app calls for each invocation. Its default name is `agent:handle`. |
+| Invocation | One call of the entry function, with one typed `Invocation` value as input. |
+| Result | The typed value that the entry function returns. |
+| Worker | A long-lived Python process in the code sandbox that imports the entry function once and runs invocations. |
+| Run tree | A read-only copy of the code of the working tree. The worker imports the code from the run tree, not from the working tree. |
+| Reload | The step that makes a new run tree and starts a new worker on it. |
+| Client library | The Python package `hagent` in the agent environment. It sends tool calls from Python to the app. |
+| Channel | The pair of pipes between the app and one worker. The client library and the worker protocol use it. |
+| Conversation | The LLM side of a code-first agent: one Pydantic AI agent with file, shell, git and hagent tools on the agent repository. A **turn** is one run of the conversation. |
+| Wake reason | The cause of one turn: schedule, error, invalid result, attention, commit reminder, request decision, or a user message. |
+| Error fingerprint | A short key that names one kind of failure. The app merges failures with the same fingerprint. |
+| Operator | The person who controls the agent: the user of the management UI. |
+| Protected file | A file of the agent repository that only the operator changes through the app. The agent reads it and cannot change it. |
+| Change request | A file that the agent writes to ask the operator for a change of a protected file. |
+| Shadow mode | A mode in which the entry function runs on real invocations, and the app records each HA write and each output value, but does not carry it out. |
+| Live mode | The normal mode: the app carries out the writes. |
+
+## 3. Requirements
+
+These requirements come from the user decision of 2026-11-28.
+
+- C1. Each code-first agent has an agent repository with a working tree
+  on the HA host. It can push to a remote after each commit.
+- C2. Knowledge, workspace files, private skills and instructions
+  (`AGENTS.md`) live in the repository. The agent can add `.gitignore`
+  entries.
+- C3. Each invocation calls one entry function with a typed invocation
+  and a typed result. `agent.toml` in the repository declares the
+  subscriptions, schedules and outputs. The app reads it again when it
+  changes.
+- C4. Each tool of the agent is also available to Python through the
+  client library. Scope checks, budgets and audit stay in the app. Python
+  never gets the HA token. A tool can be hidden from the LLM and offered
+  only to Python. Python can make LLM and decision calls through the app,
+  under the budget.
+- C5. Each agent has its own Python environment with many preinstalled
+  libraries, managed with uv. The operator owns `pyproject.toml` and
+  `uv.lock`. The agent asks for a package with a request file. Nothing
+  installs automatically.
+- C6. Each agent has one warm worker. About 100 ms per invocation is
+  acceptable. The default limits for time, memory and cost are generous.
+- C7. The conversation runs only on its own schedule (once a day when
+  the agent sets none), when the entry function raises, and when it
+  returns an invalid result. The app tells the agent the reason and asks
+  it to fix the cause. The app merges error wake-ups and limits their
+  rate.
+- C8. The agent runs the code of its working tree. There is no deploy
+  step and no test gate. The current code keeps running while a fix is
+  in progress.
+- C9. The app wakes the agent to commit work that it did not commit.
+- C10. A new agent starts with an entry function that raises "not
+  implemented", and with the instructions of the user as `AGENTS.md`.
+- C11. The app logs each invocation and each LLM call. It indexes the
+  working tree with embeddings. The agent can search all of it.
+- C12. The agent changes itself through the conversation with the user.
+  The guardrails of the user stay in force, in particular cost and
+  execution time.
+- C13. Later, not in the first version: an automatic rollback to an
+  older commit when the agent cannot fix a bad change.
+- C14. Pydantic AI and pydantic-ai-harness features carry each part that
+  they can carry.
+- C15. Shared skills live in one shared repository. Each agent reads it
+  and cannot write it.
+- C16. Both kinds of agent run at the same time. Shadow mode lets a new
+  code-first agent run beside an old pipeline agent before a switch.
+- C17. The guardrails and the other operator settings are also in the
+  agent repository, in protected files. The agent cannot change them.
+  It writes a change request, and the operator applies it. The app
+  enforces this. It does not rely on the agent.
+
+## 4. Overview
+
+```
++------------------------------ hagent app ---------------------------------+
+|                                                                           |
+|  router --(code agent)--> code runtime ----- channel (pipes) -----+       |
+|    |                        |  invocation, result,                 |      |
+|    |                        |  tool calls, LLM calls               v      |
+|    |                        |                          +------------------+
+|    |                        |                          | sandbox (bwrap)  |
+|    |                        +-- tool executor          |  worker:         |
+|    |                        |   (scope, approval,      |  import agent    |
+|    |                        |    audit, shadow)        |  handle(inv)     |
+|    |                        |                          |  /repo  (rw)     |
+|    |                        +-- meter, guard, budget   |  /run   (ro)     |
+|    |                                                   |  /env   (ro)     |
+|    +--(pipeline agent)--> handlers, fallback           +------------------+
+|                                                                           |
+|  conversation (Pydantic AI): file, shell, git, test, search tools         |
+|  repo service: git directory, protected files, requests, push, index     |
++---------------------------------------------------------------------------+
+```
+
+The app keeps every trust decision. The sandbox holds only the code of
+the agent, its files and its environment. It has no network, no HA token
+and no API key.
+
+## 5. Agent repository
+
+### 5.1 Location and ownership
+
+The app keeps each agent repository under its data folder:
+
+| Path | Content | Owner |
+|---|---|---|
+| `/data/agents/<agent ID>/tree/` | The working tree. | The outer UID of the agent (`docs/design.md` section 19.1). |
+| `/data/agents/<agent ID>/git/` | The git directory. | The app (root), mode 0700. The sandbox never sees it. |
+| `/data/agents/<agent ID>/run/` | The current run tree. | The app, read-only for the sandbox. |
+| `/data/envs/<agent ID>/` | The Python environment (section 8). | The app, read-only for the sandbox. |
+| `/data/shared-skills/` | The shared skill repository (section 15). | The app, read-only for the sandbox. |
+
+HA backups include `/data`, so a backup holds each repository with its
+full history. The app writes files in the working tree with the outer UID
+of the agent. It does not change the owner of the whole tree before and
+after each run, as the current workspace does. A resident worker needs
+the files to stay owned by the outer UID.
+
+### 5.2 Layout
+
+A new agent gets this tree. The first commit has the author `app`.
+
+```
+AGENTS.md                 instructions (agent-owned; first text: the user's)
+agent.toml                declarations (agent-owned, section 6)
+core.toml                 operator settings (protected, section 7)
+env/pyproject.toml        environment (protected, section 8)
+env/uv.lock               environment lock (protected, section 8)
+src/agent/__init__.py     entry function: raises NotImplementedError
+tests/test_agent.py       one test that shows the test layout
+knowledge/                notes and data that the agent keeps
+state/                    files that the entry function writes (section 9.6)
+workspace/                analysis files; large files ignored by default
+.agents/skills/           private skills (Agent Skills format)
+requests/                 change requests (section 7.3)
+.gitignore                ignores workspace/tmp/, caches and *.pyc
+```
+
+The agent can change the layout, with one exception: the protected files
+stay at their paths. The agent can add `.gitignore` entries. The app adds
+its own excludes to the git information file in the git directory, so the
+agent cannot remove them (for example `__pycache__/` and `/state/tmp/`).
+
+### 5.3 Git
+
+Only the app runs git. The sandbox has no git directory, so no code of
+the agent can change the history, the git configuration or a hook. The
+app runs git outside the sandbox on files that the agent controls, so it
+runs git with a hardened configuration:
+
+- `--git-dir` and `--work-tree` name the two folders explicitly.
+- `GIT_CONFIG_NOSYSTEM=1`, and `HOME` points to an empty app folder, so
+  no system or user configuration applies.
+- `core.hooksPath=/dev/null`, `core.fsmonitor=false`,
+  `protocol.file.allow=never`, `submodule.recurse=false`,
+  `core.symlinks=true`. Git defines no filter driver, so a
+  `.gitattributes` file in the tree cannot start a program.
+- A timeout on each git command.
+
+The first version has one branch, `main`. The working tree always shows
+this branch. The agent commits through the `git.commit` tool (section
+11.4). The commit author is the agent, with the commit message of the
+agent. The app commits protected files with the author `operator`.
+
+A **dirty tree** is a working tree with changes that no commit holds.
+The app records the dirty state and the commit SHA of the run tree in
+each invocation record (section 14).
+
+## 6. `agent.toml`: the agent declarations
+
+`agent.toml` belongs to the agent. It declares what the agent needs. It
+can only ask for things inside the limits of `core.toml`. The app reads
+the file at each reload point (section 9.3), not at each save.
+
+```toml
+entry = "agent:handle"          # module:function in src/
+
+[wake]
+cron = "0 5 * * *"              # own conversation schedule (C7)
+# no [wake] section: one turn each 24 h
+
+[[subscriptions]]
+id = "rooms"
+kind = "state"                  # state | event
+entities = ["sensor.room_*_temperature"]
+debounce_seconds = 30
+
+[[schedules]]
+id = "tick"
+every_seconds = 300             # or cron = "..."
+data = { purpose = "control step" }
+
+[outputs.flow_target]
+platform = "sensor"
+name = "Flow target"
+unit = "°C"
+device_class = "temperature"
+
+[tools]
+llm_hidden = ["ha.history_stats"]   # offered to Python only
+
+[index]
+exclude = ["workspace/raw/**"]
+```
+
+The schema reuses the current spec models where they exist:
+
+- A subscription and a schedule use the spec models of the `self`
+  scheduling tools (`docs/design.md` section 12). The scheduling limits
+  of the core apply: minimum interval, maximum count and debounce.
+- An output uses the managed output spec (ADR 2026-11-26). The key and
+  the platform stay fixed. `guardrails.max_outputs` of the core applies.
+- `[tools]` can only narrow the tool set of the core. A tool in
+  `llm_hidden` stays available to Python.
+
+**Sync.** At a reload point, the app validates `agent.toml` with a strict
+Pydantic model. Then it computes the difference to the last valid
+version and applies it: it creates, changes and deletes subscriptions,
+schedules and managed outputs. Each change goes into the history as an
+update entry, as today. An invalid file changes nothing. The app keeps
+the last valid version in force and starts an error turn with the
+validation errors (section 12).
+
+## 7. Operator settings and protected files
+
+### 7.1 What the operator owns and what the agent owns
+
+| Setting | Owner | Where |
+|---|---|---|
+| Models: conversation model, summary model, allowlist for LLM and decision calls from Python, price limits | Operator | `core.toml` |
+| Budgets: daily cost, cost of one turn, cost of the LLM calls of one invocation | Operator | `core.toml` |
+| Limits: invocation wall time, CPU time and memory of the worker, tool calls per invocation, turns per day, error turns per day | Operator | `core.toml` |
+| Scopes: HA scope, tool groups, knowledge store attachments, peers | Operator | `core.toml` |
+| Outputs allowlist: the maximum number of outputs, and optional allowed key patterns and platforms | Operator | `core.toml` |
+| Approval rules | Operator | `core.toml` |
+| Concurrency mode, queue size, coalescing | Operator | `core.toml` |
+| On-failure result | Operator | `core.toml` |
+| Mode: `live` or `shadow` | Operator | `core.toml` |
+| Scheduling limits: minimum interval, maximum schedules and subscriptions | Operator | `core.toml` |
+| Remote URL and push on or off | Operator | `core.toml` (the secret stays in the secret store) |
+| Python environment | Operator | `env/pyproject.toml`, `env/uv.lock` |
+| Entry function name | Agent | `agent.toml` |
+| Subscriptions, schedules, own wake schedule | Agent | `agent.toml` |
+| Output definitions | Agent | `agent.toml`, inside the outputs allowlist |
+| Tools hidden from the LLM | Agent | `agent.toml` |
+| Index excludes | Agent | `agent.toml` |
+| Instructions | Agent | `AGENTS.md` |
+| Code, tests, knowledge, state, skills | Agent | the rest of the tree |
+
+The rule: a setting that limits cost, time, reach or risk belongs to the
+operator. A setting that says how the agent does its work inside those
+limits belongs to the agent.
+
+### 7.2 Source of truth and enforcement
+
+The app database stays the source of truth for the core. The current
+agent definition with its versions (`docs/design.md` section 10.6) holds
+the approved settings. `core.toml` in the tree is a rendering of the
+current definition version. The app writes it, and commits it with the
+author `operator`, after each approved change. The app never reads the
+effective settings from the tree.
+
+The app enforces the protection at five points:
+
+1. **Sandbox.** The sandbox binds each protected file read-only over the
+   working tree. Code cannot change it. A rename of the bind target
+   fails.
+2. **File tools.** The conversation file tools mark the protected paths
+   read-only (the `FileSystem` read-only patterns of the harness).
+3. **Commits.** Only the app commits. `git.commit` refuses a commit when a
+   protected file in the tree differs from its approved content.
+4. **Reload points.** At each reload point and before each commit, the
+   app compares each protected file with the approved content (by
+   SHA-256). On a difference, it writes the approved content back,
+   records the event `protected_file_restored`, and starts an error turn
+   that names the file.
+5. **No pull.** The app never fetches or merges from the remote. A
+   change on the remote never reaches the tree.
+
+### 7.3 Change requests
+
+The agent asks for a change with a file in `requests/`:
+
+- `requests/core.toml`: a merge patch of the core in TOML, with a
+  `reason`. A field set to the empty table `{}` asks for the default.
+- `requests/packages.toml`: one `[[package]]` table for each package,
+  with `name`, a version specifier and a `reason`.
+
+At each commit, the app reads the request files. For each new or
+changed request it:
+
+1. validates the request with the same validation as the management API;
+2. stores it as a pending request, with the commit SHA;
+3. shows it in the management UI, with the diff of the effective setting
+   and the reason;
+4. notifies the operator through the approval notifier
+   (`docs/design.md` section 8).
+
+The operator approves or rejects each request, and can edit it before
+approval. The app then writes the decision to
+`requests/decisions/<request ID>.toml`, removes the request file, and
+commits both with the author `operator`. The decision starts a turn with
+the wake reason `request_decision`. A request does not wait in a turn:
+the agent keeps working, and reads the answer later.
+
+An approved core request creates a new definition version, as a change
+in the management UI does. The app then renders `core.toml` again. Section
+8.3 describes the package flow.
+
+## 8. Python environment
+
+### 8.1 Interpreter and base libraries
+
+Today the sandbox root uses the Python 3 of Debian trixie (3.13). Code-first
+agents need the project version, Python 3.14. The image therefore adds a
+uv-managed CPython 3.14 to `/opt/sandbox-root`. Each agent environment
+uses this interpreter.
+
+The app ships a **base template**: a `pyproject.toml` and a `uv.lock`
+with a curated set of libraries. The first version holds, for example:
+numpy, pandas, polars, pyarrow, scipy, scikit-learn, statsmodels,
+sympy, networkx, pydantic, python-dateutil, astral, holidays, tomlkit,
+pytest and hypothesis. The template also depends on the client library
+`hagent` (section 10), from a wheel in the image. A new agent gets a copy
+of the template.
+
+### 8.2 One environment per agent
+
+- The environment lives at `/data/envs/<agent ID>/`, outside the working
+  tree. It does not count toward the quota of the tree, and its hard
+  links do not break the workspace rule that refuses files with more than
+  one link.
+- One uv cache under `/data/uv-cache/` serves all agents. uv links files
+  from the cache, so the same package costs disk space once.
+- The app runs uv outside the sandbox, with network, as root. It runs
+  `uv sync --frozen --no-build` (wheels only), so no build code of a
+  package runs in the app.
+- The sandbox binds the environment read-only at `/env`. Code cannot
+  install a package at runtime. pip and uv are not on the sandbox path.
+
+### 8.3 Package requests
+
+1. The agent writes `requests/packages.toml` and commits it.
+2. The operator approves the request (section 7.3).
+3. The app adds the package to `env/pyproject.toml`, runs `uv lock`, and
+   shows the change of the lock: new packages and their versions.
+4. The app builds the new environment in a new folder. Then it runs an
+   import check in the sandbox. Only after the check passes does it switch
+   `/data/envs/<agent ID>/` to the new folder.
+5. The app commits `env/pyproject.toml` and `env/uv.lock` with the author
+   `operator`, and reloads the worker.
+
+A failed lock or a failed check rejects the request with the error text.
+The old environment stays. The operator can also change the environment
+directly in the management UI, with the same steps from step 3.
+
+## 9. Invocation and worker
+
+### 9.1 Contract
+
+```python
+from hagent import Invocation, Result
+
+
+def handle(invocation: Invocation) -> Result:
+    match invocation.kind:
+        case "schedule":
+            ...
+        case "event":
+            ...
+    return Result(outputs={"flow_target": 41.5})
+```
+
+The entry function can be `def` or `async def`. `Invocation` is a
+Pydantic discriminated union on `kind`:
+
+| Kind | Source | Data |
+|---|---|---|
+| `event` | A subscription. | The subscription ID and the merged changes, in the shape of the coalesced event data (`docs/api.md`, "Event and schedule data"). |
+| `schedule` | A schedule of `agent.toml`. | The schedule ID, the due time, the missed count and the schedule data. Merged fires as today. |
+| `call` | `hagent.invoke`, the AI Task entity, or Assist with code answers on (section 18). | The caller data, the inputs, and the expected result type or JSON schema. |
+| `peer` | A peer message (`docs/design.md` section 7.7). | The sender, the message and the depth. |
+| `test` | The conversation (`code.test_invoke`) or the management UI. | One of the kinds above, marked as a test. |
+
+Each invocation also has `id`, `agent_id`, `now` (time zone aware, in the
+HA time zone), `mode` (`live`, `shadow` or `test`) and `commit` (the SHA
+of the run tree, with a dirty flag).
+
+`Result` has these fields. Each is optional:
+
+| Field | Meaning |
+|---|---|
+| `outputs` | Values for managed outputs, by key. The app sets them after the function returns. |
+| `response` | The answer to a `call`: text, or a value for the expected schema. |
+| `attention` | A short text. The app starts a turn with the wake reason `attention` (section 12). The function uses it when it sees something that needs the LLM, for example a value outside its model. |
+| `log` | Short structured notes for the invocation record. |
+
+A **valid result** passes all of these checks:
+
+- The return value is a `Result`, or a mapping that validates as one.
+  `None` counts as an empty result.
+- Each output key is declared in `agent.toml`, and each value is valid
+  for its spec.
+- A `call` with an expected result type has a `response` of that type.
+- The size limits hold: 1 MiB for the whole result, 255 characters for
+  an output value (the HA limit).
+
+### 9.2 Worker
+
+Each code-first agent has at most one worker. The worker runs in the
+code sandbox of `docs/design.md` section 19.1, with these binds:
+
+| Path in the sandbox | Source | Access |
+|---|---|---|
+| `/run` | the run tree | read-only |
+| `/repo` | the working tree | read-write; protected files read-only |
+| `/env` | the environment | read-only |
+| `/shared/skills` | the shared skills | read-only |
+| `/tmp` | a private tmpfs | read-write |
+
+The working directory is `/repo`. `sys.path` holds `/run/src` and the
+site packages of `/env`. The code reads and writes files under `/repo`
+by relative paths.
+
+The worker starts on the first invocation after an app start, or after a
+reload. It runs a small bootstrap from the client library. The bootstrap
+imports the entry function once, then waits for invocations on the
+channel. One invocation runs at a time. The concurrency mode of the core
+applies before the worker, in the router queue, as today. Mode
+`parallel` is not available for code-first agents in the first version.
+
+**Start cost.** A start with pandas takes about 1 s. A warm invocation
+pays only the channel round trip and the code of the agent. Task spike
+measurements (section 22) set the targets.
+
+### 9.3 Reload points
+
+The worker never imports from the working tree, because an edit of the
+LLM can be half done. A **reload** makes a new run tree: it copies the
+tracked and the untracked, not ignored, files of `src/` and of
+`agent.toml` from the working tree. Then it starts a new worker on the
+new run tree. The old worker keeps running until the new one has
+imported the entry function. Then the app switches, and stops the old
+worker. If the import fails, the old worker stays, and the app starts an
+error turn with the traceback.
+
+Reload points:
+
+- the end of each turn;
+- the tool `code.reload`;
+- each commit;
+- an approved package or core change;
+- an app start.
+
+Thus the current code keeps running while a fix is in progress (C8).
+There is no deploy step and no test gate: the code at the end of a turn
+runs, committed or not.
+
+### 9.4 Limits
+
+A long-lived worker changes three parts of the current sandbox:
+
+- **CPU time.** RLIMIT_CPU counts the whole life of a process. The worker
+  therefore gets a high CPU rlimit (one day). The app measures the CPU
+  time of each invocation from outside, in `/proc/<PID>/stat` of the
+  worker processes. An invocation over its CPU limit stops the worker.
+- **Lock.** The current workspace lock lasts for a whole run. A worker
+  lives for hours, so it holds no lock. The app takes a short repository
+  lock only for git commands and for the copy of a reload.
+- **Ownership.** The worker writes files as the outer UID. The app tools
+  also write as that UID. No chown walk runs.
+
+| Limit | Default | Past the limit |
+|---|---|---|
+| Wall time of one invocation | 60 s | The app stops the worker. The invocation fails with `timeout`. |
+| CPU time of one invocation | 30 s | The same, with `cpu_limit`. |
+| Memory of the worker | 2048 MiB address space for each process, 4096 MiB in total | A system call fails, or the app stops the worker (`memory_limit`). |
+| Tool calls of one invocation | 500 | The call fails with `tool_call_limit`. |
+| LLM and decision calls of one invocation | 10 | The call fails with `model_call_limit`. |
+| Output of one invocation (stdout and stderr) | 64 KiB | The app cuts it and records the cut. |
+| Worker life | 24 h or 10,000 invocations | The app replaces the worker at the next idle moment. |
+
+The defaults are generous on purpose (C6). The operator changes each one
+in `core.toml`. The sandbox ceiling of the settings still applies: a
+definition value can only lower it.
+
+A failed invocation (an exception, a limit, or an invalid result) ends
+with the on-failure result of the core (`docs/design.md` section 9.7). The
+app starts a new worker for the next invocation when the old one
+stopped.
+
+### 9.5 Test runs
+
+`code.test_invoke` and `shell` test commands (for example `pytest`) run
+in a **new** sandbox process on the working tree, not in the worker. A
+test run cannot disturb the live worker, and it sees the latest edits.
+Test runs use the same limits, with the mode `test`: each write is a dry
+run (section 16).
+
+### 9.6 Files that the code writes
+
+The entry function can write in the working tree, for example fitted
+model parameters in `state/`. The conversation can edit the same files.
+The rules:
+
+- The function writes files atomically (write to a temporary file, then
+  rename). The client library offers `hagent.files.write_atomic`.
+- The conversation file tools use the `expected_hash` argument of the
+  harness `FileSystem` (optimistic concurrency). The hagent preamble tells
+  the agent to pass it for files under `state/`, so a write fails when the
+  function changed the file after the tool read it.
+- The commit reminder (section 13) commits nothing by itself. The agent
+  decides which state files belong in git, and can ignore the rest.
+
+## 10. Client library and channel
+
+### 10.1 Channel
+
+The seccomp filter of the sandbox refuses `connect` on each socket,
+including Unix sockets. So the channel uses two pipes that the app
+creates before the start and passes to the worker as file descriptors 3
+(worker to app) and 4 (app to worker). Stdin is empty. The app captures
+stdout and stderr in the invocation record, so a `print` cannot break the
+framing.
+
+Each message is one frame: a 4-byte length (big-endian), then UTF-8
+JSON. A frame has at most 4 MiB. The messages:
+
+| Direction | Message | Content |
+|---|---|---|
+| app to worker | `invoke` | Invocation ID and the invocation. |
+| app to worker | `cancel` | Invocation ID. |
+| worker to app | `call` | Sequence number, tool name and arguments. |
+| app to worker | `call_result` | Sequence number, and a value or an error. |
+| worker to app | `result` | Invocation ID and the result. |
+| worker to app | `error` | Invocation ID, exception type, message and traceback. |
+
+### 10.2 Security of a call
+
+The client library sends each call to the app. The app handles it like a
+tool call of an agent turn, through the current tool executor:
+
+- **Identity.** The agent ID and the invocation ID come from the channel,
+  never from the arguments. A call outside an active invocation fails
+  with `no_invocation`.
+- **Scope.** The executor runs the scope check of the tool for this
+  agent, for HA and for knowledge stores. An out-of-scope call never
+  reaches HA or the store.
+- **Approval.** A tool call that needs approval fails at once with
+  `approval_required` in the first version, because the function cannot
+  wait for a person. The conversation can still ask for an approved call.
+- **Budget.** LLM and decision calls go through the meter and the guard
+  of the invocation. The model allowlist and the price limits of the
+  core apply. The cost counts toward the daily budget of the agent.
+- **Audit.** The audit log records each call, with the invocation ID and
+  the origin `code`.
+- **Mode.** In shadow and test mode, a write tool runs its `authorize`
+  step and records the call. It never runs the write (section 16).
+- **Secrets.** The sandbox gets no HA token, no API key, no link secret
+  and no push secret. Its environment has only `PATH`, `HOME=/tmp`,
+  `LANG`, `TZ` and the Python flags of the current sandbox.
+
+### 10.3 Library
+
+The client library is generated from the tool registry of the app, so
+each tool has a typed Python function:
+
+```python
+from hagent import ha, knowledge, llm, outputs, history
+
+temps = ha.get_states(entity_ids=["sensor.room_a_temperature"])
+ha.call_service(
+    domain="climate",
+    service="set_temperature",
+    data={"temperature": 20.5},
+    target={"entity_id": "climate.room_a"},
+)
+answer = llm.decide(question="Is the room occupied?", options=["yes", "no"])
+```
+
+- Each function validates its arguments with the Pydantic model of the
+  tool before it sends them.
+- An error of the app raises `hagent.ToolError` with the error code.
+- The functions are synchronous in the first version. An `async` variant
+  can follow.
+- The library version follows the app version. The image ships the
+  wheel, and the base template pins it.
+
+`llm.ask` (text or a structured value) and `llm.decide` (a decision
+model) are the two LLM functions. They map to the current
+`self.ask_model` and `self.decide` tools.
+
+## 11. Conversation
+
+### 11.1 When it runs
+
+The conversation never answers an invocation. It runs a turn only for
+these wake reasons:
+
+| Wake reason | Cause |
+|---|---|
+| `schedule` | The `[wake]` schedule of `agent.toml`. With no schedule: 24 h after the last turn. |
+| `error` | An exception, a limit, an import failure, an invalid `agent.toml`, or a restored protected file. |
+| `invalid_result` | A result that is not valid (section 9.1). |
+| `attention` | A `Result.attention` text. |
+| `commit_reminder` | A dirty tree for too long (section 13). |
+| `request_decision` | The operator decided a change request. |
+| `chat` | A message of the user in the management UI chat. |
+
+One turn runs at a time for each agent. Wake reasons that arrive during a
+turn, or while a turn waits for its rate limit, merge into the next turn.
+
+### 11.2 What the agent is told
+
+The instructions of each turn have these parts, the most stable first,
+so that the provider prompt cache works:
+
+1. A fixed hagent preamble: the contract of section 9, the layout, the
+   protected files, the request files, and the rule "fix the cause, keep
+   the code running, commit when done".
+2. `AGENTS.md` (the `RepoContext` capability loads it).
+3. The skill catalogue (the `Skills` capability).
+4. The current state: mode, commit, dirty files, pending requests, and a
+   short summary of the last 24 h (invocations, failures, cost).
+5. The wake reasons of this turn. For an error: the fingerprint, the
+   count, the first and the last time, the commit, the traceback of the
+   latest case, and the IDs of up to 5 invocations. For an invalid
+   result: the validation errors and the result.
+
+### 11.3 History
+
+The conversation keeps one message history per agent, across turns.
+`StepPersistence` stores it with a SQLite store in the app database.
+Compaction keeps it small (section 19). `ConversationSearch` lets the
+agent find older turns. The current history records, epochs and carried
+reasoning stay for pipeline agents. Code-first agents use the harness
+parts instead (section 17).
+
+### 11.4 Tools
+
+| Tool | Source | Purpose |
+|---|---|---|
+| `read_file`, `write_file`, `edit_file`, `list_files`, `grep` | harness `FileSystem` on a sandbox workspace backend | Edit the working tree. Protected files are read-only. |
+| `run_command` | harness `Shell` on the same backend | Run commands in a new sandbox process: `pytest`, `python`, `rg`. No network. |
+| `code.test_invoke` | hagent | Run the entry function on a synthetic invocation, or on a recorded one by ID, in test mode. Returns the result, the would-be writes, the logs and the time. |
+| `code.reload` | hagent | Make a reload point now. |
+| `git.status`, `git.diff`, `git.log`, `git.show` | hagent | Read the repository. |
+| `git.commit` | hagent | Commit with a message. Optional paths; default all. |
+| `git.restore` | hagent | Restore files from a commit into the working tree. |
+| `search` | hagent | Hybrid search over the tree, the invocation records and the turns (section 14). |
+| `logs.invocations`, `logs.read` | hagent | List invocations with filters; read one in full with its tool calls and its output. |
+| `logs.errors` | hagent | List the error fingerprints with counts. |
+| `python.run` | hagent | Run a short Python snippet with the client library in a new sandbox process. Shadow behaviour by default; `live: true` makes writes real, under the normal checks. |
+| hagent tools | the core | The tools of the core that `agent.toml` does not hide. |
+| `load_capability` | harness `Skills` | Load a private or shared skill. |
+
+`python.run` lets the agent use a tool that is hidden from the LLM (C4):
+the agent writes Python that calls the client library. The harness
+`CodeMode` (Monty) and `IPythonCodeMode` do not fit here. Monty does not
+run the agent environment. IPython needs network sockets that the
+sandbox refuses.
+
+## 12. Errors, invalid results and rate limits
+
+**Fingerprint.** The app makes a fingerprint for each failure:
+
+- an exception: the exception type, and the file and the function of the
+  deepest frame in `/run/src`;
+- a limit: the limit name and the invocation kind;
+- an invalid result: the first validation error code and its path;
+- an `agent.toml` error or an import error: the kind and the file.
+
+**Merge.** The app reuses the coalescing of task-57. The merge key of a
+pending error wake is the agent. Each failure adds to the count of its
+fingerprint in the pending wake, and keeps the first time, the last time
+and the latest case. One turn handles all fingerprints of the wake.
+
+**Rate limits.** The operator sets them in `core.toml`:
+
+| Limit | Default |
+|---|---|
+| Minimum time between two error turns | 15 min |
+| Error turns per day | 12 |
+| Turns of all reasons per day | 24 |
+| Fix attempts for one fingerprint | 3 |
+
+A **fix attempt** is a turn that handled a fingerprint and ended with a
+reload. When the same fingerprint comes back after a reload, the attempt
+failed. After the last failed attempt, the app starts no more error
+turns for that fingerprint. It sets the status sensor of the agent to
+`error`, raises an HA repair issue, and tells the operator. The operator
+clears the block in the management UI, or the next turn of another
+reason can fix it.
+
+Each failure still ends with the on-failure result, so an error storm
+costs no model calls beyond these limits.
+
+## 13. Commit reminders
+
+The app checks each agent every 15 minutes. When the tree is dirty, no
+turn runs, and the oldest change that no commit holds is older than the
+reminder interval (default 6 h, set in `core.toml`), the app adds the
+wake reason `commit_reminder`. The turn shows the diff summary. The agent
+commits, reverts, or adds `.gitignore` entries. A reminder merges into
+any other pending turn, so it often costs no turn of its own.
+
+## 14. Logs, index and search
+
+- **Invocation records.** The current `invocations` table records each
+  code invocation: kind, input, result, outputs, tool calls, LLM calls,
+  stdout and stderr (cut at the limit), wall time, CPU time, commit SHA
+  and dirty flag, mode, and the failure with its fingerprint. Retention
+  follows the history retention (`docs/design.md` section 13).
+- **LLM calls.** The meter records each call of the conversation and of
+  Python, as today.
+- **Index.** The current search index (SQLite FTS5 plus sqlite-vec,
+  merged with RRF) gets a new source kind, `repo`. At each commit and at
+  each reload point, the app indexes the changed text files of the tree.
+  It skips binary files, files larger than 1 MiB, `.gitignore` matches
+  and the `[index]` excludes. The embedding cost counts toward the agent
+  budget.
+- **Search.** The `search` tool searches the tree, the invocation records
+  and the turns of the agent, with source filters. The client library
+  offers the same search to Python.
+
+## 15. Skills
+
+- **Private skills** live in `.agents/skills/` in the tree, in the Agent
+  Skills format. The agent writes them with the file tools.
+- **Shared skills** live in one shared repository, `/data/shared-skills/`.
+  The operator changes it in the management UI. The current skill
+  library becomes this repository: the app exports each shared skill to
+  it and commits. Each agent sees it read-only.
+- The harness `Skills` capability reads both libraries. A private skill
+  with the name of a shared skill wins.
+
+## 16. Shadow mode
+
+`mode = "shadow"` in `core.toml` makes every write a recorded dry run:
+
+- **HA writes.** A write tool (for example `ha.call_service`) runs its
+  `authorize` step, so the scope and the approval rules apply. Then the
+  executor records the call as a **would-be write** with its arguments,
+  and returns a success value with `shadow: true`. HA sees nothing.
+- **Outputs.** The app stores the shadow values with their times, but
+  does not publish them to HA (open question 3).
+- **Reads, LLM calls and knowledge reads** run for real. LLM calls cost
+  money, under the budget.
+- **Knowledge writes and state files** run for real, in the agent's own
+  repository and stores only. The agent needs them to keep its model.
+  Shared stores with write access are read-only in shadow mode.
+- **Peer messages** are recorded and not sent.
+
+This reuses the dry-run path of the current tools (the `authorize` step
+of the backtest and the shadow run of rules). No new interception layer
+is necessary.
+
+**Comparison.** The operator sets a comparison between the shadow agent
+and an old agent in the management UI. It is a list of pairs: an old
+output entity or an HA entity that the old agent writes, and a shadow
+output key or a would-be write target of the new agent. For each pair,
+the app shows the two values over time, the difference, and the share of
+time when they agree within a tolerance. It also lists the HA writes of
+both agents side by side. The tool `shadow.compare` gives the same data
+to the conversation, so that the new agent can study the difference.
+
+## 17. Coexistence of both kinds
+
+- The agent definition gets the field `kind`: `pipeline` (default, all
+  current agents) or `code`.
+- The router sends an invocation of a `code` agent to the code runtime.
+  The queue, the concurrency modes, coalescing, the minimum interval and
+  the on-failure result stay the same for both kinds.
+- The link, the HA device, the status sensors, the managed outputs and
+  the `hagent.invoke` action do not change. A code agent is a normal
+  agent for HA.
+- The installation setting `code_agents` (off by default) is the feature
+  flag. With the flag off, the app refuses to create a code agent, and no
+  behaviour changes. Each build step (section 22) works behind it.
+- A conversion of a pipeline agent into a code agent is not in the first
+  version. The plan is a new agent (section 20).
+
+## 18. What is reused, changed or retired
+
+| Part | For code-first agents |
+|---|---|
+| Router, queue, concurrency, coalescing | Reused. |
+| Scheduler, subscriptions, own-write tracker | Reused. `agent.toml` is the source of the agent's schedules and subscriptions. The `self` scheduling tools are not offered to code agents: the file is the one way. |
+| Managed outputs | Reused. `agent.toml` defines them. `Result.outputs` and `output.set` set them. |
+| Tool executor, scopes, approvals, audit | Reused for every call from Python and from the conversation. |
+| Meter, guard, budgets, price limits | Reused. |
+| Code sandbox | Reused, extended with the worker, the binds and the channel. |
+| Pipeline, rules, handlers, backtests, trials | Retired for code agents. Tests and shadow mode replace them. They stay for pipeline agents. |
+| Fallback and minimum wake-up | Replaced by the conversation and its wake reasons. |
+| Automatic pipeline rollback | Retired for code agents. A commit rollback comes later (C13). |
+| Private knowledge store | Replaced by `knowledge/` in the tree. Shared stores stay attachable, through the `knowledge` tools. |
+| Analysis workspace | Replaced by `workspace/` in the tree. |
+| Forks | Not offered to code agents in the first version. A turn is rare, so no off-thread work is needed. |
+| Reviews as a convention | Replaced by the `[wake]` schedule. |
+| Sub-agents | Not offered to code agents in the first version. |
+| Peer messages | Reused, as the invocation kind `peer` and the client function `peers.send`. |
+| Epochs, own compaction, history entries, carried reasoning | Replaced by the harness parts of section 19. Carried reasoning comes from the provider layer and stays where the provider supports it. |
+| Skill library | Moves to the shared skill repository (section 15). |
+| Assist | A code agent answers Assist with its conversation, off by default as today. Code answers through `call` invocations are an option. |
+
+## 19. Pydantic AI and harness features
+
+| Need | Feature |
+|---|---|
+| Conversation tool loop, typed tools, structured output | Pydantic AI `Agent` |
+| File tools on the tree, with read-only protected paths and content hashes | harness `FileSystem` |
+| Commands in the sandbox | harness `Shell`, on a hagent workspace backend that wraps the launcher (`docs/design.md` section 19.1) |
+| `AGENTS.md` in the instructions | harness `RepoContext` |
+| Private and shared skills | harness `Skills` |
+| History across turns, recovery after a crash | harness `StepPersistence` with a SQLite store |
+| Search of older turns | harness `ConversationSearch` |
+| Small context | harness `TieredCompaction` and `ClearToolResults` (already in use), and `ToolOutputLimits` |
+| Prompt cache | Pydantic AI `Caching`, harness `WarnOnCacheBusts` |
+| Loops in a turn | harness `DetectLoops` (task-62.1) |
+| Guidance that fades in a long turn | harness `SystemReminders`, for "commit when done" |
+| Broken tool arguments | harness `RepairToolArguments` |
+
+hagent keeps its own code for the parts that the harness does not cover,
+or that must stay under the app's control: the scope check, the budget
+and the meter (the harness `SpendLimits` does not know the hagent price
+table and the shared installation budget), the HA link, the channel, git,
+the protected files and the change requests.
+
+## 20. Migration of the heating controller agent
+
+The live system has a pipeline agent that controls heating. The plan
+ports it to a **new** code-first agent. The old agent stays unchanged
+until the switch.
+
+1. **Create.** The operator turns on `code_agents` and creates a new code
+   agent in shadow mode. Its `core.toml` copies the scopes, budget,
+   models and limits of the old core. `AGENTS.md` gets the instructions of
+   the old agent.
+2. **Port.** In a conversation, the new agent and the user port:
+   - the thermal model files and the fitted parameters, into
+     `knowledge/` and `state/`;
+   - the model file and the logic of the active rules, into Python
+     modules in `src/`, with tests;
+   - the safe-floor logic and the mean radiant temperature logic, as
+     functions with tests for the edge cases;
+   - the managed outputs and the alert outputs, into `agent.toml`;
+   - the dehumidifier control, as `ha.call_service` calls of the entry
+     function;
+   - the subscriptions and schedules, into `agent.toml`.
+   The operator exports the private store and the workspace of the old
+   agent into the new tree with a management action. The new agent never
+   gets access to the old agent.
+3. **Shadow.** The new agent runs in shadow mode for at least 7 days,
+   with different weather. The operator sets the comparison pairs: each
+   old output and each controlled HA entity, against the new output or
+   the would-be write.
+4. **Decide.** The operator checks the agreement, the failures and the
+   cost. The new agent fixes its code on each difference that the
+   operator does not accept.
+5. **Switch.** A new agent has new output entity IDs, because the unique
+   ID is `<agent ID>_output_<key>`. Before the switch, the operator lists
+   the HA consumers of the old outputs (automations, alerts, dashboards).
+   At the switch the operator turns off the old agent, sets the new agent
+   to `live`, and points each consumer at the new entity. The other way
+   is an HA entity ID rename: delete the old outputs, then give the new
+   entities the old entity IDs.
+6. **Keep.** The old agent stays off, not deleted, for 14 days, so that a
+   switch back is one step.
+
+## 21. Remote push
+
+- The operator sets a remote URL in `core.toml` and a secret in the
+  secret store: an SSH deploy key for one agent, or a fine-grained token
+  for one repository. The secret never enters the tree or the sandbox.
+- After each commit, the app pushes `main` from the app, outside the
+  sandbox, with the hardened git configuration. A push failure does not
+  block the agent. The app retries with backoff and shows the state.
+- **Public remote warning.** The repository holds details of the home.
+  Before the app turns push on, it runs `git ls-remote` with no
+  credentials. If that succeeds, the remote is public. The app then shows
+  a warning, and the operator must confirm again. The app repeats the
+  check each day and warns when the result changes.
+- The app never fetches from the remote (section 7.2).
+
+## 22. Build order
+
+The Backlog epic TASK-66 holds one subtask for each step. Each step works behind
+the `code_agents` flag.
+
+1. TASK-66.1: Spike: warm worker in the sandbox (channel pipes through the launch chain, latency, CPU accounting, ownership).
+2. TASK-66.2: Code agent kind, flag and agent repository (layout, hardened git, protected files from the core).
+3. TASK-66.3: Per-agent Python environment and the base template.
+4. TASK-66.4: Worker runtime, invocation contract and router dispatch.
+5. TASK-66.5: Client library and the channel with scope, audit and budget.
+6. TASK-66.6: `agent.toml` declarations and the sync.
+7. TASK-66.7: Shadow mode for code agents.
+8. TASK-66.8: Conversation: tools, wake reasons, error merging and rate limits, commit reminders.
+9. TASK-66.9: Change requests for the core and for packages.
+10. TASK-66.10: Repository index and search.
+11. TASK-66.11: Remote push.
+12. TASK-66.12: Shared skill repository.
+13. TASK-66.13: Management UI for code agents.
+14. TASK-66.14: Shadow comparison with an old agent.
+15. TASK-66.15: Migration of the heating controller agent.
+
+Later, outside the epic: automatic rollback to an older commit (C13),
+as DRAFT-2.
+
+## 23. Risks
+
+- **Disk.** Each environment and each repository uses the HA host disk.
+  The shared uv cache limits the cost of the environments. The tree
+  quota of the current workspace applies to the working tree.
+- **Image size.** CPython 3.14 and the base libraries add to the image.
+  The spike measures it.
+- **Start time.** A worker start with large imports can take seconds on a
+  small host. The first invocation after a reload pays it.
+- **Code with bugs runs live.** There is no test gate (C8). The shadow
+  mode, the on-failure result and the fix-attempt limit reduce the harm.
+  The commit rollback (C13) closes the gap later.
+- **Function writes and LLM edits.** Both write the tree. Atomic writes
+  and content hashes prevent lost updates, not conflicts of meaning.
+- **Disk guard.** A worker that lives for hours can hold deleted files
+  open. The disk guard of the current sandbox stays active for the life
+  of the worker.
+- **Harness changes.** pydantic-ai-harness is on 0.x releases. The app
+  pins it, as today.
+
+## 24. Open questions
+
+1. **Instructions.** `AGENTS.md` is agent-owned in this design: the agent
+   changes it in the conversation with the user. Should a protected
+   file of user instructions (for example `USER.md`) exist next to it?
+2. **State files.** Should the entry function write in the working tree
+   (`state/`, versioned when the agent commits it), or only in a separate
+   data folder outside git?
+3. **Outputs in shadow mode.** Not published (this design), or published
+   as separate entities marked as shadow?
+4. **Approvals from Python.** Refused with `approval_required` (this
+   design), or held as a pending approval that a later invocation can
+   read?
+5. **Branches.** One branch, `main`, in the first version. Should the
+   agent get a work branch with an explicit switch of the live branch?
+6. **Python version.** This design adds CPython 3.14 to the sandbox root.
+   Is the larger image acceptable, or should code agents use the Debian
+   3.13 for now?
