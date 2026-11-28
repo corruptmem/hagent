@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 15:39'
+updated_date: '2026-11-28 15:47'
 labels:
   - code-first
 dependencies:
@@ -133,4 +133,10 @@ Open review notes with no owning task (for the lead):
 - N1: idle_cpu is per idle period. A thread that spins on one core is never stopped when invocations come less than 10 s apart. A later rate limit (CPU seconds per minute over a window) would close it.
 - N7: /tmp and /dev/shm of a worker are tmpfs mounts of tmp_bytes each, outside RLIMIT_AS, for up to 24 h. Worst case max_workers x 2 x tmp_bytes more memory. Count it in the memory budget of design section 23, or make the worker tmpfs smaller.
 - N4 went to TASK-66.5. N2, N3 and N5 need no change (N3 and N5 are in the build notes).
+
+Follow-up commit (after b96db65): the non_finite location is the result field (log, response, outputs.<key>), not the full path, so the fingerprint groups the failure (invalid_result:non_finite:log); the message holds the full path. The guard waits at most 2 s for the RLIMIT_FSIZE helper, then kills it and logs the warning once. mise run check passed again (2730 passed, 8 skipped; integration 51 + 10; frontend 397); the root run in the image passed again (104 passed, 1 skipped).
+
+Wider change than the term 'limit' suggests: each stop before ready now sets WorkerStartError.limit to the stop reason. So a plain start failure also changes its fingerprint from start:worker to start:<reason> (for example start:worker_exit or start:start_timeout), and limit_name carries the reason. start:worker stays only for an OSError or a failure with no stop reason.
+
+For the lead (helper and RLIMIT_NPROC): the helper (setpriv, then prlimit) runs as the outer UID of the worker, so while it lives it holds one of the processes + 2 slots of RLIMIT_NPROC. A worker at its thread cap can then see a short-lived failed thread start each time the file size limit falls (at most once per quota walk, 0.5 s, and only while the worker writes). Options: one more slot for workers (processes + 3; AC12 states + 2, so that needs a decision), or accept it as a known transient. The helper could also run less often if the new limit is rounded down to whole MiB. No change made.
 <!-- SECTION:NOTES:END -->
