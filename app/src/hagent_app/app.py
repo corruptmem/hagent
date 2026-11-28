@@ -26,6 +26,7 @@ from hagent_app.ha import HAClient, StateCache, StatesConfig
 from hagent_app.ha_catalog import CatalogComponent
 from hagent_app.http import HttpServer
 from hagent_app.ingress import IngressGuard, UiComponent
+from hagent_app.repos import ReposComponent
 from hagent_app.storage import Database, transaction
 from hagent_app.storage.modes import secure_data_folder
 from hagent_app.tools import ToolsComponent
@@ -130,6 +131,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         code_agents=settings.code_agents,
     )
     http.add_routes(agents.routes())
+    # The agent repositories of code agents (task-66.2). It does nothing
+    # while no code agent exists.
+    repos = ReposComponent(http.events)
     approvals = ApprovalsComponent(http.events, settings=settings)
     http.add_routes(approvals.routes())
     tools = ToolsComponent(http.events)
@@ -306,6 +310,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         providers,
         guard,
         agents,
+        repos,
         approvals,
         outputs,
         workspaces,

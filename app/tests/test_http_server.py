@@ -143,6 +143,7 @@ async def test_default_components_serve_the_api(
         "providers",
         "ingress_guard",
         "agents",
+        "repos",
         "approvals",
         "outputs",
         "workspaces",

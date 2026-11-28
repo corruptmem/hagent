@@ -73,6 +73,7 @@ Each error response has this body:
 | 409 | `sub_agent_limit` | The parent has 20 live sub-agents, or the tree below its top agent has 50 (a create or a copy of a sub-agent). |
 | 409 | `builtin_exists` | A live agent already has this built-in key ("Create the admin agent again"). |
 | 409 | `builtin_store` | The store is a built-in store. The app writes it, and nobody can change it. |
+| 409 | `code_agents_off` | The setting `code_agents` is off, so the app makes no code agent (a create or a copy of an agent with the kind `code`). |
 | 422 | `definition_invalid` | The definition is not valid. `details` lists the errors. |
 | 503 | `not_ready` | The app is starting or stopping. Try again later. |
 
@@ -89,7 +90,8 @@ These checks use the `type` values `store_not_found`,
 `private_store_missing`, `private_store_access` and
 `builtin_store_access`. A sub-agent core that passes the core of an
 ancestor (design section 7.6) gives one item for each part, with the
-`type` `exceeds_parent`.
+`type` `exceeds_parent`. A change of `kind` gives the `type` `kind_fixed`.
+A sub-agent with the kind `code` gives the `type` `kind_not_allowed`.
 
 ## Agent definition
 
@@ -106,7 +108,9 @@ every default value.
 | Field | Type | Default | Rules |
 |---|---|---|---|
 | `name` | text | (needed) | 1 to 64 characters. Unique among live agents. |
-| `instructions` | text | (needed) | 1 to 100,000 characters. The fallback instructions. |
+| `kind` | `pipeline` or `code` | `pipeline` | The kind of agent (see "Code agents"). The kind is fixed when the agent is made: an edit, a restore or a reset cannot change it. A definition without this field is a `pipeline` agent. |
+| `instructions` | text | (needed) | 1 to 100,000 characters. The fallback instructions. For a code agent, the first text of `AGENTS.md` in its repository. |
+| `operator_instructions` | text or `null` | `null` | 1 to 100,000 characters, not blank. Only for the kind `code`, else `definition_invalid`. The text of the protected file `OPERATOR.md` (see "Code agents"). |
 | `models.chat` | model | (needed) | The **fallback model**: the model of each agent turn. |
 | `models.summary` | model or `null` | `null` | `null` means: use `models.chat`, with its `reasoning_effort`. |
 | `models.cache_lifetime` | cache lifetime or `null` | `null` | The prompt cache lifetime of the chat model. `null` uses `default_cache_lifetime` of the settings where the model supports it, else the provider default. A save refuses a lifetime that the lifetime table does not list for `models.chat` (see "Cache lifetimes"). |
@@ -485,6 +489,41 @@ The defaults are `read` and `false`.
   `read`, `control` or `admin`, or at least one output. At `read`, they
   hold calls on the read path of `ha.call_service`.
 
+### Code agents
+
+A **code agent** is an agent with the kind `code`. It keeps its logic as
+Python code in its own git repository (`docs/design-code-first.md`). This
+version makes the repository and keeps its protected files. It does not
+run code agents yet.
+
+- The setting `code_agents` is the feature flag. It is off by default.
+  With the flag off, a create or a copy of a code agent fails with 409
+  `code_agents_off`, and no behaviour changes. A code agent that exists
+  stays, and the app keeps its protected files.
+- A code agent cannot be a sub-agent.
+- An invocation of a code agent, also a test invocation, ends with the
+  status `error` and the router code `code_runtime_missing`. A code agent
+  never runs as a pipeline agent.
+- The app makes the repository when it makes the agent. The **working
+  tree** is `<data folder>/agents/<agent ID>/tree/`. The **git
+  directory**, which holds the history, is
+  `<data folder>/agents/<agent ID>/git/`. The repository has the one
+  branch `main`. The first commit has the author `app`.
+- A **protected file** is a file of the tree that only the app writes:
+  `core.toml` (the definition without the two instruction texts),
+  `OPERATOR.md` (`operator_instructions`), `env/pyproject.toml` and
+  `env/uv.lock`. After each change of the definition, the app renders
+  `core.toml` and `OPERATOR.md` again and commits each changed file with
+  the author `operator`. The commit holds no other file.
+- When a protected file in the tree differs from the approved content,
+  the app writes the approved content back. It records the event
+  `protected_file_restored` with the path and a reason: `changed`,
+  `missing`, `symlink`, `hard_link`, `not_a_file`, `too_large` or
+  `other_device`. The event never holds the content of the file in the
+  tree.
+- `core.toml` holds no `null`: a field with the value `null` is not in the
+  file. `result.schema` and `on_failure.value` hold JSON text.
+
 ## Agent object
 
 The API returns an agent as this object:
@@ -569,7 +608,8 @@ Returns `{"agents": [<agent without definition>, ...]}`, sorted by name.
 Body: `{"definition": <definition>}`.
 
 The app creates the agent, its private store and version 1. It returns the
-agent with status 201. The private store gets the name
+agent with status 201. A code agent needs the setting `code_agents` (409
+`code_agents_off`). The private store gets the name
 `<agent name as identifier>_private`, with a number suffix if the name is
 in use.
 
@@ -604,7 +644,8 @@ Body: `{"enabled": true | false}`. Returns the agent. The app adds no version.
 `POST api/agents/{id}/copy`
 
 Body: `{"name": "<name>"}`, or no body. Without a name, the app uses
-`<name> (copy)`, with a number suffix if the name is in use.
+`<name> (copy)`, with a number suffix if the name is in use. The copy of a
+code agent needs the setting `code_agents` (409 `code_agents_off`).
 
 The copy starts at version 1, with the current definition of the source.
 The copy gets its own new private store. Its private-store attachment points
@@ -2792,7 +2833,8 @@ The app never writes a key to the log.
     "sandbox_limits": null,
     "sandbox_min_free_disk_mb": null,
     "rule_backtest_cases": null,
-    "rule_backtest_seconds": null
+    "rule_backtest_seconds": null,
+    "code_agents": null
   },
   "defaults": {
     "installation_daily_budget_usd": 5.0,
@@ -2813,6 +2855,7 @@ The app never writes a key to the log.
     "sandbox_min_free_disk_mb": 1024,
     "rule_backtest_cases": 50,
     "rule_backtest_seconds": 120,
+    "code_agents": false,
     "sandbox_limits": {"cpu_seconds": 30, "wall_seconds": 60,
                        "memory_mb": 1024, "processes": 8,
                        "run_memory_mb": 4096,
@@ -2854,6 +2897,7 @@ The settings:
 | `sandbox_min_free_disk_mb` | The least free space of the data folder in MiB, 100 to 1,000,000. A sandbox run does not start, and a running one stops, below it. The default is 1024. |
 | `rule_backtest_cases` | The default `limit` of a backtest of a python rule, 1 to 1000. Each case starts one sandbox run. The default is 50. |
 | `rule_backtest_seconds` | The time budget of one backtest of a python rule in seconds, 10 to 3600. At the budget the backtest stops the running case and ends with the status `time_limit`. The default is 120. |
+| `code_agents` | `true` lets the app make agents with the kind `code` (see "Code agents"). The default is `false`. |
 
 A change takes effect for the next call. It needs no restart.
 

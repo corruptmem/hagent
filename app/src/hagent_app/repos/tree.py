@@ -1,0 +1,239 @@
+"""Reads and writes of the working tree by the app (design-code-first 5.4).
+
+The code of the agent controls the working tree. It can make symlinks,
+hard links, FIFOs and folders in place of files. The app reads and writes
+the tree as root. So this module treats each entry of the tree as hostile:
+
+1. It opens the folders one by one from the tree root, with
+   ``O_NOFOLLOW`` and ``O_DIRECTORY``. A symlink on the path fails the
+   read. No path text is given to the kernel as a whole.
+2. A read accepts a regular file only. It refuses a file with more than
+   one hard link and a file on another file system than the tree (a bind
+   mount). It reads at most a size limit.
+3. A write goes to a new temporary file in the target folder, and then
+   ``os.replace`` moves it into place. The replace never follows a
+   symlink. A write first removes an entry that is in the way: a symlink,
+   a file in place of a folder, or a folder in place of a file.
+4. With an owner UID, each new file and folder belongs to that UID (the
+   outer UID of the agent, design-code-first 5.1).
+
+A refused read returns a ``Refusal`` with a reason. It never returns the
+content of the entry, so a link to an app file cannot copy that file into
+an error text.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import errno
+import os
+import secrets
+import shutil
+import stat
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+_FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+_NEW_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+_TEMP_PREFIX = ".hagent-tmp-"
+
+type RefusalReason = Literal[
+    "missing", "symlink", "hard_link", "not_a_file", "too_large", "other_device"
+]
+
+
+@dataclass(frozen=True, slots=True)
+class Refusal:
+    """A read that the rules refused. ``reason`` says why."""
+
+    reason: RefusalReason
+
+
+class TreeError(RuntimeError):
+    """A write to the tree failed."""
+
+
+def _parts(path: str) -> list[str]:
+    parts = path.split("/")
+    if not parts or any(p in {"", ".", ".."} for p in parts):
+        msg = f"not a tree path: {path!r}"
+        raise ValueError(msg)
+    return parts
+
+
+def _open_root(tree: Path) -> int:
+    return os.open(tree, _DIR_FLAGS)
+
+
+def _refusal_of(dir_fd: int, name: str) -> Refusal:
+    """The reason that ``name`` in ``dir_fd`` is not a readable entry."""
+    try:
+        info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return Refusal("missing")
+    except OSError:
+        return Refusal("not_a_file")
+    if stat.S_ISLNK(info.st_mode):
+        return Refusal("symlink")
+    return Refusal("not_a_file")
+
+
+def _read_open(fd: int, root_dev: int, limit: int) -> bytes | Refusal:
+    """The content of the open file ``fd``, or a refusal."""
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode):
+        return Refusal("not_a_file")
+    if info.st_nlink != 1:
+        return Refusal("hard_link")
+    if info.st_dev != root_dev:
+        return Refusal("other_device")
+    if info.st_size > limit:
+        return Refusal("too_large")
+    data = b""
+    while len(data) <= limit:
+        chunk = os.read(fd, limit + 1 - len(data))
+        if not chunk:
+            break
+        data += chunk
+    return Refusal("too_large") if len(data) > limit else data
+
+
+def read_file(tree: Path, path: str, limit: int) -> bytes | Refusal:
+    """The content of the regular file ``path`` in ``tree``, or a refusal."""
+    parts = _parts(path)
+    root_fd = _open_root(tree)
+    fds = [root_fd]
+    try:
+        root_dev = os.fstat(root_fd).st_dev
+        for name in parts[:-1]:
+            try:
+                fds.append(os.open(name, _DIR_FLAGS, dir_fd=fds[-1]))
+            except OSError:
+                return _refusal_of(fds[-1], name)
+        try:
+            fd = os.open(parts[-1], _FILE_FLAGS, dir_fd=fds[-1])
+        except OSError:
+            return _refusal_of(fds[-1], parts[-1])
+        try:
+            return _read_open(fd, root_dev, limit)
+        finally:
+            os.close(fd)
+    finally:
+        for fd in reversed(fds):
+            os.close(fd)
+
+
+def _remove(dir_fd: int, name: str) -> None:
+    """Remove the entry ``name``: a file, a link or a whole folder."""
+    try:
+        info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    if stat.S_ISDIR(info.st_mode):
+        # rmtree with dir_fd uses descriptors and follows no symlink.
+        shutil.rmtree(name, dir_fd=dir_fd)
+    else:
+        os.unlink(name, dir_fd=dir_fd)
+
+
+def _chown(fd: int, owner: int | None) -> None:
+    if owner is not None:
+        os.fchown(fd, owner, owner)
+
+
+def _open_folder(dir_fd: int, name: str, owner: int | None) -> int:
+    """Open the folder ``name`` in ``dir_fd``. Make it, or replace an entry
+    that is not a folder."""
+    try:
+        return os.open(name, _DIR_FLAGS, dir_fd=dir_fd)
+    except FileNotFoundError:
+        pass
+    except OSError as err:
+        if err.errno not in {errno.ELOOP, errno.ENOTDIR}:
+            raise
+        _remove(dir_fd, name)
+    os.mkdir(name, 0o700, dir_fd=dir_fd)
+    fd = os.open(name, _DIR_FLAGS, dir_fd=dir_fd)
+    _chown(fd, owner)
+    return fd
+
+
+def make_folder(tree: Path, path: str, owner: int | None) -> None:
+    """Make the folder ``path`` in ``tree`` and each folder above it."""
+    root_fd = _open_root(tree)
+    fds = [root_fd]
+    try:
+        for name in _parts(path):
+            fds.append(_open_folder(fds[-1], name, owner))
+    finally:
+        for fd in reversed(fds):
+            os.close(fd)
+
+
+def write_file(tree: Path, path: str, data: bytes, owner: int | None) -> None:
+    """Write ``data`` to ``path`` in ``tree``, atomically (mode 0600).
+
+    It makes the folders above the file. It removes an entry that is in the
+    way. Raise ``TreeError`` when the write fails.
+    """
+    parts = _parts(path)
+    try:
+        root_fd = _open_root(tree)
+    except OSError as err:
+        msg = f"cannot open the working tree: {err.strerror}"
+        raise TreeError(msg) from err
+    fds = [root_fd]
+    try:
+        for name in parts[:-1]:
+            fds.append(_open_folder(fds[-1], name, owner))
+        _replace(fds[-1], parts[-1], data, owner)
+    except OSError as err:
+        msg = f"cannot write {path}: {err.strerror}"
+        raise TreeError(msg) from err
+    finally:
+        for fd in reversed(fds):
+            os.close(fd)
+
+
+def _replace(dir_fd: int, name: str, data: bytes, owner: int | None) -> None:
+    temp = _TEMP_PREFIX + secrets.token_hex(8)
+    fd = os.open(temp, _NEW_FLAGS, 0o600, dir_fd=dir_fd)
+    try:
+        try:
+            _chown(fd, owner)
+            view = memoryview(data)
+            while view:
+                view = view[os.write(fd, view) :]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        try:
+            os.replace(temp, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        except OSError as err:
+            if err.errno not in {errno.EISDIR, errno.ENOTEMPTY, errno.EEXIST}:
+                raise
+            # A folder is in the way. Remove it, then move the file in.
+            _remove(dir_fd, name)
+            os.replace(temp, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temp, dir_fd=dir_fd)
+        raise
+
+
+def prepare_root(tree: Path, owner: int | None) -> None:
+    """Make the tree root folder (mode 0700), owned by ``owner``.
+
+    The parent folder belongs to the app, so the code of the agent cannot
+    replace the root itself.
+    """
+    with contextlib.suppress(FileExistsError):
+        tree.mkdir(mode=0o700)
+    fd = _open_root(tree)
+    try:
+        _chown(fd, owner)
+        os.fchmod(fd, 0o700)
+    finally:
+        os.close(fd)

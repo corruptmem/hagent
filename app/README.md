@@ -1516,6 +1516,7 @@ range of your area:
 | 1300–1309 | Agent core and pipeline | task-51.1 |
 | 1330–1339 | Guardrails and automatic rollback | task-51.4 |
 | 1350 | No default limit of model calls per invocation | task-52 |
+| 1390–1399 | Agent repositories of code agents | task-66.2 |
 
 The ranges do not set the merge order. Version 0100 can merge before version
 0002. The runner therefore applies every version that is not in the

@@ -1,0 +1,278 @@
+"""The agent repositories of code agents (design-code-first sections 5 and 7).
+
+Terms:
+
+- **Repository root**: ``<data folder>/agents``. It holds one folder for
+  each code agent, and the empty git home folder ``.git-home``.
+- **Approved content**: the bytes of a protected file that the app renders
+  from the current agent definition (``render.protected_files``).
+- **Committed content**: the bytes of a protected file in the last commit
+  of ``main``. The git directory belongs to the app, so the code of the
+  agent cannot change it.
+- **Sync**: one pass over the protected files. For each file it compares
+  the tree, the committed content and the approved content:
+
+  - The tree differs from the approved content and from the committed
+    content: the agent (or something else) changed the file. The app
+    writes the approved content back, and records the event
+    ``protected_file_restored``.
+  - The tree holds the committed content, and the approved content is
+    new: the definition changed. The app writes the new content.
+  - The approved content differs from the committed content: the app
+    commits the file with the author ``operator``.
+
+A tree that holds the approved content is never a change of the agent. So
+a crash between the write and the commit records no false event.
+
+The app never reads a setting from the tree. The tree holds renderings
+only. The database holds the definition.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from hagent_app.agents.service import AgentReader
+from hagent_app.repos.git import APP, OPERATOR, Git
+from hagent_app.repos.render import GIT_EXCLUDES, layout_files, protected_files
+from hagent_app.repos.tree import Refusal, prepare_root, read_file, write_file
+
+if TYPE_CHECKING:
+    from hagent_app.agents.models import Agent
+    from hagent_app.storage import Database
+
+_LOG = logging.getLogger(__name__)
+
+ROOT_DIR = "agents"
+HOME_DIR = ".git-home"
+TREE_DIR = "tree"
+GIT_DIR = "git"
+# The largest protected file that a sync reads. A larger file in the tree
+# is refused, and the app writes the approved content back.
+READ_LIMIT = 4 * 1024 * 1024
+RESTORED = "protected_file_restored"
+
+# The outer UID of an agent (``SandboxUids.uid_for``), or None: the files
+# then keep the UID of the app (tests and development).
+type OwnerSource = Callable[[str], Awaitable[int | None]]
+
+
+@dataclass(frozen=True, slots=True)
+class RepoPaths:
+    """The folders of one agent repository."""
+
+    base: Path
+    tree: Path
+    git_dir: Path
+    home: Path
+
+
+@dataclass(frozen=True, slots=True)
+class Restored:
+    """A protected file that the sync wrote back. ``reason`` says why."""
+
+    path: str
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class SyncReport:
+    """The result of one sync.
+
+    ``created`` is True when the sync made the repository. ``commit`` is the
+    SHA of the new ``operator`` commit, or ``None``.
+    """
+
+    created: bool
+    restored: tuple[Restored, ...]
+    commit: str | None
+    head: str | None
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def _mkdir_app(path: Path) -> None:
+    """Make an app folder with mode 0700."""
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path.chmod(0o700)
+
+
+class RepoService:
+    """Makes the repository of each code agent and keeps its protected files."""
+
+    def __init__(
+        self,
+        db: Database,
+        root: Path,
+        *,
+        owner: OwnerSource | None = None,
+        git: Callable[[RepoPaths], Git] | None = None,
+    ) -> None:
+        self._db = db
+        self._root = root
+        self._owner = owner
+        self._git = git or (lambda p: Git(p.git_dir, p.tree, p.home))
+        self._reader = AgentReader(db)
+        self._locks: dict[str, asyncio.Lock] = {}
+
+    @property
+    def root(self) -> Path:
+        """The repository root."""
+        return self._root
+
+    def paths(self, agent_id: str) -> RepoPaths:
+        """The folders of the repository of ``agent_id``."""
+        base = self._root / agent_id
+        return RepoPaths(base, base / TREE_DIR, base / GIT_DIR, self._root / HOME_DIR)
+
+    def git(self, agent_id: str) -> Git:
+        """The hardened git runner of the repository of ``agent_id``."""
+        return self._git(self.paths(agent_id))
+
+    def _lock(self, agent_id: str) -> asyncio.Lock:
+        lock = self._locks.get(agent_id)
+        if lock is None:
+            lock = self._locks[agent_id] = asyncio.Lock()
+        return lock
+
+    async def sync(self, agent_id: str) -> SyncReport | None:
+        """Make the repository if needed, then sync the protected files.
+
+        It reads the current definition in the lock. It returns ``None``
+        for a deleted agent and for an agent that is not a code agent: it
+        then touches no file and runs no git.
+        """
+        async with self._lock(agent_id):
+            agent = await self._reader.get(agent_id)
+            if agent is None or agent.definition.kind != "code":
+                return None
+            paths = self.paths(agent_id)
+            git = self._git(paths)
+            owner = await self._owner(agent_id) if self._owner is not None else None
+            created = False
+            if not paths.git_dir.exists() or await git.head() is None:
+                await self._create(agent, paths, git, owner)
+                created = True
+            restored, commit = await self._sync(agent, paths, git, owner)
+            return SyncReport(created, restored, commit, await git.head())
+
+    async def _create(
+        self, agent: Agent, paths: RepoPaths, git: Git, owner: int | None
+    ) -> None:
+        def prepare() -> None:
+            _mkdir_app(self._root)
+            _mkdir_app(paths.home)
+            _mkdir_app(paths.base)
+            _mkdir_app(paths.git_dir)
+            prepare_root(paths.tree, owner)
+
+        await asyncio.to_thread(prepare)
+        await git.init()
+
+        def write() -> None:
+            info = paths.git_dir / "info"
+            _mkdir_app(info)
+            (info / "exclude").write_bytes(GIT_EXCLUDES)
+            for path, data in layout_files(agent.definition).items():
+                write_file(paths.tree, path, data, owner)
+
+        await asyncio.to_thread(write)
+        await git.commit(APP, "Create the agent repository")
+        _LOG.info("made the repository of code agent %s", agent.id)
+
+    async def _sync(
+        self, agent: Agent, paths: RepoPaths, git: Git, owner: int | None
+    ) -> tuple[tuple[Restored, ...], str | None]:
+        restored: list[Restored] = []
+        changed: list[str] = []
+        for path, approved in protected_files(agent.definition).items():
+            committed = await git.blob(path)
+            current = await asyncio.to_thread(read_file, paths.tree, path, READ_LIMIT)
+            if current != approved:
+                if isinstance(current, Refusal):
+                    restored.append(Restored(path, current.reason))
+                elif current != committed:
+                    restored.append(Restored(path, "changed"))
+                await asyncio.to_thread(write_file, paths.tree, path, approved, owner)
+            if committed != approved:
+                changed.append(path)
+        if restored:
+            await self._record(agent.id, restored, protected_files(agent.definition))
+        commit = None
+        if changed:
+            commit = await git.commit(
+                OPERATOR,
+                f"Apply the agent definition version {agent.version}",
+                tuple(changed),
+            )
+        return tuple(restored), commit
+
+    async def _record(
+        self, agent_id: str, restored: list[Restored], approved: dict[str, bytes]
+    ) -> None:
+        now = _now()
+        rows = [
+            (
+                agent_id,
+                RESTORED,
+                item.path,
+                json.dumps(
+                    {
+                        "reason": item.reason,
+                        "approved_sha256": hashlib.sha256(
+                            approved[item.path]
+                        ).hexdigest(),
+                    }
+                ),
+                now,
+            )
+            for item in restored
+        ]
+        for item in restored:
+            _LOG.warning(
+                "code agent %s: restored the protected file %s (%s)",
+                agent_id,
+                item.path,
+                item.reason,
+            )
+
+        def insert(conn: Any) -> None:
+            conn.executemany(
+                "INSERT INTO code_repo_events (agent_id, kind, path, detail, "
+                "created_at) VALUES (?, ?, ?, ?, ?)",
+                rows,
+            )
+
+        await self._db.run(insert)
+
+    async def events(self, agent_id: str) -> list[dict[str, Any]]:
+        """The repository events of ``agent_id``, oldest first."""
+
+        def select(conn: Any) -> list[dict[str, Any]]:
+            rows = conn.execute(
+                "SELECT id, kind, path, detail, created_at FROM code_repo_events "
+                "WHERE agent_id = ? ORDER BY id",
+                (agent_id,),
+            ).fetchall()
+            return [
+                {
+                    "id": r[0],
+                    "kind": r[1],
+                    "path": r[2],
+                    "detail": json.loads(r[3]),
+                    "created_at": r[4],
+                }
+                for r in rows
+            ]
+
+        return await self._db.run(select)
