@@ -50,6 +50,7 @@ from hagent_app.code import records
 from hagent_app.code.calls import CodeCalls
 from hagent_app.code.channel import ErrorFrame, ResultFrame
 from hagent_app.code.contract import (
+    AGENT_TOML_FINGERPRINT,
     NON_FINITE,
     Checked,
     InvocationKind,
@@ -73,6 +74,7 @@ from hagent_app.code.runtree import (
     remove,
     remove_others,
 )
+from hagent_app.code.wakes import Failure
 from hagent_app.code.worker import (
     START_SECONDS,
     InvokeOutcome,
@@ -91,6 +93,7 @@ if TYPE_CHECKING:
     from hagent_app.agents.definition import AgentDefinition
     from hagent_app.agents.models import Agent
     from hagent_app.code.declarations import DeclarationSync, Plan
+    from hagent_app.code.waker import Waker
     from hagent_app.outputs.spec import OutputSpec
     from hagent_app.router.models import InvocationRequest
     from hagent_app.storage import Database
@@ -127,6 +130,10 @@ class RuntimeParts:
     - ``declarations``: the sync of ``agent.toml`` (``declarations.py``), or
       ``None``: each worker then starts with the default entry function and
       no declaration is applied.
+    - ``wakes``: the wake service (``waker.py``), or ``None``. The runtime
+      reports each record, each failed reload point, each invalid
+      ``agent.toml`` and each restored protected file. A report never
+      starts a turn and never fails an invocation.
     """
 
     db: Database
@@ -144,6 +151,7 @@ class RuntimeParts:
     unavailable: Callable[[], str | None] = lambda: None
     executor: Callable[[], ToolExecutor | None] = lambda: None
     declarations: Callable[[], DeclarationSync | None] = lambda: None
+    wakes: Callable[[], Waker | None] = lambda: None
     time_zone: Callable[[], tzinfo] = lambda: UTC
     interpreter: str = SANDBOX_PYTHON
     clock: Callable[[], float] = time.monotonic
@@ -377,7 +385,27 @@ class CodeRuntime:
     async def _store(self, fields: dict[str, Any]) -> CodeRecord:
         record = CodeRecord(**fields)
         await self.parts.db.run(lambda conn: records.insert(conn, record))
+        wakes = self.parts.wakes()
+        if wakes is not None:
+            try:
+                await wakes.record(record)
+            except Exception:
+                _LOG.exception(
+                    "code agent %s: cannot merge the wake reasons of %s",
+                    record.agent_id,
+                    record.invocation_id,
+                )
         return record
+
+    async def _report(self, agent_id: str, failure: Failure) -> None:
+        """Merge a failure outside an invocation into the pending wake."""
+        wakes = self.parts.wakes()
+        if wakes is None:
+            return
+        try:
+            await wakes.failure(agent_id, failure)
+        except Exception:
+            _LOG.exception("code agent %s: cannot merge a wake reason", agent_id)
 
     async def _start_failure(
         self,
@@ -579,7 +607,7 @@ class CodeRuntime:
                 group = uid
             try:
                 # The sync writes back each changed protected file.
-                await repos.sync(agent.id)
+                report = await repos.sync(agent.id)
                 run_tree = await self._make_run_tree(repos, agent, group)
             except (GitError, OSError) as err:
                 raise _StartFailedError(
@@ -587,6 +615,21 @@ class CodeRuntime:
                     f"the run tree cannot be made: {err}",
                     fingerprint="start:repository",
                 ) from err
+            if report is not None:
+                for item in report.restored:
+                    await self._report(
+                        agent.id,
+                        Failure(
+                            fingerprint=f"protected_file:{item.path}",
+                            kind="error",
+                            at=_now(),
+                            source="protected_file",
+                            commit=run_tree.commit,
+                            dirty=run_tree.dirty,
+                            case=f"the app restored the protected file {item.path} "
+                            f"(reason {item.reason})",
+                        ),
+                    )
             plan = await self._plan(agent, run_tree)
             config = self._config(agent, uid, repos, run_tree, build)
             if plan is not None:
@@ -635,6 +678,20 @@ class CodeRuntime:
         except Exception:
             _LOG.exception(
                 "code agent %s: the events of agent.toml cannot be recorded", agent.id
+            )
+        if plan.invalid is not None:
+            text = "; ".join(f"{m.loc}: {m.msg}" for m in plan.invalid.messages)
+            await self._report(
+                agent.id,
+                Failure(
+                    fingerprint=AGENT_TOML_FINGERPRINT,
+                    kind="error",
+                    at=_now(),
+                    source="agent_toml",
+                    commit=run_tree.commit,
+                    dirty=run_tree.dirty,
+                    case=f"agent.toml is not valid: {text}",
+                ),
             )
         return plan
 
@@ -839,6 +896,16 @@ class CodeRuntime:
                     agent_id,
                     reason,
                     err,
+                )
+                await self._report(
+                    agent_id,
+                    Failure(
+                        fingerprint=err.fingerprint,
+                        kind="error",
+                        at=_now(),
+                        source="reload",
+                        case=err.traceback or str(err),
+                    ),
                 )
                 return "failed"
             async with slot.lock:

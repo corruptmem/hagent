@@ -62,6 +62,7 @@ from hagent_app.code.agent_toml import (
     Message,
     parse,
 )
+from hagent_app.code.contract import AGENT_TOML_FINGERPRINT
 from hagent_app.scheduler.cron import cron_trigger, min_gap_seconds
 from hagent_app.tools.base import ToolContext
 from hagent_app.tools.scope import ScopeDeniedError
@@ -82,7 +83,7 @@ APPLIED = "agent_toml_applied"
 INVALID = "agent_toml_invalid"
 APPLY_FAILED = "agent_toml_apply_failed"
 SHADOWED = "library_shadowed"
-FINGERPRINT = "agent_toml:invalid"
+FINGERPRINT = AGENT_TOML_FINGERPRINT
 # A failed scope read is no verdict on the file: the check waits.
 # The most characters of the messages of one event.
 MAX_ERROR_CHARS = 4000

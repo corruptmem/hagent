@@ -1,0 +1,785 @@
+"""Tests of the wake reasons and the turns of code agents (TASK-66.8.1).
+
+Design-code-first 11.1, 12 and 13. Most tests drive the wake service
+(``code/waker.py``) with a fake turn starter and a fake clock. The tests
+of the record path start real workers (``helpers.code``) and skip when
+bwrap or git cannot run.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from hagent_app.agents import store
+from hagent_app.agents.definition import TurnLimits
+from hagent_app.agents.models import Agent
+from hagent_app.code import wake_store
+from hagent_app.code.records import CodeRecord
+from hagent_app.code.waker import TurnOutcome, WakeParts, Waker, failure_of
+from hagent_app.code.wakes import Failure, PastTurn, Wake, admit
+from hagent_app.http.events import ChangeEvent, ChangeEvents
+from hagent_app.link.protocol import agent_snapshot
+from hagent_app.repos.service import RepoService
+from hagent_app.storage import Database
+from helpers.code import CODE_DEFINITION, Rig, make_rig
+
+START = datetime(2026, 11, 1, 8, 0, tzinfo=UTC)
+
+
+class Clock:
+    """A settable clock for ``WakeParts.now``."""
+
+    def __init__(self) -> None:
+        self.now = START
+
+    def __call__(self) -> datetime:
+        return self.now
+
+    def advance(self, **delta: float) -> None:
+        self.now += timedelta(**delta)
+
+
+@dataclass
+class Starter:
+    """A fake turn starter. It records each turn and returns ``outcome``."""
+
+    outcome: TurnOutcome = field(default_factory=TurnOutcome)
+    turns: list[tuple[str, Wake, int]] = field(default_factory=list)
+    gate: asyncio.Event | None = None
+
+    async def __call__(self, agent: Agent, wake: Wake, turn_id: int) -> TurnOutcome:
+        self.turns.append((agent.id, wake, turn_id))
+        if self.gate is not None:
+            await self.gate.wait()
+        return self.outcome
+
+
+@dataclass
+class Env:
+    db: Database
+    waker: Waker
+    clock: Clock
+    flag: list[bool]
+    events: list[ChangeEvent]
+    starter: Starter
+    base: Path
+    repos: RepoService | None = None
+    cron: dict[str, str] = field(default_factory=dict)
+
+    async def agent(self, **changes: Any) -> Agent:
+        data = json.loads(json.dumps(CODE_DEFINITION)) | changes
+
+        def create(conn: Any) -> Agent:
+            return store.create_agent(conn, store.parse_definition(json.dumps(data)))
+
+        return await self.db.run(create)
+
+    async def fail(
+        self, agent: Agent, fingerprint: str, *, at: datetime | None = None
+    ) -> None:
+        when = (at or self.clock.now).isoformat()
+        await self.waker.failure(
+            agent.id,
+            Failure(
+                fingerprint=fingerprint,
+                kind="error",
+                at=when,
+                invocation_id=f"inv-{when}",
+                case="Traceback: boom",
+            ),
+        )
+
+    async def turn(self) -> list[tuple[str, Wake, int]]:
+        """Run one tick and wait for the turns. Return the new turns."""
+        before = len(self.starter.turns)
+        await self.waker.tick()
+        await self.waker.idle()
+        return self.starter.turns[before:]
+
+    async def pending(self, agent: Agent) -> Wake:
+        row = await self.db.run(lambda c: wake_store.load(c, agent.id))
+        return row.wake
+
+
+def _make_env(db: Database, base: Path, *, bind: bool = True) -> Env:
+    clock = Clock()
+    flag = [True]
+    hub = ChangeEvents()
+    seen: list[ChangeEvent] = []
+    hub.subscribe(seen.append)
+    cron: dict[str, str] = {}
+
+    async def wake_cron(agent_id: str) -> str | None:
+        return cron.get(agent_id)
+
+    repos = RepoService(db, base / "agents")
+    waker = Waker(
+        WakeParts(
+            db=db,
+            enabled=lambda: flag[0],
+            repos=lambda: repos,
+            wake_cron=wake_cron,
+            events=hub,
+            now=clock,
+        )
+    )
+    starter = Starter()
+    if bind:
+        waker.starter = starter
+    return Env(db, waker, clock, flag, seen, starter, base, repos, cron)
+
+
+@pytest.fixture
+async def env(tmp_path: Path) -> AsyncIterator[Env]:
+    db = await Database.open(tmp_path / "hagent.db")
+    built = _make_env(db, tmp_path)
+    await built.waker.load()
+    yield built
+    await built.waker.close()
+    await db.close()
+
+
+def counts(wake: Wake) -> dict[str, int]:
+    return {fp: e.count for fp, e in wake.failures.items()}
+
+
+# ------------------------------------------------------------- the flag
+
+
+async def test_with_the_flag_off_nothing_merges_and_no_turn_starts(env: Env) -> None:
+    """AC1: with code_agents off, no wake reason, no turn, no block."""
+    agent = await env.agent()
+    env.flag[0] = False
+    await env.fail(agent, "exception:ValueError:agent/a.py:handle")
+    await env.waker.attention(agent.id, "look", START.isoformat(), "inv-1")
+    await env.waker.request_decision(agent.id, {"request_id": "r1"})
+    await env.waker.chat(agent.id, {"message_id": "m1"})
+    await env.waker.check_schedules()
+    await env.waker.check_dirty()
+    assert await env.turn() == []
+    assert (await env.pending(agent)).empty()
+    rows = await env.db.run(
+        lambda c: c.execute(
+            "SELECT (SELECT COUNT(*) FROM code_wakes),"
+            " (SELECT COUNT(*) FROM code_turns),"
+            " (SELECT COUNT(*) FROM code_fingerprints)"
+        ).fetchone()
+    )
+    assert tuple(rows) == (0, 0, 0)
+    assert env.waker.blocked(agent.id) == ()
+    record = CodeRecord(
+        invocation_id="inv-2",
+        agent_id=agent.id,
+        kind="event",
+        mode="live",
+        started_at=START.isoformat(),
+        ended_at=START.isoformat(),
+        wall_ms=1.0,
+        status="failed",
+        failure="exception",
+        fingerprint="exception:KeyError:agent/a.py:handle",
+        attention="look",
+    )
+    await env.waker.record(record)
+    assert (await env.pending(agent)).empty()
+
+
+async def test_a_pipeline_snapshot_gets_no_blocked_field(env: Env) -> None:
+    """AC1: the link snapshot of a pipeline agent does not change."""
+    agent = await env.agent(kind="pipeline")
+    snapshot = agent_snapshot(
+        agent, status="idle", running=0, cost_today_usd=None, last_result=None
+    )
+    assert "blocked" not in snapshot
+
+
+# ---------------------------------------------------------- the intake
+
+
+async def test_no_intake_starts_a_turn_and_only_the_tick_does(env: Env) -> None:
+    """AC2: an intake only merges; the turn starts at the tick."""
+    agent = await env.agent()
+    await env.fail(agent, "exception:ValueError:agent/a.py:handle")
+    await env.waker.attention(agent.id, "look", START.isoformat(), "inv-1")
+    await env.waker.request_decision(agent.id, {"request_id": "r1"})
+    await env.waker.idle()
+    assert env.starter.turns == []
+    [(agent_id, wake, _)] = await env.turn()
+    assert agent_id == agent.id
+    assert wake.kinds() == ["error", "attention", "request_decision"]
+
+
+async def test_without_a_runner_the_wakes_stay_pending_and_count_nothing(
+    tmp_path: Path,
+) -> None:
+    db = await Database.open(tmp_path / "hagent.db")
+    env = _make_env(db, tmp_path, bind=False)
+    await env.waker.load()
+    try:
+        agent = await env.agent()
+        for _ in range(3):
+            await env.fail(agent, "limit:wall:event")
+            await env.waker.tick()
+        await env.waker.idle()
+        assert counts(await env.pending(agent)) == {"limit:wall:event": 3}
+        turns = await db.run(lambda c: wake_store.list_turns(c, agent.id))
+        assert turns == []
+        state = await env.waker.state(agent.id)
+        assert state["runner"] is False
+        assert state["reasons"] == ["error"]
+    finally:
+        await env.waker.close()
+        await db.close()
+
+
+def test_failures_of_the_app_side_and_cancels_add_no_reason() -> None:
+    base: dict[str, Any] = {
+        "invocation_id": "i",
+        "agent_id": "a",
+        "kind": "event",
+        "mode": "live",
+        "started_at": START.isoformat(),
+        "ended_at": START.isoformat(),
+        "wall_ms": 1.0,
+        "status": "failed",
+    }
+    off = CodeRecord(**base, failure="start", fingerprint="start:sandbox_unavailable")
+    cancelled = CodeRecord(**base, failure="cancelled", fingerprint=None)
+    error = CodeRecord(
+        **base, failure="exception", fingerprint="exception:E:agent/a.py:f"
+    )
+    invalid = CodeRecord(
+        **(base | {"status": "invalid"}),
+        failure="invalid_result",
+        fingerprint="invalid:missing:result",
+        validation_errors=[{"loc": ["result"], "type": "missing"}],
+        result={"x": 1},
+    )
+    assert failure_of(off) is None
+    assert failure_of(cancelled) is None
+    found = failure_of(error)
+    assert found is not None and found.kind == "error"
+    checked = failure_of(invalid)
+    assert checked is not None and checked.kind == "invalid_result"
+    assert checked.result == '{"x": 1}'
+
+
+# --------------------------------------------------- merge and the limits
+
+
+async def test_error_turns_respect_the_interval_and_the_daily_limit(env: Env) -> None:
+    """AC4: the minimum interval and the daily limit of error turns."""
+    agent = await env.agent(turns={"error_turns_per_day": 2})
+    fp = "exception:ValueError:agent/a.py:handle"
+    await env.fail(agent, fp)
+    assert len(await env.turn()) == 1
+    # Within 15 minutes: the failure waits.
+    env.clock.advance(minutes=5)
+    await env.fail(agent, fp)
+    assert await env.turn() == []
+    env.clock.advance(minutes=11)
+    assert len(await env.turn()) == 1
+    # The daily limit (2): the third error turn waits for 24 h after the
+    # first one.
+    env.clock.advance(minutes=20)
+    await env.fail(agent, fp)
+    assert await env.turn() == []
+    env.clock.advance(hours=22)
+    assert await env.turn() == []
+    env.clock.advance(hours=2)
+    [(_, wake, _)] = await env.turn()
+    assert counts(wake) == {fp: 1}
+
+
+async def test_the_limit_of_all_turns_holds_and_chat_passes_it(env: Env) -> None:
+    agent = await env.agent(turns={"turns_per_day": 1})
+    await env.waker.request_decision(agent.id, {"request_id": "r1"})
+    assert len(await env.turn()) == 1
+    env.clock.advance(hours=1)
+    await env.waker.request_decision(agent.id, {"request_id": "r2"})
+    assert await env.turn() == []
+    # A chat message starts a turn at once, and takes the decision along.
+    await env.waker.chat(agent.id, {"message_id": "m1"})
+    await env.waker.idle()
+    [_, (_, wake, _)] = env.starter.turns
+    assert wake.kinds() == ["request_decision", "chat"]
+
+
+async def test_reasons_during_a_turn_merge_into_the_next_one(env: Env) -> None:
+    agent = await env.agent()
+    env.starter.gate = asyncio.Event()
+    await env.waker.request_decision(agent.id, {"request_id": "r1"})
+    await env.waker.tick()
+    await asyncio.sleep(0)
+    assert env.waker.running(agent.id)
+    await env.waker.request_decision(agent.id, {"request_id": "r2"})
+    await env.waker.request_decision(agent.id, {"request_id": "r3"})
+    await env.waker.tick()
+    assert len(env.starter.turns) == 1
+    env.starter.gate.set()
+    await env.waker.idle()
+    assert len(env.starter.turns) == 2
+    second = env.starter.turns[1][1]
+    assert [d["request_id"] for d in second.request_decisions] == ["r2", "r3"]
+
+
+def test_admit_keeps_the_failures_pending_when_only_other_reasons_pass() -> None:
+    limits = TurnLimits()
+    wake = Wake()
+    wake.add_failure(Failure("f", "error", START.isoformat()))
+    wake.add_schedule({"at": START.isoformat()})
+    recent = [PastTurn(START - timedelta(minutes=5), frozenset({"error"}))]
+    admission = admit(wake, limits, recent, START)
+    assert admission.start and not admission.errors
+    turn, rest = wake.split(errors=admission.errors, attention=admission.attention)
+    assert turn.kinds() == ["schedule"]
+    assert rest.kinds() == ["error"]
+    only = Wake(failures=wake.failures)
+    waiting = admit(only, limits, recent, START)
+    assert not waiting.start
+    assert waiting.retry_at == START + timedelta(minutes=10)
+
+
+# ------------------------------------------------- fix attempts and block
+
+
+async def test_the_last_failed_fix_attempt_blocks_the_fingerprint(env: Env) -> None:
+    """AC4: after the last failed fix attempt the app raises a repair issue
+    (the link field ``blocked``) and stops error turns for the fingerprint."""
+    agent = await env.agent(turns={"fix_attempts": 2, "error_interval_minutes": 0})
+    fp = "exception:ValueError:agent/a.py:handle"
+    other = "exception:KeyError:agent/b.py:step"
+    env.starter.outcome = TurnOutcome(reloaded=True)
+    await env.fail(agent, fp)
+    assert len(await env.turn()) == 1
+    # A failure from an invocation that started before the end of the turn
+    # is no failed attempt.
+    await env.fail(agent, fp, at=env.clock.now - timedelta(seconds=1))
+    [row] = await env.db.run(lambda c: wake_store.fingerprints(c, agent.id))
+    assert row.failed_attempts == 0
+    assert len(await env.turn()) == 1
+    # Attempt 1 fails.
+    env.clock.advance(minutes=1)
+    await env.fail(agent, fp)
+    [row] = await env.db.run(lambda c: wake_store.fingerprints(c, agent.id))
+    assert row.failed_attempts == 1
+    assert len(await env.turn()) == 1
+    # Attempt 2 fails: the fingerprint is blocked.
+    env.clock.advance(minutes=1)
+    await env.fail(agent, fp)
+    [row] = await env.db.run(lambda c: wake_store.fingerprints(c, agent.id))
+    assert row.blocked_at is not None
+    assert env.waker.blocked(agent.id) == (fp,)
+    assert [e.action for e in env.events if e.topic == "code_wakes"].count(
+        "blocked"
+    ) == 1
+    # No error turn for it: more failures only count.
+    for _ in range(5):
+        env.clock.advance(minutes=1)
+        await env.fail(agent, fp)
+        assert await env.turn() == []
+    assert (await env.pending(agent)).empty()
+    [row] = await env.db.run(lambda c: wake_store.fingerprints(c, agent.id))
+    assert row.blocked_count == 6
+    # Another fingerprint still gets its turn.
+    await env.fail(agent, other)
+    [(_, wake, _)] = await env.turn()
+    assert set(wake.failures) == {other}
+    # The link shows the block: status error and the field ``blocked``.
+    fresh = await env.db.run(lambda c: store.get_agent(c, agent.id))
+    assert fresh is not None
+    snapshot = agent_snapshot(
+        fresh,
+        status="error",
+        running=0,
+        cost_today_usd=None,
+        last_result=None,
+        blocked=env.waker.blocked(agent.id),
+    )
+    assert snapshot["blocked"] == [fp]
+    # The operator clears the block.
+    assert await env.waker.unblock(agent.id, fp)
+    assert env.waker.blocked(agent.id) == ()
+    assert not await env.waker.unblock(agent.id, fp)
+    env.clock.advance(minutes=1)
+    await env.fail(agent, fp)
+    assert len(await env.turn()) == 1
+
+
+async def test_a_turn_of_another_reason_gives_one_more_attempt(env: Env) -> None:
+    agent = await env.agent(turns={"fix_attempts": 1, "error_interval_minutes": 0})
+    fp = "limit:wall:event"
+    env.starter.outcome = TurnOutcome(reloaded=True)
+    await env.fail(agent, fp)
+    await env.turn()
+    env.clock.advance(minutes=1)
+    await env.fail(agent, fp)
+    assert env.waker.blocked(agent.id) == (fp,)
+    # A schedule turn that ends with a reload lifts the block.
+    await env.waker.request_decision(agent.id, {"request_id": "r1"})
+    await env.turn()
+    assert env.waker.blocked(agent.id) == ()
+    # The fingerprint comes back after that reload: blocked again at once.
+    env.clock.advance(minutes=1)
+    await env.fail(agent, fp)
+    assert env.waker.blocked(agent.id) == (fp,)
+
+
+async def test_a_turn_without_a_reload_starts_no_attempt(env: Env) -> None:
+    agent = await env.agent(turns={"fix_attempts": 1, "error_interval_minutes": 0})
+    fp = "limit:wall:event"
+    for _ in range(3):
+        await env.fail(agent, fp)
+        assert len(await env.turn()) == 1
+        env.clock.advance(minutes=1)
+    assert env.waker.blocked(agent.id) == ()
+
+
+async def test_a_restart_keeps_the_counts_and_the_blocks(tmp_path: Path) -> None:
+    db = await Database.open(tmp_path / "hagent.db")
+    first = _make_env(db, tmp_path)
+    await first.waker.load()
+    agent = await first.agent(
+        turns={"fix_attempts": 1, "error_interval_minutes": 0, "turns_per_day": 2}
+    )
+    first.starter.outcome = TurnOutcome(reloaded=True)
+    await first.fail(agent, "a")
+    await first.turn()
+    first.clock.advance(minutes=1)
+    await first.fail(agent, "a")
+    await first.waker.request_decision(agent.id, {"request_id": "r1"})
+    first.starter.outcome = TurnOutcome()
+    await first.turn()
+    await first.waker.close()
+    second = _make_env(db, tmp_path)
+    second.clock.now = first.clock.now + timedelta(minutes=1)
+    await second.waker.load()
+    try:
+        assert second.waker.blocked(agent.id) == ("a",)
+        # Two turns in the last 24 h: the limit of all turns holds.
+        await second.waker.request_decision(agent.id, {"request_id": "r2"})
+        assert await second.turn() == []
+    finally:
+        await second.waker.close()
+        await db.close()
+
+
+async def test_a_turn_of_the_last_app_run_counts_as_interrupted(
+    tmp_path: Path,
+) -> None:
+    db = await Database.open(tmp_path / "hagent.db")
+    env = _make_env(db, tmp_path)
+    await env.waker.load()
+    agent = await env.agent()
+    env.starter.gate = asyncio.Event()
+    await env.waker.request_decision(agent.id, {"request_id": "r1"})
+    await env.waker.tick()
+    await asyncio.sleep(0)
+    await env.waker.close()
+    [turn] = await db.run(lambda c: wake_store.list_turns(c, agent.id))
+    assert turn["status"] == "interrupted"
+    await db.close()
+
+
+# ------------------------------------------------------- the other reasons
+
+
+async def test_attention_merges_by_text_under_its_own_limits(env: Env) -> None:
+    """AC9: the same text merges into one entry with a count; attention
+    turns keep 1 h apart and 6 a day."""
+    agent = await env.agent()
+    for n in range(20):
+        await env.waker.attention(
+            agent.id, "the boiler is slow", START.isoformat(), f"i{n}"
+        )
+    await env.waker.attention(agent.id, "a window is open", START.isoformat(), "j")
+    [(_, wake, _)] = await env.turn()
+    slow = wake.attention["the boiler is slow"]
+    assert slow.count == 20
+    assert slow.invocation_ids == [f"i{n}" for n in range(15, 20)]
+    assert wake.attention["a window is open"].count == 1
+    started = 0
+    for _ in range(12):
+        env.clock.advance(minutes=30)
+        await env.waker.attention(agent.id, "again", env.clock.now.isoformat(), None)
+        started += len(await env.turn())
+    # 6 h passed: one turn each hour, and not more than 6 in a day.
+    assert started == 5
+    env.clock.advance(hours=2)
+    assert await env.turn() == []
+
+
+async def test_a_request_decision_starts_a_turn_that_shows_it(env: Env) -> None:
+    """AC10: a decision starts a request_decision turn, merges with the
+    other pending reasons, and counts in the daily limit."""
+    agent = await env.agent(turns={"turns_per_day": 2})
+    decision = {"request_id": "r1", "file": "core.toml", "decision": "approved"}
+    await env.waker.attention(agent.id, "look", START.isoformat(), "i")
+    await env.waker.request_decision(agent.id, decision)
+    [(_, wake, _)] = await env.turn()
+    assert wake.kinds() == ["attention", "request_decision"]
+    assert wake.request_decisions == [decision]
+    env.clock.advance(hours=1)
+    await env.waker.request_decision(agent.id, {"request_id": "r2"})
+    assert len(await env.turn()) == 1
+    env.clock.advance(hours=1)
+    await env.waker.request_decision(agent.id, {"request_id": "r3"})
+    assert await env.turn() == []
+
+
+async def test_a_schedule_comes_24_hours_after_the_last_turn(env: Env) -> None:
+    agent = await env.agent()
+    env.clock.now = datetime.fromisoformat(agent.created_at) + timedelta(hours=23)
+    await env.waker.check_schedules()
+    assert (await env.pending(agent)).empty()
+    env.clock.advance(hours=1, minutes=1)
+    await env.waker.check_schedules()
+    [(_, wake, _)] = await env.turn()
+    assert wake.kinds() == ["schedule"]
+    assert wake.schedule is not None and wake.schedule["every_hours"] == 24
+    # The next one comes 24 h after this turn.
+    env.clock.advance(hours=23)
+    await env.waker.check_schedules()
+    assert (await env.pending(agent)).empty()
+
+
+async def test_the_wake_cron_adds_a_schedule(env: Env) -> None:
+    agent = await env.agent()
+    env.cron[agent.id] = "0 9 * * *"
+    await env.waker.check_schedules()  # the first check only records the time
+    assert (await env.pending(agent)).empty()
+    env.clock.advance(minutes=30)
+    await env.waker.check_schedules()
+    assert (await env.pending(agent)).empty()
+    env.clock.advance(minutes=31)
+    await env.waker.check_schedules()
+    wake = await env.pending(agent)
+    assert wake.schedule == {"at": "2026-11-01T09:00:00+00:00", "cron": "0 9 * * *"}
+
+
+async def test_a_dirty_tree_adds_a_commit_reminder_merged_with_others(
+    env: Env,
+) -> None:
+    """AC6: a tree that stays dirty for the reminder interval adds
+    commit_reminder, and it merges with the other pending reasons."""
+    agent = await env.agent(turns={"commit_reminder_hours": 6})
+    assert env.repos is not None
+    await env.repos.sync(agent.id)
+    tree = env.repos.paths(agent.id).tree
+    await env.waker.check_dirty()
+    assert (await env.pending(agent)).empty()
+    (tree / "knowledge" / "notes.md").write_text("new\n")
+    await env.waker.check_dirty()
+    state = await env.waker.state(agent.id)
+    assert state["dirty_since"] == START.isoformat()
+    assert state["reasons"] == []
+    env.clock.advance(hours=5, minutes=59)
+    await env.waker.check_dirty()
+    assert (await env.pending(agent)).empty()
+    env.clock.advance(minutes=1)
+    await env.waker.check_dirty()
+    await env.fail(agent, "limit:wall:event")
+    [(_, wake, _)] = await env.turn()
+    assert wake.kinds() == ["error", "commit_reminder"]
+    assert wake.commit_reminder is not None
+    assert wake.commit_reminder["files"] == ["?? knowledge/notes.md"]
+    # The next reminder comes one interval after the turn.
+    env.clock.advance(hours=1)
+    await env.waker.check_dirty()
+    assert (await env.pending(agent)).empty()
+    # A clean tree clears the dirty time.
+    (tree / "knowledge" / "notes.md").unlink()
+    await env.waker.check_dirty()
+    assert (await env.waker.state(agent.id))["dirty_since"] is None
+
+
+async def test_no_reminder_while_a_turn_runs(env: Env) -> None:
+    agent = await env.agent(turns={"commit_reminder_hours": 1})
+    assert env.repos is not None
+    await env.repos.sync(agent.id)
+    (env.repos.paths(agent.id).tree / "x.txt").write_text("x\n")
+    env.starter.gate = asyncio.Event()
+    await env.waker.request_decision(agent.id, {"request_id": "r1"})
+    await env.waker.tick()
+    await asyncio.sleep(0)
+    await env.waker.check_dirty()
+    assert (await env.waker.state(agent.id))["dirty_since"] is None
+    env.starter.gate.set()
+    await env.waker.idle()
+
+
+# ------------------------------------------------------- the record path
+
+
+@pytest.fixture
+async def rig_env(tmp_path: Path) -> AsyncIterator[tuple[Rig, Env]]:
+    db = await Database.open(tmp_path / "hagent.db")
+    env = _make_env(db, tmp_path / "w")
+    env.clock.now = datetime.now(UTC)
+    await env.waker.load()
+    rig = await make_rig(tmp_path / "r", db=db, wakes=lambda: env.waker)
+    yield rig, env
+    await env.waker.close()
+    await rig.close()
+    await db.close()
+
+
+async def test_a_burst_of_1000_failures_makes_one_turn_with_both_counts(
+    rig_env: tuple[Rig, Env],
+) -> None:
+    """AC3: 1000 failures with two fingerprints through the record path of
+    the runtime cause one turn, which shows both fingerprints with counts."""
+    rig, env = rig_env
+    agent = await rig.add_agent()
+    rig.handler(
+        agent,
+        """
+def handle(inv):
+    if inv["data"]["n"] % 3:
+        raise ValueError("odd")
+    raise KeyError("even")
+""",
+    )
+    for n in range(1000):
+        outcome = await rig.invoke(agent, f"inv-{n}", data={"n": n})
+        assert not outcome.ok
+    assert env.starter.turns == []
+    env.clock.now = datetime.now(UTC)
+    [(_, wake, _)] = await env.turn()
+    found = counts(wake)
+    assert len(found) == 2
+    assert sorted(found.values()) == [334, 666]
+    for entry in wake.failures.values():
+        assert entry.kind == "error"
+        assert len(entry.invocation_ids) == 5
+        assert entry.case is not None and "Error" in entry.case
+        assert entry.first_at <= entry.last_at
+    # The next tick starts no second turn (the minimum interval).
+    await rig.invoke(agent, "inv-late", data={"n": 1})
+    assert await env.turn() == []
+
+
+async def test_attention_of_many_invocations_merges_into_one_entry(
+    rig_env: tuple[Rig, Env],
+) -> None:
+    """AC9 through the record path of the runtime."""
+    rig, env = rig_env
+    agent = await rig.add_agent()
+    rig.handler(
+        agent,
+        """
+def handle(inv):
+    return {"attention": "the flow sensor is stuck"}
+""",
+    )
+    for n in range(30):
+        assert (await rig.invoke(agent, f"inv-{n}")).ok
+    [(_, wake, _)] = await env.turn()
+    assert wake.kinds() == ["attention"]
+    assert wake.attention["the flow sensor is stuck"].count == 30
+
+
+async def test_a_failed_reload_and_a_restored_file_add_error_reasons(
+    rig_env: tuple[Rig, Env],
+) -> None:
+    rig, env = rig_env
+    agent = await rig.add_agent()
+    rig.handler(agent, "def handle(inv):\n    return {}\n")
+    assert (await rig.invoke(agent, "a")).ok
+    rig.handler(agent, "import not_a_module\n")
+    (rig.tree(agent) / "core.toml").write_text("changed = true\n")
+    assert await rig.runtime.reload(agent.id, "test") == "failed"
+    wake = await env.pending(agent)
+    kinds = {e.source for e in wake.failures.values()}
+    assert kinds == {"protected_file", "reload"}
+    assert "protected_file:core.toml" in wake.failures
+
+
+async def test_an_invalid_agent_toml_adds_an_error_reason(
+    rig_env: tuple[Rig, Env],
+) -> None:
+    from hagent_app.code.declarations import DeclarationSync  # noqa: PLC0415
+
+    rig, env = rig_env
+    sync = DeclarationSync(
+        rig.db,
+        scheduler=lambda: None,
+        outputs=lambda: None,
+        tool_names=lambda _agent: frozenset(),
+    )
+    rig.runtime.parts = type(rig.runtime.parts)(
+        **{
+            name: getattr(rig.runtime.parts, name)
+            for name in rig.runtime.parts.__dataclass_fields__
+        }
+        | {"declarations": lambda: sync}
+    )
+    agent = await rig.add_agent()
+    rig.handler(agent, "def handle(inv):\n    return {}\n")
+    rig.write(agent, "agent.toml", "entry = 3\n")
+    assert (await rig.invoke(agent, "a")).ok
+    wake = await env.pending(agent)
+    assert "agent_toml:invalid" in wake.failures
+    assert wake.failures["agent_toml:invalid"].source == "agent_toml"
+
+
+# ------------------------------------------------------------------ API
+
+
+async def test_the_wake_routes(env: Env) -> None:
+    from aiohttp.test_utils import TestClient, TestServer  # noqa: PLC0415
+    from hagent_app.code.api import CodeApi  # noqa: PLC0415
+    from hagent_app.http import HttpServer  # noqa: PLC0415
+
+    agent = await env.agent(turns={"fix_attempts": 1, "error_interval_minutes": 0})
+    pipeline = await env.agent(kind="pipeline", name="Pipeline")
+    env.starter.outcome = TurnOutcome(reloaded=True)
+    await env.fail(agent, "limit:wall:event")
+    await env.turn()
+    env.clock.advance(minutes=1)
+    await env.fail(agent, "limit:wall:event")
+    await env.fail(agent, "exception:E:agent/a.py:f")
+    ready: dict[str, Any] = {"db": None}
+    http = HttpServer(host="127.0.0.1", port=0)
+    http.add_routes(CodeApi(lambda: ready["db"], lambda: env.waker).routes())
+    path = f"/api/agents/{agent.id}/wakes"
+    async with TestClient(TestServer(http.make_app())) as client:
+        resp = await client.get(path)
+        assert resp.status == 503
+        ready["db"] = env.db
+        resp = await client.get(path)
+        assert resp.status == 200
+        data = await resp.json()
+        assert data["reasons"] == ["error"]
+        assert [f["fingerprint"] for f in data["pending"]["failures"]] == [
+            "exception:E:agent/a.py:f"
+        ]
+        blocked = {f["fingerprint"]: f["blocked_at"] for f in data["fingerprints"]}
+        assert blocked["limit:wall:event"] is not None
+        assert data["turns"][0]["reasons"] == ["error"]
+        assert data["turns"][0]["reloaded"] is True
+        assert (data["running"], data["runner"]) == (False, True)
+        resp = await client.get(f"/api/agents/{pipeline.id}/wakes")
+        assert resp.status == 409
+        resp = await client.get(f"/api/agents/{'0' * 32}/wakes")
+        assert resp.status == 404
+        unblock = f"{path}/unblock"
+        resp = await client.post(unblock, json={"fingerprint": 3})
+        assert resp.status == 400
+        resp = await client.post(unblock, json={"fingerprint": "limit:wall:event"})
+        assert resp.status == 200
+        assert await resp.json() == {
+            "fingerprint": "limit:wall:event",
+            "blocked": False,
+        }
+        resp = await client.post(unblock, json={"fingerprint": "limit:wall:event"})
+        assert resp.status == 404
+        assert (await resp.json())["error"]["code"] == "not_blocked"
+    assert env.waker.blocked(agent.id) == ()

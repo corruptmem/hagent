@@ -3,6 +3,11 @@
 ``GET api/agents/{agent_id}/shadow/writes`` lists the would-be writes of a
 code agent in shadow mode (design-code-first 16, task-66.7), newest first.
 The rows exist only in hagent (``tools/shadow.py``).
+
+``GET api/agents/{agent_id}/wakes`` shows the wake state of a code agent
+(TASK-66.8.1): the pending wake, the fix attempts of each fingerprint and
+the recent turns. ``POST api/agents/{agent_id}/wakes/unblock`` clears the
+block of one fingerprint (design-code-first 12).
 """
 
 from __future__ import annotations
@@ -14,7 +19,7 @@ from typing import TYPE_CHECKING
 from aiohttp import web
 
 from hagent_app.agents.store import find_agent
-from hagent_app.http.errors import ApiError
+from hagent_app.http.errors import ApiError, read_json
 from hagent_app.tools.shadow import (
     DEFAULT_LIST,
     KINDS,
@@ -24,11 +29,15 @@ from hagent_app.tools.shadow import (
 )
 
 if TYPE_CHECKING:
+    from hagent_app.code.waker import Waker
     from hagent_app.storage import Database
 
 _ID = "{agent_id:[a-f0-9]{32}}"
 SHADOW_WRITES = f"/api/agents/{_ID}/shadow/writes"
+WAKES = f"/api/agents/{_ID}/wakes"
+UNBLOCK = f"/api/agents/{_ID}/wakes/unblock"
 _MAX_TEXT = 64
+_MAX_FINGERPRINT = 1000
 
 
 def _time(request: web.Request, name: str) -> str | None:
@@ -81,12 +90,58 @@ def shadow_query(request: web.Request, agent_id: str) -> ShadowQuery:
 class CodeApi:
     """The routes. ``db`` gives the database after the app start."""
 
-    def __init__(self, db: Callable[[], Database | None]) -> None:
+    def __init__(
+        self,
+        db: Callable[[], Database | None],
+        waker: Callable[[], Waker | None] = lambda: None,
+    ) -> None:
         self._db = db
+        self._waker = waker
 
     def routes(self) -> list[web.RouteDef]:
         """The management routes."""
-        return [web.get(SHADOW_WRITES, self.shadow_writes)]
+        return [
+            web.get(SHADOW_WRITES, self.shadow_writes),
+            web.get(WAKES, self.wakes),
+            web.post(UNBLOCK, self.unblock),
+        ]
+
+    async def _code_agent(self, request: web.Request) -> str:
+        db = self._database()
+        agent_id = request.match_info["agent_id"]
+        found = await db.run(lambda c: find_agent(c, agent_id))
+        if found is None:
+            raise ApiError(404, "agent_not_found", f"no agent with ID {agent_id!r}")
+        if found.definition.kind != "code":
+            raise ApiError(409, "not_code_agent", "the agent is not a code agent")
+        return agent_id
+
+    def _wake_service(self) -> Waker:
+        waker = self._waker()
+        if waker is None:
+            raise ApiError(503, "not_ready", "the app is starting")
+        return waker
+
+    async def wakes(self, request: web.Request) -> web.Response:
+        """The wake state of one code agent."""
+        agent_id = await self._code_agent(request)
+        data = await self._wake_service().state(agent_id)
+        return web.json_response(data)
+
+    async def unblock(self, request: web.Request) -> web.Response:
+        """Clear the block of one fingerprint."""
+        agent_id = await self._code_agent(request)
+        body = await read_json(request)
+        fingerprint = body.get("fingerprint") if isinstance(body, dict) else None
+        if (
+            not isinstance(fingerprint, str)
+            or not fingerprint
+            or len(fingerprint) > _MAX_FINGERPRINT
+        ):
+            raise ApiError(400, "invalid_body", "fingerprint must be a text")
+        if not await self._wake_service().unblock(agent_id, fingerprint):
+            raise ApiError(404, "not_blocked", "the fingerprint is not blocked")
+        return web.json_response({"fingerprint": fingerprint, "blocked": False})
 
     def _database(self) -> Database:
         db = self._db()

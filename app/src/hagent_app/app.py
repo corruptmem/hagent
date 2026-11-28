@@ -285,7 +285,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         state = await providers.meter.budget_state(agent_id)
         return state.spent_usd, state.remaining_usd
 
-    link = LinkComponent(http.events, router, cost=agent_cost, outputs=outputs)
+    link = LinkComponent(
+        http.events, router, cost=agent_cost, outputs=outputs, blocked=code.blocked
+    )
     http.add_routes(link.routes())
 
     def inspect_secrets() -> list[str]:

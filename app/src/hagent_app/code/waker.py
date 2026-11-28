@@ -1,0 +1,665 @@
+"""The wake service of code agents (design-code-first 11.1, 12 and 13).
+
+The service collects the wake reasons of each code agent and starts a
+conversation turn only for them:
+
+- **Intake.** The runtime reports each invocation record (``record``), each
+  reload point that did not start (``failure``), each invalid
+  ``agent.toml`` and each restored protected file. The change requests
+  report each decision (``request_decision``, TASK-66.9), and the chat each
+  message (``chat``). No invocation starts a turn: an intake only merges a
+  reason into the pending wake of the agent (``wakes.Wake``). A turn
+  starts at the next ``tick``, so a burst of failures merges into one turn.
+  Only a chat message starts a turn at once: a person waits.
+- **Timers.** ``tick`` checks the pending wakes against the rate limits.
+  ``check_schedules`` adds the ``schedule`` reason for the ``[wake]`` cron
+  of ``agent.toml``, or 24 hours after the last turn. ``check_dirty`` adds
+  the ``commit_reminder`` reason for a tree that stays dirty for the
+  reminder interval.
+- **Turns.** A turn goes to the bound ``TurnStarter``. One turn runs at a
+  time for each agent. Reasons that arrive during a turn merge into the
+  next one. With no starter bound, the wakes stay pending, and nothing
+  counts against the limits.
+- **Fix attempts.** A turn that handled a fingerprint and ended with a
+  reload starts a fix attempt. The same fingerprint from an invocation
+  after the end of the turn fails the attempt. After ``fix_attempts``
+  failed attempts, the fingerprint is **blocked**: its failures add no
+  reason, the status of the agent in HA is ``error``, and the integration
+  raises an HA repair issue. The operator clears the block
+  (``unblock``). A later turn of another reason that ends with a reload
+  gives each blocked fingerprint one more attempt.
+
+With the setting ``code_agents`` off, each intake and each timer does
+nothing, and ``blocked`` returns nothing.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta, tzinfo
+from typing import TYPE_CHECKING, Any, Protocol
+
+from hagent_app import json_text
+from hagent_app.agents.service import AgentReader
+from hagent_app.code import wake_store
+from hagent_app.code.wake_store import FingerprintRow
+from hagent_app.code.wakes import DAY, Failure, Wake, admit
+from hagent_app.scheduler.cron import cron_trigger
+from hagent_app.storage.database import transaction
+
+if TYPE_CHECKING:
+    import sqlite3
+
+    from hagent_app.agents.definition import TurnLimits
+    from hagent_app.agents.models import Agent
+    from hagent_app.code.records import CodeRecord
+    from hagent_app.http.events import ChangeEvents
+    from hagent_app.repos.service import RepoService
+    from hagent_app.storage import Database
+
+_LOG = logging.getLogger(__name__)
+
+TICK_SECONDS = 30.0
+SCHEDULE_CHECK_SECONDS = 60.0
+DIRTY_CHECK_SECONDS = 15 * 60.0
+# With no [wake] schedule, a turn starts this long after the last turn.
+DEFAULT_WAKE = timedelta(hours=24)
+# The most changed paths that a commit reminder shows.
+MAX_REMINDER_FILES = 50
+# The change event topic of the wake state of an agent.
+TOPIC = "code_wakes"
+
+# Fingerprints of failures on the side of the app, not of the agent code.
+# A conversation turn cannot fix them, so they add no wake reason.
+APP_SIDE = frozenset(
+    {
+        "start:off",
+        "start:sandbox_unavailable",
+        "start:repository",
+        "start:environment_missing",
+        "start:max_workers",
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class TurnOutcome:
+    """The end of a turn.
+
+    ``ok`` False: the turn failed (``error`` says why). ``reloaded`` True:
+    the turn ended with a reload point, so each fingerprint that it handled
+    starts a fix attempt.
+    """
+
+    ok: bool = True
+    reloaded: bool = False
+    error: str | None = None
+
+
+class TurnStarter(Protocol):
+    """Runs one conversation turn (TASK-66.8.2 binds the runner)."""
+
+    async def __call__(self, agent: Agent, wake: Wake, turn_id: int) -> TurnOutcome:
+        """Run the turn of ``wake`` and return its outcome."""
+        ...
+
+
+@dataclass(slots=True)
+class WakeParts:
+    """The parts of the app that the service uses.
+
+    - ``enabled``: the setting ``code_agents``.
+    - ``repos``: the repository service, for the dirty check.
+    - ``wake_cron``: the ``[wake]`` cron of the last valid ``agent.toml``
+      of an agent, or ``None``.
+    - ``now``: the clock (tests set it).
+    """
+
+    db: Database
+    enabled: Callable[[], bool]
+    repos: Callable[[], RepoService | None] = lambda: None
+    wake_cron: Callable[[str], Awaitable[str | None]] | None = None
+    time_zone: Callable[[], tzinfo] = lambda: UTC
+    events: ChangeEvents | None = None
+    now: Callable[[], datetime] = lambda: datetime.now(UTC)
+
+
+@dataclass(slots=True)
+class _Intake:
+    """The result of one intake: whether the block state changed."""
+
+    blocked: bool = False
+
+
+@dataclass(slots=True)
+class _Started:
+    turn_id: int
+    wake: Wake
+
+
+@dataclass(slots=True)
+class _State:
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    task: asyncio.Task[None] | None = None
+
+
+def failure_of(record: CodeRecord) -> Failure | None:
+    """The wake failure of an invocation record, or ``None``.
+
+    A cancelled invocation and a failure of the app side give none.
+    """
+    fingerprint = record.fingerprint
+    if fingerprint is None or fingerprint in APP_SIDE:
+        return None
+    if record.failure == "cancelled":
+        return None
+    if record.status == "invalid":
+        result = None
+        if record.result is not None:
+            result = json_text.dumps(record.result, ensure_ascii=False)
+        return Failure(
+            fingerprint=fingerprint,
+            kind="invalid_result",
+            at=record.started_at,
+            invocation_id=record.invocation_id,
+            commit=record.commit_sha,
+            dirty=record.dirty,
+            validation_errors=record.validation_errors,
+            result=result,
+        )
+    if record.failure not in {"exception", "limit", "start", "outputs"}:
+        return None
+    return Failure(
+        fingerprint=fingerprint,
+        kind="error",
+        at=record.started_at,
+        invocation_id=record.invocation_id,
+        commit=record.commit_sha,
+        dirty=record.dirty,
+        case=record.error,
+    )
+
+
+class Waker:
+    """The wake reasons and the turns of all code agents."""
+
+    def __init__(self, parts: WakeParts) -> None:
+        self.parts = parts
+        self.starter: TurnStarter | None = None
+        self._reader = AgentReader(parts.db)
+        self._states: dict[str, _State] = {}
+        self._blocked: dict[str, tuple[str, ...]] = {}
+        self._tasks: set[asyncio.Task[Any]] = set()
+
+    # ------------------------------------------------------------ state
+
+    def enabled(self) -> bool:
+        """True when the setting ``code_agents`` is on."""
+        return self.parts.enabled()
+
+    def _state(self, agent_id: str) -> _State:
+        state = self._states.get(agent_id)
+        if state is None:
+            state = self._states[agent_id] = _State()
+        return state
+
+    def running(self, agent_id: str) -> bool:
+        """True while a turn of the agent runs."""
+        state = self._states.get(agent_id)
+        return state is not None and state.task is not None and not state.task.done()
+
+    def _iso(self) -> str:
+        return self.parts.now().isoformat()
+
+    async def load(self) -> None:
+        """Read the blocks, and mark each turn of the last app run that did
+        not end as ``interrupted``."""
+
+        def read(conn: sqlite3.Connection) -> tuple[int, dict[str, list[str]]]:
+            return (
+                wake_store.interrupt_running(conn, self._iso()),
+                wake_store.blocked_agents(conn),
+            )
+
+        interrupted, blocked = await self.parts.db.run(read)
+        if interrupted:
+            _LOG.warning(
+                "%d conversation turns of code agents did not end", interrupted
+            )
+        self._blocked = {a: tuple(f) for a, f in blocked.items()}
+
+    def blocked(self, agent_id: str) -> tuple[str, ...]:
+        """The blocked fingerprints of an agent. None with the flag off."""
+        if not self.enabled():
+            return ()
+        return self._blocked.get(agent_id, ())
+
+    def _publish(self, agent_id: str, action: str) -> None:
+        if self.parts.events is not None:
+            self.parts.events.publish(TOPIC, action, agent_id)
+
+    async def _limits(self, agent_id: str) -> tuple[Agent, TurnLimits] | None:
+        agent = await self._reader.get(agent_id)
+        if agent is None or agent.definition.kind != "code":
+            return None
+        return agent, agent.definition.turns
+
+    # ----------------------------------------------------------- intake
+
+    async def record(self, record: CodeRecord) -> None:
+        """Merge the wake reasons of one invocation record: its failure and
+        its attention request."""
+        if not self.enabled():
+            return
+        failure = failure_of(record)
+        if failure is not None:
+            await self.failure(record.agent_id, failure)
+        if record.attention:
+            await self.attention(
+                record.agent_id,
+                record.attention,
+                record.started_at,
+                record.invocation_id,
+            )
+
+    async def failure(self, agent_id: str, failure: Failure) -> None:
+        """Merge one failure by its fingerprint, under the fix-attempt rule."""
+        if not self.enabled() or failure.fingerprint in APP_SIDE:
+            return
+        found = await self._limits(agent_id)
+        if found is None:
+            return
+        _agent, limits = found
+        now = self._iso()
+
+        def merge(conn: sqlite3.Connection) -> _Intake:
+            with transaction(conn):
+                row = wake_store.load(conn, agent_id)
+                fp = wake_store.get_fingerprint(conn, agent_id, failure.fingerprint)
+                if fp is None:
+                    fp = FingerprintRow(
+                        agent_id, failure.fingerprint, last_at=failure.at
+                    )
+                fp.last_at = max(fp.last_at, failure.at)
+                intake = _Intake()
+                if fp.blocked_at is not None:
+                    fp.blocked_count += 1
+                    wake_store.put_fingerprint(conn, fp)
+                    return intake
+                if fp.attempt_at is not None and failure.at >= fp.attempt_at:
+                    fp.failed_attempts += 1
+                    fp.attempt_at = None
+                    if fp.failed_attempts >= limits.fix_attempts:
+                        fp.blocked_at = now
+                        fp.blocked_count = 1
+                        row.wake.drop_fingerprint(failure.fingerprint)
+                        intake.blocked = True
+                wake_store.put_fingerprint(conn, fp)
+                if not intake.blocked:
+                    row.wake.add_failure(failure)
+                wake_store.save(conn, agent_id, row, now)
+                return intake
+
+        async with self._state(agent_id).lock:
+            intake = await self.parts.db.run(merge)
+        if intake.blocked:
+            _LOG.warning(
+                "code agent %s: the last fix attempt for %s failed; no more error "
+                "turns for it until the operator clears the block",
+                agent_id,
+                failure.fingerprint,
+            )
+            await self._reload_blocked(agent_id)
+            self._publish(agent_id, "blocked")
+
+    async def attention(
+        self, agent_id: str, text: str, at: str, invocation_id: str | None
+    ) -> None:
+        """Merge one attention request by its text."""
+        await self._merge(
+            agent_id, lambda wake: wake.add_attention(text, at, invocation_id)
+        )
+
+    async def request_decision(
+        self, agent_id: str, decision: Mapping[str, Any]
+    ) -> None:
+        """Merge one decision of a change request (design-code-first 7.3)."""
+        await self._merge(
+            agent_id, lambda wake: wake.add_request_decision(dict(decision))
+        )
+
+    async def chat(self, agent_id: str, message: Mapping[str, Any]) -> None:
+        """Merge one chat message of the user. A person waits, so a turn
+        starts at once when none runs."""
+        if await self._merge(agent_id, lambda wake: wake.add_chat(dict(message))):
+            self._kick(agent_id)
+
+    async def _merge(self, agent_id: str, change: Callable[[Wake], None]) -> bool:
+        if not self.enabled() or await self._limits(agent_id) is None:
+            return False
+        now = self._iso()
+
+        def merge(conn: sqlite3.Connection) -> None:
+            with transaction(conn):
+                row = wake_store.load(conn, agent_id)
+                change(row.wake)
+                wake_store.save(conn, agent_id, row, now)
+
+        async with self._state(agent_id).lock:
+            await self.parts.db.run(merge)
+        return True
+
+    # ------------------------------------------------------------ turns
+
+    def _kick(self, agent_id: str) -> None:
+        if self.starter is None or self.running(agent_id):
+            return
+        self._spawn(self.maybe_start(agent_id))
+
+    def _spawn(self, coro: Awaitable[Any]) -> None:
+        task = asyncio.ensure_future(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def idle(self) -> None:
+        """Wait until no turn and no background step runs. For tests."""
+        while self._tasks or any(
+            s.task is not None and not s.task.done() for s in self._states.values()
+        ):
+            pending = [*self._tasks]
+            pending += [s.task for s in self._states.values() if s.task is not None]
+            await asyncio.gather(*pending, return_exceptions=True)
+            await asyncio.sleep(0)
+
+    async def maybe_start(self, agent_id: str) -> bool:
+        """Start a turn for the pending wake of an agent if the limits allow
+        it. Return True if a turn started."""
+        starter = self.starter
+        if starter is None or not self.enabled() or self.running(agent_id):
+            return False
+        found = await self._limits(agent_id)
+        if found is None:
+            return False
+        agent, limits = found
+        if not agent.enabled:
+            return False
+        now = self.parts.now()
+
+        def take(conn: sqlite3.Connection) -> _Started | None:
+            with transaction(conn):
+                row = wake_store.load(conn, agent_id)
+                if row.wake.empty():
+                    return None
+                turns = wake_store.recent_turns(conn, agent_id, now - DAY)
+                admission = admit(row.wake, limits, turns, now)
+                if not admission.start:
+                    return None
+                turn, rest = row.wake.split(
+                    errors=admission.errors, attention=admission.attention
+                )
+                row.wake = rest
+                wake_store.save(conn, agent_id, row, now.isoformat())
+                turn_id = wake_store.start_turn(conn, agent_id, now.isoformat(), turn)
+                return _Started(turn_id, turn)
+
+        state = self._state(agent_id)
+        async with state.lock:
+            if self.running(agent_id):
+                return False
+            started = await self.parts.db.run(take)
+            if started is None:
+                return False
+            state.task = asyncio.ensure_future(self._run(agent, starter, started))
+        self._publish(agent_id, "turn_started")
+        return True
+
+    async def _run(self, agent: Agent, starter: TurnStarter, started: _Started) -> None:
+        try:
+            outcome = await starter(agent, started.wake, started.turn_id)
+        except asyncio.CancelledError:
+            ended = self._iso()
+            await asyncio.shield(
+                self.parts.db.run(
+                    lambda c: wake_store.end_turn(
+                        c, started.turn_id, ended, "interrupted", reloaded=False
+                    )
+                )
+            )
+            raise
+        except Exception as err:
+            _LOG.exception("code agent %s: the conversation turn failed", agent.id)
+            outcome = TurnOutcome(ok=False, error=f"{type(err).__name__}: {err}"[:2000])
+        try:
+            await self._end(agent, started, outcome)
+        except Exception:
+            _LOG.exception("code agent %s: cannot store the end of the turn", agent.id)
+        self._publish(agent.id, "turn_ended")
+        # Reasons that arrived during the turn wait for the next one.
+        self._spawn(self._after(agent.id))
+
+    async def _after(self, agent_id: str) -> None:
+        state = self._state(agent_id)
+        task = state.task
+        if task is not None:
+            with contextlib.suppress(BaseException):
+                await asyncio.shield(task)
+        await self.maybe_start(agent_id)
+
+    async def _end(self, agent: Agent, started: _Started, outcome: TurnOutcome) -> None:
+        ended = self._iso()
+        limits = agent.definition.turns
+        wake = started.wake
+
+        def end(conn: sqlite3.Connection) -> bool:
+            unblocked = False
+            with transaction(conn):
+                wake_store.end_turn(
+                    conn,
+                    started.turn_id,
+                    ended,
+                    "ok" if outcome.ok else "failed",
+                    reloaded=outcome.reloaded,
+                    error=outcome.error,
+                )
+                if outcome.reloaded:
+                    for fingerprint in wake.failures:
+                        fp = wake_store.get_fingerprint(conn, agent.id, fingerprint)
+                        if fp is not None and fp.blocked_at is None:
+                            fp.attempt_at = ended
+                            wake_store.put_fingerprint(conn, fp)
+                    if not wake.failures:
+                        # A turn of another reason may fix a blocked
+                        # fingerprint: it gets one more attempt.
+                        for fp in wake_store.fingerprints(
+                            conn, agent.id, blocked_only=True
+                        ):
+                            fp.blocked_at = None
+                            fp.blocked_count = 0
+                            fp.failed_attempts = limits.fix_attempts - 1
+                            fp.attempt_at = ended
+                            wake_store.put_fingerprint(conn, fp)
+                            unblocked = True
+                if wake.commit_reminder is not None:
+                    row = wake_store.load(conn, agent.id)
+                    if row.dirty_since is not None:
+                        # The next reminder comes one interval after this turn.
+                        row.dirty_since = ended
+                        wake_store.save(conn, agent.id, row, ended)
+            return unblocked
+
+        async with self._state(agent.id).lock:
+            unblocked = await self.parts.db.run(end)
+        if unblocked:
+            await self._reload_blocked(agent.id)
+            self._publish(agent.id, "unblocked")
+
+    # ------------------------------------------------------------ blocks
+
+    async def _reload_blocked(self, agent_id: str) -> None:
+        rows = await self.parts.db.run(
+            lambda c: wake_store.fingerprints(c, agent_id, blocked_only=True)
+        )
+        names = tuple(r.fingerprint for r in rows)
+        if names:
+            self._blocked[agent_id] = names
+        else:
+            self._blocked.pop(agent_id, None)
+
+    async def unblock(self, agent_id: str, fingerprint: str) -> bool:
+        """Clear the block of a fingerprint (the operator). Return True if it
+        was blocked."""
+        async with self._state(agent_id).lock:
+            done = await self.parts.db.run(
+                lambda c: wake_store.unblock(c, agent_id, fingerprint)
+            )
+        if done:
+            await self._reload_blocked(agent_id)
+            self._publish(agent_id, "unblocked")
+            _LOG.info("code agent %s: the block of %s is clear", agent_id, fingerprint)
+        return done
+
+    async def state(self, agent_id: str) -> dict[str, Any]:
+        """The wake state of an agent for the management API."""
+
+        def read(conn: sqlite3.Connection) -> dict[str, Any]:
+            row = wake_store.load(conn, agent_id)
+            return {
+                "pending": row.wake.to_data(),
+                "reasons": row.wake.kinds(),
+                "dirty_since": row.dirty_since,
+                "fingerprints": [
+                    f.to_data() for f in wake_store.fingerprints(conn, agent_id)
+                ],
+                "turns": wake_store.list_turns(conn, agent_id),
+            }
+
+        data = await self.parts.db.run(read)
+        data["running"] = self.running(agent_id)
+        data["runner"] = self.starter is not None
+        return data
+
+    # ------------------------------------------------------------ timers
+
+    async def _code_agents(self) -> list[Agent]:
+        return [
+            a
+            for a in await self._reader.list_agents()
+            if a.definition.kind == "code" and a.enabled
+        ]
+
+    async def tick(self) -> None:
+        """Try to start a turn for each pending wake."""
+        if not self.enabled() or self.starter is None:
+            return
+        agents = await self.parts.db.run(wake_store.pending_agents)
+        for agent_id in agents:
+            await self.maybe_start(agent_id)
+
+    async def check_schedules(self) -> None:
+        """Add the ``schedule`` reason for each due wake schedule."""
+        if not self.enabled():
+            return
+        for agent in await self._code_agents():
+            try:
+                await self._check_schedule(agent)
+            except Exception:
+                _LOG.exception(
+                    "code agent %s: the wake schedule check failed", agent.id
+                )
+
+    async def _check_schedule(self, agent: Agent) -> None:
+        cron = None
+        if self.parts.wake_cron is not None:
+            cron = await self.parts.wake_cron(agent.id)
+        now = self.parts.now()
+        last_turn = await self.parts.db.run(
+            lambda c: wake_store.last_turn_at(c, agent.id)
+        )
+        zone = self.parts.time_zone()
+
+        def check(conn: sqlite3.Connection) -> None:
+            with transaction(conn):
+                row = wake_store.load(conn, agent.id)
+                checked = row.schedule_checked_at
+                row.schedule_checked_at = now.isoformat()
+                due: dict[str, Any] | None = None
+                if cron is not None:
+                    if checked is not None:
+                        fire = cron_trigger(cron, zone).get_next_fire_time(
+                            None, datetime.fromisoformat(checked) + timedelta(seconds=1)
+                        )
+                        if fire is not None and fire <= now:
+                            due = {"at": fire.astimezone(UTC).isoformat(), "cron": cron}
+                else:
+                    base = datetime.fromisoformat(last_turn or agent.created_at)
+                    if now - base >= DEFAULT_WAKE:
+                        due = {
+                            "at": (base + DEFAULT_WAKE).isoformat(),
+                            "every_hours": int(DEFAULT_WAKE.total_seconds() // 3600),
+                        }
+                if due is not None:
+                    row.wake.add_schedule(due)
+                wake_store.save(conn, agent.id, row, now.isoformat())
+
+        async with self._state(agent.id).lock:
+            await self.parts.db.run(check)
+
+    async def check_dirty(self) -> None:
+        """Add the ``commit_reminder`` reason for each tree that stays dirty
+        for the reminder interval (design-code-first 13)."""
+        repos = self.parts.repos()
+        if not self.enabled() or repos is None:
+            return
+        for agent in await self._code_agents():
+            if self.running(agent.id):
+                continue
+            try:
+                await self._check_dirty(agent, repos)
+            except Exception:
+                _LOG.exception("code agent %s: the dirty check failed", agent.id)
+
+    async def _check_dirty(self, agent: Agent, repos: RepoService) -> None:
+        if not repos.paths(agent.id).git_dir.exists():
+            return
+        changes = await repos.git(agent.id).changes()
+        now = self.parts.now()
+        interval = timedelta(hours=agent.definition.turns.commit_reminder_hours)
+
+        def check(conn: sqlite3.Connection) -> None:
+            with transaction(conn):
+                row = wake_store.load(conn, agent.id)
+                if not changes:
+                    if row.dirty_since is not None:
+                        row.dirty_since = None
+                        row.wake.commit_reminder = None
+                        wake_store.save(conn, agent.id, row, now.isoformat())
+                    return
+                if row.dirty_since is None:
+                    row.dirty_since = now.isoformat()
+                if now - datetime.fromisoformat(row.dirty_since) >= interval:
+                    row.wake.add_commit_reminder(
+                        {
+                            "dirty_since": row.dirty_since,
+                            "count": len(changes),
+                            "files": [
+                                f"{status} {path}"
+                                for status, path in changes[:MAX_REMINDER_FILES]
+                            ],
+                        }
+                    )
+                wake_store.save(conn, agent.id, row, now.isoformat())
+
+        async with self._state(agent.id).lock:
+            await self.parts.db.run(check)
+
+    async def close(self) -> None:
+        """Cancel each turn and each background step."""
+        tasks = [*self._tasks]
+        tasks += [s.task for s in self._states.values() if s.task is not None]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)

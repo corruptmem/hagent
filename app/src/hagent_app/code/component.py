@@ -21,6 +21,11 @@ invocation of a code agent as before (``code_runtime_missing``). With it on:
 - At each worker start, the runtime checks ``agent.toml`` of the new run
   tree and syncs its declarations into the scheduler and the managed
   outputs (``code/declarations.py``).
+- The wake service (``code/waker.py``) collects the wake reasons of each
+  agent. Three timers drive it: the pending wakes against the rate limits,
+  the ``[wake]`` schedules, and the commit reminders. The conversation
+  runner binds to ``waker.starter``. With the flag off, each timer does
+  nothing.
 """
 
 from __future__ import annotations
@@ -40,6 +45,13 @@ from hagent_app.agents.service import AgentReader
 from hagent_app.code.api import CodeApi
 from hagent_app.code.runtime import CodeOutcome, CodeRuntime, RuntimeParts, quota_of
 from hagent_app.code.runtree import remove_others
+from hagent_app.code.waker import (
+    DIRTY_CHECK_SECONDS,
+    SCHEDULE_CHECK_SECONDS,
+    TICK_SECONDS,
+    WakeParts,
+    Waker,
+)
 from hagent_app.outputs.store import new_context_id
 from hagent_app.sandbox.service import SandboxUids
 from hagent_app.settings.model import (
@@ -90,6 +102,11 @@ class CodeComponent:
         tools: ToolsComponent | None = None,
         idle_check_seconds: float = IDLE_CHECK_SECONDS,
         running_poll_seconds: float = RUNNING_POLL_SECONDS,
+        wake_seconds: tuple[float, float, float] = (
+            TICK_SECONDS,
+            SCHEDULE_CHECK_SECONDS,
+            DIRTY_CHECK_SECONDS,
+        ),
     ) -> None:
         self._events = events
         self._code_agents = code_agents
@@ -105,6 +122,8 @@ class CodeComponent:
         self._idle_check_seconds = idle_check_seconds
         self._running_poll_seconds = running_poll_seconds
         self._runtime: CodeRuntime | None = None
+        self._waker: Waker | None = None
+        self._wake_seconds = wake_seconds
         self._unsubscribe: Callable[[], None] | None = None
         self._tasks: set[asyncio.Task[Any]] = set()
         self._time_zone: tzinfo = UTC
@@ -115,12 +134,25 @@ class CodeComponent:
 
     def routes(self) -> list[web.RouteDef]:
         """The management routes of code agents (``code/api.py``)."""
-        return CodeApi(lambda: None if self._ctx is None else self._ctx.db).routes()
+        return CodeApi(
+            lambda: None if self._ctx is None else self._ctx.db, lambda: self._waker
+        ).routes()
 
     @property
     def runtime(self) -> CodeRuntime | None:
         """The running runtime, or ``None`` before start."""
         return self._runtime
+
+    @property
+    def waker(self) -> Waker | None:
+        """The wake service, or ``None`` before start."""
+        return self._waker
+
+    async def blocked(self, agent_id: str) -> tuple[str, ...]:
+        """The blocked fingerprints of an agent, for the link. None with the
+        flag off or before start."""
+        waker = self._waker
+        return () if waker is None else waker.blocked(agent_id)
 
     # ------------------------------------------------------------ router
 
@@ -205,6 +237,7 @@ class CodeComponent:
 
         return RuntimeParts(
             db=ctx.db,
+            wakes=lambda: self._waker,
             executor=executor,
             declarations=lambda: declarations,
             runtime=sandbox_runtime,
@@ -227,6 +260,7 @@ class CodeComponent:
     async def start(self, ctx: AppContext) -> None:
         """Build the runtime, listen for changes and start the timers."""
         self._ctx = ctx
+        self._waker = await self._make_waker(ctx)
         runtime = CodeRuntime(self._parts(ctx))
         self._runtime = runtime
         service = self._envs.service if self._envs is not None else None
@@ -238,6 +272,39 @@ class CodeComponent:
         await self._clear_run_folders(ctx)
         self._track(self._idle_loop())
         self._track(self._after_connect(ctx))
+        waker = self._waker
+        tick, schedule, dirty = self._wake_seconds
+        self._track(self._every(tick, waker.tick, "the wake check"))
+        self._track(self._every(schedule, waker.check_schedules, "the wake schedules"))
+        self._track(self._every(dirty, waker.check_dirty, "the commit reminders"))
+
+    async def _make_waker(self, ctx: AppContext) -> Waker:
+        from hagent_app.code.declarations import get_last_valid  # noqa: PLC0415
+
+        async def wake_cron(agent_id: str) -> str | None:
+            found = await ctx.db.run(lambda c: get_last_valid(c, agent_id))
+            return None if found is None else found.wake_cron
+
+        waker = Waker(
+            WakeParts(
+                db=ctx.db,
+                enabled=self._code_agents,
+                repos=lambda: self._repos.service if self._repos is not None else None,
+                wake_cron=wake_cron,
+                time_zone=lambda: self._time_zone,
+                events=self._events,
+            )
+        )
+        await waker.load()
+        return waker
+
+    async def _every(self, seconds: float, step: Callable[[], Any], what: str) -> None:
+        while True:
+            await asyncio.sleep(seconds)
+            try:
+                await step()
+            except Exception:
+                _LOG.exception("%s of code agents failed", what)
 
     async def stop(self) -> None:
         """Stop listening, stop the timers and stop each worker."""
@@ -251,16 +318,21 @@ class CodeComponent:
         for task in list(self._tasks):
             task.cancel()
         await asyncio.gather(*list(self._tasks), return_exceptions=True)
+        if self._waker is not None:
+            await self._waker.close()
         if self._runtime is not None:
             await self._runtime.close()
         self._runtime = None
+        self._waker = None
         self._ctx = None
 
     async def idle(self) -> None:
-        """Wait until no reload runs. For tests."""
+        """Wait until no reload and no turn runs. For tests."""
         runtime = self._runtime
         if runtime is not None:
             await runtime.idle()
+        if self._waker is not None:
+            await self._waker.idle()
 
     def _track(self, coro: Any) -> None:
         task = asyncio.get_running_loop().create_task(coro)

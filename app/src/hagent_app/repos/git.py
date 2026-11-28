@@ -512,3 +512,22 @@ class Git:
         """True if the tree holds changes that no commit holds."""
         out = await self.run("status", "--porcelain=v1", "-z", "--untracked-files=all")
         return bool(out)
+
+    async def changes(self) -> list[tuple[str, str]]:
+        """The changes that no commit holds: the two status letters and the
+        path of each changed file (``git status --porcelain``)."""
+        out = await self.run("status", "--porcelain=v1", "-z", "--untracked-files=all")
+        items = out.decode("utf-8", errors="replace").split("\0")
+        found: list[tuple[str, str]] = []
+        index = 0
+        while index < len(items):
+            item = items[index]
+            index += 1
+            if len(item) < 4:  # noqa: PLR2004 - two letters, a space, a path
+                continue
+            status = item[:2]
+            found.append((status, item[3:]))
+            if status[0] in {"R", "C"}:
+                # A rename or a copy: the next item is the old path.
+                index += 1
+        return found

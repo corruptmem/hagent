@@ -214,3 +214,57 @@ async def test_workers_wait_for_the_end_of_the_ha_boot(
         await wait_until(lambda: calls == ["prestart"])
     finally:
         await code.stop()
+
+
+async def test_the_wake_timers_start_turns_only_with_the_flag_on(
+    tmp_path: Path, db: Database
+) -> None:
+    """TASK-66.8.1: the component drives the wake service with its timers.
+    With the flag off, a failure adds no reason and no turn starts."""
+    import json  # noqa: PLC0415
+
+    from hagent_app.agents import store  # noqa: PLC0415
+    from hagent_app.code.waker import TurnOutcome  # noqa: PLC0415
+    from hagent_app.code.wakes import Failure  # noqa: PLC0415
+    from helpers.code import CODE_DEFINITION  # noqa: PLC0415
+
+    flag = [False]
+    envs = FakeEnvs(FakeEnvService(EnvBuilder(tmp_path / "envs", tmp_path / "cache")))
+    code = CodeComponent(
+        None,
+        code_agents=lambda: flag[0],
+        max_workers=lambda: 4,
+        sandbox_limits=dict,
+        workspace_quota_mb=lambda: None,
+        workspace_max_entries=lambda: None,
+        envs=envs,  # type: ignore[arg-type]
+        idle_check_seconds=3600,
+        running_poll_seconds=0.01,
+        wake_seconds=(0.01, 3600, 3600),
+    )
+    agent = await db.run(
+        lambda c: store.create_agent(
+            c, store.parse_definition(json.dumps(CODE_DEFINITION))
+        )
+    )
+    await code.start(FakeCtx(db, FakeHA()))  # type: ignore[arg-type]
+    turns: list[str] = []
+
+    async def starter(agent: Any, wake: Any, turn_id: int) -> TurnOutcome:
+        turns.append(agent.id)
+        return TurnOutcome()
+
+    try:
+        waker = code.waker
+        assert waker is not None
+        waker.starter = starter
+        failure = Failure("limit:wall:event", "error", "2026-11-01T08:00:00+00:00")
+        await waker.failure(agent.id, failure)
+        await asyncio.sleep(0.05)
+        assert turns == []
+        assert await code.blocked(agent.id) == ()
+        flag[0] = True
+        await waker.failure(agent.id, failure)
+        await wait_until(lambda: turns == [agent.id])
+    finally:
+        await code.stop()

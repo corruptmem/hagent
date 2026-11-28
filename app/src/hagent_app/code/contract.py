@@ -301,6 +301,9 @@ def _size(value: Any) -> int:
 
 # ------------------------------------------------------------ fingerprints
 
+# The fingerprint of an agent.toml that is not valid.
+AGENT_TOML_FINGERPRINT = "agent_toml:invalid"
+
 
 def deepest_code_frame(
     frames: Sequence[Sequence[Any]],
