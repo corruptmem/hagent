@@ -73,6 +73,37 @@ COPY --from=sandbox-root / /opt/sandbox-root/
 
 RUN uv python install "${PYTHON_VERSION}"
 
+# The CPython 3.14 of code agents (design-code-first 8.1): a uv-managed
+# build in the sandbox root, at /opt/python/3.14 in the sandbox. The link
+# 3.14 is relative, so the same path works in the sandbox and, under
+# /opt/sandbox-root, for uv in the app. The uv build ships a .pyc file for
+# each standard library module, so the read-only root needs no compile
+# step. pip goes away: the sandbox has no pip and no uv on its path. The
+# mount points of the worker binds go into the root, because bwrap cannot
+# make them in a read-only root.
+RUN UV_PYTHON_INSTALL_DIR=/opt/sandbox-root/opt/python \
+        uv python install --no-bin "${PYTHON_VERSION}" \
+    && cd /opt/sandbox-root/opt/python \
+    && build="$(echo cpython-${PYTHON_VERSION}-linux-*)" \
+    && test -d "${build}" \
+    && ln -s "${build}" 3.14 \
+    && rm -rf .lock .cache .temp \
+        3.14/bin/pip* 3.14/lib/python3.14/site-packages/pip \
+        3.14/lib/python3.14/site-packages/pip-* \
+        3.14/lib/python3.14/ensurepip \
+    && ln -s ../../../opt/python/3.14/bin/python3.14 \
+        /opt/sandbox-root/usr/local/bin/python3.14 \
+    && mkdir -p /opt/sandbox-root/code /opt/sandbox-root/repo \
+        /opt/sandbox-root/env /opt/sandbox-root/shared/skills \
+    # Checks: the version, the stdlib .pyc files, no pip or uv.
+    && 3.14/bin/python3.14 -c 'import sys; assert sys.version_info[:2] == (3, 14)' \
+    && test -f 3.14/lib/python3.14/__pycache__/os.cpython-314.pyc \
+    && test -f 3.14/lib/python3.14/json/__pycache__/decoder.cpython-314.pyc \
+    && ! ls 3.14/bin | grep -Eqx 'pip[0-9.]*|uv|uvx' \
+    && ! 3.14/bin/python3.14 -c 'import pip' 2>/dev/null \
+    && ! ls /opt/sandbox-root/usr/bin /opt/sandbox-root/usr/local/bin \
+        | grep -Eqx 'pip[0-9.]*|uv|uvx'
+
 # /opt/hagent keeps the layout of the repository. The app finds the UI in
 # frontend/dist next to app/, the same path as in a source checkout.
 WORKDIR /opt/hagent

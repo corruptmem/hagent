@@ -2,8 +2,9 @@
 
 It runs the start-up probe, the isolation checks (``checks.py``), one
 run that imports pandas, numpy and scipy, in the probe folder of the data
-folder, and one scratch run of a rule script with a JSON document on stdin
-(design section 10.8). It prints one JSON report and exits with 0 only if every check
+folder, one scratch run of a rule script with a JSON document on stdin
+(design section 10.8), and one run of the CPython 3.14 of code agents
+(design-code-first 8.1). It prints one JSON report and exits with 0 only if every check
 passes. Run it inside the app container, for example with
 ``docker exec <app container> python -m hagent_app.sandbox``.
 """
@@ -19,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from hagent_app.sandbox.checks import check_code, isolation_report
-from hagent_app.sandbox.launcher import ROOTFS, Limits, Runtime, run
+from hagent_app.sandbox.launcher import ROOTFS, SANDBOX_PYTHON, Limits, Runtime, run
 from hagent_app.sandbox.service import PROBE_DIR, UID_BASE, EffectiveLimits, Sandbox
 
 _SCIENCE = (
@@ -41,6 +42,35 @@ _SCRATCH = (
     "print(json.dumps({'sum': sum(doc['values']), 'uid': os.getuid(), "
     "'cwd': os.getcwd(), 'files': sorted(os.listdir('.'))}))\n"
 )
+
+
+# The CPython 3.14 of code agents: the version, the mount points of the
+# worker binds, the standard library .pyc files (so the read-only root needs
+# no compile step), and no pip or uv.
+_PYTHON314 = (
+    "import importlib.util, json, os, shutil, sys\n"
+    "mounts = ['/code', '/repo', '/env', '/shared/skills']\n"
+    "try:\n"
+    "    import pip\n"
+    "    has_pip = True\n"
+    "except ImportError:\n"
+    "    has_pip = False\n"
+    "print(json.dumps({\n"
+    "    'version': list(sys.version_info[:2]),\n"
+    "    'mounts': [m for m in mounts if not os.path.isdir(m)],\n"
+    "    'pyc': os.path.isfile(importlib.util.cache_from_source(os.__file__)),\n"
+    "    'programs': [p for p in ('pip', 'pip3', 'pip3.14', 'uv', 'uvx')\n"
+    "                 if shutil.which(p)],\n"
+    "    'pip': has_pip,\n"
+    "}))\n"
+)
+PYTHON314_EXPECTED = {
+    "version": [3, 14],
+    "mounts": [],
+    "pyc": True,
+    "programs": [],
+    "pip": False,
+}
 
 
 class _ProbeUid:
@@ -84,6 +114,23 @@ async def report(data_dir: Path, rootfs: Path) -> dict[str, Any]:
         "seconds": round(science.seconds, 3),
     }
     out["scratch"] = await _scratch(sandbox, data_dir)
+    py = await run(
+        runtime,
+        Limits(cpu_seconds=10, wall_seconds=20),
+        workspace=folder,
+        outer_uid=UID_BASE,
+        language="python",
+        code=_PYTHON314,
+        interpreter=SANDBOX_PYTHON,
+    )
+    try:
+        found = json.loads(py.stdout)
+    except ValueError:
+        found = None
+    out["python314"] = {
+        "ok": py.exit_code == 0 and found == PYTHON314_EXPECTED,
+        "detail": (py.stdout or py.stderr).decode(errors="replace")[-300:],
+    }
     return out
 
 
@@ -136,6 +183,7 @@ def main(argv: list[str] | None = None) -> int:
         and all(c["ok"] for c in checks)
         and data.get("science", {}).get("ok", False)
         and data.get("scratch", {}).get("ok", False)
+        and data.get("python314", {}).get("ok", False)
     )
     return 0 if ok else 1
 
