@@ -537,7 +537,8 @@ class LlmAsk(SelfAskModel):
 
     name = "llm.ask"
     group = "llm"
-    approval_refs = ("self.ask_model",)
+    # The rules of the self group and of self.ask_model apply.
+    approval_refs = ("self", "self.ask_model")
 
     def available(self, definition: AgentDefinition) -> bool:
         return definition.kind == "code"
@@ -552,7 +553,7 @@ class LlmDecide(SelfDecide):
 
     name = "llm.decide"
     group = "llm"
-    approval_refs = ("self.decide",)
+    approval_refs = ("self", "self.decide")
 
     def available(self, definition: AgentDefinition) -> bool:
         return definition.kind == "code"

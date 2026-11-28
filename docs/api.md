@@ -672,8 +672,9 @@ the agent environments names this path and pins the hash of the wheel.
   `data` of the tool result.
 - `llm.ask` and `llm.decide` are `self.ask_model` and `self.decide` for
   code agents. They are on for each code agent and off for each pipeline
-  agent. The approval rules of `self.ask_model` and `self.decide` apply to
-  them. The other tools need their tool group, as for a turn.
+  agent. The approval rules of the `self` group and of `self.ask_model` or
+  `self.decide` apply to them (with `tools.self` on, as each `self` ref
+  needs). The other tools need their tool group, as for a turn.
 - Each function validates the JSON types of its arguments, then sends the
   call on the channel of the worker. The app runs the call through the
   tool executor: the scope check, the approval check and the audit log.

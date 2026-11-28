@@ -969,7 +969,7 @@ answer = llm.decide(
 model) are the two LLM functions. They are the `self.ask_model` and
 `self.decide` tools for code agents (group `llm`): on for each code
 agent, off for each pipeline agent, with the approval rules of the `self`
-tools. `output.set` needs the `self` group, and the peer tools need the
+group and of the `self` tool. `output.set` needs the `self` group, and the peer tools need the
 `peer` group, as for a turn.
 
 ## 11. Conversation

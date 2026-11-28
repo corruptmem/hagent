@@ -47,6 +47,7 @@ from helpers.tools import Harness, harness
 from test_tool_executor import (
     CASES,
     DECIDE_ACTION,
+    DECIDER,
     FILTER_TOOLS,
     NOT_SCOPE_CODES,
     STRONG,
@@ -276,6 +277,41 @@ async def test_a_call_that_needs_approval_fails_and_never_reaches_the_gate(
     turn = await h.call(agent, "ha.call_service", TURN_ON)
     assert turn.ok, turn.error
     assert gate.requests == [(agent.id, "ha.call_service")]
+
+
+@pytest.mark.parametrize(
+    ("tool", "ref"),
+    [
+        ("llm.ask", "self"),
+        ("llm.ask", "self.*"),
+        ("llm.ask", "self.ask_model"),
+        ("llm.decide", "self"),
+        ("llm.decide", "self.*"),
+        ("llm.decide", "self.decide"),
+    ],
+)
+async def test_the_llm_tools_meet_the_approval_rules_of_the_self_tools(
+    h: Harness, gate: SpyGate, tool: str, ref: str
+) -> None:
+    """The executor with the gate: the origin alone keeps the call from it.
+    A definition names approval refs of known groups that are on only, so
+    the refs are the ones of the self tools, with tools.self on."""
+    agent = await h.agent(
+        kind="code",
+        tools__self=True,
+        guardrails__models=[STRONG, DECIDER],
+        approval__tools=[ref],
+    )
+    args = (
+        {"model": STRONG, "question": "q"}
+        if tool == "llm.ask"
+        else {"model": DECIDER, "values": {}, "questions": DECIDE_ACTION["questions"]}
+    )
+    ctx = ToolContext(agent, invocation_id="inv-a", origin="code")
+    result = await h.executor.execute(ctx, tool, args)
+    assert result.error_code == "approval_required", (ref, result.error)
+    assert gate.requests == []
+    assert h.models.calls == []
 
 
 # ------------------------------------------------------------ limits and audit
@@ -617,3 +653,42 @@ def handle(inv):
     assert isinstance(outcome.record.log, dict)
     assert outcome.record.log["model"] == "openai/gpt-6-luna"
     assert [c[0] for c in h.models.calls] == ["decide"]
+
+
+TEMPLATE_ENV = os.environ.get("HAGENT_TEMPLATE_ENV")
+
+
+@pytest.mark.skipif(
+    not TEMPLATE_ENV,
+    reason="set HAGENT_TEMPLATE_ENV to a build of the base template",
+)
+async def test_the_base_template_ships_the_client_library(
+    hr: tuple[Harness, Rig],
+) -> None:
+    """The real build of the base template (EnvBuilder, with its verify,
+    compile and import check) holds the wheel of the image: the worker
+    imports hagent from /env and makes a call."""
+    assert TEMPLATE_ENV is not None
+    h, rig = hr
+    agent = await rig.add_agent(
+        tools={"ha": {"level": "read", "scope": {"areas": ["kitchen"]}}}
+    )
+    rig.builds[agent.id] = Path(TEMPLATE_ENV)
+    rig.handler(
+        agent,
+        code("""
+import hagent
+from hagent import ha
+def handle(inv):
+    state = ha.get_state(entity_id="light.kitchen")
+    return hagent.Result(log={"file": hagent.__file__, "state": state["state"]})
+"""),
+    )
+    outcome = await rig.invoke(agent, "inv-template")
+    assert outcome.ok, outcome.record
+    assert outcome.record.log == {
+        "file": "/env/lib/python3.14/site-packages/hagent/__init__.py",
+        "state": "off",
+    }
+    [entry] = await h.audit.entries(agent.id)
+    assert (entry.origin, entry.invocation_id) == ("code", "inv-template")
