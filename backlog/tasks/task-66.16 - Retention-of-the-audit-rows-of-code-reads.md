@@ -4,7 +4,7 @@ title: Retention of the audit rows of code reads
 status: To Do
 assignee: []
 created_date: '2026-11-28 17:32'
-updated_date: '2026-11-28 19:10'
+updated_date: '2026-11-28 20:38'
 labels: []
 dependencies: []
 documentation:
@@ -36,4 +36,6 @@ Scope: the permitted read rows of origin `code`. Rows of HA changes, of audited 
 
 <!-- SECTION:NOTES:BEGIN -->
 From TASK-66.7: the table code_shadow_writes also has no age limit or row cap. Cover it here as well as the code audit rows.
+
+From the TASK-66.8.1 review (S3, N4): add the tables code_turns, code_fingerprints and code_wakes of migration 1450 to the retention. code_turns has no limit (one row for each turn, with the full wake JSON). code_fingerprints keeps at most 200 rows for each agent, but the blocked rows have no limit. No table has a foreign key or a cleanup on agent removal: pending_agents returns the code_wakes row of a deleted agent at each 30 s tick.
 <!-- SECTION:NOTES:END -->

@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28 19:37'
-updated_date: '2026-11-28 20:13'
+updated_date: '2026-11-28 20:38'
 labels:
   - code-first
 dependencies: []
@@ -80,4 +80,19 @@ Notes for later tasks:
 - N2 interaction: a false protected_file_restored (the crash case of the TASK-66.2 review) now also adds an error wake reason.
 - The request-decision intake (Waker.request_decision) has no producer until TASK-66.9. The prompt that shows the decision is TASK-66.8.2.
 - Each failure rewrites the pending JSON (up to about 600 KB with 50 entries of 8000-character cases) while the invocation holds its slot lock. The 1000-failure test runs in about 1 s on the dev host, but no latency test measures a bound waker. If this shows up, batch the intake in memory and flush on a timer.
+
+Review fix round (commit 8108d67), review findings S1 to S7:
+
+- S1: Waker.reload_point takes the reload reason. Only the reasons in TURN_RELOADS (code_reload, turn_end) start fix attempts, set reloaded and lift blocks. life, app_start, core_change and environment do not. CodeRuntime.reload takes the adoption time under slot.lock and calls Waker.adopted. A failure of the reload itself (source reload, agent_toml, protected_file) fails the attempt from the reload point on. A failure of an invocation fails it only when the invocation started after adopted_at. New column code_fingerprints.adopted_at (migration 1450 changed in place: it is not on main).
+- S2: contract.fingerprint_part caps each part at 120 characters (start, ~, 16 hex of sha256) and replaces backticks and characters that do not print. All builders in contract.py, protected_file:* and outputs:* use it.
+- S3: Waker.failure writes no new row. A row starts at the first fix attempt (reload_point). prune_fingerprints keeps at most 200 rows for each agent; blocked rows and open attempts stay.
+- S4: the HA repair issue has the placeholders agent and count, not the fingerprint texts. Integration test: test_the_issue_shows_no_text_of_the_agent_code.
+- S5: new limit turns.fix_quiet_hours (default 24, 1 to 720; definition, frontend, help, docs/api.md). Decision: the quiet time alone closes an attempt, not a count of successful invocations (that needs a write for each successful invocation). An attempt with no failure for this time after adopted_at ends as a success, and its row goes. Two paths: the intake checks it before it counts a failure, and check_schedules (60 s, runs without a runner) sweeps it.
+- S6: a failed turn (_end), a turn that the app stop cancels (_run) and a running turn at load put their request decisions and chat back in front of the pending ones. After MAX_REQUEUES (3) failed or interrupted turns in a row, the app drops them and logs a warning: a chat turn passes turns_per_day, so a provider that is down would loop.
+- S7: GET wakes returns the blocked rows and the 100 newest others, and turns without wake. New route GET api/agents/{id}/wakes/turns/{turn_id} (404 turn_not_found).
+- Tests: 9 new tests in test_code_wakes.py, 1 in integration/tests/test_repairs.py. mise run check passes: app 3186 passed and 9 skipped, integration 57 and 10, frontend 397, lint and mypy clean.
+
+Notes for TASK-66.8.2:
+- The runner must call CodeRuntime.reload with the reason code_reload (tool) or turn_end (end of the turn), and with start_if_idle=True: a reload without a live worker returns no_worker before the reload point, so no fix attempt starts.
+- A request decision or chat message is lost after 4 failed turns in a row (the first and 3 retries).
 <!-- SECTION:NOTES:END -->

@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 20:13'
+updated_date: '2026-11-28 20:38'
 labels:
   - code-first
 dependencies:
@@ -71,4 +71,6 @@ Handoff from TASK-66.6 (AC2 history part): agent.toml changes are recorded only 
 From the TASK-66.7 review (S1): the tests of the conversation tools must cover shadow mode. For a code agent in shadow mode, each write tool that the conversation can reach (for example ha.call_service, peer.send, output.set) records a would-be write and does not leave the app. ToolContext.shadow comes from the definition, so the conversation context needs no flag, but a test must prove it.
 
 TASK-66.8.1 is built (wake intake, merge, rate limits, fix-attempt block with the HA repair issue, commit reminders, request-decision intake). TASK-66.8.2 to TASK-66.8.4 remain. The search scope test of AC8 moved to TASK-66.10.
+
+Later (TASK-66.8.1 review N2): agent code that changes its fingerprint after each reload never reaches the fix-attempt limit. The rate limits still hold (12 error turns and 24 turns each day), but the app never raises the repair issue. Add a block for each agent, for example after N error turns with a reload and no fall in the failure count.
 <!-- SECTION:NOTES:END -->
