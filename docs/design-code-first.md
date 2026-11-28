@@ -318,9 +318,11 @@ valid version (table `code_declarations`).
 
 The app records each applied change as a line in the form of an update
 entry, in the repository event `agent_toml_applied`. A code agent has no
-turn and no epoch before TASK-66.8. The items live in the stores that the
-epoch state reads, so the first turn also writes the update entry into the
-history, as today.
+turn and no epoch before TASK-66.8, so this version writes no history
+entry. The epoch state cannot carry these changes later: it reads the
+items only with the `self` tools on, and a first epoch stores the current
+state as its base without an update entry. So TASK-66.8 must write the
+change lines of `agent_toml_applied` into the history as update entries.
 
 An invalid file, a missing file and a file that the copy refused change
 nothing. The app keeps the last valid version in force, starts the worker

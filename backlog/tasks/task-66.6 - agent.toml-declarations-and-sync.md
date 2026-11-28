@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 18:21'
+updated_date: '2026-11-28 18:23'
 labels:
   - code-first
 dependencies:
@@ -72,4 +72,6 @@ Decisions for the reviewer:
 5. A wrong invocation form (typed without the client library) is an import failure (import_failed), as any import error.
 
 Checks: mise run check passed (2970 passed, 9 skipped; frontend 397 passed; integration 51 + 10 passed). Root run in image local/hagent:task-66.5 (docker run --init, seccomp and AppArmor unconfined, git archive of HEAD, uv sync --frozen): declarations, agent_toml, runtime, library, component, repos and migration 1430 tests, 167 passed, 1 skipped (HAGENT_TEMPLATE_ENV). No sudo, no AppArmor profile.
+
+Correction of reviewer note 1 (AC2): the history part of AC2 is not met in this task. PromptBuilder._items reads the items only with tools.self on, and EpochManager.prepare with no epoch starts a first epoch that stores the state as its base and writes no update entry. So the change lines go only into the agent_toml_applied event now. TASK-66.8 must write them into the history as update entries (handoff for the lead). design-code-first 6 now says so. Also: commit da3b038 adds test_migration_1430.py, which imports modules of 064690f, so the tests fail at da3b038 alone; the branch head is green.
 <!-- SECTION:NOTES:END -->
