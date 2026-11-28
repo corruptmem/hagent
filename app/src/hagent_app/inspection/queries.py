@@ -438,7 +438,7 @@ def _trace_cost(calls: list[dict[str, Any]]) -> dict[str, Any]:
 
 # ------------------------------------------------------------ invocation summary
 
-SUMMARY_PATHS = ("rule", "agent_turn", "fallback", "none")
+SUMMARY_PATHS = ("rule", "agent_turn", "fallback", "code", "none")
 
 
 @dataclass(frozen=True, slots=True)

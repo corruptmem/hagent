@@ -263,6 +263,30 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Runs per turn",
     help: "The most sandbox runs in one agent turn, 1 to 20. Each run also counts as a tool call for the tool call limit of the turn. The value of the settings is a ceiling: a value here can only lower it. Empty: the default sandbox limit of the settings.",
   },
+  "worker.processes": {
+    label: "Worker threads",
+    help: "Code agents only. The most threads of the warm worker, 1 to 64. The kernel counts each thread toward the process limit, and bwrap adds two. The worker cannot start a child process. The default is 32.",
+  },
+  "worker.idle_cpu_seconds": {
+    label: "Worker CPU between invocations (s)",
+    help: "Code agents only. The most CPU time of the worker while no invocation runs, for each idle period, 1 to 600 seconds. A worker over it stops with the limit idle_cpu. The default is 10.",
+  },
+  "worker.idle_minutes": {
+    label: "Worker idle time (min)",
+    help: "Code agents only. A worker with no invocation for this time stops, 1 to 1440 minutes. The next invocation starts a new worker. The default is 30.",
+  },
+  "worker.life_hours": {
+    label: "Worker life (h)",
+    help: "Code agents only. The app replaces the worker after this time, at the next idle moment, 1 to 168 hours. The default is 24.",
+  },
+  "worker.life_invocations": {
+    label: "Worker life (invocations)",
+    help: "Code agents only. The app replaces the worker after this count of invocations, at the next idle moment, 1 to 1,000,000. The default is 10,000.",
+  },
+  "worker.output_kb": {
+    label: "Worker output per invocation (KiB)",
+    help: "Code agents only. The most stdout and stderr of one invocation that the record keeps, 1 to 1024 KiB. The app cuts the rest and records the cut. The default is 64.",
+  },
   "tool_results.summaries": {
     label: "Summarise large tool results",
     help: "On: when a tool result is larger than the threshold, the app saves the full result as a file in the workspace of the agent, under tool-results/. The agent receives a summary with the file path, the size and the structure. The summary model writes the summary, and the cost counts against the agent budget. If the budget does not allow it, the app writes a short structural summary itself. Off: the agent receives each result in full, up to the hard limit of the app options. In both cases a tool call can ask for the full result or for the file only.",
@@ -626,7 +650,11 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   },
   code_agents: {
     label: "Allow code agents",
-    help: "On: you can make agents of the kind code. Each code agent gets its own git repository in the data folder of the app. Off: the app refuses to make a code agent, and nothing else changes. This version cannot run code agents yet.",
+    help: "On: you can make agents of the kind code. Each code agent gets its own git repository in the data folder of the app. Off: the app refuses to make a code agent, and nothing else changes. With it on, the app runs each code agent in its own warm worker.",
+  },
+  max_workers: {
+    label: "Most resident workers",
+    help: "The most warm workers of code agents at the same time, 1 to 32. Each worker keeps its imports in memory. At the limit, the least recently used worker stops first. The default is 4.",
   },
   genai_prices_auto_update: {
     label: "Update the genai-prices data from GitHub once an hour",
@@ -1041,7 +1069,7 @@ export const TERMS = {
   },
   "invocation.path": {
     name: "Path",
-    text: "How the agent answered. rule: a rule answered, with no agent turn. agent_turn: the model answered in an agent turn. fallback: the fallback could not run a turn, so the on-failure result of the definition applied.",
+    text: "How the agent answered. rule: a rule answered, with no agent turn. agent_turn: the model answered in an agent turn. fallback: the fallback could not run a turn, so the on-failure result of the definition applied. code: the entry function of a code agent answered.",
   },
   "invocation.result": {
     name: "Result",

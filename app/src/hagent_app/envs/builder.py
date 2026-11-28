@@ -280,6 +280,11 @@ class EnvBuilder:
         self._uv = uv
         self._check = check
         self._timeout = timeout
+        # The names of the builds that live workers of an agent use (set by
+        # the code runtime, task-66.4). A switch and a cleanup keep them, so
+        # two builds in quick succession never remove the build of a running
+        # worker (TASK-66.3 review note N7).
+        self.in_use: Callable[[str], set[str]] = lambda _agent_id: set()
 
     def folder(self, agent_id: str) -> Path:
         """The environment folder of ``agent_id``."""
@@ -315,7 +320,7 @@ class EnvBuilder:
                     _link_target(folder / PREVIOUS),
                 )
                 if t is not None
-            }
+            } | self.in_use(folder.name)
             for entry in folder.iterdir():
                 if entry.name in {CURRENT, PREVIOUS} or entry.name in keep:
                     continue
@@ -392,13 +397,18 @@ class EnvBuilder:
         (project / LOCK_NAME).write_bytes(files.lock)
 
     def _switch(self, folder: Path, name: str) -> None:
+        """Make ``name`` current and the old current build previous. Then
+        remove each other build, except a build that a live worker uses.
+        One build runs at a time, so no other build of the agent is in
+        progress here."""
         old = _link_target(folder / CURRENT)
-        before = _link_target(folder / PREVIOUS)
         if old is not None:
             _relink(folder, PREVIOUS, old)
         _relink(folder, CURRENT, name)
-        if before is not None and before not in {old, name}:
-            _remove(folder / before)
+        keep = {name, old} | self.in_use(folder.name)
+        for entry in folder.iterdir():
+            if entry.name.startswith(BUILD_PREFIX) and entry.name not in keep:
+                _remove(entry)
 
     def uv_argv(self, uv: str, project: Path) -> list[str]:
         """The uv command of one build."""

@@ -20,6 +20,7 @@ from hagent_app.providers.config import PROVIDERS, Provider
 from hagent_app.providers.decisions import DEFAULT_DECISION_MODELS
 from hagent_app.settings.keys import KeyFormatError, check_key, hint
 from hagent_app.settings.model import (
+    DEFAULT_MAX_WORKERS,
     DEFAULT_RULE_BACKTEST_CASES,
     DEFAULT_RULE_BACKTEST_SECONDS,
     DEFAULT_SANDBOX_LIMITS,
@@ -126,6 +127,7 @@ def settings_view(component: SettingsComponent) -> dict[str, Any]:
             "rule_backtest_cases": DEFAULT_RULE_BACKTEST_CASES,
             "rule_backtest_seconds": DEFAULT_RULE_BACKTEST_SECONDS,
             "code_agents": False,
+            "max_workers": DEFAULT_MAX_WORKERS,
             "default_cache_lifetime": base.default_cache_lifetime,
             "cache_lifetime_overrides": dict(base.cache_lifetime_overrides),
         },

@@ -32,6 +32,7 @@ const EMPTY: SettingValues = {
   rule_backtest_cases: null,
   rule_backtest_seconds: null,
   code_agents: null,
+  max_workers: null,
 };
 
 const DEFAULTS: SettingValues = {
@@ -62,6 +63,7 @@ const DEFAULTS: SettingValues = {
   rule_backtest_cases: 50,
   rule_backtest_seconds: 120,
   code_agents: false,
+  max_workers: 4,
 };
 
 function makeSettings(

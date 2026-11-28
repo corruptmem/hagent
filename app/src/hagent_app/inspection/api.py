@@ -31,7 +31,7 @@ _BASE = "/api/inspect"
 INVOCATION_STATUSES = frozenset(
     {"queued", "running", "ok", "fallback", "error", "cancelled", "coalesced"}
 )
-PATHS = frozenset({"rule", "agent_turn", "fallback"})
+PATHS = frozenset({"rule", "agent_turn", "fallback", "code"})
 DECISIONS = frozenset({"allowed", "denied"})
 VIEWS = frozenset({"all", "changes"})
 MAX_LIMIT = 500

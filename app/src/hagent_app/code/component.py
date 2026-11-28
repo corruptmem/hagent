@@ -1,0 +1,283 @@
+"""The code component: the warm workers of code agents (design-code-first 9).
+
+With the setting ``code_agents`` off, the component starts no worker, makes
+no run folder and stores no record. The router then refuses each
+invocation of a code agent as before (``code_runtime_missing``). With it on:
+
+- At start, after the HA connection is up, it starts the workers of the
+  most recently invoked agents, one at a time, at most ``max_workers``
+  (``CodeRuntime.prestart``). It reads the HA time zone for the ``now`` of
+  each invocation.
+- A changed code agent gets a reload point: a new definition can change
+  the limits and the protected files. A deleted or turned-off agent loses
+  its worker.
+- A new environment build gets a reload point. The builder keeps each build
+  that a live worker uses.
+- A timer stops idle workers and replaces old ones (``check_idle``).
+- A change of the settings to ``code_agents`` off stops each worker.
+- At stop it stops each worker.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import os
+from collections.abc import Callable, Mapping
+from datetime import UTC, tzinfo
+from typing import TYPE_CHECKING, Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from hagent_app.agents.service import AgentReader
+from hagent_app.code.runtime import CodeOutcome, CodeRuntime, RuntimeParts, quota_of
+from hagent_app.code.runtree import remove_others
+from hagent_app.outputs.store import new_context_id
+from hagent_app.sandbox.service import SandboxUids
+from hagent_app.settings.model import (
+    DEFAULT_WORKSPACE_MAX_ENTRIES,
+    DEFAULT_WORKSPACE_QUOTA_MB,
+)
+
+if TYPE_CHECKING:
+    from hagent_app.agents.models import Agent
+    from hagent_app.app import AppContext
+    from hagent_app.envs.component import EnvsComponent
+    from hagent_app.http.events import ChangeEvent, ChangeEvents
+    from hagent_app.outputs.component import OutputsComponent
+    from hagent_app.repos.component import ReposComponent
+    from hagent_app.router.models import InvocationRequest
+    from hagent_app.sandbox.component import SandboxHandle
+
+_LOG = logging.getLogger(__name__)
+IDLE_CHECK_SECONDS = 15.0
+_RELOAD_ACTIONS = frozenset({"updated", "enabled", "disabled"})
+
+
+class CodeComponent:
+    """The code runtime of the app."""
+
+    name = "code"
+
+    def __init__(  # noqa: PLR0913 - one argument for each part of the app
+        self,
+        events: ChangeEvents | None,
+        *,
+        code_agents: Callable[[], bool],
+        max_workers: Callable[[], int],
+        sandbox_limits: Callable[[], Mapping[str, Any]],
+        workspace_quota_mb: Callable[[], int | None],
+        workspace_max_entries: Callable[[], int | None],
+        sandbox: SandboxHandle | None = None,
+        repos: ReposComponent | None = None,
+        envs: EnvsComponent | None = None,
+        outputs: OutputsComponent | None = None,
+        idle_check_seconds: float = IDLE_CHECK_SECONDS,
+    ) -> None:
+        self._events = events
+        self._code_agents = code_agents
+        self._max_workers = max_workers
+        self._sandbox_limits = sandbox_limits
+        self._quota_mb = workspace_quota_mb
+        self._max_entries = workspace_max_entries
+        self._sandbox = sandbox
+        self._repos = repos
+        self._envs = envs
+        self._outputs = outputs
+        self._idle_check_seconds = idle_check_seconds
+        self._runtime: CodeRuntime | None = None
+        self._unsubscribe: Callable[[], None] | None = None
+        self._tasks: set[asyncio.Task[Any]] = set()
+        self._time_zone: tzinfo = UTC
+        self._ctx: AppContext | None = None
+
+    @property
+    def runtime(self) -> CodeRuntime | None:
+        """The running runtime, or ``None`` before start."""
+        return self._runtime
+
+    # ------------------------------------------------------------ router
+
+    def enabled(self) -> bool:
+        """True when the router may send code invocations here."""
+        return self._runtime is not None and self._runtime.enabled()
+
+    async def invoke(
+        self, agent: Agent, invocation_id: str, request: InvocationRequest
+    ) -> CodeOutcome:
+        """Run one invocation of a code agent (``CodeRuntime.invoke``)."""
+        if self._runtime is None:
+            msg = "the code runtime is not running"
+            raise RuntimeError(msg)
+        return await self._runtime.invoke(agent, invocation_id, request)
+
+    # ------------------------------------------------------------ lifecycle
+
+    def _parts(self, ctx: AppContext) -> RuntimeParts:
+        handle = self._sandbox
+
+        def sandbox_runtime() -> Any:
+            sandbox = handle.sandbox if handle is not None else None
+            if sandbox is None or not sandbox.status.available:
+                return None
+            return sandbox.runtime
+
+        def unavailable() -> str | None:
+            sandbox = handle.sandbox if handle is not None else None
+            return "not started" if sandbox is None else sandbox.status.reason
+
+        def min_free() -> int:
+            sandbox = handle.sandbox if handle is not None else None
+            return sandbox.min_free_disk_bytes() if sandbox is not None else 0
+
+        def build(agent_id: str) -> Any:
+            service = self._envs.service if self._envs is not None else None
+            return None if service is None else service.builder.current(agent_id)
+
+        outputs = self._outputs
+
+        async def set_outputs(agent_id: str, values: Mapping[str, Any]) -> Any:
+            assert outputs is not None  # noqa: S101 - set only with outputs
+            return await outputs.set_values(
+                agent_id, values, context_id=new_context_id()
+            )
+
+        def quota(definition: Any) -> tuple[int, int]:
+            return quota_of(
+                definition,
+                self._quota_mb() or DEFAULT_WORKSPACE_QUOTA_MB,
+                self._max_entries() or DEFAULT_WORKSPACE_MAX_ENTRIES,
+            )
+
+        return RuntimeParts(
+            db=ctx.db,
+            runtime=sandbox_runtime,
+            unavailable=unavailable,
+            repos=lambda: self._repos.service if self._repos is not None else None,
+            build=build,
+            enabled=self._code_agents,
+            max_workers=self._max_workers,
+            settings_limits=self._sandbox_limits,
+            quota=quota,
+            min_free_disk_bytes=min_free,
+            specs=outputs.output_specs if outputs is not None else None,
+            set_outputs=set_outputs if outputs is not None else None,
+            # As root, each worker runs as the outer UID of its agent, which
+            # owns the working tree (design-code-first 5.1).
+            uid_for=SandboxUids(ctx.db).uid_for if os.geteuid() == 0 else None,
+            time_zone=lambda: self._time_zone,
+        )
+
+    async def start(self, ctx: AppContext) -> None:
+        """Build the runtime, listen for changes and start the timers."""
+        self._ctx = ctx
+        runtime = CodeRuntime(self._parts(ctx))
+        self._runtime = runtime
+        service = self._envs.service if self._envs is not None else None
+        if service is not None:
+            service.builder.in_use = runtime.builds_in_use
+            service.on_built.append(self._on_built)
+        if self._events is not None:
+            self._unsubscribe = self._events.subscribe(self._on_change)
+        await self._clear_run_folders(ctx)
+        self._track(self._idle_loop())
+        self._track(self._after_connect(ctx))
+
+    async def stop(self) -> None:
+        """Stop listening, stop the timers and stop each worker."""
+        if self._unsubscribe is not None:
+            self._unsubscribe()
+            self._unsubscribe = None
+        service = self._envs.service if self._envs is not None else None
+        if service is not None:
+            with contextlib.suppress(ValueError):
+                service.on_built.remove(self._on_built)
+        for task in list(self._tasks):
+            task.cancel()
+        await asyncio.gather(*list(self._tasks), return_exceptions=True)
+        if self._runtime is not None:
+            await self._runtime.close()
+        self._runtime = None
+        self._ctx = None
+
+    async def idle(self) -> None:
+        """Wait until no reload runs. For tests."""
+        runtime = self._runtime
+        if runtime is not None:
+            await runtime.idle()
+
+    def _track(self, coro: Any) -> None:
+        task = asyncio.get_running_loop().create_task(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _clear_run_folders(self, ctx: AppContext) -> None:
+        """Remove the run folders of the last app run: no worker uses them."""
+        repos = self._repos.service if self._repos is not None else None
+        if repos is None:
+            return
+        for agent in await AgentReader(ctx.db).list_agents():
+            if agent.definition.kind == "code":
+                base = repos.paths(agent.id).base
+                with contextlib.suppress(OSError):
+                    await asyncio.to_thread(remove_others, base, set())
+
+    async def _after_connect(self, ctx: AppContext) -> None:
+        """After the HA connection is up: read the time zone, then start the
+        workers of the most recent agents (design-code-first 9.2)."""
+        await ctx.ha.wait_connected()
+        await self._load_time_zone(ctx)
+        runtime = self._runtime
+        if runtime is None or not runtime.enabled():
+            return
+        try:
+            count = await runtime.prestart()
+        except Exception:
+            _LOG.exception("cannot start the workers of code agents")
+            return
+        if count:
+            _LOG.info("started %d workers of code agents", count)
+
+    async def _load_time_zone(self, ctx: AppContext) -> None:
+        try:
+            config = await ctx.ha.command({"type": "get_config"})
+            name = config.get("time_zone") if isinstance(config, dict) else None
+            if isinstance(name, str):
+                self._time_zone = ZoneInfo(name)
+        except ZoneInfoNotFoundError, ValueError:
+            _LOG.warning("HA reports an unknown time zone")
+        except Exception:
+            _LOG.warning("cannot read the HA time zone", exc_info=True)
+
+    async def _idle_loop(self) -> None:
+        while True:
+            await asyncio.sleep(self._idle_check_seconds)
+            runtime = self._runtime
+            if runtime is None:
+                return
+            try:
+                await runtime.check_idle()
+            except Exception:
+                _LOG.exception("the idle check of the code workers failed")
+
+    # ------------------------------------------------------------ events
+
+    def _on_change(self, event: ChangeEvent) -> None:
+        runtime = self._runtime
+        if runtime is None:
+            return
+        if event.topic == "settings":
+            if not self._code_agents():
+                self._track(runtime.stop_all("code_agents_off"))
+            return
+        if event.topic != "agents":
+            return
+        if event.action == "deleted":
+            self._track(runtime.stop_worker(event.id, "deleted"))
+        elif event.action in _RELOAD_ACTIONS and runtime.enabled():
+            self._track(runtime.reload(event.id, "core_change"))
+
+    def _on_built(self, agent_id: str) -> None:
+        runtime = self._runtime
+        if runtime is not None and runtime.enabled():
+            self._track(runtime.reload(agent_id, "environment"))

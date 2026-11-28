@@ -1,0 +1,192 @@
+"""A code runtime with real workers for tests (task-66.4).
+
+The rig makes a database with one code agent, its repository (real git),
+an empty environment build, and a sandbox runtime on the host ``/usr``
+with the host CPython 3.14 at ``/opt/python/3.14``. The tests need no image
+and no network. ``rig_or_skip`` skips when bwrap or git cannot run.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import sys
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import pytest
+from hagent_app.agents import store
+from hagent_app.agents.models import Agent
+from hagent_app.code.runtime import CodeRuntime, RuntimeParts, quota_of
+from hagent_app.outputs.spec import OutputSpec
+from hagent_app.repos.service import RepoService
+from hagent_app.router.models import InvocationRequest
+from hagent_app.sandbox.launcher import Runtime
+from hagent_app.sandbox.service import Sandbox
+from hagent_app.storage import Database
+
+from helpers.sandbox import host_runtime, open_to_others
+
+PYTHON_HOME = Path(sys.base_prefix)
+INTERPRETER = "/opt/python/3.14/bin/python3.14"
+MIB = 1024 * 1024
+CODE_DEFINITION: dict[str, Any] = {
+    "name": "Coder",
+    "kind": "code",
+    "instructions": "Keep the rooms warm.",
+    "models": {"chat": {"provider": "openai", "model": "gpt-5-mini"}},
+}
+
+
+def worker_runtime(base: Path) -> Runtime:
+    """A host runtime with the mount points of the worker."""
+    runtime = host_runtime(base)
+    for name in ("code", "repo", "env", "shared/skills", "opt/python/3.14"):
+        (runtime.rootfs / name).mkdir(parents=True, exist_ok=True)
+    return Runtime(
+        rootfs=runtime.rootfs,
+        host_binds=(*runtime.host_binds, (str(PYTHON_HOME), "/opt/python/3.14")),
+        chain_path=runtime.chain_path,
+        seccomp=runtime.seccomp,
+        new_keyring=runtime.new_keyring,
+    )
+
+
+class Clock:
+    """A clock for the idle and life times."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@dataclass
+class Rig:
+    """One code agent with a repository and a runtime."""
+
+    db: Database
+    repos: RepoService
+    runtime: CodeRuntime
+    sandbox_runtime: Runtime
+    builds: dict[str, Path]
+    base: Path
+    clock: Clock
+    settings: dict[str, Any] = field(default_factory=dict)
+    specs: dict[str, dict[str, OutputSpec]] = field(default_factory=dict)
+    set_values: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
+    flag: list[bool] = field(default_factory=lambda: [True])
+    max_workers: list[int] = field(default_factory=lambda: [4])
+    agents: list[Agent] = field(default_factory=list)
+
+    async def add_agent(self, **changes: Any) -> Agent:
+        """A new code agent with its repository and an empty build."""
+        data = json.loads(json.dumps(CODE_DEFINITION)) | changes
+
+        def create(conn: Any) -> Agent:
+            return store.create_agent(conn, store.parse_definition(json.dumps(data)))
+
+        agent = await self.db.run(create)
+        await self.repos.sync(agent.id)
+        build = self.base / "envs" / agent.id / "b-test"
+        build.mkdir(parents=True)
+        self.builds[agent.id] = build
+        self.agents.append(agent)
+        return agent
+
+    async def agent(self, agent_id: str) -> Agent:
+        found = await self.db.run(lambda conn: store.get_agent(conn, agent_id))
+        assert found is not None
+        return found
+
+    def tree(self, agent: Agent) -> Path:
+        return self.repos.paths(agent.id).tree
+
+    def write(self, agent: Agent, path: str, text: str) -> None:
+        target = self.tree(agent) / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
+
+    def handler(self, agent: Agent, body: str) -> None:
+        """Write ``src/agent/__init__.py`` with ``body``."""
+        self.write(agent, "src/agent/__init__.py", body)
+
+    async def invoke(
+        self,
+        agent: Agent,
+        invocation_id: str = "inv-1",
+        source: str = "event",
+        **request: Any,
+    ) -> Any:
+        fresh = await self.agent(agent.id)
+        return await self.runtime.invoke(
+            fresh, invocation_id, InvocationRequest(agent.id, source, **request)
+        )
+
+
+async def _specs(rig: Rig, agent_id: str) -> Mapping[str, OutputSpec]:
+    return rig.specs.get(agent_id, {})
+
+
+async def make_rig(base: Path, **extra: Any) -> Rig:
+    """A rig on ``base``. Skip when bwrap or git cannot run."""
+    if shutil.which("git") is None:
+        pytest.skip("needs git")
+    open_to_others(base)
+    sandbox_runtime = worker_runtime(base / "sbx")
+    probe = Sandbox(None, base / "data", sandbox_runtime, allow_same_uid=True)
+    status = await probe.probe()
+    if not status.available:
+        pytest.skip(f"bwrap cannot run on this host: {status.reason}")
+    db = await Database.open(base / "hagent.db")
+    repos = RepoService(db, base / "agents")
+    clock = Clock()
+    rig_ref: list[Rig] = []
+
+    async def set_outputs(agent_id: str, values: Mapping[str, Any]) -> None:
+        rig_ref[0].set_values.append((agent_id, dict(values)))
+
+    def specs(agent_id: str) -> Awaitable[Mapping[str, OutputSpec]]:
+        return _specs(rig_ref[0], agent_id)
+
+    builds: dict[str, Path] = {}
+    settings: dict[str, Any] = {}
+    flag = [True]
+    max_workers = [4]
+    parts = RuntimeParts(
+        db=db,
+        runtime=lambda: sandbox_runtime,
+        repos=lambda: repos,
+        build=builds.get,
+        enabled=lambda: flag[0],
+        max_workers=lambda: max_workers[0],
+        settings_limits=lambda: settings,
+        quota=lambda definition: quota_of(definition, 100, 10_000),
+        min_free_disk_bytes=lambda: 1 * MIB,
+        specs=specs,
+        set_outputs=set_outputs,
+        interpreter=INTERPRETER,
+        clock=clock,
+        start_seconds=60.0,
+        **extra,
+    )
+    rig = Rig(
+        db=db,
+        repos=repos,
+        runtime=CodeRuntime(parts),
+        sandbox_runtime=sandbox_runtime,
+        builds=builds,
+        base=base,
+        clock=clock,
+        settings=settings,
+        flag=flag,
+        max_workers=max_workers,
+    )
+    rig_ref.append(rig)
+    return rig
+
+
+Factory = Callable[..., Awaitable[Rig]]

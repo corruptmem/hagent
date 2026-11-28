@@ -178,6 +178,7 @@ const SETTING_NAMES: readonly SettingName[] = [
   "rule_backtest_cases",
   "rule_backtest_seconds",
   "code_agents",
+  "max_workers",
 ];
 
 /**
@@ -1447,8 +1448,12 @@ function Prices({ data }: { data: SettingsResponse }) {
 function CodeAgents({ data }: { data: SettingsResponse }) {
   const patch = usePatch();
   const on = data.settings.code_agents ?? data.defaults.code_agents ?? false;
+  const [workers, setWorkers] = useState(numberText(data.settings.max_workers));
   return (
-    <FormSection legend={SECTION.codeAgents.title} paths={["code_agents"]}>
+    <FormSection
+      legend={SECTION.codeAgents.title}
+      paths={["code_agents", "max_workers"]}
+    >
       <p className="help">{SECTION.codeAgents.intro}</p>
       <Checkbox
         path="code_agents"
@@ -1460,6 +1465,32 @@ function CodeAgents({ data }: { data: SettingsResponse }) {
           patch.mutate({ code_agents: checked });
         }}
       />
+      <Field path="max_workers" {...fieldProps(text("max_workers"))}>
+        <input
+          id="max_workers"
+          aria-describedby={helpId("max_workers")}
+          type="number"
+          min={1}
+          max={32}
+          step="1"
+          placeholder={String(data.defaults.max_workers ?? "")}
+          value={workers}
+          onChange={(e) => {
+            setWorkers(e.target.value);
+          }}
+        />
+      </Field>
+      <button
+        type="button"
+        disabled={patch.isPending}
+        onClick={() => {
+          patch.mutate({
+            max_workers: workers.trim() ? Number(workers) : null,
+          });
+        }}
+      >
+        Save
+      </button>
       <SettingsError error={patch.error} />
     </FormSection>
   );

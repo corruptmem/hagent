@@ -56,7 +56,7 @@ import { useScopedAgent } from "./scope";
 import { Trace } from "./Trace";
 import { VirtualList } from "./VirtualList";
 
-const PATHS = ["rule", "agent_turn", "fallback"];
+const PATHS = ["rule", "agent_turn", "fallback", "code"];
 const STATUSES = [
   "queued",
   "running",
@@ -274,6 +274,7 @@ const PATH_WORDS: Record<string, string> = {
   agent_turn: "Agent turn",
   fallback: "Fallback",
   rule: "Rule",
+  code: "Code",
 };
 
 function pathText(inv: InvocationListItem, ruleName: string | null): string {

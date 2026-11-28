@@ -1,0 +1,316 @@
+"""The invocation contract of code agents (design-code-first 9.1 and 12).
+
+Terms:
+
+- **Invocation data**: the JSON object that the entry function receives.
+  TASK-66.5 adds the typed ``hagent.Invocation`` of the client library on
+  top of it. Until then the function receives the plain object.
+- **Result**: the value that the entry function returns. The worker is
+  untrusted, so the app checks each result here (``check_result``). The
+  worker only serialises it.
+- **Fingerprint**: a short key that names one kind of failure. The app
+  merges failures with the same fingerprint (design-code-first 12).
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, Literal
+
+from jsonschema import Draft202012Validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
+
+from hagent_app.outputs.spec import OutputSpec, OutputValueError, check_value
+from hagent_app.sandbox.launcher import CODE_MOUNT, hint_in
+
+type InvocationKind = Literal["event", "schedule", "call", "peer", "test"]
+type Mode = Literal["live", "shadow", "test"]
+
+# The router source of each invocation kind that the runtime runs now.
+# Test invocations (``code.test_invoke``, design-code-first 9.5) run in a
+# new sandbox process in TASK-66.8. Chat, review, system, fork and parent
+# invocations do not exist for code agents (design-code-first 11 and 18).
+SOURCE_KINDS: dict[str, InvocationKind] = {
+    "event": "event",
+    "schedule": "schedule",
+    "invoke": "call",
+    "ai_task": "call",
+    "ai_task_evaluate": "call",
+    "assist": "call",
+    "peer": "peer",
+}
+# The largest result (design-code-first 9.1).
+MAX_RESULT_BYTES = 1024 * 1024
+MAX_ATTENTION_CHARS = 2000
+# The folder of the agent code in the sandbox. The fingerprint of an
+# exception names the deepest frame in it.
+CODE_SRC = f"{CODE_MOUNT}/src/"
+
+
+def invocation_kind(source: str) -> InvocationKind | None:
+    """The invocation kind of a router source, or ``None``."""
+    return SOURCE_KINDS.get(source)
+
+
+def invocation_data(  # noqa: PLR0913 - one argument for each field
+    *,
+    invocation_id: str,
+    agent_id: str,
+    kind: InvocationKind,
+    now: datetime,
+    mode: Mode,
+    commit: str | None,
+    dirty: bool,
+    text: str | None,
+    data: Mapping[str, Any],
+    caller: Mapping[str, Any],
+    result_schema: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """The invocation data of design-code-first 9.1.
+
+    ``data`` is the caller data of the router (``turn_data``): for an event
+    the merged changes, for a schedule the schedule data, for a peer the
+    sender block. ``caller`` is the metadata of the source.
+    """
+    return {
+        "id": invocation_id,
+        "agent_id": agent_id,
+        "kind": kind,
+        "now": now.isoformat(),
+        "mode": mode,
+        "commit": {"sha": commit, "dirty": dirty},
+        "text": text,
+        "data": dict(data),
+        "caller": dict(caller),
+        "result_schema": None if result_schema is None else dict(result_schema),
+    }
+
+
+class Result(BaseModel):
+    """The result of the entry function (design-code-first 9.1)."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    outputs: dict[str, JsonValue] = Field(default_factory=dict)
+    response: JsonValue = None
+    attention: str | None = Field(default=None, max_length=MAX_ATTENTION_CHARS)
+    log: JsonValue = None
+
+
+@dataclass(frozen=True, slots=True)
+class ResultError:
+    """One error of a result check. ``loc`` is the path in the result."""
+
+    code: str
+    loc: tuple[str | int, ...]
+    msg: str
+
+    def to_data(self) -> dict[str, Any]:
+        """The JSON form of the record."""
+        return {"code": self.code, "loc": list(self.loc), "msg": self.msg}
+
+
+@dataclass(frozen=True, slots=True)
+class Checked:
+    """The outcome of ``check_result``: a valid result, or the errors."""
+
+    result: Result | None
+    errors: tuple[ResultError, ...] = field(default=())
+
+    @property
+    def ok(self) -> bool:
+        """True for a valid result."""
+        return self.result is not None
+
+
+@dataclass(frozen=True, slots=True)
+class ReturnedValue:
+    """What the worker sent for the return value of the entry function.
+
+    ``value_type`` is the Python type name. ``unserialisable`` is True when
+    the worker could not turn the value into JSON. ``size`` is the JSON size
+    of a value that the worker did not send because it passed the frame
+    limit, else ``None``.
+    """
+
+    value: Any
+    value_type: str
+    unserialisable: bool = False
+    size: int | None = None
+
+
+def _expected(
+    kind: InvocationKind,
+    request_schema: Mapping[str, Any] | None,
+    result_type: str,
+    schema: Mapping[str, Any] | None,
+) -> tuple[bool, Mapping[str, Any] | None]:
+    """Whether a ``call`` needs a response, and the schema of it."""
+    if kind != "call":
+        return False, None
+    if request_schema is not None:
+        return True, request_schema
+    if result_type == "structured":
+        return True, schema
+    return result_type == "text", None
+
+
+def check_result(  # noqa: PLR0913 - one argument for each check input
+    returned: ReturnedValue,
+    *,
+    specs: Mapping[str, OutputSpec],
+    kind: InvocationKind,
+    request_schema: Mapping[str, Any] | None = None,
+    result_type: str = "none",
+    schema: Mapping[str, Any] | None = None,
+) -> Checked:
+    """Check a returned value against the rules of design-code-first 9.1.
+
+    - The value is a ``Result`` (the worker sends its JSON form), a mapping
+      that validates as one, or ``None`` (an empty result).
+    - Each output key names an output of the agent, and each value passes
+      the check of its spec (``check_value``, which holds the HA limit of
+      255 characters).
+    - A ``call`` with an expected result type has a ``response`` of that
+      type: text, or a value for the JSON schema.
+    - The JSON form of the result has at most 1 MiB.
+    - ``attention`` has at most 2000 characters.
+    """
+    if returned.unserialisable:
+        return _invalid(
+            "wrong_type",
+            (),
+            f"the entry function returned a {returned.value_type}; it must "
+            "return a Result, a mapping or None",
+        )
+    if returned.size is not None or _size(returned.value) > MAX_RESULT_BYTES:
+        size = returned.size or _size(returned.value)
+        return _invalid(
+            "too_large",
+            (),
+            f"the result has {size} bytes; the limit is {MAX_RESULT_BYTES}",
+        )
+    value = {} if returned.value is None else returned.value
+    if not isinstance(value, dict):
+        return _invalid(
+            "wrong_type",
+            (),
+            f"the entry function returned a {returned.value_type}; it must "
+            "return a Result, a mapping or None",
+        )
+    try:
+        result = Result.model_validate(value)
+    except ValidationError as err:
+        return Checked(
+            None,
+            tuple(
+                ResultError(e["type"], tuple(e["loc"]), e["msg"])
+                for e in err.errors(include_url=False, include_input=False)
+            ),
+        )
+    errors: list[ResultError] = []
+    for key, raw in result.outputs.items():
+        spec = specs.get(key)
+        if spec is None:
+            errors.append(
+                ResultError(
+                    "unknown_output", ("outputs", key), f"no output {key!r} exists"
+                )
+            )
+            continue
+        try:
+            check_value(spec, raw)
+        except OutputValueError as err:
+            errors.append(ResultError("invalid_value", ("outputs", key), str(err)))
+    needed, response_schema = _expected(kind, request_schema, result_type, schema)
+    if needed:
+        errors.extend(_check_response(result.response, response_schema))
+    return Checked(None, tuple(errors)) if errors else Checked(result)
+
+
+def _check_response(
+    response: Any, schema: Mapping[str, Any] | None
+) -> list[ResultError]:
+    if response is None:
+        return [
+            ResultError("missing_response", ("response",), "a call needs a response")
+        ]
+    if schema is None:
+        if not isinstance(response, str):
+            return [
+                ResultError("wrong_type", ("response",), "the response must be text")
+            ]
+        return []
+    errors = sorted(
+        Draft202012Validator(dict(schema)).iter_errors(response),
+        key=lambda e: list(e.absolute_path),
+    )
+    return [
+        ResultError(
+            "schema",
+            ("response", *(str(p) for p in e.absolute_path)),
+            e.message[:500],
+        )
+        for e in errors[:10]
+    ]
+
+
+def _invalid(code: str, loc: tuple[str | int, ...], msg: str) -> Checked:
+    return Checked(None, (ResultError(code, loc, msg),))
+
+
+def _size(value: Any) -> int:
+    return len(json.dumps(value, ensure_ascii=False, default=str).encode())
+
+
+# ------------------------------------------------------------ fingerprints
+
+
+def deepest_code_frame(
+    frames: Sequence[Sequence[Any]],
+) -> tuple[str, str] | None:
+    """The file (relative to ``/code/src``) and the function of the deepest
+    frame in the agent code, or ``None``."""
+    for frame in reversed(frames):
+        if len(frame) < 2:  # noqa: PLR2004 - file and function
+            continue
+        filename, function = str(frame[0]), str(frame[1])
+        if filename.startswith(CODE_SRC):
+            return filename.removeprefix(CODE_SRC), function
+    return None
+
+
+def exception_fingerprint(
+    exc_type: str, frames: Sequence[Sequence[Any]], kind: str
+) -> str:
+    """``exception:<type>:<file>:<function>``, from the deepest frame in
+    ``/code/src``. Without such a frame: ``exception:<type>:<kind>``."""
+    frame = deepest_code_frame(frames)
+    if frame is None:
+        return f"exception:{exc_type}:{kind}"
+    return f"exception:{exc_type}:{frame[0]}:{frame[1]}"
+
+
+def limit_fingerprint(limit: str, kind: str, stderr: bytes) -> str:
+    """``limit:<name>:<kind>``. A timeout whose error output has the
+    processes hint gets ``thread_start``: a library that cannot start a
+    thread can hang without an exception (design-code-first 12)."""
+    if limit == "timeout" and hint_in(stderr) == "processes":
+        return f"limit:thread_start:{kind}"
+    return f"limit:{limit}:{kind}"
+
+
+def invalid_fingerprint(errors: Sequence[ResultError]) -> str:
+    """``invalid_result:<code>:<path>`` of the first error."""
+    first = errors[0] if errors else ResultError("unknown", (), "")
+    path = ".".join(str(p) for p in first.loc)
+    return f"invalid_result:{first.code}:{path}"
+
+
+def import_fingerprint(exc_type: str, frames: Sequence[Sequence[Any]]) -> str:
+    """``import:<type>:<file>`` of the deepest frame in ``/code/src``."""
+    frame = deepest_code_frame(frames)
+    return f"import:{exc_type}:{frame[0] if frame else 'entry'}"

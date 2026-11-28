@@ -83,9 +83,17 @@ DENIED: dict[str, dict[str, int]] = {
         "memfd_secret": 447,
     },
 }
+# The worker-only rule (design-code-first 9.4): a worker is one process
+# with threads, so it refuses each call that makes a new process. aarch64
+# has no fork and no vfork call: glibc uses clone there.
+WORKER_DENIED: dict[str, dict[str, int]] = {
+    "x86_64": {"fork": 57, "vfork": 58},
+    "aarch64": {},
+}
 # clone (flags in args[0]), clone3 and fallocate (mode in args[1]).
 _SPECIAL = {"x86_64": (56, 435, 285), "aarch64": (220, 435, 47)}
 _CLONE_NEWUSER = 0x10000000
+_CLONE_THREAD = 0x00010000
 _LD_ABS, _JEQ, _JSET, _RET = 0x20, 0x15, 0x45, 0x06
 _EPERM, _ENOSYS = 0x00050000 | 1, 0x00050000 | 38
 # struct seccomp_data: nr at 0, arch at 4, args[0] at 16, args[1] at 24
@@ -99,7 +107,7 @@ class SeccompUnavailableError(RuntimeError):
     """The harness filter cannot be loaded. No sandbox may start."""
 
 
-def userns_prefix() -> bytes:
+def userns_prefix(*, worker: bool = False) -> bytes:
     """The BPF prefix that runs before the harness filter.
 
     For each known architecture it:
@@ -112,6 +120,11 @@ def userns_prefix() -> bytes:
       such as ``FALLOC_FL_KEEP_SIZE`` takes disk blocks and leaves the file
       size at 0. Mode 0 changes the size, so the quota sees it.
 
+    With ``worker`` (the worker of a code agent, design-code-first 9.4), it
+    also fails ``fork``, ``vfork`` and ``clone`` without ``CLONE_THREAD``
+    with ``EPERM``. A thread start still works: glibc tries ``clone3``,
+    gets ``ENOSYS``, and falls back to ``clone`` with ``CLONE_THREAD``.
+
     The label ``next`` is the first instruction of the harness filter.
     """
     prog: list[_Ins | str] = [(_LD_ABS, 0, 0, _OFF_ARCH)]
@@ -121,14 +134,26 @@ def userns_prefix() -> bytes:
     for arch in _AUDIT_ARCH:
         clone, clone3, fallocate = _SPECIAL[arch]
         prog += [arch, (_LD_ABS, 0, 0, _OFF_NR)]
-        prog += [(_JEQ, "eperm", 0, nr) for nr in DENIED[arch].values()]
+        denied = dict(DENIED[arch])
+        if worker:
+            denied |= WORKER_DENIED[arch]
+        prog += [(_JEQ, "eperm", 0, nr) for nr in denied.values()]
         prog += [
             (_JEQ, "enosys", 0, clone3),
             (_JEQ, f"{arch}.clone", 0, clone),
             (_JEQ, f"{arch}.fallocate", "next", fallocate),
             f"{arch}.clone",
             (_LD_ABS, 0, 0, _OFF_ARG0),
-            (_JSET, "eperm", "next", _CLONE_NEWUSER),
+        ]
+        if worker:
+            prog += [
+                (_JSET, "eperm", f"{arch}.thread", _CLONE_NEWUSER),
+                f"{arch}.thread",
+                (_JSET, "next", "eperm", _CLONE_THREAD),
+            ]
+        else:
+            prog.append((_JSET, "eperm", "next", _CLONE_NEWUSER))
+        prog += [
             f"{arch}.fallocate",
             (_LD_ABS, 0, 0, _OFF_ARG1),
             (_JEQ, "next", "eperm", 0),
@@ -171,6 +196,9 @@ def harness_filter() -> bytes:
     return data
 
 
-def seccomp_filter() -> bytes:
-    """The full filter: the user namespace prefix, then the harness filter."""
-    return userns_prefix() + harness_filter()
+def seccomp_filter(*, worker: bool = False) -> bytes:
+    """The full filter: the user namespace prefix, then the harness filter.
+
+    ``worker`` adds the worker-only rule (``userns_prefix``).
+    """
+    return userns_prefix(worker=worker) + harness_filter()

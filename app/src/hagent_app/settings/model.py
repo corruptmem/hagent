@@ -59,6 +59,9 @@ DEFAULT_SANDBOX_LIMITS: dict[str, int] = {
 # The least free space of the data folder (MiB) that a sandbox run leaves.
 # A run does not start, and a running one stops, below it.
 DEFAULT_SANDBOX_MIN_FREE_DISK_MB = 1024
+# The most resident workers of code agents (design-code-first 23). The
+# least recently used worker stops first.
+DEFAULT_MAX_WORKERS = 4
 # The default limits of a backtest of a python rule (design section 10.8):
 # the most matched cases, and the most clock time of the whole backtest.
 DEFAULT_RULE_BACKTEST_CASES = 50
@@ -85,6 +88,7 @@ SETTING_NAMES = (
     "rule_backtest_cases",
     "rule_backtest_seconds",
     "code_agents",
+    "max_workers",
 )
 # The settings that only a person changes (design-code-first section 17).
 # An agent cannot change them, also with the manage group and approval.
@@ -226,6 +230,8 @@ class SettingsPatch(_Strict):
     # The feature flag of code-first agents (design-code-first section 17).
     # Off by default: the app then makes no code agent.
     code_agents: bool | None = None
+    # The most resident workers of code agents (design-code-first 23).
+    max_workers: Annotated[int, Field(ge=1, le=32)] | None = None
 
     @model_validator(mode="after")
     def _check(self) -> SettingsPatch:

@@ -35,7 +35,7 @@ from hagent_app.envs.builder import (
     BuildResult,
     top_level_modules,
 )
-from hagent_app.envs.check import SandboxImportCheck
+from hagent_app.envs.check import SandboxImportCheck, check_uid_key
 from hagent_app.http import HttpServer
 from hagent_app.repos import ReposComponent
 from hagent_app.repos.git import OPERATOR
@@ -48,8 +48,9 @@ from hagent_app.sandbox.launcher import (
     bwrap_argv,
     command_for,
 )
-from hagent_app.sandbox.service import Sandbox
+from hagent_app.sandbox.service import Sandbox, SandboxUids
 from hagent_app.settings import SettingsComponent
+from hagent_app.storage import Database
 from helpers.agents import definition
 from helpers.envs import PYTHON, UV, lock, needs_uv, sdist, wheel
 from helpers.fake_ha import FakeHA
@@ -248,6 +249,51 @@ async def test_a_new_build_keeps_the_previous_one_for_running_workers(
     assert (folder / CURRENT).readlink() == Path(str(third.build))
     assert (folder / PREVIOUS).readlink() == Path(str(second.build))
     assert not (folder / str(first.build)).exists()
+
+
+@needs_uv
+async def test_two_builds_in_quick_succession_keep_a_build_in_use(
+    tmp_path: Path, packages: Path
+) -> None:
+    """TASK-66.3 note N7: the builder keeps each build that a live worker
+    uses, also when it is no longer current or previous. The next switch
+    removes it when no worker uses it any more."""
+    envs = builder(tmp_path)
+    used: set[str] = set()
+    envs.in_use = lambda agent_id: set(used) if agent_id == AGENT_A else set()
+    first = await envs.build(AGENT_A, lock(tmp_path, packages, "demo"))
+    used.add(str(first.build))
+    await envs.build(AGENT_A, lock(tmp_path, packages, "other"))
+    await envs.build(AGENT_A, lock(tmp_path, packages, "demo", "other"))
+    folder = envs.folder(AGENT_A)
+    assert (folder / str(first.build)).is_dir()
+    assert envs.cleanup() == 0
+    assert (folder / str(first.build)).is_dir()
+    used.clear()
+    fourth = await envs.build(AGENT_A, lock(tmp_path, packages, "demo"))
+    assert fourth.ok
+    assert not (folder / str(first.build)).exists()
+    builds = {p.name for p in folder.iterdir() if p.name.startswith("b-")}
+    assert len(builds) == 2
+
+
+async def test_the_import_check_uses_its_own_outer_uid(tmp_path: Path) -> None:
+    """RLIMIT_NPROC counts each task of a UID, so the check must not run on
+    the UID of the worker of the agent (design-code-first 9.5)."""
+    calls: list[dict[str, Any]] = []
+
+    class FakeSandbox:
+        status = type("S", (), {"available": True, "reason": None})()
+
+        async def run_scratch(self, agent_id: str, *args: Any, **kwargs: Any) -> Any:
+            calls.append({"agent_id": agent_id, **kwargs})
+            return {"exit_code": 1, "stdout": "", "stderr": "x"}
+
+    check = SandboxImportCheck(FakeSandbox)  # type: ignore[arg-type]
+    await check(AGENT_A, tmp_path, ("demo",))
+    assert calls[0]["agent_id"] == AGENT_A
+    assert calls[0]["uid_key"] == check_uid_key(AGENT_A)
+    assert check_uid_key(AGENT_A) != AGENT_A
 
 
 def _pth_wheel(packages: Path, marker: Path) -> None:
@@ -979,3 +1025,15 @@ async def test_no_build_runs_during_the_start_cleanup(
         assert fake.cleanups == 1
         assert fake.calls
         assert fake.during_cleanup == []
+
+
+async def test_the_check_uid_differs_from_the_worker_uid(tmp_path: Path) -> None:
+    db = await Database.open(tmp_path / "uids.db")
+    try:
+        uids = SandboxUids(db)
+        worker = await uids.uid_for(AGENT_A)
+        check = await uids.uid_for(check_uid_key(AGENT_A))
+        assert worker != check
+        assert await uids.uid_for(check_uid_key(AGENT_A)) == check
+    finally:
+        await db.close()

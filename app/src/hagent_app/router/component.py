@@ -44,6 +44,7 @@ from hagent_app.agents.bounds import ancestor_errors
 from hagent_app.agents.models import AgentNotFoundError, DefinitionInvalidError
 from hagent_app.agents.prompts import PromptSettings, effective_prompt
 from hagent_app.agents.service import DefinitionCheck
+from hagent_app.code.contract import invocation_kind
 from hagent_app.guardrails.runtime import (
     InvocationGuard,
     ancestor_guards,
@@ -76,6 +77,7 @@ from hagent_app.router.models import (
     BUSY,
     CANCELLED,
     CODE_RUNTIME_MISSING,
+    CODE_SOURCE_UNSUPPORTED,
     EXCEEDS_PARENT,
     FALLBACK_ERROR,
     FOLLOW_UP_FAILED,
@@ -221,6 +223,32 @@ _REASONS: dict[str, FallbackReason] = {
 
 class _History(Protocol):
     async def get(self, turn_id: str) -> TurnRecord | None: ...
+
+
+class CodeRunner(Protocol):
+    """The code runtime as the router sees it (task-66.4)."""
+
+    def enabled(self) -> bool: ...
+
+    async def invoke(
+        self, agent: Agent, invocation_id: str, request: InvocationRequest
+    ) -> CodeOutcomeLike: ...
+
+
+class CodeOutcomeLike(Protocol):
+    """The outcome of one code invocation (``hagent_app.code.CodeOutcome``)."""
+
+    @property
+    def ok(self) -> bool: ...
+
+    @property
+    def response(self) -> Any: ...
+
+    @property
+    def reason(self) -> FallbackReason | None: ...
+
+    @property
+    def error(self) -> str | None: ...
 
 
 class TurnsLike(Protocol):
@@ -401,6 +429,10 @@ class RouterComponent:
         # can answer the review after a change of instructions. Set by the
         # app (``TurnHistory.clear_review``), or None.
         self.clear_review: Callable[[str, int], Awaitable[None]] | None = None
+        # The code runtime of code agents (task-66.4), or None. With the
+        # setting code_agents off it is not enabled, and the router refuses
+        # each invocation of a code agent as before.
+        self.code: CodeRunner | None = None
         self._ctx: AppContext | None = None
         self._reader: AgentReader | None = None
         self._config = RouterConfig()
@@ -1196,10 +1228,11 @@ class RouterComponent:
             return None, (AGENT_NOT_FOUND, "the agent does not exist"), None
         job.parent_agent_id = agent.parent_agent_id
         if agent.definition.kind == "code":
-            # The code runtime comes with task-66.4. Until then a code agent
-            # never runs as a pipeline agent, also not in a test invocation.
-            msg = "code agents cannot run in this version"
-            return agent, (CODE_RUNTIME_MISSING, msg), None
+            # A code agent never runs as a pipeline agent, also not in a test
+            # invocation. It runs on the code runtime when code_agents is on.
+            code_refusal = self._code_refusal(job)
+            if code_refusal is not None:
+                return agent, code_refusal, None
         # The agent and its definition can change while the job waits.
         refusal = None if job.dry_run else _agent_refusal(agent, job.request)
         if refusal is not None:
@@ -1218,6 +1251,48 @@ class RouterComponent:
         refusal, parent_guard = await self._sub_agent_guard(agent, job)
         return agent, refusal, parent_guard
 
+    def _code_refusal(self, job: _Job) -> tuple[str, str] | None:
+        """The refusal of an invocation of a code agent, or ``None``."""
+        code = self.code
+        if code is None or not code.enabled():
+            msg = "code agents do not run: the setting code_agents is off"
+            return CODE_RUNTIME_MISSING, msg
+        source = job.request.source
+        if job.dry_run or invocation_kind(source) is None:
+            what = "test" if job.dry_run else source
+            msg = f"code agents do not run {what} invocations in this version"
+            return CODE_SOURCE_UNSUPPORTED, msg
+        return None
+
+    async def _run_other(
+        self, job: _Job, agent: Agent, parent_guard: InvocationGuard | None
+    ) -> InvocationResult:
+        """Run a fork body (task-58) or an invocation of a code agent."""
+        if job.fork_body is not None:
+            return await self._run_fork_body(job, agent, parent_guard)
+        return await self._run_code(job, agent)
+
+    async def _run_code(self, job: _Job, agent: Agent) -> InvocationResult:
+        """Run the invocation on the worker of the code agent."""
+        code = self.code
+        assert code is not None  # noqa: S101 - checked in _admit
+        try:
+            outcome = await code.invoke(agent, job.id, job.request)
+        except asyncio.CancelledError:
+            raise
+        except Exception as err:
+            _LOG.exception("the code runtime failed for invocation %s", job.id)
+            return await self._fallback(
+                job, "runtime_unavailable", error=f"{type(err).__name__}: {err}"
+            )
+        if outcome.ok:
+            return await self._finish(
+                self._result(job, "ok", path="code", result=outcome.response)
+            )
+        return await self._fallback(
+            job, outcome.reason or "code_failed", error=outcome.error
+        )
+
     async def _execute(self, job: _Job) -> InvocationResult:
         request = job.request
         agent, refusal, parent_guard = await self._admit(job)
@@ -1228,8 +1303,8 @@ class RouterComponent:
         # model tools of the fallback share its call counter.
         start_invocation(agent.id, agent.definition, parent=parent_guard)
         await self._db().run(lambda c: store.mark_running(c, job.id, agent.version))
-        if job.fork_body is not None:
-            return await self._run_fork_body(job, agent, parent_guard)
+        if job.fork_body is not None or agent.definition.kind == "code":
+            return await self._run_other(job, agent, parent_guard)
         inputs, input_times = await self._inputs(agent, job.samples)
 
         outcome: RuleOutcome | None = None

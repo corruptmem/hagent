@@ -369,6 +369,7 @@ const PATH_WORDS: Record<string, string> = {
   agent_turn: "agent turn",
   rule: "rule",
   fallback: "fallback",
+  code: "code",
 };
 
 export function Trace({

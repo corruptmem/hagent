@@ -46,7 +46,7 @@ import signal
 import stat
 import tempfile
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -54,6 +54,10 @@ from typing import Literal
 from hagent_app.sandbox.seccomp import seccomp_filter
 
 type Language = Literal["bash", "python"]
+# The CPU priority of a launch. ``idle`` is the chain of a one-off run:
+# nice 19 and SCHED_IDLE. ``worker`` is the warm worker of a code agent:
+# nice 10 and no SCHED_IDLE (design-code-first 9.2, spike task-66.1).
+type Priority = Literal["idle", "worker"]
 type LimitName = Literal[
     "cpu_time",
     "wall_time",
@@ -79,6 +83,12 @@ SANDBOX_PYTHON = "/usr/local/bin/python3.14"
 SANDBOX_PYTHON_HOME = "/opt/python/3.14"
 # The mount point of an agent environment (design-code-first 8.2).
 ENV_MOUNT = "/env"
+# The mount points of the worker of a code agent (design-code-first 9.2):
+# the run tree (read-only) and the working tree (read-write).
+CODE_MOUNT = "/code"
+REPO_MOUNT = "/repo"
+# The nice value of a worker (design-code-first 9.2).
+WORKER_NICE = 10
 # The PATH of the launch chain. The app starts the chain with only this
 # variable, so the app token never reaches the chain.
 CHAIN_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
@@ -113,6 +123,15 @@ SANDBOX_ENV: dict[str, str] = {
     "OMP_NUM_THREADS": "1",
     "MPLBACKEND": "Agg",
 }
+# The allocator and thread variables of the worker and of test runs
+# (design-code-first 10.2, spike task-66.1). They keep the address space
+# and the thread count of numpy, pandas, polars and pyarrow small.
+WORKER_ENV: dict[str, str] = {
+    "MALLOC_ARENA_MAX": "2",
+    "ARROW_DEFAULT_MEMORY_POOL": "system",
+    "POLARS_MAX_THREADS": "2",
+    "RAYON_NUM_THREADS": "2",
+}
 
 # Exit codes of bwrap for a sandboxed command that a signal stopped.
 _SIGNAL_BASE = 128
@@ -125,6 +144,10 @@ _HINTS: tuple[tuple[LimitName, re.Pattern[bytes]], ...] = (
         "processes",
         re.compile(
             rb"fork: (retry: )?Resource temporarily unavailable|BlockingIOError"
+            # A thread pool that cannot start a thread (spike task-66.1:
+            # the tokio pool of polars).
+            rb"|can't spawn .* thread"
+            rb"|Resource temporarily unavailable \(os error 11\)"
         ),
     ),
     ("file_size", re.compile(rb"File too large|EFBIG")),
@@ -224,12 +247,25 @@ def bwrap_argv(  # noqa: PLR0913 - one argument for each launch part
     code_name: str,
     seccomp_fd: int | None,
     ro_binds: tuple[tuple[Path, str], ...] = (),
+    workspace_mount: str = WORKSPACE_MOUNT,
+    file_binds: tuple[tuple[Path, str], ...] = (),
+    extra_env: Mapping[str, str] | None = None,
 ) -> list[str]:
     """The bwrap part of the launch chain.
 
     ``ro_binds`` are more read-only binds (host folder, sandbox path), for
     example an agent environment at ``ENV_MOUNT``. The mount point must
     exist in the root file system. Without them, the argv does not change.
+
+    The worker of a code agent uses three more options. The defaults keep
+    the argv of a one-off run unchanged:
+
+    - ``workspace_mount``: the sandbox path of the writable bind, for
+      example ``REPO_MOUNT``. It is also the working folder.
+    - ``file_binds``: read-only binds of single files (host file, sandbox
+      path) over the writable bind, for example the protected files over
+      ``/repo``. They come after the writable bind, so they win.
+    - ``extra_env``: more variables, for example ``WORKER_ENV``.
     """
     argv = [
         "bwrap",
@@ -290,16 +326,34 @@ def bwrap_argv(  # noqa: PLR0913 - one argument for each launch part
         # is a folder and not a symlink (check_workspace).
         "--bind",
         str(workspace),
-        WORKSPACE_MOUNT,
+        workspace_mount,
+    ]
+    for file, target in file_binds:
+        argv += ["--ro-bind", str(file), target]
+    argv += [
         "--chdir",
-        WORKSPACE_MOUNT,
+        workspace_mount,
         "--clearenv",
     ]
-    for name, value in SANDBOX_ENV.items():
+    for name, value in (SANDBOX_ENV | dict(extra_env or {})).items():
         argv += ["--setenv", name, value]
     if seccomp_fd is not None:
         argv += ["--seccomp", str(seccomp_fd)]
     return [*argv, "--", *command]
+
+
+def priority_argv(priority: Priority) -> list[str]:
+    """The CPU priority part of the launch chain.
+
+    A one-off run gets nice 19 and SCHED_IDLE. A worker gets nice 10 and no
+    SCHED_IDLE: with SCHED_IDLE a worker stops when the app keeps all CPUs
+    busy, and the app waits for its result (spike task-66.1). nice and
+    SCHED_IDLE do not raise the share of the app container against HA Core:
+    the cgroup weights of the containers set it.
+    """
+    if priority == "worker":
+        return ["nice", "-n", str(WORKER_NICE), "--"]
+    return ["nice", "-n", "19", "--", "chrt", "--idle", "0"]
 
 
 def launch_argv(  # noqa: PLR0913 - one argument for each launch part
@@ -313,22 +367,17 @@ def launch_argv(  # noqa: PLR0913 - one argument for each launch part
     code_name: str,
     seccomp_fd: int | None,
     ro_binds: tuple[tuple[Path, str], ...] = (),
+    priority: Priority = "idle",
+    workspace_mount: str = WORKSPACE_MOUNT,
+    file_binds: tuple[tuple[Path, str], ...] = (),
+    extra_env: Mapping[str, str] | None = None,
 ) -> list[str]:
-    """The full launch chain."""
-    chain = [
-        "choom",
-        "-n",
-        "1000",
-        "--",
-        # The lowest CPU priority, so that sandbox code never starves HA.
-        "nice",
-        "-n",
-        "19",
-        "--",
-        "chrt",
-        "--idle",
-        "0",
-    ]
+    """The full launch chain.
+
+    ``priority``, ``workspace_mount``, ``file_binds`` and ``extra_env`` are
+    for the worker of a code agent (``priority_argv``, ``bwrap_argv``).
+    """
+    chain = ["choom", "-n", "1000", "--", *priority_argv(priority)]
     if runtime.new_keyring:
         # A new anonymous session keyring: runs share no keys. The seccomp
         # filter also blocks the keyring calls in the sandbox.
@@ -372,10 +421,13 @@ def launch_argv(  # noqa: PLR0913 - one argument for each launch part
         code_name=code_name,
         seccomp_fd=seccomp_fd,
         ro_binds=ro_binds,
+        workspace_mount=workspace_mount,
+        file_binds=file_binds,
+        extra_env=extra_env,
     )
 
 
-def _data_fd(data: bytes) -> int:
+def data_fd(data: bytes) -> int:
     """A descriptor of an unnamed temporary file with ``data``, at offset 0.
 
     The uv Python build has no ``os.memfd_create``. ``TemporaryFile`` uses
@@ -436,13 +488,17 @@ def _limit_from(code: int) -> LimitName | None:
     return None
 
 
+def hint_in(stderr: bytes) -> LimitName | None:
+    """A limit that an error text suggests, or ``None``."""
+    for name, pattern in _HINTS:
+        if pattern.search(stderr):
+            return name
+    return None
+
+
 def _hint_from(code: int, stderr: bytes) -> LimitName | None:
     """A limit that the error text of a failed run suggests."""
-    if code != 0:
-        for name, pattern in _HINTS:
-            if pattern.search(stderr):
-                return name
-    return None
+    return hint_in(stderr) if code != 0 else None
 
 
 async def _feed(pipe: asyncio.StreamWriter, data: bytes) -> None:
@@ -495,11 +551,11 @@ async def run(  # noqa: PLR0912, PLR0913, PLR0915 - one linear launch sequence
         check_workspace(workspace)
         for folder, _ in ro_binds:
             check_workspace(folder)
-        code_fd = _data_fd(code.encode())
+        code_fd = data_fd(code.encode())
         fds.append(code_fd)
         seccomp_fd = None
         if filter_bytes is not None:
-            seccomp_fd = _data_fd(filter_bytes)
+            seccomp_fd = data_fd(filter_bytes)
             fds.append(seccomp_fd)
         argv = launch_argv(
             runtime,

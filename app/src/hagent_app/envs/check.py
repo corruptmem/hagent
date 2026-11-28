@@ -1,10 +1,10 @@
 """The import check of a new build (design-code-first 8.3, step 4).
 
-The check runs in the sandbox, as a scratch run of the agent: its own
-outer UID, no network, and the new build bound read-only at ``/env``. It
-uses the CPython 3.14 of the sandbox root. It imports each top-level module
-of the direct dependencies. The app switches to the new build only when
-each import works.
+The check runs in the sandbox, as a scratch run of the agent: an outer
+UID of its own (not the UID of the worker of the agent), no network, and
+the new build bound read-only at ``/env``. It uses the CPython 3.14 of the
+sandbox root. It imports each top-level module of the direct dependencies.
+The app switches to the new build only when each import works.
 
 The check code comes from the app. The module names go to its standard
 input as JSON. The check prints one JSON line last: the Python version and
@@ -48,6 +48,11 @@ print({MARKER!r} + json.dumps(result))
 """
 
 
+def check_uid_key(agent_id: str) -> str:
+    """The ``sandbox_uids`` key of the outer UID of the import check."""
+    return f"{agent_id}/check"
+
+
 class SandboxImportCheck:
     """The import check through the sandbox service."""
 
@@ -82,6 +87,9 @@ class SandboxImportCheck:
                 stdin=json.dumps(list(modules)).encode(),
                 ro_binds=((build, ENV_MOUNT),),
                 interpreter=self._interpreter,
+                # Not the UID of the worker: the check must not use the
+                # thread limit of a running worker (design-code-first 9.5).
+                uid_key=check_uid_key(agent_id),
             )
         except Exception as err:
             return f"the import check did not run: {err}"

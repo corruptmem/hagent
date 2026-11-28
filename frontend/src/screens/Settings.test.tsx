@@ -39,6 +39,7 @@ function makeSettings(
     rule_backtest_cases: null,
     rule_backtest_seconds: null,
     code_agents: null,
+    max_workers: null,
   };
   return {
     keys: {

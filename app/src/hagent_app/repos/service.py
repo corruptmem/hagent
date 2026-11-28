@@ -161,6 +161,15 @@ class RepoService:
         """The hardened git runner of the repository of ``agent_id``."""
         return self._git(self.paths(agent_id))
 
+    def lock(self, agent_id: str) -> asyncio.Lock:
+        """The repository lock of ``agent_id``. The app holds it only for git
+        commands and for the copy of a reload (design-code-first 9.4)."""
+        return self._lock(agent_id)
+
+    async def approved_files(self, agent: Agent) -> dict[str, bytes]:
+        """The approved content of each protected file of ``agent``."""
+        return protected_files(agent.definition, await self._envs.ensure(agent.id))
+
     def _lock(self, agent_id: str) -> asyncio.Lock:
         lock = self._locks.get(agent_id)
         if lock is None:

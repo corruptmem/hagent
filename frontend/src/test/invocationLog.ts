@@ -57,7 +57,7 @@ function emptyCounts(): InvocationCounts {
   return {
     count: 0,
     cost_usd: 0,
-    by_path: { rule: 0, agent_turn: 0, fallback: 0, none: 0 },
+    by_path: { rule: 0, agent_turn: 0, fallback: 0, code: 0, none: 0 },
     by_source: {},
     by_status: {},
     input_tokens: 0,

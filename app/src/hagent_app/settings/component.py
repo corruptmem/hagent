@@ -32,6 +32,7 @@ from hagent_app.providers.config import ProvidersConfig
 from hagent_app.settings.api import SettingsApi
 from hagent_app.settings.keys import SettingsKeySource
 from hagent_app.settings.model import (
+    DEFAULT_MAX_WORKERS,
     DEFAULT_RULE_BACKTEST_CASES,
     DEFAULT_RULE_BACKTEST_SECONDS,
     Approvals,
@@ -216,6 +217,13 @@ class SettingsComponent:
             if isinstance(stored, int):
                 seconds = stored
         return cases, seconds
+
+    def max_workers(self) -> int:
+        """The ``max_workers`` setting, else the default (also before start)."""
+        if self._service is None:
+            return DEFAULT_MAX_WORKERS
+        value = self._service.stored("max_workers")
+        return value if isinstance(value, int) else DEFAULT_MAX_WORKERS
 
     def code_agents(self) -> bool:
         """The ``code_agents`` setting: False unless the user turned it on.

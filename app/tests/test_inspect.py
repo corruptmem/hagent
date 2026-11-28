@@ -330,7 +330,13 @@ async def test_the_invocation_summary_counts_by_bucket_path_source_and_status(
     )
     total = body["total"]
     assert total["count"] == 4
-    assert total["by_path"] == {"rule": 1, "agent_turn": 1, "fallback": 1, "none": 1}
+    assert total["by_path"] == {
+        "rule": 1,
+        "agent_turn": 1,
+        "fallback": 1,
+        "code": 0,
+        "none": 1,
+    }
     assert total["by_source"] == {"invoke": 3, "schedule": 1}
     assert total["by_status"] == {"ok": 2, "fallback": 1, "running": 1}
     assert total["cost_usd"] == pytest.approx(0.25)
@@ -344,7 +350,13 @@ async def test_the_invocation_summary_counts_by_bucket_path_source_and_status(
         ("2026-11-20T12:00:00+00:00", "2026-11-20T13:00:00+00:00", 0),
     ]
     first = body["buckets"][0]
-    assert first["by_path"] == {"rule": 1, "agent_turn": 1, "fallback": 0, "none": 0}
+    assert first["by_path"] == {
+        "rule": 1,
+        "agent_turn": 1,
+        "fallback": 0,
+        "code": 0,
+        "none": 0,
+    }
     assert first["input_tokens"] == 100
     assert body["buckets"][1]["by_status"] == {"fallback": 1, "running": 1}
 

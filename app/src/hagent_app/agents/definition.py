@@ -485,6 +485,34 @@ class SandboxLimits(_Model):
     runs_per_turn: int | None = Field(default=None, ge=1, le=20)
 
 
+class WorkerLimits(_Model):
+    """Limits of the warm worker of a code agent (design-code-first 9.4).
+
+    A pipeline agent has no worker and ignores them. The wall time, the CPU
+    time and the memory of one invocation come from ``sandbox``
+    (``wall_seconds``, ``cpu_seconds`` and ``run_memory_mb``, under the
+    ``sandbox_limits`` ceiling). The worker is one process, so
+    ``run_memory_mb`` is its address space limit.
+
+    - ``processes``: the most threads of the worker. The kernel counts each
+      thread toward the process limit. bwrap adds two.
+    - ``idle_cpu_seconds``: the most CPU time of the worker while no
+      invocation runs, for each idle period.
+    - ``idle_minutes``: a worker with no invocation for this time stops.
+    - ``life_hours`` and ``life_invocations``: the app replaces a worker
+      after this time or this count, at the next idle moment.
+    - ``output_kb``: the most stdout and stderr of one invocation that the
+      record keeps. The app cuts the rest.
+    """
+
+    processes: int = Field(default=32, ge=1, le=64)
+    idle_cpu_seconds: int = Field(default=10, ge=1, le=600)
+    idle_minutes: int = Field(default=30, ge=1, le=1440)
+    life_hours: int = Field(default=24, ge=1, le=168)
+    life_invocations: int = Field(default=10_000, ge=1, le=1_000_000)
+    output_kb: int = Field(default=64, ge=1, le=1024)
+
+
 class Assist(_Model):
     """Assist exposure (design section 15). Off by default."""
 
@@ -806,6 +834,7 @@ class AgentDefinition(_Model):
     workspace: WorkspaceConfig = WorkspaceConfig()
     tool_results: ToolResults = ToolResults()
     sandbox: SandboxLimits = SandboxLimits()
+    worker: WorkerLimits = WorkerLimits()
     skills: Annotated[tuple[SkillRef, ...], Field(max_length=MAX_SKILL_REFS)] = ()
     peers: Peers = Peers()
 
@@ -813,6 +842,11 @@ class AgentDefinition(_Model):
     def _check(self) -> Self:
         if self.operator_instructions is not None and self.kind != "code":
             msg = "operator_instructions is only for agents of the kind 'code'"
+            raise ValueError(msg)
+        if self.concurrency.mode == "parallel" and self.kind == "code":
+            # One worker runs one invocation at a time (design-code-first
+            # 9.2).
+            msg = "concurrency 'parallel' is not available for code agents"
             raise ValueError(msg)
         if self.concurrency.mode == "parallel" and self.outputs:
             msg = "concurrency 'parallel' is only for agents with no outputs"

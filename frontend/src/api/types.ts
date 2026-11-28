@@ -209,6 +209,8 @@ export interface AgentDefinition {
   };
   /** Each null: the sandbox_limits setting, else the built-in default. */
   sandbox: SandboxLimits<number | null>;
+  /** The limits of the warm worker of a code agent (task-66.4). */
+  worker: WorkerLimits;
   /** The fallback skills of the core (design section 13.7). */
   skills: SkillRef[];
   /** Messages between peer agents (task-55): agent IDs and limits. */
@@ -315,6 +317,16 @@ export interface SandboxLimits<T = number> {
   run_memory_mb: T;
   output_kb: T;
   runs_per_turn: T;
+}
+
+/** The limits of the warm worker of a code agent (design-code-first 9.4). */
+export interface WorkerLimits {
+  processes: number;
+  idle_cpu_seconds: number;
+  idle_minutes: number;
+  life_hours: number;
+  life_invocations: number;
+  output_kb: number;
 }
 
 /** GET api/sandbox: the start-up probe and the default limits. */
@@ -655,6 +667,8 @@ export interface SettingValues {
   rule_backtest_seconds: number | null;
   /** The feature flag of code agents (task-66.2). */
   code_agents: boolean | null;
+  /** The most resident workers of code agents (task-66.4). */
+  max_workers: number | null;
 }
 
 /** One entry of an agent workspace (docs/api.md, "Workspaces"). */
@@ -786,7 +800,8 @@ export type InvocationStatus =
   | "error"
   | "cancelled"
   | "coalesced";
-export type InvocationPath = "rule" | "agent_turn" | "fallback";
+/** "code": the entry function of a code agent answered (task-66.4). */
+export type InvocationPath = "rule" | "agent_turn" | "fallback" | "code";
 
 export interface InvocationSummary {
   id: string;

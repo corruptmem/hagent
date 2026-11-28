@@ -45,6 +45,9 @@ class EnvService:
         self._reader = AgentReader(db)
         self._one = asyncio.Lock()
         self.last: BuildResult | None = None
+        # Called with the agent ID after each good build (task-66.4: the code
+        # runtime reloads the worker). A listener must not block.
+        self.on_built: list[Callable[[str], None]] = []
 
     async def cleanup(self) -> int:
         """Remove half-built folders, under the build lock. No build runs
@@ -84,6 +87,11 @@ class EnvService:
                 _LOG.info(
                     "code agent %s: environment %s in force", agent_id, result.build
                 )
+                for listener in list(self.on_built):
+                    try:
+                        listener(agent_id)
+                    except Exception:
+                        _LOG.exception("a build listener failed")
                 return "built"
             await self.store.failed(
                 agent_id, digest, result.stage or "build", result.error or ""

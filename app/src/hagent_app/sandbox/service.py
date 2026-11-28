@@ -685,8 +685,12 @@ class Sandbox:
         *,
         ro_binds: tuple[tuple[Path, str], ...] = (),
         interpreter: str | None = None,
+        uid_key: str | None = None,
     ) -> dict[str, Any]:
         """One run in ``workspace``. The callers check and count it.
+
+        ``uid_key`` names the ``sandbox_uids`` key of the outer UID. The
+        default is the agent of the workspace.
 
         ``stdin`` goes to the standard input of the code. ``ro_binds`` and
         ``interpreter`` go to the launcher (``launcher.run``).
@@ -699,7 +703,7 @@ class Sandbox:
                 if self._uids is None:
                     msg = "the sandbox user IDs are not available"
                     raise SandboxUnavailableError(msg)
-                uid = await self._uids.uid_for(workspace.agent_id)
+                uid = await self._uids.uid_for(uid_key or workspace.agent_id)
             max_entries = workspace.max_entries
             before, complete, start_evicted = await self._evict_before(workspace)
             if not complete or len(before) > max_entries:
@@ -933,8 +937,14 @@ class Sandbox:
         stdin: bytes | None = None,
         ro_binds: tuple[tuple[Path, str], ...] = (),
         interpreter: str | None = None,
+        uid_key: str | None = None,
     ) -> dict[str, Any]:
         """Run code in a new empty folder that belongs to the agent's UID.
+
+        ``uid_key`` names another outer UID (a key of ``sandbox_uids``) in
+        place of the UID of the agent. The import check uses it: RLIMIT_NPROC
+        counts each task of a UID, so a run on the UID of the agent would
+        share the thread limit of its worker (design-code-first 9.5).
 
         ``ro_binds`` and ``interpreter`` are opt-in parts of the launch
         (``launcher.run``). The import check of an agent environment uses
@@ -968,6 +978,7 @@ class Sandbox:
                     stdin,
                     ro_binds=ro_binds,
                     interpreter=interpreter,
+                    uid_key=uid_key,
                 )
             finally:
                 # Shielded: a cancelled run still removes its folder.

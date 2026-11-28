@@ -1,0 +1,973 @@
+"""Tests of the code runtime with real workers (task-66.4).
+
+Design-code-first section 9. Most tests start real workers in bwrap
+sandboxes on the host ``/usr``, with the host CPython 3.14 as the
+interpreter of the sandbox root (``helpers.code``). A test skips when bwrap
+or git cannot run on the host. The tests run without root, so the chain
+sets no process limit and no UID change: the argv tests prove those parts.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import statistics
+import time
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from hagent_app.agents.models import Agent
+from hagent_app.app import AppContext
+from hagent_app.code import records
+from hagent_app.code.contract import (
+    MAX_ATTENTION_CHARS,
+    ReturnedValue,
+    check_result,
+    limit_fingerprint,
+)
+from hagent_app.code.runtime import IMPORT_FAILED
+from hagent_app.code.runtree import RUN_DIR
+from hagent_app.code.worker import Worker, WorkerConfig
+from hagent_app.config import Config
+from hagent_app.outputs.spec import OutputSpec
+from hagent_app.router import InvocationRequest, RouterComponent
+from hagent_app.router import store as router_store
+from hagent_app.sandbox.launcher import (
+    SANDBOX_ENV,
+    WORKER_ENV,
+    Limits,
+    Runtime,
+    hint_in,
+    launch_argv,
+)
+from hagent_app.sandbox.seccomp import seccomp_filter, userns_prefix
+from helpers.code import Rig, make_rig
+from helpers.wait import wait_until
+
+MIB = 1024 * 1024
+
+
+@pytest.fixture
+async def rig(tmp_path: Path) -> AsyncIterator[Rig]:
+    built = await make_rig(tmp_path)
+    yield built
+    await built.runtime.close()
+    await built.db.close()
+
+
+def code(text: str) -> str:
+    return text.strip() + "\n"
+
+
+async def events(rig: Rig, agent: Agent) -> list[dict[str, Any]]:
+    return await rig.repos.events(agent.id)
+
+
+# ------------------------------------------------------------ the basics
+
+
+async def test_a_warm_invocation_returns_the_result_and_the_record(rig: Rig) -> None:
+    agent = await rig.add_agent()
+    rig.handler(
+        agent,
+        code("""
+import os
+def handle(inv):
+    print("hello")
+    return {"log": {"kind": inv["kind"], "cwd": os.getcwd(), "data": inv["data"]}}
+"""),
+    )
+    outcome = await rig.invoke(agent, source="event", data={"x": 1})
+    assert outcome.ok, outcome.record
+    record = outcome.record
+    assert record.log == {"kind": "event", "cwd": "/repo", "data": {"x": 1}}
+    assert record.stdout == "hello\n"
+    assert record.status == "ok"
+    assert record.cpu_ms is not None
+    assert record.build == "b-test"
+    # The handler is not committed, so the run tree is dirty.
+    assert record.commit_sha is not None
+    assert record.dirty is True
+    stored = await rig.db.run(lambda c: records.get(c, "inv-1"))
+    assert stored is not None
+    assert stored.to_data() == record.to_data()
+
+
+async def test_a_warm_invocation_meets_the_latency_target(rig: Rig) -> None:
+    """Spike task-66.1 set the target: about 100 ms per warm invocation (C6).
+    The router path test below measures the same through the router."""
+    agent = await rig.add_agent()
+    rig.handler(agent, code("def handle(inv):\n    return None"))
+    assert (await rig.invoke(agent, "warm-up")).ok
+    times = []
+    for n in range(30):
+        started = time.perf_counter()
+        outcome = await rig.invoke(agent, f"inv-{n}")
+        times.append((time.perf_counter() - started) * 1000)
+        assert outcome.ok
+    assert statistics.median(times) < 100, times
+    assert max(times) < 250, times
+
+
+# ------------------------------------------------------------ reload points
+
+
+async def test_an_edit_does_not_change_the_running_code_until_a_reload(
+    rig: Rig,
+) -> None:
+    agent = await rig.add_agent()
+    rig.handler(agent, code("def handle(inv):\n    return {'log': 'old'}"))
+    assert (await rig.invoke(agent, "a")).record.log == "old"
+    rig.handler(agent, code("def handle(inv):\n    return {'log': 'new'}"))
+    assert (await rig.invoke(agent, "b")).record.log == "old"
+    assert await rig.runtime.reload(agent.id, "test") == "reloaded"
+    assert (await rig.invoke(agent, "c")).record.log == "new"
+
+
+async def test_a_failed_import_at_a_reload_keeps_the_old_worker(rig: Rig) -> None:
+    agent = await rig.add_agent()
+    rig.handler(agent, code("def handle(inv):\n    return {'log': 'old'}"))
+    assert (await rig.invoke(agent, "a")).ok
+    old = rig.runtime.worker(agent.id)
+    assert old is not None
+    rig.handler(agent, code("import missing_module\ndef handle(inv):\n    pass"))
+    assert await rig.runtime.reload(agent.id, "test") == "failed"
+    assert rig.runtime.worker(agent.id) is old
+    assert (await rig.invoke(agent, "b")).record.log == "old"
+    found = [e for e in await events(rig, agent) if e["kind"] == IMPORT_FAILED]
+    assert len(found) == 1
+    detail = found[0]["detail"]
+    assert detail["fingerprint"] == ("import:ModuleNotFoundError:agent/__init__.py")
+    assert "missing_module" in detail["error"]
+    assert found[0]["path"] == "agent/__init__.py"
+    # Only the run tree of the old worker stays.
+    runs = [p.name for p in (rig.repos.paths(agent.id).base / RUN_DIR).iterdir()]
+    assert runs == [old.config.run_tree.name]
+
+
+async def test_a_failed_import_on_the_first_invocation_fails_it(rig: Rig) -> None:
+    agent = await rig.add_agent()
+    # The first layout raises NotImplementedError only when it runs.
+    rig.handler(agent, code("raise RuntimeError('broken at import')"))
+    outcome = await rig.invoke(agent)
+    assert not outcome.ok
+    assert outcome.reason == "code_failed"
+    assert outcome.record.failure == "start"
+    assert outcome.record.fingerprint == "import:RuntimeError:agent/__init__.py"
+    assert rig.runtime.worker(agent.id) is None
+
+
+async def test_the_first_layout_raises_not_implemented(rig: Rig) -> None:
+    agent = await rig.add_agent()
+    outcome = await rig.invoke(agent)
+    assert not outcome.ok
+    assert outcome.record.failure == "exception"
+    assert outcome.record.fingerprint == (
+        "exception:NotImplementedError:agent/__init__.py:handle"
+    )
+
+
+# ------------------------------------------------------------ limits
+
+
+async def test_the_wall_limit_stops_the_worker_and_the_next_gets_a_new_one(
+    rig: Rig,
+) -> None:
+    agent = await rig.add_agent(sandbox={"wall_seconds": 1})
+    rig.handler(
+        agent,
+        code("""
+import time
+def handle(inv):
+    if inv["data"].get("sleep"):
+        time.sleep(30)
+    return {"log": "ok"}
+"""),
+    )
+    assert (await rig.invoke(agent, "a")).ok
+    first = rig.runtime.worker(agent.id)
+    outcome = await rig.invoke(agent, "b", data={"sleep": True})
+    assert not outcome.ok
+    assert outcome.reason == "code_failed"
+    assert outcome.record.limit_name == "timeout"
+    assert outcome.record.fingerprint == "limit:timeout:event"
+    assert first is not None and not first.alive
+    after = await rig.invoke(agent, "c")
+    assert after.ok
+    assert after.record.worker_id != first.id
+
+
+async def test_the_cpu_limit_uses_the_process_cpu_clock(rig: Rig) -> None:
+    agent = await rig.add_agent(sandbox={"cpu_seconds": 1, "wall_seconds": 20})
+    rig.handler(
+        agent,
+        code("""
+import threading, time
+def burn(seconds):
+    end = time.thread_time() + seconds
+    while time.thread_time() < end:
+        pass
+def handle(inv):
+    seconds = inv["data"]["seconds"]
+    # Two threads: CPU time passes wall time.
+    threads = [threading.Thread(target=burn, args=(seconds,)) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    return {"log": "done"}
+"""),
+    )
+    ok = await rig.invoke(agent, "a", data={"seconds": 0.15})
+    assert ok.ok, ok.record
+    # Two threads of 150 ms: the process clock counts both.
+    assert ok.record.cpu_ms is not None and ok.record.cpu_ms >= 250
+    stopped = await rig.invoke(agent, "b", data={"seconds": 30})
+    assert stopped.record.limit_name == "cpu_limit"
+    # The guard stopped it at the CPU limit, long before the wall limit.
+    assert stopped.record.wall_ms < 10_000
+    assert (await rig.invoke(agent, "c", data={"seconds": 0})).ok
+
+
+async def test_cpu_between_invocations_stops_the_worker(rig: Rig) -> None:
+    agent = await rig.add_agent(worker={"idle_cpu_seconds": 1})
+    rig.handler(
+        agent,
+        code("""
+import threading
+def spin():
+    while True:
+        pass
+def handle(inv):
+    threading.Thread(target=spin, daemon=True).start()
+    return {"log": "returned"}
+"""),
+    )
+    assert (await rig.invoke(agent)).ok
+    worker = rig.runtime.worker(agent.id)
+    assert worker is not None
+    await asyncio.wait_for(worker.wait_gone(), 15)
+    assert worker.stop_reason == "idle_cpu"
+
+
+async def test_the_quota_guard_runs_between_invocations(rig: Rig) -> None:
+    agent = await rig.add_agent(workspace={"quota_mb": 8})
+    rig.handler(
+        agent,
+        code("""
+import os, threading, time
+def write():
+    time.sleep(1.0)
+    for n in range(20):
+        with open(f"workspace/big-{n}.bin", "wb") as handle:
+            try:
+                handle.write(b"x" * (3 * 1024 * 1024))
+            except OSError:
+                pass
+        time.sleep(0.2)
+def handle(inv):
+    threading.Thread(target=write, daemon=True).start()
+    return {"log": "returned"}
+"""),
+    )
+    assert (await rig.invoke(agent)).ok
+    worker = rig.runtime.worker(agent.id)
+    assert worker is not None and worker.pid is not None
+    await asyncio.wait_for(worker.wait_gone(), 30)
+    assert worker.stop_reason == "workspace_quota"
+
+
+async def test_the_guard_keeps_the_file_size_limit_in_step_with_the_quota(
+    rig: Rig,
+) -> None:
+    agent = await rig.add_agent(workspace={"quota_mb": 8})
+    rig.handler(
+        agent,
+        code("""
+def handle(inv):
+    with open("workspace/one.bin", "wb") as handle:
+        handle.write(b"x" * (5 * 1024 * 1024))
+    return None
+"""),
+    )
+    assert (await rig.invoke(agent)).ok
+    worker = rig.runtime.worker(agent.id)
+    assert worker is not None and worker.pid is not None
+
+    def fsize() -> int:
+        for line in Path(f"/proc/{worker.pid}/limits").read_text().splitlines():
+            if line.startswith("Max file size"):
+                return int(line.split()[3])
+        raise AssertionError
+
+    # About 3 MiB of the 8 MiB quota are free. The tree itself uses a bit.
+    await wait_until(lambda: fsize() < 3 * MIB + 1, 5.0)
+    assert fsize() > 2 * MIB
+
+
+# ------------------------------------------------------------ results
+
+
+async def test_invalid_results_are_recorded_with_their_errors(rig: Rig) -> None:
+    agent = await rig.add_agent()
+    rig.specs[agent.id] = {
+        "flow": OutputSpec(key="flow", name="Flow", platform="sensor", unit="°C"),
+    }
+    rig.handler(
+        agent,
+        code("""
+def handle(inv):
+    case = inv["data"]["case"]
+    if case == "type":
+        return 5
+    if case == "object":
+        return object()
+    if case == "unknown":
+        return {"outputs": {"other": 1}}
+    if case == "value":
+        return {"outputs": {"flow": "warm"}}
+    if case == "field":
+        return {"answer": 1}
+    if case == "call":
+        return {"outputs": {"flow": 41.5}}
+    return {"outputs": {"flow": 41.5}}
+"""),
+    )
+    expected = {
+        "type": ("wrong_type", []),
+        "object": ("wrong_type", []),
+        "unknown": ("unknown_output", ["outputs", "other"]),
+        "value": ("invalid_value", ["outputs", "flow"]),
+        "field": ("extra_forbidden", ["answer"]),
+    }
+    for case, (error, loc) in expected.items():
+        outcome = await rig.invoke(agent, f"inv-{case}", data={"case": case})
+        assert not outcome.ok, case
+        assert outcome.reason == "invalid_result"
+        record = outcome.record
+        assert record.status == "invalid"
+        assert record.validation_errors is not None
+        assert record.validation_errors[0]["code"] == error, record
+        assert record.validation_errors[0]["loc"] == loc
+        dotted = ".".join(loc)
+        assert record.fingerprint == f"invalid_result:{error}:{dotted}"
+    # A call (hagent.invoke) of an agent with a text result needs a response.
+    missing = await rig.invoke(
+        agent, "inv-call", source="invoke", data={"case": "call"}
+    )
+    assert missing.record.validation_errors == [
+        {
+            "code": "missing_response",
+            "loc": ["response"],
+            "msg": "a call needs a response",
+        }
+    ]
+    good = await rig.invoke(agent, "inv-good", data={"case": "good"})
+    assert good.ok
+    assert rig.set_values == [(agent.id, {"flow": 41.5})]
+    assert good.record.outputs == {"flow": 41.5}
+
+
+async def test_a_call_gets_its_response(rig: Rig) -> None:
+    agent = await rig.add_agent()
+    rig.handler(
+        agent,
+        code("""
+async def handle(inv):
+    return {"response": "it is " + inv["text"]}
+"""),
+    )
+    outcome = await rig.invoke(agent, source="invoke", text="warm")
+    assert outcome.ok
+    assert outcome.response == "it is warm"
+
+
+async def test_attention_is_validated_and_recorded(rig: Rig) -> None:
+    agent = await rig.add_agent()
+    rig.handler(
+        agent,
+        code("""
+def handle(inv):
+    return {"attention": "x" * inv["data"]["size"]}
+"""),
+    )
+    good = await rig.invoke(agent, "a", data={"size": MAX_ATTENTION_CHARS})
+    assert good.ok
+    assert good.record.attention == "x" * MAX_ATTENTION_CHARS
+    stored = await rig.db.run(lambda c: records.get(c, "a"))
+    assert stored is not None and stored.attention == good.record.attention
+    long = await rig.invoke(agent, "b", data={"size": MAX_ATTENTION_CHARS + 1})
+    assert not long.ok
+    assert long.record.validation_errors is not None
+    assert long.record.validation_errors[0]["loc"] == ["attention"]
+    assert long.record.attention is None
+
+
+def test_the_result_check_without_a_worker() -> None:
+    spec = OutputSpec(key="on", name="On", platform="binary_sensor")
+    ok = check_result(
+        ReturnedValue({"outputs": {"on": True}}, "dict"),
+        specs={"on": spec},
+        kind="event",
+    )
+    assert ok.ok
+    assert check_result(ReturnedValue(None, "NoneType"), specs={}, kind="event").ok
+    big = check_result(
+        ReturnedValue(None, "dict", size=5 * MIB), specs={}, kind="event"
+    )
+    assert big.errors[0].code == "too_large"
+    schema = {"type": "object", "properties": {"n": {"type": "integer"}}}
+    wrong = check_result(
+        ReturnedValue({"response": {"n": "x"}}, "dict"),
+        specs={},
+        kind="call",
+        result_type="structured",
+        schema=schema,
+    )
+    assert [e.code for e in wrong.errors] == ["schema"]
+
+
+async def test_output_is_cut_at_the_limit_and_the_cut_is_recorded(rig: Rig) -> None:
+    agent = await rig.add_agent(worker={"output_kb": 1})
+    rig.handler(agent, code("def handle(inv):\n    print('y' * 5000)"))
+    outcome = await rig.invoke(agent)
+    assert outcome.ok
+    assert outcome.record.stdout == "y" * 1024
+    assert outcome.record.stdout_bytes == 5001
+    assert outcome.record.output_cut is True
+
+
+# ------------------------------------------------------------ the tree
+
+
+async def test_the_reload_copy_reads_no_file_outside_the_tree(
+    rig: Rig, tmp_path: Path
+) -> None:
+    """Design-code-first 5.4: a hostile symlink and a hard link in the tree."""
+    agent = await rig.add_agent()
+    secret = tmp_path / "outside" / "secret.py"
+    secret.parent.mkdir()
+    secret.write_text("TOKEN = 'TOPSECRET-123'\n")
+    tree = rig.tree(agent)
+    rig.handler(
+        agent,
+        code("""
+import importlib
+def handle(inv):
+    found = {}
+    for name in ("agent.leak", "agent.hard", "agent.linked.secret"):
+        try:
+            found[name] = importlib.import_module(name).TOKEN
+        except Exception as err:
+            found[name] = type(err).__name__
+    return {"log": found}
+"""),
+    )
+    (tree / "src/agent/leak.py").symlink_to(secret)
+    os.link(secret, tree / "src/agent/hard.py")
+    (tree / "src/agent/linked").symlink_to(secret.parent)
+    rig.write(agent, "src/agent/fine.py", "X = 1\n")
+    outcome = await rig.invoke(agent)
+    assert outcome.ok, outcome.record
+    assert outcome.record.log == {
+        "agent.leak": "ModuleNotFoundError",
+        "agent.hard": "ModuleNotFoundError",
+        "agent.linked.secret": "ModuleNotFoundError",
+    }
+    worker = rig.runtime.worker(agent.id)
+    assert worker is not None
+    run_tree = worker.config.run_tree
+    assert dict(run_tree.refused) == {
+        "src/agent/leak.py": "symlink",
+        "src/agent/hard.py": "hard_link",
+        "src/agent/linked": "symlink",
+    }
+    copied = sorted(
+        str(p.relative_to(run_tree.code))
+        for p in run_tree.code.rglob("*")
+        if p.is_file()
+    )
+    assert copied == ["agent.toml", "src/agent/__init__.py", "src/agent/fine.py"]
+    for path in run_tree.folder.rglob("*"):
+        if path.is_file():
+            assert b"TOPSECRET" not in path.read_bytes(), path
+    rows = await rig.db.run(
+        lambda c: c.execute("SELECT * FROM code_invocations").fetchall()
+    )
+    assert "TOPSECRET" not in json.dumps([list(r) for r in rows])
+    assert "TOPSECRET" not in json.dumps(await events(rig, agent))
+
+
+async def test_protected_files_are_read_only_in_the_worker(rig: Rig) -> None:
+    agent = await rig.add_agent()
+    rig.handler(
+        agent,
+        code("""
+def handle(inv):
+    out = {}
+    for path in ("core.toml", "OPERATOR.md", "env/uv.lock", "AGENTS.md"):
+        try:
+            with open(path, "a") as handle:
+                handle.write("x")
+            out[path] = "written"
+        except OSError as err:
+            out[path] = err.errno
+    return {"log": out}
+"""),
+    )
+    outcome = await rig.invoke(agent)
+    log = outcome.record.log
+    assert log["AGENTS.md"] == "written"
+    for path in ("core.toml", "OPERATOR.md", "env/uv.lock"):
+        assert log[path] == 30, log  # EROFS
+
+
+# ------------------------------------------------------------ the process
+
+
+async def test_the_worker_cannot_start_a_child_process(rig: Rig) -> None:
+    """The worker-only seccomp rule: fork, vfork and clone without
+    CLONE_THREAD fail; threads, thread pools and find_library work."""
+    agent = await rig.add_agent()
+    rig.handler(
+        agent,
+        code("""
+import concurrent.futures, ctypes.util, multiprocessing, os, subprocess, threading
+def attempt(fn):
+    try:
+        return ["ok", repr(fn())[:80]]
+    except BaseException as err:
+        return ["failed", type(err).__name__]
+def handle(inv):
+    out = {
+        "fork": attempt(os.fork),
+        "subprocess": attempt(lambda: subprocess.run(["/usr/bin/true"])),
+        "posix_spawn": attempt(lambda: os.posix_spawn("/usr/bin/true", ["true"], {})),
+        "multiprocessing": attempt(
+            lambda: multiprocessing.get_context("fork").Process(target=print).start()
+        ),
+        "find_library": attempt(lambda: ctypes.util.find_library("c")),
+    }
+    seen = []
+    thread = threading.Thread(target=lambda: seen.append(1))
+    thread.start()
+    thread.join()
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        squares = list(pool.map(lambda n: n * n, range(8)))
+    out["threads"] = [seen, squares]
+    return {"log": out}
+"""),
+    )
+    outcome = await rig.invoke(agent)
+    assert outcome.ok, outcome.record
+    log = outcome.record.log
+    for name in ("fork", "subprocess", "posix_spawn", "multiprocessing"):
+        assert log[name][0] == "failed", (name, log)
+    assert log["find_library"][0] == "ok", log
+    assert log["threads"] == [[1], [0, 1, 4, 9, 16, 25, 36, 49]]
+    # The worker still runs.
+    assert rig.runtime.worker(agent.id) is not None
+
+
+async def test_the_worker_gets_only_the_allocator_and_thread_variables(
+    rig: Rig,
+) -> None:
+    agent = await rig.add_agent()
+    rig.handler(
+        agent,
+        code("import os\ndef handle(inv):\n    return {'log': dict(os.environ)}"),
+    )
+    env = (await rig.invoke(agent)).record.log
+    # bwrap sets PWD for --chdir, as for each one-off run.
+    assert set(env) == set(SANDBOX_ENV) | set(WORKER_ENV) | {"PWD"}
+    assert {k: env[k] for k in WORKER_ENV} == {
+        "MALLOC_ARENA_MAX": "2",
+        "ARROW_DEFAULT_MEMORY_POOL": "system",
+        "POLARS_MAX_THREADS": "2",
+        "RAYON_NUM_THREADS": "2",
+    }
+
+
+def _worker_config(tmp_path: Path) -> WorkerConfig:
+    from hagent_app.code.runtree import RunTree  # noqa: PLC0415 - test only
+
+    run = RunTree("r-1", tmp_path / "run", "a" * 40, False, 1, ())
+    return WorkerConfig(
+        agent_id="a" * 32,
+        uid=200_005,
+        tree=Path("/data/agents/x/tree"),
+        run_tree=run,
+        build=Path("/data/envs/x/b-1"),
+        protected=("core.toml",),
+        wall_seconds=60.0,
+        cpu_seconds=30.0,
+        memory_mb=4096,
+        processes=32,
+        idle_cpu_seconds=10.0,
+        output_bytes=65536,
+        quota_bytes=100 * MIB,
+        max_entries=10_000,
+        min_free_disk_bytes=MIB,
+        idle_seconds=1800.0,
+        life_seconds=86400.0,
+        life_invocations=10_000,
+    )
+
+
+def test_the_launch_argv_of_a_worker_and_of_a_one_off_run(tmp_path: Path) -> None:
+    runtime = Runtime(rootfs=Path("/srv/root"), drop_user=True, new_keyring=True)
+    worker = Worker(runtime, _worker_config(tmp_path)).argv(7, 8, "11,12")
+    one_off = launch_argv(
+        runtime,
+        Limits(),
+        200_005,
+        ["/usr/bin/python3", "-I", "/tmp/.hagent/main.py"],  # noqa: S108
+        workspace=Path("/data/workspaces/x"),
+        code_fd=7,
+        code_name="main.py",
+        seccomp_fd=8,
+    )
+    # The worker: nice 10, no SCHED_IDLE.
+    assert worker[:8] == ["choom", "-n", "1000", "--", "nice", "-n", "10", "--"]
+    assert "chrt" not in worker
+    # A one-off run keeps nice 19 and SCHED_IDLE.
+    assert one_off[:11] == [
+        "choom",
+        "-n",
+        "1000",
+        "--",
+        "nice",
+        "-n",
+        "19",
+        "--",
+        "chrt",
+        "--idle",
+        "0",
+    ]
+    # RLIMIT_AS is the memory per run; RLIMIT_NPROC counts the threads plus
+    # two for bwrap; RLIMIT_CPU is one day.
+    assert f"--as={4096 * MIB}" in worker
+    assert "--nproc=34" in worker
+    assert "--cpu=86400:86401" in worker
+    assert worker[worker.index("--bind") + 1 : worker.index("--bind") + 3] == [
+        "/data/agents/x/tree",
+        "/repo",
+    ]
+    assert worker[worker.index("--chdir") + 1] == "/repo"
+    protected = worker.index(str(tmp_path / "run/protected/core.toml"))
+    assert worker[protected - 1] == "--ro-bind"
+    assert worker[protected + 1] == "/repo/core.toml"
+    assert worker.index("--bind") < protected
+    assert worker[-7:] == [
+        "/usr/local/bin/python3.14",
+        "-I",
+        "/tmp/.hagent/worker.py",  # noqa: S108
+        "--channel",
+        "11,12",
+        "--entry",
+        "agent:handle",
+    ]
+    for name, value in WORKER_ENV.items():
+        assert worker[worker.index(name) - 1 : worker.index(name) + 2] == [
+            "--setenv",
+            name,
+            value,
+        ]
+        assert name not in one_off
+
+
+def test_the_worker_rule_is_only_in_the_worker_filter() -> None:
+    plain = userns_prefix()
+    worker = userns_prefix(worker=True)
+    assert len(worker) > len(plain)
+    # fork (57) and vfork (58) on x86_64 appear only in the worker filter.
+    fork = (57).to_bytes(4, "little")
+    assert fork in worker
+    assert fork not in plain
+
+
+def test_the_processes_hint_and_the_thread_start_fingerprint() -> None:
+    tokio = (
+        b"OS can't spawn worker thread: Resource temporarily unavailable (os error 11)"
+    )
+    assert hint_in(tokio) == "processes"
+    assert hint_in(b"Resource temporarily unavailable (os error 11)") == "processes"
+    assert hint_in(b"can't spawn a new thread") == "processes"
+    assert limit_fingerprint("timeout", "event", tokio) == "limit:thread_start:event"
+    assert limit_fingerprint("timeout", "event", b"") == "limit:timeout:event"
+    assert limit_fingerprint("cpu_limit", "schedule", tokio) == (
+        "limit:cpu_limit:schedule"
+    )
+
+
+# ------------------------------------------------------------ the cap
+
+
+async def test_an_idle_worker_stops_after_the_idle_time(rig: Rig) -> None:
+    agent = await rig.add_agent(worker={"idle_minutes": 5})
+    rig.handler(agent, code("def handle(inv):\n    return None"))
+    assert (await rig.invoke(agent)).ok
+    worker = rig.runtime.worker(agent.id)
+    assert worker is not None
+    rig.clock.now += 4 * 60
+    await rig.runtime.check_idle()
+    assert worker.alive
+    rig.clock.now += 61
+    await rig.runtime.check_idle()
+    assert rig.runtime.worker(agent.id) is None
+    assert worker.stop_reason == "idle"
+    assert list((rig.repos.paths(agent.id).base / RUN_DIR).iterdir()) == []
+    again = await rig.invoke(agent, "b")
+    assert again.ok and again.record.worker_id != worker.id
+
+
+async def test_the_cap_on_resident_workers_holds(rig: Rig) -> None:
+    rig.max_workers[0] = 2
+    agents = [await rig.add_agent(name=f"A{n}") for n in range(3)]
+    for agent in agents:
+        rig.handler(agent, code("def handle(inv):\n    return None"))
+    for n, agent in enumerate(agents):
+        rig.clock.now += 1
+        assert (await rig.invoke(agent, f"inv-{n}")).ok
+        assert len(rig.runtime.live_workers()) <= 2
+    # The least recently used worker (the first agent) stopped.
+    assert set(rig.runtime.live_workers()) == {agents[1].id, agents[2].id}
+
+
+async def test_a_worker_is_replaced_at_the_end_of_its_life(rig: Rig) -> None:
+    agent = await rig.add_agent(worker={"life_invocations": 2})
+    rig.handler(agent, code("def handle(inv):\n    return None"))
+    assert (await rig.invoke(agent, "a")).ok
+    first = rig.runtime.worker(agent.id)
+    assert (await rig.invoke(agent, "b")).ok
+    await rig.runtime.idle()
+    second = rig.runtime.worker(agent.id)
+    assert second is not None and first is not None
+    assert second is not first
+    assert first.stop_reason == "replaced"
+
+
+async def test_app_start_starts_the_most_recent_agents_first(rig: Rig) -> None:
+    rig.max_workers[0] = 2
+    agents = [await rig.add_agent(name=f"A{n}") for n in range(3)]
+    for agent in agents:
+        rig.handler(agent, code("def handle(inv):\n    return None"))
+
+    def seed(conn: Any) -> None:
+        for n, agent in enumerate(agents):
+            records.insert(
+                conn,
+                records.CodeRecord(
+                    invocation_id=f"old-{n}",
+                    agent_id=agent.id,
+                    kind="event",
+                    mode="live",
+                    started_at=f"2026-11-2{n}T00:00:00+00:00",
+                    ended_at=f"2026-11-2{n}T00:00:01+00:00",
+                    wall_ms=1.0,
+                    status="ok",
+                ),
+            )
+
+    await rig.db.run(seed)
+    starts: list[str] = []
+    real = Worker.start
+
+    async def track(self: Worker) -> None:
+        starts.append(self.config.agent_id)
+        # One start at a time: no other start runs now.
+        assert len(starts) == len(rig.runtime.live_workers()) + 1
+        await real(self)
+
+    Worker.start = track  # type: ignore[method-assign]
+    try:
+        assert await rig.runtime.prestart() == 2
+    finally:
+        Worker.start = real  # type: ignore[method-assign]
+    assert starts == [agents[2].id, agents[1].id]
+
+
+# ------------------------------------------------------------ flag and router
+
+
+def _router_ctx(rig: Rig) -> AppContext:
+    config = Config(ha_url="http://127.0.0.1:1", ha_token="t", data_dir=rig.base)  # noqa: S106
+    return AppContext(config, rig.db, None, None, "test")  # type: ignore[arg-type]
+
+
+async def test_with_code_agents_off_nothing_changes(rig: Rig) -> None:
+    rig.flag[0] = False
+    agent = await rig.add_agent()
+    router = RouterComponent(turns=None)  # type: ignore[arg-type]
+    router.code = rig.runtime
+    await router.start(_router_ctx(rig))
+    try:
+        result = await router.invoke(InvocationRequest(agent.id, "event"))
+    finally:
+        await router.stop()
+    assert result.status == "error"
+    assert result.error_code == "code_runtime_missing"
+    assert rig.runtime.live_workers() == {}
+    assert not (rig.repos.paths(agent.id).base / RUN_DIR).exists()
+    count = await rig.db.run(
+        lambda c: c.execute("SELECT count(*) FROM code_invocations").fetchone()[0]
+    )
+    assert count == 0
+
+
+async def test_the_router_runs_a_code_agent_and_applies_on_failure(
+    rig: Rig,
+) -> None:
+    agent = await rig.add_agent(on_failure={"mode": "fixed", "value": "safe"})
+    rig.handler(
+        agent,
+        code("""
+def handle(inv):
+    if inv["data"].get("fail"):
+        raise ValueError("bad input")
+    return {"response": "fine"}
+"""),
+    )
+    router = RouterComponent(turns=None)  # type: ignore[arg-type]
+    router.code = rig.runtime
+    await router.start(_router_ctx(rig))
+    try:
+        ok = await router.invoke(InvocationRequest(agent.id, "invoke", text="x"))
+        assert ok.status == "ok", ok
+        assert ok.path == "code"
+        assert ok.result == "fine"
+        times = []
+        for _ in range(20):
+            started = time.perf_counter()
+            warm = await router.invoke(InvocationRequest(agent.id, "invoke"))
+            times.append((time.perf_counter() - started) * 1000)
+            assert warm.status == "ok"
+        assert statistics.median(times) < 100, times
+        failed = await router.invoke(
+            InvocationRequest(agent.id, "invoke", data={"fail": True})
+        )
+        assert failed.status == "fallback"
+        assert failed.fallback_reason == "code_failed"
+        assert failed.result == "safe"
+        assert "ValueError: bad input" in (failed.error or "")
+        row = await rig.db.run(lambda c: router_store.get(c, ok.invocation_id))
+        assert row is not None and row["path"] == "code"
+        for source in ("chat", "review", "test"):
+            refused = await router.invoke(
+                InvocationRequest(
+                    agent.id,
+                    source,
+                    conversation_id="c1" if source == "chat" else None,
+                )
+            )
+            assert refused.error_code == "code_source_unsupported", source
+        dry = await router.test(agent.id, text="x")
+        assert dry.result.error_code == "code_source_unsupported"
+    finally:
+        await router.stop()
+
+
+async def test_a_cancel_stops_the_worker_and_records_it(rig: Rig) -> None:
+    agent = await rig.add_agent()
+    rig.handler(agent, code("import time\ndef handle(inv):\n    time.sleep(30)"))
+    task = asyncio.ensure_future(rig.invoke(agent))
+    await wait_until(lambda: (w := rig.runtime.worker(agent.id)) is not None and w.busy)
+    worker = rig.runtime.worker(agent.id)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert worker is not None and worker.stop_reason == "cancelled"
+    stored = await rig.db.run(lambda c: records.get(c, "inv-1"))
+    assert stored is not None and stored.failure == "cancelled"
+
+
+async def test_without_the_worker_rule_a_fork_works(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The control of the test above: the worker-only rule is what refuses
+    the fork, not another layer of the sandbox."""
+    monkeypatch.setattr(
+        "hagent_app.code.worker.seccomp_filter",
+        lambda *, worker: seccomp_filter(worker=False),
+    )
+    agent = await rig.add_agent()
+    rig.handler(
+        agent,
+        code("""
+import os
+def handle(inv):
+    pid = os.fork()
+    if pid == 0:
+        os._exit(0)
+    os.waitpid(pid, 0)
+    return {"log": "forked"}
+"""),
+    )
+    outcome = await rig.invoke(agent)
+    assert outcome.record.log == "forked", outcome.record
+
+
+TEMPLATE_ENV = os.environ.get("HAGENT_TEMPLATE_ENV")
+
+
+@pytest.mark.skipif(
+    not TEMPLATE_ENV,
+    reason="set HAGENT_TEMPLATE_ENV to a build of the base template",
+)
+async def test_the_base_template_imports_and_its_thread_pools_work(
+    rig: Rig,
+) -> None:
+    """Design-code-first 23: with fork refused and clone3 as ENOSYS, the
+    imports of the base template (also ctypes.util.find_library) and its
+    thread pools work. The build of the template needs a package index, so
+    this test runs only on request: build the template with ``EnvBuilder``
+    and set ``HAGENT_TEMPLATE_ENV`` to the build folder."""
+    assert TEMPLATE_ENV is not None
+    agent = await rig.add_agent()
+    rig.builds[agent.id] = Path(TEMPLATE_ENV)
+    rig.handler(
+        agent,
+        code("""
+import ctypes.util
+import numpy, pandas, polars, pyarrow, pyarrow.compute, pydantic, scipy.linalg
+import sklearn.linear_model, statsmodels.api, networkx, sympy
+import joblib
+def handle(inv):
+    frame = pandas.DataFrame({"g": [1, 1, 2], "v": [1.0, 2.0, 3.0]})
+    lazy = polars.DataFrame({"g": [1, 1, 2], "v": [1.0, 2.0, 3.0]})
+    with joblib.parallel_backend("threading", n_jobs=2):
+        model = sklearn.linear_model.LinearRegression().fit([[0], [1], [2]], [0, 1, 2])
+    return {"log": {
+        "find_library": ctypes.util.find_library("c"),
+        "numpy": float(numpy.ones((50, 50)).dot(numpy.ones(50)).sum()),
+        "pandas": frame.groupby("g")["v"].sum().to_dict(),
+        "polars": lazy.group_by("g").agg(polars.col("v").sum()).sort("g")["v"]
+        .to_list(),
+        "arrow": pyarrow.compute.sum(pyarrow.array([1, 2, 3])).as_py(),
+        "scipy": float(scipy.linalg.det([[1.0, 2.0], [3.0, 4.0]])),
+        "sklearn": round(float(model.coef_[0]), 6),
+    }}
+"""),
+    )
+    outcome = await rig.invoke(agent)
+    assert outcome.ok, outcome.record
+    log = outcome.record.log
+    # JSON object keys are text.
+    assert log["pandas"] == {"1": 3.0, "2": 3.0}
+    # The fallbacks of find_library start ldconfig or gcc as a child
+    # process. The worker refuses that, so the call returns None.
+    assert log["find_library"] is None
+    assert log["polars"] == [3.0, 3.0]
+    assert log["arrow"] == 6
+    assert round(log["scipy"], 6) == -2.0
+    assert log["sklearn"] == 1.0
+    worker = rig.runtime.worker(agent.id)
+    assert worker is not None and worker.pid is not None
+    status = await asyncio.to_thread(Path(f"/proc/{worker.pid}/status").read_text)
+    threads = int(
+        next(x for x in status.splitlines() if x.startswith("Threads:")).split()[1]
+    )
+    assert threads <= 32

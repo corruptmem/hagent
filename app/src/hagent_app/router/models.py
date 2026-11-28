@@ -22,7 +22,7 @@ from hagent_app.turns.models import (
 type InvocationStatus = Literal[
     "queued", "running", "ok", "fallback", "error", "cancelled", "coalesced"
 ]
-type Path = Literal["rule", "agent_turn", "fallback"]
+type Path = Literal["rule", "agent_turn", "fallback", "code"]
 
 # Sources of design section 9.1. ``parent`` is a message of a parent agent
 # to its sub-agent (task-51.5): a message tool or a sub-agent handler. Only
@@ -74,8 +74,12 @@ CONVERSATION_SOURCES = frozenset({"assist", "chat"})
 # Stable error codes of a result with status ``error`` or ``cancelled``.
 AGENT_NOT_FOUND = "agent_not_found"
 AGENT_OFF = "agent_off"
-# The agent is a code agent. The code runtime (task-66.4) is not built yet.
+# The agent is a code agent, and the code runtime does not run: the
+# setting code_agents is off.
 CODE_RUNTIME_MISSING = "code_runtime_missing"
+# The code runtime does not run invocations of this source yet: test, chat,
+# review, system, fork and parent invocations, and dry runs.
+CODE_SOURCE_UNSUPPORTED = "code_source_unsupported"
 # The source is ``assist`` and the agent definition does not allow Assist.
 ASSIST_OFF = "assist_off"
 BUSY = "busy"
@@ -107,6 +111,9 @@ type FallbackReason = Literal[
     "invalid_result",
     "turn_failed",
     "runtime_unavailable",
+    # The entry function of a code agent failed: an exception, a limit, or
+    # a worker that did not start (task-66.4).
+    "code_failed",
     "app_restart",
     "app_stopped",
 ]

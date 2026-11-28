@@ -71,6 +71,23 @@ type LimitPath =
   | "guardrails.max_pipeline_changes_per_day"
   | "guardrails.sub_agent_depth"
   | "guardrails.max_outputs";
+type WorkerPath =
+  | "worker.processes"
+  | "worker.idle_cpu_seconds"
+  | "worker.idle_minutes"
+  | "worker.life_hours"
+  | "worker.life_invocations"
+  | "worker.output_kb";
+/** The bounds of each worker limit of a code agent (docs/api.md). */
+const WORKER_LIMITS: readonly { path: WorkerPath; min: number; max: number }[] =
+  [
+    { path: "worker.processes", min: 1, max: 64 },
+    { path: "worker.idle_cpu_seconds", min: 1, max: 600 },
+    { path: "worker.idle_minutes", min: 1, max: 1440 },
+    { path: "worker.life_hours", min: 1, max: 168 },
+    { path: "worker.life_invocations", min: 1, max: 1000000 },
+    { path: "worker.output_kb", min: 1, max: 1024 },
+  ];
 /** The bounds of each recursion limit of the guardrails (docs/api.md). */
 const LIMITS: readonly { path: LimitPath; min: number; max: number }[] = [
   { path: "guardrails.max_chain_depth", min: 1, max: 50 },
@@ -569,7 +586,14 @@ export function DefinitionForm({
 
       <FormSection
         legend={SECTION.tools}
-        paths={["tools", "workspace", "tool_results", "history", "sandbox"]}
+        paths={[
+          "tools",
+          "workspace",
+          "tool_results",
+          "history",
+          "sandbox",
+          "worker",
+        ]}
       >
         <div className="row">
           <Checkbox
@@ -850,6 +874,19 @@ export function DefinitionForm({
               onChange={set("sandbox.runs_per_turn")}
             />
           </Field>
+        </div>
+        <div className="row">
+          {WORKER_LIMITS.map(({ path, min, max }) => (
+            <Field key={path} path={path} {...t(path)} issues={is(path)}>
+              <NumberInput
+                path={path}
+                value={getPath(d, path) as number}
+                min={min}
+                max={max}
+                onChange={set(path)}
+              />
+            </Field>
+          ))}
         </div>
         <Field
           path="tools.ha.level"

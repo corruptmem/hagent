@@ -14,6 +14,7 @@ import { EmptyState, Loading, TableWrap } from "../../components/ui";
 const WORDS: Record<string, string> = {
   agent_turn: "Agent turn",
   rule: "Rule",
+  code: "Code",
   fallback: "Fallback",
   embedding: "Embedding",
   other: "Other",

@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from hagent_app.agents import AgentsComponent
 from hagent_app.approvals import ApprovalsComponent
+from hagent_app.code import CodeComponent
 from hagent_app.config import Config
 from hagent_app.envs import EnvsComponent
 from hagent_app.ha import HAClient, StateCache, StatesConfig
@@ -166,6 +167,22 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     envs = EnvsComponent(
         http.events, code_agents=settings.code_agents, sandbox=sandbox.handle
     )
+    # The warm workers of code agents (task-66.4). With the setting
+    # code_agents off, it starts no worker. It starts after the sandbox, the
+    # repositories, the environments and the outputs, and before the router,
+    # so the router stops its jobs before the workers stop.
+    code = CodeComponent(
+        http.events,
+        code_agents=settings.code_agents,
+        max_workers=settings.max_workers,
+        sandbox_limits=settings.sandbox_limits,
+        workspace_quota_mb=settings.workspace_quota_mb,
+        workspace_max_entries=settings.workspace_max_entries,
+        sandbox=sandbox.handle,
+        repos=repos,
+        envs=envs,
+        outputs=outputs,
+    )
     knowledge = KnowledgeComponent(
         http.events, providers=providers, registry=tools.registry_handle
     )
@@ -223,6 +240,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     http.add_routes(backtest.routes())
     turns.history.rules = rules.store
     router = RouterComponent(turns, tools=tools, rules=backtest, models=models)
+    router.code = code
     sub_agents.service.router = router
     # The forks of the self.fork tool and of fork handlers (task-58).
     tools.forks = router
@@ -322,6 +340,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         workspaces,
         sandbox,
         envs,
+        code,
         tools,
         knowledge,
         skills,

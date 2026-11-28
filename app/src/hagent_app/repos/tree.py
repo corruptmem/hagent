@@ -93,8 +93,13 @@ def _refusal_of(dir_fd: int, name: str) -> Refusal:
     return Refusal("not_a_file")
 
 
-def _read_open(fd: int, root_dev: int, limit: int) -> bytes | Refusal:
-    """The content of the open file ``fd``, or a refusal."""
+def _read_open(
+    fd: int, root_dev: int, limit: int, *, any_mode: bool = False
+) -> bytes | Refusal:
+    """The content of the open file ``fd``, or a refusal.
+
+    ``any_mode`` accepts each file mode (the reload copy of code files).
+    """
     info = os.fstat(fd)
     if not stat.S_ISREG(info.st_mode):
         return Refusal("not_a_file")
@@ -102,7 +107,7 @@ def _read_open(fd: int, root_dev: int, limit: int) -> bytes | Refusal:
         return Refusal("hard_link")
     if info.st_dev != root_dev:
         return Refusal("other_device")
-    mode_ok = stat.S_IMODE(info.st_mode) == FILE_MODE
+    mode_ok = any_mode or stat.S_IMODE(info.st_mode) == FILE_MODE
     too_large = Refusal("too_large") if mode_ok else Refusal("mode")
     if info.st_size > limit:
         return too_large
@@ -118,8 +123,15 @@ def _read_open(fd: int, root_dev: int, limit: int) -> bytes | Refusal:
     return data if mode_ok else Refusal("mode", data)
 
 
-def read_file(tree: Path, path: str, limit: int) -> bytes | Refusal:
-    """The content of the regular file ``path`` in ``tree``, or a refusal."""
+def read_file(
+    tree: Path, path: str, limit: int, *, any_mode: bool = False
+) -> bytes | Refusal:
+    """The content of the regular file ``path`` in ``tree``, or a refusal.
+
+    ``any_mode`` drops the mode rule (2. above) and keeps every other rule.
+    The code of the agent writes its files with the modes that it chooses,
+    so the reload copy of code files uses it (design-code-first 5.4).
+    """
     parts = _parts(path)
     root_fd = _open_root(tree)
     fds = [root_fd]
@@ -135,7 +147,7 @@ def read_file(tree: Path, path: str, limit: int) -> bytes | Refusal:
         except OSError:
             return _refusal_of(fds[-1], parts[-1])
         try:
-            return _read_open(fd, root_dev, limit)
+            return _read_open(fd, root_dev, limit, any_mode=any_mode)
         finally:
             os.close(fd)
     finally:
