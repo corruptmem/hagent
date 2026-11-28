@@ -493,8 +493,8 @@ The defaults are `read` and `false`.
 
 A **code agent** is an agent with the kind `code`. It keeps its logic as
 Python code in its own git repository (`docs/design-code-first.md`). This
-version makes the repository and keeps its protected files. It does not
-run code agents yet.
+version makes the repository, keeps its protected files and builds the
+Python environment of the agent. It does not run code agents yet.
 
 - The setting `code_agents` is the feature flag. It is off by default.
   Only a person changes it: `manage.change_settings` refuses it with
@@ -528,6 +528,28 @@ run code agents yet.
   holds the content of the file in the tree.
 - `core.toml` holds no `null`: a field with the value `null` is not in the
   file. `result.schema` and `on_failure.value` hold JSON text.
+- The **environment files** are `env/pyproject.toml` and `env/uv.lock`.
+  The operator owns them. The app database holds the approved copy, and
+  the two files in the tree are a rendering of it. A new code agent gets
+  a copy of the base template of the app, once. A later app update does
+  not change this copy. A code agent that an earlier version made has a
+  placeholder environment in its tree. Its next sync commits the
+  template with the author `operator`.
+- With the flag on, the app builds the **environment** of each code agent
+  from the approved copy, never from the files in the tree. The
+  environment is at `<data folder>/envs/<agent ID>/`. uv installs wheels
+  only (`--no-build`), with the CPython 3.14 of the sandbox root, and
+  compiles each file. One uv cache at `<data folder>/uv-cache/` serves all
+  agents. After the build, the app imports each top-level module of the
+  direct dependencies in the sandbox. Only then does the new environment
+  come into force. A failed build or import check keeps the old
+  environment. The app builds again only when the approved copy changes,
+  and once more for a failed build at each app start. With the flag off,
+  the app builds nothing.
+- The app records the event `env_built` with the digest (the SHA-256 of
+  the two files) and the build folder, and the event `env_build_failed`
+  with the digest, the failed step (`files`, `interpreter`, `uv`, `sync`,
+  `verify` or `check`) and the error text.
 
 ## Agent object
 

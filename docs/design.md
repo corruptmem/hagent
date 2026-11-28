@@ -3390,6 +3390,10 @@ tested the design below in a container with the Supervisor settings.
 - Root file system: a separate read-only tree in the app image, at
   `/opt/sandbox-root`. It holds Debian trixie with bash, Python, pandas,
   numpy and scipy. It adds 353 MiB to the image (108 MiB compressed).
+  For code agents, it also holds a uv-managed CPython 3.14 at
+  `/opt/python/3.14` (linked as `/usr/local/bin/python3.14`), without pip,
+  and the mount points `/code`, `/repo`, `/env` and `/shared/skills`
+  (`docs/design-code-first.md` section 8.1).
 - Writable files: the analysis workspace of the agent (section 13.5), bound
   at `/workspace`. Code in the sandbox can make symlinks there, so the
   workspace path rules of section 13.5 apply to every file that the app

@@ -148,7 +148,8 @@ The app keeps each agent repository under its data folder:
 | `/data/agents/<agent ID>/tree/` | The working tree. | The outer UID of the agent (`docs/design.md` section 19.1). |
 | `/data/agents/<agent ID>/git/` | The git directory. | The app (root), mode 0700. The sandbox never sees it. |
 | `/data/agents/<agent ID>/run/` | The current run tree. | The app, read-only for the sandbox. |
-| `/data/envs/<agent ID>/` | The Python environment (section 8). | The app, read-only for the sandbox. |
+| `/data/envs/<agent ID>/` | The Python environment (section 8.2): one folder for each build, and the links `current` and `previous`. | The app, read-only for the sandbox. |
+| `/data/uv-cache/` | The uv cache of all environments (section 8.2). | The app, mode 0700. The sandbox never sees it. |
 | `/data/shared-skills/` | The shared skill repository (section 15). | The app, read-only for the sandbox. |
 
 HA backups include `/data`, so a backup holds each repository with its
@@ -397,8 +398,15 @@ in the management UI does. The app then renders `core.toml` or
 
 Today the sandbox root uses the Python 3 of Debian trixie (3.13). Code-first
 agents need the project version, Python 3.14. The image therefore adds a
-uv-managed CPython 3.14 to `/opt/sandbox-root`. Each agent environment
-uses this interpreter.
+uv-managed CPython 3.14 to `/opt/sandbox-root`, at `/opt/python/3.14` in
+the sandbox, and links it as `/usr/local/bin/python3.14`. The link
+`3.14` is relative, so uv in the app finds the same interpreter at
+`/opt/sandbox-root/opt/python/3.14`. Each agent environment uses this
+interpreter. The image removes pip and `ensurepip` from this build, and it
+makes the mount points `/code`, `/repo`, `/env` and `/shared/skills` in
+the root. The image build fails when the version is not 3.14, when a
+standard library `.pyc` file is missing, or when pip or uv is in the root.
+`python -m hagent_app.sandbox` checks the same claims in the sandbox.
 
 Task-66.1 measured the cost of CPython 3.14.8 in the sandbox root: 134 MB
 on disk and 43.8 MB compressed. The app image is 1.21 GB (283.9 MB
@@ -410,9 +418,12 @@ The app ships a **base template**: a `pyproject.toml` and a `uv.lock`
 with a curated set of libraries. The first version holds, for example:
 numpy, pandas, polars, pyarrow, scipy, scikit-learn, statsmodels,
 sympy, networkx, pydantic, python-dateutil, astral, holidays, tomlkit,
-pytest and hypothesis. The template also depends on the client library
-`hagent` (section 10), from a wheel in the image. A new agent gets a copy
-of the template.
+pytest and hypothesis. TASK-66.5 adds the client library `hagent`
+(section 10) to the template, from a wheel in the image. The template
+lives in `app/src/hagent_app/envs/template/`. Its lock holds wheels for
+Linux x86-64 only. A new agent gets a copy of the template in the
+database, once. An app update with a new template does not change the
+copy of an existing agent, so an update never installs a package.
 
 The environment of the base template uses 952 MB on disk (274 MB
 compressed). It is not in the image. It is in `/data/envs`, and the uv
@@ -430,9 +441,32 @@ are pyarrow (170 MiB), polars (164 MiB), scipy (110 MiB) and pandas
   from the cache, so the same package costs disk space once.
 - The app runs uv outside the sandbox, with network, as root. It runs
   `uv sync --frozen --no-build` (wheels only), so no build code of a
-  package runs in the app.
+  package runs in the app. `--link-mode hardlink`, `--compile-bytecode`,
+  `--no-config`, `--no-python-downloads` and the interpreter path are
+  explicit. uv gets an explicit environment: no variable of the app
+  process passes, except proxies and certificate paths. So the
+  `UV_NO_CACHE` and `UV_LINK_MODE` of the app image do not change a build.
 - The sandbox binds the environment read-only at `/env`. Code cannot
   install a package at runtime. pip and uv are not on the sandbox path.
+  The build fails when the environment holds the package pip or uv, or a
+  program `bin/pip*`, `bin/uv` or `bin/uvx`.
+- The environment is a virtual environment of uv. Its `bin/python` names
+  the interpreter path of the app, so code in the sandbox does not use
+  it. The sandbox runs `/usr/local/bin/python3.14 -I` and adds
+  `/env/lib/python3.14/site-packages` with `site.addsitedir`.
+- Each build has its own folder `b-<digest prefix>-<token>`. The
+  **digest** is the SHA-256 of the two approved files. After a good build,
+  the app moves the link `current` to the new folder with one atomic
+  rename. The link `previous` keeps the build before it, so a worker that
+  still runs on it keeps its files. The app removes older builds. At
+  start, it removes each folder that the two links do not name.
+- The app builds one environment at a time. It builds when the approved
+  digest differs from the digest of the current build. After a failed
+  build, it builds the same digest again only at the next app start. With
+  `code_agents` off, it builds nothing.
+- The app records the events `env_built` and `env_build_failed` in the
+  repository events. A failed build names its step: `files`,
+  `interpreter`, `uv`, `sync`, `verify` or `check`.
 
 The app database holds the approved `pyproject.toml` and `uv.lock`, as
 it holds the approved core. The app builds each environment only from
@@ -444,11 +478,15 @@ this stored copy. The two files in the tree are a rendering, the same as
 1. The agent writes `requests/packages.toml` and commits it.
 2. The operator approves the request (section 7.3).
 3. The app adds the package to its stored copy of `pyproject.toml`,
-   runs `uv lock` on that copy, and shows the change of the lock: new
-   packages and their versions.
+   runs `uv lock --no-build` on that copy, and shows the change of the
+   lock: new packages and their versions. `--no-build` matters here too:
+   a resolution can build an sdist to read its metadata, and that runs
+   build code as root.
 4. The app builds the new environment in a new folder. Then it runs an
-   import check in the sandbox. Only after the check passes does it switch
-   `/data/envs/<agent ID>/` to the new folder.
+   import check in the sandbox: a scratch run of the agent, with the new
+   folder bound read-only at `/env`, that imports each top-level module of
+   the direct dependencies. Only after the check passes does it switch
+   `current` to the new folder.
 5. The app stores the new approved files, renders them into
    `env/pyproject.toml` and `env/uv.lock`, commits both with the author
    `operator`, and reloads the worker.
