@@ -34,7 +34,12 @@ conversation turn only for them:
   its failures add no reason, the status of the agent in HA is ``error``,
   and the integration raises an HA repair issue. The operator clears the
   block (``unblock``). A reload that a turn of another reason makes gives
-  each blocked fingerprint one more attempt.
+  each blocked fingerprint one more attempt, but only when the code
+  changed. The **code identity** (``Git.code_identity``: one git object ID
+  for each of ``src``, ``agent.toml`` and ``env``, with the changes that no
+  commit holds) at the reload point must differ from the code identity of
+  the last failed attempt of the fingerprint. A reload with an unknown
+  code identity (a git error) lifts no block.
 - **Lost turns.** A turn that fails or that the app stop interrupts puts
   its request decisions and chat messages back into the pending wake: they
   come only once. The next tick retries them, not the end of the failed
@@ -375,7 +380,9 @@ class Waker:
                         wake_store.put_fingerprint(conn, fp)
                         return intake
                     if _fails_attempt(fp, failure):
+                        fp.failed_code = fp.attempt_code
                         fp.attempt_at = None
+                        fp.attempt_code = None
                         fp.adopted_at = None
                         if fp.failed_turn != fp.attempt_turn:
                             fp.failed_attempts += 1
@@ -578,8 +585,10 @@ class Waker:
 
         Only a reload that the turn makes (``reason`` in ``TURN_RELOADS``)
         changes something. Then each fingerprint of the turn starts a fix
-        attempt at this time. During a turn with no failures, each blocked
-        fingerprint gets one more attempt. Outside a turn, nothing changes.
+        attempt at this time, with the current code identity. During a turn
+        with no failures, each blocked fingerprint gets one more attempt
+        when the code identity differs from the one of its last failed
+        attempt. Outside a turn, nothing changes.
         """
         if not self.enabled() or reason not in TURN_RELOADS:
             return
@@ -592,6 +601,7 @@ class Waker:
         _agent, limits = found
         turn = state.turn
         at = self._iso()
+        code = await self.code_identity(agent_id)
 
         def mark(conn: sqlite3.Connection) -> bool:
             unblocked = False
@@ -605,19 +615,23 @@ class Waker:
                     if fp.blocked_at is None:
                         fp.attempt_at = at
                         fp.attempt_turn = turn.turn_id
+                        fp.attempt_code = code
                         fp.adopted_at = None
                         wake_store.put_fingerprint(conn, fp)
-                if not turn.wake.failures:
+                if not turn.wake.failures and code is not None:
                     # A turn of another reason may fix a blocked fingerprint:
-                    # it gets one more attempt.
+                    # it gets one more attempt, but only for new code.
                     for fp in wake_store.fingerprints(
                         conn, agent_id, blocked_only=True
                     ):
+                        if fp.failed_code == code:
+                            continue
                         fp.blocked_at = None
                         fp.blocked_count = 0
                         fp.failed_attempts = limits.fix_attempts - 1
                         fp.attempt_at = at
                         fp.attempt_turn = turn.turn_id
+                        fp.attempt_code = code
                         fp.adopted_at = None
                         wake_store.put_fingerprint(conn, fp)
                         unblocked = True
@@ -632,6 +646,19 @@ class Waker:
         if unblocked:
             await self._reload_blocked(agent_id)
             self._publish(agent_id, "unblocked")
+
+    async def code_identity(self, agent_id: str) -> str | None:
+        """The code identity of the tree of an agent, or ``None`` when the
+        app cannot read it."""
+        repos = self.parts.repos()
+        if repos is None or not repos.paths(agent_id).git_dir.exists():
+            return None
+        try:
+            async with repos.lock(agent_id):
+                return await repos.git(agent_id).code_identity()
+        except Exception:
+            _LOG.warning("cannot read the code identity of code agent %s", agent_id)
+            return None
 
     async def adopted(self, agent_id: str, at: str) -> None:
         """The new worker of a reload took over at ``at`` (the runtime takes
@@ -704,7 +731,7 @@ class Waker:
 
         data = await self.parts.db.run(read)
         data["running"] = self.running(agent_id)
-        data["runner"] = self.starter is not None
+        data["runner"] = self.starter is not None and self.enabled()
         return data
 
     # ------------------------------------------------------------ timers

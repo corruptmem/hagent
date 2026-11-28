@@ -91,7 +91,9 @@ type TurnPath =
   | "turns.fix_quiet_hours"
   | "turns.attention_interval_minutes"
   | "turns.attention_turns_per_day"
-  | "turns.commit_reminder_hours";
+  | "turns.commit_reminder_hours"
+  | "turns.max_tokens"
+  | "turns.max_minutes";
 /** The bounds of each worker limit of a code agent (docs/api.md). */
 const WORKER_LIMITS: readonly { path: WorkerPath; min: number; max: number }[] =
   [
@@ -111,6 +113,8 @@ const WORKER_LIMITS: readonly { path: WorkerPath; min: number; max: number }[] =
     { path: "turns.attention_interval_minutes", min: 0, max: 1440 },
     { path: "turns.attention_turns_per_day", min: 0, max: 288 },
     { path: "turns.commit_reminder_hours", min: 1, max: 168 },
+    { path: "turns.max_tokens", min: 10000, max: 50000000 },
+    { path: "turns.max_minutes", min: 1, max: 240 },
   ];
 /** The bounds of each recursion limit of the guardrails (docs/api.md). */
 const LIMITS: readonly { path: LimitPath; min: number; max: number }[] = [

@@ -157,7 +157,7 @@ every default value.
 | `assist.enabled` | true or false | `false` | |
 | `budget.daily_usd` | number or `null` | `null` | 0 to 1000. The daily budget of the agent in USD. `null` uses the default agent budget of the settings (see "Settings"). |
 | `budget.max_tool_calls` | integer | 20 | 1 to 500. Limit for one agent turn. |
-| `budget.max_tokens` | integer | 200,000 | 1000 to 10,000,000. Limit for one agent turn. |
+| `budget.max_tokens` | integer | 200,000 | 1000 to 10,000,000. Limit for one agent turn. A conversation turn of a code agent uses `turns.max_tokens` instead. |
 | `concurrency.mode` | `queued`, `single`, `restart` or `parallel` | `queued` | `parallel` only for an agent with no outputs. |
 | `concurrency.queue_size` | integer | 10 | 1 to 100. |
 | `concurrency.coalesce` | true or false | `true` | Only for mode `queued`. Merge waiting invocations of `concurrency.coalesce_sources` into one invocation (see "Event and schedule data"). `false` turns the merge off. |
@@ -204,6 +204,8 @@ every default value.
 | `turns.attention_interval_minutes` | integer | `60` | 0 to 1440. Code agents only. The minimum time between two attention turns. |
 | `turns.attention_turns_per_day` | integer | `6` | 0 to 288. Code agents only. The most attention turns in the last 24 hours. |
 | `turns.commit_reminder_hours` | integer | `6` | 1 to 168. Code agents only. A working tree that stays dirty for this time adds the wake reason `commit_reminder`. |
+| `turns.max_tokens` | integer | `2000000` | 10,000 to 50,000,000. Code agents only. The most tokens of one conversation turn, over all of its model requests. Each request counts its full input, also cached input. `budget.max_tokens` does not apply to conversation turns. The context of a turn compacts from a tenth of this value on, at most 60,000 tokens. A turn past the limit ends with an error that starts with `limit:`. |
+| `turns.max_minutes` | integer | `30` | 1 to 240. Code agents only. The most wall time of one conversation turn, also approval waits and provider retries. A turn past the limit stops and ends with an error that starts with `limit:`. |
 | `peers.send_to` | list of agent IDs | `[]` | At most 50, each once. The peer agents that the agent may send messages to. Each ID names an agent that is not this agent and not a sub-agent: else `definition_invalid` with the type `peer_not_found`, `peer_self` or `peer_sub_agent`. The ID of a deleted agent passes, so that a restore works; a message to it fails. A sub-agent has an empty list. |
 | `peers.accept_from` | list of agent IDs | `[]` | As `peers.send_to`. The peer agents whose messages the agent accepts. |
 | `peers.max_depth` | integer | 3 | 1 to 10. The most messages in one chain (see "Peer tools"). The app uses the lower value of the sender and the receiver. |
@@ -948,9 +950,25 @@ the wake reasons of one agent into one **pending wake**:
 
 The `turns` fields of the definition set the rate limits. A turn takes the
 failures only when the error limits pass, and the attention requests only
-when the attention limits pass. The conversation runner comes in a later
-task (TASK-66.8.2). Until then the wakes stay pending, and no turn counts
-against the limits.
+when the attention limits pass. The app binds the conversation runner
+(TASK-66.8.2) at start. Without a runner, the wakes stay pending, and no
+turn counts against the limits.
+
+A **conversation turn** is one model run with the chat model of the core.
+Its prompt holds the agent.toml changes since the last turn as update
+entries, the state of the agent (mode, commit, dirty files, invocations of
+the last 24 hours) and the wake reasons. The model calls count toward the
+daily budget of the agent, with the purpose `code_turn`. Each tool call
+goes through the tool executor (the scope check, the approval check and
+the shadow mode). A call that changes HA, a call of an audited tool and a
+denied call have an audit row with the invocation ID
+`code-<agent ID>-<turn ID>`. A read has no audit row. The limits of a turn
+are `turns.max_tokens`, `turns.max_minutes`, `budget.max_tool_calls` and
+the daily budget. A turn that ends ok, or that made a tool call, ends with
+a reload point (`turn_end`). A turn with no `error` or `invalid_result`
+wake reason makes the reload point only when the code identity changed
+during the turn, or when a blocked fingerprint failed on other code than
+the current code.
 
 A **fix attempt** starts at a reload point that a turn makes after it
 handled a fingerprint (the tool `code.reload`, or the reload at the end of
@@ -965,7 +983,11 @@ After `turns.fix_attempts` failed attempts, the fingerprint is
 **blocked**: its failures add no wake reason, the agent status in HA is
 `error`, and the integration raises an HA repair issue. A reload that a
 turn of another reason makes gives each blocked fingerprint one more
-attempt.
+attempt, but only when the code identity differs from the code identity of
+its last failed attempt. The **code identity** is one git object ID for
+each of `src`, `agent.toml` and `env`, with the changes that no commit
+holds. A reload with an unknown code identity (a git error) lifts no
+block.
 
 A turn that fails, or that an app stop interrupts, puts its request
 decisions and chat messages back into the pending wake. The next timer
@@ -981,10 +1003,10 @@ drops them and logs a warning. Failed turns of other reasons do not count.
 | `pending` | The pending wake. `schedule`, `failures` (one object for each fingerprint: `fingerprint`, `kind`, `count`, `first_at`, `last_at`, `source`, `commit`, `dirty`, `case`, `validation_errors`, `result`, `invocation_ids`), `attention` (one object for each text: `text`, `count`, `first_at`, `last_at`, `invocation_ids`), `commit_reminder` (`dirty_since`, `count`, `files`), `request_decisions`, `chat` and `dropped` (the failures and texts past the limit of 50 entries). A field with no content is left out. |
 | `reasons` | The wake reason kinds of `pending`. |
 | `dirty_since` | The first time when the 15-minute check saw a dirty tree, or `null`. |
-| `fingerprints` | The fix attempts of each blocked fingerprint, then of the 100 other fingerprints with the newest `last_at`: `fingerprint`, `failed_attempts`, `attempt_at`, `attempt_turn`, `adopted_at` (the time when the new worker of the attempt took over), `blocked_at`, `blocked_count`, `last_at`. A fingerprint has a row only from its first fix attempt on. Each part of a fingerprint (a class, file or function name, a result path) has at most 120 characters: a longer part ends with `~` and a hash. |
+| `fingerprints` | The fix attempts of each blocked fingerprint, then of the 100 other fingerprints with the newest `last_at`: `fingerprint`, `failed_attempts`, `attempt_at`, `attempt_turn`, `adopted_at` (the time when the new worker of the attempt took over), `blocked_at`, `blocked_count`, `last_at`, `attempt_code` (the code identity at the reload point of the open attempt) and `failed_code` (the code identity of the last failed attempt). A code identity is one git object ID for each of `src`, `agent.toml` and `env`, with the changes that no commit holds. A fingerprint has a row only from its first fix attempt on. Each part of a fingerprint (a class, file or function name, a result path) has at most 120 characters: a longer part ends with `~` and a hash. |
 | `turns` | The 20 newest turns: `id`, `started_at`, `ended_at`, `reasons`, `status` (`running`, `ok`, `failed` or `interrupted`), `reloaded`, `error`. The list leaves out the wake of each turn. |
 | `running` | True while a turn runs. |
-| `runner` | True when a conversation runner is bound. |
+| `runner` | True when a conversation runner is bound and the setting `code_agents` is on. |
 
 An unknown agent gives 404 `agent_not_found`. A pipeline agent gives 409
 `not_code_agent`.
@@ -4400,8 +4422,9 @@ that is too long.
 - `purpose` says why the app made the call: `turn`, `review` (a wake-up
   or a review turn of the fallback; a fork that a review turn starts has
   `turn`), `summary` (an epoch summary), `tool_summary` (the summary of a
-  large tool result), `decision`, `embedding` (a document passage) or
-  `recall` (a search query). It is `null` for calls from
+  large tool result), `decision`, `embedding` (a document passage),
+  `recall` (a search query) or `code_turn` (a conversation turn of a code
+  agent, also its compaction summaries). It is `null` for calls from
   before this field.
 - `cache_hit_ratio` is the cache-read tokens as a share of the input
   tokens. It is `null` when the call has no input tokens.

@@ -285,6 +285,14 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         state = await providers.meter.budget_state(agent_id)
         return state.spent_usd, state.remaining_usd
 
+    async def agent_spent(agent_id: str) -> Decimal | None:
+        return (await agent_cost(agent_id))[0]
+
+    # The conversation turns of code agents (TASK-66.8.2): the metered chat
+    # models with retries, and the cost of today for the turn state.
+    code.models = models
+    code.cost = agent_spent
+
     link = LinkComponent(
         http.events, router, cost=agent_cost, outputs=outputs, blocked=code.blocked
     )

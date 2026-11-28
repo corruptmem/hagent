@@ -341,6 +341,14 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Commit reminder (h)",
     help: "Code agents only. A working tree with changes that no commit holds for this time adds a commit reminder to the next conversation turn, 1 to 168 hours. The default is 6.",
   },
+  "turns.max_tokens": {
+    label: "Tokens per turn",
+    help: "Code agents only. The most tokens of one conversation turn, over all of its model requests, 10,000 to 50,000,000. Each request counts its full input, also cached input. The token limit of the budget does not apply to conversation turns. The context of a turn compacts from a tenth of this value on. The default is 2,000,000.",
+  },
+  "turns.max_minutes": {
+    label: "Minutes per turn",
+    help: "Code agents only. The most wall time of one conversation turn, also approval waits, 1 to 240 minutes. The default is 30.",
+  },
   "tool_results.summaries": {
     label: "Summarise large tool results",
     help: "On: when a tool result is larger than the threshold, the app saves the full result as a file in the workspace of the agent, under tool-results/. The agent receives a summary with the file path, the size and the structure. The summary model writes the summary, and the cost counts against the agent budget. If the budget does not allow it, the app writes a short structural summary itself. Off: the agent receives each result in full, up to the hard limit of the app options. In both cases a tool call can ask for the full result or for the file only.",

@@ -45,6 +45,8 @@ class FingerprintRow:
     blocked_at: str | None = None
     blocked_count: int = 0
     last_at: str = ""
+    attempt_code: str | None = None
+    failed_code: str | None = None
 
     def to_data(self) -> dict[str, Any]:
         """The JSON form."""
@@ -57,6 +59,8 @@ class FingerprintRow:
             "blocked_at": self.blocked_at,
             "blocked_count": self.blocked_count,
             "last_at": self.last_at,
+            "attempt_code": self.attempt_code,
+            "failed_code": self.failed_code,
         }
 
 
@@ -243,7 +247,8 @@ def _turn_data(r: Any) -> dict[str, Any]:
 
 _FP_COLUMNS = (
     "agent_id, fingerprint, failed_attempts, attempt_at, attempt_turn, "
-    "adopted_at, failed_turn, blocked_at, blocked_count, last_at"
+    "adopted_at, failed_turn, blocked_at, blocked_count, last_at, "
+    "attempt_code, failed_code"
 )
 
 
@@ -263,7 +268,7 @@ def put_fingerprint(conn: sqlite3.Connection, row: FingerprintRow) -> None:
     """Store the fix-attempt row of a fingerprint."""
     conn.execute(
         f"INSERT OR REPLACE INTO code_fingerprints ({_FP_COLUMNS}) "  # noqa: S608 - fixed names
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             row.agent_id,
             row.fingerprint,
@@ -275,6 +280,8 @@ def put_fingerprint(conn: sqlite3.Connection, row: FingerprintRow) -> None:
             row.blocked_at,
             row.blocked_count,
             row.last_at,
+            row.attempt_code,
+            row.failed_code,
         ),
     )
 

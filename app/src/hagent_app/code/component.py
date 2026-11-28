@@ -24,8 +24,10 @@ invocation of a code agent as before (``code_runtime_missing``). With it on:
 - The wake service (``code/waker.py``) collects the wake reasons of each
   agent. Three timers drive it: the pending wakes against the rate limits,
   the ``[wake]`` schedules, and the commit reminders. The conversation
-  runner binds to ``waker.starter``. With the flag off, each timer does
-  nothing.
+  runner (``code/conversation.py``) binds to ``waker.starter`` at start,
+  when the app gives the component its model factory (``models``). With
+  the flag off, each timer does nothing, so no turn runs and the runner
+  opens no step store.
 """
 
 from __future__ import annotations
@@ -34,8 +36,9 @@ import asyncio
 import contextlib
 import logging
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, tzinfo
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -72,6 +75,7 @@ if TYPE_CHECKING:
     from hagent_app.sandbox.component import SandboxHandle
     from hagent_app.tools.component import ToolsComponent
     from hagent_app.tools.executor import ToolExecutor
+    from hagent_app.turns.summaries import ModelFactory
 
 _LOG = logging.getLogger(__name__)
 IDLE_CHECK_SECONDS = 15.0
@@ -131,6 +135,10 @@ class CodeComponent:
         # The scheduler of the declared subscriptions and schedules. The app
         # builds it after this component, so it binds here later.
         self.scheduler: Scheduler | None = None
+        # The chat models of the conversation turns (TASK-66.8.2), and the
+        # cost of an agent today in USD. Without models, no runner binds.
+        self.models: ModelFactory | None = None
+        self.cost: Callable[[str], Awaitable[Decimal | None]] | None = None
 
     def routes(self) -> list[web.RouteDef]:
         """The management routes of code agents (``code/api.py``)."""
@@ -273,6 +281,7 @@ class CodeComponent:
         self._track(self._idle_loop())
         self._track(self._after_connect(ctx))
         waker = self._waker
+        waker.starter = self._make_runner(ctx)
         tick, schedule, dirty = self._wake_seconds
         self._track(self._every(tick, waker.tick, "the wake check"))
         self._track(self._every(schedule, waker.check_schedules, "the wake schedules"))
@@ -297,6 +306,41 @@ class CodeComponent:
         )
         await waker.load()
         return waker
+
+    def _make_runner(self, ctx: AppContext) -> Any:
+        """The conversation runner of the turns, or ``None`` without models."""
+        models = self.models
+        if models is None:
+            return None
+        # Imported here: the runner imports the tools (import cycle).
+        from hagent_app.code.conversation import (  # noqa: PLC0415
+            ConversationParts,
+            ConversationRunner,
+            step_store,
+        )
+
+        tools = self._tools
+
+        def executor() -> ToolExecutor | None:
+            if tools is None:
+                return None
+            try:
+                return tools.executor()
+            except ToolsUnavailableError:
+                return None
+
+        path = ctx.config.database_path
+        return ConversationRunner(
+            ConversationParts(
+                db=ctx.db,
+                model_for=models,
+                store=lambda: step_store(path),
+                executor=executor,
+                repos=lambda: self._repos.service if self._repos is not None else None,
+                runtime=lambda: self._runtime,
+                cost=self.cost,
+            )
+        )
 
     async def _every(self, seconds: float, step: Callable[[], Any], what: str) -> None:
         while True:

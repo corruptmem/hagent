@@ -27,8 +27,8 @@ Terms:
   command (``BRANCH_COMMANDS``), and it refuses each subcommand that is not
   in ``ALLOWED_COMMANDS``.
 - **Internal step**: a subcommand of ``INTERNAL_COMMANDS``. Only
-  ``Git.commit_files`` and ``Git.repair_index`` run these. ``Git.run``
-  refuses them.
+  ``Git.commit_files``, ``Git.repair_index`` and ``Git.code_identity`` run
+  these. ``Git.run`` refuses them.
 """
 
 from __future__ import annotations
@@ -96,6 +96,7 @@ BRANCH_COMMANDS = frozenset(
 # reach them.
 INTERNAL_COMMANDS = frozenset(
     {
+        "add",
         "hash-object",
         "read-tree",
         "update-index",
@@ -138,6 +139,8 @@ class Identity:
     email: str
 
 
+# The paths of the code that a worker runs (``Git.code_identity``).
+CODE_PATHS = ("src", "agent.toml", "env")
 # The author of the first commit, and of each change of the app.
 APP = Identity("app", "app@hagent.invalid")
 # The author of each commit of a protected file (design-code-first 7.2).
@@ -469,6 +472,46 @@ class Git:
                 err,
             )
         return new
+
+    async def code_identity(self, paths: Sequence[str] = CODE_PATHS) -> str:
+        """The identity of the code in the tree: one git object ID for each
+        of ``paths``, with the changes that no commit holds.
+
+        A temporary index gets the tree of ``main`` and then each change of
+        ``paths`` in the working tree (``add --all``, with the ignore rules
+        of the tree). Untracked files thus count. The repository index
+        does not change. The identity changes when the code that a new
+        worker runs can change, and only then: a commit or a change of
+        other paths (for example ``state/``) leaves it the same.
+        """
+        head = await self.head()
+        present = [
+            p
+            for p in paths
+            if await asyncio.to_thread(os.path.lexists, self.tree / p)
+            or (head is not None and await self._object(f"{head}:{p}") is not None)
+        ]
+        index = self.git_dir / f"index.hagent-{secrets.token_hex(8)}"
+        try:
+            if head is None:
+                await self._internal("read-tree", "--empty", index=index)
+            else:
+                await self._internal("read-tree", BRANCH_REF, index=index)
+            if present:
+                await self._internal("add", "--all", "--", *present, index=index)
+            tree = await self._internal("write-tree", index=index)
+        finally:
+            index.unlink(missing_ok=True)
+        ids = [f"{p}={await self._object(f'{tree}:{p}') or '-'}" for p in paths]
+        return " ".join(ids)
+
+    async def _object(self, name: str) -> str | None:
+        """The object ID of ``name`` (for example ``<tree>:src``), or ``None``."""
+        args = ("rev-parse", "--verify", "--quiet", name)
+        code, out, _ = await self._exec(args, None)
+        if code != 0:
+            return None
+        return out.decode().strip() or None
 
     async def repair_index(self, paths: Sequence[str]) -> tuple[str, ...]:
         """Make the index entry of each of ``paths`` name the blob of ``main``.

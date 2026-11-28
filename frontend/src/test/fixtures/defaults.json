@@ -151,7 +151,9 @@
       "fix_quiet_hours": 24,
       "attention_interval_minutes": 60,
       "attention_turns_per_day": 6,
-      "commit_reminder_hours": 6
+      "commit_reminder_hours": 6,
+      "max_tokens": 2000000,
+      "max_minutes": 30
     },
     "skills": [],
     "peers": {

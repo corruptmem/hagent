@@ -542,6 +542,12 @@ class TurnLimits(_Model):
       same limits for turns that handle ``attention`` wake reasons.
     - ``commit_reminder_hours``: a dirty tree for this time adds the wake
       reason ``commit_reminder``.
+    - ``max_tokens``: the most tokens of one turn, over all of its model
+      requests. Each request counts its full input, also cached input. It
+      replaces ``budget.max_tokens`` for turns. The context of a turn
+      compacts from a tenth of it on (at most 60,000 tokens).
+    - ``max_minutes``: the most wall time of one turn, also approval waits
+      and provider retries.
     """
 
     error_interval_minutes: int = Field(default=15, ge=0, le=1440)
@@ -552,6 +558,8 @@ class TurnLimits(_Model):
     attention_interval_minutes: int = Field(default=60, ge=0, le=1440)
     attention_turns_per_day: int = Field(default=6, ge=0, le=288)
     commit_reminder_hours: int = Field(default=6, ge=1, le=168)
+    max_tokens: int = Field(default=2_000_000, ge=10_000, le=50_000_000)
+    max_minutes: int = Field(default=30, ge=1, le=240)
 
 
 class Assist(_Model):
