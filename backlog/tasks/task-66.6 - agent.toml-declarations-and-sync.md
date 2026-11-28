@@ -1,7 +1,7 @@
 ---
 id: TASK-66.6
 title: agent.toml declarations and sync
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-28 04:39'
@@ -26,11 +26,11 @@ Validate `agent.toml` at each reload point and sync subscriptions, schedules, ma
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 With `code_agents` off, no behaviour changes, and a test proves it
-- [ ] #2 A valid change creates, changes and deletes exactly the differing subscriptions, schedules and outputs, with the change lines in the `agent_toml_applied` event (history entries: TASK-66.8)
-- [ ] #3 An invalid file changes nothing, keeps the last valid version and records an error with the validation messages
-- [ ] #4 Declarations past the core limits (counts, intervals, outputs allowlist) are refused
-- [ ] #5 A test with a hostile symlink and a hard link in the tree proves that the app reads no file outside the tree (design section 5.4) (agent.toml parser); validation errors never echo file content from outside the tree
+- [x] #1 With `code_agents` off, no behaviour changes, and a test proves it
+- [x] #2 A valid change creates, changes and deletes exactly the differing subscriptions, schedules and outputs, with the change lines in the `agent_toml_applied` event (history entries: TASK-66.8)
+- [x] #3 An invalid file changes nothing, keeps the last valid version and records an error with the validation messages
+- [x] #4 Declarations past the core limits (counts, intervals, outputs allowlist) are refused
+- [x] #5 A test with a hostile symlink and a hard link in the tree proves that the app reads no file outside the tree (design section 5.4) (agent.toml parser); validation errors never echo file content from outside the tree
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -87,3 +87,9 @@ Checks: mise run check passed (2988 passed, 9 skipped; frontend 397; integration
 
 Follow-up commit: test of the 4000-character cap of the errors of one agent_toml_invalid event (20 long output keys; the last entry is the "more messages are not shown" marker).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Code agents declare their subscriptions, schedules (including the new interval type), managed outputs, wake schedule, hidden LLM tools, index excludes, entry function and invocation form in agent.toml, behind the code_agents flag. At each worker start the app reads the file from the read-only run tree (no links), checks its form (nesting at most 32 levels, clipped and capped messages), checks it against the core with the same checks as the self tools, and after the new worker imports, syncs exactly the differences (delete, change, create) against the live stores. An invalid or failing file changes nothing and keeps the last valid version; one agent's failure never stops the start of others. agent.toml owns a code agent's items: self.create refuses them with declared_in_agent_toml, and the output.set text points to agent.toml. The typed hagent.Invocation (a union on kind) is opt-in with invocation = typed; parse_invocation gives it from the dict. New core allowlists output_keys and output_platforms default to no change. Migration 1430. Verified: mise run check (2988 app, 61 integration, 397 frontend tests), the root run in the image, and an independent review (1 blocking: deep nesting, fixed with tests). History entries for agent.toml changes move to TASK-66.8 (AC #14 there).
+<!-- SECTION:FINAL_SUMMARY:END -->
