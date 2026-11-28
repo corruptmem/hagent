@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 15:48'
+updated_date: '2026-11-28 15:52'
 labels:
   - code-first
 dependencies:
@@ -139,4 +139,6 @@ Follow-up commit (after b96db65): the non_finite location is the result field (l
 Wider change than the term 'limit' suggests: each stop before ready now sets WorkerStartError.limit to the stop reason. So a plain start failure also changes its fingerprint from start:worker to start:<reason> (for example start:worker_exit or start:start_timeout), and limit_name carries the reason. start:worker stays only for an OSError or a failure with no stop reason.
 
 For the lead (helper and RLIMIT_NPROC): the helper (setpriv, then prlimit) runs as the outer UID of the worker, so while it lives it holds one of the processes + 2 slots of RLIMIT_NPROC. A worker at its thread cap can then see a short-lived failed thread start each time the file size limit falls (at most once per quota walk, 0.5 s, and only while the worker writes). Options: one more slot for workers (processes + 3; AC12 states + 2, so that needs a decision), or accept it as a known transient. The helper could also run less often if the new limit is rounded down to whole MiB. No change made.
+
+Lead decisions applied: (1) workers get RLIMIT_NPROC = processes + 3 (2 for bwrap, 1 for the RLIMIT_FSIZE helper; Worker.argv passes processes + FSIZE_HELPER_PROCESSES). One-off runs keep processes + 2. AC12 restated; the argv test checks --nproc=35 for a worker and --nproc=10 for a one-off run; the root test checks 35. design-code-first 9.4, api.md and the worker.processes help text updated. (2) The file size limit only falls until the next worker start: AC15 restated, and design-code-first 9.4 and api.md say so. mise run check (TMPDIR=/dev/shm/hagent-66-4c) passed: 2730 passed, 8 skipped; integration 51 + 10; frontend 397. Root run of test_code_runtime in the image: 38 passed, 1 skipped.
 <!-- SECTION:NOTES:END -->
