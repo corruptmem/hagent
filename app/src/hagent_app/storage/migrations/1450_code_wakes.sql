@@ -18,12 +18,13 @@
 -- reload point. The rate limits count these rows.
 --
 -- code_fingerprints holds the fix attempts of each failure fingerprint.
--- failed_attempts counts the failed fix attempts. attempt_at is the end of
--- the last turn that handled the fingerprint and reloaded: the same
--- fingerprint from an invocation after this time fails the attempt.
--- blocked_at is set when the last fix attempt failed: the app then starts
--- no error turn for the fingerprint. blocked_count counts the failures
--- since the block.
+-- failed_attempts counts the failed fix attempts. attempt_at is the time of
+-- the last reload point in a turn that handled the fingerprint, and
+-- attempt_turn is that turn: the same fingerprint from an invocation after
+-- this time fails the attempt. failed_turn is the turn of the last failed
+-- attempt, so that one turn fails at most one attempt. blocked_at is set
+-- when the last fix attempt failed: the app then starts no error turn for
+-- the fingerprint. blocked_count counts the failures since the block.
 
 CREATE TABLE code_wakes (
     agent_id TEXT PRIMARY KEY,
@@ -53,6 +54,8 @@ CREATE TABLE code_fingerprints (
     fingerprint TEXT NOT NULL,
     failed_attempts INTEGER NOT NULL DEFAULT 0,
     attempt_at TEXT,
+    attempt_turn INTEGER,
+    failed_turn INTEGER,
     blocked_at TEXT,
     blocked_count INTEGER NOT NULL DEFAULT 0,
     last_at TEXT NOT NULL,

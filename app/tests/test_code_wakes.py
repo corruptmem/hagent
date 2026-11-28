@@ -48,14 +48,19 @@ class Clock:
 
 @dataclass
 class Starter:
-    """A fake turn starter. It records each turn and returns ``outcome``."""
+    """A fake turn starter. It records each turn and returns ``outcome``.
+    With ``reload`` set, each turn makes one reload point, as a turn that
+    calls ``code.reload`` does."""
 
     outcome: TurnOutcome = field(default_factory=TurnOutcome)
     turns: list[tuple[str, Wake, int]] = field(default_factory=list)
     gate: asyncio.Event | None = None
+    reload: Waker | None = None
 
     async def __call__(self, agent: Agent, wake: Wake, turn_id: int) -> TurnOutcome:
         self.turns.append((agent.id, wake, turn_id))
+        if self.reload is not None:
+            await self.reload.reload_point(agent.id)
         if self.gate is not None:
             await self.gate.wait()
         return self.outcome
@@ -356,11 +361,11 @@ async def test_the_last_failed_fix_attempt_blocks_the_fingerprint(env: Env) -> N
     agent = await env.agent(turns={"fix_attempts": 2, "error_interval_minutes": 0})
     fp = "exception:ValueError:agent/a.py:handle"
     other = "exception:KeyError:agent/b.py:step"
-    env.starter.outcome = TurnOutcome(reloaded=True)
+    env.starter.reload = env.waker
     await env.fail(agent, fp)
     assert len(await env.turn()) == 1
-    # A failure from an invocation that started before the end of the turn
-    # is no failed attempt.
+    # A failure from an invocation that started before the reload point is
+    # no failed attempt.
     await env.fail(agent, fp, at=env.clock.now - timedelta(seconds=1))
     [row] = await env.db.run(lambda c: wake_store.fingerprints(c, agent.id))
     assert row.failed_attempts == 0
@@ -416,13 +421,13 @@ async def test_the_last_failed_fix_attempt_blocks_the_fingerprint(env: Env) -> N
 async def test_a_turn_of_another_reason_gives_one_more_attempt(env: Env) -> None:
     agent = await env.agent(turns={"fix_attempts": 1, "error_interval_minutes": 0})
     fp = "limit:wall:event"
-    env.starter.outcome = TurnOutcome(reloaded=True)
+    env.starter.reload = env.waker
     await env.fail(agent, fp)
     await env.turn()
     env.clock.advance(minutes=1)
     await env.fail(agent, fp)
     assert env.waker.blocked(agent.id) == (fp,)
-    # A schedule turn that ends with a reload lifts the block.
+    # A reload point in a turn of another reason lifts the block.
     await env.waker.request_decision(agent.id, {"request_id": "r1"})
     await env.turn()
     assert env.waker.blocked(agent.id) == ()
@@ -430,6 +435,55 @@ async def test_a_turn_of_another_reason_gives_one_more_attempt(env: Env) -> None
     env.clock.advance(minutes=1)
     await env.fail(agent, fp)
     assert env.waker.blocked(agent.id) == (fp,)
+
+
+async def test_the_attempt_starts_at_the_reload_point_in_the_turn(env: Env) -> None:
+    """A failure after the reload point of a running turn fails the attempt
+    at once, before the turn ends. One turn fails at most one attempt."""
+    agent = await env.agent(turns={"fix_attempts": 2, "error_interval_minutes": 0})
+    fp = "import:ModuleNotFoundError:agent/__init__.py"
+    await env.fail(agent, fp)
+    env.starter.gate = asyncio.Event()
+    await env.waker.tick()
+    await asyncio.sleep(0)
+    assert env.waker.running(agent.id)
+    # The turn calls code.reload: the reload point, then the import fails.
+    await env.waker.reload_point(agent.id)
+    env.clock.advance(seconds=1)
+    await env.fail(agent, fp)
+    [row] = await env.db.run(lambda c: wake_store.fingerprints(c, agent.id))
+    assert row.failed_attempts == 1
+    # A second reload in the same turn fails no second attempt.
+    await env.waker.reload_point(agent.id)
+    env.clock.advance(seconds=1)
+    await env.fail(agent, fp)
+    [row] = await env.db.run(lambda c: wake_store.fingerprints(c, agent.id))
+    assert (row.failed_attempts, row.blocked_at) == (1, None)
+    env.starter.gate.set()
+    await env.waker.idle()
+    # The failures during the turn started the next turn at its end; that
+    # turn made no reload point.
+    second, first = await env.db.run(lambda c: wake_store.list_turns(c, agent.id))
+    assert (first["reloaded"], second["reloaded"]) == (True, False)
+    # A third turn reloads, and the import fails again: the last attempt.
+    env.starter.gate = None
+    env.starter.reload = env.waker
+    env.clock.advance(minutes=1)
+    await env.fail(agent, fp)
+    assert len(await env.turn()) == 1
+    env.clock.advance(seconds=1)
+    await env.fail(agent, fp)
+    assert env.waker.blocked(agent.id) == (fp,)
+
+
+async def test_a_reload_point_outside_a_turn_starts_no_attempt(env: Env) -> None:
+    agent = await env.agent(turns={"fix_attempts": 1, "error_interval_minutes": 0})
+    await env.fail(agent, "limit:wall:event")
+    await env.waker.reload_point(agent.id)
+    env.clock.advance(seconds=1)
+    await env.fail(agent, "limit:wall:event")
+    [row] = await env.db.run(lambda c: wake_store.fingerprints(c, agent.id))
+    assert (row.failed_attempts, row.attempt_at) == (0, None)
 
 
 async def test_a_turn_without_a_reload_starts_no_attempt(env: Env) -> None:
@@ -449,13 +503,13 @@ async def test_a_restart_keeps_the_counts_and_the_blocks(tmp_path: Path) -> None
     agent = await first.agent(
         turns={"fix_attempts": 1, "error_interval_minutes": 0, "turns_per_day": 2}
     )
-    first.starter.outcome = TurnOutcome(reloaded=True)
+    first.starter.reload = first.waker
     await first.fail(agent, "a")
     await first.turn()
     first.clock.advance(minutes=1)
     await first.fail(agent, "a")
     await first.waker.request_decision(agent.id, {"request_id": "r1"})
-    first.starter.outcome = TurnOutcome()
+    first.starter.reload = None
     await first.turn()
     await first.waker.close()
     second = _make_env(db, tmp_path)
@@ -740,7 +794,7 @@ async def test_the_wake_routes(env: Env) -> None:
 
     agent = await env.agent(turns={"fix_attempts": 1, "error_interval_minutes": 0})
     pipeline = await env.agent(kind="pipeline", name="Pipeline")
-    env.starter.outcome = TurnOutcome(reloaded=True)
+    env.starter.reload = env.waker
     await env.fail(agent, "limit:wall:event")
     await env.turn()
     env.clock.advance(minutes=1)

@@ -951,13 +951,14 @@ when the attention limits pass. The conversation runner comes in a later
 task (TASK-66.8.2). Until then the wakes stay pending, and no turn counts
 against the limits.
 
-A **fix attempt** is a turn that handled a fingerprint and ended with a
-reload point. The same fingerprint from an invocation after the end of
-that turn fails the attempt. After `turns.fix_attempts` failed attempts,
-the fingerprint is **blocked**: its failures add no wake reason, the
-agent status in HA is `error`, and the integration raises an HA repair
-issue. A later turn of another reason that ends with a reload point gives
-each blocked fingerprint one more attempt.
+A **fix attempt** starts at a reload point during a turn that handled a
+fingerprint. The same fingerprint from an invocation or a reload after the
+reload point fails the attempt. One turn fails at most one attempt of a
+fingerprint. After `turns.fix_attempts` failed attempts, the fingerprint
+is **blocked**: its failures add no wake reason, the agent status in HA is
+`error`, and the integration raises an HA repair issue. A reload point
+during a turn of another reason gives each blocked fingerprint one more
+attempt.
 
 #### Show the wake state
 
@@ -968,7 +969,7 @@ each blocked fingerprint one more attempt.
 | `pending` | The pending wake. `schedule`, `failures` (one object for each fingerprint: `fingerprint`, `kind`, `count`, `first_at`, `last_at`, `source`, `commit`, `dirty`, `case`, `validation_errors`, `result`, `invocation_ids`), `attention` (one object for each text: `text`, `count`, `first_at`, `last_at`, `invocation_ids`), `commit_reminder` (`dirty_since`, `count`, `files`), `request_decisions`, `chat` and `dropped` (the failures and texts past the limit of 50 entries). A field with no content is left out. |
 | `reasons` | The wake reason kinds of `pending`. |
 | `dirty_since` | The first time when the 15-minute check saw a dirty tree, or `null`. |
-| `fingerprints` | The fix attempts of each fingerprint: `fingerprint`, `failed_attempts`, `attempt_at`, `blocked_at`, `blocked_count`, `last_at`. |
+| `fingerprints` | The fix attempts of each fingerprint: `fingerprint`, `failed_attempts`, `attempt_at`, `attempt_turn`, `blocked_at`, `blocked_count`, `last_at`. |
 | `turns` | The 20 newest turns: `id`, `started_at`, `ended_at`, `reasons`, `wake`, `status` (`running`, `ok`, `failed` or `interrupted`), `reloaded`, `error`. |
 | `running` | True while a turn runs. |
 | `runner` | True when a conversation runner is bound. |
@@ -4592,6 +4593,7 @@ Each later message has this form:
 | `invocations` | `finished` | `agent_id`, `status`, `path`. The app sends it when an invocation ends. `id` is the invocation ID. |
 | `workspaces` | `changed` | none. The app sends it after a file of the agent workspace changes through a tool or the API, and after the app removes the workspace. `id` is the agent ID. |
 | `outputs` | `created`, `updated`, `deleted`, `value` | `key`. The app sends it after each change of a managed output: its spec, or its value (`value`). A confirmation sends none. `id` is the agent ID. |
+| `code_wakes` | `blocked`, `unblocked`, `turn_started`, `turn_ended` | none. The app sends it when a fingerprint of a code agent is blocked or cleared, and when a conversation turn starts or ends (TASK-66.8.1). `id` is the agent ID. |
 | `tools` | `scope_grown` | `version`, `added_read`, `added_control`: lists of entity IDs. The app sends it when an HA registry change makes the scope of an agent grow. `id` is the agent ID. |
 
 Rules for the UI:

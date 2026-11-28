@@ -20,14 +20,16 @@ conversation turn only for them:
   time for each agent. Reasons that arrive during a turn merge into the
   next one. With no starter bound, the wakes stay pending, and nothing
   counts against the limits.
-- **Fix attempts.** A turn that handled a fingerprint and ended with a
-  reload starts a fix attempt. The same fingerprint from an invocation
-  after the end of the turn fails the attempt. After ``fix_attempts``
+- **Fix attempts.** The runtime reports each reload point
+  (``reload_point``). A reload point during a turn that handled a
+  fingerprint starts a fix attempt. The same fingerprint from an
+  invocation (or a reload) after the reload point fails the attempt. One
+  turn fails at most one attempt of a fingerprint. After ``fix_attempts``
   failed attempts, the fingerprint is **blocked**: its failures add no
   reason, the status of the agent in HA is ``error``, and the integration
   raises an HA repair issue. The operator clears the block
-  (``unblock``). A later turn of another reason that ends with a reload
-  gives each blocked fingerprint one more attempt.
+  (``unblock``). A reload point during a turn of another reason gives each
+  blocked fingerprint one more attempt.
 
 With the setting ``code_agents`` off, each intake and each timer does
 nothing, and ``blocked`` returns nothing.
@@ -91,8 +93,9 @@ class TurnOutcome:
     """The end of a turn.
 
     ``ok`` False: the turn failed (``error`` says why). ``reloaded`` True:
-    the turn ended with a reload point, so each fingerprint that it handled
-    starts a fix attempt.
+    the turn made a reload point. The turn record keeps it. The fix
+    attempts come from ``Waker.reload_point``, which the runtime calls at
+    the reload point itself.
     """
 
     ok: bool = True
@@ -145,6 +148,9 @@ class _Started:
 class _State:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     task: asyncio.Task[None] | None = None
+    # The running turn, and whether a reload point came during it.
+    turn: _Started | None = None
+    reloaded: bool = False
 
 
 def failure_of(record: CodeRecord) -> Failure | None:
@@ -291,8 +297,10 @@ class Waker:
                     wake_store.put_fingerprint(conn, fp)
                     return intake
                 if fp.attempt_at is not None and failure.at >= fp.attempt_at:
-                    fp.failed_attempts += 1
                     fp.attempt_at = None
+                    if fp.failed_turn != fp.attempt_turn:
+                        fp.failed_attempts += 1
+                        fp.failed_turn = fp.attempt_turn
                     if fp.failed_attempts >= limits.fix_attempts:
                         fp.blocked_at = now
                         fp.blocked_count = 1
@@ -413,6 +421,8 @@ class Waker:
             started = await self.parts.db.run(take)
             if started is None:
                 return False
+            state.turn = started
+            state.reloaded = False
             state.task = asyncio.ensure_future(self._run(agent, starter, started))
         self._publish(agent_id, "turn_started")
         return True
@@ -451,51 +461,83 @@ class Waker:
 
     async def _end(self, agent: Agent, started: _Started, outcome: TurnOutcome) -> None:
         ended = self._iso()
-        limits = agent.definition.turns
-        wake = started.wake
+        state = self._state(agent.id)
+        reloaded = outcome.reloaded or state.reloaded
 
-        def end(conn: sqlite3.Connection) -> bool:
-            unblocked = False
+        def end(conn: sqlite3.Connection) -> None:
             with transaction(conn):
                 wake_store.end_turn(
                     conn,
                     started.turn_id,
                     ended,
                     "ok" if outcome.ok else "failed",
-                    reloaded=outcome.reloaded,
+                    reloaded=reloaded,
                     error=outcome.error,
                 )
-                if outcome.reloaded:
-                    for fingerprint in wake.failures:
-                        fp = wake_store.get_fingerprint(conn, agent.id, fingerprint)
-                        if fp is not None and fp.blocked_at is None:
-                            fp.attempt_at = ended
-                            wake_store.put_fingerprint(conn, fp)
-                    if not wake.failures:
-                        # A turn of another reason may fix a blocked
-                        # fingerprint: it gets one more attempt.
-                        for fp in wake_store.fingerprints(
-                            conn, agent.id, blocked_only=True
-                        ):
-                            fp.blocked_at = None
-                            fp.blocked_count = 0
-                            fp.failed_attempts = limits.fix_attempts - 1
-                            fp.attempt_at = ended
-                            wake_store.put_fingerprint(conn, fp)
-                            unblocked = True
-                if wake.commit_reminder is not None:
+                if started.wake.commit_reminder is not None:
                     row = wake_store.load(conn, agent.id)
                     if row.dirty_since is not None:
                         # The next reminder comes one interval after this turn.
                         row.dirty_since = ended
                         wake_store.save(conn, agent.id, row, ended)
+
+        async with state.lock:
+            await self.parts.db.run(end)
+            state.turn = None
+            state.reloaded = False
+
+    async def reload_point(self, agent_id: str) -> None:
+        """A reload point of an agent starts now (the runtime calls it before
+        the new worker starts).
+
+        During a turn, each fingerprint of the turn starts a fix attempt at
+        this time. During a turn with no failures, each blocked fingerprint
+        gets one more attempt. Outside a turn, nothing changes.
+        """
+        if not self.enabled():
+            return
+        state = self._states.get(agent_id)
+        if state is None or state.turn is None or not self.running(agent_id):
+            return
+        found = await self._limits(agent_id)
+        if found is None:
+            return
+        _agent, limits = found
+        turn = state.turn
+        at = self._iso()
+
+        def mark(conn: sqlite3.Connection) -> bool:
+            unblocked = False
+            with transaction(conn):
+                for fingerprint in turn.wake.failures:
+                    fp = wake_store.get_fingerprint(conn, agent_id, fingerprint)
+                    if fp is not None and fp.blocked_at is None:
+                        fp.attempt_at = at
+                        fp.attempt_turn = turn.turn_id
+                        wake_store.put_fingerprint(conn, fp)
+                if not turn.wake.failures:
+                    # A turn of another reason may fix a blocked fingerprint:
+                    # it gets one more attempt.
+                    for fp in wake_store.fingerprints(
+                        conn, agent_id, blocked_only=True
+                    ):
+                        fp.blocked_at = None
+                        fp.blocked_count = 0
+                        fp.failed_attempts = limits.fix_attempts - 1
+                        fp.attempt_at = at
+                        fp.attempt_turn = turn.turn_id
+                        wake_store.put_fingerprint(conn, fp)
+                        unblocked = True
             return unblocked
 
-        async with self._state(agent.id).lock:
-            unblocked = await self.parts.db.run(end)
+        async with state.lock:
+            if state.turn is not turn:
+                return
+            state.reloaded = True
+            unblocked = await self.parts.db.run(mark)
         if unblocked:
-            await self._reload_blocked(agent.id)
-            self._publish(agent.id, "unblocked")
+            await self._reload_blocked(agent_id)
+            self._publish(agent_id, "unblocked")
 
     # ------------------------------------------------------------ blocks
 

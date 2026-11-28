@@ -397,6 +397,17 @@ class CodeRuntime:
                 )
         return record
 
+    async def _reload_point(self, agent_id: str) -> None:
+        """Tell the wake service that a reload point starts now: a running
+        turn then starts its fix attempts."""
+        wakes = self.parts.wakes()
+        if wakes is None:
+            return
+        try:
+            await wakes.reload_point(agent_id)
+        except Exception:
+            _LOG.exception("code agent %s: cannot mark the reload point", agent_id)
+
     async def _report(self, agent_id: str, failure: Failure) -> None:
         """Merge a failure outside an invocation into the pending wake."""
         wakes = self.parts.wakes()
@@ -888,6 +899,7 @@ class CodeRuntime:
             if slot.live() is None and not start_if_idle:
                 await self._clean(agent_id)
                 return "no_worker"
+            await self._reload_point(agent_id)
             try:
                 new = await self._start(agent)
             except _StartFailedError as err:

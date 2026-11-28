@@ -1208,8 +1208,10 @@ wake service, and `code/wakes.py` holds the merge and the rate policy:
   same rule (one pending item for each agent) with its own data.
 - Failures of the app side (for example `start:sandbox_unavailable`) and
   cancelled invocations add no reason: a turn cannot fix them.
-- A failure counts as a failed fix attempt only when its invocation
-  started after the end of the turn that reloaded.
+- A fix attempt starts at the reload point during the turn, not at the
+  end of the turn: an import error or an invalid `agent.toml` shows at
+  the reload point itself. A failure after the reload point fails the
+  attempt. One turn fails at most one attempt of a fingerprint.
 - The link snapshot of a code agent has the field `blocked` (link revision
   3, `docs/link.md`). The integration raises an HA repair issue for a
   non-empty list. `POST api/agents/{id}/wakes/unblock` clears a block.

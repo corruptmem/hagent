@@ -33,6 +33,8 @@ class FingerprintRow:
     fingerprint: str
     failed_attempts: int = 0
     attempt_at: str | None = None
+    attempt_turn: int | None = None
+    failed_turn: int | None = None
     blocked_at: str | None = None
     blocked_count: int = 0
     last_at: str = ""
@@ -43,6 +45,7 @@ class FingerprintRow:
             "fingerprint": self.fingerprint,
             "failed_attempts": self.failed_attempts,
             "attempt_at": self.attempt_at,
+            "attempt_turn": self.attempt_turn,
             "blocked_at": self.blocked_at,
             "blocked_count": self.blocked_count,
             "last_at": self.last_at,
@@ -193,8 +196,8 @@ def list_turns(
 # ----------------------------------------------------------- fingerprints
 
 _FP_COLUMNS = (
-    "agent_id, fingerprint, failed_attempts, attempt_at, blocked_at, "
-    "blocked_count, last_at"
+    "agent_id, fingerprint, failed_attempts, attempt_at, attempt_turn, "
+    "failed_turn, blocked_at, blocked_count, last_at"
 )
 
 
@@ -214,12 +217,14 @@ def put_fingerprint(conn: sqlite3.Connection, row: FingerprintRow) -> None:
     """Store the fix-attempt row of a fingerprint."""
     conn.execute(
         f"INSERT OR REPLACE INTO code_fingerprints ({_FP_COLUMNS}) "  # noqa: S608 - fixed names
-        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             row.agent_id,
             row.fingerprint,
             row.failed_attempts,
             row.attempt_at,
+            row.attempt_turn,
+            row.failed_turn,
             row.blocked_at,
             row.blocked_count,
             row.last_at,
@@ -257,7 +262,8 @@ def unblock(conn: sqlite3.Connection, agent_id: str, fingerprint: str) -> bool:
     the fingerprint was blocked."""
     cur = conn.execute(
         "UPDATE code_fingerprints SET blocked_at = NULL, blocked_count = 0, "
-        "failed_attempts = 0, attempt_at = NULL "
+        "failed_attempts = 0, attempt_at = NULL, attempt_turn = NULL, "
+        "failed_turn = NULL "
         "WHERE agent_id = ? AND fingerprint = ? AND blocked_at IS NOT NULL",
         (agent_id, fingerprint),
     )
