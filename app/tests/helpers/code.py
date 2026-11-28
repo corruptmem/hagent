@@ -176,9 +176,12 @@ def _client_site() -> Path:
     """
     if _CLIENT_SITE and _CLIENT_SITE[0].exists():
         return _CLIENT_SITE[0]
+    import atexit  # noqa: PLC0415 - only for the client tests
     import tempfile  # noqa: PLC0415 - only for the client tests
 
     site = Path(tempfile.mkdtemp(prefix="hagent-client-site-"))
+    # The copy lives for the test run, then goes.
+    atexit.register(shutil.rmtree, site, ignore_errors=True)
     for name in CLIENT_PACKAGES:
         spec = importlib.util.find_spec(name)
         assert spec is not None, name

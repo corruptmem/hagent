@@ -232,13 +232,35 @@ def handle(inv):
     assert rig.runtime.worker(agent.id) is None
 
 
-async def test_a_second_call_before_the_reply_stops_the_worker(rig: Rig) -> None:
-    """The library sends one call at a time. Two raw call frames in a row
-    break the protocol: the worker stops, and no call reaches a handler."""
-    agent = await rig.add_agent()
-    rig.handler(
-        agent,
-        code("""
+class _SlowExecutor:
+    """An executor whose calls take 2 s and reach nothing."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def for_code(self) -> _SlowExecutor:
+        return self
+
+    async def execute(self, *_args: Any) -> Any:
+        self.calls += 1
+        await asyncio.sleep(2)
+        msg = "the test must stop the worker first"
+        raise AssertionError(msg)
+
+
+async def test_a_second_call_before_the_reply_stops_the_worker(
+    tmp_path: Path,
+) -> None:
+    """The library sends one call at a time. A raw call frame while the
+    first call still runs breaks the protocol: the worker stops, and the
+    first call is cancelled."""
+    slow = _SlowExecutor()
+    rig = await make_rig(tmp_path, executor=lambda: slow)
+    try:
+        agent = await rig.add_agent()
+        rig.handler(
+            agent,
+            code("""
 import json, os, struct, sys, time
 def handle(inv):
     fd = int(sys.argv[sys.argv.index("--channel") + 1].split(",")[0])
@@ -248,10 +270,15 @@ def handle(inv):
     time.sleep(5)
     return None
 """),
-    )
-    outcome = await rig.invoke(agent, "inv-two")
-    assert not outcome.ok
-    assert outcome.record.limit_name == "protocol"
+        )
+        outcome = await rig.invoke(agent, "inv-two")
+        assert not outcome.ok
+        assert outcome.record.limit_name == "protocol"
+        # The reader can see both frames before the first call starts.
+        assert slow.calls <= 1
+        assert outcome.record.wall_ms < 2000
+    finally:
+        await rig.close()
 
 
 async def test_without_an_executor_python_gets_unavailable(rig: Rig) -> None:
