@@ -22,10 +22,11 @@ import pytest
 from apscheduler.triggers.interval import IntervalTrigger
 from hagent_app.agents import Agent
 from hagent_app.code import records
-from hagent_app.code.agent_toml import Declarations
+from hagent_app.code.agent_toml import MAX_LOC_CHARS, Declarations
 from hagent_app.code.declarations import (
     APPLIED,
     INVALID,
+    MAX_ERROR_CHARS,
     SHADOWED,
     DeclarationSync,
     Plan,
@@ -742,6 +743,23 @@ async def test_a_code_agent_cannot_create_an_item_that_agent_toml_owns(
     assert result.error_code == "declared_in_agent_toml"
     assert await s.items(agent) == {}
     assert await s.output_specs(agent) == {}
+
+
+async def test_the_errors_of_one_event_have_a_total_size_cap(s: Sync) -> None:
+    agent = await s.agent()
+    text = "".join(
+        f"[outputs.{chr(97 + n) * 400}]\nplatform = 'sensor'\nname = 'n'\n"
+        for n in range(20)
+    )
+    plan, _ = await s.prepare(agent, text)
+    assert plan.invalid is not None
+    assert len(plan.invalid.messages) == 20
+    [event] = await s.events(agent, INVALID)
+    errors = event["detail"]["errors"]
+    shown = errors[:-1]
+    assert sum(len(e["loc"]) + len(e["msg"]) for e in shown) <= MAX_ERROR_CHARS
+    assert errors[-1] == {"loc": "agent.toml", "msg": "more messages are not shown"}
+    assert all(len(e["loc"]) <= MAX_LOC_CHARS for e in errors)
 
 
 def test_the_output_text_of_the_client_library_points_to_agent_toml() -> None:
