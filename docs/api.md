@@ -109,7 +109,7 @@ every default value.
 |---|---|---|---|
 | `name` | text | (needed) | 1 to 64 characters. Unique among live agents. |
 | `kind` | `pipeline` or `code` | `pipeline` | The kind of agent (see "Code agents"). The kind is fixed when the agent is made: an edit, a restore or a reset cannot change it. A definition without this field is a `pipeline` agent. |
-| `mode` | `live` or `shadow` | `live` | `shadow` only for the kind `code`, else `definition_invalid`. In `live` mode the app carries out each write of the code. In `shadow` mode the code runs on real invocations, and the app records each write but carries out none (see "Shadow mode"). |
+| `mode` | `live` or `shadow` | `live` | `shadow` only for the kind `code`, else `definition_invalid`. In `live` mode the app carries out each write of the code. In `shadow` mode the code runs on real invocations, and the app records each write but carries out none (see "Shadow mode"). A definition from before this field loads with `live`, and a save of it adds no version. |
 | `instructions` | text | (needed) | 1 to 100,000 characters. The fallback instructions. For a code agent, the first text of `AGENTS.md` in its repository. |
 | `operator_instructions` | text or `null` | `null` | 1 to 100,000 characters, not blank. Only for the kind `code`, else `definition_invalid`. The text of the protected file `OPERATOR.md` (see "Code agents"). |
 | `models.chat` | model | (needed) | The **fallback model**: the model of each agent turn. |

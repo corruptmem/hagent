@@ -2,7 +2,8 @@
 
 The test builds a database at migration 1430 with a code agent whose stored
 definition has no ``mode`` field. Then it applies migration 1440 and checks
-that the agent loads with the mode ``live``, that the new table
+that the agent loads with the mode ``live`` (a save adds no version, and a
+comparison shows no change), that the new table
 ``code_shadow_writes`` takes rows and lists them, and that its check refuses
 an unknown kind.
 """
@@ -43,9 +44,14 @@ def test_an_old_agent_is_live_and_the_table_works(tmp_path: Path) -> None:
     conn = _db_at_1430(tmp_path / "db.sqlite")
     agent = store.create_agent(conn, store.parse_definition(json.dumps(DEFINITION)))
     # The stored text is from before the field: remove it.
+    [text] = conn.execute(
+        "SELECT definition FROM agent_versions WHERE agent_id = ?", (agent.id,)
+    ).fetchone()
+    stored = json.loads(text)
+    del stored["mode"]
     conn.execute(
         "UPDATE agent_versions SET definition = ? WHERE agent_id = ?",
-        (json.dumps(DEFINITION), agent.id),
+        (json.dumps(stored), agent.id),
     )
     conn.commit()
     assert "code_shadow_writes" not in {
@@ -55,6 +61,14 @@ def test_an_old_agent_is_live_and_the_table_works(tmp_path: Path) -> None:
     loaded = store.get_agent(conn, agent.id)
     assert loaded is not None
     assert loaded.definition.mode == "live"
+    # A save of the unchanged definition adds no version, and a comparison
+    # with a version that has the field shows no change (AC1).
+    old_form = stored
+    same = store.parse_definition(json.dumps(old_form))
+    saved, changed = store.update_agent(conn, agent.id, same)
+    assert (changed, saved.version) == (False, agent.version)
+    with_field = store.parse_definition(json.dumps({**old_form, "mode": "live"}))
+    assert store.diff_definitions(same, with_field) == []
     names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}
     assert {
         "code_shadow_writes",
