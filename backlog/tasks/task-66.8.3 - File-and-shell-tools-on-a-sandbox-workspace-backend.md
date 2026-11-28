@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28 19:37'
-updated_date: '2026-11-28 23:17'
+updated_date: '2026-11-28 23:24'
 labels:
   - code-first
 dependencies:
@@ -80,4 +80,6 @@ Review fix round (review 66.8.3, accept with fixes; commit 5f755e3):
 - N6: protected_part compares in lower case. N7: CommandArgs.timeout_seconds has gt=0 and allow_inf_nan=False, so inf and NaN fail with invalid_arguments before the run counts.
 - The note above that the file tools have no tree quota check of their own is no longer true. design-code-first 9.5 and 11.4 as-built notes are updated.
 - mise run check passes: app 3426 passed and 10 skipped, integration 57 and 10, frontend 397, lint and mypy clean. No root run in this round.
+
+Second fix (commit after 5c0e9fe): the room check of authorize runs before the repository lock, so parallel writes of one model response could each pass it. RepoFiles checks the room again under the lock (RepoWorkspace.quota). A failure is a retry whose text starts with the code. test_parallel_writes_keep_the_tree_quota fails without this check (3 files land) and passes with it (1 file). The limit text names remove_path, the tool name of the model. test_remove_path_never_reaches_another_tree: an absolute path and a traversal into another tree are denied (out_of_scope); link/secret.md is refused; a removal of link removes only the symlink. N7 also refuses a timeout of 0 or less; before, the runner raised such a value to 1 s. The remove tool imports first_matching_pattern from the private harness module pydantic_ai_harness.filesystem._access, so a harness upgrade can break it. mise run check passes: app 3428 passed and 10 skipped, integration 57 and 10, frontend 397.
 <!-- SECTION:NOTES:END -->
