@@ -133,14 +133,13 @@ def room_error(
             "workspace_entries",
             f"the working tree holds {count} files and folders, and the "
             f"change adds {added}; the most is {max_entries}. Remove files "
-            "with tree.remove_path first.",
+            "with remove_path first.",
         )
     if used + data_bytes + added * FOLDER_BYTES > quota_bytes:
         return (
             "workspace_quota",
             f"the working tree uses {used} of {quota_bytes} bytes, and the "
-            f"change adds {data_bytes}. Remove files with tree.remove_path "
-            "first.",
+            f"change adds {data_bytes}. Remove files with remove_path first.",
         )
     return None
 
@@ -173,10 +172,14 @@ class RepoFiles(TreeBackend):
 
     ``owner`` gives the outer UID of the agent for new files and folders.
     ``lock`` is the repository lock: each change holds it, so a change never
-    overlaps a git command or the copy of a reload.
+    overlaps a git command or the copy of a reload. ``quota`` holds the
+    quota in bytes and the most entries of the tree, or ``None``. With it,
+    each write and new folder checks the room again under the lock: the
+    check of the executor runs before the lock, so parallel calls of one
+    model response can each pass it.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - keyword-only options
         self,
         tree: Path,
         agent_id: str,
@@ -184,10 +187,23 @@ class RepoFiles(TreeBackend):
         owner: OwnerSource | None = None,
         lock: asyncio.Lock | None = None,
         limit: int = MAX_READ_BYTES,
+        quota: tuple[int, int] | None = None,
     ) -> None:
         super().__init__(tree, agent_id, limit=limit)
         self._owner = owner
         self._lock = lock
+        self._quota = quota
+
+    async def _check_room(self, parts: Sequence[str], data_bytes: int) -> None:
+        if self._quota is None:
+            return
+        error = await asyncio.to_thread(
+            room_error, self._tree, parts, data_bytes, self._quota
+        )
+        if error is not None:
+            code, text = error
+            msg = f"{code}: {text}"
+            raise PermissionError(msg)
 
     @contextlib.asynccontextmanager
     async def _changing(self) -> AsyncIterator[int | None]:
@@ -205,6 +221,7 @@ class RepoFiles(TreeBackend):
             raise ValueError(msg)
         name = "/".join(parts)
         async with self._changing() as owner:
+            await self._check_room(parts, len(data))
             try:
                 await asyncio.to_thread(
                     tree_files.write_file, self._tree, name, data, owner
@@ -216,6 +233,7 @@ class RepoFiles(TreeBackend):
         parts = writable_parts(path)
         name = "/".join(parts)
         async with self._changing() as owner:
+            await self._check_room(parts, 0)
             try:
                 await asyncio.to_thread(tree_files.make_folder, self._tree, name, owner)
             except OSError as err:
@@ -250,8 +268,11 @@ class RepoCommands(RepoFiles):
         owner: OwnerSource | None = None,
         lock: asyncio.Lock | None = None,
         limit: int = MAX_READ_BYTES,
+        quota: tuple[int, int] | None = None,
     ) -> None:
-        super().__init__(tree, agent_id, owner=owner, lock=lock, limit=limit)
+        super().__init__(
+            tree, agent_id, owner=owner, lock=lock, limit=limit, quota=quota
+        )
         self._commands = commands
 
     async def run(
@@ -294,11 +315,18 @@ class RepoWorkspace(AbstractCapability[None]):
     owner: OwnerSource | None = None
     lock: asyncio.Lock | None = None
     commands: CommandRunner | None = None
+    quota: tuple[int, int] | None = None
     id: str | None = "hagent_repo_workspace"
 
     def files_backend(self) -> RepoFiles:
         """The file backend of the tree, with no ``run`` method."""
-        return RepoFiles(self.tree, self.agent_id, owner=self.owner, lock=self.lock)
+        return RepoFiles(
+            self.tree,
+            self.agent_id,
+            owner=self.owner,
+            lock=self.lock,
+            quota=self.quota,
+        )
 
     def files_workspace(self) -> Workspace:
         """The tree as a workspace without commands, for the file tools."""
@@ -315,6 +343,7 @@ class RepoWorkspace(AbstractCapability[None]):
                 commands=self.commands,
                 owner=self.owner,
                 lock=self.lock,
+                quota=self.quota,
             )
         else:
             backend = self.files_backend()

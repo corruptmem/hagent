@@ -1455,3 +1455,74 @@ async def test_a_bad_timeout_is_refused_before_the_run_counts(
     assert ran == []
     [entry] = await _entries(rig, agent, "shell.run_command")
     json.dumps(entry.request, allow_nan=False)
+
+
+async def test_parallel_writes_keep_the_tree_quota(rig: Rig) -> None:
+    """Review S2: the calls of one model response run at the same time, and
+    each passes the check of the executor before any write. The backend
+    checks the room again under the repository lock, so the tree stays in
+    its quota."""
+    agent = await rig.agent()
+    used, count = _usage(rig, agent)
+    files = rig.runner.parts.files
+    assert files is not None
+    # One write: 3000 bytes and one new entry (4096 bytes) fit; two do not.
+    quota = (used + 8000, count + 100)
+    rig.runner.parts.files = dataclasses.replace(files, quota=lambda _d: quota)
+    names = [f"p{i}.txt" for i in range(3)]
+
+    def reply(messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        if any(isinstance(m, ModelResponse) for m in messages[-1:]) or any(
+            isinstance(p, ToolCallPart)
+            for m in messages
+            if isinstance(m, ModelResponse)
+            for p in m.parts
+        ):
+            return _text("done")
+        return ModelResponse(
+            parts=[
+                ToolCallPart(
+                    "write_file",
+                    {"path": name, "content": "x" * 3000},
+                    tool_call_id=f"w{i}",
+                )
+                for i, name in enumerate(names)
+            ]
+        )
+
+    rig.script.reply = reply
+    rig.turns += 1
+    outcome = await rig.runner(agent, _chat("work"), rig.turns)
+    assert outcome.ok, outcome.error
+    written = [n for n in names if (rig.tree(agent) / n).exists()]
+    assert len(written) == 1, written
+    total, _count = _usage(rig, agent)
+    assert total <= quota[0]
+    assert "workspace_quota" in " ".join(rig.returns() + rig.retries())
+
+
+async def test_remove_path_never_reaches_another_tree(rig: Rig) -> None:
+    """AGENTS.md: an absolute path and a traversal into the tree of another
+    agent, and a symlink to it, never remove an entry of the other tree.
+    A removal of the symlink removes only the link."""
+    agent = await rig.agent()
+    other = await rig.agent()
+    other_tree = rig.tree(other)
+    rig.write(other, "knowledge/secret.md", "OTHER_SECRET\n")
+    before = sorted(str(p) for p in other_tree.rglob("*"))
+    (rig.tree(agent) / "link").symlink_to(other_tree / "knowledge")
+    rel = "../../" + other_tree.parent.name + "/tree"
+    await rig.turn(
+        agent,
+        ("remove_path", {"path": f"{other_tree}/knowledge"}),
+        ("remove_path", {"path": f"{rel}/knowledge/secret.md"}),
+        ("remove_path", {"path": "link/secret.md"}),
+        ("remove_path", {"path": "link"}),
+    )
+    assert sorted(str(p) for p in other_tree.rglob("*")) == before
+    assert (other_tree / "knowledge/secret.md").read_text() == "OTHER_SECRET\n"
+    assert not (rig.tree(agent) / "link").is_symlink()
+    entries = await _entries(rig, agent, "tree.remove_path")
+    denied = [e for e in entries if e.decision == "denied"]
+    assert [e.reason_code for e in denied] == ["out_of_scope", "out_of_scope"]
+    assert await rig.h.audit.entries(other.id) == []

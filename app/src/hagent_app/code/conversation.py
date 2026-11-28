@@ -981,14 +981,15 @@ class ConversationRunner:
                     agent, script, invocation_id=rid, timeout=timeout, env=env
                 )
 
+        quota = None if files.quota is None else files.quota(agent.definition)
         workspace = RepoWorkspace(
             tree=tree,
             agent_id=agent.id,
             owner=owner,
             lock=repos.lock(agent.id),
             commands=commands,
+            quota=quota,
         )
-        quota = None if files.quota is None else files.quota(agent.definition)
         gate = Gate(execute, tree, agent.id, runs_left, quota=quota)
         capabilities: list[AbstractCapability[None]] = [
             file_system(gate, workspace.files_workspace()),
