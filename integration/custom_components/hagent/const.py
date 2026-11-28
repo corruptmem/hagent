@@ -12,6 +12,12 @@ LINK_PATH: Final = "/api/link/ws"
 PROTOCOL_VERSION: Final = 1
 # The link revision that added managed outputs (task-64).
 OUTPUTS_REVISION: Final = 2
+# The link revision that added the blocked fingerprints of a code agent
+# (TASK-66.8.1). The field ``blocked`` lists them.
+BLOCKED_REVISION: Final = 3
+# The translation key and the issue ID prefix of the repair issue of a code
+# agent with blocked fingerprints.
+ISSUE_BLOCKED: Final = "code_agent_blocked"
 # An agent snapshot field (review R2): the app left out the outputs for their
 # size. The output entities then show unavailable.
 OUTPUTS_WITHHELD: Final = "outputs_withheld"

@@ -1,4 +1,4 @@
-"""Messages of the integration link, version 1, revision 2. See ``docs/link.md``.
+"""Messages of the integration link, version 1, revision 3. See ``docs/link.md``.
 
 Each message is one JSON object in one WebSocket text frame. ``type`` names
 the message. A command from the integration has an integer ``id``. The app
@@ -21,9 +21,10 @@ from hagent_app.turns.models import Attachment
 
 # An integration closes the link when ``protocol`` is not the number that it
 # knows. A change that an old integration can ignore therefore raises the
-# revision only (task-64: revision 2 adds the managed outputs).
+# revision only (task-64: revision 2 adds the managed outputs; TASK-66.8.1:
+# revision 3 adds the blocked fingerprints of a code agent).
 PROTOCOL_VERSION = 1
-PROTOCOL_REVISION = 2
+PROTOCOL_REVISION = 3
 LINK_PATH = "/api/link/ws"
 # Attachments travel as base64 inside an invoke command. The app accepts
 # 8 MiB of attachments (``ATTACHMENT_MAX_BYTES``), which is 11 MiB as base64.
@@ -213,8 +214,13 @@ def agent_snapshot(  # noqa: PLR0913
     cost_today_usd: float | None,
     last_result: Mapping[str, Any] | None,
     outputs: list[dict[str, Any]] | None = None,
+    blocked: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """The ``agent`` object of the ``hello`` and ``agent`` messages.
+
+    ``blocked`` lists the blocked fingerprints of a code agent (revision 3,
+    design-code-first 12). The snapshot of a code agent always has the
+    field, so that an empty list clears the repair issue in HA.
 
     ``outputs`` is the complete list of the managed outputs of the agent,
     with their values (revision 2, task-64). ``None`` leaves the field out:
@@ -238,4 +244,6 @@ def agent_snapshot(  # noqa: PLR0913
     }
     if outputs is not None:
         snapshot["outputs"] = list(outputs)
+    if definition.kind == "code":
+        snapshot["blocked"] = list(blocked)
     return snapshot

@@ -22,6 +22,7 @@ from homeassistant.core import (
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.typing import ConfigType
@@ -40,7 +41,7 @@ from .const import (
 from .entity import HagentConfigEntry
 from .invoke import link_error, result_data
 from .link import LinkClient, LinkError, link_url
-from .runtime import HagentRuntime
+from .runtime import HagentRuntime, issue_id
 
 PLATFORMS = ["binary_sensor", "sensor", "switch", "ai_task", "conversation"]
 
@@ -107,6 +108,14 @@ async def async_unload_entry(hass: HomeAssistant, entry: HagentConfigEntry) -> b
     if runtime.client is not None:
         await runtime.client.stop()
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: HagentConfigEntry) -> None:
+    """Remove the repair issues of the removed config entry."""
+    prefix = issue_id(entry.entry_id, "")
+    for domain, ident in list(ir.async_get(hass).issues):
+        if domain == DOMAIN and ident.startswith(prefix):
+            ir.async_delete_issue(hass, DOMAIN, ident)
 
 
 def _target_agents(

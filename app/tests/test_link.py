@@ -871,14 +871,14 @@ async def test_assist_is_refused_for_an_agent_without_assist(env: Env) -> None:
 ROOM_SPEC = {"key": "room", "name": "Room", "platform": "sensor"}
 
 
-async def test_hello_keeps_protocol_1_and_adds_revision_2(env: Env) -> None:
+async def test_hello_keeps_protocol_1_and_adds_revision_3(env: Env) -> None:
     """An integration of revision 1 checks ``protocol == 1`` only, and
     ignores the new fields: it still connects."""
     agent = await env.agent(name="Heating")
     await env.outputs.create(agent.id, "output", ROOM_SPEC)
     ws = await env.connect()
     hello = await receive_type(ws, "hello")
-    assert (hello["protocol"], hello["revision"]) == (1, 2)
+    assert (hello["protocol"], hello["revision"]) == (1, 3)
     [snapshot] = hello["agents"]
     [output] = snapshot["outputs"]
     assert (output["key"], output["platform"], output["value"]) == (
@@ -977,6 +977,33 @@ async def test_a_shadow_code_agent_has_no_output_entity(env: Env) -> None:
     back = await _snapshot_of(fresh, agent.id, "Hall")
     assert [o["key"] for o in back["outputs"]] == ["room"]
     await fresh.close()
+
+
+async def test_a_blocked_code_agent_has_the_status_error(env: Env) -> None:
+    """TASK-66.8.1 AC4: a blocked fingerprint sets the status ``error`` and
+    the snapshot field ``blocked``; an event of the topic ``code_wakes``
+    sends the new snapshot. A pipeline agent has no field."""
+    env.agents._code_agents = lambda: True
+    agent = await env.agent(name="Coder", kind="code")
+    pipeline = await env.agent(name="Heating")
+    blocked: dict[str, tuple[str, ...]] = {}
+
+    async def source(agent_id: str) -> tuple[str, ...]:
+        return blocked.get(agent_id, ())
+
+    env.link._blocked = source
+    ws = await env.connect()
+    by_id = {a["id"]: a for a in (await receive_type(ws, "hello"))["agents"]}
+    assert (by_id[agent.id]["status"], by_id[agent.id]["blocked"]) == ("idle", [])
+    assert "blocked" not in by_id[pipeline.id]
+    blocked[agent.id] = ("limit:wall:event",)
+    env.events.publish("code_wakes", "blocked", agent.id)
+    snap = await receive_type(ws, "agent")
+    while snap["agent"]["id"] != agent.id:
+        snap = await receive_type(ws, "agent")
+    assert snap["agent"]["status"] == "error"
+    assert snap["agent"]["blocked"] == ["limit:wall:event"]
+    await ws.close()
 
 
 async def test_a_too_large_snapshot_goes_without_its_outputs(

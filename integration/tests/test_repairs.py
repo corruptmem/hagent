@@ -1,0 +1,99 @@
+"""Tests of the repair issue of a blocked code agent (link revision 3,
+TASK-66.8.1).
+
+A fake app sends agent snapshots with the field ``blocked``. The tests check
+that a non-empty list raises one HA repair issue, that an empty list, an
+``agent_removed`` message, a hello without the agent and the removal of the
+config entry remove it, and that a snapshot without the field changes no
+issue.
+"""
+
+from __future__ import annotations
+
+import pytest
+from custom_components.hagent import const
+from custom_components.hagent.const import DOMAIN, ISSUE_BLOCKED
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import issue_registry as ir
+
+from .conftest import FakeApp, agent, setup_entry, wait_for
+
+AGENT = "agent-1"
+
+
+@pytest.fixture(autouse=True)
+def fast_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(const, "BACKOFF_INITIAL", 0.05)
+    monkeypatch.setattr(const, "BACKOFF_MAX", 0.1)
+
+
+def issues(hass: HomeAssistant) -> list[ir.IssueEntry]:
+    return [
+        issue
+        for (domain, _ident), issue in ir.async_get(hass).issues.items()
+        if domain == DOMAIN
+    ]
+
+
+async def test_a_blocked_code_agent_raises_one_issue(
+    hass: HomeAssistant, fake_app: FakeApp
+) -> None:
+    fake_app.revision = 3
+    fake_app.agents = [agent(blocked=["exception:ValueError:agent/a.py:handle"])]
+    entry = await setup_entry(hass, fake_app)
+    await wait_for(hass, lambda: len(issues(hass)) == 1)
+    [issue] = issues(hass)
+    assert issue.issue_id == f"{ISSUE_BLOCKED}_{entry.entry_id}_{AGENT}"
+    assert issue.translation_key == ISSUE_BLOCKED
+    assert issue.severity == ir.IssueSeverity.ERROR
+    assert issue.is_fixable is False
+    assert issue.translation_placeholders == {
+        "agent": "Heating",
+        "fingerprints": "exception:ValueError:agent/a.py:handle",
+    }
+    # An empty list removes the issue.
+    await fake_app.push({"type": "agent", "agent": agent(blocked=[])})
+    await wait_for(hass, lambda: not issues(hass))
+    # A new block raises it again; the removal of the agent removes it.
+    await fake_app.push({"type": "agent", "agent": agent(blocked=["a", "b"])})
+    await wait_for(hass, lambda: len(issues(hass)) == 1)
+    await fake_app.push({"type": "agent_removed", "agent_id": AGENT})
+    await wait_for(hass, lambda: not issues(hass))
+
+
+async def test_a_snapshot_without_the_field_keeps_the_issue(
+    hass: HomeAssistant, fake_app: FakeApp
+) -> None:
+    fake_app.revision = 3
+    fake_app.agents = [agent(blocked=["a"])]
+    await setup_entry(hass, fake_app)
+    await wait_for(hass, lambda: len(issues(hass)) == 1)
+    await fake_app.push({"type": "agent", "agent": agent()})
+    await hass.async_block_till_done()
+    assert len(issues(hass)) == 1
+
+
+async def test_a_hello_without_the_agent_removes_its_issue(
+    hass: HomeAssistant, fake_app: FakeApp
+) -> None:
+    fake_app.revision = 3
+    fake_app.agents = [agent(blocked=["a"])]
+    await setup_entry(hass, fake_app)
+    await wait_for(hass, lambda: len(issues(hass)) == 1)
+    fake_app.agents = []
+    connects = fake_app.connects
+    await fake_app.drop()
+    await wait_for(hass, lambda: fake_app.connects > connects)
+    await wait_for(hass, lambda: not issues(hass))
+
+
+async def test_the_removal_of_the_entry_removes_its_issues(
+    hass: HomeAssistant, fake_app: FakeApp
+) -> None:
+    fake_app.revision = 3
+    fake_app.agents = [agent(blocked=["a"])]
+    entry = await setup_entry(hass, fake_app)
+    await wait_for(hass, lambda: len(issues(hass)) == 1)
+    assert await hass.config_entries.async_remove(entry.entry_id)
+    await hass.async_block_till_done()
+    assert not issues(hass)

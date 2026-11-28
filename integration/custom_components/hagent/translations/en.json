@@ -90,5 +90,11 @@
         }
       }
     }
+  },
+  "issues": {
+    "code_agent_blocked": {
+      "title": "hagent code agent {agent} is blocked",
+      "description": "The code agent {agent} could not fix these failures in its fix attempts: {fingerprints}. hagent starts no more error turns for them. Open the hagent app, read the failures of the agent, and clear the block when the cause is fixed."
+    }
   }
 }

@@ -103,13 +103,15 @@ user deleted while the link was down.
 | `last_result` | The last finished invocation, or `null`. |
 | `outputs` | Revision 2. The complete list of the managed outputs of the agent, with their values (see "Managed outputs"). An app before revision 2 sends no `outputs`. |
 | `outputs_withheld` | Revision 2. `true` when the app left out `outputs` for their size (see "Size limits"). Else the field is not there. |
+| `blocked` | Revision 3. Code agents only. The blocked fingerprints of the agent: the failure classes that the agent could not fix in its fix attempts (`docs/api.md`, "Wake reasons of a code agent"). An empty list when none is blocked. A pipeline agent has no `blocked`. |
 
 The app sets `status` in this order:
 
 1. `off`: the agent is turned off.
 2. `running`: one or more invocations run.
 3. `budget_spent`: the daily budget of the agent has no money left.
-4. `error`: the last invocation ended with status `error`.
+4. `error`: the last invocation ended with status `error`, or the code
+   agent has a blocked fingerprint.
 5. `idle`: none of the above.
 
 `last_result` has these fields: `invocation_id`, `status`, `path`,
@@ -322,6 +324,11 @@ Error codes of the link:
 - HA limits a state to 255 characters. The last-result sensor cuts its
   state. Its attributes hold the full `last_result` object.
 - Managed output entities follow the rules in "Managed outputs".
+- A snapshot with a non-empty `blocked` list raises one HA repair issue
+  for the agent (`code_agent_blocked`, severity error). An empty list, an
+  `agent_removed` message, a `hello` without the agent and the removal of
+  the config entry remove it. A snapshot without the field changes no
+  issue.
 
 ## HA features
 
@@ -393,3 +400,4 @@ knows. A new protocol number therefore stops every older integration.
 |---|---|
 | 1 | The first version. The `hello` message has no `revision`. |
 | 2 | Managed outputs: `hello.revision`, the snapshot field `outputs`, and the `agent` message after each output change (task-64). |
+| 3 | Blocked fingerprints of code agents: the snapshot field `blocked` (TASK-66.8.1). |

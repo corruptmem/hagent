@@ -21,6 +21,12 @@ sends. It keeps HA in step with the app:
   it cannot read the outputs or when the snapshot is too large. The
   runtime then keeps the last output list of the agent, so the entities
   keep their values.
+- Blocked fingerprints (link revision 3, TASK-66.8.1): the snapshot of a
+  code agent lists the failures that the agent could not fix in its fix
+  attempts. The runtime raises an HA repair issue for an agent with a
+  non-empty list, and removes it when the list is empty, when the agent
+  goes, and when the config entry is removed. A snapshot without the field
+  (an older app) changes no issue.
 """
 
 from __future__ import annotations
@@ -33,12 +39,14 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
 from .const import (
     COMMAND_TIMEOUT,
     DOMAIN,
     EVENT_RESULT,
+    ISSUE_BLOCKED,
     OUTPUTS_REVISION,
     TRANSPORT_GRACE,
     signal_agents,
@@ -78,6 +86,11 @@ def find_output(agent: Mapping[str, Any], key: str) -> dict[str, Any] | None:
         if isinstance(output, Mapping) and output.get("key") == key:
             return dict(output)
     return None
+
+
+def issue_id(entry_id: str, agent_id: str) -> str:
+    """The ID of the repair issue of a blocked code agent."""
+    return f"{ISSUE_BLOCKED}_{entry_id}_{agent_id}"
 
 
 def device_version(agent: Mapping[str, Any]) -> str:
@@ -141,8 +154,10 @@ class HagentRuntime:
         self.agents = agents
         self._remove_stale_devices()
         self._remove_stale_outputs()
+        self._remove_stale_issues()
         for agent in agents.values():
             self._update_device(agent)
+            self._sync_issue(agent)
         async_dispatcher_send(self.hass, signal_agents(self.entry.entry_id))
 
     @callback
@@ -160,6 +175,7 @@ class HagentRuntime:
             if old is not None:
                 self._remove_gone_outputs(old, agent)
             self._update_device(agent)
+            self._sync_issue(agent)
             async_dispatcher_send(self.hass, signal_agents(self.entry.entry_id))
         elif kind == "agent_removed":
             agent_id = str(msg["agent_id"])
@@ -182,7 +198,11 @@ class HagentRuntime:
     # ---------------------------------------------------------- registry
 
     def _forget(self, agent_id: str) -> None:
-        """Remove the device of ``agent_id`` and all its entities."""
+        """Remove the device of ``agent_id``, all its entities and its
+        repair issue."""
+        ir.async_delete_issue(
+            self.hass, DOMAIN, issue_id(self.entry.entry_id, agent_id)
+        )
         for ids in self.added.values():
             ids.discard(agent_id)
             prefix = output_unique_id(agent_id, "")
@@ -195,6 +215,44 @@ class HagentRuntime:
             devices.async_update_device(
                 device.id, remove_config_entry_id=self.entry.entry_id
             )
+
+    def _sync_issue(self, agent: Agent) -> None:
+        """Raise or remove the repair issue of a blocked code agent."""
+        blocked = agent.get("blocked")
+        if not isinstance(blocked, list):
+            return  # An older app, or a pipeline agent.
+        agent_id = str(agent["id"])
+        ident = issue_id(self.entry.entry_id, agent_id)
+        if not blocked:
+            ir.async_delete_issue(self.hass, DOMAIN, ident)
+            return
+        names = [str(b) for b in blocked]
+        shown = ", ".join(names[:5])
+        if len(names) > 5:  # noqa: PLR2004 - the most names in the text
+            shown += f" and {len(names) - 5} more"
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            ident,
+            is_fixable=False,
+            is_persistent=False,
+            severity=ir.IssueSeverity.ERROR,
+            translation_key=ISSUE_BLOCKED,
+            translation_placeholders={
+                "agent": str(agent.get("name") or agent_id),
+                "fingerprints": shown,
+            },
+        )
+
+    def _remove_stale_issues(self) -> None:
+        """Remove the repair issues of agents that the full list does not
+        name."""
+        prefix = issue_id(self.entry.entry_id, "")
+        for domain, ident in list(ir.async_get(self.hass).issues):
+            if domain != DOMAIN or not ident.startswith(prefix):
+                continue
+            if ident.removeprefix(prefix) not in self.agents:
+                ir.async_delete_issue(self.hass, DOMAIN, ident)
 
     def _update_device(self, agent: Agent) -> None:
         """Give the agent device the current name and definition version.

@@ -78,6 +78,8 @@ DISCOVERY_SERVICE = "hagent"
 SEND_QUEUE_SIZE = 1024
 
 type CostSource = Callable[[str], Awaitable[tuple[Decimal, Decimal]]]
+# The blocked fingerprints of a code agent (TASK-66.8.1).
+type BlockedSource = Callable[[str], Awaitable[tuple[str, ...]]]
 
 
 class OutputSource(Protocol):
@@ -129,8 +131,10 @@ class LinkComponent:
         *,
         cost: CostSource | None = None,
         outputs: OutputSource | None = None,
+        blocked: BlockedSource | None = None,
     ) -> None:
         self._events = events
+        self._blocked = blocked
         self._router = router
         self._cost = cost
         # The managed outputs of each agent (task-64): ``OutputsComponent``.
@@ -459,13 +463,14 @@ class LinkComponent:
                 cost, remaining = await self._cost(agent.id)
             except Exception:
                 _LOG.debug("no cost data for agent %s", agent.id, exc_info=True)
+        blocked = await self._blocked_of(agent)
         if not agent.enabled:
             status = STATUS_OFF
         elif running:
             status = STATUS_RUNNING
         elif remaining is not None and remaining <= 0:
             status = STATUS_BUDGET
-        elif last is not None and last.get("status") == "error":
+        elif blocked or (last is not None and last.get("status") == "error"):
             status = STATUS_ERROR
         else:
             status = STATUS_IDLE
@@ -477,10 +482,20 @@ class LinkComponent:
             cost_today_usd=None if cost is None else float(cost),
             last_result=last,
             outputs=outputs,
+            blocked=blocked,
         )
         if outputs is not None:
             self._fit_outputs(snapshot, outputs)
         return snapshot
+
+    async def _blocked_of(self, agent: Agent) -> tuple[str, ...]:
+        if self._blocked is None or agent.definition.kind != "code":
+            return ()
+        try:
+            return await self._blocked(agent.id)
+        except Exception:
+            _LOG.warning("no block data for agent %s", agent.id, exc_info=True)
+            return ()
 
     def _fit_outputs(
         self, snapshot: dict[str, Any], outputs: list[dict[str, Any]]
@@ -529,7 +544,9 @@ class LinkComponent:
 
     def _on_change(self, event: ChangeEvent) -> None:
         # ``outputs`` (task-64): a managed output of the agent changed.
-        if event.topic in {"agents", "outputs"}:
+        # ``code_wakes`` (TASK-66.8.1): a fingerprint of a code agent was
+        # blocked or cleared.
+        if event.topic in {"agents", "outputs", "code_wakes"}:
             self._mark(event.id)
 
     def _on_activity(self, agent_id: str, _running: int) -> None:
