@@ -1096,3 +1096,37 @@ async def test_python_run_error_shows_the_traceback(real: Real) -> None:
     assert data["status"] == "failed"
     assert "ValueError: boom" in data["exception"]
     assert "<python.run>" in data["traceback"]
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="needs root (the app image)")
+async def test_one_off_runs_on_the_test_uid_as_root(
+    real: Real, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As root, the launch chain of a one-off run drops to the outer UID of
+    the key <agent>/test, not to the UID of the worker, so its threads never
+    count toward RLIMIT_NPROC of the live worker. The copy of the tree
+    belongs to that UID."""
+    from hagent_app.code import worker  # noqa: PLC0415
+
+    seen: list[int] = []
+    owners: list[int] = []
+    original = getattr(worker, "launch_argv")  # noqa: B009 - not exported
+
+    def spy(*args: Any, **kwargs: Any) -> list[str]:
+        seen.append(args[2])
+        owners.append(kwargs["workspace"].stat().st_uid)
+        argv: list[str] = original(*args, **kwargs)
+        return argv
+
+    monkeypatch.setattr(worker, "launch_argv", spy)
+    agent = await _code_agent(real)
+    uids = SandboxUids(real.h.db)
+    test_uid = await uids.uid_for(uid_key_of_test_runs(agent.id))
+    worker_uid = await uids.uid_for(agent.id)
+    assert test_uid != worker_uid
+    result = await real.turn.call(agent, "python.run", {"code": "print('ran')"})
+    data = unframe(result.data)
+    assert data["status"] == "ok", data
+    assert "ran" in data["stdout"]
+    assert seen == [test_uid]
+    assert owners == [test_uid]
