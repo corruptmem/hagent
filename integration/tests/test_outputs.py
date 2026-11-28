@@ -149,6 +149,21 @@ async def test_outputs_update_with_the_app_context_and_go_away(
     await wait_for(hass, lambda: value(hass, "binary_sensor", "home") == STATE_ON)
 
 
+async def test_an_empty_output_list_removes_every_output_entity(
+    hass: HomeAssistant, fake_app: FakeApp
+) -> None:
+    """The app sends ``outputs: []`` for a code agent in shadow mode
+    (design-code-first 16). Each output entity of the agent goes."""
+    fake_app.agents = [agent(outputs=[output(), HOME])]
+    await setup_entry(hass, fake_app)
+    await wait_for(hass, lambda: value(hass, "binary_sensor", "home") == STATE_ON)
+    await fake_app.push({"type": "agent", "agent": agent(outputs=[])})
+    await wait_for(hass, lambda: output_entity(hass, "sensor", "room") is None)
+    await wait_for(hass, lambda: output_entity(hass, "binary_sensor", "home") is None)
+    assert hass.states.get("sensor.heating_room") is None
+    assert hass.states.get("binary_sensor.heating_someone_home") is None
+
+
 async def test_a_reconnect_removes_outputs_deleted_meanwhile(
     hass: HomeAssistant, fake_app: FakeApp
 ) -> None:

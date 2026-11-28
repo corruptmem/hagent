@@ -68,7 +68,13 @@ class ToolContext:
     that needs approval with ``approval_required``: the code cannot wait for
     a person. ``shadow`` marks a call of a code agent in shadow mode
     (design-code-first 16): the executor runs the scope and approval checks,
-    and then acts on a write as ``Tool.shadow_action`` says.
+    and then acts on each call of a write tool as ``Tool.shadow_action``
+    says. ``shadow`` comes from the definition of the snapshot, so each
+    context of a shadow agent is a shadow context, also one that a caller
+    makes without the flag (fail closed). ``force_shadow`` makes a shadow
+    context for an agent whose snapshot says ``live``: the code runtime sets
+    it when the current definition says ``shadow`` (a switch during an
+    invocation).
     """
 
     agent: Agent
@@ -76,12 +82,17 @@ class ToolContext:
     dry_run: bool = False
     source: str | None = None
     origin: str | None = None
-    shadow: bool = False
+    force_shadow: bool = False
 
     @property
     def definition(self) -> AgentDefinition:
         """The agent definition of the snapshot."""
         return self.agent.definition
+
+    @property
+    def shadow(self) -> bool:
+        """True for a call in shadow mode (design-code-first 16)."""
+        return self.force_shadow or self.agent.definition.mode == "shadow"
 
 
 class StateView(Protocol):

@@ -22,6 +22,7 @@ from hagent_app.tools.admin import CHANGE_COMMANDS, READ_COMMANDS
 from hagent_app.tools.base import (
     Args,
     Prepared,
+    ShadowAction,
     ShadowEntry,
     Tool,
     ToolContext,
@@ -29,6 +30,7 @@ from hagent_app.tools.base import (
 )
 from hagent_app.tools.registry import RegistrySnapshot, RegistryUnavailableError
 from hagent_app.tools.scope import (
+    READ_ALLOWLIST,
     AgentScope,
     PreparedCall,
     ScopeDeniedError,
@@ -557,6 +559,29 @@ class CallService(Tool):
             read_only=call.path == "read",
             audit_level=call.path,
         )
+
+    async def shadow_action(
+        self, ctx: ToolContext, env: ToolEnv, prepared: Prepared
+    ) -> ShadowAction:
+        """Run only a data-only read; record every other call.
+
+        A call runs for real in shadow mode only when the service is in
+        ``READ_ALLOWLIST``, HA declares it response-only, and the call sets
+        ``return_response``. This holds on the read path and on the control
+        path (a forecast of a weather entity in the control scope). A
+        response-only service that only ``tools.ha.services`` permits
+        records: response-only does not mean free of side effects.
+        """
+        call: PreparedCall = prepared.payload
+        if call.path not in {"read", "control"} or not call.return_response:
+            return "record"
+        if call.service_name not in READ_ALLOWLIST:
+            return "record"
+        reg = snapshot_or_none(env)
+        info = None if reg is None else reg.info(call.domain, call.service)
+        if info is None or not info.response_only:
+            return "record"
+        return "run"
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
         call: PreparedCall = prepared.payload

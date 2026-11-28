@@ -316,6 +316,7 @@ class CodeRuntime:
                 invocation_id,
                 request.source,
                 shadow=agent.definition.mode == "shadow",
+                shadow_now=lambda: self._shadow_now(agent.id),
             )
             try:
                 out = await worker.invoke(invocation_id, data, calls)
@@ -339,6 +340,24 @@ class CodeRuntime:
         if worker.alive and worker.due(self.parts.clock()):
             self._spawn(self.reload(agent.id, "life", start_if_idle=True))
         return outcome
+
+    async def _shadow_now(self, agent_id: str) -> bool:
+        """True if the current definition says ``shadow`` (fail closed).
+
+        A missing agent counts as shadow: no write of a deleted agent runs.
+        """
+        current = await self._reader.get(agent_id)
+        return current is None or current.definition.mode == "shadow"
+
+    async def _shadow_result(self, agent: Agent) -> bool:
+        """True if the start or the current definition says ``shadow``."""
+        if agent.definition.mode == "shadow":
+            return True
+        try:
+            return await self._shadow_now(agent.id)
+        except Exception:
+            _LOG.exception("code agent %s: cannot read the current mode", agent.id)
+            return True
 
     def _base(
         self, agent: Agent, invocation_id: str, kind: str, worker: Worker | None
@@ -476,7 +495,7 @@ class CodeRuntime:
             "attention": result.attention,
             "log": result.log,
         }
-        if result.outputs and definition.mode == "shadow":
+        if result.outputs and await self._shadow_result(agent):
             # Shadow mode (design-code-first 16): the record keeps the values,
             # and each value becomes a would-be write. No value reaches HA.
             try:

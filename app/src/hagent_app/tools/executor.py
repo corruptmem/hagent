@@ -35,13 +35,15 @@ read. The executor of ``for_code`` knows only the tools of
 ``CODE_TOOL_NAMES``.
 
 **Shadow calls** (design-code-first 16). A call with ``ToolContext.shadow``
-takes steps 1 to 3 and the approval refusal of a call from code. Then a call
-that writes does what ``Tool.shadow_action`` says: ``record`` writes the
+takes steps 1 to 3 and the approval refusal of a call from code. Then each
+call of a tool with ``writes``, also a call that takes the read path, does
+what ``Tool.shadow_action`` says: ``record`` writes the
 audit row with status ``dry_run`` and one row of ``code_shadow_writes`` for
 each target (``ToolEnv.shadow``), and returns ``shadow: true`` without
 ``run``; ``refuse`` fails with ``shadow_read_only``; ``run`` goes on to step
-6. Without a recorder, the call fails with ``shadow_unavailable``. A read
-runs as in live mode.
+6. Without a recorder, the call fails with ``shadow_unavailable``. A call
+of a tool without ``writes`` runs as in live mode. ``ToolContext.shadow``
+comes from the definition, so no caller can forget it.
 """
 
 from __future__ import annotations
@@ -398,9 +400,11 @@ class ToolExecutor:
         if ctx.dry_run and (call_writes(tool, prepared) or approval_needed):
             return await self._dry_run(call, tool, prepared, approval_needed)
 
-        # A shadow write records the call, or fails, or runs for real when
-        # it stays in the agent's own data (design-code-first 16).
-        if ctx.shadow and call_writes(tool, prepared):
+        # A shadow call of a write tool records the call, or fails, or runs
+        # for real when it stays in the agent's own data or only reads
+        # (design-code-first 16). The tool decides, also for the read path of
+        # a write tool: the default records.
+        if ctx.shadow and tool.writes:
             shadow = await self._shadow(ctx, call, tool, prepared)
             if shadow is not None:
                 return shadow

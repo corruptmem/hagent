@@ -26,7 +26,11 @@ handles the calls of one invocation:
   has ``shadow``. The executor runs the scope and approval checks, and then
   records each write as a would-be write and does not carry it out. Reads,
   LLM calls and writes to the agent's own private stores run for real. A
-  test invocation (TASK-66.8) sets ``dry_run``.
+  test invocation (TASK-66.8) sets ``dry_run``. The mode fails closed: a
+  call is a shadow call if the definition at the start of the invocation
+  or the current definition says ``shadow`` (``shadow_now``). A switch to
+  shadow thus takes effect at the next call, and a switch to live at the
+  next invocation.
 
 The handler runs in the task of the invocation (``Worker.invoke``), so the
 guard and ``current_invocation`` of the router apply to each call.
@@ -34,10 +38,13 @@ guard and ``current_invocation`` of the router apply to each call.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from hagent_app.agents.models import Agent
     from hagent_app.code.channel import CallFrame
     from hagent_app.tools.base import ToolContext, ToolResult
@@ -47,6 +54,7 @@ if TYPE_CHECKING:
 # as ``tools.executor.CODE_ORIGIN``. The tools package imports the code
 # runtime, so this module imports the tools in its functions only.
 CODE_ORIGIN = "code"
+_LOG = logging.getLogger(__name__)
 
 # The tools that count toward ``worker.model_calls``.
 MODEL_TOOLS = frozenset({"llm.ask", "llm.decide"})
@@ -61,7 +69,10 @@ class CodeCalls:
 
     ``executor`` is the executor of ``ToolExecutor.for_code``, or ``None``
     when the tools component does not run: each call then fails with
-    ``unavailable``.
+    ``unavailable``. ``shadow_now`` tells if the current definition of the
+    agent says ``shadow``, or if the app cannot tell (fail closed). After
+    the first such answer, each later call of the invocation is a shadow
+    call too.
     """
 
     executor: ToolExecutor | None
@@ -70,6 +81,7 @@ class CodeCalls:
     source: str | None
     dry_run: bool = False
     shadow: bool = False
+    shadow_now: Callable[[], Awaitable[bool]] | None = None
     tool_calls: int = 0
     model_calls: int = 0
     # The limits that have their audit row in this invocation.
@@ -86,7 +98,7 @@ class CodeCalls:
             dry_run=self.dry_run,
             source=self.source,
             origin=CODE_ORIGIN,
-            shadow=self.shadow,
+            force_shadow=self.shadow,
         )
 
     async def __call__(self, frame: CallFrame) -> dict[str, Any]:
@@ -103,6 +115,8 @@ class CodeCalls:
             return ToolResult(
                 False, error_code=UNAVAILABLE, error="the tools do not run yet"
             )
+        if not self.shadow and self.shadow_now is not None:
+            self.shadow = await self._shadow_now(self.shadow_now)
         ctx = self.context
         worker = self.agent.definition.worker
         if self.tool_calls >= worker.tool_calls:
@@ -124,6 +138,16 @@ class CodeCalls:
                 )
             self.model_calls += 1
         return await executor.execute(ctx, tool, args)
+
+    @staticmethod
+    async def _shadow_now(check: Callable[[], Awaitable[bool]]) -> bool:
+        try:
+            return await check()
+        except Exception:
+            # Fail closed: a call whose mode the app cannot tell is a shadow
+            # call.
+            _LOG.exception("cannot read the current mode of the agent")
+            return True
 
     async def _refuse(
         self,
