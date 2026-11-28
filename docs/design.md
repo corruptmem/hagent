@@ -1057,7 +1057,7 @@ When `wait` is true, the action returns response data:
 ```yaml
 result: ...          # text or structured result, per the result type
 writes: [...]        # output entities that this invocation set
-path: rule           # rule, agent_turn or fallback (the on-failure result)
+path: rule           # rule, agent_turn, fallback (the on-failure result) or code
 rule_id: r12         # if a rule answered
 cost_usd: 0.0000     # cost of this invocation
 ```

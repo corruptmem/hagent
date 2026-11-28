@@ -274,7 +274,9 @@ class CodeRuntime:
                 except _StartFailedError as err:
                     base = self._base(agent.id, invocation_id, kind, None)
                     return await self._start_failure(base, started_at, started, err)
-                slot.worker = worker
+                self._adopt(agent.id, worker)
+                # The run folder of a worker that stopped at a limit goes.
+                await self._clean(agent.id)
             run_tree = worker.config.run_tree
             data = invocation_data(
                 invocation_id=invocation_id,
@@ -509,15 +511,32 @@ class CodeRuntime:
                 clock=parts.clock,
             )
             slot = self._slot(agent.id)
+            # The worker stays in ``starting`` until the caller assigns it
+            # (``_adopt``), so a cleanup in between keeps its run folder.
             slot.starting.add(worker)
             try:
                 await worker.start()
             except (WorkerStartError, OSError) as err:
+                slot.starting.discard(worker)
                 await asyncio.to_thread(remove, run_tree.folder)
                 raise await self._record_start_failure(agent.id, run_tree, err) from err
-            finally:
+            except BaseException:
                 slot.starting.discard(worker)
+                await asyncio.shield(worker.stop("cancelled"))
+                await asyncio.to_thread(remove, run_tree.folder)
+                raise
         return worker
+
+    def _adopt(self, agent_id: str, worker: Worker) -> Worker | None:
+        """Make ``worker`` the worker of the agent. Return the old live one.
+
+        The caller holds the slot lock.
+        """
+        slot = self._slot(agent_id)
+        old = slot.live()
+        slot.worker = worker
+        slot.starting.discard(worker)
+        return old
 
     def _config(
         self,
@@ -698,8 +717,7 @@ class CodeRuntime:
                 )
                 return "failed"
             async with slot.lock:
-                old = slot.live()
-                slot.worker = new
+                old = self._adopt(agent_id, new)
             if old is not None:
                 await old.stop("replaced")
             await self._clean(agent_id)

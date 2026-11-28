@@ -25,12 +25,19 @@ AGENT = "a" * 32
 class FakeHA:
     def __init__(self) -> None:
         self.up = asyncio.Event()
+        self.state = "RUNNING"
+        self.commands: list[dict[str, Any]] = []
+
+    @property
+    def connected(self) -> bool:
+        return self.up.is_set()
 
     async def wait_connected(self) -> None:
         await self.up.wait()
 
     async def command(self, message: dict[str, Any]) -> Any:
-        return {"time_zone": "Europe/Berlin"}
+        self.commands.append(message)
+        return {"time_zone": "Europe/Berlin", "state": self.state}
 
 
 @dataclass
@@ -70,6 +77,7 @@ def component(
         workspace_max_entries=lambda: None,
         envs=envs,  # type: ignore[arg-type]
         idle_check_seconds=3600,
+        running_poll_seconds=0.01,
     )
     return code, envs
 
@@ -96,6 +104,8 @@ async def test_with_the_flag_off_the_component_starts_no_worker(
         await asyncio.sleep(0.05)
         assert calls == []
         assert runtime.live_workers() == {}
+        # With the flag off, the component sends no command to HA.
+        assert ha.commands == []
     finally:
         await code.stop()
 
@@ -173,5 +183,34 @@ async def test_turning_the_flag_off_stops_each_worker(
         events.publish("settings", "updated", "settings")
         await wait_until(lambda: stops == ["code_agents_off"])
         assert not code.enabled()
+    finally:
+        await code.stop()
+
+
+async def test_workers_wait_for_the_end_of_the_ha_boot(
+    tmp_path: Path, db: Database
+) -> None:
+    """The imports of the workers must not slow down the HA boot: the first
+    starts wait until HA reports the state RUNNING."""
+    flag = [True]
+    code, _ = component(tmp_path, flag)
+    ha = FakeHA()
+    ha.state = "STARTING"
+    calls: list[str] = []
+    await code.start(FakeCtx(db, ha))  # type: ignore[arg-type]
+    try:
+        runtime = code.runtime
+        assert runtime is not None
+
+        async def prestart() -> int:
+            calls.append("prestart")
+            return 0
+
+        runtime.prestart = prestart  # type: ignore[method-assign]
+        ha.up.set()
+        await wait_until(lambda: len(ha.commands) >= 3)
+        assert calls == []
+        ha.state = "RUNNING"
+        await wait_until(lambda: calls == ["prestart"])
     finally:
         await code.stop()

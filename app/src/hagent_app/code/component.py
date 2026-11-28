@@ -51,6 +51,9 @@ if TYPE_CHECKING:
 
 _LOG = logging.getLogger(__name__)
 IDLE_CHECK_SECONDS = 15.0
+# The longest wait for HA to finish its boot before the first starts.
+RUNNING_WAIT_SECONDS = 600.0
+RUNNING_POLL_SECONDS = 5.0
 _RELOAD_ACTIONS = frozenset({"updated", "enabled", "disabled"})
 
 
@@ -73,6 +76,7 @@ class CodeComponent:
         envs: EnvsComponent | None = None,
         outputs: OutputsComponent | None = None,
         idle_check_seconds: float = IDLE_CHECK_SECONDS,
+        running_poll_seconds: float = RUNNING_POLL_SECONDS,
     ) -> None:
         self._events = events
         self._code_agents = code_agents
@@ -85,6 +89,7 @@ class CodeComponent:
         self._envs = envs
         self._outputs = outputs
         self._idle_check_seconds = idle_check_seconds
+        self._running_poll_seconds = running_poll_seconds
         self._runtime: CodeRuntime | None = None
         self._unsubscribe: Callable[[], None] | None = None
         self._tasks: set[asyncio.Task[Any]] = set()
@@ -223,12 +228,20 @@ class CodeComponent:
                     await asyncio.to_thread(remove_others, base, set())
 
     async def _after_connect(self, ctx: AppContext) -> None:
-        """After the HA connection is up: read the time zone, then start the
-        workers of the most recent agents (design-code-first 9.2)."""
+        """When HA is up, read the time zone, then start the workers of the
+        most recent agents (design-code-first 9.2).
+
+        "Up" means the HA connection works and HA reports the state
+        ``RUNNING``: the HA boot is over, so the imports of the workers do
+        not slow it down. With the flag off, the component sends nothing.
+        """
         await ctx.ha.wait_connected()
-        await self._load_time_zone(ctx)
         runtime = self._runtime
         if runtime is None or not runtime.enabled():
+            return
+        await self._wait_running(ctx)
+        await self._load_time_zone(ctx)
+        if not runtime.enabled():
             return
         try:
             count = await runtime.prestart()
@@ -237,6 +250,22 @@ class CodeComponent:
             return
         if count:
             _LOG.info("started %d workers of code agents", count)
+
+    async def _wait_running(self, ctx: AppContext) -> None:
+        """Wait until HA reports the state ``RUNNING``, at most
+        ``RUNNING_WAIT_SECONDS``. HA versions without the field count as
+        running."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + RUNNING_WAIT_SECONDS
+        while loop.time() < deadline:
+            try:
+                config = await ctx.ha.command({"type": "get_config"})
+            except Exception:
+                config = None
+            state = config.get("state") if isinstance(config, dict) else None
+            if config is not None and state in {None, "RUNNING"}:
+                return
+            await asyncio.sleep(self._running_poll_seconds)
 
     async def _load_time_zone(self, ctx: AppContext) -> None:
         try:
@@ -269,6 +298,9 @@ class CodeComponent:
         if event.topic == "settings":
             if not self._code_agents():
                 self._track(runtime.stop_all("code_agents_off"))
+            elif self._ctx is not None and self._ctx.ha.connected:
+                # The flag may be new: read the time zone now.
+                self._track(self._load_time_zone(self._ctx))
             return
         if event.topic != "agents":
             return
