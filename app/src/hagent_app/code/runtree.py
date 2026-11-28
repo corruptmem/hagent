@@ -18,9 +18,11 @@ of the agent sets the modes of its files, so the mode rule does not apply
 here. A refused file never enters the run tree. The record names it with
 the reason only, never with its content.
 
-The sandbox binds each protected file read-only over ``/repo``. The bind
-source is the app copy in ``protected/``, never the file in the tree: bwrap
-follows a symlink in a bind source.
+The sandbox binds the protected files read-only over ``/repo``: a file
+bind for each file at the top (``core.toml``, ``OPERATOR.md``) and a folder
+bind for ``env/``. A file bind in a folder does not protect the folder: the
+worker could rename it. The bind source is the app copy in ``protected/``,
+never the file in the tree: bwrap follows a symlink in a bind source.
 
 The run folder belongs to the app. As root, its group is the group of the
 outer UID of the agent, and the modes are 0750 and 0640. So the worker can

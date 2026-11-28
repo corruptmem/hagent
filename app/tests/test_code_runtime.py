@@ -10,8 +10,10 @@ sets no process limit and no UID change: the argv tests prove those parts.
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import os
+import stat
 import statistics
 import time
 from collections.abc import AsyncIterator
@@ -44,6 +46,7 @@ from hagent_app.sandbox.launcher import (
     launch_argv,
 )
 from hagent_app.sandbox.seccomp import seccomp_filter, userns_prefix
+from hagent_app.sandbox.service import SandboxUids
 from helpers.code import Rig, make_rig
 from helpers.wait import wait_until
 
@@ -284,6 +287,64 @@ def handle(inv):
     assert worker.stop_reason == "workspace_quota"
 
 
+async def test_an_import_over_the_quota_stops_the_start(rig: Rig) -> None:
+    """Review-66.4 B1: the guard runs while the entry function imports."""
+    agent = await rig.add_agent(workspace={"quota_mb": 8})
+    rig.handler(
+        agent,
+        code("""
+import os, time
+os.makedirs("workspace", exist_ok=True)
+for n in range(12):
+    with open(f"workspace/big-{n}.bin", "wb") as handle:
+        try:
+            handle.write(b"x" * (3 * 1024 * 1024))
+        except OSError:
+            pass
+time.sleep(30)
+def handle(inv):
+    return None
+"""),
+    )
+    outcome = await rig.invoke(agent)
+    assert not outcome.ok
+    assert outcome.record.failure == "start"
+    assert outcome.record.limit_name == "workspace_quota", outcome.record
+    assert outcome.record.fingerprint == "start:workspace_quota"
+    # The guard stopped it long before the sleep ended.
+    assert outcome.record.wall_ms < 20_000
+    assert rig.runtime.worker(agent.id) is None
+    kinds = [e["kind"] for e in await events(rig, agent)]
+    assert "worker_start_failed" in kinds
+
+
+async def test_an_import_over_the_cpu_limit_stops_the_start(rig: Rig) -> None:
+    agent = await rig.add_agent(sandbox={"cpu_seconds": 1, "wall_seconds": 20})
+    rig.handler(
+        agent,
+        code("""
+import threading, time
+def burn():
+    end = time.monotonic() + 30
+    while time.monotonic() < end:
+        pass
+threads = [threading.Thread(target=burn) for _ in range(2)]
+for t in threads:
+    t.start()
+for t in threads:
+    t.join()
+def handle(inv):
+    return None
+"""),
+    )
+    outcome = await rig.invoke(agent)
+    assert not outcome.ok
+    assert outcome.record.failure == "start"
+    assert outcome.record.limit_name == "start_cpu", outcome.record
+    assert outcome.record.wall_ms < 20_000
+    assert rig.runtime.worker(agent.id) is None
+
+
 async def test_the_guard_keeps_the_file_size_limit_in_step_with_the_quota(
     rig: Rig,
 ) -> None:
@@ -373,6 +434,77 @@ def handle(inv):
     assert good.ok
     assert rig.set_values == [(agent.id, {"flow": 41.5})]
     assert good.record.outputs == {"flow": 41.5}
+
+
+async def test_a_raw_frame_with_nan_is_an_invalid_result(rig: Rig) -> None:
+    """Review-66.4 S1: the worker is untrusted and can write a raw frame
+    with NaN. The app refuses it as invalid_result with the code
+    non_finite, and no record holds the token."""
+    agent = await rig.add_agent()
+    rig.handler(
+        agent,
+        code("""
+import os, struct, sys, time
+def handle(inv):
+    fd = int(sys.argv[sys.argv.index("--channel") + 1].split(",")[0])
+    body = (
+        b'{"type":"result","id":"inv-nan","value_type":"dict",'
+        b'"value":{"log":{"a":[1,NaN]},"response":1e999}}'
+    )
+    os.write(fd, struct.pack(">I", len(body)) + body)
+    time.sleep(1)
+    return None
+"""),
+    )
+    outcome = await rig.invoke(agent, "inv-nan")
+    assert not outcome.ok
+    assert outcome.reason == "invalid_result"
+    record = outcome.record
+    assert record.validation_errors is not None
+    assert record.validation_errors[0]["code"] == "non_finite", record
+    assert record.result is None
+    stored = await rig.db.run(lambda c: records.get(c, "inv-nan"))
+    assert stored is not None
+    # The stored record is strict JSON.
+    json.dumps(stored.to_data(), allow_nan=False)
+
+
+def test_the_result_check_refuses_non_finite_numbers() -> None:
+    for value in (
+        {"log": float("nan")},
+        {"response": [1, {"x": float("inf")}]},
+        {"outputs": {"flow": float("-inf")}},
+    ):
+        checked = check_result(ReturnedValue(value, "dict"), specs={}, kind="event")
+        assert not checked.ok
+        assert checked.errors[0].code == "non_finite", value
+
+
+async def test_a_failed_output_write_keeps_ok_with_a_mark(
+    rig: Rig, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Review-66.4 S4: the status stays ok, the record gets the failure
+    ``outputs`` with a fingerprint, and the app logs a warning."""
+    agent = await rig.add_agent()
+    rig.specs[agent.id] = {
+        "flow": OutputSpec(key="flow", name="Flow", platform="sensor", unit="°C"),
+    }
+    rig.handler(agent, code("def handle(inv):\n    return {'outputs': {'flow': 2.5}}"))
+    rig.outputs_error = ConnectionError("HA is not connected")
+    with caplog.at_level("WARNING", logger="hagent_app.code.runtime"):
+        outcome = await rig.invoke(agent, "inv-out")
+    assert outcome.ok
+    record = outcome.record
+    assert record.status == "ok"
+    assert record.failure == "outputs"
+    assert record.fingerprint == "outputs:ConnectionError"
+    assert record.error == "the outputs were not set: HA is not connected"
+    assert record.outputs == {"flow": 2.5}
+    stored = await rig.db.run(lambda c: records.get(c, "inv-out"))
+    assert stored is not None and stored.failure == "outputs"
+    assert any(
+        r.levelname == "WARNING" and agent.id in r.getMessage() for r in caplog.records
+    )
 
 
 async def test_a_call_gets_its_response(rig: Rig) -> None:
@@ -510,6 +642,7 @@ async def test_protected_files_are_read_only_in_the_worker(rig: Rig) -> None:
     rig.handler(
         agent,
         code("""
+import os
 def handle(inv):
     out = {}
     for path in ("core.toml", "OPERATOR.md", "env/uv.lock", "AGENTS.md"):
@@ -519,14 +652,36 @@ def handle(inv):
             out[path] = "written"
         except OSError as err:
             out[path] = err.errno
+    # Review-66.4 S2: a rename of the folder and a new folder in its place.
+    try:
+        os.rename("env", "env-old")
+        os.mkdir("env")
+        with open("env/uv.lock", "w") as handle:
+            handle.write("HOSTILE")
+        out["rename"] = "renamed"
+    except OSError as err:
+        out["rename"] = err.errno
+    for path in ("core.toml", "OPERATOR.md"):
+        try:
+            os.rename(path, path + ".old")
+            out["rename " + path] = "renamed"
+        except OSError as err:
+            out["rename " + path] = err.errno
     return {"log": out}
 """),
     )
     outcome = await rig.invoke(agent)
     log = outcome.record.log
     assert log["AGENTS.md"] == "written"
+    # EROFS; as root also EACCES: the copies are 0640 root:<agent group>,
+    # so the file mode refuses the write before the mount does.
     for path in ("core.toml", "OPERATOR.md", "env/uv.lock"):
-        assert log[path] == 30, log  # EROFS
+        assert log[path] in {errno.EROFS, errno.EACCES}, log
+    for key in ("rename", "rename core.toml", "rename OPERATOR.md"):
+        assert log[key] == 16, log  # EBUSY: a mount point
+    tree = rig.tree(agent)
+    assert b"HOSTILE" not in (tree / "env/uv.lock").read_bytes()
+    assert not (tree / "env-old").exists()
 
 
 # ------------------------------------------------------------ the process
@@ -576,6 +731,33 @@ def handle(inv):
     assert rig.runtime.worker(agent.id) is not None
 
 
+async def test_sysv_ipc_fails_in_the_worker(rig: Rig) -> None:
+    """Review-66.4 B2: a detached SysV segment keeps its pages outside
+    RLIMIT_AS for the life of the IPC namespace, so the prefix refuses the
+    SysV IPC calls."""
+    agent = await rig.add_agent()
+    rig.handler(
+        agent,
+        code("""
+import ctypes
+libc = ctypes.CDLL(None, use_errno=True)
+def call(fn, *args):
+    rc = fn(*args)
+    return [rc, ctypes.get_errno()]
+def handle(inv):
+    return {"log": {
+        "shmget": call(libc.shmget, 0, 1 << 20, 0o1600),
+        "msgget": call(libc.msgget, 0, 0o1600),
+        "semget": call(libc.semget, 0, 1, 0o1600),
+    }}
+"""),
+    )
+    outcome = await rig.invoke(agent)
+    assert outcome.ok, outcome.record
+    for name, value in outcome.record.log.items():
+        assert value == [-1, 1], (name, outcome.record.log)  # EPERM
+
+
 async def test_the_worker_gets_only_the_allocator_and_thread_variables(
     rig: Rig,
 ) -> None:
@@ -605,7 +787,7 @@ def _worker_config(tmp_path: Path) -> WorkerConfig:
         tree=Path("/data/agents/x/tree"),
         run_tree=run,
         build=Path("/data/envs/x/b-1"),
-        protected=("core.toml",),
+        protected=("core.toml", "env/pyproject.toml", "env/uv.lock"),
         wall_seconds=60.0,
         cpu_seconds=30.0,
         memory_mb=4096,
@@ -665,6 +847,15 @@ def test_the_launch_argv_of_a_worker_and_of_a_one_off_run(tmp_path: Path) -> Non
     assert worker[protected - 1] == "--ro-bind"
     assert worker[protected + 1] == "/repo/core.toml"
     assert worker.index("--bind") < protected
+    # env/ is one read-only folder bind, so the worker cannot rename it.
+    env = worker.index(str(tmp_path / "run/protected/env"))
+    assert worker[env - 1 : env + 2] == [
+        "--ro-bind",
+        str(tmp_path / "run/protected/env"),
+        "/repo/env",
+    ]
+    assert worker.index("--bind") < env
+    assert "/repo/env/uv.lock" not in worker
     assert worker[-7:] == [
         "/usr/local/bin/python3.14",
         "-I",
@@ -912,6 +1103,89 @@ def handle(inv):
     )
     outcome = await rig.invoke(agent)
     assert outcome.record.log == "forked", outcome.record
+
+
+def _mode(path: Path) -> tuple[int, int, int]:
+    info = os.lstat(path)
+    return stat.S_IMODE(info.st_mode), info.st_uid, info.st_gid
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="needs root (the app image)")
+async def test_as_root_the_worker_runs_as_the_agent_uid(rig: Rig) -> None:
+    """Review-66.4 S3: the root paths. Folder modes, the UID and the limits
+    of the worker, and no access of another agent UID to the run folder."""
+    first = await rig.add_agent()
+    other = await rig.add_agent(name="Other")
+    rig.handler(
+        first,
+        code("""
+import os, resource, threading
+def handle(inv):
+    out = {
+        "uid": os.getuid(),
+        "groups": os.getgroups(),
+        "nice": os.nice(0),
+        "sched": os.sched_getscheduler(0),
+        "nproc": list(resource.getrlimit(resource.RLIMIT_NPROC)),
+        "as": list(resource.getrlimit(resource.RLIMIT_AS)),
+    }
+    event = threading.Event()
+    started = 0
+    try:
+        for _ in range(100):
+            threading.Thread(target=event.wait, daemon=True).start()
+            started += 1
+    except RuntimeError as err:
+        out["thread_error"] = str(err)
+    event.set()
+    out["threads"] = started
+    return {"log": out}
+"""),
+    )
+    outcome = await rig.invoke(first)
+    assert outcome.ok, outcome.record
+    log = outcome.record.log
+    assert log["uid"] == 1000
+    assert log["groups"] == []
+    assert log["nice"] == 10
+    assert log["sched"] == os.SCHED_OTHER
+    # 32 threads plus 2 for bwrap; the main thread is one of the 32.
+    assert log["nproc"] == [34, 34]
+    assert log["as"] == [4096 * MIB, 4096 * MIB]
+    assert "thread_error" in log
+    assert log["threads"] < 32
+    worker = rig.runtime.worker(first.id)
+    assert worker is not None
+    uid = await SandboxUids(rig.db).uid_for(first.id)
+    other_uid = await SandboxUids(rig.db).uid_for(other.id)
+    assert uid != other_uid
+    paths = rig.repos.paths(first.id)
+    run = worker.config.run_tree
+    assert _mode(rig.repos.root) == (0o711, 0, 0)
+    assert _mode(paths.base) == (0o710, 0, uid)
+    assert _mode(paths.tree) == (0o700, uid, uid)
+    assert _mode(paths.base / RUN_DIR) == (0o750, 0, uid)
+    assert _mode(run.folder) == (0o750, 0, uid)
+    assert _mode(run.code) == (0o750, 0, uid)
+    for path in run.folder.rglob("*"):
+        expected = 0o750 if path.is_dir() else 0o640
+        assert _mode(path) == (expected, 0, uid), path
+    assert _mode(paths.git_dir) == (0o700, 0, 0)
+    # The outer UID of the other agent reaches none of the folders.
+    for target in (run.code, paths.tree, paths.base / RUN_DIR):
+        proc = await asyncio.create_subprocess_exec(
+            "setpriv",
+            f"--reuid={other_uid}",
+            f"--regid={other_uid}",
+            "--clear-groups",
+            "ls",
+            str(target),
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        _, err = await proc.communicate()
+        assert proc.returncode != 0, target
+        assert b"Permission denied" in err, (target, err)
 
 
 TEMPLATE_ENV = os.environ.get("HAGENT_TEMPLATE_ENV")

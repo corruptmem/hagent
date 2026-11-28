@@ -262,9 +262,9 @@ def bwrap_argv(  # noqa: PLR0913 - one argument for each launch part
 
     - ``workspace_mount``: the sandbox path of the writable bind, for
       example ``REPO_MOUNT``. It is also the working folder.
-    - ``file_binds``: read-only binds of single files (host file, sandbox
-      path) over the writable bind, for example the protected files over
-      ``/repo``. They come after the writable bind, so they win.
+    - ``file_binds``: read-only binds of single files or folders (host
+      path, sandbox path) over the writable bind, for example the protected
+      files over ``/repo``. They come after the writable bind, so they win.
     - ``extra_env``: more variables, for example ``WORKER_ENV``.
     """
     argv = [

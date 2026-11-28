@@ -15,7 +15,9 @@
 -- checks; validation_errors lists the errors) or 'failed' (an exception, a
 -- limit, a worker that did not start, or a cancel). failure names the kind
 -- of a failure: 'exception', 'limit', 'invalid_result', 'start' or
--- 'cancelled'. limit_name names the limit, for example 'timeout'.
+-- 'cancelled'. limit_name names the limit, for example 'timeout'. The
+-- failure 'outputs' goes with the status 'ok': the result was valid, but
+-- the app could not set its outputs.
 
 CREATE TABLE invocations_new (
     id TEXT PRIMARY KEY,
@@ -91,7 +93,8 @@ CREATE TABLE code_invocations (
     cpu_ms REAL,
     status TEXT NOT NULL CHECK (status IN ('ok', 'invalid', 'failed')),
     failure TEXT CHECK (failure IN (
-        'exception', 'limit', 'invalid_result', 'start', 'cancelled'
+        'exception', 'limit', 'invalid_result', 'start', 'cancelled',
+        'outputs'
     )),
     limit_name TEXT,
     fingerprint TEXT,

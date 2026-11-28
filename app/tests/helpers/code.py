@@ -3,12 +3,18 @@
 The rig makes a database with one code agent, its repository (real git),
 an empty environment build, and a sandbox runtime on the host ``/usr``
 with the host CPython 3.14 at ``/opt/python/3.14``. The tests need no image
-and no network. ``rig_or_skip`` skips when bwrap or git cannot run.
+and no network. ``make_rig`` skips when bwrap or git cannot run.
+
+As root (for example in the app image), the rig works as the app does: the
+tree belongs to the outer UID of the agent (``RepoService`` ``owner``) and
+each worker runs as that UID (``uid_for``). Both come from
+``SandboxUids``, keyed by the agent ID (review-66.4 S3).
 """
 
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sys
 from collections.abc import Awaitable, Callable, Mapping
@@ -24,7 +30,7 @@ from hagent_app.outputs.spec import OutputSpec
 from hagent_app.repos.service import RepoService
 from hagent_app.router.models import InvocationRequest
 from hagent_app.sandbox.launcher import Runtime
-from hagent_app.sandbox.service import Sandbox
+from hagent_app.sandbox.service import Sandbox, SandboxUids
 from hagent_app.storage import Database
 
 from helpers.sandbox import host_runtime, open_to_others
@@ -78,6 +84,8 @@ class Rig:
     settings: dict[str, Any] = field(default_factory=dict)
     specs: dict[str, dict[str, OutputSpec]] = field(default_factory=dict)
     set_values: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
+    # When set, the next output write raises it.
+    outputs_error: Exception | None = None
     flag: list[bool] = field(default_factory=lambda: [True])
     max_workers: list[int] = field(default_factory=lambda: [4])
     agents: list[Agent] = field(default_factory=list)
@@ -142,11 +150,19 @@ async def make_rig(base: Path, **extra: Any) -> Rig:
     if not status.available:
         pytest.skip(f"bwrap cannot run on this host: {status.reason}")
     db = await Database.open(base / "hagent.db")
-    repos = RepoService(db, base / "agents")
+    owner = None
+    if os.geteuid() == 0:
+        # As in repos/component.py and code/component.py.
+        owner = SandboxUids(db).uid_for
+        extra.setdefault("uid_for", owner)
+    repos = RepoService(db, base / "agents", owner=owner)
     clock = Clock()
     rig_ref: list[Rig] = []
 
     async def set_outputs(agent_id: str, values: Mapping[str, Any]) -> None:
+        error = rig_ref[0].outputs_error
+        if error is not None:
+            raise error
         rig_ref[0].set_values.append((agent_id, dict(values)))
 
     def specs(agent_id: str) -> Awaitable[Mapping[str, OutputSpec]]:

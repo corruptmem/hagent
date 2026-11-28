@@ -593,9 +593,13 @@ the invocation data and returns a result. The function is `def` or
   app checks each result: each output key names an output of the agent,
   each value fits its output, a call of an agent with the result type
   `text` or `structured` has a `response` of that type, and the result
-  has at most 1 MiB. The app sets the outputs of a valid result.
+  has at most 1 MiB. A number that is NaN or infinite makes the result
+  invalid (code `non_finite`). The app sets the outputs of a valid result.
 - A valid result ends the invocation with the status `ok` and the path
-  `code`. Its `result` is the `response`.
+  `code`. Its `result` is the `response`. If the app cannot set the
+  outputs, the status stays `ok`, the record gets the failure `outputs`
+  with the fingerprint `outputs:<exception type>`, and the app logs a
+  warning.
 - An exception, a limit or a worker that does not start ends the
   invocation with the on-failure result of the definition and the
   fallback reason `code_failed`. An invalid result gets the fallback
@@ -612,10 +616,12 @@ the invocation data and returns a result. The function is `def` or
   starts a new worker. The address space of the worker is
   `sandbox.run_memory_mb` (default 4096). The `worker` fields of the
   definition set the other limits.
-- The app also checks the worker between invocations: the CPU time of an
-  idle period (`worker.idle_cpu_seconds`), the free disk space, and the
-  quota of the working tree (`workspace.quota_mb`). The file size limit
-  of the worker follows the free quota.
+- The app also checks the worker while it starts and between
+  invocations: the CPU time of an idle period (`worker.idle_cpu_seconds`),
+  the CPU time of the start (`sandbox.cpu_seconds`, limit `start_cpu`),
+  the free disk space, and the quota of the working tree
+  (`workspace.quota_mb`). The file size limit of the worker falls with the
+  free quota. A limit during the start fails the start.
 - A **reload** copies the files of `src/` and `agent.toml` that git
   tracks or does not ignore into a new **run tree**, and starts a new
   worker on it. The copy follows no symlink and refuses a file with more

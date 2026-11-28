@@ -890,6 +890,23 @@ async def test_ctypes_callbacks_work_without_memfd(
     assert data["stderr"] == ""
 
 
+SHMGET = (
+    "import ctypes\n"
+    "libc = ctypes.CDLL(None, use_errno=True)\n"
+    "rc = libc.shmget(0, 1 << 20, 0o1600)\n"
+    "print(rc, ctypes.get_errno())\n"
+)
+
+
+async def test_sysv_shared_memory_fails_in_a_one_off_run(
+    runtime: Runtime, tmp_path: Path, workspaces: Workspaces, db: Database
+) -> None:
+    # Review-66.4 B2: a SysV segment holds memory outside RLIMIT_AS.
+    sandbox = await sandbox_for(runtime, tmp_path / "data", db)
+    data = await sandbox.run(workspaces.get(AGENT_A), limits(), "python", SHMGET)
+    assert data["stdout"] == "-1 1\n", data  # EPERM
+
+
 def test_the_keyctl_line_leaves_stderr() -> None:
     # Review-36b M3-a: only the exact first line goes.
     line = b"Joined session keyring: 425320527\n"
@@ -1077,9 +1094,10 @@ def test_the_sandbox_group_is_off_and_needs_the_workspace() -> None:
 
 def test_the_filter_has_the_reviewed_content() -> None:
     # Review-36 N2: a harness update that changes the filter, or a change
-    # of the prefix, needs a new review of this hash.
+    # of the prefix, needs a new review of this hash. Review-66.4 B2 added
+    # the SysV IPC calls to the prefix.
     digest = hashlib.sha256(seccomp_filter()).hexdigest()
-    assert digest == "cfabeece6307230af52197547efcd4bdf5c3d659ac619250ffa3c96b79d250fa"
+    assert digest == "1379af21fca2d06dda1da3470a073c9ae968c2fbde065badf7d691c6d3f21c62"
 
 
 def test_without_root_the_sandbox_needs_an_opt_in(tmp_path: Path) -> None:

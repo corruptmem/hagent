@@ -3489,7 +3489,10 @@ tested the design below in a container with the Supervisor settings.
   64 MiB tmpfs, and each process has at most 64 open files. `/dev` is
   read-only, because the `/dev` tmpfs of bwrap has no size limit. The
   seccomp filter refuses `memfd_create` and `memfd_secret`: memory files
-  are outside RLIMIT_AS, and code can park them in a socket. The process
+  are outside RLIMIT_AS, and code can park them in a socket. It also
+  refuses the SysV IPC calls (`shm*`, `msg*`, `sem*`): a detached shared
+  memory segment keeps its pages outside RLIMIT_AS until the IPC
+  namespace ends. The process
   limit adds 2 for the processes of bwrap itself. The CPU hard
   limit is one second above the soft limit, so SIGXCPU names the CPU limit.
   Memory, process and file-size limits make a system call fail; the result

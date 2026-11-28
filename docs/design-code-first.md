@@ -341,9 +341,12 @@ app never reads the effective settings or instructions from the tree.
 
 The app enforces the protection at five points:
 
-1. **Sandbox.** The sandbox binds each protected file read-only over the
-   working tree. Code cannot change it. A rename of the bind target
-   fails.
+1. **Sandbox.** The sandbox binds the protected files read-only over the
+   working tree: a file bind for each file at the top of the tree, and a
+   folder bind for `env/`. Code cannot change them. A rename of a bind
+   target fails, because each target is a mount point. A file bind in a
+   folder does not protect the folder: code could rename the folder and
+   make a new one.
 2. **File tools.** The conversation file tools mark the protected paths
    read-only (the `FileSystem` read-only patterns of the harness).
 3. **Commits.** Only the app commits. `git.commit` refuses a commit when a
@@ -564,6 +567,8 @@ A **valid result** passes all of these checks:
 - A `call` with an expected result type has a `response` of that type.
 - The size limits hold: 1 MiB for the whole result, 255 characters for
   an output value (the HA limit).
+- No number is NaN or infinite (check code `non_finite`). The worker is
+  untrusted and can write a raw frame, and such numbers are not JSON.
 
 ### 9.2 Worker
 
@@ -675,7 +680,9 @@ Reload points:
 A **run folder** `run/<name>/` holds the run tree in `code/` and app
 copies of the approved protected files in `protected/`. The sandbox binds
 these copies read-only over `/repo`, never the files in the tree, because
-bwrap follows a symlink in a bind source. The copy reads the tree with the
+bwrap follows a symlink in a bind source. `core.toml` and `OPERATOR.md`
+get a file bind each. `protected/env/` gets one folder bind at
+`/repo/env`. The copy reads the tree with the
 rules of section 5.4, except the mode rule: the code of the agent sets the
 modes of its files. The record of the run tree names each refused file
 with the reason only. As root, the run folder and the repository folder
@@ -732,17 +739,32 @@ A long-lived worker changes these parts of the current sandbox:
   invocations. A worker that uses more than the `idle_cpu` limit while
   no invocation runs stops with the limit name `idle_cpu`.
 - **Guards for the whole life.** The disk guard and the quota walk (each
-  0.5 s) run for the whole life of the worker, also between
+  0.5 s) run for the whole life of the worker: from the spawn, during the
+  import of the entry function, during each invocation and between
   invocations. In the spike, a thread wrote 200 MiB after its invocation
   returned. A guard that ran only during the invocation did not see it.
-  On each tick, the guard also calls `prlimit(2)` on the worker. It sets
-  RLIMIT_FSIZE to the lower of the `file_size` limit and the free quota.
-  So the file size limit stays in step with the quota. The app runs as
-  root, so it can lower the limit of a running process. One call covers
-  the worker, because rlimits apply to the whole process. The disk check
-  and the CPU check run every 0.1 s. Without root (development only), the
-  kernel refuses a higher hard limit, so only the soft limit follows the
-  quota when it grows again.
+  The import runs at each start, so it gets the same guards. The CPU time
+  of the start has the CPU limit of one invocation; past it, the start
+  fails with `start_cpu`. A limit during the start fails the start, and
+  the app records the event `worker_start_failed` with the fingerprint
+  `start:<limit>`.
+- **File size limit.** On each quota walk, the guard lowers RLIMIT_FSIZE of
+  the worker to the lower of the `file_size` limit and the free quota. One
+  call covers the worker, because rlimits apply to the whole process. The
+  app has no `CAP_SYS_RESOURCE`, so it cannot call `prlimit(2)` on a
+  process of another UID. A helper on the outer UID of the worker
+  (`setpriv`, then `prlimit`) does it. The kernel lets a process of the
+  same UID lower the hard limit, but not raise it. So the limit only
+  falls. After files go and the quota frees, the limit stays down until
+  the next worker start. The disk check and the CPU check run every
+  0.1 s. Without root (development only), the app and the worker share
+  one UID: the app lowers both limits, and only the soft limit can rise
+  again.
+- **SysV IPC.** A SysV shared memory segment keeps its pages after the
+  worker detaches it. The pages are outside RLIMIT_AS and stay until the
+  IPC namespace ends, which for a worker is up to 24 h. The seccomp
+  prefix therefore refuses the SysV IPC calls (`shm*`, `msg*`, `sem*`)
+  with `EPERM`, for workers and one-off runs.
 - **Lock.** The current workspace lock lasts for a whole run. A worker
   lives for hours, so it holds no lock. The app takes a short repository
   lock only for git commands and for the copy of a reload.
@@ -1040,7 +1062,10 @@ any other pending turn, so it often costs no turn of its own.
   `code_invocations` (TASK-66.4) adds the worker side: kind, result,
   outputs, attention, stdout and stderr (cut at the limit), wall time,
   CPU time, commit SHA and dirty flag, the environment build, mode, and
-  the failure with its fingerprint. TASK-66.5 adds the tool calls and the
+  the failure with its fingerprint. A valid result whose outputs the app
+  could not set keeps the status `ok` with the failure `outputs` and the
+  fingerprint `outputs:<exception type>`; the app also logs a warning.
+  TASK-66.5 adds the tool calls and the
   LLM calls. Retention
   follows the history retention (`docs/design.md` section 13).
 - **LLM calls.** The meter records each call of the conversation and of

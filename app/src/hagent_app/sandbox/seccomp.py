@@ -59,6 +59,22 @@ DENIED: dict[str, dict[str, int]] = {
         # (review-36b M1-a). libffi falls back to other allocators.
         "memfd_create": 319,
         "memfd_secret": 447,
+        # SysV IPC: a detached shared memory segment keeps its pages
+        # outside RLIMIT_AS until the IPC namespace ends, and a worker
+        # namespace lives for hours (review-66.4 B2). Message queues and
+        # semaphores are the same class of kernel object.
+        "shmget": 29,
+        "shmat": 30,
+        "shmctl": 31,
+        "shmdt": 67,
+        "semget": 64,
+        "semop": 65,
+        "semctl": 66,
+        "semtimedop": 220,
+        "msgget": 68,
+        "msgsnd": 69,
+        "msgrcv": 70,
+        "msgctl": 71,
     },
     "aarch64": {
         "unshare": 97,
@@ -81,6 +97,19 @@ DENIED: dict[str, dict[str, int]] = {
         "mount_setattr": 442,
         "memfd_create": 279,
         "memfd_secret": 447,
+        # SysV IPC (asm-generic/unistd.h).
+        "msgget": 186,
+        "msgctl": 187,
+        "msgrcv": 188,
+        "msgsnd": 189,
+        "semget": 190,
+        "semctl": 191,
+        "semtimedop": 192,
+        "semop": 193,
+        "shmget": 194,
+        "shmctl": 195,
+        "shmat": 196,
+        "shmdt": 197,
     },
 }
 # The worker-only rule (design-code-first 9.4): a worker is one process

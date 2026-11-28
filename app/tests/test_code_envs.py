@@ -562,6 +562,16 @@ def test_top_level_modules_reads_top_level_and_record(tmp_path: Path) -> None:
 # ------------------------------------------------------------ the sandbox
 
 
+class _FakeUids:
+    """A UID map for the sandbox service as root (review-66.4 S3)."""
+
+    def __init__(self) -> None:
+        self.uids: dict[str, int] = {}
+
+    async def uid_for(self, agent_id: str) -> int:
+        return self.uids.setdefault(agent_id, 30_001 + len(self.uids))
+
+
 @pytest.fixture
 async def sandbox(tmp_path: Path) -> Sandbox:
     base = tmp_path / "sbx"
@@ -581,7 +591,9 @@ async def sandbox(tmp_path: Path) -> Sandbox:
         new_keyring=runtime.new_keyring,
     )
     open_to_others(base)
-    service = Sandbox(None, base / "data", runtime, allow_same_uid=True)
+    # As root (the app image), each workspace runs as its own outer UID.
+    uids = _FakeUids() if os.geteuid() == 0 else None
+    service = Sandbox(uids, base / "data", runtime, allow_same_uid=True)
     status = await service.probe()
     if not status.available:
         pytest.skip(f"bwrap cannot run on this host: {status.reason}")
@@ -646,7 +658,9 @@ print(json.dumps(out))
     assert out["version"] == [3, 14]
     assert out["path"] == SANDBOX_PATH
     assert "/env" not in out["path"]
-    assert out["uv"] is None
+    # The environment adds no program: uv is only there when the root (here
+    # the host /usr, which in the app image has uv) has it.
+    assert out["uv"] == shutil.which("uv", path=SANDBOX_PATH)
     assert out["/env/new.txt"] == "Read-only file system"
     assert out["/env/lib/python3.14/site-packages/demo/x.py"] == "Read-only file system"
     assert not (build / "new.txt").exists()

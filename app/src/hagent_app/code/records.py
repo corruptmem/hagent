@@ -15,7 +15,11 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 
 type Status = Literal["ok", "invalid", "failed"]
-type Failure = Literal["exception", "limit", "invalid_result", "start", "cancelled"]
+# ``outputs`` goes with the status ``ok``: the result was valid, but the app
+# could not set its outputs.
+type Failure = Literal[
+    "exception", "limit", "invalid_result", "start", "cancelled", "outputs"
+]
 
 
 @dataclass(slots=True)

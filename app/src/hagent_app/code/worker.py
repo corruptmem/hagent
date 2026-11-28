@@ -10,16 +10,17 @@ Terms:
   launch chain (``choom``, ``nice``, ``prlimit``, ...) replaces itself
   with each next program, so the chain is one process.
 - **Worker process**: the Python process in the sandbox, a grandchild of
-  the chain process (bwrap is PID 1 of the namespace). The app finds its
-  host PID after ``ready``.
+  the chain process (bwrap is PID 1 of the namespace). The guard finds its
+  host PID while the worker starts.
 - **Process CPU clock**: the CPU clock of the worker process. It counts
   the CPU time of all its threads, in nanoseconds. The worker cannot start
   a child process (the worker-only seccomp rule), so this clock counts
   all CPU time of the worker. ``/proc/PID/stat`` counts in 10 ms ticks
   and is not used (spike task-66.1).
 - **Guard**: a loop that runs every 0.1 s for the whole life of the
-  worker, also between invocations. Each tick it checks the free disk
-  space and the CPU time. Every fifth tick (0.5 s) it walks the working
+  worker: from the spawn, during the import of the entry function, during
+  each invocation and between invocations. Each tick it checks the free
+  disk space and the CPU time. Every fifth tick (0.5 s) it walks the working
   tree for the quota, and sets RLIMIT_FSIZE of the worker with
   ``prlimit(2)`` to the lower of the file size limit and the free quota.
 
@@ -29,6 +30,8 @@ The next invocation then starts a new worker. The limit names:
 - ``timeout``: the wall time of one invocation.
 - ``cpu_limit``: the CPU time of one invocation.
 - ``idle_cpu``: the CPU time of one idle period.
+- ``start_cpu``: the CPU time of the start (the import), with the CPU
+  limit of one invocation.
 - ``disk_space``, ``workspace_quota``, ``workspace_entries``: the guard.
 - ``file_size``, ``memory_limit``, ``processes``: the worker died, and its
   exit status or error text names the limit.
@@ -109,7 +112,10 @@ type StopReason = str
 
 
 class WorkerStartError(RuntimeError):
-    """The worker did not start. ``kind`` is ``import`` or ``start``."""
+    """The worker did not start. ``kind`` is ``import`` or ``start``.
+
+    ``limit`` names the limit that stopped the start, if a limit did.
+    """
 
     def __init__(
         self,
@@ -118,11 +124,13 @@ class WorkerStartError(RuntimeError):
         *,
         frame: ImportErrorFrame | None = None,
         stderr: bytes = b"",
+        limit: str | None = None,
     ) -> None:
         super().__init__(message)
         self.kind = kind
         self.frame = frame
         self.stderr = stderr
+        self.limit = limit
 
 
 @dataclass(frozen=True, slots=True)
@@ -298,6 +306,12 @@ class Worker:
         # Set after each chunk of output that the app reads.
         self._output = asyncio.Event()
         self._fsize: int | None = None
+        # The hard RLIMIT_FSIZE of the worker as the app last set it. The
+        # argv sets the first value.
+        self._fsize_hard: int | None = min(FILE_LIMIT, max(config.quota_bytes, 0))
+        self._fsize_warned = False
+        # True after the ``ready`` frame.
+        self._is_ready = False
 
     # ------------------------------------------------------------ state
 
@@ -347,6 +361,18 @@ class Worker:
             output_bytes=cfg.output_bytes,
         )
         protected = cfg.run_tree.protected
+        # A protected file at the top of /repo gets a file bind: /repo is a
+        # mount point, so the worker cannot rename it away. A protected file
+        # in a folder (env/) does not: the worker could rename the folder
+        # and make a new one. So the folder gets a read-only folder bind
+        # (review-66.4 S2). The tree keeps only protected files there.
+        folders = sorted({p.split("/", 1)[0] for p in cfg.protected if "/" in p})
+        binds = [
+            (protected / path, f"{REPO_MOUNT}/{path}")
+            for path in cfg.protected
+            if "/" not in path
+        ]
+        binds += [(protected / name, f"{REPO_MOUNT}/{name}") for name in folders]
         return launch_argv(
             self.runtime,
             limits,
@@ -359,9 +385,7 @@ class Worker:
             ro_binds=((cfg.run_tree.code, CODE_MOUNT), (cfg.build, ENV_MOUNT)),
             priority="worker",
             workspace_mount=REPO_MOUNT,
-            file_binds=tuple(
-                (protected / path, f"{REPO_MOUNT}/{path}") for path in cfg.protected
-            ),
+            file_binds=tuple(binds),
             extra_env=WORKER_ENV,
         )
 
@@ -373,14 +397,15 @@ class Worker:
         """
         cfg = self.config
         await self._spawn()
-        loop = asyncio.get_running_loop()
         try:
             async with asyncio.timeout(cfg.start_seconds):
                 first = await self._ready_frame()
         except TimeoutError:
             await self.stop("start_timeout")
             msg = f"the worker sent no ready frame in {cfg.start_seconds:.0f} s"
-            raise WorkerStartError("start", msg, stderr=self._start_stderr()) from None
+            raise WorkerStartError(
+                "start", msg, stderr=self._start_stderr(), limit="start_timeout"
+            ) from None
         if isinstance(first, ImportErrorFrame):
             await self.stop("import_error")
             msg = f"the entry function does not import: {first.exc_type}"
@@ -392,16 +417,27 @@ class Worker:
             await self.stop(reason)
             text = self._start_stderr().decode("utf-8", "replace")
             msg = f"the worker stopped before it was ready ({reason}): {text[-2000:]}"
-            raise WorkerStartError("start", msg, stderr=self._start_stderr())
+            raise WorkerStartError(
+                "start", msg, stderr=self._start_stderr(), limit=reason
+            )
         assert self._proc is not None  # noqa: S101 - set by _spawn
-        self.pid = find_worker_pid(self._proc.pid)
-        if self.pid is None or cpu_ns(self.pid) is None:
+        if self.pid is None:
+            self._find_pid()
+        cpu = cpu_ns(self.pid) if self.pid is not None else None
+        if cpu is None:
             await self.stop("no_cpu_clock")
             msg = "cannot find the worker process to meter its CPU time"
             raise WorkerStartError("start", msg)
-        self._idle_cpu0 = cpu_ns(self.pid)
-        self._set_fsize(min(FILE_LIMIT, cfg.quota_bytes))
-        self._tasks.append(loop.create_task(self._guard()))
+        # The start CPU check runs here once more: the import can end
+        # between two guard ticks.
+        if cpu > cfg.cpu_seconds * 1e9:
+            await self.stop("start_cpu")
+            msg = "the worker stopped before it was ready (start_cpu)"
+            raise WorkerStartError(
+                "start", msg, stderr=self._start_stderr(), limit="start_cpu"
+            )
+        self._idle_cpu0 = cpu
+        self._is_ready = True
         self.started = self._clock()
         self.last_used = self.started
 
@@ -461,6 +497,9 @@ class Worker:
             loop.create_task(self._drain(self._proc.stdout, number=1)),
             loop.create_task(self._drain(self._proc.stderr, number=2)),
             loop.create_task(self._watch_exit()),
+            # The guard runs from the spawn on, so the import of the entry
+            # function has the same limits as an invocation (review-66.4 B1).
+            loop.create_task(self._guard()),
         ]
 
     def _start_stderr(self) -> bytes:
@@ -669,7 +708,7 @@ class Worker:
             active = self._active
             if active is not None:
                 (active.out if number == 1 else active.err).add(chunk)
-            elif self.pid is None and number == 2:  # noqa: PLR2004 - stderr
+            elif not self._is_ready and number == 2:  # noqa: PLR2004 - stderr
                 room = _START_OUTPUT_BYTES - len(self._start_err)
                 if room > 0:
                     self._start_err += chunk[:room]
@@ -685,11 +724,17 @@ class Worker:
             if await asyncio.to_thread(free_disk, cfg.tree) < cfg.min_free_disk_bytes:
                 self._stop_soon("disk_space")
                 return
-            pid = self.pid
+            pid = self.pid if self.pid is not None else self._find_pid()
             now = cpu_ns(pid) if pid else None
             active = self._active
             if now is not None:
-                if active is not None:
+                if not self._is_ready:
+                    # The CPU clock counts from the process start: all of it
+                    # is CPU time of the start.
+                    if now > cpu_limit:
+                        self._stop_soon("start_cpu")
+                        return
+                elif active is not None:
                     if active.cpu0 is not None and now - active.cpu0 > cpu_limit:
                         self._stop_soon("cpu_limit")
                         return
@@ -705,18 +750,47 @@ class Worker:
             if total > cfg.quota_bytes:
                 self._stop_soon("workspace_quota")
                 return
-            self._set_fsize(min(FILE_LIMIT, cfg.quota_bytes - total))
+            await self._set_fsize(min(FILE_LIMIT, cfg.quota_bytes - total))
 
-    def _set_fsize(self, value: int) -> None:
+    def _find_pid(self) -> int | None:
+        """Find the host PID of the worker process and set ``pid``.
+
+        The guard calls it each tick until it finds the PID. Before that,
+        the argv limits (RLIMIT_FSIZE at the whole quota) and the disk and
+        quota checks of the guard still apply.
+        """
+        proc = self._proc
+        if proc is None or proc.returncode is not None:
+            return None
+        pid = find_worker_pid(proc.pid)
+        if pid is None or cpu_ns(pid) is None:
+            return None
+        self.pid = pid
+        return pid
+
+    async def _set_fsize(self, value: int) -> None:
         """Set RLIMIT_FSIZE of the worker to ``value`` (soft and hard).
 
-        Root can raise the limit again when the quota frees. Without root
-        the kernel refuses a higher hard limit, so only the soft limit
-        follows (development only).
+        The app has no CAP_SYS_RESOURCE (Docker drops it), so as root its own
+        ``prlimit(2)`` on a worker of another UID fails. A helper on the
+        outer UID of the worker (``setpriv`` and ``prlimit``, as in the launch
+        chain) may change the limits of a process of the same UID, but the
+        kernel refuses a higher hard limit. So the limit only falls: after
+        the quota frees, it stays down until the next worker start
+        (review-66.4). The quota walk and the disk guard still apply.
+
+        Without root (development only) the app and the worker share the
+        UID: the app lowers both limits, and only the soft limit can rise.
         """
         pid = self.pid
         value = max(value, 0)
         if pid is None or value == self._fsize:
+            return
+        if self.runtime.as_root and self._fsize_hard is not None:
+            if value >= self._fsize_hard:
+                return
+            if await self._helper_fsize(pid, value):
+                self._fsize = self._fsize_hard = value
             return
         try:
             resource.prlimit(pid, resource.RLIMIT_FSIZE, (value, value))
@@ -730,6 +804,45 @@ class Worker:
         except ProcessLookupError, OSError:
             return
         self._fsize = value
+
+    async def _helper_fsize(self, pid: int, value: int) -> bool:
+        """Lower RLIMIT_FSIZE of ``pid`` with a helper on the worker UID."""
+        uid = self.config.uid
+        argv = [
+            "setpriv",
+            f"--reuid={uid}",
+            f"--regid={uid}",
+            "--clear-groups",
+            "--inh-caps=-all",
+            "--",
+            "prlimit",
+            f"--pid={pid}",
+            f"--fsize={value}:{value}",
+        ]
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *argv,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.PIPE,
+                env={"PATH": self.runtime.chain_path or CHAIN_PATH},
+            )
+            _, err = await proc.communicate()
+        except OSError as exc:
+            err, ok = str(exc).encode(), False
+        else:
+            ok = proc.returncode == 0
+        if not ok and not self._fsize_warned:
+            # Once per worker. The worker keeps running: the argv limit, the
+            # quota walk and the disk guard stay in force.
+            self._fsize_warned = True
+            _LOG.warning(
+                "code agent %s: worker %s: cannot lower the file size limit: %s",
+                self.config.agent_id,
+                self.id,
+                err.decode("utf-8", "replace").strip()[:300],
+            )
+        return ok
 
     async def wait_gone(self) -> None:
         """Wait until the worker stopped. For tests."""

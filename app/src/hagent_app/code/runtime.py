@@ -44,6 +44,7 @@ from hagent_app.agents.service import AgentReader
 from hagent_app.code import records
 from hagent_app.code.channel import ErrorFrame, ResultFrame
 from hagent_app.code.contract import (
+    NON_FINITE,
     Checked,
     InvocationKind,
     ReturnedValue,
@@ -425,6 +426,9 @@ class CodeRuntime:
             schema=definition.result.schema_,
         )
         raw = None if frame.unserialisable or frame.size is not None else frame.value
+        if any(e.code == NON_FINITE for e in checked.errors):
+            # NaN is not JSON: the record keeps no copy of the value.
+            raw = None
         if checked.result is None:
             errors = [e.to_data() for e in checked.errors]
             fields |= {
@@ -451,7 +455,21 @@ class CodeRuntime:
             try:
                 await self.parts.set_outputs(agent.id, result.outputs)
             except Exception as err:
-                fields["error"] = f"the outputs were not set: {err}"[:2000]
+                # The code returned a valid result, so the status stays ok
+                # and the caller gets the response. The failure is on the app
+                # or HA side: a structured mark and a warning make it visible
+                # (review-66.4 S4).
+                fields |= {
+                    "failure": "outputs",
+                    "fingerprint": f"outputs:{type(err).__name__}",
+                    "error": f"the outputs were not set: {err}"[:2000],
+                }
+                _LOG.warning(
+                    "code agent %s: invocation %s: the outputs were not set: %s",
+                    agent.id,
+                    fields["invocation_id"],
+                    str(err)[:500],
+                )
         record = await self._store(fields)
         return CodeOutcome(True, record, response=result.response)
 
@@ -627,11 +645,14 @@ class CodeRuntime:
             )
             code = "import_error"
         else:
-            fingerprint = "start:worker"
+            limit = err.limit if isinstance(err, WorkerStartError) else None
+            # A limit that stopped the start (for example the quota or the
+            # CPU time of the import) names the failure.
+            fingerprint = f"start:{limit}" if limit else "start:worker"
             kind = START_FAILED
             text = str(err)
             message = f"the worker did not start: {err}"
-            code = "worker_start"
+            code = limit or "worker_start"
         detail = {
             "fingerprint": fingerprint,
             "commit": run_tree.commit,

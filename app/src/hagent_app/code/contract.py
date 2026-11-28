@@ -15,6 +15,7 @@ Terms:
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -44,6 +45,8 @@ SOURCE_KINDS: dict[str, InvocationKind] = {
 }
 # The largest result (design-code-first 9.1).
 MAX_RESULT_BYTES = 1024 * 1024
+# The check code of a NaN or infinite number in a result.
+NON_FINITE = "non_finite"
 MAX_ATTENTION_CHARS = 2000
 # The folder of the agent code in the sandbox. The fingerprint of an
 # exception names the deepest frame in it.
@@ -158,6 +161,25 @@ def _expected(
     return result_type == "text", None
 
 
+def non_finite_path(value: Any) -> tuple[str | int, ...] | None:
+    """The path of the first NaN or infinite number in ``value``, or ``None``.
+
+    The JSON parser of the frame accepts ``NaN``, ``Infinity`` and numbers
+    such as ``1e999``. They are not JSON, so no record and no response may
+    hold them (review-66.4 S1). The walk is a loop, not a recursion.
+    """
+    stack: list[tuple[tuple[str | int, ...], Any]] = [((), value)]
+    while stack:
+        path, item = stack.pop()
+        if isinstance(item, float) and not math.isfinite(item):
+            return path
+        if isinstance(item, dict):
+            stack.extend(((*path, str(k)), v) for k, v in item.items())
+        elif isinstance(item, list):
+            stack.extend(((*path, n), v) for n, v in enumerate(item))
+    return None
+
+
 def check_result(  # noqa: PLR0913 - one argument for each check input
     returned: ReturnedValue,
     *,
@@ -185,6 +207,14 @@ def check_result(  # noqa: PLR0913 - one argument for each check input
             (),
             f"the entry function returned a {returned.value_type}; it must "
             "return a Result, a mapping or None",
+        )
+    bad = non_finite_path(returned.value)
+    if bad is not None:
+        return _invalid(
+            NON_FINITE,
+            bad,
+            "the result holds a number that is NaN or infinite; JSON has no such "
+            "number",
         )
     if returned.size is not None or _size(returned.value) > MAX_RESULT_BYTES:
         size = returned.size or _size(returned.value)
