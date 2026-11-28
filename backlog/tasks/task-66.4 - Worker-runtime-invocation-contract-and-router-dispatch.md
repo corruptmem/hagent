@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 14:54'
+updated_date: '2026-11-28 15:39'
 labels:
   - code-first
 dependencies:
@@ -90,4 +90,47 @@ For the reviewer:
 - A failed write of the outputs keeps the invocation ok; only the record error text holds it.
 - The feature is one commit: the pre-commit mypy hook checks the untracked new package against each partial commit, so the planned slices could not pass it.
 - Scope lines: mode is always live (shadow is TASK-66.7); the entry is agent:handle until TASK-66.6 reads agent.toml; reload points of this version are app start, a definition change and a new environment build (turn end, code.reload and commits come with TASK-66.8); no /shared/skills bind yet (TASK-66.12); no cancel frame (a cancel kills the worker).
+
+Fix round after the review (commit b96db65). Review: accept with fixes.
+
+B1 (guard during the start):
+- The guard task starts right after the spawn. Each tick it looks for the worker PID (find_worker_pid) until it finds it.
+- Before ready, the guard runs the disk check (0.1 s), the quota and entry walk (0.5 s) and sets RLIMIT_FSIZE. The CPU clock counts from the process start, so all of it is start CPU. The start limit is the CPU limit of one invocation (sandbox.cpu_seconds). Past it, the stop reason is start_cpu. start() checks the CPU once more after ready.
+- A limit during the start raises WorkerStartError with limit set. The runtime records the event worker_start_failed with the fingerprint start:<limit>, and the invocation gets failure start and limit_name <limit>.
+- Tests: an import that writes 36 MiB into an 8 MiB quota stops with workspace_quota; an import with two spinning threads stops with start_cpu (cpu_seconds 1). Both in less than 20 s instead of the 30 s sleep or spin.
+
+B2 (SysV IPC): DENIED holds shmget, shmat, shmctl, shmdt, semget, semop, semctl, semtimedop, msgget, msgsnd, msgrcv, msgctl. x86_64: 29, 30, 31, 67, 64, 65, 66, 220, 68, 69, 70, 71. aarch64: 186 to 197, checked against /usr/include/asm-generic/unistd.h. The reviewed hash of the filter in test_sandbox.py changed. Tests: shmget, msgget and semget give -1 and EPERM in a worker; shmget gives -1 and EPERM in a one-off run. The base template test still runs only on request (HAGENT_TEMPLATE_ENV). I did not run it again in this round. Nothing in the template uses SysV IPC (multiprocessing uses POSIX semaphores, and the worker refuses it anyway).
+
+S1: contract.non_finite_path walks the result (loop, not recursion). check_result refuses NaN and infinite numbers first, with the code non_finite. The runtime stores no raw result for such a value. Tests: a raw frame with NaN and 1e999 written by the handler on the channel fd, and a check without a worker.
+
+S2: Worker.argv binds each protected file at the top of /repo as a file, and each protected folder (env/) as one read-only folder bind. The worker test now renames env/, core.toml and OPERATOR.md: each rename fails with EBUSY, and the tree keeps the approved uv.lock.
+
+S4: a failed set_outputs keeps status ok and sets failure outputs, fingerprint outputs:<exception type>, the error text, and a warning log with the agent ID and the invocation ID. Migration 1410 (not on main, not released) allows the failure outputs. Test with a set_outputs that raises.
+
+S3 and a new finding (RLIMIT_FSIZE as root):
+- make_rig passes owner and uid_for (SandboxUids) when euid is 0. The test_code_envs sandbox fixture gets a fake UID map as root. One assert of test_code_envs (no uv on PATH) now compares with the root of the test, because the app image has /usr/local/bin/uv in its /usr.
+- New root-only test test_as_root_the_worker_runs_as_the_agent_uid: UID 1000 inside, no groups, nice 10, SCHED_OTHER, RLIMIT_NPROC 34 (a thread start fails before 32 threads), RLIMIT_AS 4 GiB, the folder modes (root 0711, base 0710 root:uid, tree 0700 uid:uid, run root, run folder and code 0750 root:uid, files 0640 root:uid, git 0700 root), and the UID of a second agent cannot list the code folder, the tree or the run root (Permission denied).
+- The root run found a production defect: the app container has no CAP_SYS_RESOURCE, so the app's prlimit on the worker (another UID) failed and RLIMIT_FSIZE never followed the quota. Checked in the image: a helper as the worker UID can lower the hard limit, but not raise it. Fix: as root, _set_fsize runs "setpriv --reuid --regid --clear-groups --inh-caps=-all -- prlimit --pid P --fsize=v:v" only when the value is below the last hard limit. Deviation from AC15 text: the limit only falls; after the quota frees, it stays down until the next worker start. A failed helper logs one warning per worker and does not stop the worker (the argv limit, the quota walk and the disk guard stay).
+- Protected file writes as root give EACCES, not EROFS: the copies are 0640 root:<agent group>, so the mode refuses the write before the mount. The test accepts both.
+
+Root run in the app image:
+- Image local/hagent:66-4b built with scripts/package-app.sh and docker build. Run: docker run --rm --init --security-opt seccomp=unconfined --security-opt apparmor=unconfined, the worktree copied to /work, uv sync --frozen --group dev, then pytest as root. No AppArmor profile loaded or changed.
+- --init is needed: without it, bash is PID 1 and does not reap the orphaned bwrap processes. The zombies count against RLIMIT_NPROC of the outer UIDs, and from the 9th test on bwrap cannot fork. In the real image, s6-overlay is PID 1 and reaps them.
+- Result: test_code_runtime, test_code_envs, test_code_repos, test_code_component, test_migration_1410: 104 passed, 1 skipped (the template test).
+- test_sandbox as root in the image: 37 failed. 36 of them fail in the same way at HEAD before this round (bwrap: execvp /usr/bin/python3: the image /usr has no python3, and the one-off tests use the host /usr as the sandbox root). The 37th is the new SysV one-off test, with the same cause. It passes on the host.
+
+mise run check (TMPDIR=/dev/shm/hagent-66-4b): passed - 2730 passed, 8 skipped; integration 51 + 10 passed; frontend 397 passed; ruff and strict mypy clean.
+
+Release checklist (review N6; on the real HA system with the Supervisor AppArmor profile in force):
+1. With code_agents on, start one code agent. Check the app log for "reloaded (app_start)" and for no AppArmor denials (dmesg | grep DENIED, profile hagent and its child profile).
+2. Check that bwrap can mount /repo, /code and /env, the read-only file binds of core.toml and OPERATOR.md, and the read-only folder bind of env/.
+3. Check in the worker: os.nice(0) == 10, scheduler SCHED_OTHER, RLIMIT_NPROC = processes + 2, RLIMIT_AS = run memory.
+4. Check that the helper (setpriv, then prlimit --pid) runs under the profile: the hard RLIMIT_FSIZE of the worker falls with the quota (/proc/<worker>/limits), and no "cannot lower the file size limit" warning appears. Check that clock_gettime on the process CPU clock of the worker works.
+5. Check the modes: repository root 0711, base 0710 root:<agent group>, run folder 0750/0640 root:<agent group>.
+6. The reviewer loaded hagent/apparmor.txt once on the development host and removed it in the same command, but could not confirm the unload without root. The operator checks with: sudo aa-status | grep hagent.
+
+Open review notes with no owning task (for the lead):
+- N1: idle_cpu is per idle period. A thread that spins on one core is never stopped when invocations come less than 10 s apart. A later rate limit (CPU seconds per minute over a window) would close it.
+- N7: /tmp and /dev/shm of a worker are tmpfs mounts of tmp_bytes each, outside RLIMIT_AS, for up to 24 h. Worst case max_workers x 2 x tmp_bytes more memory. Count it in the memory budget of design section 23, or make the worker tmpfs smaller.
+- N4 went to TASK-66.5. N2, N3 and N5 need no change (N3 and N5 are in the build notes).
 <!-- SECTION:NOTES:END -->

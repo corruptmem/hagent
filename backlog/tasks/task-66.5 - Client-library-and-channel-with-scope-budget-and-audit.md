@@ -4,7 +4,7 @@ title: 'Client library and channel with scope, budget and audit'
 status: To Do
 assignee: []
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 11:39'
+updated_date: '2026-11-28 15:39'
 labels:
   - code-first
 dependencies:
@@ -35,3 +35,9 @@ Generate the `hagent` client library from the tool registry and serve its calls 
 - [ ] #8 The app passes the channel pipes with pass_fds and gives their fd numbers to the bootstrap as an argument (no fixed fd numbers)
 - [ ] #9 The app checks the 4-byte frame length against 4 MiB before it reads the body, and stops the worker with frame_size on an oversized frame; a test with a hostile length proves that the app reads no body
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+From the TASK-66.4 review (N4): a partial frame between invocations (a header and some bytes after the return) makes the next invocation fail with frame_invalid, and the worker stops. A full unrequested frame stops the worker at once (protocol). The worker can hurt only its own agent. Optional with the call and call_result frames: stop the worker when a frame header arrives while no invocation runs.
+<!-- SECTION:NOTES:END -->
