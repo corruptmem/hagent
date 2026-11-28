@@ -39,6 +39,7 @@ from hagent_app.rules.spec import MAX_QUESTIONS, QuestionSpec
 from hagent_app.tools.base import (
     Args,
     Prepared,
+    ShadowAction,
     Tool,
     ToolContext,
     ToolEnv,
@@ -395,6 +396,14 @@ class SelfAskModel(Tool):
     args_model = AskModelArgs
     writes = True
 
+    async def shadow_action(
+        self, ctx: ToolContext, env: ToolEnv, prepared: Prepared
+    ) -> ShadowAction:
+        # A model call changes nothing outside the app. A dry run skips it
+        # for its cost; shadow mode runs it, under the budget
+        # (design-code-first 16).
+        return "run"
+
     async def authorize(
         self, ctx: ToolContext, env: ToolEnv, args: AskModelArgs
     ) -> Prepared:
@@ -472,6 +481,14 @@ class SelfDecide(Tool):
     )
     args_model = DecideArgs
     writes = True
+
+    async def shadow_action(
+        self, ctx: ToolContext, env: ToolEnv, prepared: Prepared
+    ) -> ShadowAction:
+        # A model call changes nothing outside the app. A dry run skips it
+        # for its cost; shadow mode runs it, under the budget
+        # (design-code-first 16).
+        return "run"
 
     async def authorize(
         self, ctx: ToolContext, env: ToolEnv, args: DecideArgs
