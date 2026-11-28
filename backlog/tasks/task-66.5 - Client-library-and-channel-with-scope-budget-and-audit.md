@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 17:36'
+updated_date: '2026-11-28 17:43'
 labels:
   - code-first
 dependencies:
@@ -118,4 +118,6 @@ Fix round of the review (commit da5a0e9):
 - N1, N4: docs/api.md states the behaviour of background threads. Design 9.1 records the deferral of the typed contract, 9.4 states that code has no path to a child process, 10.3 states that `llm.ask` returns text.
 - N3: a note on TASK-66.6.
 - Not done: a follow-up task for the typed `Invocation` (review N5). The brief asked only for the 9.1 text.
+
+Correction to the S1 sweep (commit after da5a0e9): model tool arguments go through `pydantic_core.from_json`, which keeps NaN and Infinity. So the turn path can also store such numbers. This was there before TASK-66.5. Checked and switched to `json_text.dumps`: `scheduler/store._json` (schedule data), `approvals/service` (request and diff), `backtest/store._dump`, `rules/stage` and `router/store` (handler chain), `pipeline/store` (definition versions). Checked with no change: `knowledge/history._short` (a text summary), `manage/writer._text` (a compare text), `workspace/output` (file content, not an API body), and the stores of fixed sets (rule sources, store IDs, prices). The other `json_response` sites were not each opened. They return values that the writers above store. The reply_buffer test now waits 1 s after the two calls that write audit rows, so a slow database cannot turn the stop into `protocol`.
 <!-- SECTION:NOTES:END -->
