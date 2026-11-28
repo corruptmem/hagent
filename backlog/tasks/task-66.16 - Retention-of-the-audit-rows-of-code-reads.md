@@ -4,6 +4,7 @@ title: Retention of the audit rows of code reads
 status: To Do
 assignee: []
 created_date: '2026-11-28 17:32'
+updated_date: '2026-11-28 19:10'
 labels: []
 dependencies: []
 documentation:
@@ -30,3 +31,9 @@ Scope: the permitted read rows of origin `code`. Rows of HA changes, of audited 
 - [ ] #4 Tests prove the age or cap limit, and that the kept row kinds survive the pruning
 - [ ] #5 design-code-first 10.2 and docs/api.md state the retention rule
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+From TASK-66.7: the table code_shadow_writes also has no age limit or row cap. Cover it here as well as the code audit rows.
+<!-- SECTION:NOTES:END -->
