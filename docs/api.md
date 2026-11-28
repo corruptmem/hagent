@@ -621,7 +621,10 @@ the invocation data and returns a result. The function is `def` or
   the CPU time of the start (`sandbox.cpu_seconds`, limit `start_cpu`),
   the free disk space, and the quota of the working tree
   (`workspace.quota_mb`). The file size limit of the worker falls with the
-  free quota. A limit during the start fails the start.
+  free quota. It does not rise again until the next worker start. A limit
+  during the start fails the start. The process limit of the worker is
+  `worker.processes` plus 3: 2 for bwrap and 1 for the helper that lowers
+  the file size limit.
 - A **reload** copies the files of `src/` and `agent.toml` that git
   tracks or does not ignore into a new **run tree**, and starts a new
   worker on it. The copy follows no symlink and refuses a file with more

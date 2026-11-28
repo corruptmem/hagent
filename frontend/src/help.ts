@@ -265,7 +265,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "worker.processes": {
     label: "Worker threads",
-    help: "Code agents only. The most threads of the warm worker, 1 to 64. The kernel counts each thread toward the process limit, and bwrap adds two. The worker cannot start a child process. The default is 32.",
+    help: "Code agents only. The most threads of the warm worker, 1 to 64. The kernel counts each thread toward the process limit; bwrap adds two and the file size helper one. The worker cannot start a child process. The default is 32.",
   },
   "worker.idle_cpu_seconds": {
     label: "Worker CPU between invocations (s)",

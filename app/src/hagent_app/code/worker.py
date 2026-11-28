@@ -108,6 +108,8 @@ _SIGNAL_BASE = 128
 # clock ID of clock_getcpuclockid(3) in the same way; Python has no wrapper.
 _CPUCLOCK_SCHED = 2
 _START_OUTPUT_BYTES = 16 * 1024
+# The RLIMIT_NPROC slot of the helper that lowers RLIMIT_FSIZE.
+FSIZE_HELPER_PROCESSES = 1
 # The longest wait for the helper that lowers RLIMIT_FSIZE.
 _HELPER_SECONDS = 2.0
 
@@ -359,7 +361,10 @@ class Worker:
             wall_seconds=cfg.wall_seconds,
             # One process: the address space limit bounds the whole worker.
             memory_bytes=cfg.memory_mb * MIB,
-            processes=cfg.processes,
+            # One more slot for the RLIMIT_FSIZE helper: it runs as the
+            # outer UID of the worker, so RLIMIT_NPROC counts it too. The
+            # launcher adds 2 for bwrap: processes + 3 in total.
+            processes=cfg.processes + FSIZE_HELPER_PROCESSES,
             file_bytes=min(FILE_LIMIT, max(cfg.quota_bytes, 0)),
             output_bytes=cfg.output_bytes,
         )

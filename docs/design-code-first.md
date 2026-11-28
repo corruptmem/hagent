@@ -720,8 +720,9 @@ A long-lived worker changes these parts of the current sandbox:
   rule, the only memory bound is a poll of the RSS of the sandbox
   processes. An allocation between two polls can then pass the limit.
 - **Process limit.** RLIMIT_NPROC then counts the threads of the worker,
-  plus 2 for bwrap. Libraries size their thread pools from the CPU
-  count. On 6 CPUs, a worker with polars used 25 threads without the
+  plus 2 for bwrap and 1 for the helper that lowers RLIMIT_FSIZE (it runs
+  as the outer UID of the worker). Libraries size their thread pools
+  from the CPU count. On 6 CPUs, a worker with polars used 25 threads without the
   variables of section 10.2, and 13 threads with them. With the current
   default of 8, polars hangs on 6 CPUs. The default for a worker is 32.
   It leaves a margin for hosts with more CPUs.
@@ -756,7 +757,8 @@ A long-lived worker changes these parts of the current sandbox:
   (`setpriv`, then `prlimit`) does it. The kernel lets a process of the
   same UID lower the hard limit, but not raise it. So the limit only
   falls. After files go and the quota frees, the limit stays down until
-  the next worker start. The disk check and the CPU check run every
+  the next worker start. This is the safe direction, and it is the
+  intended behaviour. The disk check and the CPU check run every
   0.1 s. Without root (development only), the app and the worker share
   one UID: the app lowers both limits, and only the soft limit can rise
   again.
@@ -776,7 +778,7 @@ A long-lived worker changes these parts of the current sandbox:
 | Wall time of one invocation | 60 s | The app stops the worker. The invocation fails with `timeout`. |
 | CPU time of one invocation | 30 s | The same, with `cpu_limit`. |
 | Memory of the worker | 4096 MiB address space for the worker process | A system call fails, or the app stops the worker (`memory_limit`). |
-| Processes of the worker | 32 tasks (threads), plus 2 for bwrap | A thread start fails (`processes` hint, section 12). |
+| Processes of the worker | 32 tasks (threads), plus 2 for bwrap and 1 for the RLIMIT_FSIZE helper | A thread start fails (`processes` hint, section 12). |
 | CPU time of the worker between invocations | 10 s for each idle period | The app stops the worker (`idle_cpu`). |
 | CPU time of the start (the import) | The CPU time of one invocation | The start fails (`start_cpu`). |
 | Tool calls of one invocation | 500 | The call fails with `tool_call_limit`. |

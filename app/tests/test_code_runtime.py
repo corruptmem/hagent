@@ -840,9 +840,11 @@ def test_the_launch_argv_of_a_worker_and_of_a_one_off_run(tmp_path: Path) -> Non
         "0",
     ]
     # RLIMIT_AS is the memory per run; RLIMIT_NPROC counts the threads plus
-    # two for bwrap; RLIMIT_CPU is one day.
+    # two for bwrap and one for the RLIMIT_FSIZE helper; RLIMIT_CPU is one
+    # day. A one-off run keeps processes + 2.
     assert f"--as={4096 * MIB}" in worker
-    assert "--nproc=34" in worker
+    assert "--nproc=35" in worker
+    assert f"--nproc={Limits().processes + 2}" in one_off
     assert "--cpu=86400:86401" in worker
     assert worker[worker.index("--bind") + 1 : worker.index("--bind") + 3] == [
         "/data/agents/x/tree",
@@ -1155,11 +1157,12 @@ def handle(inv):
     assert log["groups"] == []
     assert log["nice"] == 10
     assert log["sched"] == os.SCHED_OTHER
-    # 32 threads plus 2 for bwrap; the main thread is one of the 32.
-    assert log["nproc"] == [34, 34]
+    # 32 threads plus 2 for bwrap and 1 for the RLIMIT_FSIZE helper; the
+    # main thread is one of the 32.
+    assert log["nproc"] == [35, 35]
     assert log["as"] == [4096 * MIB, 4096 * MIB]
     assert "thread_error" in log
-    assert log["threads"] < 32
+    assert log["threads"] < 33
     worker = rig.runtime.worker(first.id)
     assert worker is not None
     uid = await SandboxUids(rig.db).uid_for(first.id)
