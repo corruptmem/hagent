@@ -4,7 +4,7 @@ title: 'Conversation runtime: tools, wake reasons, error merging and commit remi
 status: To Do
 assignee: []
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 18:38'
+updated_date: '2026-11-28 19:33'
 labels:
   - code-first
 dependencies:
@@ -50,4 +50,6 @@ From the TASK-66.2 review (N2): a crash plus a definition change records a false
 From the TASK-66.2 fix round (N3): repos/tree.py read_file refuses each file whose mode is not 0600 (reason mode). Today only the protected-file sync calls it. A read of a file that the agent writes (for example agent.toml) needs a variant without the mode check.
 
 Handoff from TASK-66.6 (AC2 history part): agent.toml changes are recorded only in the agent_toml_applied event. Code agents have no epoch yet, and the epoch mechanism cannot pick these changes up later. This task must write each agent.toml change line into the history as an update entry.
+
+From the TASK-66.7 review (S1): the tests of the conversation tools must cover shadow mode. For a code agent in shadow mode, each write tool that the conversation can reach (for example ha.call_service, peer.send, output.set) records a would-be write and does not leave the app. ToolContext.shadow comes from the definition, so the conversation context needs no flag, but a test must prove it.
 <!-- SECTION:NOTES:END -->

@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 19:09'
+updated_date: '2026-11-28 19:33'
 labels:
   - code-first
 dependencies:
@@ -70,4 +70,15 @@ Note for review: the link sends a 'result' message for each non-dry-run invocati
 Checks: mise run check passed (lint, mypy, 3131 passed and 9 skipped, integration 51 + 10, frontend 397). The 9 skips: root-only tests (test_code_repos.py:910, test_code_runtime.py:1196, test_sandbox.py 951/970/992/1010), HAGENT_TEMPLATE_ENV (test_code_calls.py:841, test_code_runtime.py:1278) and the ext4-only quota test (test_sandbox.py:859).
 
 Root run in image local/hagent:task-66.5 (docker run --init, seccomp and AppArmor unconfined, git archive of 471f0fb, uv sync --frozen, UID 0): test_code_shadow, test_code_runtime, test_code_repos, test_code_calls, test_migration_1440 and test_link, 413 passed, 2 skipped (HAGENT_TEMPLATE_ENV). The root-only tests test_code_runtime.py:1196 and test_code_repos.py:910 passed. No sudo, no AppArmor profile.
+
+Fix round after the independent review (accept with fixes):
+- S1: ToolContext.shadow is now a property: force_shadow or the definition mode. Each tool context of a shadow agent is a shadow context, also one made without the flag and without the code origin. Test: test_a_context_without_the_flag_records_for_a_shadow_agent. TASK-66.8 notes: its tests must cover shadow mode for the conversation tools.
+- S2: invariant tests. test_each_tool_that_changes_ha_writes (all tools), and test_the_code_reads_are_listed (the non-write code tools equal CODE_READS).
+- S3 and N1: the executor asks Tool.shadow_action for each call of a write tool in shadow mode, also on the read path. CallService.shadow_action returns run only for a READ_ALLOWLIST service that HA declares response-only, with return_response, on the read or control path. Everything else records. Tests: test_a_service_that_only_the_definition_permits_records, test_an_allowlisted_data_only_call_runs_for_real (read and control), test_a_control_call_without_return_response_records.
+- N2: CodeCalls.shadow_now reads the current definition before each call; the runtime checks the start or the current definition before it sets the outputs of a result. A missing agent or a failed read counts as shadow. A switch to shadow takes effect at the next call; once shadow, the rest of the invocation stays shadow. Tests: test_a_switch_to_shadow_takes_effect_at_the_next_call, test_a_mode_that_the_app_cannot_read_is_shadow, test_a_switch_to_shadow_during_an_invocation_sets_no_output. Design 16 and docs/api.md state the rule.
+- N3 and N4: warnings in the Mode help text, design-code-first 16 and docs/api.md (output entities leave the HA registry on a live-to-shadow switch; status sensors and the HA result event stay).
+- N7: test_the_app_registers_the_list_route (full app routes) and test_the_list_route_answers_through_the_router (503 not_ready, then rows). The global middleware answers 503 for every path before the start, so the route test uses an HttpServer with the code routes only.
+- N8: integration test test_an_empty_output_list_removes_every_output_entity.
+- Cost: one agent read from the database for each tool call of a live code agent (shadow_now).
+- mise run check: passed (app 3147 passed, 9 skipped; integration 52 and 10 passed; frontend 397 passed).
 <!-- SECTION:NOTES:END -->
