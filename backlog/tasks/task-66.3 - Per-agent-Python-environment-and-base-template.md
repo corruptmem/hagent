@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder-66.3'
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 13:14'
+updated_date: '2026-11-28 13:31'
 labels:
   - code-first
 dependencies:
@@ -72,4 +72,16 @@ Not done or deferred:
 - TASK-66.4: the worker uses /usr/local/bin/python3.14 -I and site.addsitedir('/env/lib/python3.14/site-packages'); bin/python of the venv names the app path. It binds builder.current(agent) (a real folder) at /env.
 - No route shows the build state yet (TASK-66.13). An agent delete does not remove /data/envs/<agent ID>.
 - The smoke check in the image did not run with the Supervisor AppArmor profile, only with apparmor=unconfined.
+
+Second round:
+- Fixed a hang in EnvsComponent.idle and ReposComponent.idle (the TASK-66.2 code had the same pattern). A gather of done tasks did not yield, so the loop spun before the done callbacks removed the tasks. test_code_envs hung in about 1 run in 5. After the fix, 60 runs of the failing test and 10 runs of test_code_envs plus test_code_repos passed.
+- The template test accepts only an any wheel or a manylinux x86_64 wheel.
+- mise run check again: exit 0. 2678 passed, 6 skipped; integration 51 and 10 passed; frontend 397 passed.
+- AppArmor: hagent/apparmor.txt gives the main profile a bare file rule (as docker-default), and only /usr/bin/bwrap changes profile. So uv, the sandbox CPython that uv runs, and the writes to /data/envs and /data/uv-cache stay in the main profile, as git does today. The end-to-end run under the real profile (apparmor_parser -r, apparmor=hagent) did not run: the session had no permission to load a host AppArmor profile. The image runs used apparmor=unconfined.
+- For TASK-66.4: the import check is a scratch run with the outer UID of the agent. RLIMIT_NPROC counts each task of that UID, so an import check during a reload shares the thread budget with the running worker of the same agent.
+- The change from the placeholder to the template is an operator commit at the next sync. It also happens with code_agents off, and only for code agents.
+- Pipeline tests did not change. The test edits are the code-agent tests (new protected_files signature) and the component list in test_http_server.
+- The integration venvs of this worktree were damaged (homeassistant without components/network; .venv-ha2611 without propcache). A reinstall repaired them; no code changed.
+- /data/uv-cache and /data/envs use about 1.1 GB for two agents, and HA backups include /data. A later task can exclude them from backups: a missing build builds again.
+- The image local/hagent:task-66.3 stays on the host.
 <!-- SECTION:NOTES:END -->
