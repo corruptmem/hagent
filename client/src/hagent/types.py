@@ -1,32 +1,46 @@
-"""The types of the entry function (design-code-first 9.1)."""
+"""The types of the entry function (design-code-first 9.1).
 
-from typing import Any, Literal
+``Invocation`` is a discriminated union on ``kind``: ``EventInvocation``,
+``ScheduleInvocation``, ``CallInvocation``, ``PeerInvocation`` and
+``TestInvocation``. With ``invocation = "typed"`` in ``agent.toml``, the
+entry function gets one of these values. Without it, the entry function
+gets the plain JSON object; ``parse_invocation`` gives the typed value::
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+    from hagent import Invocation, Result
+
+
+    def handle(invocation: Invocation) -> Result:
+        match invocation.kind:
+            case "schedule":
+                ...
+        return Result()
+"""
+
+from typing import Annotated, Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
 
 type InvocationKind = Literal["event", "schedule", "call", "peer", "test"]
 type Mode = Literal["live", "shadow", "test"]
 
 
-class Commit(BaseModel):
+class _Model(BaseModel):
+    # The app can add fields in a later version: they stay readable.
+    model_config = ConfigDict(extra="allow", frozen=True)
+
+
+class Commit(_Model):
     """The commit of the run tree."""
 
     sha: str | None = None
     dirty: bool = False
 
 
-class Invocation(BaseModel):
-    """One invocation of the entry function.
-
-    The entry function gets the invocation as a plain JSON object.
-    ``Invocation.model_validate(invocation)`` gives this typed value.
-    """
-
-    model_config = ConfigDict(extra="allow")
+class _Base(_Model):
+    """The fields of each invocation."""
 
     id: str
     agent_id: str
-    kind: InvocationKind
     now: str
     mode: Mode
     commit: Commit = Field(default_factory=Commit)
@@ -34,6 +48,114 @@ class Invocation(BaseModel):
     data: dict[str, Any] = Field(default_factory=dict)
     caller: dict[str, Any] = Field(default_factory=dict)
     result_schema: dict[str, Any] | None = None
+
+
+class SubscriptionRef(_Model):
+    """The subscription of an event: ``id`` is its ID in ``agent.toml``."""
+
+    id: str
+    event_type: str = "state_changed"
+    item_id: str | None = None
+
+
+class Change(_Model):
+    """One state change. ``origin`` is ``agent`` or ``external``."""
+
+    entity_id: str | None = None
+    origin: str | None = None
+    own: bool = False
+    time: str | None = None
+    old_state: dict[str, Any] | None = None
+    new_state: dict[str, Any] | None = None
+
+
+class EventInvocation(_Base):
+    """A subscription fired. ``data`` holds the merged changes."""
+
+    kind: Literal["event"]
+
+    @property
+    def subscription(self) -> SubscriptionRef | None:
+        """The subscription, or ``None``."""
+        found = self.data.get("subscription")
+        return None if found is None else SubscriptionRef.model_validate(found)
+
+    @property
+    def changes(self) -> list[Change]:
+        """The merged state changes (a ``state_changed`` subscription)."""
+        return [Change.model_validate(c) for c in self.data.get("changes") or ()]
+
+    @property
+    def events(self) -> list[dict[str, Any]]:
+        """The merged events (another event type)."""
+        return list(self.data.get("events") or ())
+
+
+class ScheduleRef(_Model):
+    """The schedule of a schedule invocation: ``id`` is its ID in
+    ``agent.toml``. ``missed_count`` counts the merged due times."""
+
+    id: str
+    type: str
+    due_at: str
+    missed_count: int = 1
+    item_id: str | None = None
+    cron: str | None = None
+    every_seconds: int | None = None
+    note: str | None = None
+
+
+class ScheduleInvocation(_Base):
+    """A schedule fired."""
+
+    kind: Literal["schedule"]
+
+    @property
+    def schedule(self) -> ScheduleRef | None:
+        """The schedule, or ``None``."""
+        found = self.data.get("schedule")
+        return None if found is None else ScheduleRef.model_validate(found)
+
+    @property
+    def schedule_data(self) -> dict[str, JsonValue]:
+        """The ``data`` of the schedule in ``agent.toml``."""
+        return dict(self.data.get("data") or {})
+
+
+class CallInvocation(_Base):
+    """A call: ``hagent.invoke``, an AI Task or Assist. ``text`` is the
+    request, ``data`` the inputs, ``result_schema`` the expected answer."""
+
+    kind: Literal["call"]
+
+
+class PeerInvocation(_Base):
+    """A message of a peer agent. ``data`` holds the sender block."""
+
+    kind: Literal["peer"]
+
+
+class TestInvocation(_Base):
+    """A test run of the conversation or the management UI."""
+
+    kind: Literal["test"]
+
+
+type Invocation = Annotated[
+    EventInvocation
+    | ScheduleInvocation
+    | CallInvocation
+    | PeerInvocation
+    | TestInvocation,
+    Field(discriminator="kind"),
+]
+
+_ADAPTER: TypeAdapter[Invocation] = TypeAdapter(Invocation)
+
+
+def parse_invocation(data: Any) -> Invocation:
+    """The typed invocation of the plain JSON object."""
+    return _ADAPTER.validate_python(data)
 
 
 class Result(BaseModel):

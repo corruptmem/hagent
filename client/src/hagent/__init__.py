@@ -19,22 +19,39 @@ needs approval fails with ``approval_required``. The functions are
 synchronous.
 
 ``Invocation`` and ``Result`` are the types of the entry function
-(design-code-first 9.1). The entry function gets the invocation as a plain
-JSON object; ``Invocation.model_validate`` gives the typed value.
+(design-code-first 9.1). ``Invocation`` is a discriminated union on
+``kind``. With ``invocation = "typed"`` in ``agent.toml``, the entry function
+gets the typed value. Without it, it gets the plain JSON object, and
+``parse_invocation`` gives the typed value.
 """
 
 from hagent import files, ha, knowledge, llm, output, peer
 from hagent._call import ToolError
-from hagent.types import Invocation, Result
+from hagent.types import (
+    CallInvocation,
+    EventInvocation,
+    Invocation,
+    PeerInvocation,
+    Result,
+    ScheduleInvocation,
+    TestInvocation,
+    parse_invocation,
+)
 
 __all__ = [
+    "CallInvocation",
+    "EventInvocation",
     "Invocation",
+    "PeerInvocation",
     "Result",
+    "ScheduleInvocation",
+    "TestInvocation",
     "ToolError",
     "files",
     "ha",
     "knowledge",
     "llm",
     "output",
+    "parse_invocation",
     "peer",
 ]

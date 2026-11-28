@@ -29,6 +29,7 @@ from hagent_app.code.bootstrap import MAX_FRAME
 from hagent_app.code.channel import CallFrame, FrameError, call_result, read_frame
 from hagent_app.tools.executor import CODE_TOOL_NAMES
 from helpers.code import Rig, make_rig
+from pydantic import ValidationError
 
 import hagent
 from hagent import ToolError, ha, llm, peer
@@ -136,19 +137,58 @@ def test_outside_the_worker_a_call_fails_with_no_channel() -> None:
 
 
 def test_the_types_of_the_entry_function() -> None:
-    invocation = hagent.Invocation.model_validate(
-        {
-            "id": "inv-1",
-            "agent_id": "a",
+    base = {
+        "id": "inv-1",
+        "agent_id": "a",
+        "now": "2026-11-28T00:00:00+00:00",
+        "mode": "live",
+        "commit": {"sha": None, "dirty": True},
+    }
+    invocation = hagent.parse_invocation(
+        base
+        | {
             "kind": "event",
-            "now": "2026-11-28T00:00:00+00:00",
-            "mode": "live",
-            "commit": {"sha": None, "dirty": True},
-            "data": {"x": 1},
+            "data": {
+                "subscription": {"id": "rooms", "event_type": "state_changed"},
+                "count": 1,
+                "changes": [{"entity_id": "sensor.a", "origin": "external"}],
+            },
         }
     )
+    assert isinstance(invocation, hagent.EventInvocation)
     assert invocation.kind == "event"
     assert invocation.commit.dirty
+    assert invocation.subscription is not None
+    assert invocation.subscription.id == "rooms"
+    assert invocation.changes[0].entity_id == "sensor.a"
+    schedule = hagent.parse_invocation(
+        base
+        | {
+            "kind": "schedule",
+            "data": {
+                "schedule": {
+                    "id": "tick",
+                    "type": "interval",
+                    "due_at": "2026-11-28T00:00:00+00:00",
+                    "missed_count": 2,
+                    "every_seconds": 300,
+                },
+                "data": {"purpose": "control"},
+            },
+        }
+    )
+    assert isinstance(schedule, hagent.ScheduleInvocation)
+    assert schedule.schedule is not None
+    assert (schedule.schedule.id, schedule.schedule.missed_count) == ("tick", 2)
+    assert schedule.schedule_data == {"purpose": "control"}
+    for kind, model in (
+        ("call", hagent.CallInvocation),
+        ("peer", hagent.PeerInvocation),
+        ("test", hagent.TestInvocation),
+    ):
+        assert isinstance(hagent.parse_invocation(base | {"kind": kind}), model)
+    with pytest.raises(ValidationError):
+        hagent.parse_invocation(base | {"kind": "other"})
     result = hagent.Result(outputs={"flow": 41.5}, log="ok")
     assert result.model_dump(mode="json")["outputs"] == {"flow": 41.5}
 
