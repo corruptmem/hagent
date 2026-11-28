@@ -69,6 +69,7 @@ from hagent_app.sandbox.service import (
 from hagent_app.tools.executor import ALL_TOOLS, CODE_TOOL_NAMES
 from hagent_app.tools.tree_tools import CURRENT, TREE_TOOLS, HarnessCall
 from helpers.code import INTERPRETER, make_rig
+from helpers.sandbox import open_to_others
 from helpers.tools import Harness, harness
 from pydantic_ai.messages import (
     ModelMessage,
@@ -886,6 +887,57 @@ async def test_a_command_runs_in_a_new_process_on_a_copy_in_test_mode(
         await rig.close()
 
 
+def _install_pytest(build: Path) -> None:
+    """Copy pytest and its dependencies into the site packages of ``build``,
+    as the base template installs them."""
+    import importlib.util  # noqa: PLC0415
+
+    target = build / "lib" / "python3.14" / "site-packages"
+    target.mkdir(parents=True, exist_ok=True)
+    for name in (
+        "pytest",
+        "_pytest",
+        "pluggy",
+        "iniconfig",
+        "packaging",
+        "pygments",
+        "py",
+    ):
+        spec = importlib.util.find_spec(name)
+        if spec is None or spec.origin is None:
+            continue
+        if spec.submodule_search_locations:
+            source = Path(next(iter(spec.submodule_search_locations)))
+            shutil.copytree(source, target / name, dirs_exist_ok=True)
+        else:
+            shutil.copy2(spec.origin, target / Path(spec.origin).name)
+    open_to_others(build)
+
+
+async def test_pytest_runs_on_the_tree_in_a_command(tmp_path: Path) -> None:
+    """End to end: ``python -m pytest -q`` in a command imports the code of
+    the tree (``/repo/src``) and pytest of the environment (``/env``)."""
+    rig, runner, agent = await _real_runner(tmp_path)
+    try:
+        _install_pytest(rig.builds[agent.id])
+        rig.handler(agent, "def double(x):\n    return 2 * x\n")
+        rig.write(
+            agent,
+            "tests/test_double.py",
+            "from agent import double\n\n\ndef test_double():\n"
+            "    assert double(2) == 4\n",
+        )
+        result = await runner.command(
+            agent,
+            "python -m pytest -q -p no:cacheprovider tests/test_double.py",
+            invocation_id="t",
+        )
+        assert result.exit_code == 0, result.stdout + result.stderr
+        assert "passed" in result.stdout
+    finally:
+        await rig.close()
+
+
 async def test_a_client_call_in_a_command_has_no_channel(tmp_path: Path) -> None:
     """AC5 and design 16: a command cannot reach HA: the client library has
     no channel in a test run."""
@@ -961,7 +1013,9 @@ async def test_as_root_a_command_runs_as_the_test_uid(
     try:
         uids = SandboxUids(rig.db)
         worker_uid = await uids.uid_for(agent.id)
-        script = "sleep 0.5 & ps -o uid= -p $$ 2>/dev/null; wait; echo DONE"
+        # The probes of the rig launch as UID_BASE; only the command counts.
+        seen.clear()
+        script = "sleep 0.5 & wait; echo DONE"
         result = await runner.command(agent, script, invocation_id="t")
         assert "DONE" in result.stdout, result.stderr
         test_uid = await uids.uid_for(uid_key_of_test_runs(agent.id))
