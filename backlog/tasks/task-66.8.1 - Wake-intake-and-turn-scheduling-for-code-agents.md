@@ -1,11 +1,11 @@
 ---
 id: TASK-66.8.1
 title: Wake intake and turn scheduling for code agents
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-28 19:37'
-updated_date: '2026-11-28 20:45'
+updated_date: '2026-11-28 20:46'
 labels:
   - code-first
 dependencies: []
@@ -25,13 +25,13 @@ The app collects the wake reasons of a code agent (design-code-first 11.1, 12, 1
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 With code_agents off, no behaviour changes, and a test proves it
-- [ ] #2 No invocation ever starts a turn directly; turns start only for the listed wake reasons
-- [ ] #3 A burst of 1000 failures with two fingerprints causes one turn, which shows both fingerprints with counts
-- [ ] #4 Error turns respect the minimum interval and the daily limits; after the last failed fix attempt the app raises a repair issue and stops error turns for that fingerprint
-- [ ] #5 A dirty tree older than the reminder interval adds a commit_reminder wake reason, merged with other pending reasons
-- [ ] #6 An attention request starts an attention turn under its own rate limit (default 1 h minimum, 6 per day), and the same text from many invocations merges into one entry with a count
-- [ ] #7 A decision of a change request starts a request_decision turn that shows the decision, merged with other pending reasons and counted in the daily turn limit
+- [x] #1 With code_agents off, no behaviour changes, and a test proves it
+- [x] #2 No invocation ever starts a turn directly; turns start only for the listed wake reasons
+- [x] #3 A burst of 1000 failures with two fingerprints causes one turn, which shows both fingerprints with counts
+- [x] #4 Error turns respect the minimum interval and the daily limits; after the last failed fix attempt the app raises a repair issue and stops error turns for that fingerprint
+- [x] #5 A dirty tree older than the reminder interval adds a commit_reminder wake reason, merged with other pending reasons
+- [x] #6 An attention request starts an attention turn under its own rate limit (default 1 h minimum, 6 per day), and the same text from many invocations merges into one entry with a count
+- [x] #7 A decision of a change request starts a request_decision turn that shows the decision, merged with other pending reasons and counted in the daily turn limit
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -105,3 +105,9 @@ Follow-up of the fix round (commit e2fbdda):
 
 Correction to the TASK-66.8.2 note above: the retries come from the tick, not back to back.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Wake intake and turn scheduling for code agents, behind the code_agents flag. No invocation starts a turn: failures (by fingerprint, capped in length), attention texts, failed reloads, invalid agent.toml, protected-file restores, commit reminders and request decisions merge into one pending wake; a 30 s tick starts turns under the minimum interval and rolling daily limits of the new turns section. Fix attempts start at the adoption of the worker a turn reloads, succeed after fix_quiet_hours without the failure, and block the fingerprint after the last failed attempt; blocks persist, show on the link (revision 3) and raise an HA repair issue with the count only; the operator can unblock them. Failed or interrupted turns requeue request decisions and chat (3 tries). Bounded routes GET wakes, GET wakes/turns/{id}, POST wakes/unblock and a code_wakes topic. Migration 1450. Verified: mise run check, 1000 failures with two fingerprints give one turn, intake latency 2-5 ms per failure, and an independent review (7 should-fix, all fixed).
+<!-- SECTION:FINAL_SUMMARY:END -->
