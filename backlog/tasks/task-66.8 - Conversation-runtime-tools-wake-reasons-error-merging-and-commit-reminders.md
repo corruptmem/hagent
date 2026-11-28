@@ -4,7 +4,7 @@ title: 'Conversation runtime: tools, wake reasons, error merging and commit remi
 status: To Do
 assignee: []
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 11:39'
+updated_date: '2026-11-28 12:31'
 labels:
   - code-first
 dependencies:
@@ -40,3 +40,9 @@ Run the LLM side of a code agent (design sections 11 to 13) with Pydantic AI and
 - [ ] #12 The preamble tells the agent to commit durable files in `state/` and to git-ignore high-churn files
 - [ ] #13 Test runs and code.test_invoke use an outer UID of their own, so their tasks never count toward RLIMIT_NPROC of the worker
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+From the TASK-66.2 review (N2): a crash plus a definition change records a false restore. Sequence: the sync writes v2, the app crashes, the operator saves v3, the app starts. The next sync sees tree = v2, committed = v1, approved = v3, and records protected_file_restored with the reason changed. Low impact. Possible fix: accept a tree that holds the rendering of any definition version since the last operator commit, or record the version that the app wrote. Also from N6: log and diff accept --output, and commit(paths=None) adds the whole tree (also an embedded repository as a gitlink). Add an argument allowlist and the 5.4 checks before agent input reaches git.
+<!-- SECTION:NOTES:END -->

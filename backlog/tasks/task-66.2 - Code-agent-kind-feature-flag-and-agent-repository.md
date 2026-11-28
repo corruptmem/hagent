@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder-66.2'
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 12:14'
+updated_date: '2026-11-28 12:31'
 labels:
   - code-first
 dependencies:
@@ -78,4 +78,13 @@ Decisions for review:
 - The form offers kind code while the flag is off; the server refuses it.
 - For TASK-66.8: log and diff are on the allowlist and accept --output, so the runner is not yet safe for arguments from the agent. commit(paths=None) adds the whole tree; the agent commit path needs the 5.4 checks first.
 - The root-only ownership test is skipped on this host (no root).
+
+Review fix round (findings of the independent review, accept with fixes):
+- S1: Git.argv adds --attr-source with the empty tree. Git reads no attribute from the tree or the index. test_attributes_in_the_tree_change_no_stored_bytes covers working-tree-encoding=UTF-16, ident, and text=auto with CRLF in OPERATOR.md, plus a second sync with no commit. Without the option the test fails (git add: BOM is required).
+- N1: Git.commit_files builds each operator commit from the approved bytes: hash-object -w --no-filters --stdin, a temporary GIT_INDEX_FILE in the git directory (read-tree main, update-index --cacheinfo), write-tree, commit-tree, update-ref main <new> <old>. The real index then gets the new blobs of these paths only, so other staged work stays. The steps are in INTERNAL_COMMANDS. Git.run refuses them (test_git_refuses_branch_commands). The same bytes again make no commit. Git.commit now takes no paths: only the first app commit uses it.
+- N3: tree reads refuse a file whose mode is not 0600 (reason mode). Writes set 0600 with fchmod, so the umask has no effect. test_wrong_mode_of_a_protected_file_is_restored.
+- N4: code_agents is person-only (PERSON_ONLY_SETTINGS). manage.change_settings refuses it in the plan step with person_only_setting, so no approval request starts. SettingsService refuses an agent actor in update, restore and reset. The writer maps that error to person_only_setting. test_agent_cannot_change_the_code_agents_flag. Recorded in docs/design-code-first.md section 17 and docs/api.md.
+- N5: ran tests/test_code_repos.py as root (uid 0) in the app image local/hagent:smoke (HA base-debian trixie, git 2.47.3, CPython 3.14.8) with docker: 20 passed, 0 skipped. So test_tree_of_another_uid_works_with_safe_directory passed: safe.directory and the fchown calls work, and --attr-source works with git 2.47.3.
+- N2 and N6: left for later tasks. N2 is in the TASK-66.8 notes.
+- mise run check: passed (app 2645 passed, 6 skipped; integration 51 and 10 passed; frontend 397 passed).
 <!-- SECTION:NOTES:END -->
