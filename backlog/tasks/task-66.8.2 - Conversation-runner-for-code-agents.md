@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28 19:37'
-updated_date: '2026-11-28 21:44'
+updated_date: '2026-11-28 21:51'
 labels:
   - code-first
 dependencies:
@@ -90,4 +90,6 @@ Review fix round (commit d64a688):
 - N9: design 11.2 lists the skill catalogue before AGENTS.md; 11.3 and section 13 have the as-built notes.
 - N2 (skill catalogue escaping) stays open for the harness. N4 and N8 are in the TASK-66.8 notes.
 - mise run check passes (3344 app tests, 397 frontend tests, integration tests).
+
+Follow-up (commit 1019f4f): a turn with no failure and no code change still reloads when a blocked fingerprint has failed_code other than the current code identity (else an error turn that changed the code loses the retry of another blocked fingerprint). updates_text stops at the first block that does not fit (no gap). Only the expired turn timeout gives the turns.max_minutes error. mise run check passes (3347 app tests).
 <!-- SECTION:NOTES:END -->
