@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 16:15'
+updated_date: '2026-11-28 16:17'
 labels:
   - code-first
 dependencies:
@@ -147,4 +147,6 @@ Re-review S1 (a slow helper stopped the guard for up to 2 s): fixed. _set_fsize 
 Release checklist, item 7 (re-review N6; extends item 4): the worker runs under the child profile hagent//bwrap, but the helper runs prlimit under the main profile hagent. For prlimit(2) on a task with another label, AppArmor checks CAP_SYS_RESOURCE in the policy of the caller. The main profile has 'capability,', so the call should pass, but nobody tested it under the profile. On the real HA system, write files in a code agent and check that the app log has no 'cannot lower the file size limit' warning. If the warning shows, the limit stays at the start value (the whole quota, at most the file size limit) for the life of the worker; the quota walk and the disk guard still apply.
 
 S1 test follow-up: the first version of the test did not catch a guard that still waits for the helper (the 2 s helper limit ended inside its 1 s window). The test now sets _HELPER_SECONDS to 30 s and the fake prlimit sleeps 60 s. A mutation check (the guard awaits _fsize_task after _set_fsize) fails the test; the real code passes. mise run check passed again: 2731 passed, 8 skipped; integration 51 + 10; frontend 397. Not repeated this round: the root run of test_code_runtime in the app image (real setpriv and prlimit in the new task, with the cancel path).
+
+Root run in the app image after the S1 fix (commit e2e29f0): image local/hagent:66-4b (no build input changed since that build). Run: docker run --rm --init --security-opt seccomp=unconfined --security-opt apparmor=unconfined, git archive of HEAD copied to /work, uv sync --frozen --group dev, pytest as root (UID 0). No AppArmor profile loaded. No sudo. test_code_runtime, test_code_envs, test_code_repos, test_code_component, test_migration_1410: 105 passed, 1 skipped (the template test). This covers the real setpriv and prlimit helper in its own task (test_the_guard_keeps_the_file_size_limit_in_step_with_the_quota), the root test test_as_root_the_worker_runs_as_the_agent_uid, and the new slow-helper test.
 <!-- SECTION:NOTES:END -->
