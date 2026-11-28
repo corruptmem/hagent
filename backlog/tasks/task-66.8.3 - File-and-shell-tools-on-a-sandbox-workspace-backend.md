@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28 19:37'
-updated_date: '2026-11-28 22:47'
+updated_date: '2026-11-28 23:17'
 labels:
   - code-first
 dependencies:
@@ -28,8 +28,8 @@ Give the conversation of a code agent the harness FileSystem and Shell capabilit
 <!-- AC:BEGIN -->
 - [ ] #1 With code_agents off, no behaviour changes, and a test proves it
 - [ ] #2 A write to a protected file through the file tools fails
-- [ ] #3 Tests and code.test_invoke run in a new sandbox process in test mode and never touch the live worker
-- [ ] #4 Test runs and code.test_invoke use an outer UID of their own, so their tasks never count toward RLIMIT_NPROC of the worker
+- [ ] #3 Tests and run_command run in a new sandbox process in test mode and never touch the live worker (code.test_invoke: TASK-66.8.4)
+- [ ] #4 Test runs and run_command use an outer UID of their own, so their tasks never count toward RLIMIT_NPROC of the worker (code.test_invoke: TASK-66.8.4)
 - [ ] #5 Each file tool and run_command call passes the scope check, budget and audit of the tool executor, and shadow mode holds for it
 <!-- AC:END -->
 
@@ -70,4 +70,14 @@ Notes for later tasks:
 - The <agent>/test rows of sandbox_uids stay after an agent is deleted, as the <agent>/check rows do.
 
 Fix round after the self-review (commit after 2238d1b): TestRunner.run counts the run directly after the limit check, before any await, so parallel run_command calls of one model response keep runs_per_turn (test_parallel_commands_keep_the_run_limit). A TestRunError reaches the model and the audit row with its code (environment_missing, unavailable, sandbox_run_limit), not as tool_error (test_a_command_that_cannot_start_shows_its_code). mise run check passes: app 3396 passed and 10 skipped, integration 57 and 10, frontend 397. The root run was before this fix; the fix changes only the order of the count and the error mapping. The python -m pytest test ran only without root.
+
+Review fix round (review 66.8.3, accept with fixes; commit 5f755e3):
+
+- S1: Tool.audit_request gives the audit form of the raw arguments. ToolExecutor.execute and ToolExecutor.refuse use it for the first audit row, so a call that fails before authorize returns (tool_off, invalid_arguments, out_of_scope, protected_file, expected_hash_required, path_too_deep, a call limit) also has no raw text. The file tools record path, expected_hash, chars and sha256 (write), or the count of replacements and new_text_sha256 (edit). Path, pattern and hash are cut to 4096 characters. run_command records the command cut to 4000 characters. Tests: a denied protected write, an out-of-scope write, two protected edits, an invalid write and a deep write have no content, old_text or new_text key.
+- S2: authorize of write_file, edit_file and create_directory checks the tree with sandbox usage(tree, max_entries) and the new entries of the path, against the quota of the definition (FileToolParts.quota, the same quota_of as the worker start). Codes: workspace_entries, workspace_quota. The check counts bytes, not characters. A path has at most 64 parts (path_too_deep) in authorize for each file tool, and in writable_parts of the backend. New tool remove_path (executor tool tree.remove_path, writes, audited, shadow run): a function tool behind the same gate, on RepoFiles.remove. Layers: the read-only patterns of FileSystem (also .git, case-insensitive), the executor (protected_file, also for the tree root), the backend. Choice: a gated remove tool now, not git.restore or git.clean of TASK-66.8.4. The preamble names remove_path and the limits. Tests for each limit, for removal and for each refusal.
+- N1: AC3 and AC4 now name run_command, with code.test_invoke pointed to TASK-66.8.4.
+- N2: follow-up TASK-66.8.5 (approval rules for the tree and shell groups: definition, frontend, help, docs/api.md).
+- N6: protected_part compares in lower case. N7: CommandArgs.timeout_seconds has gt=0 and allow_inf_nan=False, so inf and NaN fail with invalid_arguments before the run counts.
+- The note above that the file tools have no tree quota check of their own is no longer true. design-code-first 9.5 and 11.4 as-built notes are updated.
+- mise run check passes: app 3426 passed and 10 skipped, integration 57 and 10, frontend 397, lint and mypy clean. No root run in this round.
 <!-- SECTION:NOTES:END -->
