@@ -1,11 +1,11 @@
 ---
 id: TASK-66.2
 title: 'Code agent kind, feature flag and agent repository'
-status: In Progress
+status: Done
 assignee:
   - '@builder-66.2'
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 12:45'
+updated_date: '2026-11-28 12:46'
 labels:
   - code-first
 dependencies:
@@ -26,14 +26,14 @@ Add the definition field `kind` (`pipeline` default, `code`) and the installatio
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 With `code_agents` off, no behaviour changes, and a test proves it
-- [ ] #2 A new code agent has the layout of design section 5.2 and one commit by `app`
-- [ ] #3 Every git command runs with no hooks, no system or user config, no fsmonitor and no file protocol; a test with a hostile hook, `.gitattributes` filter and config in the tree proves that nothing runs
-- [ ] #4 A change of the definition re-renders `core.toml` and commits it with the author `operator`
-- [ ] #5 A protected file that differs from the approved content is restored and recorded as `protected_file_restored`
-- [ ] #6 The management API docs (docs/api.md) describe the new field and flag
-- [ ] #7 `OPERATOR.md` is rendered from the definition field `operator_instructions`, committed as `operator`, and protected like `core.toml`
-- [ ] #8 The repository has only the branch `main`; the git tools refuse to create or switch branches
+- [x] #1 With `code_agents` off, no behaviour changes, and a test proves it
+- [x] #2 A new code agent has the layout of design section 5.2 and one commit by `app`
+- [x] #3 Every git command runs with no hooks, no system or user config, no fsmonitor and no file protocol; a test with a hostile hook, `.gitattributes` filter and config in the tree proves that nothing runs
+- [x] #4 A change of the definition re-renders `core.toml` and commits it with the author `operator`
+- [x] #5 A protected file that differs from the approved content is restored and recorded as `protected_file_restored`
+- [x] #6 The management API docs (docs/api.md) describe the new field and flag
+- [x] #7 `OPERATOR.md` is rendered from the definition field `operator_instructions`, committed as `operator`, and protected like `core.toml`
+- [x] #8 The repository has only the branch `main`; the git tools refuse to create or switch branches
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -96,3 +96,9 @@ Re-review fix round (commit 90c4277):
 - The hostile hook test comment names the current git steps.
 - mise run check passed: 2649 passed, 6 skipped (app); integration 51 + 10 passed; frontend 397 passed.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Added the agent kind (pipeline default, code) and the person-only installation flag code_agents (off by default; with it off nothing changes, tested). Creating a code agent makes its repository: working tree, app-owned git directory, hardened git (no hooks/config/fsmonitor/file protocol, no attributes from the tree via --attr-source), the design 5.2 layout and one app commit. core.toml and OPERATOR.md are rendered from the definition and committed as operator straight from the approved bytes (plumbing commit with update-ref old-value check); protected files that differ in bytes or mode are restored and recorded (protected_file_restored, migration 1390); the index is repaired each sync; only branch main. Verified: mise run check (2649 app, 61 integration, 397 frontend tests), the hostile hook/filter/config and attribute tests, the root ownership test in the app image, and two independent reviews (accept with fixes; fixes applied).
+<!-- SECTION:FINAL_SUMMARY:END -->
