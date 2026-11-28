@@ -994,7 +994,8 @@ tool call of an agent turn, through the current tool executor:
   keeps each row for now. TASK-66.16 adds a retention rule (an age limit
   or a row cap) for the permitted reads of origin `code`.
 - **Mode.** In shadow and test mode, a write tool runs its `authorize`
-  step and records the call. It never runs the write (section 16).
+  step and records the call. It never runs a write that leaves the
+  agent's own data (section 16).
 - **Secrets.** The sandbox gets no HA token, no API key, no link secret
   and no push secret. Its environment has only `PATH`, `HOME=/tmp`,
   `LANG`, `TZ`, the Python flags of the current sandbox, and the
@@ -1237,21 +1238,48 @@ any other pending turn, so it often costs no turn of its own.
 
 ## 16. Shadow mode
 
-`mode = "shadow"` in `core.toml` makes every write a recorded dry run:
+`mode = "shadow"` in `core.toml` makes every write a recorded dry run.
+The definition field `mode` is `live` (default) or `shadow`. Only a code
+agent can have `shadow`. The calls of the code get `ToolContext.shadow`.
 
-- **HA writes.** A write tool (for example `ha.call_service`) runs its
-  `authorize` step, so the scope and the approval rules apply. Then the
-  executor records the call as a **would-be write** with its arguments,
-  and returns a success value with `shadow: true`. HA sees nothing.
+- **Checks.** A write tool runs its `authorize` step, so the scope check
+  applies. A call that needs approval fails with `approval_required`, as in
+  live mode: for a call from code, this refusal comes before the dry-run
+  and shadow steps of the executor.
+- **HA writes.** Then the executor records the call as a **would-be
+  write** with its arguments, and returns a success value with
+  `shadow: true`. HA sees nothing.
 - **Outputs.** The app stores the shadow values with their times, in
-  the invocation records and in the comparison report. It makes no
-  shadow entities in HA, and it does not publish the values.
+  the invocation records and as would-be writes. It makes no shadow
+  entities in HA, and it does not publish the values. The link sends an
+  empty output list for a shadow agent, so the integration removes the
+  output entities of a live agent that changes to shadow. The output specs
+  stay in hagent: `output.set` and the result check need them.
 - **Reads, LLM calls and knowledge reads** run for real. LLM calls cost
-  money, under the budget.
+  money, under the budget. `llm.ask` and `llm.decide` are write tools for
+  a dry run (a test invocation skips them for their cost), but they run in
+  shadow mode.
 - **Knowledge writes and state files** run for real, in the agent's own
-  repository and stores only. The agent needs them to keep its model.
-  Shared stores with write access are read-only in shadow mode.
-- **Peer messages** are recorded and not sent.
+  repository and its own private store only. The agent needs them to keep
+  its model. Shared stores with write access are read-only in shadow mode
+  (`shadow_read_only`).
+- **Peer messages** are recorded with their text and not sent.
+- **Other write tools** are recorded and do not run. Each tool says what a
+  shadow call does (`Tool.shadow_action`: `record`, `run` or `refuse`).
+  The default is `record`, so a new write tool cannot reach HA in shadow
+  mode by mistake.
+- **A call response** of a `call` invocation goes back to the caller as in
+  live mode. The caller named the shadow agent, and the response is not a
+  write of the app.
+
+The table `code_shadow_writes` (migration 1440) holds one row for each
+target of a would-be write: the time, the invocation ID, the kind
+(`ha_write`, `output`, `peer_message`, `write`), the tool (or `result` for
+the outputs of a result), the target (service, admin command, output key,
+or peer agent ID), the entities, the arguments and the output value. Each
+recorded call also has an audit row with the status `dry_run`. If the app
+cannot record a call, the call fails with `shadow_unavailable` and does
+not run. `GET api/agents/{id}/shadow/writes` lists the rows.
 
 This reuses the dry-run path of the current tools (the `authorize` step
 of the backtest and the shadow run of rules). No new interception layer

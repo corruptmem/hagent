@@ -987,7 +987,9 @@ call and every `manage` call, also each change. It writes the row before
 the call runs. If the write fails, the call does not run. For `admin` changes, it also saves
 the previous version of the changed item. It also records each call from
 the code of a code agent, also a read, with the origin `code`
-(`docs/design-code-first.md` section 10.2).
+(`docs/design-code-first.md` section 10.2). A write of a code agent in
+shadow mode gets an audit row with the status `dry_run`, and a row of
+would-be writes (`docs/design-code-first.md` section 16).
 
 **Extension.** The tool system accepts more tool groups later, for example
 web search or notifications. Each group declares its own scope format.
