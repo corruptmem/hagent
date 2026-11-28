@@ -11,6 +11,9 @@ It:
    ``/code/src`` of the run tree to ``sys.path``;
 2. imports the entry function once. It sends ``ready``, or
    ``import_error`` with the traceback and stops;
+   With ``--invocation typed`` (``invocation = "typed"`` in ``agent.toml``)
+   it also imports ``hagent.types`` and passes the typed invocation;
+   otherwise it passes the plain JSON object;
 3. waits for ``invoke`` frames and runs one invocation at a time. It sends
    ``result`` with the JSON form of the return value, or ``error`` with
    the exception.
@@ -83,6 +86,7 @@ def _option(name):
 
 _write_fd, _read_fd = (int(x) for x in _option("--channel").split(","))
 _entry = _option("--entry")
+_typed = "--invocation" in sys.argv and _option("--invocation") == "typed"
 
 
 def _send(obj):
@@ -188,6 +192,11 @@ def main():
         function = getattr(importlib.import_module(module_name), function_name)
         if not callable(function):
             raise TypeError(_entry + " is not callable")
+        # invocation = "typed" in agent.toml: the function gets the typed
+        # hagent.Invocation. It needs the client library.
+        parse = None
+        if _typed:
+            parse = importlib.import_module("hagent.types").parse_invocation
     except BaseException as err:
         _send({{"type": "import_error", **_describe(err)}})
         return 1
@@ -203,7 +212,10 @@ def main():
         with _lock:
             _state["active"] = True
         try:
-            value = function(message.get("invocation"))
+            argument = message.get("invocation")
+            if parse is not None:
+                argument = parse(argument)
+            value = function(argument)
             if inspect.isawaitable(value):
                 value = loop.run_until_complete(value)
         except BaseException as err:

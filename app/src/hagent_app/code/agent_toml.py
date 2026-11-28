@@ -1,0 +1,451 @@
+"""The parser of ``agent.toml`` (design-code-first section 6).
+
+``agent.toml`` belongs to the agent. It declares the entry function, the
+subscriptions, the schedules, the managed outputs, the own wake schedule,
+the tools hidden from the LLM and the index excludes. This module checks
+the form of the file only. ``declarations.py`` checks it against the core
+and syncs it.
+
+Terms:
+
+- **Declared ID**: the ID of a subscription or a schedule in the file, for
+  example ``tick``. The code of the agent matches on it.
+- **Spec**: the checked JSON form that the current stores keep. A declared
+  subscription becomes a ``StateSubscriptionSpec`` or an
+  ``EventSubscriptionSpec``, a schedule a ``CronScheduleSpec`` or an
+  ``IntervalScheduleSpec``, and an output an ``OutputSpec``. These are the
+  spec models of the ``self`` tools, so one check serves both.
+
+The parser reads only the copy in the run tree. The copy follows the read
+rules of design-code-first 5.4, so a symlink or a hard link never reaches
+the parser. The parser also:
+
+- refuses a file larger than ``MAX_FILE_BYTES`` and a file that is not
+  UTF-8;
+- refuses NaN and infinite numbers, and TOML dates and times: they are not
+  JSON;
+- builds each message from the location and the error kind, never from the
+  input value (``include_input=False``).
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import math
+import tomllib
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Annotated, Any, Literal, Self
+
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    StringConstraints,
+    ValidationError,
+    model_validator,
+)
+
+from hagent_app.agents.definition import Cron
+from hagent_app.outputs.spec import OutputSpec
+from hagent_app.tools.store_tools import (
+    CronScheduleSpec,
+    Debounce,
+    EventSubscriptionSpec,
+    IntervalScheduleSpec,
+    Note,
+    StateSubscriptionSpec,
+)
+
+FILE_NAME = "agent.toml"
+MAX_FILE_BYTES = 64 * 1024
+# The most messages that one check keeps, and the most characters of each.
+MAX_MESSAGES = 20
+MAX_MESSAGE_CHARS = 300
+DEFAULT_ENTRY = "agent:handle"
+MAX_ITEMS = 1000
+MAX_OUTPUTS = 500
+MAX_LIST = 200
+
+type InvocationForm = Literal["dict", "typed"]
+
+_NAME = r"[A-Za-z_][A-Za-z0-9_]*"
+Entry = Annotated[
+    str,
+    StringConstraints(pattern=rf"^{_NAME}(\.{_NAME})*:{_NAME}$", max_length=200),
+]
+DeclaredId = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
+# An exact entity ID. A pattern such as ``sensor.room_*`` fails here: the
+# scheduler matches each entity ID exactly.
+EntityId = Annotated[
+    str, StringConstraints(pattern=r"^[a-z0-9_]+\.[a-z0-9_]+$", max_length=255)
+]
+ToolName = Annotated[
+    str, StringConstraints(pattern=r"^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$", max_length=80)
+]
+
+
+def _tree_pattern(value: str) -> str:
+    if value.startswith("/") or "\x00" in value or ".." in value.split("/"):
+        msg = "a pattern is relative to the tree and has no .. part"
+        raise ValueError(msg)
+    return value
+
+
+IndexPattern = Annotated[
+    str, StringConstraints(min_length=1, max_length=200), AfterValidator(_tree_pattern)
+]
+
+
+@dataclass(frozen=True, slots=True)
+class Message:
+    """One validation message. ``loc`` is the path in the file."""
+
+    loc: str
+    msg: str
+
+    def to_data(self) -> dict[str, str]:
+        """The JSON form of an event."""
+        return {"loc": self.loc, "msg": self.msg}
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+
+class Wake(_Strict):
+    """The own conversation schedule (C7). No section: one turn each 24 h."""
+
+    cron: Cron
+
+
+class Subscription(_Strict):
+    """One subscription: ``kind`` ``state`` (entities) or ``event``."""
+
+    id: DeclaredId
+    kind: Literal["state", "event"] = "state"
+    entities: Annotated[list[EntityId], Field(min_length=1, max_length=50)] | None = (
+        None
+    )
+    event_type: str | None = None
+    debounce_seconds: Debounce | None = None
+    include_own_writes: bool | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _no_patterns(cls, data: Any) -> Any:
+        entities = data.get("entities") if isinstance(data, dict) else None
+        if isinstance(entities, list) and any(
+            isinstance(e, str) and ("*" in e or "?" in e) for e in entities
+        ):
+            msg = "entity patterns are not supported: name each entity ID"
+            raise ValueError(msg)
+        return data
+
+    @model_validator(mode="after")
+    def _check_kind(self) -> Self:
+        if self.kind == "state":
+            if self.entities is None:
+                msg = "a state subscription needs entities"
+                raise ValueError(msg)
+            if self.event_type is not None:
+                msg = "a state subscription has no event_type"
+                raise ValueError(msg)
+        else:
+            if self.event_type is None:
+                msg = "an event subscription needs event_type"
+                raise ValueError(msg)
+            if self.entities is not None or self.include_own_writes is not None:
+                msg = "an event subscription has no entities and no include_own_writes"
+                raise ValueError(msg)
+        return self
+
+    def spec(self) -> dict[str, Any]:
+        """The spec of the scheduler (the ``self`` tool form)."""
+        model: StateSubscriptionSpec | EventSubscriptionSpec
+        if self.kind == "state":
+            model = StateSubscriptionSpec(
+                entity_ids=list(self.entities or ()),
+                debounce_seconds=self.debounce_seconds,
+                include_own_writes=bool(self.include_own_writes),
+            )
+        else:
+            model = EventSubscriptionSpec.model_validate(
+                {
+                    "event_type": self.event_type,
+                    "debounce_seconds": self.debounce_seconds,
+                }
+            )
+        return model.model_dump(exclude_none=True)
+
+
+class Schedule(_Strict):
+    """One schedule: ``cron`` or ``every_seconds``, with a note and data."""
+
+    id: DeclaredId
+    cron: Cron | None = None
+    every_seconds: int | None = None
+    note: Note | None = None
+    data: dict[str, JsonValue] | None = None
+
+    @model_validator(mode="after")
+    def _check_time(self) -> Self:
+        if (self.cron is None) == (self.every_seconds is None):
+            msg = "set exactly one of cron and every_seconds"
+            raise ValueError(msg)
+        return self
+
+    def spec(self) -> dict[str, Any]:
+        """The spec of the scheduler. The spec model checks the data size."""
+        extra: dict[str, Any] = {"note": self.note, "data": self.data}
+        model: CronScheduleSpec | IntervalScheduleSpec
+        if self.cron is not None:
+            model = CronScheduleSpec.model_validate(
+                {"type": "cron", "cron": self.cron, **extra}
+            )
+        else:
+            model = IntervalScheduleSpec.model_validate(
+                {"type": "interval", "every_seconds": self.every_seconds, **extra}
+            )
+        return model.model_dump(exclude_none=True)
+
+
+class ToolsSection(_Strict):
+    """``llm_hidden``: tools that only Python can call. It can only narrow
+    the tool set of the core."""
+
+    llm_hidden: Annotated[list[ToolName], Field(max_length=MAX_LIST)] = Field(
+        default_factory=list
+    )
+
+
+class IndexSection(_Strict):
+    """``exclude``: path patterns that the index skips (TASK-66.10)."""
+
+    exclude: Annotated[list[IndexPattern], Field(max_length=MAX_LIST)] = Field(
+        default_factory=list
+    )
+
+
+class AgentToml(_Strict):
+    """The form of ``agent.toml``.
+
+    ``invocation`` sets the argument of the entry function: ``dict`` (the
+    default) passes the plain JSON object, ``typed`` passes the typed
+    ``hagent.Invocation`` of the client library (design-code-first 9.1).
+    """
+
+    entry: Entry = DEFAULT_ENTRY
+    invocation: Literal["dict", "typed"] = "dict"
+    wake: Wake | None = None
+    subscriptions: Annotated[list[Subscription], Field(max_length=MAX_ITEMS)] = Field(
+        default_factory=list
+    )
+    schedules: Annotated[list[Schedule], Field(max_length=MAX_ITEMS)] = Field(
+        default_factory=list
+    )
+    outputs: Annotated[
+        dict[str, dict[str, JsonValue]], Field(max_length=MAX_OUTPUTS)
+    ] = Field(default_factory=dict)
+    tools: ToolsSection = ToolsSection()
+    index: IndexSection = IndexSection()
+
+    @model_validator(mode="after")
+    def _check_ids(self) -> Self:
+        for name, items in (
+            ("subscriptions", self.subscriptions),
+            ("schedules", self.schedules),
+        ):
+            ids = [i.id for i in items]
+            twice = sorted({i for i in ids if ids.count(i) > 1})
+            if twice:
+                msg = f"each id in {name} must be unique: {', '.join(twice)}"
+                raise ValueError(msg)
+        return self
+
+
+@dataclass(frozen=True, slots=True)
+class Declarations:
+    """A valid ``agent.toml`` in its checked form.
+
+    ``subscriptions`` and ``schedules`` map each declared ID to its spec,
+    ``outputs`` each key to its spec. ``sha256`` is the hash of the bytes.
+    """
+
+    sha256: str
+    entry: str
+    invocation: InvocationForm
+    wake_cron: str | None
+    subscriptions: Mapping[str, Mapping[str, Any]]
+    schedules: Mapping[str, Mapping[str, Any]]
+    outputs: Mapping[str, Mapping[str, Any]]
+    llm_hidden: tuple[str, ...]
+    index_exclude: tuple[str, ...]
+
+    def to_data(self) -> dict[str, Any]:
+        """The JSON form that the app stores as the last valid version."""
+        return {
+            "entry": self.entry,
+            "invocation": self.invocation,
+            "wake": None if self.wake_cron is None else {"cron": self.wake_cron},
+            "subscriptions": {k: dict(v) for k, v in self.subscriptions.items()},
+            "schedules": {k: dict(v) for k, v in self.schedules.items()},
+            "outputs": {k: dict(v) for k, v in self.outputs.items()},
+            "tools": {"llm_hidden": list(self.llm_hidden)},
+            "index": {"exclude": list(self.index_exclude)},
+        }
+
+    @classmethod
+    def from_data(cls, sha256: str, data: Mapping[str, Any]) -> Declarations:
+        """The stored form back. The app wrote it, so it is trusted."""
+        wake = data.get("wake")
+        return cls(
+            sha256=sha256,
+            entry=str(data.get("entry") or DEFAULT_ENTRY),
+            invocation="typed" if data.get("invocation") == "typed" else "dict",
+            wake_cron=None if not isinstance(wake, Mapping) else str(wake["cron"]),
+            subscriptions=dict(data.get("subscriptions") or {}),
+            schedules=dict(data.get("schedules") or {}),
+            outputs=dict(data.get("outputs") or {}),
+            llm_hidden=tuple((data.get("tools") or {}).get("llm_hidden") or ()),
+            index_exclude=tuple((data.get("index") or {}).get("exclude") or ()),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Invalid:
+    """A file that the parser refused. ``sha256`` is ``None`` when the app
+    did not read the bytes (a refused or missing file)."""
+
+    sha256: str | None
+    messages: tuple[Message, ...]
+
+
+def sha256(data: bytes) -> str:
+    """The SHA-256 of the file bytes."""
+    return hashlib.sha256(data).hexdigest()
+
+
+def _clip(text: str) -> str:
+    return (
+        text
+        if len(text) <= MAX_MESSAGE_CHARS
+        else text[: MAX_MESSAGE_CHARS - 3] + "..."
+    )
+
+
+def _loc(parts: tuple[str | int, ...] | list[str | int]) -> str:
+    return ".".join(str(p) for p in parts) or FILE_NAME
+
+
+def messages_of(
+    err: ValidationError, prefix: tuple[str | int, ...] = ()
+) -> list[Message]:
+    """The messages of a validation error, without the input values."""
+    return [
+        Message(_loc([*prefix, *item["loc"]]), _clip(item["msg"]))
+        for item in err.errors(
+            include_url=False, include_input=False, include_context=False
+        )
+    ][:MAX_MESSAGES]
+
+
+def _no_float(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        msg = "NaN and infinite numbers are not permitted"
+        raise ValueError(msg)
+    return value
+
+
+def _times(value: Any, path: tuple[str | int, ...]) -> list[Message]:
+    """A message for each TOML date or time below ``value``."""
+    if isinstance(value, dt.date | dt.time):
+        return [Message(_loc(path), "dates and times are not permitted; use a string")]
+    found: list[Message] = []
+    if isinstance(value, dict):
+        for key, item in value.items():
+            found += _times(item, (*path, key))
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            found += _times(item, (*path, index))
+    return found
+
+
+def parse(data: bytes) -> Declarations | Invalid:  # noqa: PLR0911 - one return for each refusal
+    """Check the bytes of ``agent.toml``. Return the declarations or the
+    messages."""
+    digest = sha256(data)
+    if len(data) > MAX_FILE_BYTES:
+        return Invalid(
+            digest,
+            (Message(FILE_NAME, f"the file is larger than {MAX_FILE_BYTES} bytes"),),
+        )
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return Invalid(digest, (Message(FILE_NAME, "the file is not UTF-8"),))
+    try:
+        raw = tomllib.loads(text, parse_float=_no_float)
+    except tomllib.TOMLDecodeError as err:
+        where = f"line {err.lineno}, column {err.colno}"
+        return Invalid(digest, (Message(FILE_NAME, _clip(f"{err.msg} ({where})")),))
+    except ValueError as err:
+        return Invalid(digest, (Message(FILE_NAME, _clip(str(err))),))
+    found = _times(raw, ())
+    if found:
+        return Invalid(digest, tuple(found[:MAX_MESSAGES]))
+    try:
+        model = AgentToml.model_validate(raw)
+    except ValidationError as err:
+        return Invalid(digest, tuple(messages_of(err)))
+    return _checked(digest, model)
+
+
+def _checked(digest: str, model: AgentToml) -> Declarations | Invalid:
+    """Map the file to the specs. Each spec model checks its part again."""
+    found: list[Message] = []
+    subscriptions: dict[str, dict[str, Any]] = {}
+    for index, sub in enumerate(model.subscriptions):
+        try:
+            subscriptions[sub.id] = sub.spec()
+        except ValidationError as err:
+            found += messages_of(err, ("subscriptions", index))
+    schedules: dict[str, dict[str, Any]] = {}
+    for index, schedule in enumerate(model.schedules):
+        try:
+            schedules[schedule.id] = schedule.spec()
+        except ValidationError as err:
+            found += messages_of(err, ("schedules", index))
+    outputs: dict[str, dict[str, Any]] = {}
+    for key, fields in model.outputs.items():
+        if "key" in fields:
+            found.append(Message(f"outputs.{key}.key", "the table name is the key"))
+            continue
+        try:
+            outputs[key] = OutputSpec.model_validate({"key": key, **fields}).to_data()
+        except ValidationError as err:
+            # The table name is the key: an error of the key or of the whole
+            # spec names the table.
+            found += [
+                Message(f"outputs.{key}", m.msg)
+                if m.loc in {"key", FILE_NAME}
+                else Message(f"outputs.{key}.{m.loc}", m.msg)
+                for m in messages_of(err)
+            ]
+    if found:
+        return Invalid(digest, tuple(found[:MAX_MESSAGES]))
+    return Declarations(
+        sha256=digest,
+        entry=model.entry,
+        invocation=model.invocation,
+        wake_cron=None if model.wake is None else model.wake.cron,
+        subscriptions=subscriptions,
+        schedules=schedules,
+        outputs=outputs,
+        llm_hidden=tuple(dict.fromkeys(model.tools.llm_hidden)),
+        index_exclude=tuple(dict.fromkeys(model.index.exclude)),
+    )

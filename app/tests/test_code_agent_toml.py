@@ -1,0 +1,216 @@
+"""Tests of the parser of agent.toml (task-66.6, design-code-first 6).
+
+The parser checks the form of the file only. ``test_code_declarations.py``
+tests the core check and the sync.
+"""
+
+from __future__ import annotations
+
+import pytest
+from hagent_app.code.agent_toml import (
+    MAX_FILE_BYTES,
+    Declarations,
+    Invalid,
+    parse,
+)
+from hagent_app.repos.render import layout_files
+
+FULL = """
+entry = "control.main:handle"
+invocation = "typed"
+
+[wake]
+cron = "0 5 * * *"
+
+[[subscriptions]]
+id = "rooms"
+kind = "state"
+entities = ["sensor.room_a_temperature", "sensor.room_b_temperature"]
+debounce_seconds = 30
+
+[[subscriptions]]
+id = "door"
+kind = "event"
+event_type = "door_opened"
+
+[[schedules]]
+id = "tick"
+every_seconds = 300
+data = { purpose = "control step" }
+
+[[schedules]]
+id = "daily"
+cron = "0 4 * * *"
+note = "daily report"
+
+[outputs.flow_target]
+platform = "sensor"
+name = "Flow target"
+unit = "°C"
+device_class = "temperature"
+
+[outputs.heating]
+platform = "binary_sensor"
+name = "Heating on"
+
+[tools]
+llm_hidden = ["ha.get_history"]
+
+[index]
+exclude = ["workspace/raw/**"]
+"""
+
+
+def valid(text: str) -> Declarations:
+    found = parse(text.encode())
+    assert isinstance(found, Declarations), found
+    return found
+
+
+def invalid(text: str | bytes) -> list[tuple[str, str]]:
+    found = parse(text if isinstance(text, bytes) else text.encode())
+    assert isinstance(found, Invalid), found
+    return [(m.loc, m.msg) for m in found.messages]
+
+
+def test_a_full_file_maps_to_the_specs_of_the_self_tools() -> None:
+    decl = valid(FULL)
+    assert decl.entry == "control.main:handle"
+    assert decl.invocation == "typed"
+    assert decl.wake_cron == "0 5 * * *"
+    assert decl.subscriptions == {
+        "rooms": {
+            "event_type": "state_changed",
+            "entity_ids": ["sensor.room_a_temperature", "sensor.room_b_temperature"],
+            "debounce_seconds": 30.0,
+            "include_own_writes": False,
+        },
+        "door": {"event_type": "door_opened"},
+    }
+    assert decl.schedules == {
+        "tick": {
+            "type": "interval",
+            "every_seconds": 300,
+            "review": False,
+            "data": {"purpose": "control step"},
+        },
+        "daily": {
+            "type": "cron",
+            "cron": "0 4 * * *",
+            "review": False,
+            "note": "daily report",
+        },
+    }
+    assert decl.outputs["flow_target"] == {
+        "key": "flow_target",
+        "name": "Flow target",
+        "platform": "sensor",
+        "unit": "°C",
+        "device_class": "temperature",
+    }
+    assert decl.outputs["heating"]["platform"] == "binary_sensor"
+    assert decl.llm_hidden == ("ha.get_history",)
+    assert decl.index_exclude == ("workspace/raw/**",)
+    # The stored form gives the same declarations back.
+    assert Declarations.from_data(decl.sha256, decl.to_data()) == decl
+
+
+def test_an_empty_file_has_the_defaults() -> None:
+    decl = valid("")
+    assert (decl.entry, decl.invocation, decl.wake_cron) == (
+        "agent:handle",
+        "dict",
+        None,
+    )
+    assert not (decl.subscriptions or decl.schedules or decl.outputs)
+
+
+def test_the_layout_of_a_new_repository_is_valid_and_typed() -> None:
+    from hagent_app.agents.definition import AgentDefinition  # noqa: PLC0415
+    from hagent_app.envs.files import EnvFiles  # noqa: PLC0415
+
+    definition = AgentDefinition.model_validate(
+        {
+            "name": "Coder",
+            "kind": "code",
+            "instructions": "x",
+            "models": {"chat": {"provider": "openai", "model": "gpt-5-mini"}},
+        }
+    )
+    files = layout_files(definition, EnvFiles(b"", b""))
+    decl = parse(files["agent.toml"])
+    assert isinstance(decl, Declarations)
+    assert decl.invocation == "typed"
+
+
+@pytest.mark.parametrize(
+    ("text", "loc", "part"),
+    [
+        ("x = nan", "agent.toml", "NaN"),
+        ("x = inf", "agent.toml", "NaN"),
+        ("[[schedules]]\nid = 'a'\nevery_seconds = 60\ndata = { t = 1979-05-27 }",
+         "schedules.0.data.t", "dates and times"),
+        ("entry = 5", "entry", "valid string"),
+        ("entry = 'not an entry'", "entry", "pattern"),
+        ("invocation = 'json'", "invocation", "'dict' or 'typed'"),
+        ("unknown = 1", "unknown", "Extra inputs"),
+        ("x = [", "agent.toml", "line 1"),
+        ("[[subscriptions]]\nid = 'r'\nentities = ['sensor.room_*']",
+         "subscriptions.0", "entity patterns are not supported"),
+        ("[[subscriptions]]\nid = 'r'", "subscriptions.0", "needs entities"),
+        ("[[subscriptions]]\nid = 'r'\nkind = 'event'", "subscriptions.0",
+         "needs event_type"),
+        ("[[subscriptions]]\nid = 'r'\nkind = 'event'\nevent_type = 'Bad Type'",
+         "subscriptions.0.event_type", "pattern"),
+        ("[[subscriptions]]\nid = 'R'\nentities = ['light.a']",
+         "subscriptions.0.id", "pattern"),
+        ("[[subscriptions]]\nid = 'r'\nentities = ['light.a']\n"
+         "debounce_seconds = 100000", "subscriptions.0.debounce_seconds", "86400"),
+        ("[[schedules]]\nid = 'a'", "schedules.0", "exactly one"),
+        ("[[schedules]]\nid = 'a'\ncron = '* * * * *'\nevery_seconds = 60",
+         "schedules.0", "exactly one"),
+        ("[[schedules]]\nid = 'a'\ncron = 'nope'", "schedules.0.cron", ""),
+        ("[[schedules]]\nid = 'a'\nevery_seconds = 0", "schedules.0.every_seconds",
+         "greater than or equal"),
+        ("[[schedules]]\nid = 'a'\nevery_seconds = 60\n[[schedules]]\nid = 'a'\n"
+         "every_seconds = 60", "agent.toml", "unique: a"),
+        ("[[schedules]]\nid = 'a'\nevery_seconds = 60\ndata = { x = '"
+         + "y" * 5000 + "' }", "schedules.0", "4000 characters"),
+        ("[outputs.x]\nplatform = 'light'\nname = 'n'", "outputs.x.platform",
+         "'sensor' or 'binary_sensor'"),
+        ("[outputs.Bad]\nplatform = 'sensor'\nname = 'n'", "outputs.Bad", "pattern"),
+        ("[outputs.x]\nkey = 'y'\nplatform = 'sensor'\nname = 'n'", "outputs.x.key",
+         "table name"),
+        ("[outputs.x]\nplatform = 'binary_sensor'\nname = 'n'\nunit = 'W'",
+         "outputs.x", "no unit"),
+        ("[tools]\nllm_hidden = ['nope']", "tools.llm_hidden.0", "pattern"),
+        ("[index]\nexclude = ['../x']", "index.exclude.0", ".. part"),
+        ("[index]\nexclude = ['/etc']", "index.exclude.0", ".. part"),
+        ("[wake]\ncron = 'x'", "wake.cron", ""),
+    ],
+)  # fmt: skip
+def test_a_bad_file_names_the_location_and_the_reason(
+    text: str, loc: str, part: str
+) -> None:
+    found = invalid(text)
+    assert any(m_loc == loc and part in msg for m_loc, msg in found), found
+
+
+def test_a_large_or_binary_file_is_refused_without_a_parse() -> None:
+    assert invalid(b"#" * (MAX_FILE_BYTES + 1)) == [
+        ("agent.toml", f"the file is larger than {MAX_FILE_BYTES} bytes")
+    ]
+    assert invalid(b"\xff\xfe") == [("agent.toml", "the file is not UTF-8")]
+
+
+def test_a_message_never_holds_the_input_value() -> None:
+    secret = "marker-5f1c9a"
+    for text in (
+        f"entry = '{secret}'",
+        f"[[subscriptions]]\nid = '{secret}'\nentities = ['light.a']",
+        f"[outputs.x]\nplatform = '{secret}'\nname = 'n'",
+        f"x = '{secret}' = 1",
+    ):
+        found = parse(text.encode())
+        assert isinstance(found, Invalid)
+        assert all(secret not in m.loc + m.msg for m in found.messages), found

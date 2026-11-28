@@ -937,7 +937,7 @@ def test_the_launch_argv_of_a_worker_and_of_a_one_off_run(tmp_path: Path) -> Non
     ]
     assert worker.index("--bind") < env
     assert "/repo/env/uv.lock" not in worker
-    assert worker[-7:] == [
+    assert worker[-9:] == [
         "/usr/local/bin/python3.14",
         "-I",
         "/tmp/.hagent/worker.py",  # noqa: S108
@@ -945,6 +945,8 @@ def test_the_launch_argv_of_a_worker_and_of_a_one_off_run(tmp_path: Path) -> Non
         "11,12",
         "--entry",
         "agent:handle",
+        "--invocation",
+        "dict",
     ]
     for name, value in WORKER_ENV.items():
         assert worker[worker.index(name) - 1 : worker.index(name) + 2] == [

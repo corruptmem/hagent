@@ -1,0 +1,698 @@
+"""Tests of the sync of agent.toml (task-66.6, design-code-first 6).
+
+The tests run the real scheduler and the real tools component against
+``FakeHA`` with the sample home (``test_scheduler.scheduler_env``), and the
+real store of managed outputs. The sync tests call ``DeclarationSync``
+with a run tree that holds only ``agent.toml``. The reload tests start real
+workers (``helpers.code``) on the same database, so a reload reads the file
+from a real run tree. No test needs a live HA instance or a provider.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import pytest
+from apscheduler.triggers.interval import IntervalTrigger
+from hagent_app.agents import Agent
+from hagent_app.code.agent_toml import Declarations
+from hagent_app.code.declarations import (
+    APPLIED,
+    INVALID,
+    SHADOWED,
+    DeclarationSync,
+    Plan,
+)
+from hagent_app.code.runtree import RunTree
+from hagent_app.outputs import OutputsComponent
+from hagent_app.scheduler import store as sched_store
+from hagent_app.storage import Database
+from helpers.code import Rig, make_rig
+from helpers.fake_ha import FakeHA
+from helpers.home import populate
+from helpers.wait import wait_until
+from test_scheduler import Env, scheduler_env
+
+SCOPE = {"level": "read", "scope": {"entities": ["sensor.lounge_temp"]}}
+FIRST = """
+entry = "agent:handle"
+
+[[subscriptions]]
+id = "rooms"
+entities = ["sensor.lounge_temp"]
+debounce_seconds = 0
+
+[[schedules]]
+id = "tick"
+every_seconds = 300
+data = { purpose = "control step" }
+
+[[schedules]]
+id = "daily"
+cron = "0 4 * * *"
+
+[outputs.flow_target]
+platform = "sensor"
+name = "Flow target"
+unit = "°C"
+device_class = "temperature"
+"""
+SECOND = """
+entry = "agent:handle"
+
+[[subscriptions]]
+id = "rooms"
+entities = ["sensor.lounge_temp"]
+debounce_seconds = 10
+
+[[schedules]]
+id = "tick"
+every_seconds = 300
+data = { purpose = "control step" }
+
+[[schedules]]
+id = "hourly"
+cron = "0 * * * *"
+
+[outputs.flow_target]
+platform = "sensor"
+name = "Flow target value"
+unit = "°C"
+device_class = "temperature"
+
+[outputs.heating]
+platform = "binary_sensor"
+name = "Heating on"
+"""
+
+
+@dataclass
+class Sync:
+    env: Env
+    outputs: OutputsComponent
+    sync: DeclarationSync
+    base: Path
+    count: int = 0
+
+    @property
+    def db(self) -> Database:
+        return self.env.ctx.db
+
+    async def agent(self, **changes: Any) -> Agent:
+        changes.setdefault("tools__ha", SCOPE)
+        changes.setdefault("scheduling__debounce_seconds", 0)
+        return await self.env.agent(kind="code", **changes)
+
+    def run_tree(
+        self, text: str | None, refused: tuple[tuple[str, str], ...] = ()
+    ) -> RunTree:
+        self.count += 1
+        folder = self.base / f"r-{self.count}"
+        (folder / "code").mkdir(parents=True)
+        if text is not None:
+            (folder / "code" / "agent.toml").write_text(text)
+        return RunTree(folder.name, folder, "c0ffee", False, 1, refused)
+
+    async def prepare(self, agent: Agent, text: str | None) -> tuple[Plan, RunTree]:
+        current = await self.env.agents.get(agent.id)
+        tree = self.run_tree(text)
+        plan = await self.sync.prepare(current, tree)
+        await self.sync.record(current, plan, tree)
+        return plan, tree
+
+    async def apply(self, agent: Agent, text: str) -> list[str]:
+        plan, tree = await self.prepare(agent, text)
+        assert plan.declarations is not None, plan.invalid
+        current = await self.env.agents.get(agent.id)
+        return await self.sync.apply(current, plan.declarations, tree)
+
+    async def items(
+        self, agent: Agent
+    ) -> dict[tuple[str, str | None], sched_store.Item]:
+        items = await self.db.run(
+            lambda c: sched_store.list_items(c, agent_id=agent.id)
+        )
+        return {(i.kind, i.declared_id): i for i in items}
+
+    async def output_specs(self, agent: Agent) -> dict[str, dict[str, Any]]:
+        return {k: r.spec for k, r in (await self.outputs.specs(agent.id)).items()}
+
+    async def events(
+        self, agent: Agent, kind: str | None = None
+    ) -> list[dict[str, Any]]:
+        def select(conn: Any) -> list[dict[str, Any]]:
+            rows = conn.execute(
+                "SELECT kind, path, detail FROM code_repo_events WHERE agent_id = ? "
+                "ORDER BY id",
+                (agent.id,),
+            ).fetchall()
+            return [
+                {"kind": r[0], "path": r[1], "detail": json.loads(r[2])} for r in rows
+            ]
+
+        found = await self.db.run(select)
+        return [e for e in found if kind is None or e["kind"] == kind]
+
+
+def _sync(env: Env, outputs: OutputsComponent) -> DeclarationSync:
+    def tool_names(agent: Agent) -> frozenset[str]:
+        return frozenset(
+            t.name for t in env.tools.executor().tools_for(agent.definition)
+        )
+
+    return DeclarationSync(
+        env.ctx.db,
+        scheduler=lambda: env.scheduler,
+        outputs=lambda: outputs,
+        tool_names=tool_names,
+    )
+
+
+@pytest.fixture
+def home(fake_ha: FakeHA) -> FakeHA:
+    populate(fake_ha)
+    return fake_ha
+
+
+@pytest.fixture
+async def s(home: FakeHA, tmp_path: Path) -> AsyncIterator[Sync]:
+    (tmp_path / "env").mkdir()
+    async with scheduler_env(home, tmp_path / "env") as env:
+        env.agents._code_agents = lambda: True
+        outputs = OutputsComponent()
+        outputs.bind(env.ctx.db)
+        env.scheduler.state_store.outputs = outputs
+        yield Sync(env, outputs, _sync(env, outputs), tmp_path / "runs")
+
+
+# ------------------------------------------------------------ AC 2: the sync
+
+
+async def test_a_valid_change_creates_changes_and_deletes_exactly_the_differences(
+    s: Sync,
+) -> None:
+    agent = await s.agent()
+    lines = await s.apply(agent, FIRST)
+    assert lines == [
+        "- subscription added: rooms (state_changed sensor.lounge_temp)",
+        "- schedule added: tick (every 300 s)",
+        "- schedule added: daily (cron 0 4 * * *)",
+        "- output added: flow_target (sensor 'Flow target')",
+    ]
+    first = await s.items(agent)
+    assert set(first) == {
+        ("subscription", "rooms"),
+        ("schedule", "tick"),
+        ("schedule", "daily"),
+    }
+    assert first["schedule", "tick"].spec == {
+        "type": "interval",
+        "every_seconds": 300,
+        "review": False,
+        "data": {"purpose": "control step"},
+    }
+    assert set(await s.output_specs(agent)) == {"flow_target"}
+
+    lines = await s.apply(agent, SECOND)
+    assert lines == [
+        "- schedule removed: daily",
+        "- subscription changed: rooms (state_changed sensor.lounge_temp)",
+        "- output changed: flow_target (sensor 'Flow target value')",
+        "- schedule added: hourly (cron 0 * * * *)",
+        "- output added: heating (binary_sensor 'Heating on')",
+    ]
+    second = await s.items(agent)
+    assert set(second) == {
+        ("subscription", "rooms"),
+        ("schedule", "tick"),
+        ("schedule", "hourly"),
+    }
+    # An unchanged item keeps its row; a changed item keeps its ID.
+    assert second["schedule", "tick"] == first["schedule", "tick"]
+    assert second["subscription", "rooms"].id == first["subscription", "rooms"].id
+    assert second["subscription", "rooms"].spec["debounce_seconds"] == 10.0
+    outputs = await s.output_specs(agent)
+    assert outputs["flow_target"]["name"] == "Flow target value"
+    assert outputs["heating"]["platform"] == "binary_sensor"
+
+    applied = await s.events(agent, APPLIED)
+    assert [e["detail"]["changes"] for e in applied] == [
+        [
+            "- subscription added: rooms (state_changed sensor.lounge_temp)",
+            "- schedule added: tick (every 300 s)",
+            "- schedule added: daily (cron 0 4 * * *)",
+            "- output added: flow_target (sensor 'Flow target')",
+        ],
+        lines,
+    ]
+    assert applied[-1]["path"] == "agent.toml"
+    assert applied[-1]["detail"]["commit"] == "c0ffee"
+    last = await s.sync.last_valid(agent.id)
+    assert last is not None
+    assert set(last.schedules) == {"tick", "hourly"}
+
+
+async def test_a_reload_with_no_change_writes_nothing(s: Sync) -> None:
+    agent = await s.agent()
+    await s.apply(agent, FIRST)
+    items = await s.items(agent)
+    outputs = await s.outputs.specs(agent.id)
+    events = await s.events(agent)
+    assert await s.apply(agent, FIRST) == []
+    assert await s.items(agent) == items
+    assert await s.outputs.specs(agent.id) == outputs
+    assert await s.events(agent) == events
+
+
+async def test_a_declared_schedule_and_subscription_reach_the_code_by_their_ids(
+    s: Sync, home: FakeHA
+) -> None:
+    agent = await s.agent()
+    await s.apply(agent, FIRST)
+    items = await s.items(agent)
+    tick = items["schedule", "tick"]
+    job = s.env.job(f"item:{tick.id}")
+    assert isinstance(job.trigger, IntervalTrigger)
+    assert job.trigger.interval.total_seconds() == 300
+    await s.env.scheduler.fire(f"item:{tick.id}")
+    request = s.env.router.of("schedule")[0]
+    schedule = request.data["schedule"]
+    assert (schedule["id"], schedule["item_id"]) == ("tick", tick.id)
+    assert schedule["type"] == "interval"
+    assert schedule["every_seconds"] == 300
+    assert request.data["data"] == {"purpose": "control step"}
+
+    await home.set_state("sensor.lounge_temp", "19.5")
+    await wait_until(lambda: len(s.env.router.of("event")) == 1, 4.0)
+    event = s.env.router.of("event")[0]
+    rooms = items["subscription", "rooms"]
+    assert event.data["subscription"] == {
+        "id": "rooms",
+        "item_id": rooms.id,
+        "event_type": "state_changed",
+    }
+    assert event.data["changes"][0]["entity_id"] == "sensor.lounge_temp"
+
+
+async def test_an_item_that_the_file_does_not_declare_is_removed(s: Sync) -> None:
+    agent = await s.agent()
+    await s.env.scheduler.create_item(
+        agent.id, "schedule", {"type": "cron", "cron": "0 3 * * *"}
+    )
+    lines = await s.apply(agent, "")
+    assert len(lines) == 1
+    assert lines[0].startswith("- schedule removed: ")
+    assert await s.items(agent) == {}
+
+
+# ------------------------------------------------------------ AC 3: invalid
+
+
+async def test_an_invalid_file_changes_nothing_and_keeps_the_last_valid_version(
+    s: Sync,
+) -> None:
+    agent = await s.agent()
+    await s.apply(agent, FIRST)
+    items = await s.items(agent)
+    outputs = await s.outputs.specs(agent.id)
+    last = await s.sync.last_valid(agent.id)
+    bad = FIRST.replace('entry = "agent:handle"', 'entry = "other:run"\nextra = 1')
+    plan, _ = await s.prepare(agent, bad)
+    assert plan.declarations is None
+    assert plan.invalid is not None
+    # The worker starts with the entry function of the last valid version.
+    assert (plan.entry, plan.invocation) == ("agent:handle", "dict")
+    assert await s.items(agent) == items
+    assert await s.outputs.specs(agent.id) == outputs
+    assert await s.sync.last_valid(agent.id) == last
+    found = await s.events(agent, INVALID)
+    assert len(found) == 1
+    detail = found[0]["detail"]
+    assert detail["errors"] == [
+        {"loc": "extra", "msg": "Extra inputs are not permitted"}
+    ]
+    assert detail["fingerprint"] == "agent_toml:invalid"
+    assert detail["kept_sha256"] == last.sha256 if last else False
+    assert detail["sha256"] is not None
+    # The same file again records no second event; a new file does.
+    await s.prepare(agent, bad)
+    assert len(await s.events(agent, INVALID)) == 1
+    await s.prepare(agent, bad + "\nmore = 2\n")
+    assert len(await s.events(agent, INVALID)) == 2
+
+
+async def test_a_refused_or_missing_file_is_invalid_and_names_the_reason_only(
+    s: Sync,
+) -> None:
+    agent = await s.agent()
+    await s.apply(agent, FIRST)
+    items = await s.items(agent)
+    tree = s.run_tree("entry = 'leak:handle'", refused=(("agent.toml", "symlink"),))
+    plan = await s.sync.prepare(agent, tree)
+    assert plan.invalid is not None
+    assert [m.msg for m in plan.invalid.messages] == [
+        "the app refused to read the file (symlink)"
+    ]
+    plan, _ = await s.prepare(agent, None)
+    assert plan.invalid is not None
+    assert [m.msg for m in plan.invalid.messages] == ["the file is missing"]
+    # Neither is an empty file: nothing is deleted.
+    assert await s.items(agent) == items
+
+
+# ------------------------------------------------------------ AC 4: limits
+
+
+async def _refused(s: Sync, agent: Agent, text: str) -> list[tuple[str, str]]:
+    plan, _ = await s.prepare(agent, text)
+    assert plan.declarations is None
+    assert plan.invalid is not None
+    assert await s.items(agent) == {}
+    assert await s.output_specs(agent) == {}
+    return [(m.loc, m.msg) for m in plan.invalid.messages]
+
+
+@pytest.mark.parametrize(
+    ("changes", "text", "loc", "part"),
+    [
+        ({"scheduling__max_schedules": 2},
+         "[[schedules]]\nid='a'\nevery_seconds=600\n[[schedules]]\nid='b'\n"
+         "every_seconds=600\n[[subscriptions]]\nid='c'\n"
+         "entities=['sensor.lounge_temp']",
+         "subscriptions", "at most 2 (scheduling.max_schedules)"),
+        ({"scheduling__min_interval_seconds": 120},
+         "[[schedules]]\nid='a'\nevery_seconds=60", "schedules.a", "min_interval"),
+        ({"scheduling__min_interval_seconds": 120},
+         "[[schedules]]\nid='a'\ncron='* * * * *'", "schedules.a", "min_interval"),
+        ({}, "[[subscriptions]]\nid='hall'\nentities=['light.hall']",
+         "subscriptions.hall", "out_of_scope"),
+        ({}, "[[subscriptions]]\nid='e'\nkind='event'\nevent_type='door_opened'",
+         "subscriptions.e", "event_not_permitted"),
+        ({"tools__ha": {"level": "admin"}},
+         "[[subscriptions]]\nid='e'\nkind='event'\nevent_type='call_service'",
+         "subscriptions.e", "event_not_permitted"),
+        ({"guardrails__max_outputs": 1},
+         "[outputs.a]\nplatform='sensor'\nname='A'\n"
+         "[outputs.b]\nplatform='sensor'\nname='B'",
+         "outputs", "at most 1 (guardrails.max_outputs)"),
+        ({"guardrails__output_keys": ["flow_*"]},
+         "[outputs.other]\nplatform='sensor'\nname='A'",
+         "outputs.other", "guardrails.output_keys"),
+        ({"guardrails__output_platforms": ["sensor"]},
+         "[outputs.flow]\nplatform='binary_sensor'\nname='A'",
+         "outputs.flow", "guardrails.output_platforms"),
+        ({}, "[wake]\ncron='*/2 * * * *'", "wake.cron", "minimum is 300 seconds"),
+        ({}, "[tools]\nllm_hidden=['ha.nothing']", "tools.llm_hidden",
+         "not a tool of the core: ha.nothing"),
+    ],
+)  # fmt: skip
+async def test_a_declaration_past_a_core_limit_is_refused(
+    s: Sync, changes: dict[str, Any], text: str, loc: str, part: str
+) -> None:
+    agent = await s.agent(**changes)
+    found = await _refused(s, agent, text)
+    assert any(m_loc == loc and part in msg for m_loc, msg in found), found
+    assert len(await s.events(agent, INVALID)) == 1
+
+
+async def test_the_platform_of_an_output_stays_fixed(s: Sync) -> None:
+    agent = await s.agent()
+    await s.apply(agent, "[outputs.flow]\nplatform='sensor'\nname='A'")
+    plan, _ = await s.prepare(
+        agent, "[outputs.flow]\nplatform='binary_sensor'\nname='A'"
+    )
+    assert plan.invalid is not None
+    assert [m.loc for m in plan.invalid.messages] == ["outputs.flow.platform"]
+    assert (await s.output_specs(agent))["flow"]["platform"] == "sensor"
+
+
+async def test_a_hidden_tool_inside_the_core_and_the_wake_schedule_are_kept(
+    s: Sync,
+) -> None:
+    agent = await s.agent()
+    await s.apply(
+        agent,
+        "[wake]\ncron='0 5 * * *'\n[tools]\nllm_hidden=['ha.get_history']\n"
+        "[index]\nexclude=['workspace/raw/**']",
+    )
+    last = await s.sync.last_valid(agent.id)
+    assert last is not None
+    assert last.wake_cron == "0 5 * * *"
+    assert last.llm_hidden == ("ha.get_history",)
+    assert last.index_exclude == ("workspace/raw/**",)
+    # The sync schedules no wake job and submits nothing: TASK-66.8 runs
+    # the conversation.
+    assert s.env.router.requests == []
+    assert await s.items(agent) == {}
+
+
+async def test_the_self_tools_still_refuse_an_interval_schedule(s: Sync) -> None:
+    agent = await s.env.agent(tools__self=True)
+    result = await s.env.call(
+        agent,
+        "self.create",
+        {"kind": "schedule", "spec": {"type": "interval", "every_seconds": 600}},
+    )
+    assert not result.ok
+    assert result.error_code == "invalid_spec"
+
+
+async def test_the_outputs_allowlist_also_holds_for_the_self_tools(s: Sync) -> None:
+    agent = await s.env.agent(
+        tools__self=True,
+        guardrails__output_keys=["flow_*"],
+        guardrails__output_platforms=["sensor"],
+    )
+    spec = {"key": "other", "name": "Other", "platform": "sensor"}
+    result = await s.env.call(agent, "self.create", {"kind": "output", "spec": spec})
+    assert not result.ok
+    assert result.error_code == "not_allowed"
+    spec = {"key": "flow_a", "name": "A", "platform": "binary_sensor"}
+    result = await s.env.call(agent, "self.create", {"kind": "output", "spec": spec})
+    assert result.error_code == "not_allowed"
+    spec = {"key": "flow_a", "name": "A", "platform": "sensor"}
+    result = await s.env.call(agent, "self.create", {"kind": "output", "spec": spec})
+    assert result.ok, result.error
+
+
+# ------------------------------------------------------------ reloads
+
+
+@dataclass
+class Both:
+    s: Sync
+    rig: Rig
+
+
+@pytest.fixture
+async def b(s: Sync, tmp_path: Path) -> AsyncIterator[Both]:
+    (tmp_path / "rig").mkdir()
+    rig = await make_rig(
+        tmp_path / "rig", db=s.db, client=True, declarations=lambda: s.sync
+    )
+    try:
+        yield Both(s, rig)
+    finally:
+        await rig.close()
+
+
+async def _code_agent(b: Both) -> Agent:
+    return await b.rig.add_agent(
+        tools={"ha": SCOPE}, scheduling={"debounce_seconds": 0}
+    )
+
+
+def _schedule_request(item: sched_store.Item) -> dict[str, Any]:
+    return {
+        "schedule": {
+            "id": item.declared_id,
+            "item_id": item.id,
+            "type": "interval",
+            "due_at": "2026-11-28T00:00:00+00:00",
+            "missed_count": 1,
+            "every_seconds": 300,
+        },
+        "data": {"purpose": "control step"},
+    }
+
+
+async def test_a_reload_applies_the_file_and_the_typed_entry_function(b: Both) -> None:
+    agent = await _code_agent(b)
+    b.rig.write(
+        agent,
+        "src/control/main.py",
+        "from hagent import Invocation\n"
+        "def run(inv: Invocation):\n"
+        "    return {'log': [type(inv).__name__, inv.schedule.id,"
+        " inv.schedule_data]}\n",
+    )
+    b.rig.write(
+        agent,
+        "agent.toml",
+        'entry = "control.main:run"\ninvocation = "typed"\n'
+        + FIRST.replace('entry = "agent:handle"', ""),
+    )
+    assert await b.rig.runtime.reload(agent.id, "test", start_if_idle=True) == (
+        "reloaded"
+    )
+    items = await b.s.items(agent)
+    assert set(items) == {
+        ("subscription", "rooms"),
+        ("schedule", "tick"),
+        ("schedule", "daily"),
+    }
+    outcome = await b.rig.invoke(
+        agent, source="schedule", data=_schedule_request(items["schedule", "tick"])
+    )
+    assert outcome.ok, outcome.record
+    assert outcome.record.log == [
+        "ScheduleInvocation",
+        "tick",
+        {"purpose": "control step"},
+    ]
+
+
+async def test_a_failed_import_keeps_the_old_declarations(b: Both) -> None:
+    agent = await _code_agent(b)
+    b.rig.handler(agent, "def handle(inv):\n    return {'log': 'old'}\n")
+    b.rig.write(agent, "agent.toml", FIRST)
+    assert await b.rig.runtime.reload(agent.id, "test", start_if_idle=True) == (
+        "reloaded"
+    )
+    items = await b.s.items(agent)
+    b.rig.handler(agent, "import missing_module\n")
+    b.rig.write(agent, "agent.toml", SECOND)
+    assert await b.rig.runtime.reload(agent.id, "test") == "failed"
+    assert await b.s.items(agent) == items
+    assert (await b.rig.invoke(agent, "b")).record.log == "old"
+
+
+async def test_an_invalid_file_starts_the_worker_with_the_last_valid_entry(
+    b: Both,
+) -> None:
+    agent = await _code_agent(b)
+    b.rig.handler(
+        agent,
+        "def handle(inv):\n    return {'log': 'one'}\n"
+        "def other(inv):\n    return {'log': 'two'}\n",
+    )
+    b.rig.write(agent, "agent.toml", 'entry = "agent:handle"\n')
+    assert (await b.rig.invoke(agent, "a")).record.log == "one"
+    b.rig.write(agent, "agent.toml", 'entry = "agent:other"\nwrong = true\n')
+    assert await b.rig.runtime.reload(agent.id, "test") == "reloaded"
+    assert (await b.rig.invoke(agent, "b")).record.log == "one"
+    b.rig.write(agent, "agent.toml", 'entry = "agent:other"\n')
+    assert await b.rig.runtime.reload(agent.id, "test") == "reloaded"
+    assert (await b.rig.invoke(agent, "c")).record.log == "two"
+
+
+async def test_a_tree_that_shadows_the_client_library_gets_a_warning(b: Both) -> None:
+    agent = await _code_agent(b)
+    b.rig.handler(agent, "def handle(inv):\n    return None\n")
+    # The dict form: the typed form would import hagent.types of the tree.
+    b.rig.write(agent, "agent.toml", 'entry = "agent:handle"\n')
+    b.rig.write(agent, "src/hagent/__init__.py", "")
+    assert (await b.rig.invoke(agent)).ok
+    found = await b.s.events(agent, SHADOWED)
+    assert [e["detail"]["paths"] for e in found] == [["src/hagent/"]]
+    # The next reload with the same tree records no second event.
+    assert await b.rig.runtime.reload(agent.id, "test") == "reloaded"
+    assert len(await b.s.events(agent, SHADOWED)) == 1
+
+
+# ------------------------------------------------------------ AC 5: links
+
+
+async def _all_rows(db: Database) -> str:
+    def dump(conn: Any) -> str:
+        tables = [
+            r[0]
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        ]
+        rows = {}
+        for table in tables:
+            sql = f'SELECT * FROM "{table}"'  # noqa: S608 - names from sqlite_master
+            rows[table] = [list(r) for r in conn.execute(sql)]
+        return json.dumps(rows, default=str)
+
+    return await db.run(dump)
+
+
+@pytest.mark.parametrize("link", ["symlink", "hard_link"])
+async def test_a_linked_agent_toml_is_never_read(
+    b: Both, tmp_path: Path, link: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The file outside the tree is valid TOML with a unique marker. The app
+    must not apply it, and no event, table or log line may hold the marker."""
+    caplog.set_level(logging.DEBUG)
+    marker = "markerc4d2e1"
+    outside = tmp_path / "outside.toml"
+    outside.write_text(
+        f'entry = "{marker}:handle"\nwrong = "{marker}"\n'
+        f'[[schedules]]\nid = "{marker}"\nevery_seconds = 600\n'
+    )
+    agent = await _code_agent(b)
+    b.rig.handler(agent, "def handle(inv):\n    return {'log': 'ok'}\n")
+    b.rig.write(agent, "agent.toml", 'entry = "agent:handle"\n')
+    assert (await b.rig.invoke(agent, "a")).ok
+    target = b.rig.tree(agent) / "agent.toml"
+    target.unlink()
+    if link == "symlink":
+        target.symlink_to(outside)
+    else:
+        os.link(outside, target)
+    assert await b.rig.runtime.reload(agent.id, "test") == "reloaded"
+    assert (await b.rig.invoke(agent, "b")).record.log == "ok"
+    found = await b.s.events(agent, INVALID)
+    assert [e["detail"]["errors"] for e in found] == [
+        [{"loc": "agent.toml", "msg": f"the app refused to read the file ({link})"}]
+    ]
+    assert await b.s.items(agent) == {}
+    assert marker not in await _all_rows(b.s.db)
+    assert marker not in caplog.text
+    worker = b.rig.runtime.worker(agent.id)
+    assert worker is not None
+    assert not (worker.config.run_tree.code / "agent.toml").exists()
+
+
+# ------------------------------------------------------------ AC 1: flag off
+
+
+async def test_with_code_agents_off_the_app_reads_and_syncs_nothing(
+    b: Both, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = await _code_agent(b)
+    b.rig.write(agent, "agent.toml", FIRST)
+    calls: list[str] = []
+
+    async def spy(*args: Any) -> Any:
+        calls.append("prepare")
+        raise AssertionError
+
+    monkeypatch.setattr(b.s.sync, "prepare", spy)
+    b.rig.flag[0] = False
+    outcome = await b.rig.invoke(agent)
+    assert not outcome.ok
+    assert outcome.record.limit_name == "code_agents_off"
+    assert await b.rig.runtime.reload(agent.id, "test", start_if_idle=True) == (
+        "stopped"
+    )
+    assert calls == []
+    assert await b.s.items(agent) == {}
+    assert await b.s.output_specs(agent) == {}
+    assert await b.s.events(agent) == []
+    assert await b.s.sync.last_valid(agent.id) is None
+
+
+def test_the_stored_form_holds_only_checked_values() -> None:
+    decl = Declarations.from_data(
+        "x", {"entry": "agent:handle", "invocation": "typed", "schedules": {}}
+    )
+    assert decl.invocation == "typed"
+    assert decl.to_data()["wake"] is None

@@ -1,0 +1,572 @@
+"""The sync of ``agent.toml`` (design-code-first section 6).
+
+At each reload point the code runtime makes a new run tree. Then it:
+
+1. reads ``agent.toml`` from the run tree (``prepare``). The copy of the
+   run tree follows the read rules of design-code-first 5.4. A file that
+   the copy refused, or a missing file, is not valid: the event names the
+   reason only.
+2. checks the form (``agent_toml.parse``) and then the core: the scope
+   check of each subscription (the check of the ``self`` tools), the
+   scheduling limits (count, minimum interval), the outputs limit and the
+   outputs allowlist, the fixed platform of an output, the minimum wake
+   interval, and the tool names of ``[tools].llm_hidden``.
+3. starts the worker with the entry function of the valid file. When the
+   file is not valid, it uses the entry function of the last valid version.
+4. after the worker is ready, applies the difference (``apply``): it
+   deletes, then changes, then creates the subscriptions, schedules and
+   managed outputs that differ. The diff is against the current stores, so
+   a reload with no change writes nothing.
+
+Terms:
+
+- **Last valid version**: the checked form of the last ``agent.toml`` that
+  the app applied (table ``code_declarations``).
+- **Change lines**: one line for each change, in the form of the update
+  entries of the history (``docs/design.md`` section 13.1).
+
+The repository events:
+
+- ``agent_toml_applied``: a new valid version is in force. ``changes``
+  holds the change lines.
+- ``agent_toml_invalid``: the file is not valid. ``errors`` holds the
+  validation messages. The last valid version stays in force. The app
+  records one event for each new file hash.
+- ``agent_toml_apply_failed``: a store refused a change after the check
+  (for example a parallel change). ``changes`` holds the changes before
+  the failure. The next reload point tries again.
+- ``library_shadowed``: the run tree holds a top-level ``hagent`` package
+  or module. It shadows the client library inside the worker.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import sqlite3
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime, tzinfo
+from typing import TYPE_CHECKING, Any, Protocol
+
+from hagent_app.agents.definition import MIN_WAKE_UP_INTERVAL
+from hagent_app.code import records
+from hagent_app.code.agent_toml import (
+    DEFAULT_ENTRY,
+    FILE_NAME,
+    MAX_FILE_BYTES,
+    MAX_MESSAGES,
+    Declarations,
+    Invalid,
+    InvocationForm,
+    Message,
+    parse,
+)
+from hagent_app.scheduler.cron import cron_trigger, min_gap_seconds
+from hagent_app.tools.base import ToolContext
+from hagent_app.tools.scope import ScopeDeniedError
+from hagent_app.tools.store_tools import SPEC_CHECKS
+from hagent_app.tools.stores import StoreError
+
+if TYPE_CHECKING:
+    from hagent_app.agents.models import Agent
+    from hagent_app.code.runtree import RunTree
+    from hagent_app.outputs.store import OutputRow
+    from hagent_app.scheduler.store import Item
+    from hagent_app.storage import Database
+    from hagent_app.tools.base import ToolEnv
+
+_LOG = logging.getLogger(__name__)
+
+APPLIED = "agent_toml_applied"
+INVALID = "agent_toml_invalid"
+APPLY_FAILED = "agent_toml_apply_failed"
+SHADOWED = "library_shadowed"
+FINGERPRINT = "agent_toml:invalid"
+# A failed scope read is no verdict on the file: the check waits.
+_NOT_READY = frozenset({"registry_unavailable", "states_unavailable"})
+
+
+class Scheduler(Protocol):
+    """The parts of ``SchedulerComponent`` that the sync uses."""
+
+    def tool_env(self) -> ToolEnv | None: ...
+
+    def check_schedule(self, agent: Agent, spec: Mapping[str, Any]) -> None: ...
+
+    async def agent_items(self, agent_id: str) -> list[Item]: ...
+
+    async def create_item(
+        self,
+        agent_id: str,
+        kind: str,
+        spec: Mapping[str, Any],
+        *,
+        declared_id: str | None = None,
+    ) -> dict[str, Any]: ...
+
+    async def update_item(
+        self, agent_id: str, kind: str, item_id: str, spec: Mapping[str, Any]
+    ) -> dict[str, Any]: ...
+
+    async def set_item_enabled(
+        self, agent_id: str, kind: str, item_id: str, enabled: bool
+    ) -> None: ...
+
+    async def delete_item(self, agent_id: str, kind: str, item_id: str) -> None: ...
+
+
+class Outputs(Protocol):
+    """The parts of ``OutputsComponent`` that the sync uses."""
+
+    async def specs(self, agent_id: str) -> dict[str, OutputRow]: ...
+
+    async def create(
+        self, agent_id: str, kind: Any, spec: Mapping[str, Any]
+    ) -> dict[str, Any]: ...
+
+    async def update(
+        self, agent_id: str, kind: Any, item_id: str, spec: Mapping[str, Any]
+    ) -> dict[str, Any]: ...
+
+    async def delete(self, agent_id: str, kind: Any, item_id: str) -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class Plan:
+    """The outcome of ``prepare`` for one reload.
+
+    ``entry`` and ``invocation`` start the worker. ``declarations`` is the
+    checked new version to apply after the worker is ready, or ``None``.
+    ``invalid`` holds the messages of a file that is not valid. ``waiting``
+    is True when the core check could not run yet (the HA registry is not
+    loaded): the last valid version stays, and no event is recorded.
+    """
+
+    entry: str
+    invocation: InvocationForm
+    declarations: Declarations | None = None
+    invalid: Invalid | None = None
+    waiting: bool = False
+    shadowed: tuple[str, ...] = ()
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def _msg(loc: str, text: str) -> Message:
+    return Message(loc, text[:300])
+
+
+def get_last_valid(conn: sqlite3.Connection, agent_id: str) -> Declarations | None:
+    """The last valid version of an agent, or ``None``."""
+    row = conn.execute(
+        "SELECT sha256, data FROM code_declarations WHERE agent_id = ?", (agent_id,)
+    ).fetchone()
+    return None if row is None else Declarations.from_data(row[0], json.loads(row[1]))
+
+
+def _put_last_valid(
+    conn: sqlite3.Connection, agent_id: str, decl: Declarations
+) -> None:
+    conn.execute(
+        "INSERT INTO code_declarations (agent_id, sha256, data, applied_at) "
+        "VALUES (?, ?, ?, ?) ON CONFLICT (agent_id) DO UPDATE SET "
+        "sha256 = excluded.sha256, data = excluded.data, "
+        "applied_at = excluded.applied_at",
+        (agent_id, decl.sha256, json.dumps(decl.to_data(), sort_keys=True), _now()),
+    )
+
+
+def _last_event(
+    conn: sqlite3.Connection, agent_id: str, kinds: tuple[str, ...]
+) -> tuple[str, dict[str, Any]] | None:
+    marks = ", ".join("?" for _ in kinds)
+    row = conn.execute(
+        f"SELECT kind, detail FROM code_repo_events WHERE agent_id = ? "  # noqa: S608
+        f"AND kind IN ({marks}) ORDER BY id DESC LIMIT 1",
+        (agent_id, *kinds),
+    ).fetchone()
+    return None if row is None else (row[0], json.loads(row[1]))
+
+
+def _read(run_tree: RunTree) -> bytes | Invalid:
+    """The bytes of ``agent.toml`` in the run tree, or why there are none."""
+    for name, reason in run_tree.refused:
+        if name == FILE_NAME:
+            text = f"the app refused to read the file ({reason})"
+            return Invalid(None, (Message(FILE_NAME, text),))
+    path = run_tree.code / FILE_NAME
+    try:
+        # The run tree belongs to the app: the copy wrote this file.
+        with path.open("rb") as handle:
+            data: bytes = handle.read(MAX_FILE_BYTES + 1)
+            return data
+    except FileNotFoundError:
+        return Invalid(None, (Message(FILE_NAME, "the file is missing"),))
+
+
+def shadowed_library(run_tree: RunTree) -> tuple[str, ...]:
+    """The paths of the run tree that shadow the client library ``hagent``.
+
+    The worker puts ``/code/src`` first on ``sys.path``, so ``import hagent``
+    then loads the file of the tree (TASK-66.5 review N3).
+    """
+    src = run_tree.code / "src"
+    found = []
+    if (src / "hagent").is_dir():
+        found.append("src/hagent/")
+    found += [f"src/{p.name}" for p in sorted(src.glob("hagent.*")) if p.is_file()]
+    return tuple(found)
+
+
+def _describe(kind: str, spec: Mapping[str, Any]) -> str:
+    if kind == "subscription":
+        entities = ", ".join(spec.get("entity_ids") or ())
+        return f"{spec.get('event_type', 'state_changed')} {entities}".strip()
+    if kind == "output":
+        return f"{spec.get('platform')} {spec.get('name')!r}"
+    if spec.get("type") == "interval":
+        return f"every {spec.get('every_seconds')} s"
+    return f"cron {spec.get('cron')}"
+
+
+class DeclarationSync:
+    """Checks and applies the ``agent.toml`` of each code agent."""
+
+    def __init__(
+        self,
+        db: Database,
+        *,
+        scheduler: Callable[[], Scheduler | None],
+        outputs: Callable[[], Outputs | None],
+        tool_names: Callable[[Agent], frozenset[str] | None],
+        time_zone: Callable[[], tzinfo] = lambda: UTC,
+    ) -> None:
+        self._db = db
+        self._scheduler = scheduler
+        self._outputs = outputs
+        self._tool_names = tool_names
+        self._time_zone = time_zone
+
+    async def last_valid(self, agent_id: str) -> Declarations | None:
+        """The last valid version of an agent, or ``None``."""
+        return await self._db.run(lambda c: get_last_valid(c, agent_id))
+
+    # ------------------------------------------------------------ prepare
+
+    async def prepare(self, agent: Agent, run_tree: RunTree) -> Plan:
+        """Read and check ``agent.toml`` of a new run tree."""
+        last = await self.last_valid(agent.id)
+        entry = DEFAULT_ENTRY if last is None else last.entry
+        form: InvocationForm = "dict" if last is None else last.invocation
+        shadowed = shadowed_library(run_tree)
+        data = _read(run_tree)
+        parsed = data if isinstance(data, Invalid) else parse(data)
+        if isinstance(parsed, Invalid):
+            return Plan(entry, form, invalid=parsed, shadowed=shadowed)
+        checked = await self._check_core(agent, parsed)
+        if checked is None:
+            return Plan(entry, form, waiting=True, shadowed=shadowed)
+        if checked:
+            return Plan(
+                entry, form, invalid=Invalid(parsed.sha256, checked), shadowed=shadowed
+            )
+        return Plan(
+            parsed.entry, parsed.invocation, declarations=parsed, shadowed=shadowed
+        )
+
+    async def _check_core(  # noqa: PLR0912 - one check for each core limit
+        self, agent: Agent, decl: Declarations
+    ) -> tuple[Message, ...] | None:
+        """The messages of each core limit that the file passes. An empty
+        tuple: the file is in the core. ``None``: the check cannot run yet."""
+        scheduler = self._scheduler()
+        outputs = self._outputs()
+        env = None if scheduler is None else scheduler.tool_env()
+        if scheduler is None or outputs is None or env is None:
+            return None
+        definition = agent.definition
+        ctx = ToolContext(agent)
+        found: list[Message] = []
+        total = len(decl.subscriptions) + len(decl.schedules)
+        limit = definition.scheduling.max_schedules
+        if total > limit:
+            found.append(
+                _msg(
+                    "subscriptions",
+                    f"{total} subscriptions and schedules; the core permits at "
+                    f"most {limit} (scheduling.max_schedules)",
+                )
+            )
+        for item_id, spec in decl.subscriptions.items():
+            try:
+                SPEC_CHECKS["subscription"](ctx, env, dict(spec))
+            except ScopeDeniedError as err:
+                if err.code in _NOT_READY:
+                    return None
+                found.append(
+                    _msg(f"subscriptions.{item_id}", f"{err.code}: {err.message}")
+                )
+        for item_id, spec in decl.schedules.items():
+            try:
+                scheduler.check_schedule(agent, spec)
+            except StoreError as err:
+                found.append(_msg(f"schedules.{item_id}", f"{err.code}: {err.message}"))
+        guardrails = definition.guardrails
+        if len(decl.outputs) > guardrails.max_outputs:
+            found.append(
+                _msg(
+                    "outputs",
+                    f"{len(decl.outputs)} outputs; the core permits at most "
+                    f"{guardrails.max_outputs} (guardrails.max_outputs)",
+                )
+            )
+        current = await outputs.specs(agent.id)
+        for key, spec in decl.outputs.items():
+            try:
+                SPEC_CHECKS["output"](ctx, env, dict(spec))
+            except ScopeDeniedError as err:
+                found.append(_msg(f"outputs.{key}", f"{err.code}: {err.message}"))
+                continue
+            refused = guardrails.allows_output(key, str(spec["platform"]))
+            if refused is not None:
+                found.append(_msg(f"outputs.{key}", f"not_allowed: {refused}"))
+            row = current.get(key)
+            if row is not None and row.spec.get("platform") != spec["platform"]:
+                found.append(
+                    _msg(
+                        f"outputs.{key}.platform",
+                        "fixed_field: the platform of an output cannot change; "
+                        "use a new key",
+                    )
+                )
+        if decl.wake_cron is not None:
+            found += self._check_wake(decl.wake_cron)
+        names = self._tool_names(agent)
+        if names is None:
+            return None
+        unknown = [n for n in decl.llm_hidden if n not in names]
+        if unknown:
+            found.append(
+                _msg(
+                    "tools.llm_hidden",
+                    "not a tool of the core: " + ", ".join(unknown),
+                )
+            )
+        return tuple(found[:MAX_MESSAGES])
+
+    def _check_wake(self, cron: str) -> list[Message]:
+        now = datetime.now(UTC)
+        trigger = cron_trigger(cron, self._time_zone())
+        if trigger.get_next_fire_time(None, now) is None:
+            return [_msg("wake.cron", "the cron expression never fires")]
+        gap = min_gap_seconds(trigger, now)
+        if gap is not None and gap < MIN_WAKE_UP_INTERVAL:
+            return [
+                _msg(
+                    "wake.cron",
+                    f"the wake schedule fires {gap:.0f} seconds apart; the "
+                    f"minimum is {MIN_WAKE_UP_INTERVAL} seconds",
+                )
+            ]
+        return []
+
+    # ------------------------------------------------------------ record
+
+    async def record(self, agent: Agent, plan: Plan, run_tree: RunTree) -> None:
+        """Record the events of a plan that do not wait for the worker: an
+        invalid file (once for each file hash) and a shadowed library."""
+        if plan.invalid is not None:
+            await self._record_invalid(agent, plan.invalid, run_tree)
+        if plan.shadowed:
+            await self._record_shadowed(agent, plan.shadowed)
+
+    async def _record_invalid(
+        self, agent: Agent, invalid: Invalid, run_tree: RunTree
+    ) -> None:
+        errors = [m.to_data() for m in invalid.messages]
+        last = await self.last_valid(agent.id)
+        detail = {
+            "fingerprint": FINGERPRINT,
+            "sha256": invalid.sha256,
+            "errors": errors,
+            "kept_sha256": None if last is None else last.sha256,
+            "commit": run_tree.commit,
+            "dirty": run_tree.dirty,
+        }
+
+        def insert(conn: sqlite3.Connection) -> bool:
+            previous = _last_event(conn, agent.id, (APPLIED, INVALID))
+            if previous is not None and previous[0] == INVALID:
+                old = previous[1]
+                if old.get("sha256") == invalid.sha256 and old.get("errors") == errors:
+                    return False
+            records.insert_event(conn, agent.id, INVALID, FILE_NAME, detail)
+            return True
+
+        if await self._db.run(insert):
+            _LOG.warning(
+                "code agent %s: agent.toml is not valid; the last valid version "
+                "stays: %s",
+                agent.id,
+                "; ".join(f"{m.loc}: {m.msg}" for m in invalid.messages[:3])[:500],
+            )
+
+    async def _record_shadowed(self, agent: Agent, paths: tuple[str, ...]) -> None:
+        detail = {
+            "paths": list(paths),
+            "message": "the tree shadows the client library hagent: "
+            "import hagent loads the file of the tree",
+        }
+
+        def insert(conn: sqlite3.Connection) -> bool:
+            previous = _last_event(conn, agent.id, (SHADOWED,))
+            if previous is not None and previous[1].get("paths") == list(paths):
+                return False
+            records.insert_event(conn, agent.id, SHADOWED, paths[0], detail)
+            return True
+
+        if await self._db.run(insert):
+            _LOG.warning(
+                "code agent %s: %s shadows the client library", agent.id, paths[0]
+            )
+
+    # ------------------------------------------------------------ apply
+
+    async def apply(
+        self, agent: Agent, decl: Declarations, run_tree: RunTree
+    ) -> list[str]:
+        """Apply a checked version. Return the change lines.
+
+        It deletes first, then changes, then creates, so a swap at a limit
+        never passes the limit in between. A reload with no change writes
+        nothing.
+        """
+        scheduler = self._scheduler()
+        outputs = self._outputs()
+        if scheduler is None or outputs is None:
+            return []
+        lines: list[str] = []
+        try:
+            await self._apply_items(agent, decl, scheduler, outputs, lines)
+        except (StoreError, ScopeDeniedError) as err:
+            detail = {
+                "sha256": decl.sha256,
+                "changes": lines,
+                "error": f"{err.code}: {err.message}"[:500],
+                "commit": run_tree.commit,
+            }
+            await self._db.run(
+                lambda c: records.insert_event(
+                    c, agent.id, APPLY_FAILED, FILE_NAME, detail
+                )
+            )
+            _LOG.warning(
+                "code agent %s: a change of agent.toml failed: %s",
+                agent.id,
+                detail["error"],
+            )
+            return lines
+        applied: dict[str, Any] = {
+            "sha256": decl.sha256,
+            "changes": lines,
+            "commit": run_tree.commit,
+            "dirty": run_tree.dirty,
+        }
+
+        def store(conn: sqlite3.Connection) -> bool:
+            last = get_last_valid(conn, agent.id)
+            if last is not None and last.sha256 == decl.sha256 and not lines:
+                return False
+            _put_last_valid(conn, agent.id, decl)
+            records.insert_event(conn, agent.id, APPLIED, FILE_NAME, applied)
+            return True
+
+        if await self._db.run(store) and lines:
+            _LOG.info(
+                "code agent %s: agent.toml applied: %d changes", agent.id, len(lines)
+            )
+        return lines
+
+    async def _apply_items(
+        self,
+        agent: Agent,
+        decl: Declarations,
+        scheduler: Scheduler,
+        outputs: Outputs,
+        lines: list[str],
+    ) -> None:
+        diff = _Diff.of(decl, await scheduler.agent_items(agent.id))
+        rows = await outputs.specs(agent.id)
+        # 1. Deletes.
+        for item in diff.stray:
+            await scheduler.delete_item(agent.id, item.kind, item.id)
+            lines.append(f"- {item.kind} removed: {item.declared_id or item.id}")
+        for out_key, row in rows.items():
+            if out_key not in decl.outputs:
+                await outputs.delete(agent.id, "output", row.id)
+                lines.append(f"- output removed: {out_key}")
+        # 2. Changes.
+        await self._changes(agent, diff, scheduler, lines)
+        for out_key, spec in decl.outputs.items():
+            found = rows.get(out_key)
+            if found is not None and dict(spec) != found.spec:
+                await outputs.update(agent.id, "output", found.id, spec)
+                text = _describe("output", spec)
+                lines.append(f"- output changed: {out_key} ({text})")
+        # 3. Creates.
+        for (kind, item_id), spec in diff.wanted.items():
+            if (kind, item_id) not in diff.current:
+                await scheduler.create_item(agent.id, kind, spec, declared_id=item_id)
+                lines.append(f"- {kind} added: {item_id} ({_describe(kind, spec)})")
+        for out_key, spec in decl.outputs.items():
+            if out_key not in rows:
+                await outputs.create(agent.id, "output", spec)
+                text = _describe("output", spec)
+                lines.append(f"- output added: {out_key} ({text})")
+
+    @staticmethod
+    async def _changes(
+        agent: Agent, diff: _Diff, scheduler: Scheduler, lines: list[str]
+    ) -> None:
+        for (kind, item_id), item in diff.current.items():
+            spec = diff.wanted[kind, item_id]
+            if dict(spec) != item.spec:
+                await scheduler.update_item(agent.id, kind, item.id, spec)
+                lines.append(f"- {kind} changed: {item_id} ({_describe(kind, spec)})")
+            if not item.enabled:
+                await scheduler.set_item_enabled(agent.id, kind, item.id, True)
+                lines.append(f"- {kind} turned on: {item_id}")
+
+
+@dataclass(frozen=True, slots=True)
+class _Diff:
+    """The scheduler items of one agent against its declarations.
+
+    ``wanted`` maps (kind, declared ID) to the spec. ``current`` holds the
+    item of each declared ID that has one. ``stray`` holds each other item:
+    an item that the self tools made, or that the file no longer declares.
+    agent.toml owns every item of a code agent.
+    """
+
+    wanted: dict[tuple[str, str], Mapping[str, Any]]
+    current: dict[tuple[str, str], Item]
+    stray: list[Item]
+
+    @classmethod
+    def of(cls, decl: Declarations, items: list[Item]) -> _Diff:
+        wanted: dict[tuple[str, str], Mapping[str, Any]] = {
+            **{("subscription", k): v for k, v in decl.subscriptions.items()},
+            **{("schedule", k): v for k, v in decl.schedules.items()},
+        }
+        current: dict[tuple[str, str], Item] = {}
+        stray: list[Item] = []
+        for item in items:
+            key = (item.kind, item.declared_id or "")
+            if item.declared_id is None or key not in wanted or key in current:
+                stray.append(item)
+            else:
+                current[key] = item
+        return cls(wanted, current, stray)

@@ -18,6 +18,9 @@ invocation of a code agent as before (``code_runtime_missing``). With it on:
 - At stop it stops each worker.
 - Each call of the client library goes through the tool executor of the
   tools component (``code/calls.py``).
+- At each worker start, the runtime checks ``agent.toml`` of the new run
+  tree and syncs its declarations into the scheduler and the managed
+  outputs (``code/declarations.py``).
 """
 
 from __future__ import annotations
@@ -45,6 +48,7 @@ from hagent_app.tools.component import ToolsUnavailableError
 if TYPE_CHECKING:
     from hagent_app.agents.models import Agent
     from hagent_app.app import AppContext
+    from hagent_app.code.declarations import Scheduler
     from hagent_app.envs.component import EnvsComponent
     from hagent_app.http.events import ChangeEvent, ChangeEvents
     from hagent_app.outputs.component import OutputsComponent
@@ -102,6 +106,9 @@ class CodeComponent:
         self._tasks: set[asyncio.Task[Any]] = set()
         self._time_zone: tzinfo = UTC
         self._ctx: AppContext | None = None
+        # The scheduler of the declared subscriptions and schedules. The app
+        # builds it after this component, so it binds here later.
+        self.scheduler: Scheduler | None = None
 
     @property
     def runtime(self) -> CodeRuntime | None:
@@ -171,9 +178,28 @@ class CodeComponent:
             except ToolsUnavailableError:
                 return None
 
+        def tool_names(agent: Agent) -> frozenset[str] | None:
+            found = executor()
+            if found is None:
+                return None
+            return frozenset(t.name for t in found.tools_for(agent.definition))
+
+        # Imported here: the declarations import the tools, and the tools
+        # import packages that import this package (import cycle).
+        from hagent_app.code.declarations import DeclarationSync  # noqa: PLC0415
+
+        declarations = DeclarationSync(
+            ctx.db,
+            scheduler=lambda: self.scheduler,
+            outputs=lambda: outputs,
+            tool_names=tool_names,
+            time_zone=lambda: self._time_zone,
+        )
+
         return RuntimeParts(
             db=ctx.db,
             executor=executor,
+            declarations=lambda: declarations,
             runtime=sandbox_runtime,
             unavailable=unavailable,
             repos=lambda: self._repos.service if self._repos is not None else None,

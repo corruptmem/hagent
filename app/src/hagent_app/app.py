@@ -263,6 +263,8 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     tools.agent_state = scheduler.state_store
     scheduler.state_store.rules = rules.agent_state
     scheduler.state_store.outputs = outputs
+    # The declared subscriptions and schedules of code agents (task-66.6).
+    code.scheduler = scheduler
     tools.calls = scheduler.calls
     # The agent-owned pipeline (task-51.1): its routes, and the service of
     # the self pipeline tools. It shows the live scheduler items and the

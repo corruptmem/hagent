@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import logging
 import time
 from collections.abc import Awaitable, Callable, Mapping
@@ -86,6 +87,7 @@ from hagent_app.sandbox.service import UID_BASE, effective_limits
 if TYPE_CHECKING:
     from hagent_app.agents.definition import AgentDefinition
     from hagent_app.agents.models import Agent
+    from hagent_app.code.declarations import DeclarationSync, Plan
     from hagent_app.outputs.spec import OutputSpec
     from hagent_app.router.models import InvocationRequest
     from hagent_app.storage import Database
@@ -119,6 +121,9 @@ class RuntimeParts:
     - ``executor``: the tool executor of the app, or ``None`` before the
       tools component starts. Each call of the client library goes through
       its copy of ``for_code``.
+    - ``declarations``: the sync of ``agent.toml`` (``declarations.py``), or
+      ``None``: each worker then starts with the default entry function and
+      no declaration is applied.
     """
 
     db: Database
@@ -135,6 +140,7 @@ class RuntimeParts:
     uid_for: Callable[[str], Awaitable[int]] | None = None
     unavailable: Callable[[], str | None] = lambda: None
     executor: Callable[[], ToolExecutor | None] = lambda: None
+    declarations: Callable[[], DeclarationSync | None] = lambda: None
     time_zone: Callable[[], tzinfo] = lambda: UTC
     interpreter: str = SANDBOX_PYTHON
     clock: Callable[[], float] = time.monotonic
@@ -538,11 +544,13 @@ class CodeRuntime:
                     f"the run tree cannot be made: {err}",
                     fingerprint="start:repository",
                 ) from err
-            worker = Worker(
-                runtime,
-                self._config(agent, uid, repos, run_tree, build),
-                clock=parts.clock,
-            )
+            plan = await self._plan(agent, run_tree)
+            config = self._config(agent, uid, repos, run_tree, build)
+            if plan is not None:
+                config = dataclasses.replace(
+                    config, entry=plan.entry, invocation=plan.invocation
+                )
+            worker = Worker(runtime, config, clock=parts.clock)
             slot = self._slot(agent.id)
             # The worker stays in ``starting`` until the caller assigns it
             # (``_adopt``), so a cleanup in between keeps its run folder.
@@ -558,7 +566,35 @@ class CodeRuntime:
                 await asyncio.shield(worker.stop("cancelled"))
                 await asyncio.to_thread(remove, run_tree.folder)
                 raise
+            # The code and the declarations switch together: only after the
+            # new worker imported the entry function.
+            await self._apply(agent, plan, run_tree)
         return worker
+
+    async def _plan(self, agent: Agent, run_tree: RunTree) -> Plan | None:
+        """Check ``agent.toml`` of a new run tree, and record its events.
+        ``None`` without a sync."""
+        sync = self.parts.declarations()
+        if sync is None:
+            return None
+        try:
+            plan = await sync.prepare(agent, run_tree)
+            await sync.record(agent, plan, run_tree)
+        except Exception:
+            await asyncio.to_thread(remove, run_tree.folder)
+            raise
+        return plan
+
+    async def _apply(self, agent: Agent, plan: Plan | None, run_tree: RunTree) -> None:
+        """Apply the declarations of a plan. A failure keeps the worker: the
+        next reload point tries again."""
+        sync = self.parts.declarations()
+        if sync is None or plan is None or plan.declarations is None:
+            return
+        try:
+            await sync.apply(agent, plan.declarations, run_tree)
+        except Exception:
+            _LOG.exception("code agent %s: the sync of agent.toml failed", agent.id)
 
     def _adopt(self, agent_id: str, worker: Worker) -> Worker | None:
         """Make ``worker`` the worker of the agent. Return the old live one.

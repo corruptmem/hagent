@@ -191,6 +191,8 @@ class WorkerConfig:
     life_invocations: int
     interpreter: str = SANDBOX_PYTHON
     entry: str = "agent:handle"
+    # The argument of the entry function: ``dict`` or ``typed`` (agent.toml).
+    invocation: str = "dict"
     start_seconds: float = START_SECONDS
 
 
@@ -391,6 +393,8 @@ class Worker:
             channel,
             "--entry",
             cfg.entry,
+            "--invocation",
+            cfg.invocation,
         ]
         limits = Limits(
             cpu_seconds=WORKER_CPU_SECONDS,

@@ -187,8 +187,30 @@ def protected_files(definition: AgentDefinition, env: EnvFiles) -> dict[str, byt
 
 _AGENT_TOML = b"""\
 # agent.toml: the declarations of this agent (design-code-first 6).
-# The agent owns this file.
+# The agent owns this file. The app reads it at each reload point.
 entry = "agent:handle"
+# The entry function gets the typed hagent.Invocation.
+invocation = "typed"
+
+# [wake]
+# cron = "0 5 * * *"          # own conversation schedule; default: each 24 h
+#
+# [[subscriptions]]
+# id = "rooms"
+# kind = "state"              # state | event
+# entities = ["sensor.room_a_temperature"]
+# debounce_seconds = 30
+#
+# [[schedules]]
+# id = "tick"
+# every_seconds = 300         # or cron = "*/5 * * * *"
+# data = { purpose = "control step" }
+#
+# [outputs.flow_target]
+# platform = "sensor"
+# name = "Flow target"
+# unit = "\xc2\xb0C"
+# device_class = "temperature"
 """
 
 _ENTRY = b'''\
@@ -198,8 +220,15 @@ The app calls ``handle`` for each invocation. Write the logic of the agent
 here, or in other modules of ``src/``.
 """
 
+from __future__ import annotations
 
-def handle(invocation: object) -> object:
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from hagent import Invocation, Result
+
+
+def handle(invocation: Invocation) -> Result:
     """Answer one invocation."""
     raise NotImplementedError("the agent has no logic yet")
 '''
