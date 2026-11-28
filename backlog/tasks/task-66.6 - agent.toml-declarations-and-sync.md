@@ -4,7 +4,7 @@ title: agent.toml declarations and sync
 status: To Do
 assignee: []
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 17:32'
+updated_date: '2026-11-28 17:44'
 labels:
   - code-first
 dependencies:
@@ -36,4 +36,6 @@ Validate `agent.toml` at each reload point and sync subscriptions, schedules, ma
 
 <!-- SECTION:NOTES:BEGIN -->
 From the TASK-66.5 review (N3): the bootstrap puts `/code/src` first on `sys.path`. A file `src/hagent/__init__.py` in the agent tree then shadows the client library: `import hagent` loads the file of the tree. This harms only the agent itself. The channel module stays in `sys.modules`, and the app is the boundary. Consider a warning in the manifest check (or in the build check) when the tree holds a top-level `hagent` package or module.
+
+From the TASK-66.5 review (N4/N5): the entry function still receives a plain dict. Give it the typed hagent.Invocation (design 9.1: a discriminated union on kind) when this task reads the entry from agent.toml, and keep the dict form working for code written before the change, or migrate it.
 <!-- SECTION:NOTES:END -->
