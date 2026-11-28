@@ -1,10 +1,11 @@
 ---
 id: TASK-66.8
 title: 'Conversation runtime: tools, wake reasons, error merging and commit reminders'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 19:33'
+updated_date: '2026-11-28 20:13'
 labels:
   - code-first
 dependencies:
@@ -42,6 +43,22 @@ Run the LLM side of a code agent (design sections 11 to 13) with Pydantic AI and
 - [ ] #14 The change lines of each `agent_toml_applied` event (TASK-66.6) reach the history of the code agent as update entries, and a test proves it
 <!-- AC:END -->
 
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+TASK-66.8 is too large for one reviewable change. It splits into four ordered subtasks. Each subtask owns these acceptance criteria of TASK-66.8:
+
+| Subtask | Content | ACs of TASK-66.8 |
+|---|---|---|
+| TASK-66.8.1 | Wake intake, merge, rate limits, fix-attempt block with repair issue, commit reminders, request-decision intake, turn-starter protocol | 1, 2, 3, 4, 6, 9, 10 |
+| TASK-66.8.2 | Conversation runner: Pydantic AI Agent, instruction order, SQLite StepStore, harness capabilities, agent.toml history entries | 1, 11, 12, 14 |
+| TASK-66.8.3 | FileSystem and Shell on a sandbox workspace backend, test runs with an own outer UID | 1, 5 (files), 7, 13 |
+| TASK-66.8.4 | git.*, logs.*, python.run, code.test_invoke, code.reload, scope and shadow tests | 1, 5 (commit), 8 |
+
+The search tool of AC8 needs the index of TASK-66.10. TASK-66.8.4 or TASK-66.10 adds it.
+Close TASK-66.8 when all four subtasks are done.
+<!-- SECTION:PLAN:END -->
+
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
@@ -52,4 +69,6 @@ From the TASK-66.2 fix round (N3): repos/tree.py read_file refuses each file who
 Handoff from TASK-66.6 (AC2 history part): agent.toml changes are recorded only in the agent_toml_applied event. Code agents have no epoch yet, and the epoch mechanism cannot pick these changes up later. This task must write each agent.toml change line into the history as an update entry.
 
 From the TASK-66.7 review (S1): the tests of the conversation tools must cover shadow mode. For a code agent in shadow mode, each write tool that the conversation can reach (for example ha.call_service, peer.send, output.set) records a would-be write and does not leave the app. ToolContext.shadow comes from the definition, so the conversation context needs no flag, but a test must prove it.
+
+TASK-66.8.1 is built (wake intake, merge, rate limits, fix-attempt block with the HA repair issue, commit reminders, request-decision intake). TASK-66.8.2 to TASK-66.8.4 remain. The search scope test of AC8 moved to TASK-66.10.
 <!-- SECTION:NOTES:END -->

@@ -4,7 +4,7 @@ title: Repository index and search
 status: To Do
 assignee: []
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 04:43'
+updated_date: '2026-11-28 20:13'
 labels:
   - code-first
 dependencies:
@@ -30,4 +30,5 @@ Index the text files of each code agent repository in the existing hybrid search
 - [ ] #3 Embedding cost counts toward the agent budget
 - [ ] #4 Search results never include another agent's repository or records
 - [ ] #5 A test with a hostile symlink and a hard link in the tree proves that the app reads no file outside the tree (design section 5.4) (indexer)
+- [ ] #6 The conversation tool search of a code agent goes through the tool executor, and a test proves that an out-of-scope call never reaches another agent's tree, records or turns (moved from TASK-66.8 AC8)
 <!-- AC:END -->
