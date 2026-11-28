@@ -19,15 +19,29 @@ of the app process (for example ``UV_NO_CACHE`` or ``UV_LINK_MODE`` of the
 app image) changes a build. uv runs with ``--no-build``: it installs wheels
 only, so no build code of a package runs in the app.
 
+uv must not compile the build (``--compile-bytecode``). To compile, uv
+starts the interpreter of the new build. That interpreter runs ``site.py``,
+and ``site.py`` runs the ``import`` lines of each ``.pth`` file of each
+wheel, as the app. So the builder compiles the build itself, with the base
+interpreter of the sandbox root and ``-I -S``. The base interpreter never
+puts the site-packages of the build on its path, so it reads no ``.pth``
+file of the build. ``compileall`` parses and compiles each file. It runs no
+code of a module. No step of the app starts ``<build>/bin/python``.
+
 A build has these steps. Each failed step removes the new build and keeps
 the current build in force:
 
 1. Write the approved files to a new project folder of the app.
 2. ``uv sync --frozen --no-build`` into the new build folder, with the
-   CPython 3.14 of the sandbox root and ``--compile-bytecode``.
+   CPython 3.14 of the sandbox root.
 3. Check the build: Python 3.14 of the sandbox root, and no pip or uv.
-4. Run the import check (``check.py``) in the sandbox.
-5. Switch ``current`` to the new build (an atomic rename of a link).
+4. Compile the site-packages of the build with
+   ``<sandbox python> -I -S -m compileall``. A file that does not compile
+   fails the build.
+5. Run the import check (``check.py``) in the sandbox.
+6. Switch ``current`` to the new build (an atomic rename of a link). A
+   cancel cannot stop the switch half-way. When the switch completes, the
+   new build stays.
 """
 
 from __future__ import annotations
@@ -76,6 +90,8 @@ PASS_VARIABLES = (
 # The time limit of one uv run. The first build of the base template
 # downloads about 274 MB.
 UV_TIMEOUT_SECONDS = 1800.0
+# The PATH and locale of the compile step.
+COMPILE_ENV = {"PATH": UV_PATH, "LANG": "C.UTF-8"}
 # The part of the uv output that an error keeps.
 OUTPUT_BYTES = 64 * 1024
 # Names of programs and packages that the environment must not hold
@@ -318,21 +334,28 @@ class EnvBuilder:
         name = f"{BUILD_PREFIX}{files.digest[:16]}-{token}"
         build = folder / name
         project = folder / f"{PROJECT_PREFIX}{token}"
-        done = False
+        switch: asyncio.Future[None] | None = None
         try:
             dependencies = self._dependencies(files)
             await asyncio.to_thread(self._prepare, folder, project, files)
             await self._sync(project, build)
             await asyncio.to_thread(verify, build, self.python)
+            await self._compile(build)
             await self._import_check(agent_id, build, dependencies)
-            await asyncio.to_thread(self._switch, folder, name)
-            done = True
+            # A cancel does not stop the thread of the switch. So the
+            # finally block waits for it and then reads the link.
+            switch = asyncio.ensure_future(
+                asyncio.to_thread(self._switch, folder, name)
+            )
+            await asyncio.shield(switch)
             return BuildResult(name)
         except BuildError as err:
             return BuildResult(None, err.stage, err.text)
         finally:
+            if switch is not None:
+                await asyncio.wait({switch})
             await asyncio.shield(asyncio.to_thread(_remove, project))
-            if not done:
+            if _link_target(folder / CURRENT) != name:
                 await asyncio.shield(asyncio.to_thread(_remove, build))
 
     async def _import_check(
@@ -385,7 +408,6 @@ class EnvBuilder:
             "--frozen",
             "--no-build",
             "--no-install-project",
-            "--compile-bytecode",
             "--link-mode",
             "hardlink",
             "--no-config",
@@ -415,24 +437,77 @@ class EnvBuilder:
                 env[name] = value
         return env
 
+    def compile_argv(self, build: Path) -> list[str]:
+        """The compile command of one build. It uses the base interpreter,
+        never the interpreter of the build."""
+        return [
+            str(self.python),
+            "-I",
+            "-S",
+            "-m",
+            "compileall",
+            "-q",
+            "-j",
+            "0",
+            str(build / SITE_PACKAGES),
+        ]
+
     async def _sync(self, project: Path, build: Path) -> None:
         uv = self._uv or shutil.which("uv")
         if uv is None:
             raise BuildError("uv", "the program uv is missing")
+        code, text = await self._run(
+            self.uv_argv(uv, project),
+            self.uv_env(build),
+            project,
+            label="uv",
+            stage="sync",
+            start_stage="uv",
+        )
+        if code != 0:
+            msg = f"uv sync failed (exit code {code}): {text}"
+            raise BuildError("sync", msg)
+
+    async def _compile(self, build: Path) -> None:
+        code, text = await self._run(
+            self.compile_argv(build),
+            dict(COMPILE_ENV),
+            build,
+            label="compileall",
+            stage="compile",
+            start_stage="compile",
+        )
+        if code != 0:
+            msg = f"compileall failed (exit code {code}): {text}"
+            raise BuildError("compile", msg)
+
+    async def _run(  # noqa: PLR0913 - the command and its error names
+        self,
+        argv: list[str],
+        env: dict[str, str],
+        cwd: Path,
+        *,
+        label: str,
+        stage: str,
+        start_stage: str,
+    ) -> tuple[int, str]:
+        """Run one program of a build in its own session, with the time
+        limit. A time-out or a cancel kills the program and its children.
+        Return the exit code and the end of the output."""
         try:
             proc = await asyncio.create_subprocess_exec(
-                *self.uv_argv(uv, project),
+                *argv,
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
-                env=self.uv_env(build),
-                cwd=project,
+                env=env,
+                cwd=cwd,
                 start_new_session=True,
                 umask=0o022,
             )
         except OSError as err:
-            msg = f"cannot start uv: {err}"
-            raise BuildError("uv", msg) from err
+            msg = f"cannot start {label}: {err}"
+            raise BuildError(start_stage, msg) from err
         output = bytearray()
 
         async def read() -> None:
@@ -446,18 +521,17 @@ class EnvBuilder:
         except TimeoutError as err:
             _kill(proc)
             await asyncio.shield(proc.wait())
-            msg = f"uv did not finish in {self._timeout:.0f} s"
-            raise BuildError("sync", msg) from err
+            msg = f"{label} did not finish in {self._timeout:.0f} s"
+            raise BuildError(stage, msg) from err
         except BaseException:
-            # A cancel (the app stops) kills uv and its children.
+            # A cancel (the app stops) kills the program and its children.
             _kill(proc)
             with contextlib.suppress(TimeoutError, asyncio.CancelledError):
                 await asyncio.wait_for(asyncio.shield(proc.wait()), 5.0)
             raise
-        if proc.returncode != 0:
-            text = output.decode(errors="replace").strip()
-            msg = f"uv sync failed (exit code {proc.returncode}): {text}"
-            raise BuildError("sync", msg)
+        code = proc.returncode
+        assert code is not None  # noqa: S101 - wait() returned
+        return code, output.decode(errors="replace").strip()
 
 
 def _kill(proc: asyncio.subprocess.Process) -> None:

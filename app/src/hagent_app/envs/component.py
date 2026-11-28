@@ -103,7 +103,9 @@ class EnvsComponent:
             return
         if not self._cleaned:
             self._cleaned = True
-            removed = await asyncio.to_thread(service.builder.cleanup)
+            # The cleanup holds the build lock. A build that a later event
+            # schedules waits for it.
+            removed = await service.cleanup()
             if removed:
                 _LOG.info("removed %d half-built environment folders", removed)
         for agent in await AgentReader(self._ctx.db).list_agents():

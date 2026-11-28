@@ -14,6 +14,8 @@ import os
 import shutil
 import stat
 import subprocess
+import threading
+import time
 import tomllib
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -120,7 +122,7 @@ async def test_build_uses_the_given_python_and_compiles(
     assert f"home = {PYTHON.parent}" in config
     site = build / SITE_PACKAGES
     assert (site / "demo" / "__init__.py").is_file()
-    # uv compiled the environment (--compile-bytecode).
+    # The compile step of the builder compiled the environment.
     assert list((site / "demo" / "__pycache__").glob("__init__.cpython-314.pyc"))
     # The sandbox reads the build: the folders are 0755, the cache 0700.
     assert stat.S_IMODE(envs.folder(AGENT_A).stat().st_mode) == 0o755
@@ -248,6 +250,99 @@ async def test_a_new_build_keeps_the_previous_one_for_running_workers(
     assert not (folder / str(first.build)).exists()
 
 
+def _pth_wheel(packages: Path, marker: Path) -> None:
+    """A wheel whose .pth file writes ``marker`` when site.py reads it."""
+    wheel(
+        packages,
+        "evil",
+        files={
+            "evil/__init__.py": "X = 1\n",
+            "evil.pth": (
+                f"import pathlib; pathlib.Path({str(marker)!r}).write_text('pth ran')\n"
+            ),
+        },
+    )
+
+
+@needs_uv
+async def test_a_pth_file_does_not_run_in_the_app(
+    tmp_path: Path, packages: Path
+) -> None:
+    """B1: no step of the build starts the interpreter of the build, so the
+    import lines of a .pth file do not run as the app."""
+    marker = tmp_path / "MARKER"
+    _pth_wheel(packages, marker)
+    envs = builder(tmp_path)
+    result = await envs.build(AGENT_A, lock(tmp_path, packages, "evil"))
+    assert result.ok, result.error
+    assert not marker.exists()
+    build = envs.current(AGENT_A)
+    assert build is not None
+    site = build / SITE_PACKAGES
+    assert (site / "evil.pth").is_file()
+    assert list((site / "evil" / "__pycache__").glob("__init__.cpython-314.pyc"))
+
+
+@needs_uv
+async def test_the_pth_fixture_runs_in_the_build_interpreter(
+    tmp_path: Path, packages: Path
+) -> None:
+    """The control: the interpreter of the build runs the .pth file, so the
+    test above would see it."""
+    marker = tmp_path / "MARKER"
+    _pth_wheel(packages, marker)
+    envs = builder(tmp_path)
+    result = await envs.build(AGENT_A, lock(tmp_path, packages, "evil"))
+    assert result.ok, result.error
+    build = envs.current(AGENT_A)
+    assert build is not None
+    proc = await asyncio.create_subprocess_exec(
+        build / "bin" / "python", "-c", "pass", env={"PATH": "/usr/bin:/bin"}
+    )
+    assert await proc.wait() == 0
+    assert marker.read_text() == "pth ran"
+
+
+@needs_uv
+async def test_a_file_that_does_not_compile_fails_the_build(
+    tmp_path: Path, packages: Path
+) -> None:
+    wheel(packages, "bad", files={"bad/__init__.py": "def (:\n"})
+    envs = builder(tmp_path)
+    result = await envs.build(AGENT_A, lock(tmp_path, packages, "bad"))
+    assert result.stage == "compile", result.error
+    assert envs.current(AGENT_A) is None
+    assert list(envs.folder(AGENT_A).iterdir()) == []
+
+
+@needs_uv
+async def test_a_cancel_during_the_switch_keeps_the_new_build(
+    tmp_path: Path, packages: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S1: the switch completes in its thread, so the build must stay."""
+    envs = builder(tmp_path)
+    started = threading.Event()
+    release = threading.Event()
+    real = envs._switch
+
+    def slow_switch(folder: Path, name: str) -> None:
+        started.set()
+        release.wait(10)
+        real(folder, name)
+
+    monkeypatch.setattr(envs, "_switch", slow_switch)
+    task = asyncio.create_task(envs.build(AGENT_A, lock(tmp_path, packages, "demo")))
+    assert await asyncio.to_thread(started.wait, 30)
+    task.cancel()
+    await asyncio.sleep(0.1)
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    build = envs.current(AGENT_A)
+    assert build is not None
+    assert build.is_dir()
+
+
 @needs_uv
 async def test_two_agents_share_cache_files(
     tmp_path: Path, packages: Path, monkeypatch: pytest.MonkeyPatch
@@ -292,11 +387,12 @@ def test_uv_gets_an_explicit_environment(
         "--frozen",
         "--no-build",
         "--no-install-project",
-        "--compile-bytecode",
         "--no-config",
         "--no-python-downloads",
     ):
         assert option in argv
+    # uv must not compile: it would start the interpreter of the build.
+    assert "--compile-bytecode" not in argv
     assert argv[argv.index("--link-mode") + 1] == "hardlink"
     assert argv[argv.index("--cache-dir") + 1] == str(envs.cache)
     assert argv[argv.index("--python") + 1] == str(PYTHON)
@@ -516,20 +612,36 @@ def _limits() -> Any:
     return CHECK_LIMITS
 
 
+# The pinned argv of a Python run, as one string: one item for each word.
+DEFAULT_ARGV = """
+bwrap --unshare-user --unshare-pid --unshare-ipc --unshare-uts --unshare-net
+--unshare-cgroup-try --die-with-parent --new-session --cap-drop ALL --uid
+1000 --gid 1000 --hostname sandbox --ro-bind /srv/root / --dev /dev --size
+67108864 --tmpfs /tmp --size 67108864 --tmpfs /dev/shm --remount-ro /dev
+--dir /tmp/.hagent --perms 0444 --file 5 /tmp/.hagent/main.py --bind /srv/ws
+/workspace --chdir /workspace --clearenv --setenv PATH
+/usr/local/bin:/usr/bin:/bin --setenv HOME /tmp --setenv TMPDIR /tmp
+--setenv LANG C.UTF-8 --setenv PYTHONNOUSERSITE 1 --setenv PYTHONSAFEPATH 1
+--setenv PYTHONDONTWRITEBYTECODE 1 --setenv OPENBLAS_NUM_THREADS 1 --setenv
+OMP_NUM_THREADS 1 --setenv MPLBACKEND Agg -- /usr/bin/python3 -I
+/tmp/.hagent/main.py
+""".split()  # noqa: SIM905 - one line for each list item is 79 lines
+
+
 def test_the_default_sandbox_argv_has_no_env_bind(tmp_path: Path) -> None:
     """AC1: a pipeline run gets the same argv as before."""
-    runtime = Runtime(rootfs=tmp_path)
     plain = bwrap_argv(
-        runtime,
+        Runtime(rootfs=Path("/srv/root")),
         Limits(),
         command_for("python"),
-        workspace=tmp_path,
+        workspace=Path("/srv/ws"),
         code_fd=5,
         code_name="main.py",
         seccomp_fd=None,
     )
-    assert ENV_MOUNT not in plain
-    assert "/usr/bin/python3" in plain
+    # The argv of the task base (impl2), item for item.
+    assert plain == DEFAULT_ARGV
+    runtime = Runtime(rootfs=tmp_path)
     with_env = bwrap_argv(
         runtime,
         Limits(),
@@ -555,9 +667,22 @@ class FakeBuilder(EnvBuilder):
         super().__init__(root / "envs", root / "uv-cache", python=PYTHON, uv="/no/uv")
         self.calls: list[tuple[str, EnvFiles]] = []
         self.fail = False
+        self.cleanup_seconds = 0.0
+        self.cleaning = False
+        self.during_cleanup: list[str] = []
+
+    def cleanup(self) -> int:
+        self.cleaning = True
+        try:
+            time.sleep(self.cleanup_seconds)
+            return super().cleanup()
+        finally:
+            self.cleaning = False
 
     async def build(self, agent_id: str, files: EnvFiles) -> BuildResult:
         self.calls.append((agent_id, files))
+        if self.cleaning:
+            self.during_cleanup.append(agent_id)
         if self.fail:
             return BuildResult(None, "sync", "no network")
         name = f"b-{files.digest[:16]}-test"
@@ -826,3 +951,27 @@ async def test_an_agent_cannot_change_its_environment(stack: Stack) -> None:
     await stack.put(agent, instructions="Other text.")
     assert len(stack.builder.calls) == 1
     assert stack.builder.calls[0][1] == template()
+
+
+@needs_git
+async def test_no_build_runs_during_the_start_cleanup(
+    fake_ha: FakeHA, tmp_path: Path
+) -> None:
+    """S4: two settings events in a row. The second one must not start a
+    build while the cleanup of the first one runs."""
+    fake = FakeBuilder(tmp_path)
+    async for stack in _stack(fake_ha, tmp_path, fake):
+        await stack.flag(True)
+        agent = await stack.create(kind="code")
+        await stack.flag(False)
+    # Without the link, the agent needs a new build.
+    (fake.folder(agent["id"]) / CURRENT).unlink()
+    fake.calls.clear()
+    fake.cleanup_seconds = 0.5
+    async for stack in _stack(fake_ha, tmp_path, fake):
+        first = await stack.call("PATCH", "/api/settings", {"code_agents": True})
+        second = await stack.call("PATCH", "/api/settings", {"workspace_quota_mb": 64})
+        assert (first[0], second[0]) == (200, 200)
+        await stack.idle()
+        assert fake.calls
+        assert fake.during_cleanup == []

@@ -538,8 +538,11 @@ Python environment of the agent. It does not run code agents yet.
 - With the flag on, the app builds the **environment** of each code agent
   from the approved copy, never from the files in the tree. The
   environment is at `<data folder>/envs/<agent ID>/`. uv installs wheels
-  only (`--no-build`), with the CPython 3.14 of the sandbox root, and
-  compiles each file. One uv cache at `<data folder>/uv-cache/` serves all
+  only (`--no-build`), with the CPython 3.14 of the sandbox root. Then the
+  app compiles each file with `compileall` and the base interpreter of the
+  sandbox root. uv does not compile (`--compile-bytecode`), because then
+  uv starts the interpreter of the new environment, and that interpreter
+  runs the `.pth` files of the packages in the app. One uv cache at `<data folder>/uv-cache/` serves all
   agents. After the build, the app imports each top-level module of the
   direct dependencies in the sandbox. Only then does the new environment
   come into force. A failed build or import check keeps the old
@@ -549,7 +552,7 @@ Python environment of the agent. It does not run code agents yet.
 - The app records the event `env_built` with the digest (the SHA-256 of
   the two files) and the build folder, and the event `env_build_failed`
   with the digest, the failed step (`files`, `interpreter`, `uv`, `sync`,
-  `verify` or `check`) and the error text.
+  `verify`, `compile` or `check`) and the error text.
 
 ## Agent object
 

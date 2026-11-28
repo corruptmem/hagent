@@ -4,7 +4,8 @@ The service builds only when the setting ``code_agents`` is on, and only
 for a live code agent. It builds one environment at a time for the whole
 app, because a build downloads and unpacks large wheels. It skips a build
 when the current build comes from the approved digest. It does not try a
-failed digest again, except on a retry (at app start).
+failed digest again, except on a retry (at app start). The removal of
+half-built folders takes the same lock as a build.
 """
 
 from __future__ import annotations
@@ -44,6 +45,13 @@ class EnvService:
         self._reader = AgentReader(db)
         self._one = asyncio.Lock()
         self.last: BuildResult | None = None
+
+    async def cleanup(self) -> int:
+        """Remove half-built folders, under the build lock. No build runs
+        at the same time, so the cleanup never removes the folder of a
+        build in progress. Return the count."""
+        async with self._one:
+            return await asyncio.to_thread(self.builder.cleanup)
 
     async def build(  # noqa: PLR0911 - one return for each outcome
         self, agent_id: str, *, retry: bool = False

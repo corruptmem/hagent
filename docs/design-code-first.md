@@ -412,7 +412,8 @@ Task-66.1 measured the cost of CPython 3.14.8 in the sandbox root: 134 MB
 on disk and 43.8 MB compressed. The app image is 1.21 GB (283.9 MB
 compressed) without it. The uv build of CPython has a `.pyc` file for
 each standard library module. So the read-only root needs no compile
-step. `uv pip install --compile-bytecode` compiles each agent environment.
+step. The app compiles each agent environment after `uv sync`, with
+`compileall` and the base interpreter of the sandbox root (section 8.2).
 
 The app ships a **base template**: a `pyproject.toml` and a `uv.lock`
 with a curated set of libraries. The first version holds, for example:
@@ -441,11 +442,26 @@ are pyarrow (170 MiB), polars (164 MiB), scipy (110 MiB) and pandas
   from the cache, so the same package costs disk space once.
 - The app runs uv outside the sandbox, with network, as root. It runs
   `uv sync --frozen --no-build` (wheels only), so no build code of a
-  package runs in the app. `--link-mode hardlink`, `--compile-bytecode`,
-  `--no-config`, `--no-python-downloads` and the interpreter path are
-  explicit. uv gets an explicit environment: no variable of the app
-  process passes, except proxies and certificate paths. So the
+  package runs in the app. `--link-mode hardlink`, `--no-config`,
+  `--no-python-downloads` and the interpreter path are explicit. uv gets
+  an explicit environment: no variable of the app process passes, except
+  proxies and certificate paths. So the
   `UV_NO_CACHE` and `UV_LINK_MODE` of the app image do not change a build.
+- uv must not compile the environment (`--compile-bytecode`). To compile,
+  uv starts the interpreter of the new environment. That interpreter runs
+  the `import` lines of each `.pth` file of each wheel, as root, outside
+  the sandbox. So the app compiles the environment itself, after the uv
+  run:
+  `<sandbox python> -I -S -m compileall -q -j 0 <build>/lib/python3.14/site-packages`.
+  `<sandbox python>` is the base interpreter of the sandbox root, never
+  `<build>/bin/python`. The base interpreter does not put the
+  site-packages of the build on its path, so it reads no `.pth` file of
+  the build. `-I -S` is extra protection. `compileall` parses and compiles
+  each file. It runs no code of a module. The step has the same clean
+  environment, own session, time limit and kill path as the uv run. A
+  file that does not compile fails the build. No step of the app starts
+  the interpreter of a build. Only the import check runs package code,
+  in the sandbox.
 - The sandbox binds the environment read-only at `/env`. Code cannot
   install a package at runtime. pip and uv are not on the sandbox path.
   The build fails when the environment holds the package pip or uv, or a

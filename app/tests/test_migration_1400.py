@@ -2,8 +2,10 @@
 
 The test builds a database at migration 1390 with a code agent and a
 repository event. Then it applies migration 1400 and checks that the agent
-and the event stay, that the agent has no environment row yet, and that
-the first ``ensure`` stores the base template.
+and the event stay, and that the agent has no environment row yet. Then
+it opens the upgraded database with the app wrapper. The first ``ensure``
+stores the base template. A second ``ensure`` with a newer template keeps
+the first copy.
 """
 
 from __future__ import annotations
@@ -13,8 +15,8 @@ import sqlite3
 from pathlib import Path
 
 from hagent_app.agents import store
-from hagent_app.envs import template
-from hagent_app.storage import connect, migrate
+from hagent_app.envs import EnvFiles, EnvStore, template
+from hagent_app.storage import Database, connect, migrate
 from hagent_app.storage.migrate import default_source
 
 NOW = "2026-11-28T00:00:00+00:00"
@@ -37,7 +39,9 @@ def _db_at_1390(tmp_path: Path) -> sqlite3.Connection:
     return conn
 
 
-def test_code_agents_stay_and_get_the_template_on_first_use(tmp_path: Path) -> None:
+async def test_code_agents_stay_and_get_the_template_on_first_use(
+    tmp_path: Path,
+) -> None:
     conn = _db_at_1390(tmp_path)
     created = store.create_agent(
         conn, store.parse_definition(json.dumps(CODE_DEFINITION))
@@ -55,14 +59,19 @@ def test_code_agents_stay_and_get_the_template_on_first_use(tmp_path: Path) -> N
     assert agent.definition.kind == "code"
     assert conn.execute("SELECT count(*) FROM code_repo_events").fetchone()[0] == 1
     assert conn.execute("SELECT count(*) FROM code_envs").fetchone()[0] == 0
-    files = template()
-    conn.execute(
-        "INSERT INTO code_envs (agent_id, pyproject, lock, digest, approved_at)"
-        " VALUES (?, ?, ?, ?, ?)",
-        (created.id, files.pyproject, files.lock, files.digest, NOW),
-    )
-    row = conn.execute(
-        "SELECT pyproject, lock, built_digest, build, error FROM code_envs"
-    ).fetchone()
-    assert (bytes(row[0]), bytes(row[1])) == (files.pyproject, files.lock)
-    assert tuple(row[2:]) == (None, None, None)
+    conn.commit()
+    conn.close()
+
+    db = await Database.open(tmp_path / "db.sqlite")
+    try:
+        files = template()
+        assert await EnvStore(db).ensure(created.id) == files
+        newer = EnvFiles(files.pyproject + b"# newer\n", files.lock)
+        assert await EnvStore(db, source=lambda: newer).ensure(created.id) == files
+        record = await EnvStore(db).get(created.id)
+        assert record is not None
+        assert record.files == files
+        assert record.digest == files.digest
+        assert (record.built_digest, record.build, record.error) == (None, None, None)
+    finally:
+        await db.close()
