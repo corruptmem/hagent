@@ -32,6 +32,9 @@ use case. Agents build use-case logic from the generic primitives.
 ## Layout
 
 - `app/`: the hagent app (agent runtime and management UI back end).
+- `client/`: the client library `hagent` of code agents. It runs in the
+  sandbox, not in the app. The app generates its tool modules
+  (`python -m hagent_app.code.library`) and builds its wheel.
 - `integration/custom_components/hagent/`: the HA integration. HA Core loads
   it with its own interpreter. It must not import the app.
 - `integration/pyproject.toml`: a separate uv project for the integration

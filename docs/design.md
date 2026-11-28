@@ -985,7 +985,9 @@ chat. The approvals screen lists chat requests too.
 **Audit.** The runtime records every call that changes HA, every denied
 call and every `manage` call, also each change. It writes the row before
 the call runs. If the write fails, the call does not run. For `admin` changes, it also saves
-the previous version of the changed item.
+the previous version of the changed item. It also records each call from
+the code of a code agent, also a read, with the origin `code`
+(`docs/design-code-first.md` section 10.2).
 
 **Extension.** The tool system accepts more tool groups later, for example
 web search or notifications. Each group declares its own scope format.

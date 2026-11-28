@@ -191,6 +191,8 @@ every default value.
 | `worker.life_hours` | integer | `24` | 1 to 168. Code agents only. The app replaces the worker after this time, at the next idle moment. |
 | `worker.life_invocations` | integer | `10000` | 1 to 1,000,000. Code agents only. The app replaces the worker after this count of invocations. |
 | `worker.output_kb` | integer | `64` | 1 to 1024. Code agents only. The stdout and the stderr of one invocation that the record keeps, in KiB. The app cuts the rest and records the cut. |
+| `worker.tool_calls` | integer | `500` | 1 to 10,000. Code agents only. The most calls of one invocation through the client library. A call past it fails with `tool_call_limit`. |
+| `worker.model_calls` | integer | `10` | 0 to 200. Code agents only. The most `llm.ask` and `llm.decide` calls of one invocation. A call past it fails with `model_call_limit`. `guardrails.max_model_calls` also applies. |
 | `peers.send_to` | list of agent IDs | `[]` | At most 50, each once. The peer agents that the agent may send messages to. Each ID names an agent that is not this agent and not a sub-agent: else `definition_invalid` with the type `peer_not_found`, `peer_self` or `peer_sub_agent`. The ID of a deleted agent passes, so that a restore works; a message to it fails. A sub-agent has an empty list. |
 | `peers.accept_from` | list of agent IDs | `[]` | As `peers.send_to`. The peer agents whose messages the agent accepts. |
 | `peers.max_depth` | integer | 3 | 1 to 10. The most messages in one chain (see "Peer tools"). The app uses the lower value of the sender and the receiver. |
@@ -585,8 +587,9 @@ the invocation data and returns a result. The function is `def` or
 - The **invocation data** is a JSON object: `id`, `agent_id`, `kind`,
   `now` (an ISO time in the HA time zone), `mode` (`live`), `commit`
   (`sha` and `dirty` of the run tree), `text`, `data` (the caller data of
-  the router), `caller` and `result_schema`. The client library of a
-  later version adds a typed form.
+  the router), `caller` and `result_schema`. The client library gives a
+  typed form: `hagent.Invocation.model_validate(invocation)`. The entry
+  function still gets the JSON object.
 - The **result** is an object, or `None` for an empty result. It can have
   `outputs` (values of managed outputs, by key), `response` (the answer of
   a call), `attention` (a text of at most 2000 characters) and `log`. The
@@ -650,6 +653,53 @@ the invocation data and returns a result. The function is `def` or
   `exception:ValueError:agent/__init__.py:handle`, `limit:timeout:event`,
   `limit:thread_start:event` (a timeout after a failed thread start) or
   `invalid_result:unknown_output:outputs.flow`.
+
+### Client library
+
+The code of a code agent calls its tools with the client library `hagent`
+(design-code-first section 10). The image ships its wheel at
+`/opt/hagent/wheels/hagent-0.0.0-py3-none-any.whl`. The base template of
+the agent environments names this path and pins the hash of the wheel.
+
+- The modules `hagent.ha`, `hagent.knowledge`, `hagent.llm`,
+  `hagent.output` and `hagent.peer` have one function for each **code
+  tool**: `ha.get_state`, `ha.find_entities`, `ha.get_history`,
+  `ha.get_statistics`, `ha.call_service`, `ha.admin_read`,
+  `ha.admin_change`, `knowledge.list`, `knowledge.read`,
+  `knowledge.search`, `knowledge.write`, `knowledge.delete`, `llm.ask`,
+  `llm.decide`, `output.set`, `peer.list` and `peer.send`. The arguments
+  are the arguments of the tool, as keywords. The function returns the
+  `data` of the tool result.
+- `llm.ask` and `llm.decide` are `self.ask_model` and `self.decide` for
+  code agents. They are on for each code agent and off for each pipeline
+  agent. The approval rules of `self.ask_model` and `self.decide` apply to
+  them. The other tools need their tool group, as for a turn.
+- Each function validates the JSON types of its arguments, then sends the
+  call on the channel of the worker. The app runs the call through the
+  tool executor: the scope check, the approval check and the audit log.
+  An error raises `hagent.ToolError` with `code` and `message`.
+- The agent ID and the invocation ID come from the channel. A call frame
+  has only a sequence number, the tool name and the arguments. A call
+  with an `agent_id` or `invocation_id` argument fails with
+  `invalid_arguments`.
+- A call works only while an invocation runs. Else it fails with
+  `no_invocation`, also a call from a thread after the function returned.
+- A call that needs approval fails at once with `approval_required`. The
+  approval queue never gets it.
+- A tool that is not a code tool fails with `unknown_tool`, also when the
+  definition turns on its group.
+- One invocation makes at most `worker.tool_calls` calls
+  (`tool_call_limit`) and at most `worker.model_calls` LLM and decision
+  calls (`model_call_limit`). The model allowlist, the price limits,
+  `guardrails.max_model_calls` of the invocation and the daily budget
+  apply to each LLM and decision call (error `model_not_allowed`,
+  `guardrail` or `budget`).
+- The audit log records each call from code, also a read, with the origin
+  `code` and the invocation ID.
+- A result of more than 4 MiB fails with `result_too_large`. Outside the
+  worker, each call fails with `no_channel`.
+- `hagent.Result` is the result type, and `hagent.files.write_atomic`
+  writes a file atomically.
 
 ## Agent object
 
@@ -4105,16 +4155,18 @@ Error: 404 `invocation_not_found`.
 `GET api/inspect/audit?agent_id=&decision=&tool=&before=&limit=&view=`
 
 Returns `{"entries": [<audit entry>]}`, newest first. The full audit log
-holds each change to HA, each denied call and each `manage` tool call
-(level `manage`). `decision=allowed` lists the permitted rows, and
+holds each change to HA, each denied call, each `manage` tool call
+(level `manage`) and each call from the code of a code agent (origin
+`code`, also a read). `decision=allowed` lists the permitted rows, and
 `decision=denied` the denied calls only. `before` is an audit row ID: only
 older rows.
 
 `view` is `all` (the default) or `changes`. `view=changes` is the "Changes
 to HA" view of the UI: it leaves out each permitted call of a tool that
-does not change HA, for example a `manage` read. Denied calls stay in this
-view. The tools that change HA are `ha.call_service` and
-`ha.admin_change`.
+does not change HA, for example a `manage` read, and each permitted call
+with the level `read`, for example a call from code on the read path of
+`ha.call_service`. Denied calls stay in this view. The tools that change HA
+are `ha.call_service` and `ha.admin_change`.
 
 ```json
 {"id": 12, "created_at": "...", "finished_at": "...",
@@ -4122,10 +4174,13 @@ view. The tools that change HA are `ha.call_service` and
  "tool": "ha.admin_change", "level": "admin", "request": {},
  "decision": "allowed", "reason_code": null, "reason": null,
  "status": "ok", "error": null, "context_id": "...",
- "previous": {"...": "the item before the change"}, "previous_note": null}
+ "previous": {"...": "the item before the change"}, "previous_note": null,
+ "origin": null}
 ```
 
 - `status` is `pending`, `ok`, `error`, `denied` or `dry_run`.
+- `origin` is `code` for a call from the code of a code agent through the
+  client library, else `null`.
 - `previous` is the previous version of the item of an `admin` change.
   `previous_note` says why `previous` is empty, if it is.
 

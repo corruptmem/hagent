@@ -629,8 +629,11 @@ The worker runs a small bootstrap from the client library. The bootstrap
 imports the entry function once, then waits for invocations on the
 channel. TASK-66.4 builds the bootstrap with the standard library only,
 and the entry function receives the invocation as a plain JSON object.
-TASK-66.5 adds the typed `Invocation` of the client library. Until
-TASK-66.6 reads `agent.toml`, the entry is always `agent:handle`.
+TASK-66.5 adds the types `Invocation` and `Result` to the client library.
+The entry function still receives the JSON object, so that code without
+the library keeps working; `Invocation.model_validate(invocation)` gives
+the typed value. Until TASK-66.6 reads `agent.toml`, the entry is always
+`agent:handle`.
 
 As root, the worker runs as the outer UID of the agent, which owns the
 working tree (section 5.1). The import check of a new build (section 8.3)
@@ -782,8 +785,8 @@ A long-lived worker changes these parts of the current sandbox:
 | Processes of the worker | 32 tasks (threads), plus 2 for bwrap and 1 for the RLIMIT_FSIZE helper | A thread start fails (`processes` hint, section 12). |
 | CPU time of the worker between invocations | 10 s for each idle period | The app stops the worker (`idle_cpu`). |
 | CPU time of the start (the import) | The CPU time of one invocation | The start fails (`start_cpu`). |
-| Tool calls of one invocation | 500 | The call fails with `tool_call_limit`. |
-| LLM and decision calls of one invocation | 10 | The call fails with `model_call_limit`. |
+| Tool calls of one invocation (`worker.tool_calls`) | 500 | The call fails with `tool_call_limit`. |
+| LLM and decision calls of one invocation (`worker.model_calls`) | 10 | The call fails with `model_call_limit`. `guardrails.max_model_calls` of the core also applies. |
 | Output of one invocation (stdout and stderr) | 64 KiB | The app cuts it and records the cut. |
 | Worker life | 24 h or 10,000 invocations | The app replaces the worker at the next idle moment. |
 
@@ -856,24 +859,51 @@ with the limit name `frame_size`. The messages:
 | worker to app | `result` | Invocation ID and the result. |
 | worker to app | `error` | Invocation ID, exception type, message and traceback. |
 
+The bootstrap owns the channel. The client library gets one function from
+it, and a lock keeps one call on the channel at a time, also with threads.
+A flag marks the active invocation. The main loop clears the flag and sends
+the `result` or `error` frame under the same lock. So a call from a thread
+after the return gets `no_invocation` from the bootstrap, and never reads
+the next `invoke` frame.
+
+The app handles each call in the task of the invocation, not in the task of
+the frame reader. So the guard and the invocation ID that the router sets
+for the invocation also apply to the call. A call frame between
+invocations gets the error `no_invocation` and never reaches the executor.
+A second call frame before the reply of the first one is a `protocol`
+stop. A reply above 4 MiB becomes the error `result_too_large`.
+
 ### 10.2 Security of a call
 
 The client library sends each call to the app. The app handles it like a
 tool call of an agent turn, through the current tool executor:
 
 - **Identity.** The agent ID and the invocation ID come from the channel,
-  never from the arguments. A call outside an active invocation fails
-  with `no_invocation`.
+  never from the arguments. The `call` frame has no field for them, and
+  no code tool takes them as an argument. A call outside an active
+  invocation fails with `no_invocation`.
+- **Tool set.** The app keeps the set of **code tools**: the `ha` and
+  `knowledge` tools, `llm.ask`, `llm.decide`, `output.set`, `peer.list`
+  and `peer.send`. The executor of `ToolExecutor.for_code` knows only
+  these. A call of another tool fails with `unknown_tool`, also when the
+  core turns on its group. The worker is untrusted, so the library is not
+  a boundary. Section 18 keeps the pipeline, scheduling, fork, sub-agent,
+  workspace and manage tools from code agents. `sandbox.run` is not a
+  code tool in this version: it writes the analysis workspace, which the
+  tree replaces.
 - **Scope.** The executor runs the scope check of the tool for this
   agent, for HA and for knowledge stores. An out-of-scope call never
   reaches HA or the store.
 - **Approval.** A tool call that needs approval fails at once with
-  `approval_required`, because the function cannot wait for a person. The conversation can still ask for an approved call.
+  `approval_required`, because the function cannot wait for a person.
+  The approval gate never sees the call, so the approval queue never gets
+  it. The conversation can still ask for an approved call.
 - **Budget.** LLM and decision calls go through the meter and the guard
   of the invocation. The model allowlist and the price limits of the
   core apply. The cost counts toward the daily budget of the agent.
-- **Audit.** The audit log records each call, with the invocation ID and
-  the origin `code`.
+- **Audit.** The audit log records each call, also a read, with the
+  invocation ID and the origin `code` (column `tool_audit.origin`,
+  migration 1420). The "Changes to HA" view leaves out the reads.
 - **Mode.** In shadow and test mode, a write tool runs its `authorize`
   step and records the call. It never runs the write (section 16).
 - **Secrets.** The sandbox gets no HA token, no API key, no link secret
@@ -896,29 +926,51 @@ The client library is generated from the tool registry of the app, so
 each tool has a typed Python function:
 
 ```python
-from hagent import ha, knowledge, llm, outputs, history
+from hagent import ha, llm
 
-temps = ha.get_states(entity_ids=["sensor.room_a_temperature"])
+temps = ha.get_state(entity_id=["sensor.room_a_temperature"])
 ha.call_service(
     domain="climate",
     service="set_temperature",
     data={"temperature": 20.5},
     target={"entity_id": "climate.room_a"},
 )
-answer = llm.decide(question="Is the room occupied?", options=["yes", "no"])
+answer = llm.decide(
+    values={"motion_minutes_ago": 12},
+    questions=[{"type": "yes_no", "name": "occupied", "text": "Occupied?"}],
+)
 ```
 
-- Each function validates its arguments with the Pydantic model of the
-  tool before it sends them.
+- The package lives in `client/` of the repository. The modules `ha`,
+  `knowledge`, `llm`, `output` and `peer` have one function for each code
+  tool, with the arguments of the tool as keywords. The app generates
+  them, and a model of the arguments of each tool, from its tool registry
+  (`python -m hagent_app.code.library`). A test fails when they do not
+  match the registry.
+- Each function validates the JSON types of its arguments with its
+  Pydantic model before it sends them. The executor validates them again
+  with the model of the tool. An argument that the caller does not give
+  is not sent, so the default of the app applies.
 - An error of the app raises `hagent.ToolError` with the error code.
 - The functions are synchronous in the first version. An `async` variant
   can follow.
 - The library version follows the app version. The image ships the
-  wheel, and the base template pins it.
+  wheel at `/opt/hagent/wheels/`, and the base template pins its path and
+  its hash. A build backend writes its own version into a wheel, so the
+  app builds the wheel itself with fixed bytes
+  (`python -m hagent_app.code.wheel`): stored entries, fixed time stamps
+  and modes. The image build stops when the hash in the template lock is
+  not the hash of the wheel. Each agent keeps its own approved lock: after
+  a change of the library, an agent with an older lock keeps its current
+  build, and a new build of it fails on the hash until the operator
+  approves a new lock (TASK-66.9).
 
 `llm.ask` (text or a structured value) and `llm.decide` (a decision
-model) are the two LLM functions. They map to the current
-`self.ask_model` and `self.decide` tools.
+model) are the two LLM functions. They are the `self.ask_model` and
+`self.decide` tools for code agents (group `llm`): on for each code
+agent, off for each pipeline agent, with the approval rules of the `self`
+tools. `output.set` needs the `self` group, and the peer tools need the
+`peer` group, as for a turn.
 
 ## 11. Conversation
 
