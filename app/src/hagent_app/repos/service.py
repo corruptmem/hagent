@@ -20,6 +20,8 @@ Terms:
     new: the definition changed. The app writes the new content.
   - The approved content differs from the committed content: the app
     commits the file with the author ``operator``.
+  - At the end, the index entry of each protected file must name the blob
+    of ``main``. The app updates each entry that differs.
 
 A tree that holds the approved content is never a change of the agent. So
 a crash between the write and the commit records no false event.
@@ -41,7 +43,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from hagent_app.agents.service import AgentReader
-from hagent_app.repos.git import APP, OPERATOR, Git
+from hagent_app.repos.git import APP, OPERATOR, Git, GitError
 from hagent_app.repos.render import GIT_EXCLUDES, layout_files, protected_files
 from hagent_app.repos.tree import Refusal, prepare_root, read_file, write_file
 
@@ -77,10 +79,15 @@ class RepoPaths:
 
 @dataclass(frozen=True, slots=True)
 class Restored:
-    """A protected file that the sync wrote back. ``reason`` says why."""
+    """A protected file that the sync wrote back. ``reason`` says why.
+
+    ``also`` holds each other reason. A file with new bytes and a wrong
+    mode gets the reason ``changed`` and ``also`` ``("mode",)``.
+    """
 
     path: str
     reason: str
+    also: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -200,7 +207,12 @@ class RepoService:
             current = await asyncio.to_thread(read_file, paths.tree, path, READ_LIMIT)
             if current != approved:
                 if isinstance(current, Refusal):
-                    restored.append(Restored(path, current.reason))
+                    data = current.data
+                    if data is not None and data not in {approved, committed}:
+                        # The bytes changed too: say that first.
+                        restored.append(Restored(path, "changed", (current.reason,)))
+                    else:
+                        restored.append(Restored(path, current.reason))
                 elif current != committed:
                     restored.append(Restored(path, "changed"))
                 await asyncio.to_thread(write_file, paths.tree, path, approved, owner)
@@ -217,7 +229,32 @@ class RepoService:
                 f"Apply the agent definition version {agent.version}",
                 {path: approved_files[path] for path in changed},
             )
+        await self._repair_index(
+            agent.id, git, tuple(protected_files(agent.definition))
+        )
         return tuple(restored), commit
+
+    async def _repair_index(
+        self, agent_id: str, git: Git, paths: tuple[str, ...]
+    ) -> None:
+        """Make the index entry of each protected file name the blob of
+        ``main``. A failure here does not fail the sync: the next sync
+        tries again."""
+        try:
+            repaired = await git.repair_index(paths)
+        except GitError as err:
+            _LOG.warning(
+                "code agent %s: cannot check the index of the protected files: %s",
+                agent_id,
+                err,
+            )
+            return
+        if repaired:
+            _LOG.warning(
+                "code agent %s: the index held an old blob of %s; updated it",
+                agent_id,
+                ", ".join(repaired),
+            )
 
     async def _record(
         self, agent_id: str, restored: list[Restored], approved: dict[str, bytes]
@@ -231,6 +268,7 @@ class RepoService:
                 json.dumps(
                     {
                         "reason": item.reason,
+                        **({"also": list(item.also)} if item.also else {}),
                         "approved_sha256": hashlib.sha256(
                             approved[item.path]
                         ).hexdigest(),

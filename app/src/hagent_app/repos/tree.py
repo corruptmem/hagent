@@ -31,7 +31,7 @@ import os
 import secrets
 import shutil
 import stat
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
@@ -58,6 +58,10 @@ class Refusal:
     """A read that the rules refused. ``reason`` says why."""
 
     reason: RefusalReason
+    # The bytes of a file that the read refused only for its mode, else
+    # None. The sync compares them with the approved content. A caller must
+    # never return them as the result of a read.
+    data: bytes | None = field(default=None, compare=False, repr=False)
 
 
 class TreeError(RuntimeError):
@@ -98,17 +102,20 @@ def _read_open(fd: int, root_dev: int, limit: int) -> bytes | Refusal:
         return Refusal("hard_link")
     if info.st_dev != root_dev:
         return Refusal("other_device")
-    if stat.S_IMODE(info.st_mode) != FILE_MODE:
-        return Refusal("mode")
+    mode_ok = stat.S_IMODE(info.st_mode) == FILE_MODE
+    too_large = Refusal("too_large") if mode_ok else Refusal("mode")
     if info.st_size > limit:
-        return Refusal("too_large")
+        return too_large
     data = b""
     while len(data) <= limit:
         chunk = os.read(fd, limit + 1 - len(data))
         if not chunk:
             break
         data += chunk
-    return Refusal("too_large") if len(data) > limit else data
+    if len(data) > limit:
+        return too_large
+    # A wrong mode keeps the bytes, so the sync can also see a change.
+    return data if mode_ok else Refusal("mode", data)
 
 
 def read_file(tree: Path, path: str, limit: int) -> bytes | Refusal:

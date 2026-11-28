@@ -42,7 +42,7 @@ from hagent_app.router import store as router_store
 from hagent_app.router.models import InvocationRequest
 from hagent_app.scheduler import SchedulerComponent
 from hagent_app.settings import SettingsComponent
-from hagent_app.settings.model import Actor
+from hagent_app.settings.model import APP_ACTOR, Actor
 from hagent_app.settings.service import SettingsPersonOnlyError
 from hagent_app.storage import Database
 from hagent_app.tools import ToolContext, ToolResult, ToolsComponent
@@ -806,6 +806,13 @@ async def test_agent_cannot_change_the_code_agents_flag(running: Running) -> Non
         await service.update({"code_agents": True}, Actor("agent", admin.id))
     with pytest.raises(SettingsPersonOnlyError):
         await service.reset(["code_agents"], actor=Actor("agent", admin.id))
+    # The check is an allow-list: the app actor (the default) is refused too.
+    with pytest.raises(SettingsPersonOnlyError):
+        await service.update({"code_agents": True})
+    with pytest.raises(SettingsPersonOnlyError):
+        await service.update({"code_agents": True}, APP_ACTOR)
+    with pytest.raises(SettingsPersonOnlyError):
+        await service.reset(["code_agents"])
     assert service.stored("code_agents") is None
     # A person changes it.
     await service.update({"code_agents": True}, Actor("person"))

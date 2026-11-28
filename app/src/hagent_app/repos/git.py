@@ -27,19 +27,23 @@ Terms:
   command (``BRANCH_COMMANDS``), and it refuses each subcommand that is not
   in ``ALLOWED_COMMANDS``.
 - **Internal step**: a subcommand of ``INTERNAL_COMMANDS``. Only
-  ``Git.commit_files`` runs these. ``Git.run`` refuses them.
+  ``Git.commit_files`` and ``Git.repair_index`` run these. ``Git.run``
+  refuses them.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import os
 import secrets
 import shutil
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+
+_LOG = logging.getLogger(__name__)
 
 BRANCH = "main"
 BRANCH_REF = f"refs/heads/{BRANCH}"
@@ -87,8 +91,9 @@ BRANCH_COMMANDS = frozenset(
 )
 
 
-# The steps of ``Git.commit_files``. Only that method runs them. ``run``
-# refuses each of them: no tool of an agent can reach them.
+# The steps of ``Git.commit_files`` and ``Git.repair_index``. Only these
+# methods run them. ``run`` refuses each of them: no tool of an agent can
+# reach them.
 INTERNAL_COMMANDS = frozenset(
     {
         "hash-object",
@@ -265,7 +270,7 @@ class Git:
     ) -> tuple[int, bytes, bytes]:
         """Run one command. ``data`` goes to stdin. ``index`` is the index
         file. ``internal`` allows a subcommand of ``INTERNAL_COMMANDS``
-        only: the steps of ``commit_files``."""
+        only: the steps of ``commit_files`` and ``repair_index``."""
         if internal:
             if not args or args[0] not in INTERNAL_COMMANDS:
                 msg = f"git {args[0] if args else ''} is not an internal step"
@@ -422,7 +427,9 @@ class Git:
            Other staged changes stay.
 
         Return the new commit SHA, or ``None`` when ``main`` already holds
-        these bytes.
+        these bytes. A failure of step 5 does not fail the commit, because
+        ``main`` already holds it. The method logs the failure, and
+        ``repair_index`` corrects the index at the next sync.
         """
         await self.require_main()
         old = await self.head()
@@ -453,8 +460,53 @@ class Git:
             "commit-tree", tree, "-p", old, "-m", message, author=author
         )
         await self._internal("update-ref", "-m", message, BRANCH_REF, new, old)
-        await self._internal("update-index", "--add", *cacheinfo)
+        try:
+            await self._internal("update-index", "--add", *cacheinfo)
+        except GitError as err:
+            _LOG.warning(
+                "main holds the commit %s, but the index update failed: %s",
+                new,
+                err,
+            )
         return new
+
+    async def repair_index(self, paths: Sequence[str]) -> tuple[str, ...]:
+        """Make the index entry of each of ``paths`` name the blob of ``main``.
+
+        A failed index update of ``commit_files`` or a crash can leave an
+        old blob of a protected file in the index. A later plain
+        ``git commit`` would then store the old content. This step reads
+        each entry (``ls-files -s``), compares it with the blob of ``main``,
+        and updates each entry that differs. Each path must exist in
+        ``main``. Return the paths that it updated.
+        """
+        if not paths:
+            return ()
+        out = await self.run(
+            "ls-files", "-s", "-z", "--", *(f":(literal){p}" for p in paths)
+        )
+        entries: dict[str, list[str]] = {}
+        for record in out.split(b"\0"):
+            if not record:
+                continue
+            meta, _, name = record.partition(b"\t")
+            entries.setdefault(name.decode(), []).append(meta.decode())
+        shas = (
+            await self.text("rev-parse", *(f"{BRANCH_REF}:{p}" for p in paths))
+        ).split()
+        stale = [
+            (path, sha)
+            for path, sha in zip(paths, shas, strict=True)
+            if entries.get(path) != [f"100644 {sha} 0"]
+        ]
+        if stale:
+            cacheinfo = [
+                arg
+                for path, sha in stale
+                for arg in ("--cacheinfo", f"100644,{sha},{path}")
+            ]
+            await self._internal("update-index", "--add", *cacheinfo)
+        return tuple(path for path, _ in stale)
 
     async def dirty(self) -> bool:
         """True if the tree holds changes that no commit holds."""

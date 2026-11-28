@@ -80,13 +80,18 @@ class SettingsConflictError(Exception):
 
 
 class SettingsPersonOnlyError(Exception):
-    """An agent tried to change a setting that only a person changes."""
+    """An actor that is not a person tried to change a setting that only a
+    person changes."""
 
 
 def _check_actor(actor: Actor, names: Iterable[str]) -> None:
-    """Raise ``SettingsPersonOnlyError`` when an agent changes a setting of
-    ``PERSON_ONLY_SETTINGS``."""
-    if actor.kind != "agent":
+    """Raise ``SettingsPersonOnlyError`` when an actor that is not a person
+    changes a setting of ``PERSON_ONLY_SETTINGS``.
+
+    The check is an allow-list: only the actor kind ``person`` passes. So
+    also the actor ``app`` cannot change such a setting.
+    """
+    if actor.kind == "person":
         return
     denied = sorted(set(names) & PERSON_ONLY_SETTINGS)
     if denied:

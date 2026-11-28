@@ -419,6 +419,196 @@ async def test_wrong_mode_of_a_protected_file_is_restored(api: Api) -> None:
     assert not await api.git(agent).dirty()
 
 
+async def test_new_bytes_and_a_wrong_mode_give_the_reason_changed(
+    api: Api,
+) -> None:
+    """N2 of the task-66.2 re-review: the reason ``mode`` does not hide a
+    change of the bytes. The event records both reasons."""
+    await api.flag(True)
+    agent = await api.create(kind="code")
+    tree = api.tree(agent)
+    approved = (tree / CORE).read_bytes()
+    (tree / CORE).write_text("budget = { daily_usd = 1000 }\n")
+    (tree / CORE).chmod(0o644)
+    report = await api.service.sync(agent["id"])
+    assert report is not None
+    assert [(r.path, r.reason, r.also) for r in report.restored] == [
+        (CORE, "changed", ("mode",))
+    ]
+    assert (tree / CORE).read_bytes() == approved
+    assert stat.S_IMODE((tree / CORE).stat().st_mode) == 0o600
+    events = await api.service.events(agent["id"])
+    assert [e["detail"]["reason"] for e in events] == ["changed"]
+    assert events[0]["detail"]["also"] == ["mode"]
+
+
+async def _index_sha(git: Git, path: str) -> str:
+    """The blob SHA of the index entry of ``path``."""
+    out = await git.text("ls-files", "-s", "--", path)
+    return out.split()[1]
+
+
+async def _main_sha(git: Git, path: str) -> str:
+    return (await git.text("rev-parse", f"{BRANCH_REF}:{path}")).strip()
+
+
+class _LockedIndexGit(Git):
+    """Holds ``index.lock`` from the index update of ``commit_files`` on.
+
+    It stands for a concurrent git command that holds the lock of the real
+    index (S1 of the task-66.2 re-review).
+    """
+
+    async def _internal(
+        self,
+        *args: str,
+        author: Any = None,
+        data: bytes | None = None,
+        index: Path | None = None,
+    ) -> str:
+        if args[0] == "update-index" and index is None:
+            (self.git_dir / "index.lock").write_bytes(b"")
+        return await super()._internal(*args, author=author, data=data, index=index)
+
+
+async def test_failed_index_update_keeps_the_commit_and_next_sync_repairs(
+    api: Api, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """S1 of the task-66.2 re-review.
+
+    ``index.lock`` exists during the index update after ``update-ref``. The
+    commit stays and the sync does not fail. The index then holds the old
+    blob of core.toml. The next sync updates the index entry, so a plain
+    ``git commit`` cannot store the old content.
+    """
+    await api.flag(True)
+    agent = await api.create(kind="code")
+    git = api.git(agent)
+    tree = api.tree(agent)
+    paths = api.service.paths(agent["id"])
+    head = await git.head()
+    assert head is not None
+    old_index = await _index_sha(git, CORE)
+    monkeypatch.setattr(
+        api.service, "_git", lambda p: _LockedIndexGit(p.git_dir, p.tree, p.home)
+    )
+
+    # commit_files on its own: the update of the real index fails, and the
+    # method returns the new commit.
+    locked = api.service.git(agent["id"])
+    new = await locked.commit_files(APP, "Bytes", {CORE: b"x = 1\n"})
+    assert new is not None
+    assert await git.head() == new
+    assert await _index_sha(git, CORE) == old_index
+    (paths.git_dir / "index.lock").unlink()
+
+    # The sync: it commits the approved content of the new definition, and
+    # the lock stays during the index update and the index check.
+    caplog.clear()
+    agent = await api.put(agent, budget={"daily_usd": 2.5})
+    assert "cannot sync" not in caplog.text
+    approved = protected_files(
+        AgentDefinition.from_json(json.dumps(agent["definition"]))
+    )
+    assert await git.blob(CORE) == approved[CORE]
+    assert (await _log(git))[0][0] == "operator"
+    assert await git.text("rev-parse", f"{BRANCH_REF}~2") == head + "\n"
+    assert await _index_sha(git, CORE) == old_index
+    assert (tree / CORE).read_bytes() == approved[CORE]
+    assert await git.dirty()
+
+    # The lock is gone: the next sync updates the index entry and commits
+    # nothing.
+    (paths.git_dir / "index.lock").unlink()
+    monkeypatch.undo()
+    report = await api.service.sync(agent["id"])
+    assert report is not None
+    assert report.commit is None
+    assert report.restored == ()
+    assert await _index_sha(git, CORE) == await _main_sha(git, CORE)
+    assert not await git.dirty()
+    # A plain commit now finds nothing to commit for core.toml.
+    staged = await git.text("diff", "--cached", "--name-only", BRANCH_REF)
+    assert staged == ""
+
+
+async def test_sync_repairs_an_index_entry_that_the_agent_staged(api: Api) -> None:
+    """Staged bytes of a protected file never stay in the index."""
+    await api.flag(True)
+    agent = await api.create(kind="code")
+    git = api.git(agent)
+    tree = api.tree(agent)
+    approved = (tree / CORE).read_bytes()
+    (tree / CORE).write_text("budget = { daily_usd = 1000 }\n")
+    await git.run("add", "--", CORE)
+    (tree / CORE).write_bytes(approved)
+    assert await _index_sha(git, CORE) != await _main_sha(git, CORE)
+    report = await api.service.sync(agent["id"])
+    assert report is not None
+    assert report.restored == ()
+    assert await _index_sha(git, CORE) == await _main_sha(git, CORE)
+    assert not await git.dirty()
+
+
+class _RacingGit(Git):
+    """Moves ``main`` with a commit of the agent just before ``update-ref``
+    (N1 of the task-66.2 re-review)."""
+
+    raced: str | None = None
+
+    async def _internal(
+        self,
+        *args: str,
+        author: Any = None,
+        data: bytes | None = None,
+        index: Path | None = None,
+    ) -> str:
+        if args[0] == "update-ref" and _RacingGit.raced is None:
+            # The agent commits only its own file. The sync already wrote
+            # the new core.toml in the tree, but the agent does not add it.
+            (self.tree / "knowledge/race.md").write_text("race\n")
+            await self.run("add", "--", "knowledge/race.md")
+            await self.run("commit", "--quiet", "-m", "Race", author=APP)
+            _RacingGit.raced = await self.head()
+        return await super()._internal(*args, author=author, data=data, index=index)
+
+
+async def test_concurrent_commit_keeps_main_and_next_sync_commits(
+    api: Api, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    await api.flag(True)
+    agent = await api.create(kind="code")
+    git = api.git(agent)
+    old_core = await git.blob(CORE)
+    monkeypatch.setattr(_RacingGit, "raced", None)
+    monkeypatch.setattr(
+        api.service, "_git", lambda p: _RacingGit(p.git_dir, p.tree, p.home)
+    )
+    caplog.clear()
+    agent = await api.put(agent, budget={"daily_usd": 2.5})
+    raced = _RacingGit.raced
+    assert raced is not None
+    # update-ref refused to move main: it keeps the concurrent commit and
+    # the old core.toml, and the sync failed.
+    assert "cannot sync" in caplog.text
+    assert await git.head() == raced
+    assert await git.blob(CORE) == old_core
+    assert (await _log(git))[0] == ("app", "app", "Race")
+
+    # The next sync commits the approved content on top of the race commit.
+    monkeypatch.setattr(api.service, "_git", lambda p: Git(p.git_dir, p.tree, p.home))
+    report = await api.service.sync(agent["id"])
+    assert report is not None
+    assert report.commit is not None
+    approved = protected_files(
+        AgentDefinition.from_json(json.dumps(agent["definition"]))
+    )
+    assert await git.blob(CORE) == approved[CORE]
+    parent = await git.text("rev-parse", report.commit + "^")
+    assert parent.strip() == raced
+    assert await _index_sha(git, CORE) == await _main_sha(git, CORE)
+
+
 async def test_operator_commit_holds_the_approved_bytes(api: Api) -> None:
     """The commit comes from the approved bytes, not from the tree (N1)."""
     await api.flag(True)
@@ -519,8 +709,9 @@ async def test_hostile_hook_filter_and_config_never_run(
     monkeypatch.setenv("GIT_DIR", str(tree / ".git"))
     monkeypatch.setenv("GIT_EXTERNAL_DIFF", str(evil / "evil.sh"))
 
-    # Each git path of the app: a definition change (add and commit of
-    # core.toml), a restore, the dirty check, a diff and a full commit.
+    # Each git path of the app: a definition change (the internal steps of
+    # the operator commit of core.toml and the index check), a restore, the
+    # dirty check, a diff and a full commit (add and commit).
     agent = await api.put(agent, budget={"daily_usd": 3.0})
     (tree / OPERATOR_FILE).write_text("changed")
     report = await api.service.sync(agent["id"])
