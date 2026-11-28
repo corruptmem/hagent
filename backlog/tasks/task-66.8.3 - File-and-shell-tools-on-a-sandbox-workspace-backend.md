@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28 19:37'
-updated_date: '2026-11-28 22:39'
+updated_date: '2026-11-28 22:47'
 labels:
   - code-first
 dependencies:
@@ -68,4 +68,6 @@ Notes for later tasks:
 - code.test_invoke (TASK-66.8.4) closes the code.test_invoke half of AC3 and AC4: TestRunner.run takes the bash code, stdin and extra variables, and runs as <agent>/test. A test invocation needs a channel in test mode; the runner has none today.
 - The file tools have no tree quota check of their own: one write is at most 1 MiB, and budget.max_tool_calls bounds a turn. The quota walk of the worker applies.
 - The <agent>/test rows of sandbox_uids stay after an agent is deleted, as the <agent>/check rows do.
+
+Fix round after the self-review (commit after 2238d1b): TestRunner.run counts the run directly after the limit check, before any await, so parallel run_command calls of one model response keep runs_per_turn (test_parallel_commands_keep_the_run_limit). A TestRunError reaches the model and the audit row with its code (environment_missing, unavailable, sandbox_run_limit), not as tool_error (test_a_command_that_cannot_start_shows_its_code). mise run check passes: app 3396 passed and 10 skipped, integration 57 and 10, frontend 397. The root run was before this fix; the fix changes only the order of the count and the error mapping. The python -m pytest test ran only without root.
 <!-- SECTION:NOTES:END -->

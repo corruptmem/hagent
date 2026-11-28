@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 21:44'
+updated_date: '2026-11-28 22:47'
 labels:
   - code-first
 dependencies:
@@ -77,4 +77,6 @@ Later (TASK-66.8.1 review N2): agent code that changes its fingerprint after eac
 From the TASK-66.8.2 review (N4): the conversation tools read only the mode again before each call. The scope, the approval rules and the tool set stay at the turn-start snapshot, as for pipeline invocations. If the operator narrows a scope, turns a tool off or disables the agent during a long turn (approval waits of up to 300 s each, 20 tool calls), the old rules apply until the turn ends. Possible fix: use the current definition for the ToolContext when it is narrower, or stop the turn when the definition changes.
 
 From the TASK-66.8.2 review (N8): wake_text puts the chat text in the prompt with no hagent_data frame. Today no code calls Waker.chat outside the tests. When the chat intake comes, decide the trust level: a chat from the management UI is operator text, and each other source needs a frame.
+
+Handoff from TASK-66.8.3: code.test_invoke must run on TestRunner (code/test_runs.py) as the outer UID <agent ID>/test. TestRunner.run takes the bash code, stdin and extra variables, and counts toward runs_per_turn. The runner has no channel in test mode yet: a test invocation needs one, with the dry-run behaviour of section 16. The code.test_invoke parts of TASK-66.8 AC7 and AC13 close in TASK-66.8.4; TASK-66.8.3 proved them for run_command.
 <!-- SECTION:NOTES:END -->
