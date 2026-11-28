@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28 04:38'
-updated_date: '2026-11-28 11:15'
+updated_date: '2026-11-28 11:33'
 labels:
   - code-first
 dependencies: []
@@ -47,13 +47,16 @@ Spike in spikes/66.1-warm-worker/ (README.md has the full results and the design
 
 Results (Ryzen 5 6600U, 2 CPUs by cpuset, app AppArmor profile):
 - Channel: 1000 of 1000 invocations answered in each run. The filter refuses AF_INET, Unix connect and memfd_create in the worker. bwrap closes its --file and --seccomp fds. EOF reaches the app 1.0 ms after a worker kill.
-- Start: 29 ms bare 3.14, 281 ms with numpy and pandas, 1082 ms with the template imports.
-- Warm round trip: 0.052 ms median, 0.094 ms p95 (72 B); 0.104 / 0.140 ms (5 KiB event); about 0.26 / 0.44 ms with the CPU reads. A tool call costs 0.051 ms.
-- Load in another container: no real effect (10 ms of CPU work takes 16 ms). One busy loop in the app container on 2 CPUs: no effect (10.1 ms). All CPUs busy in the app container: 10 ms of CPU work takes 3.6 s with SCHED_IDLE, 728 ms at nice 19, 108 ms at nice 10, 42 ms at nice 5, 20 ms at nice 0. Trivial invocations with SCHED_IDLE: 9 ms median, 32 ms p95.
-- CPU: /proc stat is wrong by up to 10 ms (ticks). The process CPU clock (clock_getcpuclockid) and the schedstat sum agree with the worker to 0.1 ms. The schedstat sum loses exited threads. CPU of background threads between invocations is not seen by a per-invocation meter (295 ms in the test).
-- RLIMIT_AS 2048 MiB and 8 processes: polars hangs (thread start fails). With 64 processes it aborts (arenas and the pyarrow pool use the address space). MALLOC_ARENA_MAX=2, ARROW_DEFAULT_MEMORY_POOL=system and POLARS_MAX_THREADS=2 with 16 processes work (589 MiB, 13 threads). MemoryError recovers. No growth over 1000 invocations.
+- Start: 29 ms bare 3.14, 281 ms (108 MiB RSS) with numpy and pandas, 1082 ms (239 MiB RSS) with the template imports.
+- Warm round trip: 0.052 ms median, 0.094 ms p95 (72 B); 0.104 / 0.140 ms (5 KiB event); about 0.45 / 0.56 ms with the CPU reads and the process walk. A tool call costs 0.051 ms.
+- Load in another container (equal cgroup weights): 10 ms of CPU work takes 16.1 ms with the full chain, 10.1 ms at nice 10 or lower. The other container keeps at least 1.0 of 2 CPUs with any worker priority (1.41 SCHED_IDLE, 1.37 nice 19, 1.02 nice 10, 1.09 nice 5, 1.01 nice 0; 2.00 alone).
+- All CPUs busy in the app container: 10 ms of CPU work takes 3.6 s with SCHED_IDLE, 728 ms at nice 19, 108 ms at nice 10, 42 ms at nice 5, 20 ms at nice 0. One busy loop on 2 CPUs: 10.1 ms.
+- CPU: /proc stat is wrong by up to 10 ms (ticks). The process CPU clock and the schedstat sum agree with the worker to 0.1 ms. The schedstat sum loses exited threads. CPU of background threads between invocations is not seen by a per-invocation meter (295 ms in the test).
+- RLIMIT_AS 2048 MiB and 8 processes on 6 CPUs: polars hangs (thread start fails). On 1 CPU it works (8 threads). With 64 processes on 6 CPUs it aborts. MALLOC_ARENA_MAX=2, ARROW_DEFAULT_MEMORY_POOL=system and POLARS_MAX_THREADS=2 with 16 processes work (589 MiB, 13 threads on 6 CPUs, 11 on 1 CPU). Own UID per variant gives the same results. MemoryError recovers. No growth over 1000 invocations.
 - Disk guard: a thread fills the disk between invocations. A guard for the life of the worker stops it at the threshold.
 - Image: CPython 3.14.8 adds 134 MB on disk, 43.8 MB compressed. The template environment is 952 MB (274 MB compressed), in /data in the design.
 
-Verdict: the 100 ms target holds for the channel. It needs design changes: no SCHED_IDLE and nice 5 for the worker (the cgroup weight, not nice, protects HA Core), fd numbers by argument, the process CPU clock plus idle CPU metering, a thread-aware process limit and a total RSS check, allocator and thread variables, guards for the worker life, mount points in the sandbox root, and a start at app start.
+Verdict: the 100 ms target holds for the channel. It needs design changes: no SCHED_IDLE and nice 10 for the worker (cgroup weights, not nice, cap the share against HA Core); the worker as one process (worker-only seccomp rule refuses fork, clone3 returns ENOSYS) so RLIMIT_AS bounds it; fd numbers by argument; the process CPU clock plus idle CPU metering; allocator and thread variables; guards for the worker life with prlimit for the file size; mount points in the sandbox root; a start of at most max_workers workers at app start, one at a time, after the HA link is up.
+
+Review round (review66.1 findings F1-F12): applied to the README. New runs: rate_other_* (F2), memory with own UIDs and memory_1cpu (F7, F11), latency_event_sampled with the process walk in the cost (F10). Build notes: frame length check on the app side (F4), tokio hint pattern (F5), posix_spawn DUP2 (F6). Not measured: several busy workers, the worker-only seccomp rule with the template, more than 6 CPUs.
 <!-- SECTION:NOTES:END -->
