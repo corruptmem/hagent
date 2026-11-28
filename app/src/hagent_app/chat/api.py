@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
+from hagent_app import json_text
 from hagent_app.chat import queries
 from hagent_app.http.errors import ApiError, read_json
 
@@ -50,7 +51,7 @@ class ChatApi:
 
     def _json(self, data: Any, status: int = 200) -> web.Response:
         """A JSON response with each secret value replaced."""
-        text = json.dumps(data, ensure_ascii=False, default=str)
+        text = json_text.dumps(data, ensure_ascii=False, default=str)
         for secret in self._component.secrets():
             text = text.replace(json.dumps(secret)[1:-1], REDACTED)
         return web.json_response(text=text, status=status)

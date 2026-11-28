@@ -512,10 +512,10 @@ def handle(inv):
     assert good.record.outputs == {"flow": 41.5}
 
 
-async def test_a_raw_frame_with_nan_is_an_invalid_result(rig: Rig) -> None:
-    """Review-66.4 S1: the worker is untrusted and can write a raw frame
-    with NaN. The app refuses it as invalid_result with the code
-    non_finite, and no record holds the token."""
+async def test_a_raw_frame_with_nan_stops_the_worker(rig: Rig) -> None:
+    """Review-66.4 S1 and review-66.5 S1: the worker is untrusted and can
+    write a raw frame with NaN. The channel refuses the frame
+    (frame_invalid), the worker stops, and no record holds the token."""
     agent = await rig.add_agent()
     rig.handler(
         agent,
@@ -534,10 +534,8 @@ def handle(inv):
     )
     outcome = await rig.invoke(agent, "inv-nan")
     assert not outcome.ok
-    assert outcome.reason == "invalid_result"
     record = outcome.record
-    assert record.validation_errors is not None
-    assert record.validation_errors[0]["code"] == "non_finite", record
+    assert record.limit_name == "frame_invalid", record
     assert record.result is None
     stored = await rig.db.run(lambda c: records.get(c, "inv-nan"))
     assert stored is not None

@@ -8,7 +8,10 @@ The tests prove the security of a call from Python:
 - the agent ID and the invocation ID come from the channel only;
 - a call that needs approval fails with ``approval_required`` and never
   reaches the approval gate;
-- a call outside an active invocation fails with ``no_invocation``;
+- a call outside an active invocation fails with ``no_invocation`` in the
+  library, and a raw call frame between invocations stops the worker;
+- replies that the worker does not read stop it (``reply_buffer``);
+- a frame with a number that is not finite stops the worker;
 - the call limits of the worker, and the guard of the invocation, apply;
 - the audit log records each call with the origin ``code``;
 - with ``code_agents`` off, nothing changes for pipeline agents.
@@ -29,6 +32,7 @@ from typing import Any
 import pytest
 from hagent_app.agents.models import Agent
 from hagent_app.code import calls as calls_module
+from hagent_app.code import worker as worker_module
 from hagent_app.code.calls import CodeCalls
 from hagent_app.guardrails.runtime import (
     InvocationGuard,
@@ -36,6 +40,7 @@ from hagent_app.guardrails.runtime import (
     start_invocation,
 )
 from hagent_app.sandbox.launcher import SANDBOX_ENV, WORKER_ENV
+from hagent_app.tools.audit import AuditCall
 from hagent_app.tools.base import Prepared, ToolContext
 from hagent_app.tools.executor import (
     ALL_TOOLS,
@@ -368,6 +373,54 @@ async def test_the_model_call_limit_of_one_invocation(h: Harness) -> None:
     assert (await calls.run("peer.list", {})).ok
 
 
+async def test_a_loop_past_a_limit_writes_one_audit_row_per_limit(
+    h: Harness,
+) -> None:
+    agent = await h.agent(
+        kind="code",
+        tools__peer=True,
+        guardrails__models=[STRONG],
+        worker={"tool_calls": 30, "model_calls": 1},
+    )
+    calls = _calls(h, agent)
+    ask = {"model": STRONG, "question": "Is it cold?"}
+    asks = [(await calls.run("llm.ask", ask)).error_code for _ in range(20)]
+    assert asks == [None] + ["model_call_limit"] * 19
+    lists = [(await calls.run("peer.list", {})).error_code for _ in range(50)]
+    assert lists == [None] * 10 + ["tool_call_limit"] * 40
+    entries = await h.audit.entries(agent.id)
+    assert sorted(str(e.reason_code) for e in entries if e.decision == "denied") == [
+        "model_call_limit",
+        "tool_call_limit",
+    ]
+    # A new invocation writes its own row again.
+    other = _calls(h, agent, "inv-2")
+    other.tool_calls = 30
+    assert (await other.run("peer.list", {})).error_code == "tool_call_limit"
+    denied = [e for e in await h.audit.entries(agent.id) if e.decision == "denied"]
+    assert len(denied) == 3
+
+
+async def test_the_audit_log_writes_a_non_finite_number_as_null(
+    h: Harness,
+) -> None:
+    """The second line after the channel: a value from another path (for
+    example the arguments of a model tool call) never puts NaN in a row."""
+    agent = await h.agent(kind="code", tools__peer=True)
+    call = AuditCall(
+        agent_id=agent.id,
+        agent_version=agent.version,
+        invocation_id="inv-nan",
+        tool="no.such_tool",
+        level="unknown",
+        request={"x": float("nan"), "y": [float("inf"), 1.5]},
+        origin="code",
+    )
+    await h.audit.denied(call, "unknown_tool", "no such tool")
+    [entry] = await h.audit.entries(agent.id)
+    assert entry.request == {"x": None, "y": [None, 1.5]}
+
+
 async def test_without_the_tools_component_each_call_is_unavailable(
     h: Harness,
 ) -> None:
@@ -477,18 +530,43 @@ def handle(inv):
     )
 
 
-async def test_a_call_after_the_return_gets_no_invocation(
+# Code that writes raw frames to the channel, as hostile code can.
+_RAW = """
+import json, os, struct, sys, threading, time
+
+def _fd():
+    return int(sys.argv[sys.argv.index("--channel") + 1].split(",")[0])
+
+def _call(fd, seq, tool="peer.list", args="{}"):
+    body = ('{"type": "call", "seq": %d, "tool": "%s", "args": %s}'
+            % (seq, tool, args)).encode()
+    os.write(fd, struct.pack(">I", len(body)) + body)
+"""
+
+
+async def _stopped(worker: Any, seconds: float = 10.0) -> list[int]:
+    """Wait for the stop of ``worker``. Return the write buffer sizes."""
+    sizes: list[int] = []
+    async with asyncio.timeout(seconds):
+        while worker.stop_reason is None:
+            write = worker._write
+            if write is not None and not write.is_closing():
+                sizes.append(write.get_write_buffer_size())
+            await asyncio.sleep(0.01)
+    return sizes
+
+
+async def test_a_call_from_a_thread_after_the_return_gets_no_invocation(
     hr: tuple[Harness, Rig],
 ) -> None:
-    """A thread that calls after its invocation returned gets no_invocation
-    from the library. A raw call frame between invocations gets the same
-    answer from the app, and neither reaches the executor."""
+    """The library refuses a late call itself: the worker goes on, and the
+    call never reaches the executor."""
     h, rig = hr
     agent = await rig.add_agent(tools={"peer": True})
     rig.handler(
         agent,
         code("""
-import json, os, struct, sys, threading, time
+import threading, time
 from hagent import ToolError, peer
 
 def _late():
@@ -498,9 +576,6 @@ def _late():
         code = None
     except ToolError as err:
         code = err.code
-    fd = int(sys.argv[sys.argv.index("--channel") + 1].split(",")[0])
-    body = json.dumps({"type": "call", "seq": 99, "tool": "peer.list", "args": {}})
-    os.write(fd, struct.pack(">I", len(body)) + body.encode())
     with open("late.txt", "w") as handle:
         handle.write(str(code))
 
@@ -515,11 +590,114 @@ def handle(inv):
     assert (await rig.invoke(agent, "inv-a", data={"step": "start"})).ok
     await asyncio.sleep(1.0)
     worker = rig.runtime.worker(agent.id)
-    assert worker is not None, "the raw frame between invocations must not stop it"
+    assert worker is not None
     outcome = await rig.invoke(agent, "inv-b", data={"step": "read"})
     assert outcome.ok, outcome.record
     assert outcome.record.log == "no_invocation"
     assert rig.runtime.worker(agent.id) is worker
+    assert await h.audit.entries(agent.id) == []
+
+
+async def test_a_raw_call_flood_between_invocations_stops_the_worker(
+    hr: tuple[Harness, Rig],
+) -> None:
+    """The main loop of the worker never reads again (a blocked ``_recv``),
+    and a thread floods call frames. The first frame stops the worker
+    (``protocol``): no reply piles up in the app, and nothing reaches the
+    executor."""
+    h, rig = hr
+    agent = await rig.add_agent(tools={"peer": True})
+    rig.handler(
+        agent,
+        code(
+            _RAW
+            + """
+def _flood():
+    fd = _fd()
+    time.sleep(0.2)
+    seq = 0
+    while True:
+        seq += 1
+        _call(fd, seq)
+
+def handle(inv):
+    sys.modules["__main__"]._recv = lambda: time.sleep(1e9)
+    threading.Thread(target=_flood, daemon=True).start()
+    return None
+"""
+        ),
+    )
+    assert (await rig.invoke(agent, "inv-a")).ok
+    worker = rig.runtime.worker(agent.id)
+    assert worker is not None
+    sizes = await _stopped(worker)
+    assert worker.stop_reason == "protocol"
+    assert max(sizes, default=0) < 64 * 1024
+    assert await h.audit.entries(agent.id) == []
+
+
+async def test_replies_that_the_worker_does_not_read_stop_it(
+    hr: tuple[Harness, Rig], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In an invocation, the code sends one call frame at a time and never
+    reads a reply. The pipe fills, the replies wait in the write buffer of
+    the app, and above the cap the worker stops (``reply_buffer``). The
+    test lowers the cap; the real cap is 2 x MAX_FRAME."""
+    monkeypatch.setattr(worker_module, "WRITE_BUFFER_CAP", 4096)
+    h, rig = hr
+    agent = await rig.add_agent(tools={"peer": True}, worker={"tool_calls": 1})
+    rig.handler(
+        agent,
+        code(
+            _RAW
+            + """
+def handle(inv):
+    fd = _fd()
+    for seq in range(20000):
+        _call(fd, seq)
+        time.sleep(0.003)
+    return None
+"""
+        ),
+    )
+    task = asyncio.create_task(rig.invoke(agent, "inv-flood"))
+    worker = None
+    async with asyncio.timeout(10):
+        while worker is None:
+            worker = rig.runtime.worker(agent.id)
+            await asyncio.sleep(0.01)
+    sizes = await _stopped(worker, 60.0)
+    outcome = await task
+    assert worker.stop_reason == "reply_buffer"
+    assert not outcome.ok
+    assert max(sizes, default=0) <= 4096 + 4 * 1024
+    # One row for the first call and one for the limit, not one per call.
+    entries = await h.audit.entries(agent.id)
+    assert [e.reason_code for e in entries if e.decision == "denied"] == [
+        "tool_call_limit"
+    ]
+
+
+async def test_a_call_frame_with_nan_stops_the_worker_and_writes_no_row(
+    hr: tuple[Harness, Rig],
+) -> None:
+    h, rig = hr
+    agent = await rig.add_agent(tools={"peer": True})
+    rig.handler(
+        agent,
+        code(
+            _RAW
+            + """
+def handle(inv):
+    _call(_fd(), 1, "no.such_tool", '{"x": NaN}')
+    time.sleep(5)
+    return None
+"""
+        ),
+    )
+    outcome = await rig.invoke(agent, "inv-nan")
+    assert not outcome.ok
+    assert outcome.record.limit_name == "frame_invalid"
     assert await h.audit.entries(agent.id) == []
 
 

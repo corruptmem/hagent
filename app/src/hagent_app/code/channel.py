@@ -7,8 +7,10 @@ numbers as ``--channel W,R`` (worker to app, then app to worker).
 Each message is one frame: a 4-byte big-endian length, then UTF-8 JSON.
 The worker is untrusted. The app reads the length first and checks it
 against ``MAX_FRAME`` before it reads the body. Each frame must validate as
-one of the frame models. A frame that breaks a rule raises ``FrameError``,
-and the worker stops.
+one of the frame models. A number in a frame must be finite: JSON has no
+``NaN`` or ``Infinity``, and the parser of pydantic accepts them (also an
+overflow such as ``1e999``). A frame that breaks a rule raises
+``FrameError``, and the worker stops.
 
 The messages are ``invoke`` and ``call_result`` (app to worker), and
 ``ready``, ``import_error``, ``call``, ``result`` and ``error`` (worker to
@@ -21,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import struct
 from typing import Annotated, Any, Literal
 
@@ -151,7 +154,35 @@ async def read_frame(reader: asyncio.StreamReader) -> WorkerFrame | None:
         msg = "the worker closed the channel in a frame"
         raise FrameError("frame_invalid", msg) from None
     try:
-        return _FRAMES.validate_json(body)
+        frame = _FRAMES.validate_json(body)
     except PydanticValidationError as err:
         msg = f"the worker sent an invalid frame: {err.error_count()} errors"
         raise FrameError("frame_invalid", msg) from None
+    if not _finite(_values(frame)):
+        msg = "the worker sent a frame with a number that is not finite"
+        raise FrameError("frame_invalid", msg)
+    return frame
+
+
+def _values(frame: WorkerFrame) -> Any:
+    """The free JSON values of a frame. The other fields are text or int."""
+    if isinstance(frame, CallFrame):
+        return frame.args
+    if isinstance(frame, ResultFrame):
+        return frame.value
+    return None
+
+
+def _finite(value: Any) -> bool:
+    """False when ``value`` holds a float that is ``NaN`` or infinite."""
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, float):
+            if not math.isfinite(item):
+                return False
+        elif isinstance(item, dict):
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+    return True

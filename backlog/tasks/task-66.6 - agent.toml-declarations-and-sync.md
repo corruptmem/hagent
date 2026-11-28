@@ -4,7 +4,7 @@ title: agent.toml declarations and sync
 status: To Do
 assignee: []
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 04:43'
+updated_date: '2026-11-28 17:32'
 labels:
   - code-first
 dependencies:
@@ -31,3 +31,9 @@ Validate `agent.toml` at each reload point and sync subscriptions, schedules, ma
 - [ ] #4 Declarations past the core limits (counts, intervals, outputs allowlist) are refused
 - [ ] #5 A test with a hostile symlink and a hard link in the tree proves that the app reads no file outside the tree (design section 5.4) (agent.toml parser); validation errors never echo file content from outside the tree
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+From the TASK-66.5 review (N3): the bootstrap puts `/code/src` first on `sys.path`. A file `src/hagent/__init__.py` in the agent tree then shadows the client library: `import hagent` loads the file of the tree. This harms only the agent itself. The channel module stays in `sys.modules`, and the app is the boundary. Consider a warning in the manifest check (or in the build check) when the tree holds a top-level `hagent` package or module.
+<!-- SECTION:NOTES:END -->

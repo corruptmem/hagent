@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from hagent_app import json_text
 from hagent_app.outputs.spec import OutputSpec
 
 _COLUMNS = (
@@ -113,7 +114,7 @@ def _row(row: sqlite3.Row | tuple[Any, ...]) -> OutputRow:
 
 
 def _json(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True)
+    return json_text.dumps(value, ensure_ascii=False, sort_keys=True)
 
 
 def get(conn: sqlite3.Connection, item_id: str) -> OutputRow | None:

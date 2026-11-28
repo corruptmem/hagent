@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
 
+from hagent_app import json_text
+
 type Status = Literal["ok", "invalid", "failed"]
 # ``outputs`` goes with the status ``ok``: the result was valid, but the app
 # could not set its outputs.
@@ -120,7 +122,7 @@ _JSON = frozenset({"validation_errors", "result", "outputs", "log"})
 
 def _encode(name: str, value: Any) -> Any:
     if name in _JSON:
-        return None if value is None else json.dumps(value, ensure_ascii=False)
+        return None if value is None else json_text.dumps(value, ensure_ascii=False)
     if isinstance(value, bool):
         return int(value)
     return value

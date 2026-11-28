@@ -521,6 +521,12 @@ directly in the management UI, with the same steps from step 3.
 
 ### 9.1 Contract
 
+This section shows the target contract. The current build (TASK-66.4 and
+TASK-66.5) defers the typed form. The entry function gets the invocation
+as a dict, and `hagent.Invocation` is one model with a `Literal` field
+`kind`, not a discriminated union. A change of the argument type breaks
+the code of current agents, so it needs its own task.
+
 ```python
 from hagent import Invocation, Result
 
@@ -567,8 +573,11 @@ A **valid result** passes all of these checks:
 - A `call` with an expected result type has a `response` of that type.
 - The size limits hold: 1 MiB for the whole result, 255 characters for
   an output value (the HA limit).
-- No number is NaN or infinite (check code `non_finite`). The worker is
-  untrusted and can write a raw frame, and such numbers are not JSON.
+- No number is NaN or infinite (check code `non_finite`). Such numbers
+  are not JSON. The bootstrap marks such a return value as not
+  serialisable. The worker is untrusted and can write a raw frame with
+  such a number. The channel refuses that frame (`frame_invalid`, 10.1),
+  and the worker stops.
 
 ### 9.2 Worker
 
@@ -718,8 +727,10 @@ A long-lived worker changes these parts of the current sandbox:
   The total bound is `max_workers` times this limit.
 - **Child processes.** Code in the worker cannot start a child process.
   `subprocess`, `multiprocessing` and the joblib loky back end (used by
-  scikit-learn for `n_jobs` above 1) fail. Code that needs a child
-  process calls `sandbox.run` through the client library. Without this
+  scikit-learn for `n_jobs` above 1) fail. `sandbox.run` is not a code
+  tool in this version (10.2), so code in a worker has no path to a child
+  process. A later task decides what replaces it for code that needs one.
+  Without this
   rule, the only memory bound is a poll of the RSS of the sandbox
   processes. An allocation between two polls can then pass the limit.
 - **Process limit.** RLIMIT_NPROC then counts the threads of the worker,
@@ -868,10 +879,17 @@ the next `invoke` frame.
 
 The app handles each call in the task of the invocation, not in the task of
 the frame reader. So the guard and the invocation ID that the router sets
-for the invocation also apply to the call. A call frame between
-invocations gets the error `no_invocation` and never reaches the executor.
-A second call frame before the reply of the first one is a `protocol`
-stop. A reply above 4 MiB becomes the error `result_too_large`.
+for the invocation also apply to the call. The library never sends a call
+frame between invocations, so such a frame is a `protocol` stop. A second
+call frame before the reply of the first one is a `protocol` stop as well.
+A reply above 4 MiB becomes the error `result_too_large`.
+
+The worker controls whether it reads its pipe. When it does not read, the
+replies of the app wait in the write buffer of the app. Above 8 MiB (2 ×
+the frame limit) of waiting replies, the worker stops (`reply_buffer`). A
+number in a frame must be finite: JSON has no `NaN` or `Infinity`. A frame
+with such a number is a `frame_invalid` stop. The audit log and the APIs
+write each non-finite number from another path as `null`.
 
 ### 10.2 Security of a call
 
@@ -903,7 +921,11 @@ tool call of an agent turn, through the current tool executor:
   core apply. The cost counts toward the daily budget of the agent.
 - **Audit.** The audit log records each call, also a read, with the
   invocation ID and the origin `code` (column `tool_audit.origin`,
-  migration 1420). The "Changes to HA" view leaves out the reads.
+  migration 1420). The "Changes to HA" view leaves out the reads. Past a
+  call limit, only the first refused call of each limit in an invocation
+  gets a row, so a loop past the limit cannot fill the database. The app
+  keeps each row for now. TASK-66.16 adds a retention rule (an age limit
+  or a row cap) for the permitted reads of origin `code`.
 - **Mode.** In shadow and test mode, a write tool runs its `authorize`
   step and records the call. It never runs the write (section 16).
 - **Secrets.** The sandbox gets no HA token, no API key, no link secret
@@ -965,8 +987,7 @@ answer = llm.decide(
   build, and a new build of it fails on the hash until the operator
   approves a new lock (TASK-66.9).
 
-`llm.ask` (text or a structured value) and `llm.decide` (a decision
-model) are the two LLM functions. They are the `self.ask_model` and
+`llm.ask` (text) and `llm.decide` (a decision model) are the two LLM functions. They are the `self.ask_model` and
 `self.decide` tools for code agents (group `llm`): on for each code
 agent, off for each pipeline agent, with the approval rules of the `self`
 group and of the `self` tool. `output.set` needs the `self` group, and the peer tools need the

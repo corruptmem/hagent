@@ -33,6 +33,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
+from hagent_app import json_text
 from hagent_app.storage import Database, transaction
 from hagent_app.tools.base import ToolUnavailableError
 from hagent_app.turns.models import (
@@ -84,7 +85,7 @@ def now_iso() -> str:
 
 
 def _json(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, default=str, ensure_ascii=False)
+    return json_text.dumps(value, sort_keys=True, default=str, ensure_ascii=False)
 
 
 def _load(text: str | None) -> Any:

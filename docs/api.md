@@ -597,7 +597,8 @@ the invocation data and returns a result. The function is `def` or
   each value fits its output, a call of an agent with the result type
   `text` or `structured` has a `response` of that type, and the result
   has at most 1 MiB. A number that is NaN or infinite makes the result
-  invalid (code `non_finite`). The app sets the outputs of a valid result.
+  invalid (code `non_finite`). A raw frame with such a number stops the
+  worker (`frame_invalid`). The app sets the outputs of a valid result.
 - A valid result ends the invocation with the status `ok` and the path
   `code`. Its `result` is the `response`. If the app cannot set the
   outputs, the status stays `ok`, the record gets the failure `outputs`
@@ -685,6 +686,13 @@ the agent environments names this path and pins the hash of the wheel.
   `invalid_arguments`.
 - A call works only while an invocation runs. Else it fails with
   `no_invocation`, also a call from a thread after the function returned.
+  A raw call frame between invocations stops the worker (`protocol`).
+- A thread that the function starts can call while a later invocation
+  runs. The call then acts for that later invocation: it gets its
+  invocation ID, its agent snapshot, its guard and its limits. It cannot
+  act for another agent, because each worker has its own channel and the
+  frame has no identity field. Its audit row has the invocation ID of the
+  later invocation.
 - A call that needs approval fails at once with `approval_required`. The
   approval queue never gets it.
 - A tool that is not a code tool fails with `unknown_tool`, also when the
@@ -696,7 +704,11 @@ the agent environments names this path and pins the hash of the wheel.
   apply to each LLM and decision call (error `model_not_allowed`,
   `guardrail` or `budget`).
 - The audit log records each call from code, also a read, with the origin
-  `code` and the invocation ID.
+  `code` and the invocation ID. Past a call limit, only the first refused
+  call of each limit in an invocation gets a row.
+- A worker that does not read its replies stops when more than 8 MiB of
+  replies wait in the app (`reply_buffer`). A frame with a number that is
+  NaN or infinite stops the worker (`frame_invalid`).
 - A result of more than 4 MiB fails with `result_too_large`. A failure
   inside the app fails with `call_failed`; the invocation goes on.
   Outside the worker, each call fails with `no_channel`.

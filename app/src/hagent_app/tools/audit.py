@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
 
+from hagent_app import json_text
 from hagent_app.storage import Database
 
 type Status = Literal["ok", "error", "dry_run"]
@@ -30,7 +31,7 @@ def _now() -> str:
 
 
 def _json(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, default=str)
+    return json_text.dumps(value, sort_keys=True, default=str)
 
 
 @dataclass(frozen=True, slots=True)

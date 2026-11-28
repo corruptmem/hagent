@@ -16,10 +16,12 @@ handles the calls of one invocation:
 - **Limits.** One invocation makes at most ``worker.tool_calls`` calls
   (``tool_call_limit``), and at most ``worker.model_calls`` of them are
   ``llm.ask`` or ``llm.decide`` (``model_call_limit``). The audit log
-  records each refused call. The guard of the invocation applies to each
-  model call as well: the model allowlist, the price limits, the
-  ``max_model_calls`` guardrail and the daily budget (``guardrails/`` and
-  the meter).
+  records the first refused call of each limit in one invocation. The
+  next refused calls of that limit get the same error with no audit row,
+  so a loop past a limit cannot fill the database. The guard of the
+  invocation applies to each model call as well: the model allowlist, the
+  price limits, the ``max_model_calls`` guardrail and the daily budget
+  (``guardrails/`` and the meter).
 - **Mode.** This version runs live invocations only. A test or shadow
   invocation (TASK-66.7) sets ``dry_run``.
 
@@ -29,7 +31,7 @@ guard and ``current_invocation`` of the router apply to each call.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -66,6 +68,8 @@ class CodeCalls:
     dry_run: bool = False
     tool_calls: int = 0
     model_calls: int = 0
+    # The limits that have their audit row in this invocation.
+    audited_limits: set[str] = field(default_factory=set)
 
     @property
     def context(self) -> ToolContext:
@@ -101,7 +105,7 @@ class CodeCalls:
                 f"this invocation made {self.tool_calls} calls; the core allows "
                 f"{worker.tool_calls} (worker.tool_calls)"
             )
-            return await executor.refuse(ctx, tool, args, TOOL_CALL_LIMIT, message)
+            return await self._refuse(executor, tool, args, TOOL_CALL_LIMIT, message)
         self.tool_calls += 1
         if tool in MODEL_TOOLS:
             if self.model_calls >= worker.model_calls:
@@ -110,6 +114,25 @@ class CodeCalls:
                     f"calls; the core allows {worker.model_calls} "
                     "(worker.model_calls)"
                 )
-                return await executor.refuse(ctx, tool, args, MODEL_CALL_LIMIT, message)
+                return await self._refuse(
+                    executor, tool, args, MODEL_CALL_LIMIT, message
+                )
             self.model_calls += 1
         return await executor.execute(ctx, tool, args)
+
+    async def _refuse(
+        self,
+        executor: ToolExecutor,
+        tool: str,
+        args: dict[str, Any],
+        limit: str,
+        message: str,
+    ) -> ToolResult:
+        """Refuse a call at ``limit``. Only the first refusal of each limit
+        in the invocation writes an audit row."""
+        from hagent_app.tools.base import ToolResult  # noqa: PLC0415 - cycle
+
+        if limit in self.audited_limits:
+            return ToolResult(False, error_code=limit, error=message)
+        self.audited_limits.add(limit)
+        return await executor.refuse(self.context, tool, args, limit, message)

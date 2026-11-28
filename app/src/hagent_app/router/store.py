@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from hagent_app import json_text
 from hagent_app.providers.prices import to_pusd
 from hagent_app.router.models import InvocationRequest, InvocationResult
 from hagent_app.storage import transaction
@@ -23,7 +24,7 @@ def now() -> str:
 
 
 def _dump(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, default=str)
+    return json_text.dumps(value, ensure_ascii=False, default=str)
 
 
 @dataclass(frozen=True, slots=True)

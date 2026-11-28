@@ -189,6 +189,60 @@ async def test_a_call_frame_with_an_identity_field_is_not_valid() -> None:
         assert err.value.limit == "frame_invalid"
 
 
+def _raw_frame(text: str) -> bytes:
+    body = text.encode()
+    return struct.pack(">I", len(body)) + body
+
+
+@pytest.mark.parametrize("number", ["NaN", "Infinity", "-Infinity", "1e999"])
+@pytest.mark.parametrize(
+    "template",
+    [
+        '{"type": "call", "seq": 1, "tool": "peer.list", "args": {"x": %s}}',
+        '{"type": "call", "seq": 1, "tool": "peer.list", "args": {"x": [{"y": %s}]}}',
+        '{"type": "result", "id": "inv-1", "value_type": "float", "value": %s}',
+        '{"type": "result", "id": "inv-1", "value_type": "dict", "value": {"a": [%s]}}',
+    ],
+)
+async def test_a_frame_with_a_number_that_is_not_finite_is_not_valid(
+    template: str, number: str
+) -> None:
+    """JSON has no NaN or Infinity. The parser of pydantic accepts them, so
+    the channel checks each free value of each frame type."""
+    with pytest.raises(FrameError) as err:
+        await read_frame(_reader(_raw_frame(template % number)))
+    assert err.value.limit == "frame_invalid"
+
+
+async def test_a_frame_with_finite_numbers_stays_valid() -> None:
+    call = await read_frame(
+        _reader(
+            _raw_frame(
+                '{"type": "call", "seq": 1, "tool": "peer.list",'
+                ' "args": {"x": 1.5, "y": [-2e300, 0, null]}}'
+            )
+        )
+    )
+    assert isinstance(call, CallFrame)
+    assert call.args == {"x": 1.5, "y": [-2e300, 0, None]}
+    error = await read_frame(
+        _reader(
+            _frame(
+                {
+                    "type": "error",
+                    "id": "inv-1",
+                    "exc_type": "ValueError",
+                    "message": "m",
+                    "traceback": "t",
+                    "frames": [["a.py", "f", 1]],
+                }
+            )
+        )
+    )
+    assert error is not None
+    assert error.type == "error"
+
+
 async def test_a_hostile_length_stops_before_the_app_reads_the_body() -> None:
     sentinel = b"SENTINEL" * 16
     reader = _reader(struct.pack(">I", MAX_FRAME + 1) + sentinel)

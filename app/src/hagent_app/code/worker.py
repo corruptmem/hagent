@@ -38,16 +38,19 @@ The next invocation then starts a new worker. The limit names:
 - ``disk_space``, ``workspace_quota``, ``workspace_entries``: the guard.
 - ``file_size``, ``memory_limit``, ``processes``: the worker died, and its
   exit status or error text names the limit.
-- ``frame_size``, ``frame_invalid``, ``protocol``: the channel.
+- ``frame_size``, ``frame_invalid``, ``protocol``, ``reply_buffer``: the
+  channel.
 
 **Calls** (TASK-66.5). The client library sends one ``call`` frame at a
 time and waits for its ``call_result``. The frame reader puts a call of the
 active invocation in its slot. ``Worker.invoke`` runs the call handler of
 the invocation in the task of the invocation, so the guard and the
 invocation ID of the router apply to the call. A call frame between
-invocations gets the error ``no_invocation`` and never reaches the handler.
-A second call frame before the reply of the first one is a ``protocol``
-stop: the library never sends one.
+invocations is a ``protocol`` stop: the library checks its flag first and
+never sends one. A second call frame before the reply of the first one is a
+``protocol`` stop as well. The worker controls whether it reads its pipe, so
+the app caps the replies that wait in its write buffer: above
+``WRITE_BUFFER_CAP`` bytes the worker stops (``reply_buffer``).
 - ``worker_exit``: the worker died for another reason.
 - ``cancelled``, ``stopped``, ``idle``, ``replaced``: the app stopped it.
 """
@@ -68,7 +71,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from hagent_app.code.bootstrap import BOOTSTRAP_CODE, FILE_NAME
+from hagent_app.code.bootstrap import BOOTSTRAP_CODE, FILE_NAME, MAX_FRAME
 from hagent_app.code.channel import (
     CallFrame,
     ErrorFrame,
@@ -131,6 +134,10 @@ type StopReason = str
 # form of a tool result (``ToolResult.to_data``).
 type CallHandler = Callable[[CallFrame], Awaitable[dict[str, Any]]]
 NO_INVOCATION = "no_invocation"
+# The most bytes of replies that wait in the write buffer of the channel. A
+# worker that does not read its replies stops above it.
+WRITE_BUFFER_CAP = 2 * MAX_FRAME
+REPLY_BUFFER = "reply_buffer"
 
 
 class WorkerStartError(RuntimeError):
@@ -644,8 +651,10 @@ class Worker:
                 finally:
                     if not handler.done():
                         handler.cancel()
-                        with contextlib.suppress(asyncio.CancelledError):
-                            await handler
+                        # Wait for the end of the cancel. ``asyncio.wait``
+                        # does not raise the cancel of the handler, but it
+                        # passes on a cancel of this task.
+                        await asyncio.wait({handler})
                 if not handler.done() or handler.cancelled():
                     return active.future.result()
                 reply = self._handler_reply(handler)
@@ -668,8 +677,21 @@ class Worker:
         return {"ok": False, "error": {"code": "call_failed", "message": message}}
 
     def _reply(self, seq: int, reply: dict[str, Any]) -> None:
-        if self._write is not None and self.alive:
-            self._write.write(call_result(seq, reply))
+        """Write one reply. Stop the worker when its replies pile up."""
+        write = self._write
+        if write is None or not self.alive:
+            return
+        write.write(call_result(seq, reply))
+        size = write.get_write_buffer_size()
+        if size > WRITE_BUFFER_CAP:
+            _LOG.warning(
+                "code agent %s: worker %s: %d bytes of replies wait; the cap is %d",
+                self.config.agent_id,
+                self.id,
+                size,
+                WRITE_BUFFER_CAP,
+            )
+            self._stop_soon(REPLY_BUFFER)
 
     async def _wait_output(self, frame: ResultFrame | ErrorFrame) -> None:
         """Wait until the app read the output that the frame counts."""
@@ -774,10 +796,9 @@ class Worker:
     def _on_call(self, frame: CallFrame, active: _Active | None) -> bool:
         """Take one call frame. Return False on a protocol error."""
         if active is None or active.future.done():
-            # No invocation runs: the call never reaches a handler. The
-            # library checks this first, so only a raw frame gets here.
-            self._reply(frame.seq, _no_invocation())
-            return True
+            # No invocation runs. The library checks its flag first under
+            # its lock, so only a raw frame gets here.
+            return False
         if active.in_call:
             return False
         active.in_call = True
