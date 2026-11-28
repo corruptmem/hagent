@@ -210,11 +210,14 @@ def check_result(  # noqa: PLR0913 - one argument for each check input
         )
     bad = non_finite_path(returned.value)
     if bad is not None:
+        # The location is the field (``outputs`` keeps its key), so one
+        # fingerprint groups the failure. The message has the full path.
+        field = bad[:2] if bad[:1] == ("outputs",) else bad[:1]
+        where = ".".join(str(p) for p in bad) or "the result"
         return _invalid(
             NON_FINITE,
-            bad,
-            "the result holds a number that is NaN or infinite; JSON has no such "
-            "number",
+            field,
+            f"the number at {where} is NaN or infinite; JSON has no such number",
         )
     if returned.size is not None or _size(returned.value) > MAX_RESULT_BYTES:
         size = returned.size or _size(returned.value)

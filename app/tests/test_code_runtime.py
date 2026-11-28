@@ -28,6 +28,7 @@ from hagent_app.code.contract import (
     MAX_ATTENTION_CHARS,
     ReturnedValue,
     check_result,
+    invalid_fingerprint,
     limit_fingerprint,
 )
 from hagent_app.code.runtime import IMPORT_FAILED
@@ -470,14 +471,19 @@ def handle(inv):
 
 
 def test_the_result_check_refuses_non_finite_numbers() -> None:
-    for value in (
-        {"log": float("nan")},
-        {"response": [1, {"x": float("inf")}]},
-        {"outputs": {"flow": float("-inf")}},
+    for value, loc in (
+        ({"log": float("nan")}, ("log",)),
+        ({"log": [1, [float("nan")]]}, ("log",)),
+        ({"response": [1, {"x": float("inf")}]}, ("response",)),
+        ({"outputs": {"flow": float("-inf")}}, ("outputs", "flow")),
     ):
         checked = check_result(ReturnedValue(value, "dict"), specs={}, kind="event")
         assert not checked.ok
         assert checked.errors[0].code == "non_finite", value
+        assert checked.errors[0].loc == loc, value
+        assert invalid_fingerprint(checked.errors) == (
+            "invalid_result:non_finite:" + ".".join(loc)
+        )
 
 
 async def test_a_failed_output_write_keeps_ok_with_a_mark(

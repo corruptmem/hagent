@@ -778,6 +778,7 @@ A long-lived worker changes these parts of the current sandbox:
 | Memory of the worker | 4096 MiB address space for the worker process | A system call fails, or the app stops the worker (`memory_limit`). |
 | Processes of the worker | 32 tasks (threads), plus 2 for bwrap | A thread start fails (`processes` hint, section 12). |
 | CPU time of the worker between invocations | 10 s for each idle period | The app stops the worker (`idle_cpu`). |
+| CPU time of the start (the import) | The CPU time of one invocation | The start fails (`start_cpu`). |
 | Tool calls of one invocation | 500 | The call fails with `tool_call_limit`. |
 | LLM and decision calls of one invocation | 10 | The call fails with `model_call_limit`. |
 | Output of one invocation (stdout and stderr) | 64 KiB | The app cuts it and records the cut. |

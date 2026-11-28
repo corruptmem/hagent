@@ -21,8 +21,9 @@ Terms:
   worker: from the spawn, during the import of the entry function, during
   each invocation and between invocations. Each tick it checks the free
   disk space and the CPU time. Every fifth tick (0.5 s) it walks the working
-  tree for the quota, and sets RLIMIT_FSIZE of the worker with
-  ``prlimit(2)`` to the lower of the file size limit and the free quota.
+  tree for the quota, and lowers RLIMIT_FSIZE of the worker to the lower of
+  the file size limit and the free quota (``_set_fsize``: as root the limit
+  only falls).
 
 A limit stops the worker: the app kills the process group of the chain.
 The next invocation then starts a new worker. The limit names:
@@ -107,6 +108,8 @@ _SIGNAL_BASE = 128
 # clock ID of clock_getcpuclockid(3) in the same way; Python has no wrapper.
 _CPUCLOCK_SCHED = 2
 _START_OUTPUT_BYTES = 16 * 1024
+# The longest wait for the helper that lowers RLIMIT_FSIZE.
+_HELPER_SECONDS = 2.0
 
 type StopReason = str
 
@@ -827,11 +830,20 @@ class Worker:
                 stderr=asyncio.subprocess.PIPE,
                 env={"PATH": self.runtime.chain_path or CHAIN_PATH},
             )
-            _, err = await proc.communicate()
         except OSError as exc:
             err, ok = str(exc).encode(), False
         else:
-            ok = proc.returncode == 0
+            try:
+                # A hung helper must not stall the guard.
+                async with asyncio.timeout(_HELPER_SECONDS):
+                    _, err = await proc.communicate()
+            except TimeoutError:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+                await proc.wait()
+                err, ok = b"the helper did not end in time", False
+            else:
+                ok = proc.returncode == 0
         if not ok and not self._fsize_warned:
             # Once per worker. The worker keeps running: the argv limit, the
             # quota walk and the disk guard stay in force.
