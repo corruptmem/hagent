@@ -200,7 +200,7 @@ every default value.
 | `turns.error_turns_per_day` | integer | `12` | 0 to 288. Code agents only. The most error turns in the last 24 hours. |
 | `turns.turns_per_day` | integer | `24` | 1 to 288. Code agents only. The most conversation turns of all reasons in the last 24 hours. A `chat` turn counts, but this limit does not hold it back. |
 | `turns.fix_attempts` | integer | `3` | 1 to 20. Code agents only. The most failed fix attempts for one fingerprint. After the last one, the app starts no more error turns for the fingerprint. |
-| `turns.fix_quiet_hours` | integer | `24` | 1 to 720. Code agents only. A fix attempt with no failure of its fingerprint for this time after the new worker took over ends as a success. The count of failed attempts goes back to 0. |
+| `turns.fix_quiet_hours` | integer | `24` | 1 to 720. Code agents only. A fix attempt with no failure of its fingerprint for this time after the new worker took over ends as a success. The count of failed attempts goes back to 0. A fingerprint with no open attempt and no failure for this time also starts again at 0. |
 | `turns.attention_interval_minutes` | integer | `60` | 0 to 1440. Code agents only. The minimum time between two attention turns. |
 | `turns.attention_turns_per_day` | integer | `6` | 0 to 288. Code agents only. The most attention turns in the last 24 hours. |
 | `turns.commit_reminder_hours` | integer | `6` | 1 to 168. Code agents only. A working tree that stays dirty for this time adds the wake reason `commit_reminder`. |
@@ -968,8 +968,9 @@ turn of another reason makes gives each blocked fingerprint one more
 attempt.
 
 A turn that fails, or that an app stop interrupts, puts its request
-decisions and chat messages back into the pending wake. After 3 such turns
-in a row, the app drops them and logs a warning.
+decisions and chat messages back into the pending wake. The next timer
+check (each 30 s) retries them. After 3 failed retries in a row, the app
+drops them and logs a warning. Failed turns of other reasons do not count.
 
 #### Show the wake state
 

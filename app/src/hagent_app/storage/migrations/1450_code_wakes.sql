@@ -28,7 +28,8 @@
 -- when the new worker of that reload took over: the same fingerprint from an
 -- invocation that started after this time fails the attempt. An attempt
 -- with no such failure for turns.fix_quiet_hours after adopted_at ends as
--- a success: the row goes. failed_turn is the turn of the last failed
+-- a success: the row goes. A row with no open attempt and no failure for
+-- that time goes too. failed_turn is the turn of the last failed
 -- attempt, so that one turn fails at most one attempt. blocked_at is set
 -- when the last fix attempt failed: the app then starts no error turn for
 -- the fingerprint. blocked_count counts the failures since the block.

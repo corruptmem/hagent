@@ -302,6 +302,9 @@ class CodeRuntime:
                     base = self._base(agent, invocation_id, kind, None)
                     return await self._start_failure(base, started_at, started, err)
                 self._adopt(agent.id, worker)
+                # A cold start also brings in the current code: an open fix
+                # attempt counts the failures of this invocation on.
+                await self._adopted(agent.id, started_at)
                 # The run folder of a worker that stopped at a limit goes.
                 await self._clean(agent.id)
             run_tree = worker.config.run_tree

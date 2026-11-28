@@ -1044,18 +1044,36 @@ async def test_a_quiet_fix_attempt_ends_as_a_success(env: Env) -> None:
     env.clock.advance(hours=2)
     await env.waker.check_schedules()
     assert await env.db.run(lambda c: wake_store.fingerprints(c, agent.id)) == []
+    # A failed attempt with no new attempt after it ages out too: its count
+    # does not add to an incident a month later.
+    await env.fail(agent, fp)
+    await env.turn()
+    env.clock.advance(minutes=1)
+    await env.fail(agent, fp)
+    row = await _row(env, agent)
+    assert (row.failed_attempts, row.attempt_at) == (1, None)
+    env.starter.reload = None
+    await env.turn()  # no reload: no new attempt
+    env.clock.advance(hours=25)
+    await env.waker.check_schedules()
+    assert await env.db.run(lambda c: wake_store.fingerprints(c, agent.id)) == []
 
 
 async def test_a_failed_turn_puts_its_decisions_and_chat_back(env: Env) -> None:
-    """S6: a failed turn puts its request decisions and chat messages back
-    in front of the new ones. A runner that always fails stops after
-    MAX_REQUEUES turns in a row."""
+    """S6: a failed turn puts its request decisions and chat messages back.
+    The next tick retries them, not the end of the failed turn. A runner
+    that always fails stops after MAX_REQUEUES retries."""
     agent = await env.agent()
     env.starter.outcome = TurnOutcome(ok=False, error="provider down")
     await env.waker.request_decision(agent.id, {"request_id": "r1"})
     await env.waker.chat(agent.id, {"text": "hello"})
     await env.waker.idle()
-    # The chat turn and each retry start at once; the retries stop.
+    # The chat turn starts at once; the failed turn starts no retry itself.
+    assert len(env.starter.turns) == 1
+    assert (await env.pending(agent)).chat == [{"text": "hello"}]
+    for _ in range(MAX_REQUEUES + 3):
+        env.clock.advance(seconds=30)
+        await env.turn()
     assert len(env.starter.turns) == MAX_REQUEUES + 1
     for _, wake, _ in env.starter.turns:
         assert wake.request_decisions == [{"request_id": "r1"}]
@@ -1066,6 +1084,23 @@ async def test_a_failed_turn_puts_its_decisions_and_chat_back(env: Env) -> None:
     await env.waker.chat(agent.id, {"text": "again"})
     await env.waker.idle()
     assert len(env.starter.turns) == MAX_REQUEUES + 2
+
+
+async def test_failed_error_turns_do_not_spend_the_retries_of_a_decision(
+    env: Env,
+) -> None:
+    """S6: only failed turns with request decisions or chat messages count
+    toward MAX_REQUEUES."""
+    agent = await env.agent(turns={"error_interval_minutes": 0})
+    env.starter.outcome = TurnOutcome(ok=False, error="provider down")
+    for _ in range(MAX_REQUEUES + 2):
+        env.clock.advance(minutes=1)
+        await env.fail(agent, "limit:wall:event")
+        assert len(await env.turn()) == 1
+    await env.waker.request_decision(agent.id, {"request_id": "r1"})
+    env.clock.advance(minutes=1)
+    assert len(await env.turn()) == 1
+    assert (await env.pending(agent)).request_decisions == [{"request_id": "r1"}]
 
 
 async def test_a_failed_turn_keeps_the_order_of_the_items(env: Env) -> None:
@@ -1080,6 +1115,10 @@ async def test_a_failed_turn_keeps_the_order_of_the_items(env: Env) -> None:
     await env.waker.request_decision(agent.id, {"request_id": "r2"})
     env.starter.gate.set()
     await env.waker.idle()
+    env.starter.gate = None
+    for _ in range(MAX_REQUEUES):
+        env.clock.advance(seconds=30)
+        await env.turn()
     [(_, first, _), *retries] = env.starter.turns
     assert first.request_decisions == [{"request_id": "r1"}]
     assert retries

@@ -158,11 +158,14 @@ def interrupt_running(conn: sqlite3.Connection, now: str) -> list[tuple[str, Wak
 
 
 def failed_streak(conn: sqlite3.Connection, agent_id: str, limit: int) -> int:
-    """The count of ended turns of an agent, newest first, that failed or
-    were interrupted, up to the first turn that ended ``ok``. At most
-    ``limit``."""
+    """The count of ended turns of an agent with request decisions or chat
+    messages, newest first, that failed or were interrupted, up to the first
+    such turn that ended ``ok``. Turns of other reasons do not count. At
+    most ``limit``."""
     rows = conn.execute(
         "SELECT status FROM code_turns WHERE agent_id = ? AND status != 'running' "
+        "AND EXISTS (SELECT 1 FROM json_each(reasons) "
+        "WHERE value IN ('request_decision', 'chat')) "
         "ORDER BY started_at DESC, id DESC LIMIT ?",
         (agent_id, limit),
     ).fetchall()
@@ -319,13 +322,15 @@ def adopt(conn: sqlite3.Connection, agent_id: str, at: str) -> int:
 
 
 def close_quiet(conn: sqlite3.Connection, agent_id: str, before: str) -> int:
-    """Remove the row of each fix attempt of an agent whose new worker took
-    over before ``before`` (the attempt ended as a success). Return the
-    count."""
+    """Remove each row of an agent that is not blocked and had no failure
+    since ``before``: an open fix attempt whose new worker took over before
+    ``before`` (the attempt ended as a success), and a row with no open
+    attempt whose last failure came before ``before``. Return the count."""
     cur = conn.execute(
         "DELETE FROM code_fingerprints WHERE agent_id = ? AND blocked_at IS NULL "
-        "AND attempt_at IS NOT NULL AND adopted_at IS NOT NULL AND adopted_at <= ?",
-        (agent_id, before),
+        "AND ((attempt_at IS NOT NULL AND adopted_at IS NOT NULL "
+        "AND adopted_at <= ?) OR (attempt_at IS NULL AND last_at <= ?))",
+        (agent_id, before, before),
     )
     return cur.rowcount
 

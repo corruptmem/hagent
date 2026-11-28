@@ -1220,9 +1220,10 @@ wake service, and `code/wakes.py` holds the merge and the rate policy:
   and its failures say nothing about the fix. One turn fails at most one
   attempt of a fingerprint.
 - An attempt with no such failure for `turns.fix_quiet_hours` (default
-  24 h) after the new worker took over ends as a success. The count of
-  failed attempts then goes back to 0, so separate incidents months apart
-  do not add up to a block.
+  24 h) after the new worker took over ends as a success. A row with no
+  open attempt and no failure for that time goes too. The count of failed
+  attempts then goes back to 0, so separate incidents months apart do not
+  add up to a block.
 - A fingerprint has a row of fix attempts only from its first attempt on,
   and each agent keeps at most 200 rows. Each part of a fingerprint has at
   most 120 characters: agent code controls the class, file and function
@@ -1234,8 +1235,10 @@ wake service, and `code/wakes.py` holds the merge and the rate policy:
   Markdown. `POST api/agents/{id}/wakes/unblock` clears a block.
 - A turn that fails, or that an app stop interrupts, puts its request
   decisions and chat messages back into the pending wake: they come only
-  once. After 3 such turns in a row, the app drops them and logs a
+  once. The next timer check retries them, not the end of the failed
+  turn. After 3 failed retries in a row, the app drops them and logs a
   warning, so a provider that is down cannot start a loop of turns.
+  Failed turns of other reasons do not count.
 - With no conversation runner bound (until TASK-66.8.2), the wakes stay
   pending, and nothing counts against the limits.
 

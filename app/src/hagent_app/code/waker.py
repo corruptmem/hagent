@@ -37,8 +37,10 @@ conversation turn only for them:
   each blocked fingerprint one more attempt.
 - **Lost turns.** A turn that fails or that the app stop interrupts puts
   its request decisions and chat messages back into the pending wake: they
-  come only once. After ``MAX_REQUEUES`` such turns in a row, the app
-  drops them and logs a warning, so a provider that is down cannot loop.
+  come only once. The next tick retries them, not the end of the failed
+  turn. After ``MAX_REQUEUES`` failed turns in a row with such items, the
+  app drops them and logs a warning, so a provider that is down cannot
+  loop. Failed turns of other reasons do not count.
 
 With the setting ``code_agents`` off, each intake and each timer does
 nothing, and ``blocked`` returns nothing.
@@ -223,11 +225,19 @@ def _fails_attempt(fp: FingerprintRow, failure: Failure) -> bool:
 
 
 def _quiet_success(fp: FingerprintRow, at: str, quiet: timedelta) -> bool:
-    """True if the open fix attempt of ``fp`` had no failure for ``quiet``
-    after its new worker took over, before the failure at ``at``."""
-    if fp.blocked_at is not None or fp.attempt_at is None or fp.adopted_at is None:
+    """True if ``fp`` had no failure for ``quiet`` before the failure at
+    ``at``: after the new worker of its open fix attempt took over, or, with
+    no open attempt, after its last failure. The failure at ``at`` then
+    starts a new incident."""
+    if fp.blocked_at is not None:
         return False
-    return datetime.fromisoformat(at) - datetime.fromisoformat(fp.adopted_at) >= quiet
+    if fp.attempt_at is None:
+        since = fp.last_at
+    elif fp.adopted_at is None:
+        return False
+    else:
+        since = fp.adopted_at
+    return datetime.fromisoformat(at) - datetime.fromisoformat(since) >= quiet
 
 
 def _requeue(conn: sqlite3.Connection, agent_id: str, wake: Wake, now: str) -> None:
@@ -519,8 +529,11 @@ class Waker:
         except Exception:
             _LOG.exception("code agent %s: cannot store the end of the turn", agent.id)
         self._publish(agent.id, "turn_ended")
-        # Reasons that arrived during the turn wait for the next one.
-        self._spawn(self._after(agent.id))
+        # Reasons that arrived during the turn wait for the next one. After a
+        # failed turn the next tick (30 s) retries, so that an outage does
+        # not spend the retries of its request decisions and chat at once.
+        if outcome.ok:
+            self._spawn(self._after(agent.id))
 
     async def _after(self, agent_id: str) -> None:
         state = self._state(agent_id)
