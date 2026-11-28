@@ -221,6 +221,49 @@ the old commit. These steps are internal: the command list that agent
 tools can reach does not hold them. So code that changes a protected
 file during the commit cannot change what the commit holds.
 
+**As built (TASK-66.8.4).** The agent commit uses the same steps.
+
+- `app/src/hagent_app/repos/agent_git.py` holds the git operations of the
+  `git.*` tools. Each one builds the git command from typed values. A ref
+  is a hexadecimal object name, or `main` or `HEAD` with `~N` and `^`
+  steps. `rev-parse --end-of-options` turns it into a full commit SHA, and
+  only that SHA goes to the next command. A path goes after `--` with the
+  `:(literal)` magic.
+- The runner refuses these options before `--` in each command:
+  `--output`, `--no-index`, `-O` and `--orderfile`, `--ext-diff`,
+  `--textconv`, `--exec-path`, `--upload-pack` and `--receive-pack`. A
+  prefix that git accepts (for example `--out`) is refused too. Each diff
+  gets `--no-ext-diff`, `--no-textconv` and `--no-color`.
+- A **vetted snapshot** is the state of the working tree that the app read
+  with the rules of section 5.4. No tool runs `git add` on the tree: git
+  would read hard links and embedded repositories as root, and a check
+  before `git add` leaves a race. The snapshot lists the files of `main`
+  and the untracked, not ignored, files, and reads each one with
+  `repos/tree.read_file` (at most 4 MiB). `git.commit` stores these bytes
+  with `hash-object --no-filters` and a temporary index. `git.diff` of the
+  working tree diffs `main` against the tree of the snapshot.
+- `git.commit` refuses a commit when a protected file differs from its
+  approved content (`protected_file`). The sync then writes the approved
+  content back and records `protected_file_restored`. It also refuses a
+  commit that holds a symlink, a hard link, a file that is not regular or a
+  file above 4 MiB (`refused_files`). The commit holds blobs only, so an
+  embedded repository never becomes a gitlink. git does not list a FIFO,
+  so the commit leaves it out. After the commit, the index of the
+  repository names the new commit. The protected files keep the content of
+  `main`: only the operator commits them.
+- Each commit is a reload point with the reason `commit`. The wake service
+  counts it as a reload of the turn (`TURN_RELOADS`), as `code_reload` and
+  `turn_end`.
+- `git.restore` reads each file of the commit with `ls-tree` and
+  `cat-file`, and writes it with `repos/tree.write_file` as the outer UID.
+  It refuses a protected path, skips a symlink and an embedded repository
+  of the commit, and checks the tree quota.
+- **Written content** (TASK-66.2 review N2). Before the sync writes a
+  protected file, it records the SHA-256 of the bytes in
+  `hagent-written.json` in the git directory. A tree file with that content
+  is no change of the agent. So a crash between the write and the commit,
+  and then a new definition, records no false `protected_file_restored`.
+
 ### 5.4 Reads of the tree by the app
 
 Code in the sandbox can make symlinks and hard links in the tree. The
@@ -891,8 +934,9 @@ uses an outer UID of its own, not the outer UID of the worker. Otherwise
 the tasks of the test run count toward the process limit of the worker.
 
 **As built (TASK-66.8.3).** `app/src/hagent_app/code/test_runs.py` holds
-the test runner. `run_command` uses it now. `code.test_invoke`
-(TASK-66.8.4) will use the same runner.
+the test runner. `run_command` uses it. `code.test_invoke` and
+`python.run` use a one-off worker with the same rules (TASK-66.8.4, section
+11.4): they need the channel of a worker, and the test runner has none.
 
 - The outer UID of the test runs of an agent has the `sandbox_uids` key
   `<agent ID>/test`. The worker uses the key `<agent ID>`.
@@ -1286,6 +1330,58 @@ the agent writes Python that calls the client library. The harness
 `CodeMode` (Monty) and `IPythonCodeMode` do not fit here. Monty does not
 run the agent environment. IPython needs network sockets that the
 sandbox refuses.
+
+**As built (TASK-66.8.4).** The hagent tools of the table, except
+`search` (TASK-66.10):
+
+- `app/src/hagent_app/tools/conversation_tools.py` holds them as executor
+  tools. The runner gives them their own executor (`with_tools`), and the
+  services of the turn (`TurnServices`) for each call. The services name
+  one agent: a call with the context of another agent is `out_of_scope`.
+  Each call counts as a tool call of the turn. Only code agents have these
+  tools. They are not in `ALL_TOOLS` and not in the tool set of the client
+  library.
+- Section 5.3 describes the `git.*` tools.
+- `logs.invocations` lists the invocation records with filters (status,
+  kind, fingerprint, time). `logs.read` gives one record with its tool
+  calls. `logs.errors` gives the failures of 7 days by fingerprint, and the
+  fix-attempt rows. Each query has the agent ID of the turn, so the ID of
+  an invocation of another agent is `not_found`, as a missing ID is.
+- The output of each tool that holds text of the agent code (diffs, files,
+  commit messages, logs, results, tracebacks) is in a `<hagent_data>`
+  frame. Each result stays under 7000 characters, below the band of
+  `ToolOutputLimits`.
+- `code.reload` makes the reload point `code_reload`.
+- A **one-off worker** (`app/src/hagent_app/code/oneoff.py`) runs
+  `code.test_invoke` and `python.run`. It is a worker that runs one
+  invocation and then stops. It has the channel of a worker, so each call
+  of the client library goes through the tool executor. It runs as the
+  outer UID `<agent ID>/test`, with nice 19 and SCHED_IDLE. It keeps the
+  seccomp rule of a worker (no child process), so the process CPU clock
+  counts all its CPU time. `/repo` is a copy of the tree (as for
+  `run_command`), and `/code` is a new run tree of the tree. Both are in a
+  scratch folder that goes away after the run. The run counts toward
+  `runs_per_turn`. It stores no invocation record, adds no wake reason and
+  fails no fix attempt. It reads `agent.toml` of the copy for the entry
+  function, and applies nothing.
+- `code.test_invoke` runs a synthetic invocation (a kind and its data), or
+  a recorded invocation of the agent by its ID. The invocation keeps its
+  kind and has the mode `test`. Each write is a dry run, and LLM calls do
+  not run. The result has the checked result, the would-be writes, the
+  calls, the output and the time. No output is set.
+- `python.run` runs the snippet in the entry function of a module of the
+  run tree. By default the calls are shadow calls: reads and LLM calls
+  run, and the executor records each other write and does not carry it
+  out. With `live`, the writes are real, under the normal checks. A call
+  that needs approval fails with `approval_required`, as each call from
+  code. A shadow agent stays in shadow mode: the context of the turn says
+  `shadow`, and the current mode is read before each call.
+- The would-be writes of both tools go back to the conversation, not into
+  `code_shadow_writes`: a run of the conversation is no invocation, and
+  its rows would change the comparison of section 16.
+- Pydantic AI Harness has no capability for local git: `GitHub` uses the
+  GitHub API, and `Coder` runs git through `Shell` in the workspace, where
+  the sandbox has no git directory.
 
 ## 12. Errors, invalid results and rate limits
 
