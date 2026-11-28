@@ -1,11 +1,11 @@
 ---
 id: TASK-66.5
 title: 'Client library and channel with scope, budget and audit'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 17:43'
+updated_date: '2026-11-28 17:48'
 labels:
   - code-first
 dependencies:
@@ -26,15 +26,15 @@ Generate the `hagent` client library from the tool registry and serve its calls 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 With `code_agents` off, no behaviour changes, and a test proves it
-- [ ] #2 For each tool, a test proves that an out-of-scope call from Python never reaches HA or the store
-- [ ] #3 A call outside an active invocation fails with `no_invocation`; a call that needs approval fails with `approval_required`
-- [ ] #4 LLM and decision calls respect the model allowlist, the price limits, the per-invocation call limit and the daily budget
-- [ ] #5 The audit log records each call with the origin `code` and the invocation ID
-- [ ] #6 A test proves that the sandbox environment holds no HA token, API key, link secret or push secret
-- [ ] #7 A test proves that a call from Python to a tool that needs approval fails with `approval_required` and reaches neither HA nor the approval queue
-- [ ] #8 The app passes the channel pipes with pass_fds and gives their fd numbers to the bootstrap as an argument (no fixed fd numbers)
-- [ ] #9 The app checks the 4-byte frame length against 4 MiB before it reads the body, and stops the worker with frame_size on an oversized frame; a test with a hostile length proves that the app reads no body
+- [x] #1 With `code_agents` off, no behaviour changes, and a test proves it
+- [x] #2 For each tool, a test proves that an out-of-scope call from Python never reaches HA or the store
+- [x] #3 A call outside an active invocation fails with `no_invocation`; a call that needs approval fails with `approval_required`
+- [x] #4 LLM and decision calls respect the model allowlist, the price limits, the per-invocation call limit and the daily budget
+- [x] #5 The audit log records each call with the origin `code` and the invocation ID
+- [x] #6 A test proves that the sandbox environment holds no HA token, API key, link secret or push secret
+- [x] #7 A test proves that a call from Python to a tool that needs approval fails with `approval_required` and reaches neither HA nor the approval queue
+- [x] #8 The app passes the channel pipes with pass_fds and gives their fd numbers to the bootstrap as an argument (no fixed fd numbers)
+- [x] #9 The app checks the 4-byte frame length against 4 MiB before it reads the body, and stops the worker with frame_size on an oversized frame; a test with a hostile length proves that the app reads no body
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -121,3 +121,9 @@ Fix round of the review (commit da5a0e9):
 
 Correction to the S1 sweep (commit after da5a0e9): model tool arguments go through `pydantic_core.from_json`, which keeps NaN and Infinity. So the turn path can also store such numbers. This was there before TASK-66.5. Checked and switched to `json_text.dumps`: `scheduler/store._json` (schedule data), `approvals/service` (request and diff), `backtest/store._dump`, `rules/stage` and `router/store` (handler chain), `pipeline/store` (definition versions). Checked with no change: `knowledge/history._short` (a text summary), `manage/writer._text` (a compare text), `workspace/output` (file content, not an API body), and the stores of fixed sets (rule sources, store IDs, prices). The other `json_response` sites were not each opened. They return values that the writers above store. The reply_buffer test now waits 1 s after the two calls that write audit rows, so a slow database cannot turn the stop into `protocol`.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Agent Python now calls tools through the generated hagent client library over the worker channel, behind the code_agents flag. The app serves 17 code tools (ha, knowledge, llm.ask, llm.decide, output.set, peer.list, peer.send) through the existing tool executor and its scope checks; the agent and invocation IDs come from the channel only. Calls that need approval fail with approval_required and never reach the gate; calls outside an invocation fail with no_invocation (a raw call frame between invocations stops the worker). Model calls follow the allowlist, prices, per-invocation and daily budgets, plus worker.tool_calls and worker.model_calls. Every call gets an audit row with origin code (migration 1420); one row per limit per invocation. The channel checks the frame length first, refuses non-finite numbers in every frame and caps unread replies (reply_buffer). The hagent wheel is built with fixed bytes, ships in the image and is pinned in the base template. Verified: mise run check (2907 app, 61 integration, 397 frontend tests), the base template build with hagent as root in the image, an independent review (1 blocking: unbounded app buffer, fixed) and a re-review (accept). Follow-ups: TASK-66.16 (audit retention), TASK-67 (non-finite numbers at the executor entry), typed Invocation noted on TASK-66.6.
+<!-- SECTION:FINAL_SUMMARY:END -->
