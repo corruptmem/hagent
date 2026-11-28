@@ -402,7 +402,7 @@ async def test_a_slow_fsize_helper_does_not_delay_the_disk_guard(
         '#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"\n'
     )
     (bin_dir / "prlimit").write_text(
-        f'#!/bin/sh\necho "$$ $*" >> {calls}\nexec sleep 30\n'
+        f'#!/bin/sh\necho "$$ $*" >> {calls}\nexec sleep 60\n'
     )
     for name in ("setpriv", "prlimit"):
         (bin_dir / name).chmod(0o755)
@@ -417,6 +417,8 @@ async def test_a_slow_fsize_helper_does_not_delay_the_disk_guard(
         rootfs=tmp_path, drop_user=True, chain_path=f"{bin_dir}:/usr/bin:/bin"
     )
     worker = Worker(runtime, config)
+    # A guard that waits for the helper would then block for 30 s.
+    monkeypatch.setattr(worker_module, "_HELPER_SECONDS", 30.0)
     low = [False]
     monkeypatch.setattr(
         worker_module, "free_disk", lambda _path: 0 if low[0] else 1 << 50
@@ -437,7 +439,7 @@ async def test_a_slow_fsize_helper_does_not_delay_the_disk_guard(
         start = time.monotonic()
         await asyncio.wait_for(worker.wait_gone(), 5)
         assert worker.stop_reason == "disk_space"
-        # The guard ticks every 0.1 s. The helper would block for 2 s.
+        # The guard ticks every 0.1 s. A waiting guard would block for 30 s.
         assert time.monotonic() - start < 1.0
         lines = calls.read_text().splitlines()
         assert len(lines) == 1, lines

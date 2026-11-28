@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 16:10'
+updated_date: '2026-11-28 16:15'
 labels:
   - code-first
 dependencies:
@@ -145,4 +145,6 @@ Lead decisions applied: (1) workers get RLIMIT_NPROC = processes + 3 (2 for bwra
 Re-review S1 (a slow helper stopped the guard for up to 2 s): fixed. _set_fsize no longer awaits the helper. As root it starts the helper in its own task (_fsize_task), at most one at a time. While one runs, a new value is dropped; the next quota walk sends it again or a lower one. A stop cancels the task, and the cancel kills the helper process. The helper keeps its 2 s limit. New test test_a_slow_fsize_helper_does_not_delay_the_disk_guard: a fake setpriv and a fake prlimit (sleeps 30 s) on chain_path, drop_user=True, a sleep process as the worker, free_disk patched. The guard starts one helper only across three quota walks, stops the worker for disk_space in under 1 s after the disk falls, and the helper process ends with the worker. design-code-first 9.4 says that at most one helper runs and that the guard does not wait for it. mise run check (TMPDIR=/dev/shm/hagent-66-4d) passed: 2731 passed, 8 skipped; integration 51 + 10; frontend 397.
 
 Release checklist, item 7 (re-review N6; extends item 4): the worker runs under the child profile hagent//bwrap, but the helper runs prlimit under the main profile hagent. For prlimit(2) on a task with another label, AppArmor checks CAP_SYS_RESOURCE in the policy of the caller. The main profile has 'capability,', so the call should pass, but nobody tested it under the profile. On the real HA system, write files in a code agent and check that the app log has no 'cannot lower the file size limit' warning. If the warning shows, the limit stays at the start value (the whole quota, at most the file size limit) for the life of the worker; the quota walk and the disk guard still apply.
+
+S1 test follow-up: the first version of the test did not catch a guard that still waits for the helper (the 2 s helper limit ended inside its 1 s window). The test now sets _HELPER_SECONDS to 30 s and the fake prlimit sleeps 60 s. A mutation check (the guard awaits _fsize_task after _set_fsize) fails the test; the real code passes. mise run check passed again: 2731 passed, 8 skipped; integration 51 + 10; frontend 397. Not repeated this round: the root run of test_code_runtime in the app image (real setpriv and prlimit in the new task, with the cancel path).
 <!-- SECTION:NOTES:END -->
