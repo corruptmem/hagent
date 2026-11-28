@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder-66.3'
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 13:52'
+updated_date: '2026-11-28 13:54'
 labels:
   - code-first
 dependencies:
@@ -49,6 +49,8 @@ Each code agent gets its own uv environment at /data/envs/<agent ID>/, built fro
 7. Image: uv-managed CPython 3.14.8 in /opt/sandbox-root/opt/python with a version-free link, pip removed, mount points /code /repo /env /shared/skills, stdlib .pyc assertion. Extend python -m hagent_app.sandbox checks. Build the image to verify.
 8. Tests offline with local wheels: sdist refused and no build code runs, failed build/check keeps old env, shared cache inodes (with the image UV_* variables set), tree files ignored, flag off does nothing, sandbox /env read-only.
 9. Docs: design-code-first 8, api.md Code agents section, design.md where touched. Defer the client library wheel to TASK-66.5.
+
+5. Fix round 2: uv runs without --compile-bytecode. The builder compiles after verify with the base sandbox Python (-I -S -m compileall -q -j 0); a file that does not compile fails the build. The switch is cancel-safe, and the start-up cleanup holds the build lock. See the notes.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes

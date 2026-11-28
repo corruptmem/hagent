@@ -457,8 +457,9 @@ are pyarrow (170 MiB), polars (164 MiB), scipy (110 MiB) and pandas
   `<build>/bin/python`. The base interpreter does not put the
   site-packages of the build on its path, so it reads no `.pth` file of
   the build. `-I -S` is extra protection. `compileall` parses and compiles
-  each file. It runs no code of a module. The step has the same clean
-  environment, own session, time limit and kill path as the uv run. A
+  each file. It runs no code of a module. The step has a clean
+  environment (PATH and LANG only) and its own session. It has the time
+  limit and the kill path of the uv run. A
   file that does not compile fails the build. No step of the app starts
   the interpreter of a build. Only the import check runs package code,
   in the sandbox.

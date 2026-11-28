@@ -669,9 +669,11 @@ class FakeBuilder(EnvBuilder):
         self.fail = False
         self.cleanup_seconds = 0.0
         self.cleaning = False
+        self.cleanups = 0
         self.during_cleanup: list[str] = []
 
     def cleanup(self) -> int:
+        self.cleanups += 1
         self.cleaning = True
         try:
             time.sleep(self.cleanup_seconds)
@@ -967,11 +969,13 @@ async def test_no_build_runs_during_the_start_cleanup(
     # Without the link, the agent needs a new build.
     (fake.folder(agent["id"]) / CURRENT).unlink()
     fake.calls.clear()
+    fake.cleanups = 0
     fake.cleanup_seconds = 0.5
     async for stack in _stack(fake_ha, tmp_path, fake):
         first = await stack.call("PATCH", "/api/settings", {"code_agents": True})
         second = await stack.call("PATCH", "/api/settings", {"workspace_quota_mb": 64})
         assert (first[0], second[0]) == (200, 200)
         await stack.idle()
+        assert fake.cleanups == 1
         assert fake.calls
         assert fake.during_cleanup == []
