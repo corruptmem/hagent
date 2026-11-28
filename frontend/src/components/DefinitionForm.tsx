@@ -81,7 +81,16 @@ type WorkerPath =
   | "worker.life_invocations"
   | "worker.output_kb"
   | "worker.tool_calls"
-  | "worker.model_calls";
+  | "worker.model_calls"
+  | TurnPath;
+type TurnPath =
+  | "turns.error_interval_minutes"
+  | "turns.error_turns_per_day"
+  | "turns.turns_per_day"
+  | "turns.fix_attempts"
+  | "turns.attention_interval_minutes"
+  | "turns.attention_turns_per_day"
+  | "turns.commit_reminder_hours";
 /** The bounds of each worker limit of a code agent (docs/api.md). */
 const WORKER_LIMITS: readonly { path: WorkerPath; min: number; max: number }[] =
   [
@@ -93,6 +102,13 @@ const WORKER_LIMITS: readonly { path: WorkerPath; min: number; max: number }[] =
     { path: "worker.output_kb", min: 1, max: 1024 },
     { path: "worker.tool_calls", min: 1, max: 10000 },
     { path: "worker.model_calls", min: 0, max: 200 },
+    { path: "turns.error_interval_minutes", min: 0, max: 1440 },
+    { path: "turns.error_turns_per_day", min: 0, max: 288 },
+    { path: "turns.turns_per_day", min: 1, max: 288 },
+    { path: "turns.fix_attempts", min: 1, max: 20 },
+    { path: "turns.attention_interval_minutes", min: 0, max: 1440 },
+    { path: "turns.attention_turns_per_day", min: 0, max: 288 },
+    { path: "turns.commit_reminder_hours", min: 1, max: 168 },
   ];
 /** The bounds of each recursion limit of the guardrails (docs/api.md). */
 const LIMITS: readonly { path: LimitPath; min: number; max: number }[] = [
@@ -639,6 +655,7 @@ export function DefinitionForm({
           "history",
           "sandbox",
           "worker",
+          "turns",
         ]}
       >
         <div className="row">

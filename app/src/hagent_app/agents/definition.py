@@ -521,6 +521,35 @@ class WorkerLimits(_Model):
     model_calls: int = Field(default=10, ge=0, le=200)
 
 
+class TurnLimits(_Model):
+    """The rate limits of the conversation turns of a code agent
+    (design-code-first 11.1, 12 and 13). A pipeline agent ignores them.
+
+    A day is the rolling 24 hours before now.
+
+    - ``error_interval_minutes``: the minimum time between two error turns.
+      An error turn is a turn that handles ``error`` or ``invalid_result``
+      wake reasons.
+    - ``error_turns_per_day``: the most error turns in a day.
+    - ``turns_per_day``: the most turns of all reasons in a day. A ``chat``
+      turn counts, but this limit does not hold it back: a person waits.
+    - ``fix_attempts``: the most failed fix attempts for one fingerprint.
+      After the last one, the app starts no more error turns for it.
+    - ``attention_interval_minutes`` and ``attention_turns_per_day``: the
+      same limits for turns that handle ``attention`` wake reasons.
+    - ``commit_reminder_hours``: a dirty tree for this time adds the wake
+      reason ``commit_reminder``.
+    """
+
+    error_interval_minutes: int = Field(default=15, ge=0, le=1440)
+    error_turns_per_day: int = Field(default=12, ge=0, le=288)
+    turns_per_day: int = Field(default=24, ge=1, le=288)
+    fix_attempts: int = Field(default=3, ge=1, le=20)
+    attention_interval_minutes: int = Field(default=60, ge=0, le=1440)
+    attention_turns_per_day: int = Field(default=6, ge=0, le=288)
+    commit_reminder_hours: int = Field(default=6, ge=1, le=168)
+
+
 class Assist(_Model):
     """Assist exposure (design section 15). Off by default."""
 
@@ -881,6 +910,7 @@ class AgentDefinition(_Model):
     tool_results: ToolResults = ToolResults()
     sandbox: SandboxLimits = SandboxLimits()
     worker: WorkerLimits = WorkerLimits()
+    turns: TurnLimits = TurnLimits()
     skills: Annotated[tuple[SkillRef, ...], Field(max_length=MAX_SKILL_REFS)] = ()
     peers: Peers = Peers()
 

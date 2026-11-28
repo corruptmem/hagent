@@ -143,6 +143,15 @@
       "tool_calls": 500,
       "model_calls": 10
     },
+    "turns": {
+      "error_interval_minutes": 15,
+      "error_turns_per_day": 12,
+      "turns_per_day": 24,
+      "fix_attempts": 3,
+      "attention_interval_minutes": 60,
+      "attention_turns_per_day": 6,
+      "commit_reminder_hours": 6
+    },
     "skills": [],
     "peers": {
       "send_to": [],

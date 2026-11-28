@@ -309,6 +309,34 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "LLM calls per invocation",
     help: "Code agents only. The most llm.ask and llm.decide calls of one invocation, 0 to 200. A call past it fails with model_call_limit. The max_model_calls guardrail, the price limits and the daily budget also apply. The default is 10.",
   },
+  "turns.error_interval_minutes": {
+    label: "Minutes between error turns",
+    help: "Code agents only. The minimum time between two conversation turns that handle failures, 0 to 1440 minutes. Failures that arrive in between merge by fingerprint into the next turn. The default is 15.",
+  },
+  "turns.error_turns_per_day": {
+    label: "Error turns per day",
+    help: "Code agents only. The most conversation turns that handle failures in 24 hours, 0 to 288. The default is 12.",
+  },
+  "turns.turns_per_day": {
+    label: "Turns per day",
+    help: "Code agents only. The most conversation turns of all reasons in 24 hours, 1 to 288. A chat turn counts, but this limit does not hold it back. The default is 24.",
+  },
+  "turns.fix_attempts": {
+    label: "Fix attempts",
+    help: "Code agents only. The most failed fix attempts for one failure fingerprint, 1 to 20. After the last one, the app starts no more error turns for it and raises an HA repair issue. The default is 3.",
+  },
+  "turns.attention_interval_minutes": {
+    label: "Minutes between attention turns",
+    help: "Code agents only. The minimum time between two conversation turns that handle attention requests of the code, 0 to 1440 minutes. The same text merges into one entry with a count. The default is 60.",
+  },
+  "turns.attention_turns_per_day": {
+    label: "Attention turns per day",
+    help: "Code agents only. The most conversation turns that handle attention requests in 24 hours, 0 to 288. The default is 6.",
+  },
+  "turns.commit_reminder_hours": {
+    label: "Commit reminder (h)",
+    help: "Code agents only. A working tree with changes that no commit holds for this time adds a commit reminder to the next conversation turn, 1 to 168 hours. The default is 6.",
+  },
   "tool_results.summaries": {
     label: "Summarise large tool results",
     help: "On: when a tool result is larger than the threshold, the app saves the full result as a file in the workspace of the agent, under tool-results/. The agent receives a summary with the file path, the size and the structure. The summary model writes the summary, and the cost counts against the agent budget. If the budget does not allow it, the app writes a short structural summary itself. Off: the agent receives each result in full, up to the hard limit of the app options. In both cases a tool call can ask for the full result or for the file only.",

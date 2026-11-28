@@ -218,6 +218,8 @@ export interface AgentDefinition {
   sandbox: SandboxLimits<number | null>;
   /** The limits of the warm worker of a code agent (task-66.4). */
   worker: WorkerLimits;
+  /** The rate limits of the conversation turns of a code agent (task-66.8.1). */
+  turns: TurnLimits;
   /** The fallback skills of the core (design section 13.7). */
   skills: SkillRef[];
   /** Messages between peer agents (task-55): agent IDs and limits. */
@@ -336,6 +338,18 @@ export interface WorkerLimits {
   output_kb: number;
   tool_calls: number;
   model_calls: number;
+}
+
+/** The rate limits of the conversation turns of a code agent
+ * (design-code-first 12 and 13). */
+export interface TurnLimits {
+  error_interval_minutes: number;
+  error_turns_per_day: number;
+  turns_per_day: number;
+  fix_attempts: number;
+  attention_interval_minutes: number;
+  attention_turns_per_day: number;
+  commit_reminder_hours: number;
 }
 
 /** GET api/sandbox: the start-up probe and the default limits. */
