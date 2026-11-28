@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 16:57'
+updated_date: '2026-11-28 17:12'
 labels:
   - code-first
 dependencies:
@@ -88,4 +88,23 @@ Decisions and open points for the lead:
 - Each library change changes the wheel hash. An agent with an older approved lock keeps its build, but a new build of it fails on the hash until the operator approves a new lock (TASK-66.9). Also a delete of /data/envs would expose this.
 - A call from a background thread during the next invocation counts for that invocation (same agent, same scope).
 - The image was built before commit 135a9be; the image check passed for the hash of its commit. The end-to-end run of the real template with hagent in the image did not run (network download of the full template).
+
+Second round (after the advisor check; commits 0f81019, and the test commit after it):
+- Fixed: llm.ask and llm.decide named only self.ask_model and self.decide as approval refs, so approval.tools ["self"] or ["self.*"] did not hold them. They now also name the self group. test_the_llm_tools_meet_the_approval_rules_of_the_self_tools runs them through the gated executor (h.executor with a spy gate) with origin code: approval_required, gate untouched. A definition accepts approval refs of known groups that are on only, so an llm ref is refused and a self ref needs tools.self on.
+- Real builder end to end: image local/hagent:task-66.5 rebuilt at 0f81019. As root in it, EnvBuilder.build of the real base template (uv sync, verify, compile, sandbox import check of each top-level module, hagent included) passed: build b-ecfa60f00830a594-f52f8b82 with hagent in site-packages. With HAGENT_TEMPLATE_ENV set to it, the opt-in tests ran: test_the_base_template_ships_the_client_library (worker imports hagent from /env, ha.get_state works, audit origin code) and the 66.4 template test. 151 passed, 0 skipped.
+- Fixed a flaky test: test_a_second_call_before_the_reply_stops_the_worker failed once under load in mise run check (the first reply left before the app read frame 2). A slow fake executor now keeps the first call running.
+- The client site copy of the test helpers goes at exit (atexit).
+- Tool lists: all pipeline listings use available(), so llm.* do not show for pipeline agents. One visible change: a pipeline model handler that names llm.ask now gets tool_off, not unknown_tool.
+- Final mise run check (TMPDIR=/dev/shm/hagent-66-5): exit 0. 2882 passed, 9 skipped; integration 51 and 10; frontend 397.
+
+AC map:
+- #1 flag off: test_with_code_agents_off_no_call_reaches_the_executor, test_a_pipeline_call_keeps_its_audit_and_approval_path, test_the_llm_tools_are_off_for_pipeline_agents (test_code_calls.py); the router refusal tests of 66.4 stay green.
+- #2 each tool out of scope: test_an_out_of_scope_call_from_code_never_reaches_ha_or_a_store (all scope cases of each code tool, origin code), coverage check test_each_code_tool_has_an_out_of_scope_case_from_code, peer.list in test_peer_list_from_code_uses_the_invocation_agent, real-worker test_python_calls_a_tool_through_the_channel and test_an_out_of_scope_write_from_python_never_reaches_ha, non-code tools in test_a_tool_outside_the_code_set_fails_with_unknown_tool.
+- #3 no_invocation and approval_required: test_a_call_after_the_return_gets_no_invocation (thread and raw frame), test_a_call_that_needs_approval_fails_and_never_reaches_the_gate.
+- #4 allowlist, price, per-invocation limit, daily budget: test_code_llm.py (7 tests, real meter and guard), test_the_model_call_limit_of_one_invocation, test_python_model_calls_meet_the_worker_limit_and_the_guard.
+- #5 audit origin and invocation ID: assertions in the #2 tests, test_the_audit_log_records_each_call_from_code_also_a_read, test_migration_1420.py, test_changes_view_leaves_out_the_reads_of_code.
+- #6 no secrets: test_the_sandbox_environment_holds_no_secret (environment keys are SANDBOX_ENV, WORKER_ENV and PWD=/repo from bwrap --chdir; no secret value in the environment or argv).
+- #7 approval from Python: test_python_gets_approval_required_and_nothing_reaches_ha_or_the_gate, plus the llm approval test above.
+- #8 pass_fds and --channel: built in TASK-66.4 (worker._spawn); the argv test of test_code_runtime.py asserts --channel 11,12 from the given descriptors.
+- #9 frame length first: test_a_hostile_length_stops_before_the_app_reads_the_body (body bytes stay unread) and test_a_worker_that_sends_a_hostile_length_stops_with_frame_size (real worker).
 <!-- SECTION:NOTES:END -->
