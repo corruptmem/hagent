@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 18:39'
+updated_date: '2026-11-28 18:40'
 labels:
   - code-first
 dependencies:
@@ -84,4 +84,6 @@ Fix round of the review (commit 614d706):
 - N1: the waiting path uses the entry and invocation form of the file when no last valid version exists (test). No retry on HA ready: prestart already waits for HA RUNNING, and no simple ready hook of the registry exists.
 - N5: duplicate entity IDs and kind event with state_changed fail in the form check with clear messages (tests).
 Checks: mise run check passed (2988 passed, 9 skipped; frontend 397; integration 51 + 10).
+
+Follow-up commit: test of the 4000-character cap of the errors of one agent_toml_invalid event (20 long output keys; the last entry is the "more messages are not shown" marker).
 <!-- SECTION:NOTES:END -->
