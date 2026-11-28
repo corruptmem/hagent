@@ -1,11 +1,11 @@
 ---
 id: TASK-66.8.3
 title: File and shell tools on a sandbox workspace backend
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-28 19:37'
-updated_date: '2026-11-28 23:24'
+updated_date: '2026-11-28 23:25'
 labels:
   - code-first
 dependencies:
@@ -26,11 +26,11 @@ Give the conversation of a code agent the harness FileSystem and Shell capabilit
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 With code_agents off, no behaviour changes, and a test proves it
-- [ ] #2 A write to a protected file through the file tools fails
-- [ ] #3 Tests and run_command run in a new sandbox process in test mode and never touch the live worker (code.test_invoke: TASK-66.8.4)
-- [ ] #4 Test runs and run_command use an outer UID of their own, so their tasks never count toward RLIMIT_NPROC of the worker (code.test_invoke: TASK-66.8.4)
-- [ ] #5 Each file tool and run_command call passes the scope check, budget and audit of the tool executor, and shadow mode holds for it
+- [x] #1 With code_agents off, no behaviour changes, and a test proves it
+- [x] #2 A write to a protected file through the file tools fails
+- [x] #3 Tests and run_command run in a new sandbox process in test mode and never touch the live worker (code.test_invoke: TASK-66.8.4)
+- [x] #4 Test runs and run_command use an outer UID of their own, so their tasks never count toward RLIMIT_NPROC of the worker (code.test_invoke: TASK-66.8.4)
+- [x] #5 Each file tool and run_command call passes the scope check, budget and audit of the tool executor, and shadow mode holds for it
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -83,3 +83,9 @@ Review fix round (review 66.8.3, accept with fixes; commit 5f755e3):
 
 Second fix (commit after 5c0e9fe): the room check of authorize runs before the repository lock, so parallel writes of one model response could each pass it. RepoFiles checks the room again under the lock (RepoWorkspace.quota). A failure is a retry whose text starts with the code. test_parallel_writes_keep_the_tree_quota fails without this check (3 files land) and passes with it (1 file). The limit text names remove_path, the tool name of the model. test_remove_path_never_reaches_another_tree: an absolute path and a traversal into another tree are denied (out_of_scope); link/secret.md is refused; a removal of link removes only the symlink. N7 also refuses a timeout of 0 or less; before, the runner raised such a value to 1 s. The remove tool imports first_matching_pattern from the private harness module pydantic_ai_harness.filesystem._access, so a harness upgrade can break it. mise run check passes: app 3428 passed and 10 skipped, integration 57 and 10, frontend 397.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+File and shell tools for the conversation of a code agent, behind the code_agents flag. A read-write workspace on the working tree (5.4 read rules in any mode, atomic writes, no symlinks, outer UID ownership) backs the harness FileSystem; protected paths (core.toml, OPERATOR.md, env/, case-insensitive) are read-only at three layers. tree.* and shell.run_command go through the executor (scope, approval, audit with digests and no file content, budgets, shadow action run); writes check the tree quota and entries again under the repository lock; paths have at most 64 parts; remove_path removes the agent's own entries. Commands run in a new test-mode sandbox as <agent>/test on a copy of the tree with no channel to the app; runs_per_turn holds under parallel calls. Verified: mise run check (3428 app tests), the root run in the image (UID drop), and an independent review (2 should-fix, fixed). Follow-ups: code.test_invoke in TASK-66.8.4, approval rules for tree/shell in TASK-66.8.5.
+<!-- SECTION:FINAL_SUMMARY:END -->
