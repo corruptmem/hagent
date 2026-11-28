@@ -226,10 +226,9 @@ class HagentRuntime:
         if not blocked:
             ir.async_delete_issue(self.hass, DOMAIN, ident)
             return
-        names = [str(b) for b in blocked]
-        shown = ", ".join(names[:5])
-        if len(names) > 5:  # noqa: PLR2004 - the most names in the text
-            shown += f" and {len(names) - 5} more"
+        # Agent code controls the fingerprint texts, and HA shows the issue
+        # as Markdown, so the issue shows only their count. The hagent app
+        # shows the texts.
         ir.async_create_issue(
             self.hass,
             DOMAIN,
@@ -240,7 +239,7 @@ class HagentRuntime:
             translation_key=ISSUE_BLOCKED,
             translation_placeholders={
                 "agent": str(agent.get("name") or agent_id),
-                "fingerprints": shown,
+                "count": str(len(blocked)),
             },
         )
 

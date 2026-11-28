@@ -1210,11 +1210,32 @@ wake service, and `code/wakes.py` holds the merge and the rate policy:
   cancelled invocations add no reason: a turn cannot fix them.
 - A fix attempt starts at the reload point during the turn, not at the
   end of the turn: an import error or an invalid `agent.toml` shows at
-  the reload point itself. A failure after the reload point fails the
-  attempt. One turn fails at most one attempt of a fingerprint.
+  the reload point itself. Only a reload that the turn makes starts an
+  attempt (`code.reload`, or the reload at the end of the turn). A reload
+  at the end of the worker life, at app start, or after a core or
+  environment change starts none.
+- A failure of the reload itself after the reload point fails the
+  attempt. A failure of an invocation fails it only when the invocation
+  started after the new worker took over: the old worker runs until then,
+  and its failures say nothing about the fix. One turn fails at most one
+  attempt of a fingerprint.
+- An attempt with no such failure for `turns.fix_quiet_hours` (default
+  24 h) after the new worker took over ends as a success. The count of
+  failed attempts then goes back to 0, so separate incidents months apart
+  do not add up to a block.
+- A fingerprint has a row of fix attempts only from its first attempt on,
+  and each agent keeps at most 200 rows. Each part of a fingerprint has at
+  most 120 characters: agent code controls the class, file and function
+  names. A longer part ends with `~` and a hash of the full text.
 - The link snapshot of a code agent has the field `blocked` (link revision
   3, `docs/link.md`). The integration raises an HA repair issue for a
-  non-empty list. `POST api/agents/{id}/wakes/unblock` clears a block.
+  non-empty list. The issue shows the count of blocked fingerprints, not
+  their text: agent code controls that text, and HA shows the issue as
+  Markdown. `POST api/agents/{id}/wakes/unblock` clears a block.
+- A turn that fails, or that an app stop interrupts, puts its request
+  decisions and chat messages back into the pending wake: they come only
+  once. After 3 such turns in a row, the app drops them and logs a
+  warning, so a provider that is down cannot start a loop of turns.
 - With no conversation runner bound (until TASK-66.8.2), the wakes stay
   pending, and nothing counts against the limits.
 

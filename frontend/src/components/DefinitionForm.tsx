@@ -88,6 +88,7 @@ type TurnPath =
   | "turns.error_turns_per_day"
   | "turns.turns_per_day"
   | "turns.fix_attempts"
+  | "turns.fix_quiet_hours"
   | "turns.attention_interval_minutes"
   | "turns.attention_turns_per_day"
   | "turns.commit_reminder_hours";
@@ -106,6 +107,7 @@ const WORKER_LIMITS: readonly { path: WorkerPath; min: number; max: number }[] =
     { path: "turns.error_turns_per_day", min: 0, max: 288 },
     { path: "turns.turns_per_day", min: 1, max: 288 },
     { path: "turns.fix_attempts", min: 1, max: 20 },
+    { path: "turns.fix_quiet_hours", min: 1, max: 720 },
     { path: "turns.attention_interval_minutes", min: 0, max: 1440 },
     { path: "turns.attention_turns_per_day", min: 0, max: 288 },
     { path: "turns.commit_reminder_hours", min: 1, max: 168 },

@@ -535,6 +535,9 @@ class TurnLimits(_Model):
       turn counts, but this limit does not hold it back: a person waits.
     - ``fix_attempts``: the most failed fix attempts for one fingerprint.
       After the last one, the app starts no more error turns for it.
+    - ``fix_quiet_hours``: a fix attempt with no failure of its fingerprint
+      for this time after the new worker took over ends as a success, and
+      the count of failed attempts goes back to 0.
     - ``attention_interval_minutes`` and ``attention_turns_per_day``: the
       same limits for turns that handle ``attention`` wake reasons.
     - ``commit_reminder_hours``: a dirty tree for this time adds the wake
@@ -545,6 +548,7 @@ class TurnLimits(_Model):
     error_turns_per_day: int = Field(default=12, ge=0, le=288)
     turns_per_day: int = Field(default=24, ge=1, le=288)
     fix_attempts: int = Field(default=3, ge=1, le=20)
+    fix_quiet_hours: int = Field(default=24, ge=1, le=720)
     attention_interval_minutes: int = Field(default=60, ge=0, le=1440)
     attention_turns_per_day: int = Field(default=6, ge=0, le=288)
     commit_reminder_hours: int = Field(default=6, ge=1, le=168)

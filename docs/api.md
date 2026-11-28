@@ -200,6 +200,7 @@ every default value.
 | `turns.error_turns_per_day` | integer | `12` | 0 to 288. Code agents only. The most error turns in the last 24 hours. |
 | `turns.turns_per_day` | integer | `24` | 1 to 288. Code agents only. The most conversation turns of all reasons in the last 24 hours. A `chat` turn counts, but this limit does not hold it back. |
 | `turns.fix_attempts` | integer | `3` | 1 to 20. Code agents only. The most failed fix attempts for one fingerprint. After the last one, the app starts no more error turns for the fingerprint. |
+| `turns.fix_quiet_hours` | integer | `24` | 1 to 720. Code agents only. A fix attempt with no failure of its fingerprint for this time after the new worker took over ends as a success. The count of failed attempts goes back to 0. |
 | `turns.attention_interval_minutes` | integer | `60` | 0 to 1440. Code agents only. The minimum time between two attention turns. |
 | `turns.attention_turns_per_day` | integer | `6` | 0 to 288. Code agents only. The most attention turns in the last 24 hours. |
 | `turns.commit_reminder_hours` | integer | `6` | 1 to 168. Code agents only. A working tree that stays dirty for this time adds the wake reason `commit_reminder`. |
@@ -951,14 +952,24 @@ when the attention limits pass. The conversation runner comes in a later
 task (TASK-66.8.2). Until then the wakes stay pending, and no turn counts
 against the limits.
 
-A **fix attempt** starts at a reload point during a turn that handled a
-fingerprint. The same fingerprint from an invocation or a reload after the
-reload point fails the attempt. One turn fails at most one attempt of a
-fingerprint. After `turns.fix_attempts` failed attempts, the fingerprint
-is **blocked**: its failures add no wake reason, the agent status in HA is
-`error`, and the integration raises an HA repair issue. A reload point
-during a turn of another reason gives each blocked fingerprint one more
+A **fix attempt** starts at a reload point that a turn makes after it
+handled a fingerprint (the tool `code.reload`, or the reload at the end of
+the turn). A reload at the end of the worker life, at app start, or after a
+core or environment change starts no attempt. The same fingerprint from
+the reload itself fails the attempt. The same fingerprint from an
+invocation fails it only when the invocation started after the new worker
+took over. One turn fails at most one attempt of a fingerprint. An attempt
+with no such failure for `turns.fix_quiet_hours` after the new worker took
+over ends as a success, and the count of failed attempts goes back to 0.
+After `turns.fix_attempts` failed attempts, the fingerprint is
+**blocked**: its failures add no wake reason, the agent status in HA is
+`error`, and the integration raises an HA repair issue. A reload that a
+turn of another reason makes gives each blocked fingerprint one more
 attempt.
+
+A turn that fails, or that an app stop interrupts, puts its request
+decisions and chat messages back into the pending wake. After 3 such turns
+in a row, the app drops them and logs a warning.
 
 #### Show the wake state
 
@@ -969,13 +980,20 @@ attempt.
 | `pending` | The pending wake. `schedule`, `failures` (one object for each fingerprint: `fingerprint`, `kind`, `count`, `first_at`, `last_at`, `source`, `commit`, `dirty`, `case`, `validation_errors`, `result`, `invocation_ids`), `attention` (one object for each text: `text`, `count`, `first_at`, `last_at`, `invocation_ids`), `commit_reminder` (`dirty_since`, `count`, `files`), `request_decisions`, `chat` and `dropped` (the failures and texts past the limit of 50 entries). A field with no content is left out. |
 | `reasons` | The wake reason kinds of `pending`. |
 | `dirty_since` | The first time when the 15-minute check saw a dirty tree, or `null`. |
-| `fingerprints` | The fix attempts of each fingerprint: `fingerprint`, `failed_attempts`, `attempt_at`, `attempt_turn`, `blocked_at`, `blocked_count`, `last_at`. |
-| `turns` | The 20 newest turns: `id`, `started_at`, `ended_at`, `reasons`, `wake`, `status` (`running`, `ok`, `failed` or `interrupted`), `reloaded`, `error`. |
+| `fingerprints` | The fix attempts of each blocked fingerprint, then of the 100 other fingerprints with the newest `last_at`: `fingerprint`, `failed_attempts`, `attempt_at`, `attempt_turn`, `adopted_at` (the time when the new worker of the attempt took over), `blocked_at`, `blocked_count`, `last_at`. A fingerprint has a row only from its first fix attempt on. Each part of a fingerprint (a class, file or function name, a result path) has at most 120 characters: a longer part ends with `~` and a hash. |
+| `turns` | The 20 newest turns: `id`, `started_at`, `ended_at`, `reasons`, `status` (`running`, `ok`, `failed` or `interrupted`), `reloaded`, `error`. The list leaves out the wake of each turn. |
 | `running` | True while a turn runs. |
 | `runner` | True when a conversation runner is bound. |
 
 An unknown agent gives 404 `agent_not_found`. A pipeline agent gives 409
 `not_code_agent`.
+
+#### Show one turn
+
+`GET api/agents/{id}/wakes/turns/{turn_id}` returns one turn with the
+fields of `turns` above and `wake`: the merged wake of the turn, in the
+form of `pending`. A turn of another agent, or an unknown turn, gives 404
+`turn_not_found`.
 
 #### Clear a block
 

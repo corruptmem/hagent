@@ -57,6 +57,7 @@ from hagent_app.code.contract import (
     ReturnedValue,
     check_result,
     exception_fingerprint,
+    fingerprint_part,
     import_fingerprint,
     invalid_fingerprint,
     invocation_data,
@@ -397,16 +398,27 @@ class CodeRuntime:
                 )
         return record
 
-    async def _reload_point(self, agent_id: str) -> None:
-        """Tell the wake service that a reload point starts now: a running
-        turn then starts its fix attempts."""
+    async def _reload_point(self, agent_id: str, reason: str) -> None:
+        """Tell the wake service that a reload point starts now: a reload of
+        a running turn then starts its fix attempts."""
         wakes = self.parts.wakes()
         if wakes is None:
             return
         try:
-            await wakes.reload_point(agent_id)
+            await wakes.reload_point(agent_id, reason)
         except Exception:
             _LOG.exception("code agent %s: cannot mark the reload point", agent_id)
+
+    async def _adopted(self, agent_id: str, at: str) -> None:
+        """Tell the wake service that the new worker of a reload took over
+        at ``at``."""
+        wakes = self.parts.wakes()
+        if wakes is None:
+            return
+        try:
+            await wakes.adopted(agent_id, at)
+        except Exception:
+            _LOG.exception("code agent %s: cannot mark the new worker", agent_id)
 
     async def _report(self, agent_id: str, failure: Failure) -> None:
         """Merge a failure outside an invocation into the pending wake."""
@@ -544,7 +556,7 @@ class CodeRuntime:
             except Exception as err:
                 fields |= {
                     "failure": "outputs",
-                    "fingerprint": f"outputs:{type(err).__name__}",
+                    "fingerprint": f"outputs:{fingerprint_part(type(err).__name__)}",
                     "error": f"the shadow outputs were not stored: {err}"[:2000],
                 }
                 _LOG.warning(
@@ -564,7 +576,7 @@ class CodeRuntime:
                 # (review-66.4 S4).
                 fields |= {
                     "failure": "outputs",
-                    "fingerprint": f"outputs:{type(err).__name__}",
+                    "fingerprint": f"outputs:{fingerprint_part(type(err).__name__)}",
                     "error": f"the outputs were not set: {err}"[:2000],
                 }
                 _LOG.warning(
@@ -631,7 +643,7 @@ class CodeRuntime:
                     await self._report(
                         agent.id,
                         Failure(
-                            fingerprint=f"protected_file:{item.path}",
+                            fingerprint=f"protected_file:{fingerprint_part(str(item.path))}",
                             kind="error",
                             at=_now(),
                             source="protected_file",
@@ -899,7 +911,7 @@ class CodeRuntime:
             if slot.live() is None and not start_if_idle:
                 await self._clean(agent_id)
                 return "no_worker"
-            await self._reload_point(agent_id)
+            await self._reload_point(agent_id, reason)
             try:
                 new = await self._start(agent)
             except _StartFailedError as err:
@@ -922,6 +934,10 @@ class CodeRuntime:
                 return "failed"
             async with slot.lock:
                 old = self._adopt(agent_id, new)
+                # Each invocation takes its start time under this lock, so an
+                # invocation that starts after this time runs on ``new``.
+                adopted_at = _now()
+            await self._adopted(agent_id, adopted_at)
             if old is not None:
                 await old.stop("replaced")
             await self._clean(agent_id)

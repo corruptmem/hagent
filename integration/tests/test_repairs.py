@@ -47,10 +47,7 @@ async def test_a_blocked_code_agent_raises_one_issue(
     assert issue.translation_key == ISSUE_BLOCKED
     assert issue.severity == ir.IssueSeverity.ERROR
     assert issue.is_fixable is False
-    assert issue.translation_placeholders == {
-        "agent": "Heating",
-        "fingerprints": "exception:ValueError:agent/a.py:handle",
-    }
+    assert issue.translation_placeholders == {"agent": "Heating", "count": "1"}
     # An empty list removes the issue.
     await fake_app.push({"type": "agent", "agent": agent(blocked=[])})
     await wait_for(hass, lambda: not issues(hass))
@@ -59,6 +56,23 @@ async def test_a_blocked_code_agent_raises_one_issue(
     await wait_for(hass, lambda: len(issues(hass)) == 1)
     await fake_app.push({"type": "agent_removed", "agent_id": AGENT})
     await wait_for(hass, lambda: not issues(hass))
+
+
+async def test_the_issue_shows_no_text_of_the_agent_code(
+    hass: HomeAssistant, fake_app: FakeApp
+) -> None:
+    """Agent code controls the fingerprint texts, and HA shows the issue as
+    Markdown: the issue shows only the count."""
+    fake_app.revision = 3
+    link = "exception:[Open this](https://example.invalid):agent/a.py:f"
+    fake_app.agents = [agent(blocked=[link, "`x`\n# y"])]
+    await setup_entry(hass, fake_app)
+    await wait_for(hass, lambda: len(issues(hass)) == 1)
+    [issue] = issues(hass)
+    assert issue.translation_placeholders == {"agent": "Heating", "count": "2"}
+    shown = " ".join((issue.translation_placeholders or {}).values())
+    assert "example.invalid" not in shown
+    assert "`" not in shown
 
 
 async def test_a_snapshot_without_the_field_keeps_the_issue(

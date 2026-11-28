@@ -347,6 +347,7 @@ export interface TurnLimits {
   error_turns_per_day: number;
   turns_per_day: number;
   fix_attempts: number;
+  fix_quiet_hours: number;
   attention_interval_minutes: number;
   attention_turns_per_day: number;
   commit_reminder_hours: number;

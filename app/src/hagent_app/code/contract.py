@@ -14,6 +14,7 @@ Terms:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from collections.abc import Mapping, Sequence
@@ -304,6 +305,30 @@ def _size(value: Any) -> int:
 # The fingerprint of an agent.toml that is not valid.
 AGENT_TOML_FINGERPRINT = "agent_toml:invalid"
 
+# The most characters of one part of a fingerprint. Agent code controls the
+# parts (a class name, a file name, a function name, a result key), so a
+# fingerprint has at most 4 parts of this length and stays far below the
+# limit of the unblock route (1000 characters).
+MAX_FINGERPRINT_PART = 120
+# The characters of the hash that replaces the end of a long part.
+_PART_HASH = 16
+
+
+def fingerprint_part(text: str) -> str:
+    """One part of a fingerprint.
+
+    Line breaks, backticks and other characters that do not print become
+    ``_``. A part longer than ``MAX_FINGERPRINT_PART`` keeps its start and
+    ends with ``~`` and a hash of the full text. The same text always gives
+    the same part.
+    """
+    clean = "".join("_" if c == "`" or not c.isprintable() else c for c in text)
+    if len(clean) <= MAX_FINGERPRINT_PART:
+        return clean
+    digest = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+    keep = MAX_FINGERPRINT_PART - _PART_HASH - 1
+    return f"{clean[:keep]}~{digest[:_PART_HASH]}"
+
 
 def deepest_code_frame(
     frames: Sequence[Sequence[Any]],
@@ -325,9 +350,10 @@ def exception_fingerprint(
     """``exception:<type>:<file>:<function>``, from the deepest frame in
     ``/code/src``. Without such a frame: ``exception:<type>:<kind>``."""
     frame = deepest_code_frame(frames)
+    name = fingerprint_part(exc_type)
     if frame is None:
-        return f"exception:{exc_type}:{kind}"
-    return f"exception:{exc_type}:{frame[0]}:{frame[1]}"
+        return f"exception:{name}:{fingerprint_part(kind)}"
+    return f"exception:{name}:{fingerprint_part(frame[0])}:{fingerprint_part(frame[1])}"
 
 
 def limit_fingerprint(limit: str, kind: str, stderr: bytes) -> str:
@@ -335,18 +361,19 @@ def limit_fingerprint(limit: str, kind: str, stderr: bytes) -> str:
     processes hint gets ``thread_start``: a library that cannot start a
     thread can hang without an exception (design-code-first 12)."""
     if limit == "timeout" and hint_in(stderr) == "processes":
-        return f"limit:thread_start:{kind}"
-    return f"limit:{limit}:{kind}"
+        return f"limit:thread_start:{fingerprint_part(kind)}"
+    return f"limit:{fingerprint_part(limit)}:{fingerprint_part(kind)}"
 
 
 def invalid_fingerprint(errors: Sequence[ResultError]) -> str:
     """``invalid_result:<code>:<path>`` of the first error."""
     first = errors[0] if errors else ResultError("unknown", (), "")
     path = ".".join(str(p) for p in first.loc)
-    return f"invalid_result:{first.code}:{path}"
+    return f"invalid_result:{fingerprint_part(first.code)}:{fingerprint_part(path)}"
 
 
 def import_fingerprint(exc_type: str, frames: Sequence[Sequence[Any]]) -> str:
     """``import:<type>:<file>`` of the deepest frame in ``/code/src``."""
     frame = deepest_code_frame(frames)
-    return f"import:{exc_type}:{frame[0] if frame else 'entry'}"
+    where = fingerprint_part(frame[0]) if frame else "entry"
+    return f"import:{fingerprint_part(exc_type)}:{where}"

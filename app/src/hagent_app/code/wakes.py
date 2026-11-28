@@ -281,6 +281,16 @@ class Wake:
         """Add one chat message."""
         self.chat = [*self.chat, dict(data)][-MAX_ITEMS:]
 
+    def requeue(self, turn: Wake) -> int:
+        """Put the request decisions and the chat messages of a turn that
+        did not end back in front of the ones that wait. Return the count of
+        items put back."""
+        self.request_decisions = [*turn.request_decisions, *self.request_decisions][
+            -MAX_ITEMS:
+        ]
+        self.chat = [*turn.chat, *self.chat][-MAX_ITEMS:]
+        return len(turn.request_decisions) + len(turn.chat)
+
     def drop_fingerprint(self, fingerprint: str) -> None:
         """Remove the entry of a blocked fingerprint."""
         self.failures.pop(fingerprint, None)

@@ -17,11 +17,18 @@
 -- app stopped during the turn). reloaded is 1 when the turn ended with a
 -- reload point. The rate limits count these rows.
 --
--- code_fingerprints holds the fix attempts of each failure fingerprint.
--- failed_attempts counts the failed fix attempts. attempt_at is the time of
--- the last reload point in a turn that handled the fingerprint, and
--- attempt_turn is that turn: the same fingerprint from an invocation after
--- this time fails the attempt. failed_turn is the turn of the last failed
+-- code_fingerprints holds the fix attempts of each failure fingerprint. A
+-- row starts at the first fix attempt, not at the first failure, and each
+-- agent keeps at most 200 rows (the blocked rows and the open attempts
+-- stay). failed_attempts counts the failed fix attempts. attempt_at is the
+-- time of the last reload point that a turn made after it handled the
+-- fingerprint, and attempt_turn is that turn: the same fingerprint from the
+-- reload itself (an import error, an invalid agent.toml, a restored
+-- protected file) after this time fails the attempt. adopted_at is the time
+-- when the new worker of that reload took over: the same fingerprint from an
+-- invocation that started after this time fails the attempt. An attempt
+-- with no such failure for turns.fix_quiet_hours after adopted_at ends as
+-- a success: the row goes. failed_turn is the turn of the last failed
 -- attempt, so that one turn fails at most one attempt. blocked_at is set
 -- when the last fix attempt failed: the app then starts no error turn for
 -- the fingerprint. blocked_count counts the failures since the block.
@@ -55,6 +62,7 @@ CREATE TABLE code_fingerprints (
     failed_attempts INTEGER NOT NULL DEFAULT 0,
     attempt_at TEXT,
     attempt_turn INTEGER,
+    adopted_at TEXT,
     failed_turn INTEGER,
     blocked_at TEXT,
     blocked_count INTEGER NOT NULL DEFAULT 0,

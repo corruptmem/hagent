@@ -5,8 +5,10 @@ code agent in shadow mode (design-code-first 16, task-66.7), newest first.
 The rows exist only in hagent (``tools/shadow.py``).
 
 ``GET api/agents/{agent_id}/wakes`` shows the wake state of a code agent
-(TASK-66.8.1): the pending wake, the fix attempts of each fingerprint and
-the recent turns. ``POST api/agents/{agent_id}/wakes/unblock`` clears the
+(TASK-66.8.1): the pending wake, the fix attempts of each blocked
+fingerprint and of the 100 newest other ones, and the 20 newest turns
+without their wakes. ``GET api/agents/{agent_id}/wakes/turns/{turn_id}``
+shows one turn with its wake. ``POST api/agents/{agent_id}/wakes/unblock`` clears the
 block of one fingerprint (design-code-first 12).
 """
 
@@ -36,6 +38,7 @@ _ID = "{agent_id:[a-f0-9]{32}}"
 SHADOW_WRITES = f"/api/agents/{_ID}/shadow/writes"
 WAKES = f"/api/agents/{_ID}/wakes"
 UNBLOCK = f"/api/agents/{_ID}/wakes/unblock"
+TURN = f"/api/agents/{_ID}/wakes/turns/{{turn_id:[0-9]{{1,18}}}}"
 _MAX_TEXT = 64
 _MAX_FINGERPRINT = 1000
 
@@ -103,6 +106,7 @@ class CodeApi:
         return [
             web.get(SHADOW_WRITES, self.shadow_writes),
             web.get(WAKES, self.wakes),
+            web.get(TURN, self.turn),
             web.post(UNBLOCK, self.unblock),
         ]
 
@@ -126,6 +130,15 @@ class CodeApi:
         """The wake state of one code agent."""
         agent_id = await self._code_agent(request)
         data = await self._wake_service().state(agent_id)
+        return web.json_response(data)
+
+    async def turn(self, request: web.Request) -> web.Response:
+        """One turn of one code agent, with its wake."""
+        agent_id = await self._code_agent(request)
+        turn_id = int(request.match_info["turn_id"])
+        data = await self._wake_service().turn(agent_id, turn_id)
+        if data is None:
+            raise ApiError(404, "turn_not_found", f"no turn with ID {turn_id}")
         return web.json_response(data)
 
     async def unblock(self, request: web.Request) -> web.Response:

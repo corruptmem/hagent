@@ -21,8 +21,21 @@ from hagent_app.agents import store
 from hagent_app.agents.definition import TurnLimits
 from hagent_app.agents.models import Agent
 from hagent_app.code import wake_store
+from hagent_app.code.contract import (
+    MAX_FINGERPRINT_PART,
+    ResultError,
+    exception_fingerprint,
+    import_fingerprint,
+    invalid_fingerprint,
+)
 from hagent_app.code.records import CodeRecord
-from hagent_app.code.waker import TurnOutcome, WakeParts, Waker, failure_of
+from hagent_app.code.waker import (
+    MAX_REQUEUES,
+    TurnOutcome,
+    WakeParts,
+    Waker,
+    failure_of,
+)
 from hagent_app.code.wakes import Failure, PastTurn, Wake, admit
 from hagent_app.http.events import ChangeEvent, ChangeEvents
 from hagent_app.link.protocol import agent_snapshot
@@ -50,17 +63,23 @@ class Clock:
 class Starter:
     """A fake turn starter. It records each turn and returns ``outcome``.
     With ``reload`` set, each turn makes one reload point, as a turn that
-    calls ``code.reload`` does."""
+    calls ``code.reload`` does, and the new worker takes over at once
+    (``adopt``)."""
 
     outcome: TurnOutcome = field(default_factory=TurnOutcome)
     turns: list[tuple[str, Wake, int]] = field(default_factory=list)
     gate: asyncio.Event | None = None
     reload: Waker | None = None
+    adopt: bool = True
+    clock: Clock | None = None
 
     async def __call__(self, agent: Agent, wake: Wake, turn_id: int) -> TurnOutcome:
         self.turns.append((agent.id, wake, turn_id))
         if self.reload is not None:
-            await self.reload.reload_point(agent.id)
+            await self.reload.reload_point(agent.id, "code_reload")
+            if self.adopt:
+                now = self.clock() if self.clock is not None else START
+                await self.reload.adopted(agent.id, now.isoformat())
         if self.gate is not None:
             await self.gate.wait()
         return self.outcome
@@ -87,7 +106,12 @@ class Env:
         return await self.db.run(create)
 
     async def fail(
-        self, agent: Agent, fingerprint: str, *, at: datetime | None = None
+        self,
+        agent: Agent,
+        fingerprint: str,
+        *,
+        at: datetime | None = None,
+        source: str = "invocation",
     ) -> None:
         when = (at or self.clock.now).isoformat()
         await self.waker.failure(
@@ -96,6 +120,7 @@ class Env:
                 fingerprint=fingerprint,
                 kind="error",
                 at=when,
+                source=source,
                 invocation_id=f"inv-{when}",
                 case="Traceback: boom",
             ),
@@ -135,7 +160,7 @@ def _make_env(db: Database, base: Path, *, bind: bool = True) -> Env:
             now=clock,
         )
     )
-    starter = Starter()
+    starter = Starter(clock=clock)
     if bind:
         waker.starter = starter
     return Env(db, waker, clock, flag, seen, starter, base, repos, cron)
@@ -448,15 +473,15 @@ async def test_the_attempt_starts_at_the_reload_point_in_the_turn(env: Env) -> N
     await asyncio.sleep(0)
     assert env.waker.running(agent.id)
     # The turn calls code.reload: the reload point, then the import fails.
-    await env.waker.reload_point(agent.id)
+    await env.waker.reload_point(agent.id, "code_reload")
     env.clock.advance(seconds=1)
-    await env.fail(agent, fp)
+    await env.fail(agent, fp, source="reload")
     [row] = await env.db.run(lambda c: wake_store.fingerprints(c, agent.id))
     assert row.failed_attempts == 1
     # A second reload in the same turn fails no second attempt.
-    await env.waker.reload_point(agent.id)
+    await env.waker.reload_point(agent.id, "code_reload")
     env.clock.advance(seconds=1)
-    await env.fail(agent, fp)
+    await env.fail(agent, fp, source="reload")
     [row] = await env.db.run(lambda c: wake_store.fingerprints(c, agent.id))
     assert (row.failed_attempts, row.blocked_at) == (1, None)
     env.starter.gate.set()
@@ -472,18 +497,19 @@ async def test_the_attempt_starts_at_the_reload_point_in_the_turn(env: Env) -> N
     await env.fail(agent, fp)
     assert len(await env.turn()) == 1
     env.clock.advance(seconds=1)
-    await env.fail(agent, fp)
+    await env.fail(agent, fp, source="reload")
     assert env.waker.blocked(agent.id) == (fp,)
 
 
 async def test_a_reload_point_outside_a_turn_starts_no_attempt(env: Env) -> None:
     agent = await env.agent(turns={"fix_attempts": 1, "error_interval_minutes": 0})
     await env.fail(agent, "limit:wall:event")
-    await env.waker.reload_point(agent.id)
+    await env.waker.reload_point(agent.id, "code_reload")
+    await env.waker.adopted(agent.id, env.clock.now.isoformat())
     env.clock.advance(seconds=1)
     await env.fail(agent, "limit:wall:event")
-    [row] = await env.db.run(lambda c: wake_store.fingerprints(c, agent.id))
-    assert (row.failed_attempts, row.attempt_at) == (0, None)
+    # No attempt started, so no row exists.
+    assert await env.db.run(lambda c: wake_store.fingerprints(c, agent.id)) == []
 
 
 async def test_a_turn_without_a_reload_starts_no_attempt(env: Env) -> None:
@@ -837,3 +863,290 @@ async def test_the_wake_routes(env: Env) -> None:
         assert resp.status == 404
         assert (await resp.json())["error"]["code"] == "not_blocked"
     assert env.waker.blocked(agent.id) == ()
+
+
+# ------------------------------------------- review fixes of TASK-66.8.1
+
+
+async def _running_turn(env: Env, agent: Agent, fp: str) -> asyncio.Event:
+    """Merge a failure and start a turn that waits on the gate. Return the
+    gate."""
+    await env.fail(agent, fp)
+    gate = env.starter.gate = asyncio.Event()
+    await env.waker.tick()
+    await asyncio.sleep(0)
+    assert env.waker.running(agent.id)
+    return gate
+
+
+async def _row(env: Env, agent: Agent) -> wake_store.FingerprintRow:
+    [row] = await env.db.run(lambda c: wake_store.fingerprints(c, agent.id))
+    return row
+
+
+async def test_a_failure_of_the_old_worker_before_adoption_fails_no_attempt(
+    env: Env,
+) -> None:
+    """S1: the old worker runs while the new one starts. Its failures after
+    the reload point do not fail the attempt; failures of invocations after
+    the new worker took over do."""
+    agent = await env.agent(turns={"fix_attempts": 3, "error_interval_minutes": 0})
+    fp = "exception:KeyError:agent/a.py:handle"
+    gate = await _running_turn(env, agent, fp)
+    await env.waker.reload_point(agent.id, "code_reload")
+    # The new worker starts; the old worker fails again meanwhile.
+    for _ in range(3):
+        env.clock.advance(seconds=10)
+        await env.fail(agent, fp)
+    row = await _row(env, agent)
+    assert (row.failed_attempts, row.adopted_at) == (0, None)
+    assert row.attempt_at is not None
+    # The new worker takes over. An invocation that started before that time
+    # (it ran on the old worker) still does not count.
+    env.clock.advance(seconds=10)
+    adopted = env.clock.now
+    await env.waker.adopted(agent.id, adopted.isoformat())
+    await env.fail(agent, fp, at=adopted - timedelta(seconds=1))
+    assert (await _row(env, agent)).failed_attempts == 0
+    # An invocation of the new worker fails the attempt.
+    env.clock.advance(seconds=1)
+    await env.fail(agent, fp)
+    row = await _row(env, agent)
+    assert (row.failed_attempts, row.attempt_at) == (1, None)
+    gate.set()
+    await env.waker.idle()
+
+
+async def test_reloads_that_the_turn_does_not_make_start_no_attempt(
+    env: Env,
+) -> None:
+    """S1: a reload at the end of the worker life, at app start, or after a
+    core or environment change starts no fix attempt and lifts no block."""
+    agent = await env.agent(turns={"fix_attempts": 1, "error_interval_minutes": 0})
+    fp = "exception:KeyError:agent/a.py:handle"
+    gate = await _running_turn(env, agent, fp)
+    for reason in ("life", "app_start", "core_change", "environment"):
+        await env.waker.reload_point(agent.id, reason)
+        await env.waker.adopted(agent.id, env.clock.now.isoformat())
+    env.clock.advance(seconds=1)
+    await env.fail(agent, fp)
+    assert await env.db.run(lambda c: wake_store.fingerprints(c, agent.id)) == []
+    assert env.waker.blocked(agent.id) == ()
+    gate.set()
+    await env.waker.idle()
+    [*_, first] = await env.db.run(lambda c: wake_store.list_turns(c, agent.id))
+    assert first["reloaded"] is False
+
+
+def test_each_part_of_a_fingerprint_has_a_length_limit() -> None:
+    """S2: agent code controls the class, file and function names. Each
+    part has a limit, so the unblock route (1000 characters) takes each
+    fingerprint, and the same text gives the same fingerprint."""
+    long = "a" * 5000
+    frames = [["/code/src/" + long, "f" * 5000]]
+    fingerprints = [
+        exception_fingerprint("E" * 5000, frames, "event"),
+        exception_fingerprint("E" * 5000, [], "k" * 5000),
+        import_fingerprint("E" * 5000, frames),
+        invalid_fingerprint([ResultError("c" * 5000, ("x" * 5000,), "")]),
+    ]
+    for fingerprint in fingerprints:
+        assert len(fingerprint) < 1000
+        assert all(len(part) <= MAX_FINGERPRINT_PART for part in fingerprint.split(":"))
+    assert exception_fingerprint("E" * 5000, frames, "event") == fingerprints[0]
+    other = exception_fingerprint("E" * 4999 + "F", frames, "event")
+    assert other != fingerprints[0]
+    # Line breaks and backticks go; a short name stays as it is.
+    assert exception_fingerprint("A`b\nc", [], "event") == "exception:A_b_c:event"
+    assert (
+        exception_fingerprint("KeyError", [["/code/src/a.py", "f"]], "event")
+        == "exception:KeyError:a.py:f"
+    )
+
+
+async def test_a_failure_alone_writes_no_fingerprint_row(env: Env) -> None:
+    """S3: a row starts only at a fix attempt, and each agent keeps at most
+    a fixed count of rows."""
+    agent = await env.agent(turns={"error_interval_minutes": 0})
+    for n in range(300):
+        await env.fail(agent, f"exception:E{n}:agent/a.py:f")
+    assert await env.db.run(lambda c: wake_store.fingerprints(c, agent.id)) == []
+    assert len((await env.pending(agent)).failures) == 50
+
+    def fill(conn: Any) -> None:
+        for n in range(wake_store.MAX_FINGERPRINT_ROWS + 20):
+            wake_store.put_fingerprint(
+                conn,
+                wake_store.FingerprintRow(
+                    agent.id, f"old{n:03}", failed_attempts=1, last_at=f"2026-{n:03}"
+                ),
+            )
+        wake_store.put_fingerprint(
+            conn,
+            wake_store.FingerprintRow(
+                agent.id, "blocked", blocked_at="x", last_at="2000"
+            ),
+        )
+
+    await env.db.run(fill)
+    env.starter.reload = env.waker
+    assert len(await env.turn()) == 1
+
+    def count(conn: Any) -> list[str]:
+        return [
+            r[0]
+            for r in conn.execute(
+                "SELECT fingerprint FROM code_fingerprints WHERE agent_id = ?",
+                (agent.id,),
+            )
+        ]
+
+    names = await env.db.run(count)
+    assert len(names) == wake_store.MAX_FINGERPRINT_ROWS
+    # The blocked row and the 50 open attempts of the turn stay; the oldest
+    # other rows went.
+    assert "blocked" in names
+    assert sum(n.startswith("exception:") for n in names) == 50
+    assert "old000" not in names
+    # The API shows each blocked row and at most 100 others.
+    state = await env.waker.state(agent.id)
+    assert len(state["fingerprints"]) == wake_store.MAX_SHOWN_FINGERPRINTS + 1
+    assert state["fingerprints"][0]["fingerprint"] == "blocked"
+
+
+async def test_a_quiet_fix_attempt_ends_as_a_success(env: Env) -> None:
+    """S5: no failure for fix_quiet_hours after the new worker took over
+    ends the attempt as a success; the count of failed attempts goes back
+    to 0, so incidents months apart do not add up to a block."""
+    agent = await env.agent(
+        turns={"fix_attempts": 2, "error_interval_minutes": 0, "fix_quiet_hours": 24}
+    )
+    fp = "exception:KeyError:agent/a.py:handle"
+    env.starter.reload = env.waker
+    await env.fail(agent, fp)
+    await env.turn()
+    env.clock.advance(minutes=1)
+    await env.fail(agent, fp)  # attempt 1 fails
+    assert (await _row(env, agent)).failed_attempts == 1
+    await env.turn()  # attempt 2 starts
+    # A month later the same fingerprint comes back: a new incident, not a
+    # failed attempt.
+    env.clock.advance(days=30)
+    await env.fail(agent, fp)
+    assert env.waker.blocked(agent.id) == ()
+    assert await env.db.run(lambda c: wake_store.fingerprints(c, agent.id)) == []
+    # The sweep of the schedule check ends a quiet attempt too.
+    await env.turn()
+    assert (await _row(env, agent)).attempt_at is not None
+    env.clock.advance(hours=23)
+    await env.waker.check_schedules()
+    assert len(await env.db.run(lambda c: wake_store.fingerprints(c, agent.id))) == 1
+    env.clock.advance(hours=2)
+    await env.waker.check_schedules()
+    assert await env.db.run(lambda c: wake_store.fingerprints(c, agent.id)) == []
+
+
+async def test_a_failed_turn_puts_its_decisions_and_chat_back(env: Env) -> None:
+    """S6: a failed turn puts its request decisions and chat messages back
+    in front of the new ones. A runner that always fails stops after
+    MAX_REQUEUES turns in a row."""
+    agent = await env.agent()
+    env.starter.outcome = TurnOutcome(ok=False, error="provider down")
+    await env.waker.request_decision(agent.id, {"request_id": "r1"})
+    await env.waker.chat(agent.id, {"text": "hello"})
+    await env.waker.idle()
+    # The chat turn and each retry start at once; the retries stop.
+    assert len(env.starter.turns) == MAX_REQUEUES + 1
+    for _, wake, _ in env.starter.turns:
+        assert wake.request_decisions == [{"request_id": "r1"}]
+        assert wake.chat == [{"text": "hello"}]
+    assert (await env.pending(agent)).empty()
+    # A turn that ends ok resets the count.
+    env.starter.outcome = TurnOutcome()
+    await env.waker.chat(agent.id, {"text": "again"})
+    await env.waker.idle()
+    assert len(env.starter.turns) == MAX_REQUEUES + 2
+
+
+async def test_a_failed_turn_keeps_the_order_of_the_items(env: Env) -> None:
+    """S6: the items of the failed turn come before the items that arrived
+    during it."""
+    agent = await env.agent()
+    env.starter.gate = asyncio.Event()
+    env.starter.outcome = TurnOutcome(ok=False)
+    await env.waker.request_decision(agent.id, {"request_id": "r1"})
+    await env.waker.tick()
+    await asyncio.sleep(0)
+    await env.waker.request_decision(agent.id, {"request_id": "r2"})
+    env.starter.gate.set()
+    await env.waker.idle()
+    [(_, first, _), *retries] = env.starter.turns
+    assert first.request_decisions == [{"request_id": "r1"}]
+    assert retries
+    for _, wake, _ in retries:
+        assert wake.request_decisions == [{"request_id": "r1"}, {"request_id": "r2"}]
+
+
+async def test_an_interrupted_turn_puts_its_chat_back(tmp_path: Path) -> None:
+    """S6: an app stop during a turn, and a turn that the last app run left
+    running, put the chat and the decisions back into the pending wake."""
+    db = await Database.open(tmp_path / "hagent.db")
+    env = _make_env(db, tmp_path)
+    await env.waker.load()
+    agent = await env.agent()
+    env.starter.gate = asyncio.Event()
+    await env.waker.chat(agent.id, {"text": "hello"})
+    for _ in range(1000):
+        if env.starter.turns:
+            break
+        await asyncio.sleep(0.001)
+    assert env.waker.running(agent.id)
+    await env.waker.close()
+    assert (await env.pending(agent)).chat == [{"text": "hello"}]
+    # The last app run left a turn running (no cancel ran).
+    wake = Wake()
+    wake.add_request_decision({"request_id": "r1"})
+
+    def leave(conn: Any) -> None:
+        wake_store.save(conn, agent.id, wake_store.WakeRow(Wake(), None, None), "t")
+        wake_store.start_turn(conn, agent.id, env.clock.now.isoformat(), wake)
+        conn.commit()
+
+    await db.run(leave)
+    again = _make_env(db, tmp_path, bind=False)
+    await again.waker.load()
+    pending = await again.pending(agent)
+    assert pending.request_decisions == [{"request_id": "r1"}]
+    statuses = [
+        t["status"] for t in await db.run(lambda c: wake_store.list_turns(c, agent.id))
+    ]
+    assert statuses == ["interrupted", "interrupted"]
+    await again.waker.close()
+    await db.close()
+
+
+async def test_the_turn_route_gives_one_turn_with_its_wake(env: Env) -> None:
+    """S7: the wake state leaves the wake of each turn out; a route gives
+    one turn with its wake."""
+    from aiohttp.test_utils import TestClient, TestServer  # noqa: PLC0415
+    from hagent_app.code.api import CodeApi  # noqa: PLC0415
+    from hagent_app.http import HttpServer  # noqa: PLC0415
+
+    agent = await env.agent()
+    other = await env.agent(name="Other")
+    await env.waker.request_decision(agent.id, {"request_id": "r1"})
+    [(_, _, turn_id)] = await env.turn()
+    http = HttpServer(host="127.0.0.1", port=0)
+    http.add_routes(CodeApi(lambda: env.db, lambda: env.waker).routes())
+    async with TestClient(TestServer(http.make_app())) as client:
+        resp = await client.get(f"/api/agents/{agent.id}/wakes")
+        [turn] = (await resp.json())["turns"]
+        assert "wake" not in turn
+        resp = await client.get(f"/api/agents/{agent.id}/wakes/turns/{turn_id}")
+        assert resp.status == 200
+        data = await resp.json()
+        assert data["id"] == turn_id
+        assert data["wake"]["request_decisions"] == [{"request_id": "r1"}]
+        resp = await client.get(f"/api/agents/{other.id}/wakes/turns/{turn_id}")
+        assert resp.status == 404
+        assert (await resp.json())["error"]["code"] == "turn_not_found"

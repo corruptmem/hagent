@@ -15,6 +15,12 @@ from typing import Any
 from hagent_app import json_text
 from hagent_app.code.wakes import PastTurn, Wake
 
+# The most rows of ``code_fingerprints`` for one agent. The blocked rows and
+# the rows with an open fix attempt stay; the oldest other rows go first.
+MAX_FINGERPRINT_ROWS = 200
+# The most rows that ``fingerprints`` returns besides the blocked rows.
+MAX_SHOWN_FINGERPRINTS = 100
+
 
 @dataclass(slots=True)
 class WakeRow:
@@ -34,6 +40,7 @@ class FingerprintRow:
     failed_attempts: int = 0
     attempt_at: str | None = None
     attempt_turn: int | None = None
+    adopted_at: str | None = None
     failed_turn: int | None = None
     blocked_at: str | None = None
     blocked_count: int = 0
@@ -46,6 +53,7 @@ class FingerprintRow:
             "failed_attempts": self.failed_attempts,
             "attempt_at": self.attempt_at,
             "attempt_turn": self.attempt_turn,
+            "adopted_at": self.adopted_at,
             "blocked_at": self.blocked_at,
             "blocked_count": self.blocked_count,
             "last_at": self.last_at,
@@ -134,15 +142,36 @@ def end_turn(  # noqa: PLR0913 - one argument for each column
     )
 
 
-def interrupt_running(conn: sqlite3.Connection, now: str) -> int:
+def interrupt_running(conn: sqlite3.Connection, now: str) -> list[tuple[str, Wake]]:
     """Mark each running turn as interrupted (the app stopped during it).
-    Return the count."""
-    cur = conn.execute(
+    Return the agent and the wake of each such turn, oldest first."""
+    rows = conn.execute(
+        "SELECT agent_id, wake FROM code_turns WHERE status = 'running' "
+        "ORDER BY started_at, id"
+    ).fetchall()
+    conn.execute(
         "UPDATE code_turns SET status = 'interrupted', ended_at = ? "
         "WHERE status = 'running'",
         (now,),
     )
-    return cur.rowcount
+    return [(r[0], Wake.from_data(json.loads(r[1]))) for r in rows]
+
+
+def failed_streak(conn: sqlite3.Connection, agent_id: str, limit: int) -> int:
+    """The count of ended turns of an agent, newest first, that failed or
+    were interrupted, up to the first turn that ended ``ok``. At most
+    ``limit``."""
+    rows = conn.execute(
+        "SELECT status FROM code_turns WHERE agent_id = ? AND status != 'running' "
+        "ORDER BY started_at DESC, id DESC LIMIT ?",
+        (agent_id, limit),
+    ).fetchall()
+    count = 0
+    for (status,) in rows:
+        if status == "ok":
+            break
+        count += 1
+    return count
 
 
 def recent_turns(
@@ -171,33 +200,47 @@ def last_turn_at(conn: sqlite3.Connection, agent_id: str) -> str | None:
 def list_turns(
     conn: sqlite3.Connection, agent_id: str, limit: int = 20
 ) -> list[dict[str, Any]]:
-    """The newest turns of an agent, newest first."""
+    """The newest turns of an agent, newest first, without their wakes."""
     rows = conn.execute(
-        "SELECT id, started_at, ended_at, reasons, wake, status, reloaded, error "
+        "SELECT id, started_at, ended_at, reasons, status, reloaded, error "
         "FROM code_turns WHERE agent_id = ? ORDER BY started_at DESC, id DESC "
         "LIMIT ?",
         (agent_id, limit),
     ).fetchall()
-    return [
-        {
-            "id": r[0],
-            "started_at": r[1],
-            "ended_at": r[2],
-            "reasons": json.loads(r[3]),
-            "wake": json.loads(r[4]),
-            "status": r[5],
-            "reloaded": bool(r[6]),
-            "error": r[7],
-        }
-        for r in rows
-    ]
+    return [_turn_data(r) for r in rows]
+
+
+def get_turn(
+    conn: sqlite3.Connection, agent_id: str, turn_id: int
+) -> dict[str, Any] | None:
+    """One turn of an agent with its wake, or ``None``."""
+    row = conn.execute(
+        "SELECT id, started_at, ended_at, reasons, status, reloaded, error, wake "
+        "FROM code_turns WHERE agent_id = ? AND id = ?",
+        (agent_id, turn_id),
+    ).fetchone()
+    if row is None:
+        return None
+    return _turn_data(row) | {"wake": json.loads(row[7])}
+
+
+def _turn_data(r: Any) -> dict[str, Any]:
+    return {
+        "id": r[0],
+        "started_at": r[1],
+        "ended_at": r[2],
+        "reasons": json.loads(r[3]),
+        "status": r[4],
+        "reloaded": bool(r[5]),
+        "error": r[6],
+    }
 
 
 # ----------------------------------------------------------- fingerprints
 
 _FP_COLUMNS = (
     "agent_id, fingerprint, failed_attempts, attempt_at, attempt_turn, "
-    "failed_turn, blocked_at, blocked_count, last_at"
+    "adopted_at, failed_turn, blocked_at, blocked_count, last_at"
 )
 
 
@@ -217,13 +260,14 @@ def put_fingerprint(conn: sqlite3.Connection, row: FingerprintRow) -> None:
     """Store the fix-attempt row of a fingerprint."""
     conn.execute(
         f"INSERT OR REPLACE INTO code_fingerprints ({_FP_COLUMNS}) "  # noqa: S608 - fixed names
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             row.agent_id,
             row.fingerprint,
             row.failed_attempts,
             row.attempt_at,
             row.attempt_turn,
+            row.adopted_at,
             row.failed_turn,
             row.blocked_at,
             row.blocked_count,
@@ -235,14 +279,72 @@ def put_fingerprint(conn: sqlite3.Connection, row: FingerprintRow) -> None:
 def fingerprints(
     conn: sqlite3.Connection, agent_id: str, *, blocked_only: bool = False
 ) -> list[FingerprintRow]:
-    """The fix-attempt rows of an agent."""
-    where = " AND blocked_at IS NOT NULL" if blocked_only else ""
+    """The fix-attempt rows of an agent: each blocked row, and (without
+    ``blocked_only``) the ``MAX_SHOWN_FINGERPRINTS`` newest other rows."""
     rows = conn.execute(
         f"SELECT {_FP_COLUMNS} FROM code_fingerprints "  # noqa: S608 - fixed names
-        f"WHERE agent_id = ?{where} ORDER BY fingerprint",
+        "WHERE agent_id = ? AND blocked_at IS NOT NULL ORDER BY fingerprint",
         (agent_id,),
     ).fetchall()
+    if not blocked_only:
+        rows += conn.execute(
+            f"SELECT {_FP_COLUMNS} FROM code_fingerprints "  # noqa: S608 - fixed names
+            "WHERE agent_id = ? AND blocked_at IS NULL "
+            "ORDER BY last_at DESC, fingerprint LIMIT ?",
+            (agent_id, MAX_SHOWN_FINGERPRINTS),
+        ).fetchall()
     return [FingerprintRow(*r) for r in rows]
+
+
+def delete_fingerprint(
+    conn: sqlite3.Connection, agent_id: str, fingerprint: str
+) -> None:
+    """Remove the fix-attempt row of a fingerprint."""
+    conn.execute(
+        "DELETE FROM code_fingerprints WHERE agent_id = ? AND fingerprint = ?",
+        (agent_id, fingerprint),
+    )
+
+
+def adopt(conn: sqlite3.Connection, agent_id: str, at: str) -> int:
+    """Set ``adopted_at`` of each open fix attempt of an agent that started
+    before ``at`` and has none. Return the count."""
+    cur = conn.execute(
+        "UPDATE code_fingerprints SET adopted_at = ? WHERE agent_id = ? "
+        "AND blocked_at IS NULL AND attempt_at IS NOT NULL AND attempt_at <= ? "
+        "AND adopted_at IS NULL",
+        (at, agent_id, at),
+    )
+    return cur.rowcount
+
+
+def close_quiet(conn: sqlite3.Connection, agent_id: str, before: str) -> int:
+    """Remove the row of each fix attempt of an agent whose new worker took
+    over before ``before`` (the attempt ended as a success). Return the
+    count."""
+    cur = conn.execute(
+        "DELETE FROM code_fingerprints WHERE agent_id = ? AND blocked_at IS NULL "
+        "AND attempt_at IS NOT NULL AND adopted_at IS NOT NULL AND adopted_at <= ?",
+        (agent_id, before),
+    )
+    return cur.rowcount
+
+
+def prune_fingerprints(
+    conn: sqlite3.Connection, agent_id: str, keep: int = MAX_FINGERPRINT_ROWS
+) -> int:
+    """Keep at most ``keep`` rows of an agent. The blocked rows and the open
+    attempts stay; the other rows with the oldest ``last_at`` go. Return the
+    count of removed rows."""
+    cur = conn.execute(
+        "DELETE FROM code_fingerprints WHERE agent_id = ? AND blocked_at IS NULL "
+        "AND attempt_at IS NULL AND fingerprint NOT IN ("
+        "SELECT fingerprint FROM code_fingerprints WHERE agent_id = ? "
+        "ORDER BY (blocked_at IS NULL AND attempt_at IS NULL), last_at DESC "
+        "LIMIT ?)",
+        (agent_id, agent_id, keep),
+    )
+    return cur.rowcount
 
 
 def blocked_agents(conn: sqlite3.Connection) -> dict[str, list[str]]:
@@ -263,7 +365,7 @@ def unblock(conn: sqlite3.Connection, agent_id: str, fingerprint: str) -> bool:
     cur = conn.execute(
         "UPDATE code_fingerprints SET blocked_at = NULL, blocked_count = 0, "
         "failed_attempts = 0, attempt_at = NULL, attempt_turn = NULL, "
-        "failed_turn = NULL "
+        "adopted_at = NULL, failed_turn = NULL "
         "WHERE agent_id = ? AND fingerprint = ? AND blocked_at IS NOT NULL",
         (agent_id, fingerprint),
     )

@@ -325,7 +325,9 @@ Error codes of the link:
   state. Its attributes hold the full `last_result` object.
 - Managed output entities follow the rules in "Managed outputs".
 - A snapshot with a non-empty `blocked` list raises one HA repair issue
-  for the agent (`code_agent_blocked`, severity error). An empty list, an
+  for the agent (`code_agent_blocked`, severity error). The issue shows
+  the count of blocked fingerprints, not their text: agent code controls
+  the text, and HA shows the issue as Markdown. An empty list, an
   `agent_removed` message, a `hello` without the agent and the removal of
   the config entry remove it. A snapshot without the field changes no
   issue.
