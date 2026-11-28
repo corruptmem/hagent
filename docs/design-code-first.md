@@ -1161,7 +1161,9 @@ holds the runner. The app binds it to the wake service at start.
   point `turn_end`. A turn that failed before any tool call (a provider
   outage or a used-up budget) makes no reload point, so it is no fix
   attempt. A turn with no failure in its wake reasons makes the reload
-  point only when the code identity changed during the turn (section 13).
+  point only when the code identity changed during the turn (section 13),
+  or when a blocked fingerprint failed on other code than the current
+  code. The reload then gives that fingerprint its one more attempt.
   A turn with failures always makes it: the reload starts the fix
   attempts, and the same code then fails them.
 - The limits of a turn are `turns.max_tokens` (default 2,000,000 tokens

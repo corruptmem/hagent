@@ -120,6 +120,7 @@ from pydantic_ai_harness.tool_output_limits import Band, ToolOutputLimits, Trunc
 from pydantic_ai_harness.warn_on_cache_busts import WarnOnCacheBusts
 
 from hagent_app.agents.service import AgentReader
+from hagent_app.code import wake_store
 from hagent_app.code.declarations import APPLIED, APPLY_FAILED, get_last_valid
 from hagent_app.code.tree_workspace import (
     MAX_READ_BYTES,
@@ -385,14 +386,16 @@ def updates_text(updates: Updates | Sequence[Update]) -> str:
     blocks: list[str] = []
     used = 0
     dropped = updates.dropped
-    for update in reversed(updates.shown):
+    newest_first = list(reversed(updates.shown))
+    for index, update in enumerate(newest_first):
         lines = list(update.lines)
         if update.kind == APPLY_FAILED:
             lines.append(f"- the apply stopped: {update.error or 'unknown error'}")
         block = _block(update_entry(lines, update.at), "update")
         if blocks and used + len(block) > MAX_UPDATE_CHARS:
-            dropped += 1
-            continue
+            # The shown updates have no gap: each older one stays out too.
+            dropped += len(newest_first) - index
+            break
         blocks.append(block)
         used += len(block)
     if not blocks and not dropped:
@@ -700,8 +703,9 @@ class ConversationRunner:
         definition = agent.definition
         minutes = definition.turns.max_minutes
         error: str | None = None
+        limit = asyncio.timeout(minutes * MINUTE_SECONDS)
         try:
-            async with asyncio.timeout(minutes * MINUTE_SECONDS):
+            async with limit:
                 await model_agent.run(
                     turn_prompt(state, updates, wake, files),
                     message_history=history.messages or None,
@@ -714,8 +718,11 @@ class ConversationRunner:
                 )
         except asyncio.CancelledError:
             raise
-        except TimeoutError:
-            error = f"limit: the turn took longer than {minutes} minutes"
+        except TimeoutError as err:
+            if limit.expired():
+                error = f"limit: the turn took longer than {minutes} minutes"
+            else:
+                error = f"{type(err).__name__}: {err}"
         except UsageLimitExceeded as err:
             error = f"limit: {err}"
         except ProviderError as err:
@@ -741,11 +748,19 @@ class ConversationRunner:
         failures always does: the reload starts the fix attempts, and the
         same code fails them. A turn of another reason does only when the
         code identity changed (or the app cannot read it): a reload of the
-        same code would restart the worker for nothing."""
+        same code would restart the worker for nothing. A reload of the
+        same code still happens when a blocked fingerprint failed on other
+        code (for example code that an error turn changed): the reload
+        gives it the one more attempt of the waker."""
         if wake.failures or before is None:
             return True
         after = await self._code_identity(agent_id, repos)
-        return after is None or after != before
+        if after is None or after != before:
+            return True
+        blocked = await self.parts.db.run(
+            lambda c: wake_store.fingerprints(c, agent_id, blocked_only=True)
+        )
+        return any(row.failed_code != after for row in blocked)
 
     async def _code_identity(self, agent_id: str, repos: RepoService) -> str | None:
         if not repos.paths(agent_id).git_dir.exists():

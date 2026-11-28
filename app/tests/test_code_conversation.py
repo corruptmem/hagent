@@ -33,7 +33,7 @@ from typing import Any
 
 import pytest
 from hagent_app.agents.models import Agent
-from hagent_app.code import conversation, records
+from hagent_app.code import conversation, records, wake_store
 from hagent_app.code.conversation import (
     AGENTS_MAX_BYTES,
     COMMIT_REMINDER,
@@ -53,6 +53,7 @@ from hagent_app.code.conversation import (
 )
 from hagent_app.code.declarations import APPLIED, _put_last_valid
 from hagent_app.code.tree_workspace import ROOT, TreeBackend, TreeWorkspace
+from hagent_app.code.wake_store import FingerprintRow
 from hagent_app.code.waker import TurnOutcome, WakeParts, Waker
 from hagent_app.code.wakes import Failure, Wake
 from hagent_app.providers.errors import BudgetExceededError
@@ -1253,3 +1254,53 @@ async def test_the_code_identity_follows_the_code_only(rig: Rig) -> None:
     assert index.read_bytes() == before_index
     await git.commit(APP, "commit the code")
     assert await git.code_identity() == fourth
+
+
+async def _blocked(rig: Rig, agent: Agent, failed_code: str) -> None:
+    row = FingerprintRow(
+        agent.id,
+        "limit:wall:event",
+        failed_attempts=1,
+        blocked_at="2026-11-28T08:00:00+00:00",
+        blocked_count=1,
+        last_at="2026-11-28T08:00:00+00:00",
+        failed_code=failed_code,
+    )
+    await rig.h.db.run(lambda c: wake_store.put_fingerprint(c, row))
+
+
+async def test_an_idle_turn_reloads_for_a_block_of_other_code(rig: Rig) -> None:
+    """S2: an error turn changed the code, and another fingerprint is
+    blocked on the old code. The next turn with no change still reloads, so
+    that the waker gives the blocked fingerprint its one more attempt."""
+    agent = await rig.agent()
+    await _blocked(rig, agent, "src=old")
+    outcome = await rig.turn(agent)
+    assert outcome.reloaded
+    assert rig.runtime.calls == [(agent.id, "turn_end", True)]
+
+
+async def test_an_idle_turn_makes_no_reload_for_a_block_of_the_same_code(
+    rig: Rig,
+) -> None:
+    agent = await rig.agent()
+    code = await rig.repos.git(agent.id).code_identity()
+    await _blocked(rig, agent, code)
+    outcome = await rig.turn(agent)
+    assert not outcome.reloaded
+    assert rig.runtime.calls == []
+
+
+async def test_the_waker_reads_the_code_identity_of_the_tree(rig: Rig) -> None:
+    """The wake service reads the code identity through the repositories."""
+    agent = await rig.agent()
+    waker = Waker(WakeParts(db=rig.h.db, enabled=lambda: True, repos=lambda: rig.repos))
+    found = await waker.code_identity(agent.id)
+    assert found is not None
+    assert found == await rig.repos.git(agent.id).code_identity()
+    assert (
+        await Waker(WakeParts(db=rig.h.db, enabled=lambda: True)).code_identity(
+            agent.id
+        )
+        is None
+    )

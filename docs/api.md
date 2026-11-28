@@ -967,7 +967,8 @@ are `turns.max_tokens`, `turns.max_minutes`, `budget.max_tool_calls` and
 the daily budget. A turn that ends ok, or that made a tool call, ends with
 a reload point (`turn_end`). A turn with no `error` or `invalid_result`
 wake reason makes the reload point only when the code identity changed
-during the turn.
+during the turn, or when a blocked fingerprint failed on other code than
+the current code.
 
 A **fix attempt** starts at a reload point that a turn makes after it
 handled a fingerprint (the tool `code.reload`, or the reload at the end of
