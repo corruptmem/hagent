@@ -993,7 +993,7 @@ drops them and logs a warning. Failed turns of other reasons do not count.
 | `fingerprints` | The fix attempts of each blocked fingerprint, then of the 100 other fingerprints with the newest `last_at`: `fingerprint`, `failed_attempts`, `attempt_at`, `attempt_turn`, `adopted_at` (the time when the new worker of the attempt took over), `blocked_at`, `blocked_count`, `last_at`. A fingerprint has a row only from its first fix attempt on. Each part of a fingerprint (a class, file or function name, a result path) has at most 120 characters: a longer part ends with `~` and a hash. |
 | `turns` | The 20 newest turns: `id`, `started_at`, `ended_at`, `reasons`, `status` (`running`, `ok`, `failed` or `interrupted`), `reloaded`, `error`. The list leaves out the wake of each turn. |
 | `running` | True while a turn runs. |
-| `runner` | True when a conversation runner is bound. |
+| `runner` | True when a conversation runner is bound and the setting `code_agents` is on. |
 
 An unknown agent gives 404 `agent_not_found`. A pipeline agent gives 409
 `not_code_agent`.

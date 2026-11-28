@@ -704,7 +704,7 @@ class Waker:
 
         data = await self.parts.db.run(read)
         data["running"] = self.running(agent_id)
-        data["runner"] = self.starter is not None
+        data["runner"] = self.starter is not None and self.enabled()
         return data
 
     # ------------------------------------------------------------ timers

@@ -11,7 +11,7 @@ the rules of design-code-first 5.4 (``repos/tree.py``):
 - It follows no symlink. It opens each folder from the tree root with
   ``O_NOFOLLOW``.
 - It accepts regular files with one link on the file system of the tree.
-- It reads at most ``MAX_READ_BYTES`` of a file.
+- It accepts at most ``MAX_READ_BYTES`` for each file.
 
 An entry that the rules refuse is not in the workspace: ``stat`` and
 ``exists`` do not find it, and ``list_dir`` leaves it out. So a symlink
@@ -72,14 +72,15 @@ def tree_path(path: str) -> list[str] | None:
     return normal[len(ROOT) + 1 :].split("/")
 
 
-def _accepted(info: os.stat_result, root_dev: int) -> bool:
+def _accepted(info: os.stat_result, root_dev: int, limit: int) -> bool:
     """True for an entry that the read rules accept: a folder, or a regular
-    file with one link, on the file system of the tree."""
+    file with one link and at most ``limit`` bytes, on the file system of
+    the tree."""
     if info.st_dev != root_dev:
         return False
     if stat.S_ISDIR(info.st_mode):
         return True
-    return stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+    return stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= limit
 
 
 class _Folder:
@@ -111,7 +112,7 @@ def _not_found(path: str) -> FileNotFoundError:
     return FileNotFoundError(f"no such file in the working tree: {path}")
 
 
-def _entry(tree: Path, path: str) -> tuple[str, bool, int | None]:
+def _entry(tree: Path, path: str, limit: int) -> tuple[str, bool, int | None]:
     """The absolute path, the folder flag and the size of an accepted entry.
     Raise ``FileNotFoundError`` for a missing or refused entry."""
     parts = tree_path(path)
@@ -129,7 +130,7 @@ def _entry(tree: Path, path: str) -> tuple[str, bool, int | None]:
         raise _not_found(path) from err
     finally:
         folder.close()
-    if not _accepted(info, folder.root_dev):
+    if not _accepted(info, folder.root_dev, limit):
         raise _not_found(path)
     full = posixpath.join(ROOT, *parts)
     if stat.S_ISDIR(info.st_mode):
@@ -137,7 +138,7 @@ def _entry(tree: Path, path: str) -> tuple[str, bool, int | None]:
     return full, False, info.st_size
 
 
-def _list(tree: Path, path: str) -> list[FileEntry]:
+def _list(tree: Path, path: str, limit: int) -> list[FileEntry]:
     parts = tree_path(path)
     if parts is None:
         raise _not_found(path)
@@ -156,7 +157,7 @@ def _list(tree: Path, path: str) -> list[FileEntry]:
                     info = item.stat(follow_symlinks=False)
                 except OSError:
                     continue
-                if not _accepted(info, folder.root_dev):
+                if not _accepted(info, folder.root_dev, limit):
                     continue
                 is_dir = stat.S_ISDIR(info.st_mode)
                 found.append(
@@ -178,13 +179,10 @@ def _read(tree: Path, path: str, limit: int) -> bytes:
         raise _not_found(path)
     if not parts:
         raise IsADirectoryError(f"a folder: {path}")  # noqa: TRY003 - the builtin error
-    if _entry(tree, path)[1]:
+    if _entry(tree, path, limit)[1]:
         raise IsADirectoryError(f"a folder: {path}")  # noqa: TRY003 - the builtin error
     data = read_file(tree, "/".join(parts), limit, any_mode=True)
     if isinstance(data, Refusal):
-        if data.reason == "too_large":
-            msg = f"the file is larger than {limit} bytes: {path}"
-            raise PermissionError(msg)
         raise _not_found(path)
     return data
 
@@ -216,12 +214,14 @@ class TreeBackend:
         raise WorkspaceReadOnlyError(_READ_ONLY)
 
     async def stat(self, path: str) -> FileEntry:
-        full, is_dir, size = await asyncio.to_thread(_entry, self._tree, path)
+        full, is_dir, size = await asyncio.to_thread(
+            _entry, self._tree, path, self._limit
+        )
         name = posixpath.basename(full) or "/"
         return FileEntry(name=name, path=full, is_dir=is_dir, size=size)
 
     async def list_dir(self, path: str) -> Sequence[FileEntry]:
-        return await asyncio.to_thread(_list, self._tree, path)
+        return await asyncio.to_thread(_list, self._tree, path, self._limit)
 
     async def make_dir(self, path: str) -> Never:
         raise WorkspaceReadOnlyError(_READ_ONLY)
@@ -231,7 +231,7 @@ class TreeBackend:
 
     async def exists(self, path: str) -> bool:
         try:
-            await asyncio.to_thread(_entry, self._tree, path)
+            await asyncio.to_thread(_entry, self._tree, path, self._limit)
         except FileNotFoundError:
             return False
         return True

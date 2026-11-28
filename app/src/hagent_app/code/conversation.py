@@ -730,8 +730,10 @@ class ConversationRunner:
         if repos.paths(agent.id).git_dir.exists():
             git = repos.git(agent.id)
             try:
-                commit = await git.head()
-                changes = await git.changes()
+                # The app holds the repository lock for its git commands.
+                async with repos.lock(agent.id):
+                    commit = await git.head()
+                    changes = await git.changes()
             except Exception:
                 _LOG.warning("cannot read the git state of code agent %s", agent.id)
         since = (self.parts.now() - timedelta(hours=24)).isoformat()

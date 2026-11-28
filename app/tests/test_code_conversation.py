@@ -870,6 +870,7 @@ async def test_with_the_flag_off_no_turn_runs_and_no_store_opens(
         assert not {"runs", "events", "snapshots"} & await db.run(tables)
         assert waker.starter._store is None
         assert await db.run(turns) == 0
+        assert (await waker.state(agent.id))["runner"] is False
         # The control: with the flag on, the same chat message starts a turn
         # of the bound runner (it fails here: the component has no tools).
         flag[0] = True
@@ -877,6 +878,52 @@ async def test_with_the_flag_off_no_turn_runs_and_no_store_opens(
         await wait_until(lambda: not waker.running(agent.id))
         await code.idle()
         assert await db.run(turns) == 1
+        assert (await waker.state(agent.id))["runner"] is True
     finally:
         await code.stop()
         await db.close()
+
+
+# ------------------------------------------------------------ robustness
+
+
+async def test_a_turn_after_a_failed_model_run_works(rig: Rig) -> None:
+    """A failed model request leaves a snapshot that ends with an unanswered
+    prompt. The next turn still runs, and the history holds both prompts."""
+    agent = await rig.agent()
+    await _applied(rig, agent, ["- schedule night: created"])
+
+    def broke(_m: list[ModelMessage], _i: AgentInfo) -> ModelResponse:
+        msg = "the daily budget of the agent is used up"
+        raise BudgetExceededError(msg, "agent")
+
+    rig.script.reply = broke
+    failed = await rig.turn(agent, _chat("FAILED_PROMPT"))
+    assert not failed.ok
+    rig.script.reply = lambda _m, _i: _text("done")
+    outcome = await rig.turn(agent, _chat("NEXT_PROMPT"))
+    assert outcome.ok, outcome.error
+    messages, _info = rig.script.requests[-1]
+    text = json.dumps([str(m) for m in messages])
+    assert "NEXT_PROMPT" in text
+    # The update of the failed prompt shows once in the history.
+    assert text.count("schedule night: created") == 1
+
+
+@pytest.mark.parametrize("case", ["duplicate", "front_matter", "large_agents_md"])
+async def test_a_bad_file_of_the_agent_does_not_stop_the_turn(
+    rig: Rig, case: str
+) -> None:
+    """The agent writes AGENTS.md and its skills. A bad file must not fail
+    the run before the model starts: the turn is the way to fix it."""
+    agent = await rig.agent()
+    skill = "---\nname: same\ndescription: one skill\n---\nbody\n"
+    if case == "duplicate":
+        rig.write(agent, ".agents/skills/a/SKILL.md", skill)
+        rig.write(agent, ".agents/skills/b/SKILL.md", skill)
+    elif case == "front_matter":
+        rig.write(agent, ".agents/skills/a/SKILL.md", "---\nname: [broken\n---\nx\n")
+    else:
+        rig.write(agent, "AGENTS.md", "x" * (2 * 1024 * 1024))
+    outcome = await rig.turn(agent)
+    assert outcome.ok, outcome.error
