@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28 19:37'
-updated_date: '2026-11-28 20:38'
+updated_date: '2026-11-28 20:45'
 labels:
   - code-first
 dependencies: []
@@ -95,4 +95,13 @@ Review fix round (commit 8108d67), review findings S1 to S7:
 Notes for TASK-66.8.2:
 - The runner must call CodeRuntime.reload with the reason code_reload (tool) or turn_end (end of the turn), and with start_if_idle=True: a reload without a live worker returns no_worker before the reload point, so no fix attempt starts.
 - A request decision or chat message is lost after 4 failed turns in a row (the first and 3 retries).
+
+Follow-up of the fix round (commit e2fbdda):
+
+- S6: failed_streak counts only turns whose reasons include request_decision or chat, so failed error turns in an outage do not spend the retries of a decision. A failed turn starts no next turn itself; the 30 s tick retries. A request decision or chat message gets the first turn and 3 retries, then the app drops it with a warning.
+- S5: close_quiet and the intake also remove a row with no open attempt whose last failure is older than fix_quiet_hours.
+- S1: the cold start in CodeRuntime.invoke (no live worker) also calls Waker.adopted with the start time of the invocation.
+- mise run check passes: app 3187 passed and 9 skipped, integration 57 and 10, frontend 397.
+
+Correction to the TASK-66.8.2 note above: the retries come from the tick, not back to back.
 <!-- SECTION:NOTES:END -->
