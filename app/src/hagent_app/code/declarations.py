@@ -280,8 +280,9 @@ class DeclarationSync:
     async def _check_core(  # noqa: PLR0912 - one check for each core limit
         self, agent: Agent, decl: Declarations
     ) -> tuple[Message, ...] | None:
-        """The messages of each core limit that the file passes. An empty
-        tuple: the file is in the core. ``None``: the check cannot run yet."""
+        """A message for each core limit that the file breaks. An empty
+        tuple: the file stays inside the core. ``None``: the check cannot
+        run yet."""
         scheduler = self._scheduler()
         outputs = self._outputs()
         env = None if scheduler is None else scheduler.tool_env()
