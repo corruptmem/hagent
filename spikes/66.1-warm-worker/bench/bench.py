@@ -127,7 +127,7 @@ def exp_start(args: argparse.Namespace) -> dict:
 
 
 def exp_latency(args: argparse.Namespace) -> dict:
-    w = Worker(workspace=ws("lat"), idle_class=not args.nice_only)
+    w = Worker(workspace=ws("lat"), idle_class=not args.nice_only, nice=args.nice)
     w.start()
     inv = event_payload() if args.payload == "event" else {"op": "echo", "data": "x"}
     if args.burn_ms:
@@ -167,6 +167,7 @@ def exp_latency(args: argparse.Namespace) -> dict:
         "idle_class": not args.nice_only,
         "load_local": args.load_local,
         "burn_ms": args.burn_ms,
+        "nice": 19 if args.nice is None else args.nice,
         "label": args.label,
         "completed": done,
         "requested": args.n,
@@ -429,6 +430,7 @@ def main() -> None:
     p.add_argument("--label", default="")
     p.add_argument("--sample-cpu", action="store_true")
     p.add_argument("--burn-ms", type=float, default=0.0)
+    p.add_argument("--nice", type=int, default=None)
     args = p.parse_args()
     fn = globals()[f"exp_{args.experiment}"]
     result = fn(args)

@@ -77,6 +77,12 @@ bench latency_load_same_nice "$small" latency --n 1000 --load-local 2 --budget 1
 bench burn_idle "$small" latency --n 200 --burn-ms 10
 bench burn_load_same_idle "$small" latency --n 200 --burn-ms 10 --load-local 2 --budget 120
 bench burn_load_same_nice "$small" latency --n 200 --burn-ms 10 --load-local 2 --budget 120 --nice-only
+# One busy loop: the app keeps one of the two CPUs busy.
+bench burn_load_same_1_idle "$small" latency --n 200 --burn-ms 10 --load-local 1 --budget 120
+# Other nice values without SCHED_IDLE, under the full load.
+bench burn_load_same_nice10 "$small" latency --n 200 --burn-ms 10 --load-local 2 --budget 120 --nice-only --nice 10
+bench burn_load_same_nice5 "$small" latency --n 200 --burn-ms 10 --load-local 2 --budget 120 --nice-only --nice 5
+bench burn_load_same_nice0 "$small" latency --n 200 --burn-ms 10 --load-local 2 --budget 120 --nice-only --nice 0
 if [ -z "${ONLY:-}" ] || [[ "$ONLY" == *other* ]]; then load_other 0-1 2; fi
 bench latency_load_other_idle "$small" latency --n 1000 --budget 120
 bench latency_load_other_nice "$small" latency --n 1000 --budget 120 --nice-only

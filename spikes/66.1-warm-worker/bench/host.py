@@ -159,7 +159,9 @@ class Worker:
         idle_class: bool = True,
         env_dir: str = "/opt/spike-env",
         extra_env: dict[str, str] | None = None,
+        nice: int | None = None,
     ) -> None:
+        self.nice = nice
         self.extra_env = extra_env or {}
         self.python = python
         self.preload = preload
@@ -201,6 +203,9 @@ class Worker:
             cut = len(argv) - 1 - argv[::-1].index("--")
             extra = [x for k, v in self.extra_env.items() for x in ("--setenv", k, v)]
             argv[cut:cut] = extra
+        if self.nice is not None:
+            # Another nice value in place of the production 19.
+            argv[argv.index("nice") + 2] = str(self.nice)
         if not self.idle_class:
             # The "nice 19 only" variant: drop "chrt --idle 0" from the
             # production chain. The launcher stays unchanged.

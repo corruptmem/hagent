@@ -34,11 +34,14 @@ in all conditions with the current priority settings.
 
 - A warm round trip costs 0.05 ms (median) and 0.10 ms (p95). With a 5 KiB
   event and the CPU reads before and after, it costs about 0.26 ms
-  (median) and 0.44 ms (p95).
+  (median) and at most about 0.44 ms (p95).
 - A load in another container does not slow the worker much.
-- A CPU load inside the app container stops the worker almost fully,
-  because of SCHED_IDLE. An invocation with 10 ms of CPU work then takes
-  3.6 s. With `nice 19` only, it takes 0.73 s.
+- A load inside the app container that keeps one of two CPUs busy does
+  not slow the worker. 10 ms of CPU work takes 10.1 ms.
+- A load inside the app container that keeps all CPUs busy stops the
+  worker almost fully, because of SCHED_IDLE. 10 ms of CPU work then
+  takes 3.6 s. Without SCHED_IDLE it takes 728 ms at nice 19, 108 ms at
+  nice 10, 42 ms at nice 5 and 20 ms at nice 0.
 - With the default limits, polars hangs or aborts the worker. The fix is
   a higher process limit, a thread cap and two allocator variables.
 - A worker start is not part of the target. It costs 29 ms bare, 281 ms
@@ -170,6 +173,10 @@ each call at once.
 | Idle | 200 of 200 | 10.1 ms | 10.4 ms |
 | Load in the app container, full chain | 15 of 200 in 120 s | 3595 ms | 3596 ms |
 | Load in the app container, `nice 19` only | 151 of 200 in 120 s | 728 ms | 730 ms |
+| Load in the app container, `nice 10` only | 200 of 200 | 108 ms | 109 ms |
+| Load in the app container, `nice 5` only | 200 of 200 | 41.9 ms | 42.6 ms |
+| Load in the app container, `nice 0` only | 200 of 200 | 20.3 ms | 21.4 ms |
+| One busy loop in the app container, full chain | 200 of 200 | 10.1 ms | 10.7 ms |
 | Load in another container, full chain | 200 of 200 | 16.1 ms | 16.2 ms |
 
 Observations:
@@ -181,9 +188,15 @@ Observations:
   comes from the cgroup weight of the app container. The design text
   "so it never starves HA Core" (`docs/design.md` section 19.1) is not
   correct for a container setup.
-- Inside the app container, SCHED_IDLE gives the worker about 0.3 % of a
-  CPU while the app is busy. The app is the worker's own client, so the
-  worker then stops the work that the app waits for.
+- Inside the app container, the priority matters only when the app keeps
+  all CPUs busy. With one busy loop on two CPUs, the worker uses the free
+  CPU at full speed.
+- When the app keeps all CPUs busy, SCHED_IDLE gives the worker about
+  0.3 % of a CPU. The app is the worker's own client, so the worker then
+  stops the work that the app waits for.
+- The app is mostly one Python process, and the GIL limits it to about
+  one CPU. So a full load of all CPUs inside the app container is rare.
+  The test with two busy loops is the worst case.
 
 ### Per-invocation CPU time (acceptance criterion 2)
 
@@ -288,12 +301,20 @@ The spike does not change the design. These are proposals for
 `docs/design-code-first.md` and `docs/design.md`.
 
 1. **Priority of the worker (section 9.2).** Start the worker without
-   `chrt --idle`, with `nice 19` only. Keep SCHED_IDLE for `sandbox.run`,
-   test runs and rule scripts. Reason: SCHED_IDLE gives no protection
-   against other containers, and inside the app container it stops the
-   worker while the app waits for it. Also correct `docs/design.md`
-   section 19.1: the cgroup weight of the app container protects HA
-   Core, not nice or SCHED_IDLE.
+   `chrt --idle`, with nice 5. Keep SCHED_IDLE and nice 19 for
+   `sandbox.run`, test runs and rule scripts. Reasons:
+   - The cgroup weight of the app container protects HA Core. nice and
+     SCHED_IDLE give no protection against other containers.
+   - The nice value of the worker sets only its share against the app
+     itself. When the app keeps all CPUs busy, 10 ms of CPU work takes
+     728 ms at nice 19, 108 ms at nice 10, 42 ms at nice 5 and 20 ms at
+     nice 0. Nice 5 meets 100 ms for up to about 20 ms of CPU work in
+     this worst case, and it still gives the app the larger share.
+
+   Also correct `docs/design.md` section 19.1: the cgroup weight of the
+   app container protects HA Core, not nice or SCHED_IDLE. The share of
+   the whole app container against HA Core stays the same with any nice
+   value of the worker.
 2. **Fd numbers of the channel (section 10.1).** Give the fd numbers to
    the bootstrap as an argument, for example `--channel 7,9`. Then the
    app passes the pipes with `pass_fds` and needs no fd move. If the
@@ -316,7 +337,8 @@ The spike does not change the design. These are proposals for
 5. **Sandbox variables (section 10.2).** Add `MALLOC_ARENA_MAX=2`,
    `ARROW_DEFAULT_MEMORY_POOL=system`, `POLARS_MAX_THREADS=2` and
    `RAYON_NUM_THREADS=2` to the environment of the worker and of test
-   runs. The list of section 10.2 then has more entries than `PATH`,
+   runs. The spike tested the first three. It did not test
+   `RAYON_NUM_THREADS`. The list of section 10.2 then has more entries than `PATH`,
    `HOME`, `LANG`, `TZ` and the Python flags.
 6. **Guards for the worker life (sections 9.4 and 23).** Run the disk
    guard (each 0.1 s) and the quota walk (each 0.5 s) for the whole life
