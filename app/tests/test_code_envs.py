@@ -26,6 +26,7 @@ import aiohttp
 import pytest
 from hagent_app.agents import AgentsComponent
 from hagent_app.app import App, AppContext
+from hagent_app.code.wheel import WHEELS_DIR, wheel_hash, wheel_name
 from hagent_app.config import Config
 from hagent_app.envs import EnvBuilder, EnvFiles, EnvsComponent, EnvStore, template
 from hagent_app.envs.builder import (
@@ -83,14 +84,23 @@ def test_template_installs_from_wheels_only() -> None:
     project = tomllib.loads(files.pyproject.decode())
     assert project["project"]["requires-python"] == "==3.14.*"
     assert project["tool"]["uv"]["package"] is False
+    wheel_path = f"{WHEELS_DIR}/{wheel_name()}"
+    assert project["tool"]["uv"]["sources"] == {"hagent": {"path": wheel_path}}
     deps = files.dependencies()
-    for name in ("numpy", "pandas", "polars", "scipy", "pydantic", "pytest"):
+    for name in ("numpy", "pandas", "polars", "scipy", "pydantic", "pytest", "hagent"):
         assert name in deps
     data = tomllib.loads(files.lock.decode())
     names = set()
     for package in data["package"]:
         names.add(package["name"])
         if package["source"].get("virtual"):
+            continue
+        if package["name"] == "hagent":
+            # The client library: the wheel of the image (task-66.5).
+            assert package["source"] == {"path": f"{WHEELS_DIR}/{wheel_name()}"}
+            [built] = package["wheels"]
+            # After a change of client/: python -m hagent_app.code.wheel --lock
+            assert built == {"filename": wheel_name(), "hash": wheel_hash()}
             continue
         tags = [w["url"].rsplit("/", 1)[-1] for w in package.get("wheels", [])]
         usable = [

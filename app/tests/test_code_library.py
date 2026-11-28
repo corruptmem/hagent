@@ -11,17 +11,20 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 import json
 import struct
 import sys
 import types
+import zipfile
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
 from hagent._call import CHANNEL_MODULE
-from hagent_app.code import library
+from hagent_app.code import library, wheel
 from hagent_app.code.bootstrap import MAX_FRAME
 from hagent_app.code.channel import CallFrame, FrameError, call_result, read_frame
 from hagent_app.tools.executor import CODE_TOOL_NAMES
@@ -270,3 +273,52 @@ def handle(inv):
     assert outcome.ok, outcome.record
     assert outcome.record.log == "unavailable"
     assert rig.runtime.worker(agent.id) is not None
+
+
+# ------------------------------------------------------------ the wheel
+
+
+def test_the_wheel_has_the_same_bytes_on_each_build(tmp_path: Path) -> None:
+    first = wheel.write(tmp_path / "a")
+    second = wheel.write(tmp_path / "b")
+    assert first.name == wheel.wheel_name() == "hagent-0.0.0-py3-none-any.whl"
+    assert first.read_bytes() == second.read_bytes()
+    assert (
+        wheel.wheel_hash() == "sha256:" + hashlib.sha256(first.read_bytes()).hexdigest()
+    )
+
+
+def test_the_wheel_holds_the_package_and_a_valid_record(tmp_path: Path) -> None:
+    path = wheel.write(tmp_path)
+    with zipfile.ZipFile(path) as archive:
+        names = archive.namelist()
+        sources = sorted(
+            p.relative_to(library.PACKAGE.parent).as_posix()
+            for p in library.PACKAGE.rglob("*")
+            if p.is_file() and "__pycache__" not in p.parts
+        )
+        assert [n for n in names if n.startswith("hagent/")] == sources
+        info = "hagent-0.0.0.dist-info"
+        metadata = archive.read(f"{info}/METADATA").decode()
+        assert "Requires-Dist: pydantic>=2.11" in metadata
+        assert "Tag: py3-none-any" in archive.read(f"{info}/WHEEL").decode()
+        record = archive.read(f"{info}/RECORD").decode().splitlines()
+        for line in record[:-1]:
+            name, digest, size = line.split(",")
+            data = archive.read(name)
+            raw = hashlib.sha256(data).digest()
+            expected = base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+            assert (digest, int(size)) == (f"sha256={expected}", len(data)), name
+        assert record[-1] == f"{info}/RECORD,,"
+        assert {i.date_time for i in archive.infolist()} == {(1980, 1, 1, 0, 0, 0)}
+        assert {i.compress_type for i in archive.infolist()} == {zipfile.ZIP_STORED}
+
+
+def test_update_lock_writes_the_hash_of_the_wheel(tmp_path: Path) -> None:
+    lock = tmp_path / "uv.lock"
+    text = wheel.TEMPLATE_LOCK.read_text()
+    old = wheel.wheel_hash()
+    lock.write_text(text.replace(old, "sha256:" + "0" * 64))
+    assert wheel.update_lock(lock)
+    assert lock.read_text() == text
+    assert not wheel.update_lock(lock)

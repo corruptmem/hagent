@@ -111,14 +111,26 @@ WORKDIR /opt/hagent
 # Dependencies first, so that a source change does not reinstall them.
 COPY source/pyproject.toml source/uv.lock source/.python-version ./
 COPY source/app/pyproject.toml app/pyproject.toml
+COPY source/client/pyproject.toml client/pyproject.toml
 RUN uv sync --frozen --no-dev --package hagent-app --no-install-workspace \
         --python "${PYTHON_VERSION}"
 
 COPY source/app/src app/src
+COPY source/client client
 # The reference store of the admin agent is built from these documents on
 # each start (task-31.3). The app finds them in docs/ next to app/.
 COPY source/docs docs
 RUN uv sync --frozen --no-dev --package hagent-app --python "${PYTHON_VERSION}"
+
+# The wheel of the client library of code agents (design-code-first 10.3).
+# The base template of the agent environments pins its path and its hash.
+# The app builds it with fixed bytes; the check below stops the image build
+# when the hash in the template lock is not the hash of this wheel.
+RUN python -m hagent_app.code.wheel /opt/hagent/wheels \
+    && python -c 'from hagent_app.code import wheel; \
+from hagent_app.envs import template; \
+assert wheel.wheel_hash().encode() in template().lock, "stale template lock"' \
+    && test -f /opt/hagent/wheels/hagent-0.0.0-py3-none-any.whl
 
 COPY --from=ui /src/frontend/dist frontend/dist
 COPY rootfs /

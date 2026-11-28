@@ -7,6 +7,9 @@ version = "0.0.0"
 requires-python = "==3.14.*"
 dependencies = [
     "astral",
+    # The client library of the app (design-code-first 10.3). The image ships
+    # its wheel; uv.lock pins its hash.
+    "hagent",
     "holidays",
     "hypothesis",
     "networkx",
@@ -29,3 +32,6 @@ dependencies = [
 package = false
 # The sandbox runs on Linux x86-64 only.
 environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+
+[tool.uv.sources]
+hagent = { path = "/opt/hagent/wheels/hagent-0.0.0-py3-none-any.whl" }

@@ -28,6 +28,11 @@ cp "${root}/pyproject.toml" "${root}/uv.lock" "${root}/.python-version" \
   "${dest}/source/"
 cp "${root}/app/pyproject.toml" "${dest}/source/app/"
 cp -R "${root}/app/src" "${dest}/source/app/src"
+# The client library of code agents (task-66.5): a workspace member, and
+# the source of the wheel in the image.
+mkdir -p "${dest}/source/client"
+cp "${root}/client/pyproject.toml" "${root}/client/README.md" "${dest}/source/client/"
+cp -R "${root}/client/src" "${dest}/source/client/src"
 
 # The documents for the reference store of the admin agent (task-31.3).
 mkdir -p "${dest}/source/docs"
