@@ -948,9 +948,18 @@ the wake reasons of one agent into one **pending wake**:
 
 The `turns` fields of the definition set the rate limits. A turn takes the
 failures only when the error limits pass, and the attention requests only
-when the attention limits pass. The conversation runner comes in a later
-task (TASK-66.8.2). Until then the wakes stay pending, and no turn counts
-against the limits.
+when the attention limits pass. The app binds the conversation runner
+(TASK-66.8.2) at start. Without a runner, the wakes stay pending, and no
+turn counts against the limits.
+
+A **conversation turn** is one model run with the chat model of the core.
+Its prompt holds the agent.toml changes since the last turn as update
+entries, the state of the agent (mode, commit, dirty files, invocations of
+the last 24 hours) and the wake reasons. The model calls count toward the
+daily budget of the agent, with the purpose `code_turn`. Each tool call
+goes through the tool executor and has an audit row with the invocation ID
+`code-<agent ID>-<turn ID>`. A turn that ends ok, or that made a tool call,
+ends with a reload point (`turn_end`).
 
 A **fix attempt** starts at a reload point that a turn makes after it
 handled a fingerprint (the tool `code.reload`, or the reload at the end of
@@ -4400,8 +4409,9 @@ that is too long.
 - `purpose` says why the app made the call: `turn`, `review` (a wake-up
   or a review turn of the fallback; a fork that a review turn starts has
   `turn`), `summary` (an epoch summary), `tool_summary` (the summary of a
-  large tool result), `decision`, `embedding` (a document passage) or
-  `recall` (a search query). It is `null` for calls from
+  large tool result), `decision`, `embedding` (a document passage),
+  `recall` (a search query) or `code_turn` (a conversation turn of a code
+  agent, also its compaction summaries). It is `null` for calls from
   before this field.
 - `cache_hit_ratio` is the cache-read tokens as a share of the input
   tokens. It is `null` when the call has no input tokens.

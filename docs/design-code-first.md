@@ -1111,6 +1111,44 @@ agent find older turns. The current history records, epochs and carried
 reasoning stay for pipeline agents. Code-first agents use the harness
 parts instead (section 17).
 
+**As built (TASK-66.8.2).** `app/src/hagent_app/code/conversation.py`
+holds the runner. The app binds it to the wake service at start.
+
+- The instructions are the preamble and the operator instructions. The
+  operator instructions come from the definition, not from the tree.
+  `RepoContext` then adds `AGENTS.md` (no other file name, no walk up),
+  and `Skills` adds the catalogue of `.agents/skills/`. Pydantic AI puts
+  the skill catalogue in front of the `AGENTS.md` block. Both parts are
+  stable, so the cache holds.
+- Parts 5 and 6 change at each turn, so they go into the user prompt and
+  not into the instructions. A change of the instructions makes the
+  provider read the whole history again. The prompt also holds the update
+  entries: the change lines of each `agent_toml_applied` and
+  `agent_toml_apply_failed` event since the last turn. Text that the agent
+  code controls goes in a `<hagent_data>` frame.
+- The harness has a SQLite store (`SqliteStepStore`). It uses the app
+  database file with its own connections, not the connection of the app.
+  Its tables have no name of an app table. Each turn is one run in the
+  conversation `code:<agent ID>`. The next turn continues from the newest
+  complete snapshot of that conversation. The metadata of each run keeps
+  the ID of the last update event in its prompt. A turn that leaves no
+  snapshot thus uses up no event.
+- `RepoContext` and `Skills` read the tree through a read-only workspace
+  at `/repo` (`code/tree_workspace.py`). It follows the rules of
+  section 5.4. A refused entry is not in the workspace.
+- `ConversationSearch` and `load_capability` are harness tools. They do
+  not go through the tool executor. The search has the scope
+  `conversation`, so it finds only the turns of the same agent.
+- The hagent tools of a turn are the tools of the client library that the
+  definition turns on, without the tools of `[tools].llm_hidden`. Each
+  call goes through the tool executor. The runner reads the current
+  definition before each call: a switch to shadow takes effect at the next
+  call. A call that needs approval goes to the approval gate.
+- A turn that ends ok, or that made a tool call, ends with the reload
+  point `turn_end`. A turn that failed before any tool call (a provider
+  outage or a used-up budget) makes no reload point, so it is no fix
+  attempt.
+
 ### 11.4 Tools
 
 | Tool | Source | Purpose |
