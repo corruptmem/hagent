@@ -4,6 +4,7 @@ title: Shadow comparison with an old agent
 status: To Do
 assignee: []
 created_date: '2026-11-28 04:39'
+updated_date: '2026-11-28 10:45'
 labels:
   - code-first
 dependencies:
@@ -29,4 +30,5 @@ Let the operator pair entities or outputs of an old agent with outputs or would-
 - [ ] #2 For each pair, the API returns aligned time series, the difference and the agreement share for a chosen period and tolerance
 - [ ] #3 `shadow.compare` returns only pairs of the calling agent
 - [ ] #4 The comparison is generic: no code names a use case
+- [ ] #5 The comparison report includes the shadow output values and would-be writes of the shadow agent
 <!-- AC:END -->

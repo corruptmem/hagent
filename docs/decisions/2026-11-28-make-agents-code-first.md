@@ -47,6 +47,10 @@ points:
 - **Runtime.** A warm worker in the existing bwrap sandbox runs the
   function. It loads code from a read-only copy of the working tree. The
   copy changes only at reload points, so a half-done edit never runs.
+  The function keeps its state in `state/` in the repository. The agent
+  commits durable results and ignores high-churn files. One branch,
+  `main`, holds the work. A tool call from Python that needs approval
+  fails with `approval_required`.
 - **Tools.** A client library sends each tool call over two pipes to the
   app. The app runs the scope check, the approval check, the budget and
   the audit, as for a tool call of a turn. The sandbox has no secrets.
@@ -55,12 +59,14 @@ points:
   with a request file.
 - **Operator settings.** Guardrails, models, budgets, limits, scopes,
   the outputs allowlist, concurrency and the mode are in a protected
-  `core.toml`. The app database stays the source of truth. The app
+  `core.toml`. The instructions of the operator are in a protected
+  `OPERATOR.md`, next to the agent-owned `AGENTS.md`. The app database stays the source of truth. The app
   restores a protected file that differs, and only the app commits. The
   agent asks for a change with a request file, and the operator decides.
 - **Conversation.** The LLM runs on the agent's own schedule (daily by
-  default), on errors, on invalid results, on commit reminders and on
-  chat. The app merges
+  default), on errors, on invalid results, on an attention request of
+  the function, on commit reminders, on a decision of a change request
+  and on chat. The app merges
   error wake-ups by fingerprint, limits their rate, and stops after three
   failed fix attempts for one fingerprint.
 - **No deploy step.** The code at the end of each turn runs, committed or
@@ -68,6 +74,9 @@ points:
 - **Built-in features.** Pydantic AI and pydantic-ai-harness carry the
   conversation: `FileSystem`, `Shell`, `RepoContext`, `Skills`,
   `StepPersistence`, `ConversationSearch`, compaction and caching.
+- **Shadow mode.** hagent records the outputs and the writes of a
+  shadow agent only in its own logs and in the comparison report. It
+  makes no shadow entities in HA.
 - **Migration.** Both kinds run side by side behind the installation
   flag `code_agents`. A heating controller agent moves to a new code
   agent, which runs in shadow mode beside the old agent until the

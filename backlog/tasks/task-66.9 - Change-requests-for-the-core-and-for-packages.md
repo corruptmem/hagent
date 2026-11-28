@@ -4,7 +4,7 @@ title: Change requests for the core and for packages
 status: To Do
 assignee: []
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 04:43'
+updated_date: '2026-11-28 10:45'
 labels:
   - code-first
 dependencies:
@@ -32,4 +32,5 @@ Read `requests/core.toml` and `requests/packages.toml` at each commit, validate 
 - [ ] #4 An approved package request shows the lock diff before the build, and a failed build rejects the request with the error
 - [ ] #5 The operator can edit a request before approval
 - [ ] #6 A test with a hostile symlink and a hard link in the tree proves that the app reads no file outside the tree (design section 5.4) (request parsers)
+- [ ] #7 `requests/OPERATOR.md` is a change request for the operator instructions; the UI shows the text diff, and approval updates the definition and re-renders `OPERATOR.md`
 <!-- AC:END -->

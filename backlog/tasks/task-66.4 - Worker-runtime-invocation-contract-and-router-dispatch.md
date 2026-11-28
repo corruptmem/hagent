@@ -4,7 +4,7 @@ title: 'Worker runtime, invocation contract and router dispatch'
 status: To Do
 assignee: []
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 04:43'
+updated_date: '2026-11-28 10:44'
 labels:
   - code-first
 dependencies:
@@ -33,4 +33,5 @@ Run code agent invocations in one warm worker per agent (design section 9): type
 - [ ] #6 Invalid results (wrong type, unknown output key, bad value, missing response) are recorded with their validation errors
 - [ ] #7 A test with a hostile symlink and a hard link in the tree proves that the app reads no file outside the tree (design section 5.4) (reload copy)
 - [ ] #8 An idle worker stops after the idle time of the core, and the installation cap on resident workers holds
+- [ ] #9 `Result.attention` is validated (at most 2000 characters) and recorded with the invocation
 <!-- AC:END -->

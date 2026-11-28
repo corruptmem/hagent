@@ -4,7 +4,7 @@ title: 'Conversation runtime: tools, wake reasons, error merging and commit remi
 status: To Do
 assignee: []
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 04:43'
+updated_date: '2026-11-28 10:45'
 labels:
   - code-first
 dependencies:
@@ -34,4 +34,8 @@ Run the LLM side of a code agent (design sections 11 to 13) with Pydantic AI and
 - [ ] #6 A dirty tree older than the reminder interval adds a `commit_reminder` wake reason, merged with other pending reasons
 - [ ] #7 Tests and `code.test_invoke` run in a new sandbox process in test mode and never touch the live worker
 - [ ] #8 For each new tool (python.run with and without live, code.test_invoke, logs.*, git.*, search), a test proves that an out-of-scope call never reaches HA, a store or another agent's data
+- [ ] #9 An attention request starts an `attention` turn under its own rate limit (default 1 h minimum, 6 per day), and the same text from many invocations merges into one entry with a count
+- [ ] #10 A decision of a change request starts a `request_decision` turn that shows the decision, merged with other pending reasons and counted in the daily turn limit
+- [ ] #11 The turn instructions hold `OPERATOR.md` before `AGENTS.md`, and the preamble states that `OPERATOR.md` wins on a conflict
+- [ ] #12 The preamble tells the agent to commit durable files in `state/` and to git-ignore high-churn files
 <!-- AC:END -->

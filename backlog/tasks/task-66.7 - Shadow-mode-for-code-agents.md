@@ -4,6 +4,7 @@ title: Shadow mode for code agents
 status: To Do
 assignee: []
 created_date: '2026-11-28 04:39'
+updated_date: '2026-11-28 10:45'
 labels:
   - code-first
 dependencies:
@@ -28,4 +29,5 @@ With `mode = "shadow"` in the core, every write from a code agent is a recorded 
 - [ ] #2 In shadow mode no HA service call, output publish or peer message leaves the app; a test checks each write tool
 - [ ] #3 Would-be writes and shadow output values are stored with time, invocation ID and arguments, and the API lists them
 - [ ] #4 Scope and approval checks still refuse an out-of-scope write in shadow mode
+- [ ] #5 Shadow output values and would-be writes exist only in hagent (invocation records and the comparison data); no shadow entity appears in HA
 <!-- AC:END -->

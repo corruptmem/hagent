@@ -42,7 +42,7 @@ then applies to agent logic: files, tests, commits, diffs and history.
 | Client library | The Python package `hagent` in the agent environment. It sends tool calls from Python to the app. |
 | Channel | The pair of pipes between the app and one worker. The client library and the worker protocol use it. |
 | Conversation | The LLM side of a code-first agent: one Pydantic AI agent with file, shell, git and hagent tools on the agent repository. A **turn** is one run of the conversation. |
-| Wake reason | The cause of one turn: schedule, error, invalid result, commit reminder, or a user message. |
+| Wake reason | The cause of one turn: schedule, error, invalid result, attention, commit reminder, request decision, or a user message. |
 | Error fingerprint | A short key that names one kind of failure. The app merges failures with the same fingerprint. |
 | Operator | The person who controls the agent: the user of the management UI. |
 | Protected file | A file of the agent repository that only the operator changes through the app. The agent reads it and cannot change it. |
@@ -76,8 +76,9 @@ These requirements come from the user decision of 2026-11-28.
   acceptable. The default limits for time, memory and cost are generous.
 - C7. The conversation runs only on its own schedule (once a day when
   the agent sets none), when the entry function raises, and when it
-  returns an invalid result. Commit reminders (C9) and messages of the
-  user (C12) also start turns. The app tells the agent the reason and asks
+  returns an invalid result. Commit reminders (C9), messages of the
+  user (C12), an attention request of the function and a decision of
+  the operator on a change request also start turns. The app tells the agent the reason and asks
   it to fix the cause. The app merges error wake-ups and limits their
   rate.
 - C8. The agent runs the code of its working tree. There is no deploy
@@ -86,6 +87,7 @@ These requirements come from the user decision of 2026-11-28.
 - C9. The app wakes the agent to commit work that it did not commit.
 - C10. A new agent starts with an entry function that raises "not
   implemented", and with the instructions of the user as `AGENTS.md`.
+  A protected `OPERATOR.md` holds the instructions of the operator.
 - C11. The app logs each invocation and each LLM call. It indexes the
   working tree with embeddings. The agent can search all of it.
 - C12. The agent changes itself through the conversation with the user.
@@ -157,6 +159,7 @@ A new agent gets this tree. The first commit has the author `app`.
 
 ```
 AGENTS.md                 instructions (agent-owned; first text: the user's)
+OPERATOR.md               operator instructions (protected, section 7)
 agent.toml                declarations (agent-owned, section 6)
 core.toml                 operator settings (protected, section 7)
 env/pyproject.toml        environment (protected, section 8)
@@ -164,7 +167,7 @@ env/uv.lock               environment lock (protected, section 8)
 src/agent/__init__.py     entry function: raises NotImplementedError
 tests/test_agent.py       one test that shows the test layout
 knowledge/                notes and data that the agent keeps
-state/                    files that the entry function writes (section 9.6)
+state/                    state of the entry function (section 9.6)
 workspace/                analysis files; large files ignored by default
 .agents/skills/           private skills (Agent Skills format)
 requests/                 change requests (section 7.3)
@@ -192,8 +195,8 @@ runs git with a hardened configuration:
   `.gitattributes` file in the tree cannot start a program.
 - A timeout on each git command.
 
-The first version has one branch, `main`. The working tree always shows
-this branch. The agent commits through the `git.commit` tool (section
+The repository has one branch, `main`. The working tree always shows
+this branch. The agent cannot make other branches. The agent commits through the `git.commit` tool (section
 11.4). The commit author is the agent, with the commit message of the
 agent. The app commits protected files with the author `operator`.
 
@@ -301,6 +304,7 @@ validation errors (section 12).
 | Output definitions | Agent | `agent.toml`, inside the outputs allowlist |
 | Tools hidden from the LLM | Agent | `agent.toml` |
 | Index excludes | Agent | `agent.toml` |
+| Operator instructions: rules that the agent must follow | Operator | `OPERATOR.md` |
 | Instructions | Agent | `AGENTS.md` |
 | Code, tests, knowledge, state, skills | Agent | the rest of the tree |
 
@@ -312,10 +316,11 @@ limits belongs to the agent.
 
 The app database stays the source of truth for the core. The current
 agent definition with its versions (`docs/design.md` section 10.6) holds
-the approved settings. `core.toml` in the tree is a rendering of the
-current definition version. The app writes it, and commits it with the
-author `operator`, after each approved change. The app never reads the
-effective settings from the tree.
+the approved settings, and the operator instructions in the field
+`operator_instructions`. `core.toml` and `OPERATOR.md` in the tree are
+renderings of the current definition version. The app writes them, and
+commits them with the author `operator`, after each approved change. The
+app never reads the effective settings or instructions from the tree.
 
 The app enforces the protection at five points:
 
@@ -340,6 +345,9 @@ The agent asks for a change with a file in `requests/`:
 
 - `requests/core.toml`: a merge patch of the core in TOML, with a
   `reason`. A field set to the empty table `{}` asks for the default.
+- `requests/OPERATOR.md`: the full new text of `OPERATOR.md`, with the
+  reason in a first line `Reason: ...`. The management UI shows the
+  diff to the current text.
 - `requests/packages.toml`: one `[[package]]` table for each package,
   with `name`, a version specifier and a `reason`.
 
@@ -356,12 +364,14 @@ changed request it:
 The operator approves or rejects each request, and can edit it before
 approval. The app then writes the decision to
 `requests/decisions/<request ID>.toml`, removes the request file, and
-commits both with the author `operator`. A decision starts no turn of its own. The next turn shows each new decision in its state
-part (section 11.2). A request does not wait in a turn: the agent keeps
+commits both with the author `operator`. The decision starts a turn with
+the wake reason `request_decision`, under the rate limits of section
+12. The turn shows each new decision in its state part (section 11.2). A request does not wait in a turn: the agent keeps
 working, and reads the answer later.
 
 An approved core request creates a new definition version, as a change
-in the management UI does. The app then renders `core.toml` again. Section
+in the management UI does. The app then renders `core.toml` or
+`OPERATOR.md` again. Section
 8.3 describes the package flow.
 
 ## 8. Python environment
@@ -456,6 +466,7 @@ of the run tree, with a dirty flag).
 |---|---|
 | `outputs` | Values for managed outputs, by key. The app sets them after the function returns. |
 | `response` | The answer to a `call`: text, or a value for the expected schema. |
+| `attention` | A short text, at most 2000 characters. The app starts a turn with the wake reason `attention`, under its own rate limit (section 12). The function uses it when it sees something that needs the LLM, for example a value outside its model. |
 | `log` | Short structured notes for the invocation record. |
 
 A **valid result** passes all of these checks:
@@ -562,9 +573,9 @@ run (section 16).
 
 ### 9.6 Files that the code writes
 
-The entry function can write in the working tree, for example fitted
-model parameters in `state/`. The conversation can edit the same files.
-The rules:
+The entry function keeps its state in `state/` in the working tree, for
+example fitted model parameters. The conversation can edit the same
+files. The rules:
 
 - The function writes files atomically (write to a temporary file, then
   rename). The client library offers `hagent.files.write_atomic`.
@@ -572,8 +583,10 @@ The rules:
   harness `FileSystem` (optimistic concurrency). The hagent preamble tells
   the agent to pass it for files under `state/`, so a write fails when the
   function changed the file after the tool read it.
-- The commit reminder (section 13) commits nothing by itself. The agent
-  decides which state files belong in git, and can ignore the rest.
+- The agent commits durable results, for example a new fitted
+  parameter set. The agent adds high-churn files, for example a value
+  that changes at each invocation, to `.gitignore`. The commit reminder
+  (section 13) commits nothing by itself.
 
 ## 10. Client library and channel
 
@@ -610,8 +623,7 @@ tool call of an agent turn, through the current tool executor:
   agent, for HA and for knowledge stores. An out-of-scope call never
   reaches HA or the store.
 - **Approval.** A tool call that needs approval fails at once with
-  `approval_required` in the first version, because the function cannot
-  wait for a person. The conversation can still ask for an approved call.
+  `approval_required`, because the function cannot wait for a person. The conversation can still ask for an approved call.
 - **Budget.** LLM and decision calls go through the meter and the guard
   of the invocation. The model allowlist and the price limits of the
   core apply. The cost counts toward the daily budget of the agent.
@@ -665,7 +677,9 @@ these wake reasons:
 | `schedule` | The `[wake]` schedule of `agent.toml`. With no schedule: 24 h after the last turn. |
 | `error` | An exception, a limit, an import failure, an invalid `agent.toml`, or a restored protected file. |
 | `invalid_result` | A result that is not valid (section 9.1). |
+| `attention` | A `Result.attention` text. |
 | `commit_reminder` | A dirty tree for too long (section 13). |
+| `request_decision` | The operator decided a change request (section 7.3). |
 | `chat` | A message of the user in the management UI chat. |
 
 One turn runs at a time for each agent. Wake reasons that arrive during a
@@ -679,15 +693,18 @@ so that the provider prompt cache works:
 1. A fixed hagent preamble: the contract of section 9, the layout, the
    protected files, the request files, and the rule "fix the cause, keep
    the code running, commit when done".
-2. `AGENTS.md` (the `RepoContext` capability loads it).
-3. The skill catalogue (the `Skills` capability).
-4. The current state: mode, commit, dirty files, pending requests, new
+2. `OPERATOR.md`. The preamble states that it wins over `AGENTS.md` on
+   a conflict.
+3. `AGENTS.md` (the `RepoContext` capability loads it).
+4. The skill catalogue (the `Skills` capability).
+5. The current state: mode, commit, dirty files, pending requests, new
    request decisions, and a
    short summary of the last 24 h (invocations, failures, cost).
-5. The wake reasons of this turn. For an error: the fingerprint, the
+6. The wake reasons of this turn. For an error: the fingerprint, the
    count, the first and the last time, the commit, the traceback of the
    latest case, and the IDs of up to 5 invocations. For an invalid
-   result: the validation errors and the result.
+   result: the validation errors and the result. For an attention
+   request: each text with its count and the invocation IDs.
 
 ### 11.3 History
 
@@ -745,6 +762,8 @@ and the latest case. One turn handles all fingerprints of the wake.
 | Error turns per day | 12 |
 | Turns of all reasons per day | 24 |
 | Fix attempts for one fingerprint | 3 |
+| Minimum time between two attention turns | 1 h |
+| Attention turns per day | 6 |
 
 A **fix attempt** is a turn that handled a fingerprint and ended with a
 reload. When the same fingerprint comes back after a reload, the attempt
@@ -753,6 +772,11 @@ turns for that fingerprint. It sets the status sensor of the agent to
 `error`, raises an HA repair issue, and tells the operator. The operator
 clears the block in the management UI, or the next turn of another
 reason can fix it.
+
+Attention requests merge like errors: the fingerprint is the text, so
+the same text from many invocations makes one entry with a count. A
+request decision merges into any pending turn and counts toward the
+turns of all reasons.
 
 Each failure still ends with the on-failure result, so an error storm
 costs no model calls beyond these limits.
@@ -804,8 +828,9 @@ any other pending turn, so it often costs no turn of its own.
   `authorize` step, so the scope and the approval rules apply. Then the
   executor records the call as a **would-be write** with its arguments,
   and returns a success value with `shadow: true`. HA sees nothing.
-- **Outputs.** The app stores the shadow values with their times, but
-  does not publish them to HA (open question 3).
+- **Outputs.** The app stores the shadow values with their times, in
+  the invocation records and in the comparison report. It makes no
+  shadow entities in HA, and it does not publish the values.
 - **Reads, LLM calls and knowledge reads** run for real. LLM calls cost
   money, under the budget.
 - **Knowledge writes and state files** run for real, in the agent's own
@@ -897,7 +922,8 @@ until the switch.
 1. **Create.** The operator turns on `code_agents` and creates a new code
    agent in shadow mode. Its `core.toml` copies the scopes, budget,
    models and limits of the old core. `AGENTS.md` gets the instructions of
-   the old agent.
+   the old agent. The operator moves each hard rule of the old
+   instructions (for example a safety limit) into `OPERATOR.md`.
 2. **Port.** In a conversation, the new agent and the user port:
    - the thermal model files and the fitted parameters, into
      `knowledge/` and `state/`;
@@ -997,25 +1023,5 @@ as DRAFT-2.
 
 ## 24. Open questions
 
-1. **Instructions.** `AGENTS.md` is agent-owned in this design: the agent
-   changes it in the conversation with the user. Should a protected
-   file of user instructions (for example `USER.md`) exist next to it?
-2. **State files.** Should the entry function write in the working tree
-   (`state/`, versioned when the agent commits it), or only in a separate
-   data folder outside git?
-3. **Outputs in shadow mode.** Not published (this design), or published
-   as separate entities marked as shadow?
-4. **Approvals from Python.** Refused with `approval_required` (this
-   design), or held as a pending approval that a later invocation can
-   read?
-5. **Branches.** One branch, `main`, in the first version. Should the
-   agent get a work branch with an explicit switch of the live branch?
-6. **More wake reasons.** Two more reasons could start a turn: an
-   `attention` field in `Result` (the function asks for the LLM, for
-   example when a value is outside its model), and a decision of the
-   operator on a change request. This design leaves both out, because
-   each turn costs money and C7 does not name them. Should either one
-   start a turn?
-7. **Python version.** This design adds CPython 3.14 to the sandbox root.
-   Is the larger image acceptable, or should code agents use the Debian
-   3.13 for now?
+None at present. The user answered the questions of the first draft on
+2026-11-28. This version holds the answers.

@@ -4,6 +4,7 @@ title: 'Code agent kind, feature flag and agent repository'
 status: To Do
 assignee: []
 created_date: '2026-11-28 04:39'
+updated_date: '2026-11-28 10:45'
 labels:
   - code-first
 dependencies:
@@ -30,4 +31,6 @@ Add the definition field `kind` (`pipeline` default, `code`) and the installatio
 - [ ] #4 A change of the definition re-renders `core.toml` and commits it with the author `operator`
 - [ ] #5 A protected file that differs from the approved content is restored and recorded as `protected_file_restored`
 - [ ] #6 The management API docs (docs/api.md) describe the new field and flag
+- [ ] #7 `OPERATOR.md` is rendered from the definition field `operator_instructions`, committed as `operator`, and protected like `core.toml`
+- [ ] #8 The repository has only the branch `main`; the git tools refuse to create or switch branches
 <!-- AC:END -->
