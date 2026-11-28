@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 17:12'
+updated_date: '2026-11-28 17:36'
 labels:
   - code-first
 dependencies:
@@ -107,4 +107,15 @@ AC map:
 - #7 approval from Python: test_python_gets_approval_required_and_nothing_reaches_ha_or_the_gate, plus the llm approval test above.
 - #8 pass_fds and --channel: built in TASK-66.4 (worker._spawn); the argv test of test_code_runtime.py asserts --channel 11,12 from the given descriptors.
 - #9 frame length first: test_a_hostile_length_stops_before_the_app_reads_the_body (body bytes stay unread) and test_a_worker_that_sends_a_hostile_length_stops_with_frame_size (real worker).
+
+Fix round of the review (commit da5a0e9):
+
+- B1: `_on_call` stops the worker (`protocol`) on a call frame while no invocation runs. The bootstrap checks its flag under its lock, so only a raw frame gets there. `_reply` checks the write buffer after each write. Above `WRITE_BUFFER_CAP` (2 x MAX_FRAME, 8 MiB) the worker stops with the new limit name `reply_buffer`. Tests: a real worker with a blocked `_recv` and a thread flood between invocations stops on the first frame with a buffer under 64 KiB. A real worker that sends calls in an invocation and never reads stops with `reply_buffer` (the test lowers the cap to 4096).
+- S1: `read_frame` walks the free JSON values (`CallFrame.args`, `ResultFrame.value`) after validation and refuses NaN, Infinity and overflow such as 1e999 (`frame_invalid`). The pydantic parser accepts all three, also with `allow_inf_nan=False`. A NaN return of the library never reaches the channel: the bootstrap marks it unserialisable. So the TASK-66.4 test of a raw NaN result frame now expects `frame_invalid` in place of `invalid_result`/`non_finite`. New module `json_text.dumps` writes with `allow_nan=False` and maps each non-finite float to null. Used by the audit log, `code/records`, `router/store`, `outputs/store`, `turns/history`, and the inspect and chat API renders. Checked the other `json_response` sites: they return config, specs or the stores above, so they get no NaN after these writers. Tests: frame cases for each frame type, a real-worker NaN call frame, an audit round trip, and `test_json_text`.
+- S3: `CodeCalls` writes an audit row only for the first refusal of each limit in an invocation. Later refusals return the same error with no row. A stop would break the model limit case, where other tools still run. Test: 20 `llm.ask` and 50 `peer.list` past the limits give one row per limit.
+- S2: TASK-66.16 tracks the retention. Design 10.2 names it.
+- N7: `_serve` waits for a cancelled handler with `asyncio.wait({handler})`, so an outer cancel is not lost.
+- N1, N4: docs/api.md states the behaviour of background threads. Design 9.1 records the deferral of the typed contract, 9.4 states that code has no path to a child process, 10.3 states that `llm.ask` returns text.
+- N3: a note on TASK-66.6.
+- Not done: a follow-up task for the typed `Invocation` (review N5). The brief asked only for the 9.1 text.
 <!-- SECTION:NOTES:END -->
