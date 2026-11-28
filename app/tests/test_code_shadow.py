@@ -1,0 +1,770 @@
+"""Tests of shadow mode for code agents (TASK-66.7, design-code-first 16).
+
+The tests prove the acceptance criteria:
+
+- AC1: with ``code_agents`` off, or for a pipeline agent, nothing changes.
+  A pipeline agent cannot have the mode ``shadow``.
+- AC2: in shadow mode no HA service call, output value or peer message
+  leaves the app. One case for each write tool of the code tool set; a new
+  write tool without a case fails ``test_each_write_code_tool_has_a_case``.
+- AC3: each would-be write and each shadow output value has a row with the
+  time, the invocation ID and the arguments, and the API lists the rows.
+- AC4: the scope check and the approval refusal still apply in shadow mode.
+- AC5: a shadow agent has no output entity in HA (``test_link.py``) and the
+  outputs of its results are not set.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any
+
+import pytest
+from hagent_app.agents.definition import AgentDefinition
+from hagent_app.agents.models import Agent
+from hagent_app.code.api import CodeApi
+from hagent_app.code.calls import CodeCalls
+from hagent_app.code.contract import invocation_data
+from hagent_app.outputs.spec import OutputSpec
+from hagent_app.repos.render import core_toml
+from hagent_app.tools.base import Prepared, ShadowEntry, ToolContext
+from hagent_app.tools.executor import ALL_TOOLS, CODE_TOOL_NAMES, ToolExecutor
+from hagent_app.tools.shadow import (
+    MAX_ARGUMENT_CHARS,
+    RESULT_TOOL,
+    ShadowLog,
+    ShadowQuery,
+)
+from helpers.agents import definition
+from helpers.code import Rig, make_rig
+from helpers.tools import Harness, harness
+from pydantic import ValidationError
+from test_code_calls import CODE_CASES, TURN_ON
+from test_tool_executor import DECIDE_ACTION, DECIDER, Case, _agent_for, _resolve_args
+
+INVOCATION = "inv-shadow"
+CONTROL_KITCHEN = {"level": "control", "scope": {"areas": ["kitchen"]}}
+ROOM_OUTPUT = {"key": "room", "name": "Room", "platform": "sensor"}
+OLD_BOOLEAN = {"id": "guest", "name": "Guest mode", "icon": None}
+ADMIN_UPDATE = {
+    "command": {
+        "type": "input_boolean/update",
+        "input_boolean_id": "guest",
+        "name": "Guests",
+    }
+}
+
+
+@dataclass
+class SpyGate:
+    """An approval gate that records each request and accepts it."""
+
+    requests: list[tuple[str, str]] = field(default_factory=list)
+
+    async def request(self, ctx: ToolContext, tool: str, prepared: Prepared) -> bool:
+        self.requests.append((ctx.agent.id, tool))
+        return True
+
+
+@pytest.fixture
+async def gate() -> SpyGate:
+    return SpyGate()
+
+
+@pytest.fixture
+async def h(tmp_path: Path, gate: SpyGate) -> AsyncIterator[Harness]:
+    async with harness(tmp_path, approval=gate) as value:
+        value.agents._code_agents = lambda: True
+        yield value
+
+
+@pytest.fixture
+async def hr(tmp_path: Path) -> AsyncIterator[tuple[Harness, Rig]]:
+    """The tool harness and a rig of real workers on its database."""
+    (tmp_path / "h").mkdir()
+    (tmp_path / "rig").mkdir()
+    async with harness(tmp_path / "h") as value:
+        value.agents._code_agents = lambda: True
+        rig = await make_rig(
+            tmp_path / "rig", db=value.db, client=True, executor=lambda: value.executor
+        )
+        try:
+            yield value, rig
+        finally:
+            await rig.close()
+
+
+def _calls(
+    h: Harness,
+    agent: Agent,
+    *,
+    shadow: bool = True,
+    executor: ToolExecutor | None = None,
+) -> CodeCalls:
+    chosen = executor if executor is not None else h.executor
+    return CodeCalls(chosen.for_code(), agent, INVOCATION, "event", shadow=shadow)
+
+
+async def _rows(h: Harness, agent: Agent) -> list[dict[str, Any]]:
+    return await ShadowLog(h.db).list(ShadowQuery(agent.id))
+
+
+async def _all_rows(h: Harness) -> int:
+    def count(conn: Any) -> int:
+        return int(
+            conn.execute("SELECT count(*) FROM code_shadow_writes").fetchone()[0]
+        )
+
+    return await h.db.run(count)
+
+
+async def _set_definition(h: Harness, agent: Agent, **changes: Any) -> Agent:
+    data = agent.definition.to_data()
+    for key, value in changes.items():
+        target = data
+        *parents, last = key.split("__")
+        for part in parents:
+            target = target[part]
+        target[last] = value
+    return await h.agents.update(agent.id, AgentDefinition.from_json(json.dumps(data)))
+
+
+def _effects(h: Harness) -> dict[str, Any]:
+    """Everything that a write would leave outside the app."""
+    assert h.outputs is not None
+    assert h.peers is not None
+    assert h.sub_router is not None
+    return {
+        "service_calls": h.ha.commands_of("call_service"),
+        "admin_changes": h.ha.commands_of("input_boolean/update"),
+        "output_writes": h.outputs.calls,
+        "output_events": h.outputs.published,
+        "peer_sends": h.peers.calls,
+        "peer_invocations": h.sub_router.submitted,
+        "knowledge_writes": [
+            c for c in h.knowledge.calls if c[0] in {"write", "delete_file"}
+        ],
+    }
+
+
+NO_EFFECTS: dict[str, Any] = {
+    "service_calls": [],
+    "admin_changes": [],
+    "output_writes": [],
+    "output_events": [],
+    "peer_sends": [],
+    "peer_invocations": [],
+    "knowledge_writes": [],
+}
+
+
+# ------------------------------------------------------------ write cases
+
+
+type Setup = Callable[[Harness], Awaitable[tuple[Agent, dict[str, Any]]]]
+
+
+async def _call_service(h: Harness) -> tuple[Agent, dict[str, Any]]:
+    agent = await h.agent(kind="code", mode="shadow", tools__ha=CONTROL_KITCHEN)
+    return agent, dict(TURN_ON)
+
+
+async def _admin_change(h: Harness) -> tuple[Agent, dict[str, Any]]:
+    h.ha.handlers["input_boolean/list"] = lambda _ha, _msg: [OLD_BOOLEAN]
+    h.ha.handlers["input_boolean/update"] = lambda _ha, msg: {
+        **OLD_BOOLEAN,
+        "name": msg["name"],
+    }
+    agent = await h.agent(kind="code", mode="shadow", tools__ha={"level": "admin"})
+    return agent, json.loads(json.dumps(ADMIN_UPDATE))
+
+
+async def _output_set(h: Harness) -> tuple[Agent, dict[str, Any]]:
+    assert h.outputs is not None
+    agent = await h.agent(kind="code", mode="shadow", tools__self=True)
+    await h.outputs.component.create(agent.id, "output", ROOM_OUTPUT)
+    return agent, {"values": {"room": "Hall"}}
+
+
+async def _peer_send(h: Harness) -> tuple[Agent, dict[str, Any]]:
+    receiver = await h.agent(name="Receiver")
+    sender = await h.agent(name="Sender", kind="code", mode="shadow", tools__peer=True)
+    sender = await _set_definition(h, sender, peers__send_to=[receiver.id])
+    await _set_definition(h, receiver, peers__accept_from=[sender.id])
+    return sender, {"to": receiver.id, "text": "The boiler is on."}
+
+
+async def _own_store(h: Harness) -> Agent:
+    agent = await h.agent(kind="code", mode="shadow")
+    assert agent.private_store is not None
+    h.knowledge.owners[agent.private_store.id] = agent.id
+    return agent
+
+
+async def _shared_store(h: Harness) -> Agent:
+    """A code agent with read_write access to a store that it does not own."""
+    other = await h.agent(name="Other")
+    assert other.private_store is not None
+    h.knowledge.owners[other.private_store.id] = other.id
+    agent = await h.agent(kind="code", mode="shadow")
+    assert agent.private_store is not None
+    return await _set_definition(
+        h,
+        agent,
+        knowledge=[
+            {"store_id": agent.private_store.id, "access": "read_write"},
+            {"store_id": other.private_store.id, "access": "read_write"},
+        ],
+    )
+
+
+def _shared_id(agent: Agent) -> str:
+    assert agent.private_store is not None
+    own = agent.private_store.id
+    return next(a.store_id for a in agent.definition.knowledge if a.store_id != own)
+
+
+def _own_id(agent: Agent) -> str:
+    assert agent.private_store is not None
+    return agent.private_store.id
+
+
+async def _write_own(h: Harness) -> tuple[Agent, dict[str, Any]]:
+    agent = await _own_store(h)
+    return agent, {
+        "store_id": _own_id(agent),
+        "path": "model.md",
+        "mode": "create",
+        "content": "x",
+    }
+
+
+async def _delete_own(h: Harness) -> tuple[Agent, dict[str, Any]]:
+    agent = await _own_store(h)
+    return agent, {"store_id": _own_id(agent), "path": "model.md"}
+
+
+async def _write_shared(h: Harness) -> tuple[Agent, dict[str, Any]]:
+    agent = await _shared_store(h)
+    return agent, {
+        "store_id": _shared_id(agent),
+        "path": "a.md",
+        "mode": "create",
+        "content": "x",
+    }
+
+
+async def _delete_shared(h: Harness) -> tuple[Agent, dict[str, Any]]:
+    agent = await _shared_store(h)
+    return agent, {"store_id": _shared_id(agent), "path": "a.md"}
+
+
+@dataclass(frozen=True)
+class WriteCase:
+    """One write of a shadow agent. ``outcome``: ``record``, ``run`` or the
+    refusal code."""
+
+    tool: str
+    setup: Setup
+    outcome: str
+    name: str
+
+
+RECORD_CASES = [
+    WriteCase("ha.call_service", _call_service, "record", "call_service"),
+    WriteCase("ha.admin_change", _admin_change, "record", "admin_change"),
+    WriteCase("output.set", _output_set, "record", "output_set"),
+    WriteCase("peer.send", _peer_send, "record", "peer_send"),
+]
+STORE_CASES = [
+    WriteCase("knowledge.write", _write_own, "run", "write_own"),
+    WriteCase("knowledge.delete", _delete_own, "run", "delete_own"),
+    WriteCase("knowledge.write", _write_shared, "shadow_read_only", "write_shared"),
+    WriteCase("knowledge.delete", _delete_shared, "shadow_read_only", "delete_shared"),
+]
+WRITE_CASES = RECORD_CASES + STORE_CASES
+# The model tools are writes for a dry run (they cost money), and run for
+# real in shadow mode: ``test_model_calls_run_for_real``.
+MODEL_TOOLS = {"llm.ask", "llm.decide"}
+
+
+def test_each_write_code_tool_has_a_case() -> None:
+    """A new write tool of the code set needs a shadow case here (AC2)."""
+    writes = {t.name for t in ALL_TOOLS if t.name in CODE_TOOL_NAMES and t.writes}
+    assert writes == {c.tool for c in WRITE_CASES} | MODEL_TOOLS
+
+
+@pytest.mark.parametrize("case", RECORD_CASES, ids=lambda c: c.name)
+async def test_a_shadow_write_is_recorded_and_never_leaves_the_app(
+    h: Harness, case: WriteCase
+) -> None:
+    agent, args = await case.setup(h)
+    assert agent.definition.mode == "shadow"
+    h.reset()
+    result = await _calls(h, agent).run(case.tool, args)
+    assert result.ok, result.error
+    assert result.data["shadow"] is True
+    assert _effects(h) == NO_EFFECTS
+    rows = await _rows(h, agent)
+    assert rows, "no would-be write"
+    assert {r["invocation_id"] for r in rows} == {INVOCATION}
+    assert {r["tool"] for r in rows} == {case.tool}
+    assert {r["audit_id"] for r in rows} == {result.audit_id}
+    [entry] = await h.audit.entries(agent.id)
+    assert (entry.status, entry.origin, entry.invocation_id) == (
+        "dry_run",
+        "code",
+        INVOCATION,
+    )
+    assert entry.decision == "allowed"
+
+
+@pytest.mark.parametrize("case", RECORD_CASES, ids=lambda c: c.name)
+async def test_the_same_write_in_live_mode_leaves_the_app(
+    h: Harness, case: WriteCase
+) -> None:
+    """The control of the test above: the effect checks see a live write."""
+    agent, args = await case.setup(h)
+    agent = await _set_definition(h, agent, mode="live")
+    h.reset()
+    result = await _calls(h, agent, shadow=False).run(case.tool, args)
+    assert result.ok, result.error
+    assert _effects(h) != NO_EFFECTS
+    assert await _rows(h, agent) == []
+
+
+async def test_the_rows_hold_the_target_and_the_arguments(h: Harness) -> None:
+    """AC3: each row has the time, the invocation ID and the arguments."""
+    agent, args = await _call_service(h)
+    await _calls(h, agent).run("ha.call_service", args)
+    admin, admin_args = await _admin_change(h)
+    await _calls(h, admin).run("ha.admin_change", admin_args)
+    out, out_args = await _output_set(h)
+    await _calls(h, out).run("output.set", out_args)
+    sender, peer_args = await _peer_send(h)
+    await _calls(h, sender).run("peer.send", peer_args)
+
+    [call] = await _rows(h, agent)
+    assert (call["kind"], call["target"], call["entities"]) == (
+        "ha_write",
+        "light.turn_on",
+        ["light.kitchen"],
+    )
+    assert call["arguments"]["domain"] == "light"
+    assert call["arguments"]["service"] == "turn_on"
+    assert call["created_at"].endswith("+00:00")
+    [change] = await _rows(h, admin)
+    assert (change["kind"], change["target"]) == ("ha_write", "input_boolean/update")
+    assert change["arguments"] == ADMIN_UPDATE["command"]
+    [value] = await _rows(h, out)
+    assert (value["kind"], value["target"], value["value"]) == (
+        "output",
+        "room",
+        "Hall",
+    )
+    assert value["arguments"] == {"key": "room", "value": "Hall"}
+    [message] = await _rows(h, sender)
+    assert (message["kind"], message["target"]) == ("peer_message", peer_args["to"])
+    # The audit request has the length only; the row keeps the text.
+    assert message["arguments"]["text"] == "The boiler is on."
+    assert message["arguments"]["text_chars"] == len("The boiler is on.")
+
+
+async def test_a_large_call_keeps_its_size_only(h: Harness) -> None:
+    agent = await h.agent(kind="code", mode="shadow")
+    ctx = ToolContext(agent, invocation_id=INVOCATION, origin="code", shadow=True)
+    big = ShadowEntry("write", None, {"note": "x" * (MAX_ARGUMENT_CHARS + 10)})
+    small = ShadowEntry("write", None, {"note": "x"})
+    await ShadowLog(h.db).record(ctx, "probe", [big, small], None)
+    rows = await _rows(h, agent)  # newest first
+    assert [r["arguments"] for r in reversed(rows)] == [
+        {"cut": True, "chars": len(json.dumps(dict(big.arguments)))},
+        {"note": "x"},
+    ]
+
+
+@pytest.mark.parametrize("case", STORE_CASES, ids=lambda c: c.name)
+async def test_a_store_write_runs_on_an_own_store_only(
+    h: Harness, case: WriteCase
+) -> None:
+    agent, args = await case.setup(h)
+    h.reset()
+    result = await _calls(h, agent).run(case.tool, args)
+    writes = _effects(h)["knowledge_writes"]
+    if case.outcome == "run":
+        assert result.ok, result.error
+        assert "shadow" not in (result.data or {})
+        assert [w[1] for w in writes] == [args["store_id"]]
+    else:
+        assert result.error_code == case.outcome
+        assert writes == []
+        [entry] = await h.audit.entries(agent.id)
+        assert entry.reason_code == "shadow_read_only"
+    assert await _rows(h, agent) == []
+
+
+async def test_reads_run_for_real(h: Harness) -> None:
+    agent = await h.agent(kind="code", mode="shadow", tools__ha=CONTROL_KITCHEN)
+    read = await _calls(h, agent).run("ha.get_state", {"entity_id": ["light.kitchen"]})
+    assert read.ok, read.error
+    assert read.data
+    assert "shadow" not in read.data
+    assert await _rows(h, agent) == []
+
+
+@pytest.mark.parametrize("tool", sorted(MODEL_TOOLS))
+async def test_model_calls_run_for_real(h: Harness, tool: str) -> None:
+    agent = await h.agent(
+        kind="code", mode="shadow", tools__self=True, guardrails__models=[DECIDER]
+    )
+    args = (
+        {"model": agent.definition.models.chat.model_dump(), "question": "Warm?"}
+        if tool == "llm.ask"
+        else {"model": DECIDER, "values": {}, "questions": DECIDE_ACTION["questions"]}
+    )
+    h.reset()
+    result = await _calls(h, agent).run(tool, args)
+    assert result.ok, result.error
+    assert "shadow" not in result.data
+    assert [c[0] for c in h.models.calls] == [tool.removeprefix("llm.")]
+    assert await _rows(h, agent) == []
+
+
+async def test_a_shadow_write_without_a_recorder_fails_closed(h: Harness) -> None:
+    agent, args = await _call_service(h)
+    bare = ToolExecutor(replace(h.executor.env, shadow=None), h.audit)
+    h.reset()
+    result = await _calls(h, agent, executor=bare).run("ha.call_service", args)
+    assert result.error_code == "shadow_unavailable"
+    assert _effects(h) == NO_EFFECTS
+
+
+async def test_a_failed_record_fails_the_call(h: Harness) -> None:
+    agent, args = await _call_service(h)
+
+    class Broken:
+        async def record(self, *_: Any) -> None:
+            msg = "disk full"
+            raise OSError(msg)
+
+    broken = ToolExecutor(replace(h.executor.env, shadow=Broken()), h.audit)
+    h.reset()
+    result = await _calls(h, agent, executor=broken).run("ha.call_service", args)
+    assert result.error_code == "shadow_unavailable"
+    assert _effects(h) == NO_EFFECTS
+    [entry] = await h.audit.entries(agent.id)
+    assert entry.status == "error"
+
+
+# ------------------------------------------------------------ AC4: checks
+
+
+@pytest.mark.parametrize("case", CODE_CASES, ids=lambda c: f"{c.tool}-{c.code}")
+async def test_an_out_of_scope_call_in_shadow_mode_is_refused(
+    h: Harness, gate: SpyGate, case: Case
+) -> None:
+    """The cases of ``test_code_calls.py``, with the mode shadow."""
+    shadow_case = Case(
+        case.tool,
+        case.args,
+        case.code,
+        {**case.definition, "mode": "shadow"},
+        case.setup,
+    )
+    agent = await _agent_for(h, shadow_case)
+    assert agent.definition.mode == "shadow"
+    args = _resolve_args(agent, case.args)
+    h.reset()
+    result = await _calls(h, agent).run(case.tool, args)
+    assert not result.ok
+    assert result.error_code == case.code, result.error
+    assert _effects(h) == NO_EFFECTS
+    assert h.ha.ha_commands() == []
+    assert gate.requests == []
+    assert await _all_rows(h) == 0
+
+
+@pytest.mark.parametrize("ref", ["services", "tools", "entities"])
+async def test_a_shadow_write_that_needs_approval_is_refused(
+    h: Harness, gate: SpyGate, ref: str
+) -> None:
+    rules: dict[str, Any] = {
+        "services": {"approval__services": ["light.turn_on"]},
+        "tools": {"approval__tools": ["ha.call_service"]},
+        "entities": {"approval__entities": ["light.kitchen"]},
+    }[ref]
+    agent = await h.agent(
+        kind="code", mode="shadow", tools__ha=CONTROL_KITCHEN, **rules
+    )
+    h.reset()
+    result = await _calls(h, agent).run("ha.call_service", TURN_ON)
+    assert result.error_code == "approval_required"
+    assert gate.requests == []
+    assert _effects(h) == NO_EFFECTS
+    assert await _rows(h, agent) == []
+    [entry] = await h.audit.entries(agent.id)
+    assert (entry.decision, entry.reason_code) == ("denied", "approval_required")
+
+
+async def test_a_shadow_output_needs_a_valid_value(h: Harness) -> None:
+    agent, _ = await _output_set(h)
+    result = await _calls(h, agent).run("output.set", {"values": {"room": 3}})
+    assert result.error_code == "invalid_value"
+    unknown = await _calls(h, agent).run("output.set", {"values": {"zone": "x"}})
+    assert unknown.error_code == "unknown_output"
+    assert await _rows(h, agent) == []
+
+
+# ------------------------------------------------------------ AC1: no change
+
+
+def test_a_pipeline_agent_cannot_be_in_shadow_mode() -> None:
+    with pytest.raises(ValidationError, match="only for agents of the kind 'code'"):
+        AgentDefinition.from_json(json.dumps(definition(mode="shadow")))
+    data = AgentDefinition.from_json(json.dumps(definition()))
+    assert data.mode == "live"
+    code = AgentDefinition.from_json(json.dumps(definition(kind="code", mode="shadow")))
+    assert code.mode == "shadow"
+    assert 'mode = "shadow"' in core_toml(code).decode()
+
+
+async def test_a_pipeline_agent_write_is_unchanged(h: Harness) -> None:
+    """A turn of a pipeline agent: the call reaches HA, with no row."""
+    agent = await h.agent(tools__ha=CONTROL_KITCHEN)
+    h.reset()
+    result = await h.call(agent, "ha.call_service", TURN_ON)
+    assert result.ok, result.error
+    assert "shadow" not in result.data
+    assert len(h.ha.commands_of("call_service")) == 1
+    assert await _all_rows(h) == 0
+    [entry] = await h.audit.entries(agent.id)
+    assert entry.status == "ok"
+
+
+async def test_a_pipeline_test_invocation_keeps_its_dry_run(
+    h: Harness, gate: SpyGate
+) -> None:
+    """The approval refusal of code moved before the dry run. A pipeline
+    test invocation still gets the dry-run answer with needs_approval."""
+    agent = await h.agent(tools__ha=CONTROL_KITCHEN, approval__services=["light.*"])
+    h.reset()
+    result = await h.call(agent, "ha.call_service", TURN_ON, dry_run=True)
+    assert result.ok, result.error
+    assert result.data["dry_run"] is True
+    assert result.data["needs_approval"] is True
+    assert gate.requests == []
+    assert h.ha.commands_of("call_service") == []
+    assert await _all_rows(h) == 0
+
+
+async def test_the_invocation_data_has_the_mode() -> None:
+    from datetime import UTC, datetime  # noqa: PLC0415 - local to the test
+
+    data = invocation_data(
+        invocation_id="i",
+        agent_id="a",
+        kind="event",
+        now=datetime.now(UTC),
+        mode="shadow",
+        commit=None,
+        dirty=False,
+        text=None,
+        data={},
+        caller={},
+        result_schema=None,
+    )
+    assert data["mode"] == "shadow"
+
+
+# ------------------------------------------------------------ the runtime
+
+
+FLOW = {"flow": OutputSpec(key="flow", name="Flow", platform="sensor", unit="°C")}
+RETURNS_OUTPUTS = """
+def handle(inv):
+    return {"outputs": {"flow": 41.5}, "log": inv["mode"]}
+"""
+
+
+async def test_the_outputs_of_a_shadow_result_are_stored_not_set(
+    hr: tuple[Harness, Rig],
+) -> None:
+    """AC5 and AC3: the record and the rows keep the values; no value is
+    set, so nothing reaches the link or HA."""
+    h, rig = hr
+    agent = await rig.add_agent(mode="shadow")
+    rig.specs[agent.id] = FLOW
+    rig.handler(agent, RETURNS_OUTPUTS)
+    outcome = await rig.invoke(agent, "inv-out")
+    assert outcome.ok, outcome.record
+    record = outcome.record
+    assert (record.mode, record.status, record.failure) == ("shadow", "ok", None)
+    assert record.log == "shadow"
+    assert record.outputs == {"flow": 41.5}
+    assert rig.set_values == []
+    [row] = await _rows(h, agent)
+    assert (row["kind"], row["tool"], row["target"], row["value"]) == (
+        "output",
+        RESULT_TOOL,
+        "flow",
+        41.5,
+    )
+    assert (row["invocation_id"], row["audit_id"]) == ("inv-out", None)
+
+
+async def test_the_outputs_of_a_live_result_are_set(hr: tuple[Harness, Rig]) -> None:
+    """The control: a live code agent sets its outputs and has no row."""
+    h, rig = hr
+    agent = await rig.add_agent()
+    rig.specs[agent.id] = FLOW
+    rig.handler(agent, RETURNS_OUTPUTS)
+    outcome = await rig.invoke(agent, "inv-live")
+    assert outcome.ok, outcome.record
+    assert (outcome.record.mode, outcome.record.log) == ("live", "live")
+    assert rig.set_values == [(agent.id, {"flow": 41.5})]
+    assert await _rows(h, agent) == []
+
+
+async def test_python_in_shadow_mode_gets_shadow_results(
+    hr: tuple[Harness, Rig],
+) -> None:
+    """End to end: the client library in a real worker. The call passes the
+    checks, returns shadow: true, and never reaches HA."""
+    h, rig = hr
+    agent = await rig.add_agent(
+        mode="shadow", tools={"ha": CONTROL_KITCHEN, "self": True}
+    )
+    rig.handler(
+        agent,
+        """
+from hagent import ha
+def handle(inv):
+    done = ha.call_service(
+        domain="light", service="turn_on", target={"entity_id": "light.kitchen"}
+    )
+    state = ha.get_state(entity_id=["light.kitchen"])
+    return {"log": {"shadow": done["shadow"], "read": bool(state)}}
+""",
+    )
+    h.reset()
+    outcome = await rig.invoke(agent, "inv-py")
+    assert outcome.ok, outcome.record
+    assert outcome.record.log == {"shadow": True, "read": True}
+    assert h.ha.commands_of("call_service") == []
+    [row] = await _rows(h, agent)
+    assert (row["target"], row["invocation_id"]) == ("light.turn_on", "inv-py")
+
+
+# ------------------------------------------------------------ the API
+
+
+class _Request:
+    def __init__(self, agent_id: str, **query: str) -> None:
+        self.match_info = {"agent_id": agent_id}
+        self.query = query
+
+
+async def _api(h: Harness, agent_id: str, **query: str) -> Any:
+    api = CodeApi(lambda: h.db)
+    response = await api.shadow_writes(_Request(agent_id, **query))  # type: ignore[arg-type]
+    return json.loads(response.text or "null")
+
+
+async def test_the_api_lists_the_would_be_writes(h: Harness) -> None:
+    agent, args = await _call_service(h)
+    await _calls(h, agent).run("ha.call_service", args)
+    await _calls(h, agent).run("ha.call_service", args)
+    rows = (await _api(h, agent.id))["writes"]
+    assert len(rows) == 2
+    assert rows[0]["id"] > rows[1]["id"]
+    assert set(rows[0]) == {
+        "id",
+        "agent_id",
+        "invocation_id",
+        "created_at",
+        "kind",
+        "tool",
+        "target",
+        "entities",
+        "arguments",
+        "value",
+        "audit_id",
+    }
+    assert (await _api(h, agent.id, limit="1"))["writes"] == rows[:1]
+    page = await _api(h, agent.id, before=str(rows[0]["id"]))
+    assert page["writes"] == rows[1:]
+    assert (await _api(h, agent.id, kind="output"))["writes"] == []
+    assert (await _api(h, agent.id, invocation_id=INVOCATION))["writes"] == rows
+    assert (await _api(h, agent.id, invocation_id="other"))["writes"] == []
+    first = rows[1]["created_at"]
+    since = await _api(h, agent.id, since=first)
+    assert {r["id"] for r in since["writes"]} == {r["id"] for r in rows}
+    assert (await _api(h, agent.id, until=first))["writes"] == []
+    # Another offset names the same time.
+    assert (await _api(h, agent.id, since="2000-01-01T01:00:00+01:00"))[
+        "writes"
+    ] == rows
+    other = await h.agent(name="Other")
+    assert (await _api(h, other.id))["writes"] == []
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        {"kind": "other"},
+        {"limit": "0"},
+        {"limit": "1001"},
+        {"limit": "x"},
+        {"before": "-1"},
+        {"since": "yesterday"},
+        {"since": "2026-11-28T00:00:00"},
+        {"invocation_id": "x" * 65},
+    ],
+)
+async def test_the_api_refuses_a_bad_query(h: Harness, query: dict[str, str]) -> None:
+    from hagent_app.http.errors import ApiError  # noqa: PLC0415 - local to the test
+
+    agent = await h.agent(kind="code", mode="shadow")
+    with pytest.raises(ApiError) as caught:
+        await _api(h, agent.id, **query)
+    assert (caught.value.status, caught.value.code) == (400, "invalid_query")
+
+
+async def test_the_api_refuses_an_unknown_agent(h: Harness) -> None:
+    from hagent_app.http.errors import ApiError  # noqa: PLC0415 - local to the test
+
+    with pytest.raises(ApiError) as caught:
+        await _api(h, "0" * 32)
+    assert (caught.value.status, caught.value.code) == (404, "agent_not_found")
+
+
+async def test_with_code_agents_off_a_shadow_agent_does_not_run(
+    hr: tuple[Harness, Rig],
+) -> None:
+    """AC1: with the flag off, the router never reaches the runtime, also for
+    an agent in shadow mode, and the app records no would-be write."""
+    from hagent_app.app import AppContext  # noqa: PLC0415 - local to the test
+    from hagent_app.config import Config  # noqa: PLC0415
+    from hagent_app.router.component import RouterComponent  # noqa: PLC0415
+    from hagent_app.router.models import InvocationRequest  # noqa: PLC0415
+
+    h, rig = hr
+    agent = await rig.add_agent(mode="shadow")
+    rig.specs[agent.id] = FLOW
+    rig.handler(agent, RETURNS_OUTPUTS)
+    rig.flag[0] = False
+    config = Config(ha_url="http://127.0.0.1:1", ha_token="t", data_dir=rig.base)  # noqa: S106
+    router = RouterComponent(turns=None)  # type: ignore[arg-type]
+    router.code = rig.runtime
+    await router.start(AppContext(config, rig.db, None, None, "test"))  # type: ignore[arg-type]
+    try:
+        result = await router.invoke(InvocationRequest(agent.id, "event"))
+    finally:
+        await router.stop()
+    assert result.error_code == "code_runtime_missing"
+    assert rig.runtime.live_workers() == {}
+    assert rig.set_values == []
+    assert await _all_rows(h) == 0

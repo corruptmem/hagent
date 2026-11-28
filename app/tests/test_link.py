@@ -948,6 +948,37 @@ async def test_a_failed_output_read_leaves_the_outputs_field_out(
     assert snapshot["id"] == agent.id
 
 
+async def test_a_shadow_code_agent_has_no_output_entity(env: Env) -> None:
+    """Task-66.7 AC5: the outputs of a code agent in shadow mode exist only
+    in hagent. The snapshot sends an empty list, so the integration makes no
+    output entity, and removes the entities of a live agent that changes to
+    shadow. Back in live mode, the outputs come back."""
+    env.agents._code_agents = lambda: True
+    agent = await env.agent(name="Coder", kind="code")
+    await env.outputs.create(agent.id, "output", ROOM_SPEC)
+    ws = await env.connect()
+    [live] = (await receive_type(ws, "hello"))["agents"]
+    assert [o["key"] for o in live["outputs"]] == ["room"]
+    data = agent.definition.to_data()
+    data["mode"] = "shadow"
+    await env.agents.update(agent.id, AgentDefinition.from_json(json.dumps(data)))
+    shadow = await _snapshot_of(ws, agent.id, "<none>")
+    assert shadow["outputs"] == []
+    # A value of the output in hagent does not change the snapshot.
+    await env.outputs.set_values(agent.id, {"room": "Hall"}, context_id="c-1")
+    again = await _snapshot_of(ws, agent.id, "<none>")
+    assert again["outputs"] == []
+    await ws.close()
+    fresh = await env.connect()
+    [hello] = (await receive_type(fresh, "hello"))["agents"]
+    assert hello["outputs"] == []
+    data["mode"] = "live"
+    await env.agents.update(agent.id, AgentDefinition.from_json(json.dumps(data)))
+    back = await _snapshot_of(fresh, agent.id, "Hall")
+    assert [o["key"] for o in back["outputs"]] == ["room"]
+    await fresh.close()
+
+
 async def test_a_too_large_snapshot_goes_without_its_outputs(
     env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

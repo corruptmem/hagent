@@ -537,3 +537,48 @@ async def test_change_events(k: KnowledgeEnv) -> None:
     actions = [(e.topic, e.action) for e in k.events]
     assert ("knowledge", "created") in actions
     assert ("knowledge", "file_changed") in actions
+
+
+async def test_a_shadow_code_agent_writes_only_its_own_private_store(
+    k: KnowledgeEnv,
+) -> None:
+    """Task-66.7: the real store gives the owner of a private store only.
+    In shadow mode a write to the agent's own private store runs, and a
+    write to a shared store with write access fails with shadow_read_only."""
+    from hagent_app.code.calls import CodeCalls  # noqa: PLC0415 - one test
+    from hagent_app.tools.base import ToolContext  # noqa: PLC0415 - one test
+
+    shared = await _create_store(k, "shared")
+    other = await k.agent("Other")
+    assert other.private_store is not None
+    k.h.agents._code_agents = lambda: True
+    agent = await k.agent(
+        "Shadow",
+        [
+            {"store_id": shared["id"], "access": "read_write"},
+            {"store_id": other.private_store.id, "access": "read_write"},
+        ],
+        kind="code",
+        mode="shadow",
+    )
+    assert agent.private_store is not None
+    service = k.service
+    assert await service.private_owner(agent.private_store.id) == agent.id
+    assert await service.private_owner(other.private_store.id) == other.id
+    assert await service.private_owner(shared["id"]) is None
+    calls = CodeCalls(k.executor.for_code(), agent, "inv-k", "event", shadow=True)
+    write = {"path": "model.md", "mode": "create", "content": "x"}
+    own = await calls.run(
+        "knowledge.write", {**write, "store_id": agent.private_store.id}
+    )
+    assert own.ok, own.error
+    for store_id in (shared["id"], other.private_store.id):
+        refused = await calls.run("knowledge.write", {**write, "store_id": store_id})
+        assert refused.error_code == "shadow_read_only", store_id
+        items = await service.list_items(store_id)
+        assert [i["path"] for i in items if i["path"] == "model.md"] == []
+    ctx = ToolContext(agent, invocation_id="inv-k")
+    read = await k.executor.execute(
+        ctx, "knowledge.read", {"store_id": agent.private_store.id, "path": "model.md"}
+    )
+    assert read.ok and read.data["content"] == "x"
