@@ -890,6 +890,39 @@ RLIMIT_NPROC counts every task of the outer UID. A test run therefore
 uses an outer UID of its own, not the outer UID of the worker. Otherwise
 the tasks of the test run count toward the process limit of the worker.
 
+**As built (TASK-66.8.3).** `app/src/hagent_app/code/test_runs.py` holds
+the test runner. `run_command` uses it now. `code.test_invoke`
+(TASK-66.8.4) will use the same runner.
+
+- The outer UID of the test runs of an agent has the `sandbox_uids` key
+  `<agent ID>/test`. The worker uses the key `<agent ID>`.
+- The tree files belong to the outer UID of the worker, with mode 0600.
+  A process on another UID cannot read them. So a test run works on a
+  **copy** of the tree in a new scratch folder. The sandbox mounts the copy
+  at `/repo`.
+- The copy holds the tracked files and the untracked files that git does
+  not ignore (`git ls-files`, as for the reload copy). Ignored files (for
+  example the high-churn files of `state/` and the large files of
+  `workspace/`) are not in the copy. The copy reads with the rules of
+  section 5.4 in any mode. It holds at most the tree quota, and at most
+  4 MiB for each file. The protected files in the copy hold the approved
+  content.
+- The file changes of a command stay in the copy. The copy goes away after
+  the run. The result names the changed files. The file tools change the
+  tree.
+- `HAGENT_MODE` is `test`. The run has no channel to the app, so each call
+  of the client library fails with `no_channel`. So a command cannot reach
+  HA, a store or another agent, in live and in shadow mode.
+- `/env` is the current build, read-only. `python` and `python3` are the
+  Python of the sandbox root. `PYTHONPATH` holds `/repo/src` and the site
+  packages of `/env`, so `python -m pytest` imports the code of the tree
+  and the libraries of the environment. The scripts in `/env/bin` do not
+  work in the sandbox, because their first line names the build path of
+  the app.
+- The limits are the sandbox limits of the definition. The wall time of
+  one command is at most the wall time of the definition. Each command
+  counts toward `runs_per_turn` of the turn.
+
 ### 9.6 Files that the code writes
 
 The entry function keeps its state in `state/` in the working tree, for
@@ -1195,6 +1228,44 @@ holds the runner. The app binds it to the wake service at start.
 | `python.run` | hagent | Run a short Python snippet with the client library in a new sandbox process. Shadow behaviour by default; `live: true` makes writes real, under the normal checks. |
 | hagent tools | the core | The tools of the core that `agent.toml` does not hide. |
 | `load_capability` | harness `Skills` | Load a private or shared skill. |
+
+**As built (TASK-66.8.3).** The file tools and `run_command`:
+
+- The workspace of a turn is `RepoWorkspace`
+  (`app/src/hagent_app/code/repo_workspace.py`) at `/repo`. It has the
+  workspace reference of the read-only tree workspace of TASK-66.8.2, so
+  the history of earlier turns still names it. Reads follow the rules of
+  section 5.4 in any mode. Writes are atomic, follow no symlink and belong
+  to the outer UID of the agent. One write holds at most 1 MiB.
+- The file tools are the default tools of `FileSystem`: `read_file`,
+  `write_file`, `edit_file`, `list_directory`, `search_files`,
+  `find_files`, `create_directory` and `file_info`. `list_files` and
+  `grep` need `rg` in the workspace, so they are not in the set.
+  `FileSystem` sees the tree without commands, so a search walks the files
+  and starts no sandbox process.
+- `Shell` offers only `run_command`. Each command is a new sandbox
+  process (section 9.5), so background commands have no meaning.
+- The protected files are read-only at three layers: the read-only
+  patterns of `FileSystem` (the protected paths on top of its default
+  patterns), the tool executor, and the workspace. Each layer refuses
+  each path whose first part is `core.toml`, `OPERATOR.md` or `env`. A
+  check of the last part only is not enough: a write of `env/x/y` would
+  remove the entry in its way.
+- Each call goes through the tool executor
+  (`app/src/hagent_app/tools/tree_tools.py`), with one executor tool for
+  each harness tool: `tree.<name>` and `shell.run_command`. So each call
+  gets the scope check, the approval check, the audit log and the shadow
+  step. The path must stay in `/repo`. A write or an edit of a file that
+  exists under `state/` needs `expected_hash` (section 9.6). Each write,
+  edit, new folder and command has an audit row with the path, the size
+  and the SHA-256 of new text, not the text itself. A read has no audit
+  row. Each call counts toward `budget.max_tool_calls` of the turn.
+- In shadow mode, each of these tools runs for real: the tree is the own
+  repository of the agent (section 16), and a command has no channel.
+- Only code agents have these tools. They are not in the tool set of the
+  client library, so the code of an agent cannot call them. The approval
+  rules of the core cannot name them yet: the definition accepts only the
+  tool groups of the client library.
 
 `python.run` lets the agent use a tool that is hidden from the LLM (C4):
 the agent writes Python that calls the client library. The harness
