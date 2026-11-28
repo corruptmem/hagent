@@ -136,7 +136,9 @@
       "idle_minutes": 30,
       "life_hours": 24,
       "life_invocations": 10000,
-      "output_kb": 64
+      "output_kb": 64,
+      "tool_calls": 500,
+      "model_calls": 10
     },
     "skills": [],
     "peers": {

@@ -1,0 +1,272 @@
+"""Tests of the client library and of the call frames (TASK-66.5).
+
+- The generated modules of ``client/src/hagent`` match the tool registry.
+- The library validates the arguments, omits the arguments that the caller
+  did not give, and raises ``ToolError`` with the code of the app.
+- The channel: the call frame has no identity fields, the app checks the
+  frame length before it reads the body, and a reply above the frame limit
+  becomes ``result_too_large``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import struct
+import sys
+import types
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from hagent._call import CHANNEL_MODULE
+from hagent_app.code import library
+from hagent_app.code.bootstrap import MAX_FRAME
+from hagent_app.code.channel import CallFrame, FrameError, call_result, read_frame
+from hagent_app.tools.executor import CODE_TOOL_NAMES
+from helpers.code import Rig, make_rig
+
+import hagent
+from hagent import ToolError, ha, llm, peer
+
+
+@pytest.fixture
+async def rig(tmp_path: Path) -> Any:
+    built = await make_rig(tmp_path, client=True)
+    yield built
+    await built.close()
+
+
+def code(text: str) -> str:
+    return text.strip() + "\n"
+
+
+# ------------------------------------------------------------ the generator
+
+
+def test_the_generated_modules_match_the_tool_registry() -> None:
+    """Run ``python -m hagent_app.code.library`` when this fails."""
+    for name, text in library.render().items():
+        path = library.PACKAGE / name
+        assert path.read_text() == text, f"{name} is out of date"
+
+
+def test_each_code_tool_has_one_function() -> None:
+    found = set()
+    for group in ("ha", "knowledge", "llm", "output", "peer"):
+        module = getattr(hagent, group)
+        found |= {f"{group}.{name}" for name in module.__all__}
+    assert found == CODE_TOOL_NAMES
+
+
+def test_the_generated_files_pass_ruff() -> None:
+    """The drift test above makes the files equal to the output of the
+    generator, so this checks the generator output."""
+    import subprocess  # noqa: PLC0415 - only here
+
+    root = Path(library.__file__).resolve().parents[4]
+    files = [str(library.PACKAGE / name) for name in library.render()]
+    for args in (["check"], ["format", "--check"]):
+        done = subprocess.run(  # noqa: S603 - fixed arguments
+            [sys.executable, "-m", "ruff", *args, *files],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=root,
+        )
+        assert done.returncode == 0, done.stdout + done.stderr
+
+
+# ------------------------------------------------------------ the library
+
+
+@pytest.fixture
+def channel() -> Iterator[list[tuple[str, dict[str, Any]]]]:
+    """A fake ``_hagent_channel`` that records each call."""
+    sent: list[tuple[str, dict[str, Any]]] = []
+    module = types.ModuleType(CHANNEL_MODULE)
+
+    def call(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        sent.append((tool, args))
+        if tool == "peer.send":
+            return {"ok": False, "error": {"code": "not_a_peer", "message": "no"}}
+        return {"ok": True, "data": {"tool": tool}}
+
+    module.call = call  # type: ignore[attr-defined]
+    sys.modules[CHANNEL_MODULE] = module
+    yield sent
+    del sys.modules[CHANNEL_MODULE]
+
+
+def test_a_call_sends_only_the_given_arguments(
+    channel: list[tuple[str, dict[str, Any]]],
+) -> None:
+    assert ha.find_entities(domain="light") == {"tool": "ha.find_entities"}
+    assert channel == [("ha.find_entities", {"domain": "light"})]
+
+
+def test_a_wrong_argument_type_fails_before_the_call(
+    channel: list[tuple[str, dict[str, Any]]],
+) -> None:
+    with pytest.raises(ToolError) as err:
+        ha.find_entities(limit="ten")  # type: ignore[arg-type]
+    assert err.value.code == "invalid_arguments"
+    with pytest.raises(TypeError):
+        ha.get_state(entity_id="light.a", agent_id="other")  # type: ignore[call-arg]
+    assert channel == []
+
+
+def test_an_app_error_raises_tool_error_with_its_code(
+    channel: list[tuple[str, dict[str, Any]]],
+) -> None:
+    with pytest.raises(ToolError) as err:
+        peer.send(to="other", text="hi")
+    assert (err.value.code, err.value.message) == ("not_a_peer", "no")
+
+
+def test_outside_the_worker_a_call_fails_with_no_channel() -> None:
+    assert CHANNEL_MODULE not in sys.modules
+    with pytest.raises(ToolError) as err:
+        llm.ask(model={"provider": "openai", "model": "x"}, question="q")
+    assert err.value.code == "no_channel"
+
+
+def test_the_types_of_the_entry_function() -> None:
+    invocation = hagent.Invocation.model_validate(
+        {
+            "id": "inv-1",
+            "agent_id": "a",
+            "kind": "event",
+            "now": "2026-11-28T00:00:00+00:00",
+            "mode": "live",
+            "commit": {"sha": None, "dirty": True},
+            "data": {"x": 1},
+        }
+    )
+    assert invocation.kind == "event"
+    assert invocation.commit.dirty
+    result = hagent.Result(outputs={"flow": 41.5}, log="ok")
+    assert result.model_dump(mode="json")["outputs"] == {"flow": 41.5}
+
+
+def test_write_atomic_replaces_the_file(tmp_path: Path) -> None:
+    target = tmp_path / "state.json"
+    target.write_text("old")
+    hagent.files.write_atomic(target, json.dumps({"a": 1}))
+    assert json.loads(target.read_text()) == {"a": 1}
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["state.json"]
+
+
+# ------------------------------------------------------------ the frames
+
+
+def _reader(data: bytes) -> asyncio.StreamReader:
+    reader = asyncio.StreamReader()
+    reader.feed_data(data)
+    reader.feed_eof()
+    return reader
+
+
+def _frame(obj: dict[str, Any]) -> bytes:
+    body = json.dumps(obj).encode()
+    return struct.pack(">I", len(body)) + body
+
+
+async def test_a_call_frame_with_an_identity_field_is_not_valid() -> None:
+    good = await read_frame(
+        _reader(_frame({"type": "call", "seq": 1, "tool": "peer.list"}))
+    )
+    assert isinstance(good, CallFrame)
+    assert good.args == {}
+    for extra in ({"agent_id": "other"}, {"invocation_id": "inv-x"}, {"id": "x"}):
+        frame = {"type": "call", "seq": 1, "tool": "peer.list", "args": {}, **extra}
+        with pytest.raises(FrameError) as err:
+            await read_frame(_reader(_frame(frame)))
+        assert err.value.limit == "frame_invalid"
+
+
+async def test_a_hostile_length_stops_before_the_app_reads_the_body() -> None:
+    sentinel = b"SENTINEL" * 16
+    reader = _reader(struct.pack(">I", MAX_FRAME + 1) + sentinel)
+    with pytest.raises(FrameError) as err:
+        await read_frame(reader)
+    assert err.value.limit == "frame_size"
+    # The body stays unread.
+    assert await reader.read() == sentinel
+
+
+def test_a_reply_above_the_frame_limit_is_result_too_large() -> None:
+    big = {"ok": True, "data": "x" * MAX_FRAME}
+    data = call_result(7, big)
+    (size,) = struct.unpack(">I", data[:4])
+    reply = json.loads(data[4:])
+    assert size == len(data) - 4 <= MAX_FRAME
+    assert reply["seq"] == 7
+    assert reply["error"]["code"] == "result_too_large"
+    small = json.loads(call_result(8, {"ok": True, "data": 1})[4:])
+    assert small == {"type": "call_result", "seq": 8, "ok": True, "data": 1}
+
+
+async def test_a_worker_that_sends_a_hostile_length_stops_with_frame_size(
+    rig: Rig,
+) -> None:
+    agent = await rig.add_agent()
+    rig.handler(
+        agent,
+        code(f"""
+import os, struct, sys, time
+def handle(inv):
+    fd = int(sys.argv[sys.argv.index("--channel") + 1].split(",")[0])
+    os.write(fd, struct.pack(">I", {MAX_FRAME + 1}) + b"x" * 1024)
+    time.sleep(5)
+    return None
+"""),
+    )
+    outcome = await rig.invoke(agent, "inv-big")
+    assert not outcome.ok
+    assert outcome.record.limit_name == "frame_size"
+    assert rig.runtime.worker(agent.id) is None
+
+
+async def test_a_second_call_before_the_reply_stops_the_worker(rig: Rig) -> None:
+    """The library sends one call at a time. Two raw call frames in a row
+    break the protocol: the worker stops, and no call reaches a handler."""
+    agent = await rig.add_agent()
+    rig.handler(
+        agent,
+        code("""
+import json, os, struct, sys, time
+def handle(inv):
+    fd = int(sys.argv[sys.argv.index("--channel") + 1].split(",")[0])
+    for seq in (1, 2):
+        body = json.dumps({"type": "call", "seq": seq, "tool": "peer.list"})
+        os.write(fd, struct.pack(">I", len(body)) + body.encode())
+    time.sleep(5)
+    return None
+"""),
+    )
+    outcome = await rig.invoke(agent, "inv-two")
+    assert not outcome.ok
+    assert outcome.record.limit_name == "protocol"
+
+
+async def test_without_an_executor_python_gets_unavailable(rig: Rig) -> None:
+    """The rig has no executor: each call fails with unavailable. The worker
+    keeps running."""
+    agent = await rig.add_agent()
+    rig.handler(
+        agent,
+        code("""
+from hagent import ToolError, peer
+def handle(inv):
+    try:
+        peer.list()
+    except ToolError as err:
+        return {"log": err.code}
+"""),
+    )
+    outcome = await rig.invoke(agent, "inv-none")
+    assert outcome.ok, outcome.record
+    assert outcome.record.log == "unavailable"
+    assert rig.runtime.worker(agent.id) is not None

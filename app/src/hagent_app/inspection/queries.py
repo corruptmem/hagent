@@ -207,6 +207,7 @@ def _audit(row: sqlite3.Row) -> dict[str, Any]:
         "context_id": row["context_id"],
         "previous": redact(_load(row["previous"])),
         "previous_note": row["previous_note"],
+        "origin": row["origin"],
     }
 
 
@@ -600,7 +601,9 @@ class AuditFilter:
     before: int | None = None
     limit: int = 100
     # The "Changes to HA" view: a permitted row only if its tool is one of
-    # these. Denied rows stay. ``None`` means every row.
+    # these and its level is not ``read``. Denied rows stay. ``None`` means
+    # every row. A permitted read has a row only for a call from code
+    # (task-66.5), for example the read path of ``ha.call_service``.
     change_tools: frozenset[str] | None = None
 
 
@@ -622,7 +625,9 @@ def list_audit(conn: sqlite3.Connection, filters: AuditFilter) -> list[dict[str,
     if filters.change_tools is not None:
         tools = sorted(filters.change_tools)
         marks = ", ".join("?" for _ in tools) or "NULL"
-        where.append(f"(decision = 'denied' OR tool IN ({marks}))")
+        where.append(
+            f"(decision = 'denied' OR (tool IN ({marks}) AND level != 'read'))"
+        )
         args.extend(tools)
     sql = (
         f"SELECT * FROM tool_audit WHERE {' AND '.join(where)}"  # noqa: S608

@@ -1620,6 +1620,10 @@ FILTER_TOOLS = {
     "peer.list": "test_peer_list_uses_the_invocation_agent",
 }
 NOT_SCOPE_CODES = {"tool_off", "invalid_arguments", "unknown_tool"}
+# Tools of code agents only (task-66.5). For a pipeline agent they are off
+# (test_the_llm_tools_are_off_for_pipeline_agents). test_code_calls.py runs
+# their scope cases from code (the self.ask_model and self.decide cases).
+CODE_ONLY_TOOLS = {"llm.ask", "llm.decide"}
 # Tools whose whole scope is their group: "tool_off" is their scope denial.
 GROUP_SCOPE_TOOLS = {tool.name for tool in MANAGE_TOOLS + MANAGE_CHANGE_TOOLS}
 
@@ -1627,7 +1631,7 @@ GROUP_SCOPE_TOOLS = {tool.name for tool in MANAGE_TOOLS + MANAGE_CHANGE_TOOLS}
 def test_every_tool_has_an_out_of_scope_case() -> None:
     names = {tool.name for tool in ALL_TOOLS}
     covered = {case.tool for case in CASES if case.code not in NOT_SCOPE_CODES}
-    assert names - covered == set(FILTER_TOOLS) | GROUP_SCOPE_TOOLS
+    assert names - covered == set(FILTER_TOOLS) | GROUP_SCOPE_TOOLS | CODE_ONLY_TOOLS
     for test in FILTER_TOOLS.values():
         assert test in globals()
     group_off = {case.tool for case in CASES if case.code == "tool_off"}

@@ -61,12 +61,18 @@ class ToolContext:
     design section 7.2). ``source`` is the invocation source of the turn
     (design section 9.1), from ``TurnInput.source`` only. The approval
     gate sends a request of a ``chat`` turn to the chat, not to a phone.
+    ``origin`` is ``code`` for a call from the code of a code agent through
+    the client library (design-code-first 10.2), else ``None``. The
+    executor then records each call in the audit log, and it refuses a call
+    that needs approval with ``approval_required``: the code cannot wait for
+    a person.
     """
 
     agent: Agent
     invocation_id: str | None = None
     dry_run: bool = False
     source: str | None = None
+    origin: str | None = None
 
     @property
     def definition(self) -> AgentDefinition:

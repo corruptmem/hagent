@@ -21,6 +21,8 @@ when the setting ``code_agents`` is on. The runtime:
   (``check_idle``).
 - checks each result (``contract.check_result``), sets the managed outputs
   of a valid result in live mode, and stores the record of each invocation.
+- serves the calls of the client library during each invocation
+  (``code/calls.py``) through the tool executor of ``for_code``.
 
 The environment build in force comes from the link ``current``
 (``EnvBuilder.current``), never from the database. The builder keeps each
@@ -42,6 +44,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from hagent_app.agents.service import AgentReader
 from hagent_app.code import records
+from hagent_app.code.calls import CodeCalls
 from hagent_app.code.channel import ErrorFrame, ResultFrame
 from hagent_app.code.contract import (
     NON_FINITE,
@@ -86,6 +89,7 @@ if TYPE_CHECKING:
     from hagent_app.outputs.spec import OutputSpec
     from hagent_app.router.models import InvocationRequest
     from hagent_app.storage import Database
+    from hagent_app.tools.executor import ToolExecutor
 
 _LOG = logging.getLogger(__name__)
 
@@ -112,6 +116,9 @@ class RuntimeParts:
     - ``uid_for``: the outer UID of an agent. ``None``: the app does not run
       as root, and each worker uses ``UID_BASE`` (development only).
     - ``quota``: the quota in bytes and the most entries of the tree.
+    - ``executor``: the tool executor of the app, or ``None`` before the
+      tools component starts. Each call of the client library goes through
+      its copy of ``for_code``.
     """
 
     db: Database
@@ -127,6 +134,7 @@ class RuntimeParts:
     set_outputs: Callable[[str, Mapping[str, Any]], Awaitable[Any]] | None = None
     uid_for: Callable[[str], Awaitable[int]] | None = None
     unavailable: Callable[[], str | None] = lambda: None
+    executor: Callable[[], ToolExecutor | None] = lambda: None
     time_zone: Callable[[], tzinfo] = lambda: UTC
     interpreter: str = SANDBOX_PYTHON
     clock: Callable[[], float] = time.monotonic
@@ -292,8 +300,15 @@ class CodeRuntime:
                 caller=request.caller,
                 result_schema=request.result_schema,
             )
+            executor = self.parts.executor()
+            calls = CodeCalls(
+                executor.for_code() if executor is not None else None,
+                agent,
+                invocation_id,
+                request.source,
+            )
             try:
-                out = await worker.invoke(invocation_id, data)
+                out = await worker.invoke(invocation_id, data, calls)
             except asyncio.CancelledError:
                 await asyncio.shield(
                     self._store(

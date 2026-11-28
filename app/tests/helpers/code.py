@@ -9,10 +9,16 @@ As root (for example in the app image), the rig works as the app does: the
 tree belongs to the outer UID of the agent (``RepoService`` ``owner``) and
 each worker runs as that UID (``uid_for``). Both come from
 ``SandboxUids``, keyed by the agent ID (review-66.4 S3).
+
+``make_rig(db=...)`` uses a database of another harness, for example the
+tool harness of ``helpers.tools``, so that the calls of the client library
+reach its executor. ``client=True`` installs the client library ``hagent``
+and Pydantic into each build (``install_client``).
 """
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import shutil
@@ -89,6 +95,16 @@ class Rig:
     flag: list[bool] = field(default_factory=lambda: [True])
     max_workers: list[int] = field(default_factory=lambda: [4])
     agents: list[Agent] = field(default_factory=list)
+    # True: each build gets the client library (``install_client``).
+    client: bool = False
+    # False: the database belongs to another harness; ``close`` keeps it.
+    owns_db: bool = True
+
+    async def close(self) -> None:
+        """Stop the runtime, and close the database if the rig made it."""
+        await self.runtime.close()
+        if self.owns_db:
+            await self.db.close()
 
     async def add_agent(self, **changes: Any) -> Agent:
         """A new code agent with its repository and an empty build."""
@@ -101,6 +117,8 @@ class Rig:
         await self.repos.sync(agent.id)
         build = self.base / "envs" / agent.id / "b-test"
         build.mkdir(parents=True)
+        if self.client:
+            install_client(build)
         self.builds[agent.id] = build
         self.agents.append(agent)
         return agent
@@ -139,7 +157,65 @@ async def _specs(rig: Rig, agent_id: str) -> Mapping[str, OutputSpec]:
     return rig.specs.get(agent_id, {})
 
 
-async def make_rig(base: Path, **extra: Any) -> Rig:
+# The packages that the client library needs in the worker.
+CLIENT_PACKAGES = (
+    "hagent",
+    "pydantic",
+    "pydantic_core",
+    "typing_extensions",
+    "annotated_types",
+    "typing_inspection",
+)
+_CLIENT_SITE: list[Path] = []
+
+
+def _client_site() -> Path:
+    """One copy of the client packages under TMPDIR, made once per run.
+
+    The builds hard-link it, as the uv cache does in the app.
+    """
+    if _CLIENT_SITE and _CLIENT_SITE[0].exists():
+        return _CLIENT_SITE[0]
+    import tempfile  # noqa: PLC0415 - only for the client tests
+
+    site = Path(tempfile.mkdtemp(prefix="hagent-client-site-"))
+    for name in CLIENT_PACKAGES:
+        spec = importlib.util.find_spec(name)
+        assert spec is not None, name
+        if spec.submodule_search_locations:
+            source = Path(next(iter(spec.submodule_search_locations)))
+            shutil.copytree(source, site / name, ignore=_no_cache)
+        else:
+            assert spec.origin is not None, name
+            shutil.copy2(spec.origin, site / Path(spec.origin).name)
+    open_to_others(site)
+    _CLIENT_SITE[:] = [site]
+    return site
+
+
+def _no_cache(_folder: str, names: list[str]) -> list[str]:
+    return [n for n in names if n == "__pycache__"]
+
+
+def install_client(build: Path) -> None:
+    """Put the client library and its dependencies in the site packages of
+    ``build``, as the base template does."""
+    target = build / "lib" / "python3.14" / "site-packages"
+    target.parent.mkdir(parents=True, exist_ok=True)
+
+    def link(source: str, dest: str) -> None:
+        try:
+            os.link(source, dest)
+        except OSError:
+            shutil.copy2(source, dest)
+
+    shutil.copytree(_client_site(), target, copy_function=link, dirs_exist_ok=True)
+    open_to_others(build)
+
+
+async def make_rig(
+    base: Path, *, db: Database | None = None, client: bool = False, **extra: Any
+) -> Rig:
     """A rig on ``base``. Skip when bwrap or git cannot run."""
     if shutil.which("git") is None:
         pytest.skip("needs git")
@@ -149,7 +225,9 @@ async def make_rig(base: Path, **extra: Any) -> Rig:
     status = await probe.probe()
     if not status.available:
         pytest.skip(f"bwrap cannot run on this host: {status.reason}")
-    db = await Database.open(base / "hagent.db")
+    owns_db = db is None
+    if db is None:
+        db = await Database.open(base / "hagent.db")
     owner = None
     if os.geteuid() == 0:
         # As in repos/component.py and code/component.py.
@@ -200,6 +278,8 @@ async def make_rig(base: Path, **extra: Any) -> Rig:
         settings=settings,
         flag=flag,
         max_workers=max_workers,
+        client=client,
+        owns_db=owns_db,
     )
     rig_ref.append(rig)
     return rig

@@ -15,6 +15,15 @@ It:
    ``result`` with the JSON form of the return value, or ``error`` with
    the exception.
 
+The bootstrap owns the channel. It gives the client library one function,
+``call(tool, args)``, in the module ``_hagent_channel`` (TASK-66.5). The
+function sends a ``call`` frame and waits for its ``call_result``. A lock
+keeps one call on the channel at a time, also with threads. A flag marks the
+active invocation. The main loop clears the flag and sends the ``result`` or
+``error`` frame under the same lock. So a call from a thread never reads the
+next ``invoke`` frame, and a call after the return gets ``no_invocation``
+from the bootstrap without a frame.
+
 Each frame is a 4-byte big-endian length, then UTF-8 JSON. The app reads
 the length first and stops the worker when it passes 4 MiB. The bootstrap
 sends a smaller frame in place of a result that is too large.
@@ -35,7 +44,8 @@ MAX_FRAME = 4 * 1024 * 1024
 FILE_NAME = "worker.py"
 
 BOOTSTRAP_CODE = f"""\
-import asyncio, importlib, inspect, io, json, os, site, struct, sys, traceback
+import asyncio, importlib, inspect, io, json, os, site, struct, sys, threading
+import traceback, types
 
 MAX_FRAME = {MAX_FRAME}
 
@@ -107,6 +117,37 @@ def _recv():
     return None if body is None else json.loads(body)
 
 
+_lock = threading.Lock()
+_state = {{"active": False, "seq": 0}}
+
+
+def _fail(code, message):
+    return {{"ok": False, "error": {{"code": code, "message": message}}}}
+
+
+# Send one tool call. Return the reply: ok and data, or ok and error. The
+# app takes the agent and the invocation from the channel, never the frame.
+def _call(tool, args):
+    with _lock:
+        if not _state["active"]:
+            return _fail("no_invocation", "no invocation runs: a call must "
+                         "come from the entry function while it runs")
+        _state["seq"] += 1
+        seq = _state["seq"]
+        _send({{"type": "call", "seq": seq, "tool": tool, "args": args}})
+        reply = _recv()
+        if reply is None:
+            os._exit(70)
+        if reply.get("type") != "call_result" or reply.get("seq") != seq:
+            return _fail("protocol", "the app sent an unexpected frame")
+        return reply
+
+
+_channel = types.ModuleType("_hagent_channel")
+_channel.call = _call
+sys.modules["_hagent_channel"] = _channel
+
+
 def _describe(err):
     frames = traceback.extract_tb(err.__traceback__)
     return {{
@@ -159,14 +200,19 @@ def main():
         if message.get("type") != "invoke":
             continue
         ident = message.get("id")
+        with _lock:
+            _state["active"] = True
         try:
             value = function(message.get("invocation"))
             if inspect.isawaitable(value):
                 value = loop.run_until_complete(value)
         except BaseException as err:
-            _send({{"type": "error", "id": ident, **_describe(err)}})
-            continue
-        _send(_result(ident, value))
+            frame = {{"type": "error", "id": ident, **_describe(err)}}
+        else:
+            frame = _result(ident, value)
+        with _lock:
+            _state["active"] = False
+            _send(frame)
 
 
 sys.exit(main())

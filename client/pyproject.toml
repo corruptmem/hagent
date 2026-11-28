@@ -1,0 +1,17 @@
+# The client library of code agents (design-code-first 10.3). The code of a
+# code agent imports it as ``hagent``. The image ships its wheel, and the
+# base template of the agent environments pins it. The tool modules come
+# from the tool registry of the app: run ``python -m hagent_app.code.library``.
+[project]
+name = "hagent"
+version = "0.0.0"
+description = "Client library of hagent code agents."
+requires-python = ">=3.14"
+dependencies = ["pydantic>=2.11"]
+
+[build-system]
+requires = ["uv_build>=0.9,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "hagent"

@@ -526,6 +526,38 @@ class SelfDecide(Tool):
         }
 
 
+class LlmAsk(SelfAskModel):
+    """``llm.ask``: ``self.ask_model`` for the code of a code agent.
+
+    The client library calls it as ``hagent.llm.ask`` (design-code-first
+    10.3). The scope check, the guard and the budget are the same as for
+    ``self.ask_model``. The approval rules of ``self.ask_model`` also apply.
+    It is on for each code agent, and off for each pipeline agent.
+    """
+
+    name = "llm.ask"
+    group = "llm"
+    approval_refs = ("self.ask_model",)
+
+    def available(self, definition: AgentDefinition) -> bool:
+        return definition.kind == "code"
+
+
+class LlmDecide(SelfDecide):
+    """``llm.decide``: ``self.decide`` for the code of a code agent.
+
+    The same rules as ``LlmAsk``, with the approval rules of
+    ``self.decide``.
+    """
+
+    name = "llm.decide"
+    group = "llm"
+    approval_refs = ("self.decide",)
+
+    def available(self, definition: AgentDefinition) -> bool:
+        return definition.kind == "code"
+
+
 REMOVED_MESSAGE = (
     "{name} was removed with the flexible review (task-51.1). For a review "
     "at a time you choose, use self.create with a timer or cron schedule and "
@@ -586,6 +618,8 @@ PIPELINE_TOOLS: tuple[Tool, ...] = (
     SelfChangePipeline(),
     SelfAskModel(),
     SelfDecide(),
+    LlmAsk(),
+    LlmDecide(),
     RemovedGetNextReview(),
     RemovedSetNextReview(),
 )

@@ -327,6 +327,8 @@ export interface WorkerLimits {
   life_hours: number;
   life_invocations: number;
   output_kb: number;
+  tool_calls: number;
+  model_calls: number;
 }
 
 /** GET api/sandbox: the start-up probe and the default limits. */

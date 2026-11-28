@@ -1,0 +1,619 @@
+"""Tests of the calls of the client library (TASK-66.5, design-code-first 10).
+
+The tests prove the security of a call from Python:
+
+- each call goes through the executor of ``for_code``: the scope check of
+  each code tool refuses an out-of-scope call before HA or a store sees it
+  (the cases of ``test_tool_executor.py``, run with the origin ``code``);
+- the agent ID and the invocation ID come from the channel only;
+- a call that needs approval fails with ``approval_required`` and never
+  reaches the approval gate;
+- a call outside an active invocation fails with ``no_invocation``;
+- the call limits of the worker, and the guard of the invocation, apply;
+- the audit log records each call with the origin ``code``;
+- with ``code_agents`` off, nothing changes for pipeline agents.
+
+The real-worker tests run the worker of ``helpers.code`` with the client
+library in its build, against the tool harness of ``helpers.tools``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import pytest
+from hagent_app.agents.models import Agent
+from hagent_app.code import calls as calls_module
+from hagent_app.code.calls import CodeCalls
+from hagent_app.guardrails.runtime import (
+    InvocationGuard,
+    current_guard,
+    start_invocation,
+)
+from hagent_app.sandbox.launcher import SANDBOX_ENV, WORKER_ENV
+from hagent_app.tools.base import Prepared, ToolContext
+from hagent_app.tools.executor import (
+    ALL_TOOLS,
+    CODE_ORIGIN,
+    CODE_TOOL_NAMES,
+)
+from helpers.code import Rig, make_rig
+from helpers.tools import Harness, harness
+from test_tool_executor import (
+    CASES,
+    DECIDE_ACTION,
+    FILTER_TOOLS,
+    NOT_SCOPE_CODES,
+    STRONG,
+    Case,
+    _agent_for,
+    _resolve_args,
+)
+
+# The self tools whose code form is an llm tool.
+_LLM = {"self.ask_model": "llm.ask", "self.decide": "llm.decide"}
+
+
+def _code_case(case: Case) -> Case | None:
+    """The form of a case of ``test_tool_executor.py`` for a code agent."""
+    tool = _LLM.get(case.tool, case.tool)
+    if tool not in CODE_TOOL_NAMES:
+        return None
+    if tool.startswith("llm.") and case.code == "tool_off":
+        # The llm tools are on for each code agent.
+        return None
+    # Code cannot wait for a person: approval_required, not the gate.
+    expected = "approval_required" if case.code == "approval_unavailable" else case.code
+    definition = {**case.definition, "kind": "code"}
+    return Case(tool, case.args, expected, definition, case.setup)
+
+
+CODE_CASES = [c for c in map(_code_case, CASES) if c is not None]
+
+
+@dataclass
+class SpyGate:
+    """An approval gate that records each request and accepts it."""
+
+    requests: list[tuple[str, str]] = field(default_factory=list)
+
+    async def request(self, ctx: ToolContext, tool: str, prepared: Prepared) -> bool:
+        self.requests.append((ctx.agent.id, tool))
+        return True
+
+
+@pytest.fixture
+async def gate() -> SpyGate:
+    return SpyGate()
+
+
+@pytest.fixture
+async def h(tmp_path: Path, gate: SpyGate) -> AsyncIterator[Harness]:
+    async with harness(tmp_path, approval=gate) as value:
+        # The harness makes code agents as with the setting code_agents on.
+        value.agents._code_agents = lambda: True
+        yield value
+
+
+@pytest.fixture
+async def hr(tmp_path: Path, gate: SpyGate) -> AsyncIterator[tuple[Harness, Rig]]:
+    """The tool harness and a rig of real workers on its database."""
+    (tmp_path / "h").mkdir()
+    (tmp_path / "rig").mkdir()
+    async with harness(tmp_path / "h", approval=gate) as value:
+        value.agents._code_agents = lambda: True
+        rig = await make_rig(
+            tmp_path / "rig", db=value.db, client=True, executor=lambda: value.executor
+        )
+        try:
+            yield value, rig
+        finally:
+            await rig.close()
+
+
+def _calls(h: Harness, agent: Agent, invocation_id: str = "inv-code") -> CodeCalls:
+    return CodeCalls(h.executor.for_code(), agent, invocation_id, "event")
+
+
+def code(text: str) -> str:
+    return text.strip() + "\n"
+
+
+# ------------------------------------------------------------ the tool set
+
+
+def test_the_code_tools_exist_and_the_origin_matches() -> None:
+    assert {t.name for t in ALL_TOOLS} >= CODE_TOOL_NAMES
+    assert calls_module.CODE_ORIGIN == CODE_ORIGIN
+
+
+def test_each_code_tool_has_an_out_of_scope_case_from_code() -> None:
+    covered = {c.tool for c in CODE_CASES if c.code not in NOT_SCOPE_CODES}
+    filters = {t for t in FILTER_TOOLS if t in CODE_TOOL_NAMES}
+    assert CODE_TOOL_NAMES - covered == filters == {"peer.list"}
+
+
+@pytest.mark.parametrize("case", CODE_CASES, ids=lambda c: f"{c.tool}-{c.code}")
+async def test_an_out_of_scope_call_from_code_never_reaches_ha_or_a_store(
+    h: Harness, gate: SpyGate, case: Case
+) -> None:
+    agent = await _agent_for(h, case)
+    assert agent.definition.kind == "code"
+    args = _resolve_args(agent, case.args)
+    h.reset()
+    files = h.workspace_files()
+    result = await _calls(h, agent).run(case.tool, args)
+    assert not result.ok
+    assert result.error_code == case.code, result.error
+    assert h.ha.ha_commands() == []
+    assert h.store_calls() == []
+    assert h.outputs is not None
+    assert h.outputs.published == []
+    assert h.workspace_files() == files
+    assert gate.requests == []
+    entries = await h.audit.entries(agent.id)
+    assert entries[0].decision == "denied"
+    assert entries[0].reason_code == case.code
+    assert entries[0].tool == case.tool
+    assert entries[0].origin == "code"
+    assert entries[0].invocation_id == "inv-code"
+
+
+async def test_peer_list_from_code_uses_the_invocation_agent(h: Harness) -> None:
+    """peer.list takes no agent ID: an agent_id argument fails, and the list
+    is the list of the invocation agent."""
+    agent = await h.agent(kind="code", tools__peer=True)
+    calls = _calls(h, agent)
+    refused = await calls.run("peer.list", {"agent_id": "another-agent"})
+    assert refused.error_code == "invalid_arguments"
+    listed = await calls.run("peer.list", {})
+    assert listed.ok, listed.error
+    assert h.peers is not None
+    assert all(call[1] == agent.id for call in h.peers.calls), h.peers.calls
+
+
+async def test_a_tool_outside_the_code_set_fails_with_unknown_tool(
+    h: Harness,
+) -> None:
+    """The app enforces the code set, also for a tool that the core turns
+    on: the worker is untrusted, so the library is not a boundary."""
+    agent = await h.agent(
+        kind="code",
+        tools__self=True,
+        tools__manage=True,
+        tools__workspace=True,
+        tools__sandbox=True,
+        tools__skill=True,
+    )
+    calls = _calls(h, agent)
+    others = sorted({t.name for t in ALL_TOOLS} - CODE_TOOL_NAMES)
+    assert {"self.create", "self.fork", "manage.update_agent", "sandbox.run"} <= set(
+        others
+    )
+    for name in others:
+        h.reset()
+        result = await calls.run(name, {})
+        assert result.error_code == "unknown_tool", name
+        assert h.store_calls() == [], name
+        assert h.ha.ha_commands() == [], name
+    entries = await h.audit.entries(agent.id, limit=1000)
+    assert {e.tool for e in entries} == set(others)
+    assert {(e.decision, e.origin, e.invocation_id) for e in entries} == {
+        ("denied", "code", "inv-code")
+    }
+
+
+async def test_the_llm_tools_are_off_for_pipeline_agents(h: Harness) -> None:
+    agent = await h.agent(tools__self=True)
+    names = {spec.name for spec in h.executor.tools_for(agent.definition)}
+    assert "self.ask_model" in names
+    assert not names & {"llm.ask", "llm.decide"}
+    result = await h.call(agent, "llm.ask", {"model": STRONG, "question": "q"})
+    assert result.error_code == "tool_off"
+    assert h.models.calls == []
+
+
+# ------------------------------------------------------------ identity
+
+
+async def test_the_identity_comes_from_the_channel_not_the_arguments(
+    h: Harness,
+) -> None:
+    """No code tool takes an agent ID or an invocation ID as an argument."""
+    agent = await h.agent(
+        kind="code",
+        tools__self=True,
+        tools__peer=True,
+        tools__ha={"level": "admin"},
+    )
+    calls = _calls(h, agent)
+    for name in sorted(CODE_TOOL_NAMES):
+        for key in ("agent_id", "invocation_id"):
+            h.reset()
+            result = await calls.run(name, {key: "other"})
+            assert result.error_code == "invalid_arguments", (name, key)
+            assert h.store_calls() == []
+    assert {e.invocation_id for e in await h.audit.entries(agent.id, 1000)} == {
+        "inv-code"
+    }
+
+
+# ------------------------------------------------------------ approval
+
+
+APPROVED_LIGHT = {
+    "tools__ha": {"level": "control", "scope": {"areas": ["kitchen"]}},
+    "approval__services": ["light.turn_on"],
+}
+TURN_ON = {
+    "domain": "light",
+    "service": "turn_on",
+    "target": {"entity_id": "light.kitchen"},
+}
+
+
+async def test_a_call_that_needs_approval_fails_and_never_reaches_the_gate(
+    h: Harness, gate: SpyGate
+) -> None:
+    agent = await h.agent(kind="code", **APPROVED_LIGHT)
+    h.reset()
+    result = await _calls(h, agent).run("ha.call_service", TURN_ON)
+    assert result.error_code == "approval_required"
+    assert gate.requests == []
+    assert h.ha.ha_commands() == []
+    [entry] = await h.audit.entries(agent.id)
+    assert (entry.reason_code, entry.origin, entry.invocation_id) == (
+        "approval_required",
+        "code",
+        "inv-code",
+    )
+    # The control: the same call from a turn goes to the gate.
+    turn = await h.call(agent, "ha.call_service", TURN_ON)
+    assert turn.ok, turn.error
+    assert gate.requests == [(agent.id, "ha.call_service")]
+
+
+# ------------------------------------------------------------ limits and audit
+
+
+async def test_the_audit_log_records_each_call_from_code_also_a_read(
+    h: Harness,
+) -> None:
+    agent = await h.agent(
+        kind="code", tools__ha={"level": "read", "scope": {"areas": ["kitchen"]}}
+    )
+    result = await _calls(h, agent, "inv-read").run(
+        "ha.get_state", {"entity_id": "light.kitchen"}
+    )
+    assert result.ok, result.error
+    [entry] = await h.audit.entries(agent.id)
+    assert (entry.tool, entry.decision, entry.status) == (
+        "ha.get_state",
+        "allowed",
+        "ok",
+    )
+    assert (entry.origin, entry.invocation_id) == ("code", "inv-read")
+    # A read from a turn has no audit row, as before.
+    await h.call(agent, "ha.get_state", {"entity_id": "light.kitchen"})
+    assert len(await h.audit.entries(agent.id)) == 1
+
+
+async def test_the_tool_call_limit_of_one_invocation(h: Harness) -> None:
+    agent = await h.agent(kind="code", tools__peer=True, worker={"tool_calls": 2})
+    calls = _calls(h, agent)
+    codes = [(await calls.run("peer.list", {})).error_code for _ in range(3)]
+    assert codes == [None, None, "tool_call_limit"]
+    # A new invocation has its own count.
+    assert (await _calls(h, agent, "inv-2").run("peer.list", {})).ok
+    entries = await h.audit.entries(agent.id)
+    assert [e.reason_code for e in entries if e.decision == "denied"] == [
+        "tool_call_limit"
+    ]
+
+
+async def test_the_model_call_limit_of_one_invocation(h: Harness) -> None:
+    agent = await h.agent(
+        kind="code",
+        tools__peer=True,
+        guardrails__models=[STRONG],
+        worker={"model_calls": 2},
+    )
+    calls = _calls(h, agent)
+    ask = {"model": STRONG, "question": "Is it cold?"}
+    codes = [(await calls.run("llm.ask", ask)).error_code for _ in range(3)]
+    assert codes == [None, None, "model_call_limit"]
+    assert len(h.models.calls) == 2
+    # Other tools still run.
+    assert (await calls.run("peer.list", {})).ok
+
+
+async def test_without_the_tools_component_each_call_is_unavailable(
+    h: Harness,
+) -> None:
+    agent = await h.agent(kind="code", tools__peer=True)
+    result = await CodeCalls(None, agent, "inv-x", "event").run("peer.list", {})
+    assert result.error_code == "unavailable"
+
+
+# ------------------------------------------------------------ flag off
+
+
+async def test_with_code_agents_off_no_call_reaches_the_executor(
+    hr: tuple[Harness, Rig],
+) -> None:
+    h, rig = hr
+    agent = await rig.add_agent()
+    rig.handler(agent, code("def handle(inv):\n    return None"))
+    rig.flag[0] = False
+    outcome = await rig.invoke(agent)
+    assert not outcome.ok
+    assert outcome.record.limit_name == "code_agents_off"
+    assert rig.runtime.worker(agent.id) is None
+    assert await h.audit.entries(agent.id) == []
+
+
+async def test_a_pipeline_call_keeps_its_audit_and_approval_path(
+    h: Harness, gate: SpyGate
+) -> None:
+    """The executor path of a turn is the same as before: the gate gets the
+    call, and the audit row has no origin."""
+    agent = await h.agent(**APPROVED_LIGHT)
+    result = await h.call(agent, "ha.call_service", TURN_ON)
+    assert result.ok, result.error
+    assert gate.requests == [(agent.id, "ha.call_service")]
+    [entry] = await h.audit.entries(agent.id)
+    assert entry.origin is None
+    assert entry.decision == "allowed"
+
+
+# ------------------------------------------------------------ real workers
+
+
+async def test_python_calls_a_tool_through_the_channel(
+    hr: tuple[Harness, Rig],
+) -> None:
+    h, rig = hr
+    agent = await rig.add_agent(
+        tools={"ha": {"level": "read", "scope": {"areas": ["kitchen"]}}}
+    )
+    rig.handler(
+        agent,
+        code("""
+from hagent import ToolError, ha
+def handle(inv):
+    state = ha.get_state(entity_id="light.kitchen")
+    try:
+        ha.get_state(entity_id="lock.front")
+    except ToolError as err:
+        denied = err.code
+    return {"log": {"state": state["state"], "denied": denied}}
+"""),
+    )
+    outcome = await rig.invoke(agent, "inv-py")
+    assert outcome.ok, outcome.record
+    assert outcome.record.log == {"state": "off", "denied": "out_of_scope"}
+    entries = await h.audit.entries(agent.id)
+    assert [(e.tool, e.decision, e.origin, e.invocation_id) for e in entries] == [
+        ("ha.get_state", "denied", "code", "inv-py"),
+        ("ha.get_state", "allowed", "code", "inv-py"),
+    ]
+    assert h.ha.ha_commands() == []
+
+
+async def test_python_gets_approval_required_and_nothing_reaches_ha_or_the_gate(
+    hr: tuple[Harness, Rig], gate: SpyGate
+) -> None:
+    h, rig = hr
+    agent = await rig.add_agent(
+        tools={"ha": {"level": "control", "scope": {"areas": ["kitchen"]}}},
+        approval={"services": ["light.turn_on"]},
+    )
+    rig.handler(
+        agent,
+        code("""
+from hagent import ToolError, ha
+def handle(inv):
+    try:
+        ha.call_service(
+            domain="light", service="turn_on", target={"entity_id": "light.kitchen"}
+        )
+    except ToolError as err:
+        return {"log": err.code}
+    return {"log": "called"}
+"""),
+    )
+    h.reset()
+    outcome = await rig.invoke(agent, "inv-approval")
+    assert outcome.ok, outcome.record
+    assert outcome.record.log == "approval_required"
+    assert gate.requests == []
+    assert h.ha.ha_commands() == []
+    [entry] = await h.audit.entries(agent.id)
+    assert (entry.reason_code, entry.origin, entry.invocation_id) == (
+        "approval_required",
+        "code",
+        "inv-approval",
+    )
+
+
+async def test_a_call_after_the_return_gets_no_invocation(
+    hr: tuple[Harness, Rig],
+) -> None:
+    """A thread that calls after its invocation returned gets no_invocation
+    from the library. A raw call frame between invocations gets the same
+    answer from the app, and neither reaches the executor."""
+    h, rig = hr
+    agent = await rig.add_agent(tools={"peer": True})
+    rig.handler(
+        agent,
+        code("""
+import json, os, struct, sys, threading, time
+from hagent import ToolError, peer
+
+def _late():
+    time.sleep(0.3)
+    try:
+        peer.list()
+        code = None
+    except ToolError as err:
+        code = err.code
+    fd = int(sys.argv[sys.argv.index("--channel") + 1].split(",")[0])
+    body = json.dumps({"type": "call", "seq": 99, "tool": "peer.list", "args": {}})
+    os.write(fd, struct.pack(">I", len(body)) + body.encode())
+    with open("late.txt", "w") as handle:
+        handle.write(str(code))
+
+def handle(inv):
+    if inv["data"].get("step") == "start":
+        threading.Thread(target=_late).start()
+        return None
+    with open("late.txt") as handle:
+        return {"log": handle.read()}
+"""),
+    )
+    assert (await rig.invoke(agent, "inv-a", data={"step": "start"})).ok
+    await asyncio.sleep(1.0)
+    worker = rig.runtime.worker(agent.id)
+    assert worker is not None, "the raw frame between invocations must not stop it"
+    outcome = await rig.invoke(agent, "inv-b", data={"step": "read"})
+    assert outcome.ok, outcome.record
+    assert outcome.record.log == "no_invocation"
+    assert rig.runtime.worker(agent.id) is worker
+    assert await h.audit.entries(agent.id) == []
+
+
+async def test_python_model_calls_meet_the_worker_limit_and_the_guard(
+    hr: tuple[Harness, Rig],
+) -> None:
+    """The calls run in the task of the invocation: the guard that the router
+    starts for the invocation is the guard of each model call."""
+    h, rig = hr
+    agent = await rig.add_agent(
+        guardrails={"models": [STRONG]}, worker={"model_calls": 2}
+    )
+    rig.handler(
+        agent,
+        code("""
+from hagent import ToolError, llm
+def handle(inv):
+    codes = []
+    for _ in range(3):
+        try:
+            llm.ask(model={"provider": "openai", "model": "gpt-strong"},
+                    question="Is it cold?")
+            codes.append(None)
+        except ToolError as err:
+            codes.append(err.code)
+    return {"log": codes}
+"""),
+    )
+    seen: list[InvocationGuard | None] = []
+    inner = h.models.ask
+
+    async def ask(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        seen.append(current_guard.get())
+        return await inner(*args, **kwargs)
+
+    h.models.ask = ask  # type: ignore[method-assign]
+    fresh = await rig.agent(agent.id)
+
+    async def invocation() -> tuple[Any, InvocationGuard]:
+        guard = start_invocation(fresh.id, fresh.definition)
+        return await rig.invoke(agent, "inv-llm"), guard
+
+    outcome, guard = await asyncio.create_task(invocation())
+    assert outcome.ok, outcome.record
+    assert outcome.record.log == [None, None, "model_call_limit"]
+    assert seen == [guard, guard]
+
+
+async def test_an_out_of_scope_write_from_python_never_reaches_ha(
+    hr: tuple[Harness, Rig],
+) -> None:
+    h, rig = hr
+    agent = await rig.add_agent(
+        tools={"ha": {"level": "control", "scope": {"areas": ["kitchen"]}}}
+    )
+    rig.handler(
+        agent,
+        code("""
+from hagent import ToolError, ha
+def handle(inv):
+    try:
+        ha.call_service(
+            domain="lock", service="unlock", target={"entity_id": "lock.front"}
+        )
+    except ToolError as err:
+        return {"log": err.code}
+    return {"log": "called"}
+"""),
+    )
+    h.reset()
+    outcome = await rig.invoke(agent, "inv-lock")
+    assert outcome.ok, outcome.record
+    assert outcome.record.log == "out_of_scope"
+    assert h.ha.ha_commands() == []
+
+
+async def test_the_sandbox_environment_holds_no_secret(
+    hr: tuple[Harness, Rig], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The worker sees only the variables of the sandbox. The app process
+    holds an HA token, API keys, a link secret and a push secret here."""
+    secrets = {
+        "SUPERVISOR_TOKEN": "ha-token-secret",
+        "HAGENT_HA_TOKEN": "ha-token-secret-2",
+        "OPENAI_API_KEY": "sk-secret",
+        "OPENROUTER_API_KEY": "or-secret",
+        "HAGENT_LINK_SECRET": "link-secret",
+        "HAGENT_PUSH_TOKEN": "push-secret",
+    }
+    for name, value in secrets.items():
+        monkeypatch.setenv(name, value)
+    _, rig = hr
+    agent = await rig.add_agent()
+    rig.handler(
+        agent,
+        code("""
+import os, sys
+def handle(inv):
+    return {"log": {"environ": dict(os.environ), "argv": " ".join(sys.argv)}}
+"""),
+    )
+    outcome = await rig.invoke(agent, "inv-env")
+    assert outcome.ok, outcome.record
+    log = outcome.record.log
+    assert isinstance(log, dict)
+    # bwrap sets PWD for --chdir: the working directory /repo.
+    assert set(log["environ"]) == set(SANDBOX_ENV) | set(WORKER_ENV) | {"PWD"}
+    assert log["environ"]["PWD"] == "/repo"
+    for value in secrets.values():
+        for text in (log["argv"], str(log["environ"])):
+            assert value not in text
+    assert os.environ["SUPERVISOR_TOKEN"] == "ha-token-secret"
+
+
+async def test_the_decision_tool_runs_from_python(hr: tuple[Harness, Rig]) -> None:
+    h, rig = hr
+    decider = {"provider": "openai", "model": "gpt-6-luna"}
+    agent = await rig.add_agent(guardrails={"models": [decider]})
+    questions = DECIDE_ACTION["questions"]
+    rig.handler(
+        agent,
+        code(f"""
+from hagent import llm
+def handle(inv):
+    return {{"log": llm.decide(model={decider!r}, values={{"t": 18}},
+                              questions={questions!r})}}
+"""),
+    )
+    outcome = await rig.invoke(agent, "inv-decide")
+    assert outcome.ok, outcome.record
+    assert isinstance(outcome.record.log, dict)
+    assert outcome.record.log["model"] == "openai/gpt-6-luna"
+    assert [c[0] for c in h.models.calls] == ["decide"]

@@ -16,6 +16,8 @@ invocation of a code agent as before (``code_runtime_missing``). With it on:
 - A timer stops idle workers and replaces old ones (``check_idle``).
 - A change of the settings to ``code_agents`` off stops each worker.
 - At stop it stops each worker.
+- Each call of the client library goes through the tool executor of the
+  tools component (``code/calls.py``).
 """
 
 from __future__ import annotations
@@ -38,6 +40,7 @@ from hagent_app.settings.model import (
     DEFAULT_WORKSPACE_MAX_ENTRIES,
     DEFAULT_WORKSPACE_QUOTA_MB,
 )
+from hagent_app.tools.component import ToolsUnavailableError
 
 if TYPE_CHECKING:
     from hagent_app.agents.models import Agent
@@ -48,6 +51,8 @@ if TYPE_CHECKING:
     from hagent_app.repos.component import ReposComponent
     from hagent_app.router.models import InvocationRequest
     from hagent_app.sandbox.component import SandboxHandle
+    from hagent_app.tools.component import ToolsComponent
+    from hagent_app.tools.executor import ToolExecutor
 
 _LOG = logging.getLogger(__name__)
 IDLE_CHECK_SECONDS = 15.0
@@ -75,6 +80,7 @@ class CodeComponent:
         repos: ReposComponent | None = None,
         envs: EnvsComponent | None = None,
         outputs: OutputsComponent | None = None,
+        tools: ToolsComponent | None = None,
         idle_check_seconds: float = IDLE_CHECK_SECONDS,
         running_poll_seconds: float = RUNNING_POLL_SECONDS,
     ) -> None:
@@ -88,6 +94,7 @@ class CodeComponent:
         self._repos = repos
         self._envs = envs
         self._outputs = outputs
+        self._tools = tools
         self._idle_check_seconds = idle_check_seconds
         self._running_poll_seconds = running_poll_seconds
         self._runtime: CodeRuntime | None = None
@@ -154,8 +161,19 @@ class CodeComponent:
                 self._max_entries() or DEFAULT_WORKSPACE_MAX_ENTRIES,
             )
 
+        tools = self._tools
+
+        def executor() -> ToolExecutor | None:
+            if tools is None:
+                return None
+            try:
+                return tools.executor()
+            except ToolsUnavailableError:
+                return None
+
         return RuntimeParts(
             db=ctx.db,
+            executor=executor,
             runtime=sandbox_runtime,
             unavailable=unavailable,
             repos=lambda: self._repos.service if self._repos is not None else None,

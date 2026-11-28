@@ -503,6 +503,11 @@ class WorkerLimits(_Model):
       after this time or this count, at the next idle moment.
     - ``output_kb``: the most stdout and stderr of one invocation that the
       record keeps. The app cuts the rest.
+    - ``tool_calls``: the most calls of one invocation through the client
+      library. Past it, a call fails with ``tool_call_limit``.
+    - ``model_calls``: the most ``llm.ask`` and ``llm.decide`` calls of one
+      invocation. Past it, a call fails with ``model_call_limit``. The
+      ``max_model_calls`` guardrail of the core also applies.
     """
 
     processes: int = Field(default=32, ge=1, le=64)
@@ -511,6 +516,8 @@ class WorkerLimits(_Model):
     life_hours: int = Field(default=24, ge=1, le=168)
     life_invocations: int = Field(default=10_000, ge=1, le=1_000_000)
     output_kb: int = Field(default=64, ge=1, le=1024)
+    tool_calls: int = Field(default=500, ge=1, le=10_000)
+    model_calls: int = Field(default=10, ge=0, le=200)
 
 
 class Assist(_Model):

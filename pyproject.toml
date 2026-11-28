@@ -1,12 +1,14 @@
 # uv workspace root. Shared tool settings live here.
 #
 # - app/: the hagent app (agent runtime).
+# - client/: the client library ``hagent`` of code agents. It runs in the
+#   sandbox, in the environment of each code agent, not in the app.
 # - integration/custom_components/hagent/: the HA integration. It runs inside
 #   HA Core's interpreter. Everything targets Python 3.14, the version HA Core
 #   requires, so app and integration stay consistent.
 
 [tool.uv.workspace]
-members = ["app"]
+members = ["app", "client"]
 # integration/ is its own uv project with its own lock (HA Core pins).
 exclude = ["integration"]
 
@@ -45,8 +47,8 @@ python_version = "3.14"
 strict = true
 warn_unreachable = true
 plugins = ["pydantic.mypy"]
-files = ["app/src", "app/tests"]
-mypy_path = ["app/src", "app/tests"]
+files = ["app/src", "app/tests", "client/src"]
+mypy_path = ["app/src", "app/tests", "client/src"]
 
 # APScheduler 3 ships no type information.
 [[tool.mypy.overrides]]

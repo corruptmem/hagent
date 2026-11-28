@@ -25,6 +25,13 @@
 
 The executor writes every denied call to the audit log. It never raises
 for a denial or a tool error: it returns a ``ToolResult`` for the model.
+
+**Calls from code** (design-code-first 10.2). A call from the code of a code
+agent has ``ToolContext.origin`` ``code``. It takes the same steps, with two
+changes. In step 5, a call that needs approval fails at once with
+``approval_required``: the gate never sees it, so it never reaches the
+approval queue. In step 6, each call gets an audit row, also a read. The
+executor of ``for_code`` knows only the tools of ``CODE_TOOL_NAMES``.
 """
 
 from __future__ import annotations
@@ -92,6 +99,37 @@ ALL_TOOLS: tuple[Tool, ...] = (
     + FORK_TOOLS
     + OUTPUT_TOOLS
 )
+# The tools that the code of a code agent can call through the client
+# library (design-code-first 10.3). The app enforces this set: the worker is
+# untrusted, so the library is not a boundary. Design-code-first 18 keeps the
+# pipeline, scheduling, fork, sub-agent, workspace and manage tools from code
+# agents.
+CODE_TOOL_NAMES: frozenset[str] = frozenset(
+    {
+        "ha.get_state",
+        "ha.find_entities",
+        "ha.get_history",
+        "ha.get_statistics",
+        "ha.call_service",
+        "ha.admin_read",
+        "ha.admin_change",
+        "knowledge.list",
+        "knowledge.read",
+        "knowledge.search",
+        "knowledge.write",
+        "knowledge.delete",
+        "llm.ask",
+        "llm.decide",
+        "output.set",
+        "peer.list",
+        "peer.send",
+    }
+)
+# The origin of a call from code (``ToolContext.origin``). ``code/calls.py``
+# keeps the same value: it cannot import this module (an import cycle).
+CODE_ORIGIN = "code"
+APPROVAL_REQUIRED = "approval_required"
+
 # The tools whose permitted calls change HA. The "Changes to HA" view of
 # the audit log shows only these permitted calls (design section 7).
 HA_CHANGE_TOOLS: frozenset[str] = frozenset(t.name for t in ALL_TOOLS if t.changes_ha)
@@ -203,6 +241,35 @@ class ToolExecutor:
         copy._tools = self._tools
         return copy
 
+    def for_code(self) -> ToolExecutor:
+        """A copy of this executor for the calls from code.
+
+        It knows only the tools of ``CODE_TOOL_NAMES``: a call of any other
+        tool fails with ``unknown_tool``. It has no approval gate. The calls
+        must have the origin ``code``, so a call that needs approval fails
+        with ``approval_required``.
+        """
+        copy = ToolExecutor(self._env, self._audit, approval=None)
+        copy._tools = {n: t for n, t in self._tools.items() if n in CODE_TOOL_NAMES}
+        return copy
+
+    async def refuse(
+        self, ctx: ToolContext, name: str, arguments: Any, code: str, message: str
+    ) -> ToolResult:
+        """Record a call that a caller refused before the executor ran it,
+        for example at a call limit. Return the denial."""
+        tool = self._tools.get(name)
+        call = AuditCall(
+            agent_id=ctx.agent.id,
+            agent_version=ctx.agent.version,
+            invocation_id=ctx.invocation_id,
+            tool=name,
+            level=tool.level(ctx.definition) if tool else "unknown",
+            request=dict(arguments) if isinstance(arguments, Mapping) else None,
+            origin=ctx.origin,
+        )
+        return await self._deny(call, code, message)
+
     def without_approval(self) -> ToolExecutor:
         """A copy of this executor with no approval gate.
 
@@ -255,6 +322,7 @@ class ToolExecutor:
             tool=name,
             level=tool.level(ctx.definition) if tool else "unknown",
             request=dict(arguments) if isinstance(arguments, Mapping) else None,
+            origin=ctx.origin,
         )
         if tool is None:
             return await self._deny(call, "unknown_tool", f"no tool named {name!r}")
@@ -294,7 +362,9 @@ class ToolExecutor:
             call.tool,
             prepared.audit_level or call.level,
             dict(prepared.request),
+            ctx.origin,
         )
+        from_code = ctx.origin == CODE_ORIGIN
 
         approval_needed = needs_approval(ctx.definition, tool, prepared)
 
@@ -303,6 +373,15 @@ class ToolExecutor:
         # reach approvers.
         if ctx.dry_run and (call_writes(tool, prepared) or approval_needed):
             return await self._dry_run(call, tool, prepared, approval_needed)
+
+        # Code cannot wait for a person: no approval request, no queue entry.
+        if approval_needed and from_code:
+            return await self._deny(
+                call,
+                APPROVAL_REQUIRED,
+                "the call needs approval, and a call from code cannot wait for "
+                "it; the conversation of the agent can ask for an approved call",
+            )
 
         # The approval hook.
         if approval_needed:
@@ -321,8 +400,9 @@ class ToolExecutor:
             )
 
         audit_id = None
-        if call_changes_ha(tool, prepared) or tool.audited:
-            # No HA change, and no audited call, without its audit row.
+        if call_changes_ha(tool, prepared) or tool.audited or from_code:
+            # No HA change, no audited call and no call from code without
+            # its audit row.
             try:
                 audit_id = await self._audit.begin(
                     call,

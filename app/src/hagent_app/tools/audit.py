@@ -6,6 +6,10 @@ one row for each denied call of any tool. For a change or an audited call,
 it writes the row with status ``pending`` before the call, and it sets the
 final status after the call. If the first write fails, the call does not
 run.
+
+``origin`` is ``code`` for each call from the code of a code agent
+(design-code-first 10.2). The executor records each such call, also a read.
+Other rows have no origin.
 """
 
 from __future__ import annotations
@@ -50,6 +54,7 @@ class AuditEntry:
     context_id: str | None
     previous: Any
     previous_note: str | None
+    origin: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +67,7 @@ class AuditCall:
     tool: str
     level: str
     request: Any
+    origin: str | None = None
 
 
 class AuditLog:
@@ -77,8 +83,8 @@ class AuditLog:
             cur = conn.execute(
                 "INSERT INTO tool_audit (created_at, finished_at, agent_id,"
                 " agent_version, invocation_id, tool, level, request, decision,"
-                " reason_code, reason, status)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'denied', ?, ?, 'denied')",
+                " reason_code, reason, status, origin)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'denied', ?, ?, 'denied', ?)",
                 (
                     _now(),
                     _now(),
@@ -90,6 +96,7 @@ class AuditLog:
                     _json(call.request),
                     code,
                     reason,
+                    call.origin,
                 ),
             )
             return int(cur.lastrowid or 0)
@@ -109,8 +116,8 @@ class AuditLog:
             cur = conn.execute(
                 "INSERT INTO tool_audit (created_at, agent_id, agent_version,"
                 " invocation_id, tool, level, request, decision, status,"
-                " previous, previous_note)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, 'allowed', 'pending', ?, ?)",
+                " previous, previous_note, origin)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, 'allowed', 'pending', ?, ?, ?)",
                 (
                     _now(),
                     call.agent_id,
@@ -121,6 +128,7 @@ class AuditLog:
                     _json(call.request),
                     None if previous is None else _json(previous),
                     previous_note,
+                    call.origin,
                 ),
             )
             return int(cur.lastrowid or 0)
@@ -181,4 +189,5 @@ def _entry(row: sqlite3.Row) -> AuditEntry:
         context_id=row["context_id"],
         previous=None if row["previous"] is None else json.loads(row["previous"]),
         previous_note=row["previous_note"],
+        origin=row["origin"],
     )

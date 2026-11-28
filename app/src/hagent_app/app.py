@@ -182,6 +182,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         repos=repos,
         envs=envs,
         outputs=outputs,
+        tools=tools,
     )
     knowledge = KnowledgeComponent(
         http.events, providers=providers, registry=tools.registry_handle

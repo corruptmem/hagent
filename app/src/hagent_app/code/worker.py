@@ -39,6 +39,15 @@ The next invocation then starts a new worker. The limit names:
 - ``file_size``, ``memory_limit``, ``processes``: the worker died, and its
   exit status or error text names the limit.
 - ``frame_size``, ``frame_invalid``, ``protocol``: the channel.
+
+**Calls** (TASK-66.5). The client library sends one ``call`` frame at a
+time and waits for its ``call_result``. The frame reader puts a call of the
+active invocation in its slot. ``Worker.invoke`` runs the call handler of
+the invocation in the task of the invocation, so the guard and the
+invocation ID of the router apply to the call. A call frame between
+invocations gets the error ``no_invocation`` and never reaches the handler.
+A second call frame before the reply of the first one is a ``protocol``
+stop: the library never sends one.
 - ``worker_exit``: the worker died for another reason.
 - ``cancelled``, ``stopped``, ``idle``, ``replaced``: the app stopped it.
 """
@@ -53,7 +62,7 @@ import resource
 import secrets
 import signal
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -61,12 +70,14 @@ from typing import Any, Literal
 
 from hagent_app.code.bootstrap import BOOTSTRAP_CODE, FILE_NAME
 from hagent_app.code.channel import (
+    CallFrame,
     ErrorFrame,
     FrameError,
     ImportErrorFrame,
     ReadyFrame,
     ResultFrame,
     WorkerFrame,
+    call_result,
     encode,
     read_frame,
 )
@@ -116,6 +127,10 @@ FSIZE_HELPER_PROCESSES = 1
 _HELPER_SECONDS = 2.0
 
 type StopReason = str
+# The handler of the calls of one invocation: the call frame to the JSON
+# form of a tool result (``ToolResult.to_data``).
+type CallHandler = Callable[[CallFrame], Awaitable[dict[str, Any]]]
+NO_INVOCATION = "no_invocation"
 
 
 class WorkerStartError(RuntimeError):
@@ -221,10 +236,20 @@ class _Active:
     out: _Capture
     err: _Capture
     future: asyncio.Future[ResultFrame | ErrorFrame | None]
+    # The call that waits for the invocation task, and its signal.
+    call: CallFrame | None = None
+    call_ready: asyncio.Event = field(default_factory=asyncio.Event)
+    # True from the call frame until the app wrote its reply.
+    in_call: bool = False
 
 
 def _now() -> str:
     return datetime.now(UTC).isoformat()
+
+
+def _no_invocation() -> dict[str, Any]:
+    message = "no invocation runs: a call must come from a running invocation"
+    return {"ok": False, "error": {"code": NO_INVOCATION, "message": message}}
 
 
 def cpu_ns(pid: int) -> int | None:
@@ -519,11 +544,18 @@ class Worker:
 
     # ------------------------------------------------------------ invoke
 
-    async def invoke(self, invocation_id: str, data: dict[str, Any]) -> InvokeOutcome:
+    async def invoke(
+        self,
+        invocation_id: str,
+        data: dict[str, Any],
+        calls: CallHandler | None = None,
+    ) -> InvokeOutcome:
         """Run one invocation and wait for its frame, at most the wall time.
 
-        A limit stops the worker; the outcome then has no frame and names the
-        limit. A cancel stops the worker too, and the cancel goes on.
+        ``calls`` handles each call frame of the invocation, in this task.
+        Without it, each call gets ``no_invocation``. A limit stops the
+        worker; the outcome then has no frame and names the limit. A cancel
+        stops the worker too, and the cancel goes on.
         """
         if not self.alive or self._active is not None or self._write is None:
             msg = "the worker is not ready for an invocation"
@@ -549,7 +581,7 @@ class Worker:
             self._write.write(frame_bytes)
             try:
                 async with asyncio.timeout(cfg.wall_seconds):
-                    frame = await asyncio.shield(active.future)
+                    frame = await self._serve(active, calls)
             except TimeoutError:
                 await self.stop("timeout")
                 frame = None
@@ -580,6 +612,49 @@ class Worker:
             started_at=active.started_at,
             ended_at=_now(),
         )
+
+    async def _serve(
+        self, active: _Active, calls: CallHandler | None
+    ) -> ResultFrame | ErrorFrame | None:
+        """Wait for the frame of the invocation, and run each call on the way.
+
+        The call runs in this task. When the worker stops during a call, the
+        call is cancelled: the executor records the end of its audit row.
+        """
+        while True:
+            signal_task = asyncio.ensure_future(active.call_ready.wait())
+            waiters: set[asyncio.Future[Any]] = {active.future, signal_task}
+            try:
+                await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                signal_task.cancel()
+            if active.future.done():
+                return active.future.result()
+            active.call_ready.clear()
+            call, active.call = active.call, None
+            if call is None:
+                continue
+            if calls is None:
+                reply = _no_invocation()
+            else:
+                handler = asyncio.ensure_future(calls(call))
+                both: set[asyncio.Future[Any]] = {active.future, handler}
+                try:
+                    await asyncio.wait(both, return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    if not handler.done():
+                        handler.cancel()
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await handler
+                if not handler.done() or handler.cancelled():
+                    return active.future.result()
+                reply = handler.result()
+            self._reply(call.seq, reply)
+            active.in_call = False
+
+    def _reply(self, seq: int, reply: dict[str, Any]) -> None:
+        if self._write is not None and self.alive:
+            self._write.write(call_result(seq, reply))
 
     async def _wait_output(self, frame: ResultFrame | ErrorFrame) -> None:
         """Wait until the app read the output that the frame counts."""
@@ -665,6 +740,11 @@ class Worker:
                 self._ready.set_result(frame)
                 continue
             active = self._active
+            if isinstance(frame, CallFrame):
+                if not self._on_call(frame, active):
+                    self._stop_soon("protocol")
+                    return
+                continue
             if (
                 isinstance(frame, ResultFrame | ErrorFrame)
                 and active is not None
@@ -675,6 +755,20 @@ class Worker:
                 continue
             self._stop_soon("protocol")
             return
+
+    def _on_call(self, frame: CallFrame, active: _Active | None) -> bool:
+        """Take one call frame. Return False on a protocol error."""
+        if active is None or active.future.done():
+            # No invocation runs: the call never reaches a handler. The
+            # library checks this first, so only a raw frame gets here.
+            self._reply(frame.seq, _no_invocation())
+            return True
+        if active.in_call:
+            return False
+        active.in_call = True
+        active.call = frame
+        active.call_ready.set()
+        return True
 
     async def _on_eof(self) -> None:
         """The worker closed the channel: it died."""

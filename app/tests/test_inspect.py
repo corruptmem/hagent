@@ -34,6 +34,7 @@ from hagent_app.providers.prices import TokenUsage
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.router.models import InvocationResult
 from hagent_app.tools import ToolContext, ToolsComponent
+from hagent_app.tools.audit import AuditCall
 from hagent_app.turns.models import TurnResult
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
@@ -732,6 +733,32 @@ async def test_changes_view_lists_only_calls_that_change_ha(
     assert [e["tool"] for e in body["entries"]] == [
         "manage.list_agents",
         "ha.call_service",
+    ]
+
+
+async def test_changes_view_leaves_out_the_reads_of_code(
+    env: Env, api: TestClient[Any, Any]
+) -> None:
+    """Task-66.5: the audit log records each call from code, also a read.
+    A read, also on the read path of ha.call_service, is not a change."""
+    agent = await env.h.agent()
+    reads = [("ha.get_state", "read"), ("ha.call_service", "read")]
+    for tool, level in reads:
+        call = AuditCall(agent.id, agent.version, "inv-c", tool, level, {}, "code")
+        await env.h.audit.finish(await env.h.audit.begin(call), "ok")
+    change = AuditCall(
+        agent.id, agent.version, "inv-c", "ha.call_service", "control", {}, "code"
+    )
+    await env.h.audit.finish(await env.h.audit.begin(change), "ok")
+    _, body = await _get(api, "/api/inspect/audit")
+    assert [(e["tool"], e["level"], e["origin"]) for e in body["entries"]] == [
+        ("ha.call_service", "control", "code"),
+        ("ha.call_service", "read", "code"),
+        ("ha.get_state", "read", "code"),
+    ]
+    _, body = await _get(api, "/api/inspect/audit?view=changes")
+    assert [(e["tool"], e["level"]) for e in body["entries"]] == [
+        ("ha.call_service", "control")
     ]
 
 

@@ -10,9 +10,11 @@ against ``MAX_FRAME`` before it reads the body. Each frame must validate as
 one of the frame models. A frame that breaks a rule raises ``FrameError``,
 and the worker stops.
 
-TASK-66.5 adds the ``call`` and ``call_result`` messages of the client
-library. This version knows ``invoke`` (app to worker) and ``ready``,
-``import_error``, ``result`` and ``error`` (worker to app).
+The messages are ``invoke`` and ``call_result`` (app to worker), and
+``ready``, ``import_error``, ``call``, ``result`` and ``error`` (worker to
+app). A ``call`` is one tool call of the client library (TASK-66.5). It holds
+a sequence number, the tool name and the arguments, and nothing else: the
+agent ID and the invocation ID come from the channel, never from the frame.
 """
 
 from __future__ import annotations
@@ -83,8 +85,21 @@ class ErrorFrame(_Failure):
     id: str = Field(max_length=100)
 
 
+class CallFrame(_Frame):
+    """One tool call of the client library.
+
+    The frame has no agent ID and no invocation ID. A frame with such a
+    field is not valid (``extra="forbid"``).
+    """
+
+    type: Literal["call"]
+    seq: int = Field(ge=0, le=2**53)
+    tool: str = Field(min_length=1, max_length=100)
+    args: dict[str, JsonValue] = Field(default_factory=dict)
+
+
 type WorkerFrame = Annotated[
-    ReadyFrame | ImportErrorFrame | ResultFrame | ErrorFrame,
+    ReadyFrame | ImportErrorFrame | CallFrame | ResultFrame | ErrorFrame,
     Field(discriminator="type"),
 ]
 _FRAMES: TypeAdapter[WorkerFrame] = TypeAdapter(WorkerFrame)
@@ -97,6 +112,21 @@ def encode(message: dict[str, Any]) -> bytes:
         msg = f"the frame has {len(data)} bytes; the limit is {MAX_FRAME}"
         raise FrameError("frame_size", msg)
     return _HEADER.pack(len(data)) + data
+
+
+def call_result(seq: int, reply: dict[str, Any]) -> bytes:
+    """The ``call_result`` frame of one call.
+
+    ``reply`` is the JSON form of a tool result (``ToolResult.to_data``). A
+    reply above the frame limit becomes the error ``result_too_large``, so
+    the worker always gets an answer that it can read.
+    """
+    try:
+        return encode({"type": "call_result", "seq": seq, **reply})
+    except FrameError:
+        message = f"the result of the call is larger than {MAX_FRAME} bytes"
+        error = {"code": "result_too_large", "message": message}
+        return encode({"type": "call_result", "seq": seq, "ok": False, "error": error})
 
 
 async def read_frame(reader: asyncio.StreamReader) -> WorkerFrame | None:

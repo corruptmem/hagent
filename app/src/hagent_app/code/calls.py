@@ -1,0 +1,115 @@
+"""The calls of the client library (design-code-first 10.2 and 10.3).
+
+The code of a code agent calls tools through the client library ``hagent``.
+Each call is a ``call`` frame on the channel of the worker. ``CodeCalls``
+handles the calls of one invocation:
+
+- **Identity.** The agent snapshot, the invocation ID and the source come
+  from the runtime, which took them from the router. The frame holds only a
+  sequence number, the tool name and the arguments.
+- **Path.** Each call goes through the tool executor of ``for_code``: the
+  scope check of the tool, the approval check and the audit log. The
+  executor knows only the tools of ``CODE_TOOL_NAMES``. The context has the
+  origin ``code``: a call that needs approval fails with
+  ``approval_required`` and never reaches the approval queue, and the audit
+  log records each call with the invocation ID.
+- **Limits.** One invocation makes at most ``worker.tool_calls`` calls
+  (``tool_call_limit``), and at most ``worker.model_calls`` of them are
+  ``llm.ask`` or ``llm.decide`` (``model_call_limit``). The audit log
+  records each refused call. The guard of the invocation applies to each
+  model call as well: the model allowlist, the price limits, the
+  ``max_model_calls`` guardrail and the daily budget (``guardrails/`` and
+  the meter).
+- **Mode.** This version runs live invocations only. A test or shadow
+  invocation (TASK-66.7) sets ``dry_run``.
+
+The handler runs in the task of the invocation (``Worker.invoke``), so the
+guard and ``current_invocation`` of the router apply to each call.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from hagent_app.agents.models import Agent
+    from hagent_app.code.channel import CallFrame
+    from hagent_app.tools.base import ToolContext, ToolResult
+    from hagent_app.tools.executor import ToolExecutor
+
+# The origin of each call from code (``ToolContext.origin``), the same value
+# as ``tools.executor.CODE_ORIGIN``. The tools package imports the code
+# runtime, so this module imports the tools in its functions only.
+CODE_ORIGIN = "code"
+
+# The tools that count toward ``worker.model_calls``.
+MODEL_TOOLS = frozenset({"llm.ask", "llm.decide"})
+TOOL_CALL_LIMIT = "tool_call_limit"
+MODEL_CALL_LIMIT = "model_call_limit"
+UNAVAILABLE = "unavailable"
+
+
+@dataclass(slots=True)
+class CodeCalls:
+    """The call handler of one invocation (``Worker.invoke``).
+
+    ``executor`` is the executor of ``ToolExecutor.for_code``, or ``None``
+    when the tools component does not run: each call then fails with
+    ``unavailable``.
+    """
+
+    executor: ToolExecutor | None
+    agent: Agent
+    invocation_id: str
+    source: str | None
+    dry_run: bool = False
+    tool_calls: int = 0
+    model_calls: int = 0
+
+    @property
+    def context(self) -> ToolContext:
+        """The tool context of each call: never from the frame."""
+        from hagent_app.tools.base import ToolContext  # noqa: PLC0415 - cycle
+
+        return ToolContext(
+            self.agent,
+            invocation_id=self.invocation_id,
+            dry_run=self.dry_run,
+            source=self.source,
+            origin=CODE_ORIGIN,
+        )
+
+    async def __call__(self, frame: CallFrame) -> dict[str, Any]:
+        """Run one call. Return the JSON form of the tool result."""
+        result = await self.run(frame.tool, frame.args)
+        return result.to_data()
+
+    async def run(self, tool: str, args: dict[str, Any]) -> ToolResult:
+        """Run one call of ``tool`` with ``args``."""
+        from hagent_app.tools.base import ToolResult  # noqa: PLC0415 - cycle
+
+        executor = self.executor
+        if executor is None:
+            return ToolResult(
+                False, error_code=UNAVAILABLE, error="the tools do not run yet"
+            )
+        ctx = self.context
+        worker = self.agent.definition.worker
+        if self.tool_calls >= worker.tool_calls:
+            message = (
+                f"this invocation made {self.tool_calls} calls; the core allows "
+                f"{worker.tool_calls} (worker.tool_calls)"
+            )
+            return await executor.refuse(ctx, tool, args, TOOL_CALL_LIMIT, message)
+        self.tool_calls += 1
+        if tool in MODEL_TOOLS:
+            if self.model_calls >= worker.model_calls:
+                message = (
+                    f"this invocation made {self.model_calls} LLM and decision "
+                    f"calls; the core allows {worker.model_calls} "
+                    "(worker.model_calls)"
+                )
+                return await executor.refuse(ctx, tool, args, MODEL_CALL_LIMIT, message)
+            self.model_calls += 1
+        return await executor.execute(ctx, tool, args)

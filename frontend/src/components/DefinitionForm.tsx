@@ -77,7 +77,9 @@ type WorkerPath =
   | "worker.idle_minutes"
   | "worker.life_hours"
   | "worker.life_invocations"
-  | "worker.output_kb";
+  | "worker.output_kb"
+  | "worker.tool_calls"
+  | "worker.model_calls";
 /** The bounds of each worker limit of a code agent (docs/api.md). */
 const WORKER_LIMITS: readonly { path: WorkerPath; min: number; max: number }[] =
   [
@@ -87,6 +89,8 @@ const WORKER_LIMITS: readonly { path: WorkerPath; min: number; max: number }[] =
     { path: "worker.life_hours", min: 1, max: 168 },
     { path: "worker.life_invocations", min: 1, max: 1000000 },
     { path: "worker.output_kb", min: 1, max: 1024 },
+    { path: "worker.tool_calls", min: 1, max: 10000 },
+    { path: "worker.model_calls", min: 0, max: 200 },
   ];
 /** The bounds of each recursion limit of the guardrails (docs/api.md). */
 const LIMITS: readonly { path: LimitPath; min: number; max: number }[] = [
