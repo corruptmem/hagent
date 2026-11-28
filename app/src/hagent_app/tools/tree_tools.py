@@ -47,6 +47,7 @@ from pydantic import ConfigDict
 from pydantic_ai.exceptions import ModelRetry
 
 from hagent_app.code.repo_workspace import protected_part
+from hagent_app.code.test_runs import TestRunError
 from hagent_app.code.tree_workspace import ROOT, check_file, tree_path
 from hagent_app.tools.base import (
     Args,
@@ -156,6 +157,10 @@ class _HarnessTool(Tool):
         except ModelRetry as err:
             call.retry = err
             raise StoreError(RETRY, err.message) from err
+        except TestRunError as err:
+            # A command that could not start: the stable code reaches the
+            # model and the audit row.
+            raise StoreError(err.code, err.message) from err
         return {"done": True}
 
 

@@ -308,6 +308,9 @@ class TestRunner:
                 "sandbox_run_limit",
                 f"this turn has used its {limits.runs_per_turn} sandbox runs",
             )
+        # Count at once, with no await after the check: the calls of one
+        # model response run at the same time.
+        sandbox.count_run(invocation_id)
         if timeout is not None:
             wall = max(1, min(limits.wall_seconds, math.ceil(timeout)))
             limits = dataclasses.replace(limits, wall_seconds=wall)
@@ -324,7 +327,6 @@ class TestRunner:
             copy.bytes = found.bytes
             copy.refused = found.refused
 
-        sandbox.count_run(invocation_id)
         data = await sandbox.run_scratch(
             agent.id,
             limits,

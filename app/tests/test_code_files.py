@@ -20,6 +20,8 @@ it) never reaches the other tree.
 
 from __future__ import annotations
 
+import asyncio
+import dataclasses
 import hashlib
 import json
 import os
@@ -50,6 +52,7 @@ from hagent_app.code.repo_tools import (
 )
 from hagent_app.code.repo_workspace import RepoCommands, RepoFiles, RepoWorkspace
 from hagent_app.code.test_runs import (
+    TestRunError,
     TestRunner,
     TestRunParts,
     copy_tree_for_test,
@@ -59,7 +62,7 @@ from hagent_app.code.tree_workspace import PROVIDER, ROOT
 from hagent_app.repos.render import PROTECTED_PATHS
 from hagent_app.repos.service import RepoService
 from hagent_app.sandbox import service as sandbox_service
-from hagent_app.sandbox.launcher import RunResult
+from hagent_app.sandbox.launcher import RunResult, Runtime
 from hagent_app.sandbox.service import (
     EffectiveLimits,
     Sandbox,
@@ -807,8 +810,6 @@ async def test_a_test_run_uses_an_outer_uid_of_its_own(
         await repos.sync(agent.id)
         uids = SandboxUids(h.db)
         worker_uid = await uids.uid_for(agent.id)
-        from hagent_app.sandbox.launcher import Runtime  # noqa: PLC0415
-
         sandbox = Sandbox(uids, tmp_path / "data", Runtime(drop_user=True))
         sandbox._status = SimpleNamespace(available=True, reason=None)  # type: ignore[assignment]
         build = tmp_path / "build"
@@ -828,6 +829,78 @@ async def test_a_test_run_uses_an_outer_uid_of_its_own(
         assert seen == [test_uid]
         assert test_uid != worker_uid
         assert sandbox.runs_in("turn-1") == 1
+
+
+async def test_parallel_commands_keep_the_run_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AC5 (budget): the calls of one model response run at the same time.
+    With runs_per_turn 1, two parallel commands make one launch."""
+    if shutil.which("git") is None:
+        pytest.skip("needs git")
+    launches: list[int] = []
+
+    async def launch(*_args: Any, **kwargs: Any) -> RunResult:
+        launches.append(kwargs["outer_uid"])
+        return RunResult(0, b"ok", b"", 2, 0, 0.01)
+
+    monkeypatch.setattr(sandbox_service, "run", launch)
+    async with harness(tmp_path) as h:
+        h.agents._code_agents = lambda: True
+        repos = RepoService(h.db, tmp_path / "agents")
+        agent = await h.agent(kind="code")
+        await repos.sync(agent.id)
+        sandbox = Sandbox(None, tmp_path / "data", Runtime(drop_user=False))
+        sandbox._status = SimpleNamespace(available=True, reason=None)  # type: ignore[assignment]
+        build = tmp_path / "build"
+        build.mkdir()
+        runner = TestRunner(
+            TestRunParts(
+                sandbox=lambda: sandbox,
+                repos=lambda: repos,
+                build=lambda _a: build,
+                limits_for=lambda d: dataclasses.replace(
+                    effective_limits(d, {}), runs_per_turn=1
+                ),
+                quota=lambda _d: (1024 * 1024, 1000),
+            )
+        )
+        results = await asyncio.gather(
+            runner.run(agent, "true", invocation_id="turn-1"),
+            runner.run(agent, "true", invocation_id="turn-1"),
+            return_exceptions=True,
+        )
+        errors = [r for r in results if isinstance(r, TestRunError)]
+        assert len(launches) == 1
+        assert [e.code for e in errors] == ["sandbox_run_limit"]
+
+
+@dataclass
+class FailingTests(FakeTests):
+    """A test runner whose commands cannot start."""
+
+    async def command(
+        self,
+        agent: Agent,
+        command: str,
+        *,
+        invocation_id: str | None,
+        timeout: float | None = None,  # noqa: ASYNC109 - the runner protocol
+        env: Any = None,
+    ) -> CommandResult:
+        raise TestRunError(
+            "environment_missing", "the Python environment is not built yet"
+        )
+
+
+async def test_a_command_that_cannot_start_shows_its_code(rig: Rig) -> None:
+    agent = await rig.agent()
+    failing = FailingTests()
+    rig.runner.parts.files = FileToolParts(tests=lambda: failing)  # type: ignore[arg-type, return-value]
+    await rig.turn(agent, ("run_command", {"command": "python -m pytest"}))
+    assert "environment_missing" in rig.returns()[0]
+    [entry] = await _entries(rig, agent, "shell.run_command")
+    assert entry.status == "error"
 
 
 # ------------------------------------------------------------ real sandbox
