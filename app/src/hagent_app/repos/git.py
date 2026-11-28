@@ -67,8 +67,27 @@ ALLOWED_COMMANDS = frozenset(
         "for-each-ref",
         "cat-file",
         "diff",
+        "show",
+        "ls-tree",
     }
 )
+# The options that no command may hold before ``--`` (TASK-66.2 review N6).
+# Each one makes git write a file, read a file outside the repository, or
+# start a program: ``--output`` writes a file as root, ``--no-index`` diffs
+# two host paths, ``-O`` and ``--orderfile`` read a file, ``--ext-diff`` and
+# ``--textconv`` start a driver, ``--exec-path`` moves the git programs.
+REFUSED_OPTIONS = (
+    "--output",
+    "--no-index",
+    "--orderfile",
+    "--ext-diff",
+    "--textconv",
+    "--exec-path",
+    "--upload-pack",
+    "--receive-pack",
+)
+# Short options that read a file (``-O<file>``).
+REFUSED_SHORT = ("-O",)
 # The subcommands that make, change or switch a branch. The runner names
 # them in its refusal.
 BRANCH_COMMANDS = frozenset(
@@ -160,6 +179,28 @@ class BranchRefusedError(GitError):
 
     def __init__(self, message: str) -> None:
         super().__init__(message, "branch_refused")
+
+
+def refused_option(args: Sequence[str]) -> str | None:
+    """The first refused option of ``args`` before ``--``, or ``None``.
+
+    An option matches with its value too (``--output=x``) and as a prefix
+    that git accepts (``--out``). The pathspecs after ``--`` are not
+    options.
+    """
+    for arg in args:
+        if arg == "--":
+            return None
+        if arg.startswith("--"):
+            name = arg.split("=", 1)[0]
+            if len(name) > 2 and any(  # noqa: PLR2004 - more than the dashes
+                option.startswith(name) or name.startswith(option)
+                for option in REFUSED_OPTIONS
+            ):
+                return arg
+        elif any(arg.startswith(short) for short in REFUSED_SHORT):
+            return arg
+    return None
 
 
 def _kill(process: asyncio.subprocess.Process) -> None:
@@ -254,6 +295,10 @@ class Git:
             raise BranchRefusedError(msg)
         if sub not in ALLOWED_COMMANDS:
             msg = f"git {sub} is not allowed"
+            raise GitError(msg, "git_refused")
+        refused = refused_option(args[1:])
+        if refused is not None:
+            msg = f"git {sub} is refused with the option {refused[:100]!r}"
             raise GitError(msg, "git_refused")
         if sub == "commit" and any(
             a in {"--amend", "-C", "-c", "--reuse-message", "--reedit-message"}
@@ -412,7 +457,13 @@ class Git:
         return head
 
     async def commit_files(
-        self, author: Identity, message: str, files: Mapping[str, bytes]
+        self,
+        author: Identity,
+        message: str,
+        files: Mapping[str, bytes],
+        *,
+        removed: Sequence[str] = (),
+        reset_index: bool = False,
     ) -> str | None:
         """Commit ``files`` (path to bytes) on top of ``main``.
 
@@ -429,6 +480,11 @@ class Git:
         5. The index of the repository gets the new blobs of these paths.
            Other staged changes stay.
 
+        ``removed`` names paths that the commit removes. With
+        ``reset_index``, step 5 makes the whole index of the repository name
+        the tree of the new commit (``git.commit`` of the agent: the app
+        never stages a change, so the index has no other content to keep).
+
         Return the new commit SHA, or ``None`` when ``main`` already holds
         these bytes. A failure of step 5 does not fail the commit, because
         ``main`` already holds it. The method logs the failure, and
@@ -439,6 +495,36 @@ class Git:
         if old is None:
             msg = "main has no commit"
             raise GitError(msg)
+        tree, cacheinfo = await self._tree_with(files, removed)
+        if tree == (await self.text("rev-parse", BRANCH_REF + "^{tree}")).strip():
+            return None
+        new = await self._internal(
+            "commit-tree", tree, "-p", old, "-m", message, author=author
+        )
+        await self._internal("update-ref", "-m", message, BRANCH_REF, new, old)
+        try:
+            if reset_index:
+                await self._internal("read-tree", BRANCH_REF)
+            elif cacheinfo:
+                await self._internal("update-index", "--add", *cacheinfo)
+        except GitError as err:
+            _LOG.warning(
+                "main holds the commit %s, but the index update failed: %s",
+                new,
+                err,
+            )
+        return new
+
+    async def _tree_with(
+        self, files: Mapping[str, bytes], removed: Sequence[str] = ()
+    ) -> tuple[str, list[str]]:
+        """The tree of ``main`` with ``files`` (path to bytes) and without
+        ``removed``, and the ``--cacheinfo`` arguments of the files.
+
+        ``hash-object --no-filters`` stores each blob from stdin, and a
+        temporary index in the git directory builds the tree. Git reads no
+        file of the working tree.
+        """
         blobs = {
             path: await self._internal(
                 "hash-object", "-w", "--no-filters", "--stdin", data=data
@@ -450,28 +536,27 @@ class Git:
             for path, sha in blobs.items()
             for arg in ("--cacheinfo", f"100644,{sha},{path}")
         ]
+        removals = [arg for path in removed for arg in ("--force-remove", path)]
         index = self.git_dir / f"index.hagent-{secrets.token_hex(8)}"
         try:
             await self._internal("read-tree", BRANCH_REF, index=index)
-            await self._internal("update-index", "--add", *cacheinfo, index=index)
+            if cacheinfo:
+                await self._internal("update-index", "--add", *cacheinfo, index=index)
+            if removals:
+                await self._internal("update-index", *removals, index=index)
             tree = await self._internal("write-tree", index=index)
         finally:
             index.unlink(missing_ok=True)
-        if tree == (await self.text("rev-parse", BRANCH_REF + "^{tree}")).strip():
-            return None
-        new = await self._internal(
-            "commit-tree", tree, "-p", old, "-m", message, author=author
-        )
-        await self._internal("update-ref", "-m", message, BRANCH_REF, new, old)
-        try:
-            await self._internal("update-index", "--add", *cacheinfo)
-        except GitError as err:
-            _LOG.warning(
-                "main holds the commit %s, but the index update failed: %s",
-                new,
-                err,
-            )
-        return new
+        return tree, cacheinfo
+
+    async def tree_with(
+        self, files: Mapping[str, bytes], removed: Sequence[str] = ()
+    ) -> str:
+        """The object ID of the tree of ``main`` with ``files`` and without
+        ``removed``. No commit and no ref changes (``git.diff`` of the
+        working tree)."""
+        tree, _ = await self._tree_with(files, removed)
+        return tree
 
     async def code_identity(self, paths: Sequence[str] = CODE_PATHS) -> str:
         """The identity of the code in the tree: one git object ID for each

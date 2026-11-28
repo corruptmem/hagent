@@ -73,8 +73,13 @@ merged wake reasons. The runner runs one Pydantic AI agent run:
   command runs in a new sandbox process in test mode on a copy of the tree
   (``code/test_runs.py``). Without it, the workspace stays read-only.
 
-The git tools and the other hagent tools of section 11.4 come in
-TASK-66.8.4. They plug in through ``ConversationParts.extras``.
+- **hagent tools of section 11.4.** ``git.*``, ``logs.*``, ``code.reload``,
+  ``code.test_invoke`` and ``python.run`` (``tools/conversation_tools.py``)
+  are executor tools of their own executor (``with_tools``). The runner gives
+  them the services of the turn (``TurnServices``) for each call, and each
+  call counts as a tool call of the turn. ``code.test_invoke`` and
+  ``python.run`` run on a one-off worker (``ConversationParts.oneoff``,
+  ``code/oneoff.py``).
 """
 
 from __future__ import annotations
@@ -84,7 +89,7 @@ import json
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
@@ -141,6 +146,7 @@ from hagent_app.guardrails.runtime import clear_context, start_invocation
 from hagent_app.providers.errors import ProviderError
 from hagent_app.providers.meter import current_invocation, current_purpose
 from hagent_app.tools.base import ToolContext, ToolResult
+from hagent_app.tools.conversation_tools import SERVICES, TURN_TOOLS, TurnServices
 from hagent_app.tools.executor import CODE_TOOL_NAMES
 from hagent_app.tools.tree_tools import TREE_TOOLS
 from hagent_app.turns.entries import update_entry
@@ -154,6 +160,7 @@ if TYPE_CHECKING:
 
     from hagent_app.agents.definition import AgentDefinition
     from hagent_app.agents.models import Agent
+    from hagent_app.code.oneoff import OneOffRunner
     from hagent_app.code.runtime import CodeRuntime
     from hagent_app.code.test_runs import TestRunner
     from hagent_app.code.wakes import Wake
@@ -267,7 +274,22 @@ and a most count of files and folders: a write past them fails.
 copy of the working tree, for example `python -m pytest -q`, `python` or \
 `rg`. It has no network and no channel to the app, so a call of the client \
 library fails with `no_channel`. The file changes of a command stay in the \
-copy.\
+copy.
+- `git__status`, `git__diff`, `git__log` and `git__show` read the \
+repository. `git__commit` commits the working tree (or some paths) with \
+your message; each commit is a reload point. A commit fails when a \
+protected file changed, or when it holds a symlink, a hard link, a file \
+that is not regular or a file above 4 MiB. `git__restore` writes files \
+from a commit into the working tree.
+- `logs__invocations`, `logs__read` and `logs__errors` show the \
+invocations of your code, their output and tool calls, and the error \
+fingerprints.
+- `code__test_invoke` runs your entry function once in test mode, on a \
+synthetic or a recorded invocation: each write is a dry run, LLM calls do \
+not run, and the result lists the would-be writes. `code__reload` makes a \
+reload point now. `python__run` runs a short snippet with the client \
+library; by default its writes are only recorded (shadow), and `live: \
+true` makes them real.\
 """
 
 COMMIT_REMINDER = (
@@ -666,6 +688,9 @@ class ConversationParts:
     - ``files``: the parts of the file and shell tools. With it, the turn
       edits the tree and runs commands (TASK-66.8.3). Without it, and
       without ``workspace``, the tree is read-only.
+    - ``oneoff``: the runner of the one-off workers of ``code.test_invoke``
+      and ``python.run``, or ``None``: these tools then fail with
+      ``unavailable``.
     """
 
     db: Database
@@ -680,6 +705,7 @@ class ConversationParts:
         default_factory=list
     )
     files: FileToolParts | None = None
+    oneoff: Callable[[], OneOffRunner | None] = lambda: None
     now: Callable[[], datetime] = lambda: datetime.now(UTC)
 
 
@@ -932,11 +958,16 @@ class ConversationRunner:
         ]
         for extra in self.parts.extras:
             capabilities.extend(extra(agent))
+        turn_tools = (
+            []
+            if repos is None
+            else self._turn_tools(agent, tools=tools, rid=rid, repos=repos)
+        )
         return ModelAgent(
             model,
             name="code",
             instructions=[PREAMBLE, operator_text(agent)],
-            tools=tools.model_tools(),
+            tools=tools.model_tools() + turn_tools,
             output_type=str,
             retries={"tools": 1, "output": 1},
             capabilities=capabilities,
@@ -999,6 +1030,73 @@ class ConversationRunner:
             wall = runner.parts.limits_for(agent.definition).wall_seconds
             capabilities.append(shell(gate, float(wall)))
         return workspace, capabilities
+
+    def _turn_tools(
+        self,
+        agent: Agent,
+        *,
+        tools: ConversationTools,
+        rid: str,
+        repos: RepoService,
+    ) -> list[ModelTool[None]]:
+        """The hagent tools of section 11.4 (``tools/conversation_tools.py``),
+        each through the tool executor with the services of the turn."""
+        executor = tools.executor.with_tools(TURN_TOOLS)
+        files = self.parts.files
+        owner_of = files.owner if files is not None else None
+
+        async def owner() -> int | None:
+            return None if owner_of is None else await owner_of(agent.id)
+
+        quota = (
+            None
+            if files is None or files.quota is None
+            else files.quota(agent.definition)
+        )
+        services = TurnServices(
+            agent_id=agent.id,
+            turn_id=rid,
+            db=self.parts.db,
+            repos=repos,
+            executor=tools.executor,
+            owner=owner,
+            runtime=self.parts.runtime,
+            oneoff=self.parts.oneoff(),
+            quota=quota,
+            shadow_now=self._shadow_check(agent.id),
+            time_zone=self._time_zone,
+        )
+
+        def model_tool(
+            name: str, description: str, parameters: Mapping[str, Any]
+        ) -> ModelTool[None]:
+            async def call(**arguments: Any) -> str:
+                token = SERVICES.set(services)
+                try:
+                    result = await tools.run_on(executor, name, arguments)
+                finally:
+                    SERVICES.reset(token)
+                return json.dumps(result.to_data(), ensure_ascii=False, default=str)
+
+            return ModelTool.from_schema(
+                call,
+                name=model_tool_name(name),
+                description=description,
+                json_schema=dict(parameters),
+                takes_ctx=False,
+            )
+
+        return [
+            model_tool(s.name, s.description, s.parameters)
+            for s in executor.tools_for(agent.definition)
+        ]
+
+    def _time_zone(self) -> tzinfo:
+        """The HA time zone of the code runtime, else UTC."""
+        parts = getattr(self.parts.runtime(), "parts", None)
+        zone = getattr(parts, "time_zone", None)
+        found = zone() if callable(zone) else None
+        return found if isinstance(found, tzinfo) else UTC
 
     # ---------------------------------------------------------- history
 

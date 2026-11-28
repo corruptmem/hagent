@@ -95,7 +95,8 @@ TOPIC = "code_wakes"
 # Only these reloads start fix attempts. A reload at the end of the worker
 # life, at app start, after a core change or after an environment change
 # does not.
-TURN_RELOADS = frozenset({"code_reload", "turn_end"})
+# ``commit``: a commit of ``git.commit`` during a turn (TASK-66.8.4).
+TURN_RELOADS = frozenset({"code_reload", "commit", "turn_end"})
 # The most failed or interrupted turns in a row that put their request
 # decisions and chat messages back into the pending wake.
 MAX_REQUEUES = 3

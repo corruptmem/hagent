@@ -27,6 +27,16 @@ Terms:
 A tree that holds the approved content is never a change of the agent. So
 a crash between the write and the commit records no false event.
 
+**Written content** (TASK-66.2 review N2): before the sync writes a
+protected file, it records the SHA-256 of the bytes in ``WRITTEN_FILE`` in
+the git directory. The git directory belongs to the app, so the code of the
+agent cannot change the record. A tree file that holds the written content
+is no change of the agent either. Sequence: the sync writes v2, the app
+crashes before the commit, the operator saves v3, the app starts. The tree
+holds v2, the commit v1 and the approved content v3. Without the record,
+the sync records ``protected_file_restored``. With it, the sync writes v3
+and records nothing.
+
 The app never reads a setting from the tree. The tree holds renderings
 only. The database holds the definition.
 """
@@ -70,6 +80,9 @@ GIT_DIR = "git"
 # is refused, and the app writes the approved content back.
 READ_LIMIT = 4 * 1024 * 1024
 RESTORED = "protected_file_restored"
+# The record of the content that the sync last wrote for each protected
+# file: path to SHA-256, JSON. It is in the git directory (app-owned).
+WRITTEN_FILE = "hagent-written.json"
 
 # The outer UID of an agent (``SandboxUids.uid_for``), or None: the files
 # then keep the UID of the app (tests and development).
@@ -119,6 +132,30 @@ def _now() -> str:
 
 def _env_of(approved: dict[str, bytes]) -> EnvFiles:
     return EnvFiles(approved[PYPROJECT], approved[LOCK])
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def read_written(git_dir: Path) -> dict[str, str]:
+    """The SHA-256 of the content that the sync last wrote for each path."""
+    try:
+        data = json.loads((git_dir / WRITTEN_FILE).read_text(encoding="utf-8"))
+    except OSError, ValueError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {str(k): str(v) for k, v in data.items() if isinstance(v, str)}
+
+
+def store_written(git_dir: Path, written: dict[str, str]) -> None:
+    """Store the record of written content atomically (mode 0600)."""
+    target = git_dir / WRITTEN_FILE
+    temp = git_dir / f"{WRITTEN_FILE}.tmp"
+    temp.write_text(json.dumps(written, sort_keys=True), encoding="utf-8")
+    temp.chmod(0o600)
+    temp.replace(target)
 
 
 def _mkdir_app(path: Path) -> None:
@@ -241,19 +278,30 @@ class RepoService:
     ) -> tuple[tuple[Restored, ...], str | None]:
         restored: list[Restored] = []
         changed: list[str] = []
+        written = await asyncio.to_thread(read_written, paths.git_dir)
         for path, approved in approved_files.items():
             committed = await git.blob(path)
             current = await asyncio.to_thread(read_file, paths.tree, path, READ_LIMIT)
             if current != approved:
+                ours = written.get(path)
                 if isinstance(current, Refusal):
                     data = current.data
-                    if data is not None and data not in {approved, committed}:
+                    if (
+                        data is not None
+                        and data not in {approved, committed}
+                        and _sha256(data) != ours
+                    ):
                         # The bytes changed too: say that first.
                         restored.append(Restored(path, "changed", (current.reason,)))
                     else:
                         restored.append(Restored(path, current.reason))
-                elif current != committed:
+                elif current != committed and _sha256(current) != ours:
                     restored.append(Restored(path, "changed"))
+                # Record the content before the write: a crash after the
+                # write then finds the record (note N2).
+                if written.get(path) != _sha256(approved):
+                    written[path] = _sha256(approved)
+                    await asyncio.to_thread(store_written, paths.git_dir, written)
                 await asyncio.to_thread(write_file, paths.tree, path, approved, owner)
             if committed != approved:
                 changed.append(path)

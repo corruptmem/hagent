@@ -85,7 +85,7 @@ from hagent_app.tools.sandbox_tools import SANDBOX_TOOLS
 from hagent_app.tools.scope import ScopeDeniedError
 from hagent_app.tools.skill_tools import SKILL_TOOLS
 from hagent_app.tools.store_tools import STORE_TOOLS
-from hagent_app.tools.stores import StoreError
+from hagent_app.tools.stores import ShadowRecorder, StoreError
 from hagent_app.tools.sub_agent_tools import SUB_AGENT_TOOLS
 from hagent_app.tools.workspace_tools import WORKSPACE_TOOLS
 
@@ -278,6 +278,18 @@ class ToolExecutor:
         return ToolExecutor(
             self._env, self._audit, approval=self._approval, tools=tools
         )
+
+    def with_shadow(self, recorder: ShadowRecorder) -> ToolExecutor:
+        """A copy of this executor whose shadow calls go to ``recorder``. The
+        one-off runs of the conversation use it (``python.run``,
+        ``code.test_invoke``): their would-be writes go back to the
+        conversation, not into ``code_shadow_writes``. The tools, the audit
+        log and the approval gate stay the same."""
+        copy = ToolExecutor(
+            replace(self._env, shadow=recorder), self._audit, approval=self._approval
+        )
+        copy._tools = self._tools
+        return copy
 
     def for_code(self) -> ToolExecutor:
         """A copy of this executor for the calls from code.

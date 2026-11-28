@@ -194,6 +194,22 @@ def _last_event(
     return None if row is None else (row[0], json.loads(row[1]))
 
 
+def entry_of(
+    run_tree: RunTree, last: Declarations | None
+) -> tuple[str, InvocationForm]:
+    """The entry function and the invocation form of a one-off run
+    (``code/oneoff.py``): the form check of ``agent.toml`` in the run tree,
+    else the last valid version, else the defaults. It records nothing and
+    applies nothing, so a test run never changes the declarations."""
+    data = _read(run_tree)
+    parsed = data if isinstance(data, Invalid) else parse(data)
+    if not isinstance(parsed, Invalid):
+        return parsed.entry, parsed.invocation
+    if last is not None:
+        return last.entry, last.invocation
+    return DEFAULT_ENTRY, "dict"
+
+
 def _read(run_tree: RunTree) -> bytes | Invalid:
     """The bytes of ``agent.toml`` in the run tree, or why there are none."""
     for name, reason in run_tree.refused:

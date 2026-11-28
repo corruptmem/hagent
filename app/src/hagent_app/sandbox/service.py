@@ -1014,6 +1014,21 @@ class Sandbox:
                 # Shielded: a cancelled run still removes its folder.
                 await asyncio.shield(self._remove_scratch(folder))
 
+    async def uid_of(self, key: str) -> int:
+        """The outer UID of the ``sandbox_uids`` key ``key`` (as root), else
+        ``UID_BASE``. The one-off workers of code agents use the key
+        ``<agent ID>/test`` (design-code-first 9.5)."""
+        if not self.runtime.as_root:
+            return UID_BASE
+        if self._uids is None:
+            msg = "the sandbox user IDs are not available"
+            raise SandboxUnavailableError(msg)
+        return await self._uids.uid_for(key)
+
+    async def remove_scratch(self, folder: Path) -> None:
+        """Remove a scratch folder below ``scratch_root`` that a caller made."""
+        await self._remove_scratch(folder)
+
     async def _remove_scratch(self, folder: Path) -> None:
         """Remove the folder of a scratch run. Try twice.
 

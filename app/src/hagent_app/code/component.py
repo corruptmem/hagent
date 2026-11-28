@@ -340,8 +340,38 @@ class CodeComponent:
                 runtime=lambda: self._runtime,
                 cost=self.cost,
                 files=self._file_tools(ctx),
+                oneoff=self._oneoff(ctx),
             )
         )
+
+    def _oneoff(self, ctx: AppContext) -> Any:
+        """The runner of the one-off workers of ``code.test_invoke`` and
+        ``python.run`` (design-code-first 9.5 and 11.4)."""
+        from hagent_app.code.oneoff import OneOffParts, OneOffRunner  # noqa: PLC0415
+
+        runtime = self._runtime
+        if runtime is None:
+            return lambda: None
+        parts = runtime.parts
+        handle = self._sandbox
+
+        def sandbox() -> Any:
+            return handle.sandbox if handle is not None else None
+
+        runner = OneOffRunner(
+            OneOffParts(
+                db=ctx.db,
+                sandbox=sandbox,
+                repos=parts.repos,
+                build=parts.build,
+                settings_limits=parts.settings_limits,
+                quota=parts.quota,
+                specs=parts.specs,
+                min_free_disk_bytes=parts.min_free_disk_bytes,
+                interpreter=parts.interpreter,
+            )
+        )
+        return lambda: runner
 
     def _file_tools(self, ctx: AppContext) -> Any:
         """The parts of the file and shell tools of the turns: the outer UID

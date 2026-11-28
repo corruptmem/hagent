@@ -194,6 +194,12 @@ class WorkerConfig:
     # The argument of the entry function: ``dict`` or ``typed`` (agent.toml).
     invocation: str = "dict"
     start_seconds: float = START_SECONDS
+    # A one-off worker of ``code.test_invoke`` or ``python.run``
+    # (``code/oneoff.py``): it runs one invocation, with the priority of a
+    # one-off run (nice 19 and SCHED_IDLE, design-code-first 9.2). It keeps
+    # the worker seccomp rule (no child process), so the process CPU clock
+    # still counts all its CPU time.
+    one_off: bool = False
 
 
 @dataclass(slots=True)
@@ -431,7 +437,7 @@ class Worker:
             code_name=FILE_NAME,
             seccomp_fd=seccomp_fd,
             ro_binds=((cfg.run_tree.code, CODE_MOUNT), (cfg.build, ENV_MOUNT)),
-            priority="worker",
+            priority="idle" if cfg.one_off else "worker",
             workspace_mount=REPO_MOUNT,
             file_binds=tuple(binds),
             extra_env=WORKER_ENV,
