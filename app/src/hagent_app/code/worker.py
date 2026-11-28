@@ -23,7 +23,9 @@ Terms:
   disk space and the CPU time. Every fifth tick (0.5 s) it walks the working
   tree for the quota, and lowers RLIMIT_FSIZE of the worker to the lower of
   the file size limit and the free quota (``_set_fsize``: as root the limit
-  only falls).
+  only falls). As root a helper process sets the limit. The helper runs
+  in its own task, at most one at a time, so a slow helper never delays a
+  tick of the guard.
 
 A limit stops the worker: the app kills the process group of the chain.
 The next invocation then starts a new worker. The limit names:
@@ -315,6 +317,8 @@ class Worker:
         # argv sets the first value.
         self._fsize_hard: int | None = min(FILE_LIMIT, max(config.quota_bytes, 0))
         self._fsize_warned = False
+        # The task of the RLIMIT_FSIZE helper (as root). At most one runs.
+        self._fsize_task: asyncio.Task[None] | None = None
         # True after the ``ready`` frame.
         self._is_ready = False
 
@@ -618,6 +622,8 @@ class Worker:
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(asyncio.shield(proc.wait()), _EXIT_WAIT_SECONDS)
         current = asyncio.current_task()
+        if self._fsize_task is not None and not self._fsize_task.done():
+            self._fsize_task.cancel()
         for task in self._tasks:
             if task is not current and not task.done():
                 task.cancel()
@@ -758,7 +764,7 @@ class Worker:
             if total > cfg.quota_bytes:
                 self._stop_soon("workspace_quota")
                 return
-            await self._set_fsize(min(FILE_LIMIT, cfg.quota_bytes - total))
+            self._set_fsize(min(FILE_LIMIT, cfg.quota_bytes - total))
 
     def _find_pid(self) -> int | None:
         """Find the host PID of the worker process and set ``pid``.
@@ -776,7 +782,7 @@ class Worker:
         self.pid = pid
         return pid
 
-    async def _set_fsize(self, value: int) -> None:
+    def _set_fsize(self, value: int) -> None:
         """Set RLIMIT_FSIZE of the worker to ``value`` (soft and hard).
 
         The app has no CAP_SYS_RESOURCE (Docker drops it), so as root its own
@@ -787,18 +793,25 @@ class Worker:
         the quota frees, it stays down until the next worker start
         (review-66.4). The quota walk and the disk guard still apply.
 
+        The helper runs in its own task (``_lower_fsize``), and the guard
+        does not wait for it. At most one helper runs at a time. While one
+        runs, a new value is dropped: the next quota walk sends the value
+        again, or a lower one (re-review-66.4 S1).
+
         Without root (development only) the app and the worker share the
         UID: the app lowers both limits, and only the soft limit can rise.
         """
         pid = self.pid
         value = max(value, 0)
-        if pid is None or value == self._fsize:
+        if pid is None or value == self._fsize or not self.alive:
             return
         if self.runtime.as_root and self._fsize_hard is not None:
             if value >= self._fsize_hard:
                 return
-            if await self._helper_fsize(pid, value):
-                self._fsize = self._fsize_hard = value
+            if self._fsize_task is None or self._fsize_task.done():
+                self._fsize_task = asyncio.get_running_loop().create_task(
+                    self._lower_fsize(pid, value)
+                )
             return
         try:
             resource.prlimit(pid, resource.RLIMIT_FSIZE, (value, value))
@@ -812,6 +825,11 @@ class Worker:
         except ProcessLookupError, OSError:
             return
         self._fsize = value
+
+    async def _lower_fsize(self, pid: int, value: int) -> None:
+        """The task of one helper: lower the limit and record the value."""
+        if await self._helper_fsize(pid, value):
+            self._fsize = self._fsize_hard = value
 
     async def _helper_fsize(self, pid: int, value: int) -> bool:
         """Lower RLIMIT_FSIZE of ``pid`` with a helper on the worker UID."""
@@ -839,7 +857,7 @@ class Worker:
             err, ok = str(exc).encode(), False
         else:
             try:
-                # A hung helper must not stall the guard.
+                # A hung helper must not hold the one helper slot.
                 async with asyncio.timeout(_HELPER_SECONDS):
                     _, err = await proc.communicate()
             except TimeoutError:
@@ -847,6 +865,11 @@ class Worker:
                     proc.kill()
                 await proc.wait()
                 err, ok = b"the helper did not end in time", False
+            except asyncio.CancelledError:
+                # The worker stops: the helper must not outlive it.
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+                raise
             else:
                 ok = proc.returncode == 0
         if not ok and not self._fsize_warned:

@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 15:52'
+updated_date: '2026-11-28 16:10'
 labels:
   - code-first
 dependencies:
@@ -141,4 +141,8 @@ Wider change than the term 'limit' suggests: each stop before ready now sets Wor
 For the lead (helper and RLIMIT_NPROC): the helper (setpriv, then prlimit) runs as the outer UID of the worker, so while it lives it holds one of the processes + 2 slots of RLIMIT_NPROC. A worker at its thread cap can then see a short-lived failed thread start each time the file size limit falls (at most once per quota walk, 0.5 s, and only while the worker writes). Options: one more slot for workers (processes + 3; AC12 states + 2, so that needs a decision), or accept it as a known transient. The helper could also run less often if the new limit is rounded down to whole MiB. No change made.
 
 Lead decisions applied: (1) workers get RLIMIT_NPROC = processes + 3 (2 for bwrap, 1 for the RLIMIT_FSIZE helper; Worker.argv passes processes + FSIZE_HELPER_PROCESSES). One-off runs keep processes + 2. AC12 restated; the argv test checks --nproc=35 for a worker and --nproc=10 for a one-off run; the root test checks 35. design-code-first 9.4, api.md and the worker.processes help text updated. (2) The file size limit only falls until the next worker start: AC15 restated, and design-code-first 9.4 and api.md say so. mise run check (TMPDIR=/dev/shm/hagent-66-4c) passed: 2730 passed, 8 skipped; integration 51 + 10; frontend 397. Root run of test_code_runtime in the image: 38 passed, 1 skipped.
+
+Re-review S1 (a slow helper stopped the guard for up to 2 s): fixed. _set_fsize no longer awaits the helper. As root it starts the helper in its own task (_fsize_task), at most one at a time. While one runs, a new value is dropped; the next quota walk sends it again or a lower one. A stop cancels the task, and the cancel kills the helper process. The helper keeps its 2 s limit. New test test_a_slow_fsize_helper_does_not_delay_the_disk_guard: a fake setpriv and a fake prlimit (sleeps 30 s) on chain_path, drop_user=True, a sleep process as the worker, free_disk patched. The guard starts one helper only across three quota walks, stops the worker for disk_space in under 1 s after the disk falls, and the helper process ends with the worker. design-code-first 9.4 says that at most one helper runs and that the guard does not wait for it. mise run check (TMPDIR=/dev/shm/hagent-66-4d) passed: 2731 passed, 8 skipped; integration 51 + 10; frontend 397.
+
+Release checklist, item 7 (re-review N6; extends item 4): the worker runs under the child profile hagent//bwrap, but the helper runs prlimit under the main profile hagent. For prlimit(2) on a task with another label, AppArmor checks CAP_SYS_RESOURCE in the policy of the caller. The main profile has 'capability,', so the call should pass, but nobody tested it under the profile. On the real HA system, write files in a code agent and check that the app log has no 'cannot lower the file size limit' warning. If the warning shows, the limit stays at the start value (the whole quota, at most the file size limit) for the life of the worker; the quota walk and the disk guard still apply.
 <!-- SECTION:NOTES:END -->

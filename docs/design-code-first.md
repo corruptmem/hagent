@@ -721,7 +721,8 @@ A long-lived worker changes these parts of the current sandbox:
   processes. An allocation between two polls can then pass the limit.
 - **Process limit.** RLIMIT_NPROC then counts the threads of the worker,
   plus 2 for bwrap and 1 for the helper that lowers RLIMIT_FSIZE (it runs
-  as the outer UID of the worker). Libraries size their thread pools
+  as the outer UID of the worker). At most one helper runs at a time.
+  The guard does not wait for it. Libraries size their thread pools
   from the CPU count. On 6 CPUs, a worker with polars used 25 threads without the
   variables of section 10.2, and 13 threads with them. With the current
   default of 8, polars hangs on 6 CPUs. The default for a worker is 32.

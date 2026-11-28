@@ -10,6 +10,7 @@ sets no process limit and no UID change: the argv tests prove those parts.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import errno
 import json
 import os
@@ -24,6 +25,7 @@ import pytest
 from hagent_app.agents.models import Agent
 from hagent_app.app import AppContext
 from hagent_app.code import records
+from hagent_app.code import worker as worker_module
 from hagent_app.code.contract import (
     MAX_ATTENTION_CHARS,
     ReturnedValue,
@@ -372,6 +374,77 @@ def handle(inv):
     # About 3 MiB of the 8 MiB quota are free. The tree itself uses a bit.
     await wait_until(lambda: fsize() < 3 * MIB + 1, 5.0)
     assert fsize() > 2 * MIB
+
+
+def _gone(pid: int) -> bool:
+    """True if ``pid`` ended (no process or a zombie)."""
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+    except FileNotFoundError:
+        return True
+    return state == "Z"
+
+
+async def test_a_slow_fsize_helper_does_not_delay_the_disk_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Re-review-66.4 S1: the guard does not wait for the RLIMIT_FSIZE helper.
+
+    The root path runs a helper (``setpriv`` and ``prlimit`` on
+    ``chain_path``). Here a fake ``prlimit`` sleeps. The disk guard must
+    still stop the worker within a few ticks, only one helper may run, and
+    the helper must not outlive the worker.
+    """
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "helper-calls"
+    (bin_dir / "setpriv").write_text(
+        '#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"\n'
+    )
+    (bin_dir / "prlimit").write_text(
+        f'#!/bin/sh\necho "$$ $*" >> {calls}\nexec sleep 30\n'
+    )
+    for name in ("setpriv", "prlimit"):
+        (bin_dir / name).chmod(0o755)
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    # Some use, so that the free quota is below the start limit.
+    (tree / "one.bin").write_bytes(b"x" * 4096)
+    config = dataclasses.replace(
+        _worker_config(tmp_path), tree=tree, quota_bytes=8 * MIB
+    )
+    runtime = Runtime(
+        rootfs=tmp_path, drop_user=True, chain_path=f"{bin_dir}:/usr/bin:/bin"
+    )
+    worker = Worker(runtime, config)
+    low = [False]
+    monkeypatch.setattr(
+        worker_module, "free_disk", lambda _path: 0 if low[0] else 1 << 50
+    )
+    # A plain process in its own group stands in for the worker.
+    proc = await asyncio.create_subprocess_exec("sleep", "60", start_new_session=True)
+    worker._proc = proc
+    worker.pid = proc.pid
+    worker._tasks.append(asyncio.create_task(worker._guard()))
+    try:
+        await wait_until(calls.exists, 5.0)
+        helper = worker._fsize_task
+        assert helper is not None
+        assert not helper.done()
+        # More quota walks while the helper sleeps start no second helper.
+        await asyncio.sleep(1.2)
+        low[0] = True
+        start = time.monotonic()
+        await asyncio.wait_for(worker.wait_gone(), 5)
+        assert worker.stop_reason == "disk_space"
+        # The guard ticks every 0.1 s. The helper would block for 2 s.
+        assert time.monotonic() - start < 1.0
+        lines = calls.read_text().splitlines()
+        assert len(lines) == 1, lines
+        await wait_until(helper.done, 2.0)
+        await wait_until(lambda: _gone(int(lines[0].split()[0])), 2.0)
+    finally:
+        await worker.stop("stopped")
 
 
 # ------------------------------------------------------------ results
