@@ -696,8 +696,9 @@ the agent environments names this path and pins the hash of the wheel.
   `guardrail` or `budget`).
 - The audit log records each call from code, also a read, with the origin
   `code` and the invocation ID.
-- A result of more than 4 MiB fails with `result_too_large`. Outside the
-  worker, each call fails with `no_channel`.
+- A result of more than 4 MiB fails with `result_too_large`. A failure
+  inside the app fails with `call_failed`; the invocation goes on.
+  Outside the worker, each call fails with `no_channel`.
 - `hagent.Result` is the result type, and `hagent.files.write_atomic`
   writes a file atomically.
 

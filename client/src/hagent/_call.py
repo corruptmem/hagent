@@ -20,8 +20,9 @@ class ToolError(Exception):
 
     Codes include ``no_invocation``, ``approval_required``,
     ``tool_call_limit``, ``model_call_limit``, ``invalid_arguments``,
-    ``unknown_tool``, ``tool_off``, the scope codes of the tool, and
-    ``no_channel`` outside the worker of a code agent.
+    ``unknown_tool``, ``tool_off``, ``result_too_large``, ``call_failed``
+    (a failure in the app), the scope codes of the tool, and ``no_channel``
+    outside the worker of a code agent.
     """
 
     def __init__(self, code: str, message: str) -> None:

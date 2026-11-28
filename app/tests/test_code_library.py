@@ -322,3 +322,39 @@ def test_update_lock_writes_the_hash_of_the_wheel(tmp_path: Path) -> None:
     assert wheel.update_lock(lock)
     assert lock.read_text() == text
     assert not wheel.update_lock(lock)
+
+
+class _BrokenExecutor:
+    """An executor whose calls fail inside the app."""
+
+    def for_code(self) -> _BrokenExecutor:
+        return self
+
+    async def execute(self, *_args: Any) -> Any:
+        msg = "database locked"
+        raise RuntimeError(msg)
+
+
+async def test_a_failure_in_the_app_reaches_python_as_call_failed(
+    tmp_path: Path,
+) -> None:
+    rig = await make_rig(tmp_path, client=True, executor=_BrokenExecutor)
+    try:
+        agent = await rig.add_agent(tools={"peer": True})
+        rig.handler(
+            agent,
+            code("""
+from hagent import ToolError, peer
+def handle(inv):
+    try:
+        peer.list()
+    except ToolError as err:
+        return {"log": err.code}
+"""),
+        )
+        outcome = await rig.invoke(agent, "inv-broken")
+        assert outcome.ok, outcome.record
+        assert outcome.record.log == "call_failed"
+        assert rig.runtime.worker(agent.id) is not None
+    finally:
+        await rig.close()

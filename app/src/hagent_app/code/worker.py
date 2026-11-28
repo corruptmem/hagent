@@ -648,9 +648,24 @@ class Worker:
                             await handler
                 if not handler.done() or handler.cancelled():
                     return active.future.result()
-                reply = handler.result()
+                reply = self._handler_reply(handler)
             self._reply(call.seq, reply)
             active.in_call = False
+
+    def _handler_reply(self, handler: asyncio.Future[dict[str, Any]]) -> dict[str, Any]:
+        """The reply of a finished call handler. A failure of the app side
+        becomes the error ``call_failed``; the invocation goes on."""
+        error = handler.exception()
+        if error is None:
+            return handler.result()
+        _LOG.error(
+            "code agent %s: worker %s: a call failed in the app",
+            self.config.agent_id,
+            self.id,
+            exc_info=error,
+        )
+        message = "the call failed in the app"
+        return {"ok": False, "error": {"code": "call_failed", "message": message}}
 
     def _reply(self, seq: int, reply: dict[str, Any]) -> None:
         if self._write is not None and self.alive:
