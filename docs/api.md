@@ -597,6 +597,9 @@ function is `def` or `async def`.
   needs the client library in the environment; without it the import of
   the worker fails. Without the line, the function gets the JSON object,
   and `hagent.parse_invocation(invocation)` gives the typed value.
+  `hagent.Invocation` is a union, not a model: code that calls
+  `Invocation.model_validate(...)` (the TASK-66.5 text) fails. Call
+  `hagent.parse_invocation(...)`, or set `invocation = "typed"`.
 - For a declared schedule, `data.schedule.id` is its ID in `agent.toml`
   and `data.schedule.item_id` the ID of the scheduler item. For a declared
   subscription, `data.subscription.id` and `data.subscription.item_id`
@@ -717,12 +720,15 @@ exclude = ["workspace/raw/**"]
 - **Form.** Unknown keys fail. An `id` is 1 to 64 characters of `a-z`,
   `0-9` and `_`, and starts with a letter. Each `id` is unique within
   `subscriptions` and within `schedules`. `entities` holds exact entity
-  IDs: a pattern such as `sensor.room_*` fails. A schedule sets exactly
+  IDs: a pattern such as `sensor.room_*` fails, and each ID occurs once.
+  `kind = "event"` with `event_type = "state_changed"` fails: use
+  `kind = "state"` with `entities`. A schedule sets exactly
   one of `cron` (5 fields, local time zone) and `every_seconds` (1 to
   31622400). An output has the fields of the `self.create` output spec
   without `key`. `[tools].llm_hidden` and `[index].exclude` hold at most
-  200 entries each. The file has at most 64 KiB, is UTF-8, and holds no
-  NaN, no infinite number and no TOML date or time.
+  200 entries each. The file has at most 64 KiB, is UTF-8, nests arrays
+  and tables at most 32 levels deep, and holds no NaN, no infinite number
+  and no TOML date or time.
 - **Core.** The declarations stay inside the core of the agent. A
   subscription passes the scope check of `self.create` (the read scope;
   another event type only at the `admin` level; never `call_service`).
@@ -740,14 +746,20 @@ exclude = ["workspace/raw/**"]
   changes, then creates each subscription, schedule and managed output
   that differs from the file. A start with no change writes nothing. The
   file owns each subscription, schedule and output of a code agent: an
-  item that the file does not declare goes. The app stores the file as the
+  item that the file does not declare goes. `self.create` refuses the
+  kinds `subscription`, `schedule` and `output` for a code agent with
+  `declared_in_agent_toml`. The app stores the file as the
   **last valid version**. `[wake]`, `llm_hidden` and `exclude` are stored
   only; the conversation and the index use them in later versions.
 - **Invalid file.** A file that fails a check, a missing file and a file
   that the copy refused change nothing. The worker starts with the entry
   function of the last valid version (else `agent:handle` and the dict
   form). If the import fails, the old worker and the old declarations
-  stay.
+  stay. An unexpected error of the check counts as an invalid file with
+  the message "the app cannot check the file (internal error)".
+- **Waiting check.** When the HA registry or states are not ready, the app
+  applies nothing and records no event. The worker starts with the entry
+  function of the last valid version, or of the file for a new agent.
 - **Interval schedules.** The `interval` schedule type (`every_seconds`)
   exists only for `agent.toml`. `self.create` refuses it with
   `invalid_spec`.
@@ -757,7 +769,7 @@ The repository events of `agent.toml`, with the path `agent.toml`:
 | Kind | `detail` |
 |---|---|
 | `agent_toml_applied` | `sha256` of the file, `changes` (one line for each change, for example `- schedule added: tick (every 300 s)`), `commit` and `dirty` of the run tree. |
-| `agent_toml_invalid` | `fingerprint` (`agent_toml:invalid`), `sha256` (`null` for a missing or refused file), `errors` (each with `loc` and `msg`, at most 20), `kept_sha256` (the last valid version, or `null`), `commit`, `dirty`. The app records it once for each file and messages. A message never holds the content of a refused file. |
+| `agent_toml_invalid` | `fingerprint` (`agent_toml:invalid`), `sha256` (`null` for a missing or refused file), `errors` (each with `loc`, at most 200 characters, and `msg`, at most 300; at most 20 messages and 4000 characters in total), `kept_sha256` (the last valid version, or `null`), `commit`, `dirty`. The app records it once for each file and messages. A message never holds the content of a refused file. |
 | `agent_toml_apply_failed` | `sha256`, `changes` before the failure, `error`, `commit`. A store refused a change after the check. The next start tries again. |
 | `library_shadowed` | `paths` and `message`. The run tree holds `src/hagent/` or `src/hagent.*`: it shadows the client library in the worker. Recorded once for each set of paths. |
 
@@ -1823,7 +1835,7 @@ refuses the current value, the value becomes `null`.
 | Tool | Arguments | Result |
 |---|---|---|
 | `self.list` | `kind: "output"` | Each output: `id`, `agent_id`, `key`, `name`, `platform`, `spec`, `value`, `value_at`, `last_confirmed`, `unique_id`, `created_at`, `updated_at`. |
-| `self.create` | `kind: "output"`, `spec` | The output. Errors: `invalid_spec`, `sub_agent` (a sub-agent has no HA entities), `parallel_agent` (concurrency `parallel`), `limit_reached` (`guardrails.max_outputs`), `not_allowed` (the outputs allowlist, `guardrails.output_keys` and `guardrails.output_platforms`), `key_in_use`, `outputs_too_large` (see below). |
+| `self.create` | `kind: "output"`, `spec` | The output. Errors: `invalid_spec`, `sub_agent` (a sub-agent has no HA entities), `parallel_agent` (concurrency `parallel`), `limit_reached` (`guardrails.max_outputs`), `not_allowed` (the outputs allowlist, `guardrails.output_keys` and `guardrails.output_platforms`), `declared_in_agent_toml` (a code agent declares its outputs, subscriptions and schedules in `agent.toml`), `key_in_use`, `outputs_too_large` (see below). |
 | `self.update` | `kind: "output"`, `item_id`, `spec` | The output. An unchanged spec changes nothing and sends no snapshot. Errors: `not_owner`, `invalid_spec`, `fixed_field`, `outputs_too_large`. |
 | `self.delete` | `kind: "output"`, `item_id` | `{"deleted": "<item ID>"}`. HA removes the entity. Error: `not_owner`. |
 | `self.set_enabled` | `kind: "output"` | Always `not_supported`: an output has no on and off state. |

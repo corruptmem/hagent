@@ -88,6 +88,12 @@ class OutputSet(Tool):
         "confirm it; a confirmation does not count against the limit of 120 "
         "changed values in 60 s. Create outputs with self.create (kind output)."
     )
+    code_description = (
+        description.removesuffix(
+            "Create outputs with self.create (kind output)."
+        ).rstrip()
+        + " Declare outputs in [outputs] of agent.toml."
+    )
     args_model = OutputSetArgs
     changes_ha = True
     writes = True

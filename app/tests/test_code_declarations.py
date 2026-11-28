@@ -21,6 +21,7 @@ from typing import Any
 import pytest
 from apscheduler.triggers.interval import IntervalTrigger
 from hagent_app.agents import Agent
+from hagent_app.code import records
 from hagent_app.code.agent_toml import Declarations
 from hagent_app.code.declarations import (
     APPLIED,
@@ -29,6 +30,7 @@ from hagent_app.code.declarations import (
     DeclarationSync,
     Plan,
 )
+from hagent_app.code.library import render
 from hagent_app.code.runtree import RunTree
 from hagent_app.outputs import OutputsComponent
 from hagent_app.scheduler import store as sched_store
@@ -502,9 +504,9 @@ async def b(s: Sync, tmp_path: Path) -> AsyncIterator[Both]:
         await rig.close()
 
 
-async def _code_agent(b: Both) -> Agent:
+async def _code_agent(b: Both, name: str = "Coder") -> Agent:
     return await b.rig.add_agent(
-        tools={"ha": SCOPE}, scheduling={"debounce_seconds": 0}
+        name=name, tools={"ha": SCOPE}, scheduling={"debounce_seconds": 0}
     )
 
 
@@ -604,6 +606,148 @@ async def test_a_tree_that_shadows_the_client_library_gets_a_warning(b: Both) ->
     # The next reload with the same tree records no second event.
     assert await b.rig.runtime.reload(agent.id, "test") == "reloaded"
     assert len(await b.s.events(agent, SHADOWED)) == 1
+
+
+DEEP_DATA = (
+    "[[schedules]]\nid = 'tick'\ncron = '0 4 * * *'\ndata = "
+    + "{a = " * 1000
+    + "1"
+    + "}" * 1000
+    + "\n"
+)
+
+
+async def test_a_deep_file_on_reload_is_invalid_and_keeps_the_last_valid_entry(
+    b: Both,
+) -> None:
+    agent = await _code_agent(b)
+    b.rig.handler(agent, "def handle(inv):\n    return {'log': 'one'}\n")
+    b.rig.write(agent, "agent.toml", 'entry = "agent:handle"\n')
+    assert (await b.rig.invoke(agent, "a")).record.log == "one"
+    b.rig.write(agent, "agent.toml", 'entry = "agent:other"\n' + DEEP_DATA)
+    assert await b.rig.runtime.reload(agent.id, "test") == "reloaded"
+    assert (await b.rig.invoke(agent, "b")).record.log == "one"
+    found = await b.s.events(agent, INVALID)
+    assert [e["detail"]["errors"][0]["msg"] for e in found] == [
+        "the file nests arrays or tables deeper than 32 levels"
+    ]
+
+
+async def test_an_unexpected_error_of_the_check_gives_a_generic_message(
+    b: Both, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = await _code_agent(b)
+    b.rig.handler(agent, "def handle(inv):\n    return {'log': 'one'}\n")
+    b.rig.write(agent, "agent.toml", 'entry = "agent:handle"\n')
+
+    async def broken(*_: Any) -> Plan:
+        msg = "marker-77d1 inside the check"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(b.s.sync, "prepare", broken)
+    outcome = await b.rig.invoke(agent, "a")
+    assert outcome.record.log == "one"
+    found = await b.s.events(agent, INVALID)
+    assert len(found) == 1
+    text = json.dumps(found[0]["detail"])
+    assert "internal error" in text
+    assert "marker-77d1" not in text
+
+
+def _seed_invocations(agents: list[Agent]) -> Any:
+    def seed(conn: Any) -> None:
+        for n, agent in enumerate(agents):
+            records.insert(
+                conn,
+                records.CodeRecord(
+                    invocation_id=f"old-{n}",
+                    agent_id=agent.id,
+                    kind="event",
+                    mode="live",
+                    started_at=f"2026-11-2{n}T00:00:00+00:00",
+                    ended_at=f"2026-11-2{n}T00:00:01+00:00",
+                    wall_ms=1.0,
+                    status="ok",
+                ),
+            )
+
+    return seed
+
+
+async def test_a_deep_file_of_one_agent_does_not_stop_the_prestart_of_another(
+    b: Both,
+) -> None:
+    first, second = await _code_agent(b, "One"), await _code_agent(b, "Two")
+    for agent in (first, second):
+        b.rig.handler(agent, "def handle(inv):\n    return None\n")
+    # The second agent is the most recent, so its prestart runs first.
+    b.rig.write(second, "agent.toml", DEEP_DATA)
+    b.rig.write(first, "agent.toml", FIRST)
+    await b.s.db.run(_seed_invocations([first, second]))
+    assert await b.rig.runtime.prestart() == 2
+    assert set(b.rig.runtime.live_workers()) == {first.id, second.id}
+    assert ("schedule", "tick") in await b.s.items(first)
+    assert len(await b.s.events(second, INVALID)) == 1
+
+
+async def test_a_failed_reload_of_one_agent_does_not_stop_the_prestart(
+    b: Both, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = await _code_agent(b, "One"), await _code_agent(b, "Two")
+    for agent in (first, second):
+        b.rig.handler(agent, "def handle(inv):\n    return None\n")
+    await b.s.db.run(_seed_invocations([first, second]))
+    real = b.rig.runtime.reload
+
+    async def reload(agent_id: str, *args: Any, **kwargs: Any) -> Any:
+        if agent_id == second.id:
+            msg = "the reload breaks"
+            raise RuntimeError(msg)
+        return await real(agent_id, *args, **kwargs)
+
+    monkeypatch.setattr(b.rig.runtime, "reload", reload)
+    assert await b.rig.runtime.prestart() == 1
+    assert set(b.rig.runtime.live_workers()) == {first.id}
+
+
+async def test_a_waiting_check_of_a_new_agent_uses_the_entry_of_the_file(
+    s: Sync,
+) -> None:
+    agent = await s.agent()
+    waiting = DeclarationSync(
+        s.db,
+        scheduler=lambda: None,
+        outputs=lambda: s.outputs,
+        tool_names=lambda _: None,
+    )
+    tree = s.run_tree('entry = "control.main:run"\ninvocation = "typed"\n')
+    plan = await waiting.prepare(agent, tree)
+    assert plan.waiting
+    assert (plan.entry, plan.invocation) == ("control.main:run", "typed")
+    assert plan.declarations is None
+
+
+@pytest.mark.parametrize("kind", ["schedule", "subscription", "output"])
+async def test_a_code_agent_cannot_create_an_item_that_agent_toml_owns(
+    s: Sync, kind: str
+) -> None:
+    agent = await s.agent(tools__self=True)
+    specs = {
+        "schedule": {"type": "cron", "cron": "0 4 * * *"},
+        "subscription": {"entity_ids": ["sensor.lounge_temp"]},
+        "output": {"key": "x", "name": "X", "platform": "sensor"},
+    }
+    result = await s.env.call(agent, "self.create", {"kind": kind, "spec": specs[kind]})
+    assert not result.ok
+    assert result.error_code == "declared_in_agent_toml"
+    assert await s.items(agent) == {}
+    assert await s.output_specs(agent) == {}
+
+
+def test_the_output_text_of_the_client_library_points_to_agent_toml() -> None:
+    text = render()["output.py"]
+    assert "[outputs] of agent.toml" in text
+    assert "self.create" not in text
 
 
 # ------------------------------------------------------------ AC 5: links

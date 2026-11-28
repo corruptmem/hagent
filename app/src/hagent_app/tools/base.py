@@ -270,6 +270,9 @@ class Tool(ABC):
     name: ClassVar[str]
     group: ClassVar[str]
     description: ClassVar[str]
+    # The text of the client library of code agents, when it differs from
+    # ``description`` (design-code-first 6: agent.toml owns some items).
+    code_description: ClassVar[str | None] = None
     args_model: ClassVar[type[Args]]
     # True if the tool changes HA. The executor writes the audit log for it.
     changes_ha: ClassVar[bool] = False

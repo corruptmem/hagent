@@ -181,7 +181,7 @@ def _group(group: str, tools: list[Tool]) -> str:
             lines.append(") -> Any:")
         else:
             lines.append(f"def {function}() -> Any:")
-        lines += _docstring(tool.description)
+        lines += _docstring(tool.code_description or tool.description)
         lines += _return(tool)
     return "\n".join(lines) + "\n"
 

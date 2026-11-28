@@ -573,16 +573,26 @@ class CodeRuntime:
 
     async def _plan(self, agent: Agent, run_tree: RunTree) -> Plan | None:
         """Check ``agent.toml`` of a new run tree, and record its events.
-        ``None`` without a sync."""
+        ``None`` without a sync.
+
+        An unexpected error of the check gives an invalid plan with a
+        generic message: the worker starts with the last valid version, and
+        the error never stops the start.
+        """
         sync = self.parts.declarations()
         if sync is None:
             return None
         try:
             plan = await sync.prepare(agent, run_tree)
+        except Exception:
+            _LOG.exception("code agent %s: the check of agent.toml failed", agent.id)
+            plan = await sync.failed_plan(agent, run_tree)
+        try:
             await sync.record(agent, plan, run_tree)
         except Exception:
-            await asyncio.to_thread(remove, run_tree.folder)
-            raise
+            _LOG.exception(
+                "code agent %s: the events of agent.toml cannot be recorded", agent.id
+            )
         return plan
 
     async def _apply(self, agent: Agent, plan: Plan | None, run_tree: RunTree) -> None:
@@ -865,9 +875,13 @@ class CodeRuntime:
                 or self.parts.build(agent_id) is None
             ):
                 continue
-            if await self.reload(agent_id, "app_start", start_if_idle=True) == (
-                "reloaded"
-            ):
+            # One agent cannot stop the prestart of the others.
+            try:
+                outcome = await self.reload(agent_id, "app_start", start_if_idle=True)
+            except Exception:
+                _LOG.exception("code agent %s: the prestart failed", agent_id)
+                continue
+            if outcome == "reloaded":
                 started += 1
         return started
 

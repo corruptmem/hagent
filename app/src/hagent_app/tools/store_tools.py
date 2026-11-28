@@ -882,6 +882,10 @@ class SelfCreateArgs(Args):
     spec: Spec
 
 
+# The kinds that agent.toml owns for a code agent.
+_DECLARED_KINDS: frozenset[str] = frozenset({"schedule", "subscription", "output"})
+
+
 class SelfCreate(Tool):
     """Create a rule, a schedule or a subscription for the agent."""
 
@@ -915,6 +919,14 @@ class SelfCreate(Tool):
     async def authorize(
         self, ctx: ToolContext, env: ToolEnv, args: SelfCreateArgs
     ) -> Prepared:
+        if ctx.agent.definition.kind == "code" and args.kind in _DECLARED_KINDS:
+            # agent.toml owns these items: the next reload deletes an item
+            # that the file does not declare (design-code-first 6).
+            raise ScopeDeniedError(
+                "declared_in_agent_toml",
+                f"a code agent declares each {args.kind} in agent.toml; "
+                "self.create cannot make one",
+            )
         spec = _require_supported(args.kind)(ctx, env, args.spec)
         await check_spec_skills(ctx, env, args.kind, spec)
         checked = args.model_copy(update={"spec": spec})

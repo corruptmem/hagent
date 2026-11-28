@@ -26,7 +26,7 @@ type Mode = Literal["live", "shadow", "test"]
 
 class _Model(BaseModel):
     # The app can add fields in a later version: they stay readable.
-    model_config = ConfigDict(extra="allow", frozen=True)
+    model_config = ConfigDict(extra="allow")
 
 
 class Commit(_Model):

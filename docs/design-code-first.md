@@ -312,8 +312,12 @@ import changes nothing: the old code and the old declarations stay
 together.
 
 The file owns each subscription, schedule and output of a code agent. The
-scheduler item keeps the ID of the file (`declared_id`), and the
-invocation shows that ID. The app stores the checked file as the last
+first sync deletes each item that has no declared ID. `self.create`
+refuses the kinds `subscription`, `schedule` and `output` for a code
+agent (error `declared_in_agent_toml`), so the conversation cannot make
+an item that the next reload deletes. The text of `hagent.output.set`
+names `[outputs]` of `agent.toml`. The scheduler item keeps the ID of the
+file (`declared_id`), and the invocation shows that ID. The app stores the checked file as the last
 valid version (table `code_declarations`).
 
 The app records each applied change as a line in the form of an update
@@ -323,6 +327,19 @@ entry. The epoch state cannot carry these changes later: it reads the
 items only with the `self` tools on, and a first epoch stores the current
 state as its base without an update entry. So TASK-66.8 must write the
 change lines of `agent_toml_applied` into the history as update entries.
+
+The parser refuses a file that nests arrays or tables deeper than 32
+levels. It counts the levels before the TOML parser reads the text, and
+it checks the parsed value again for dotted keys. An unexpected error of
+the check gives an invalid file with a generic message, and the worker
+starts as for an invalid file. One agent thus cannot stop the start of
+another agent.
+
+When the core check cannot run (the HA registry or states are not ready),
+the app applies nothing and records no event. The worker starts with the
+entry function of the last valid version. A new agent has no last valid
+version: its worker starts with the entry function of the file. The next
+reload point checks the file again.
 
 An invalid file, a missing file and a file that the copy refused change
 nothing. The app keeps the last valid version in force, starts the worker
@@ -563,6 +580,13 @@ directly in the management UI, with the same steps from step 3.
 invocation as a plain JSON object, as in TASK-66.4, so older code keeps
 working; `hagent.parse_invocation` then gives the typed value. A new
 repository opts in (section 5.2).
+
+TASK-66.6 changed `Invocation` from a model to a union. A union has no
+`model_validate`, and `isinstance(value, Invocation)` fails. Code that
+follows the TASK-66.5 text and calls `Invocation.model_validate(...)`
+fails at its first invocation. Such code must call
+`hagent.parse_invocation(invocation)`, or set `invocation = "typed"` in
+`agent.toml` and use the argument directly.
 
 ```python
 from hagent import Invocation, Result

@@ -84,6 +84,8 @@ APPLY_FAILED = "agent_toml_apply_failed"
 SHADOWED = "library_shadowed"
 FINGERPRINT = "agent_toml:invalid"
 # A failed scope read is no verdict on the file: the check waits.
+# The most characters of the messages of one event.
+MAX_ERROR_CHARS = 4000
 _NOT_READY = frozenset({"registry_unavailable", "states_unavailable"})
 
 
@@ -221,6 +223,20 @@ def shadowed_library(run_tree: RunTree) -> tuple[str, ...]:
     return tuple(found)
 
 
+def _capped(messages: tuple[Message, ...]) -> list[dict[str, str]]:
+    """The JSON form of the messages of one event, at most
+    ``MAX_ERROR_CHARS`` characters in total."""
+    errors: list[dict[str, str]] = []
+    size = 0
+    for message in messages[:MAX_MESSAGES]:
+        size += len(message.loc) + len(message.msg)
+        if size > MAX_ERROR_CHARS:
+            errors.append({"loc": FILE_NAME, "msg": "more messages are not shown"})
+            break
+        errors.append(message.to_data())
+    return errors
+
+
 def _describe(kind: str, spec: Mapping[str, Any]) -> str:
     if kind == "subscription":
         entities = ", ".join(spec.get("entity_ids") or ())
@@ -268,6 +284,10 @@ class DeclarationSync:
             return Plan(entry, form, invalid=parsed, shadowed=shadowed)
         checked = await self._check_core(agent, parsed)
         if checked is None:
+            # The form check passed. With no last valid version, the entry
+            # function of the file is the best guess.
+            if last is None:
+                entry, form = parsed.entry, parsed.invocation
             return Plan(entry, form, waiting=True, shadowed=shadowed)
         if checked:
             return Plan(
@@ -275,6 +295,22 @@ class DeclarationSync:
             )
         return Plan(
             parsed.entry, parsed.invocation, declarations=parsed, shadowed=shadowed
+        )
+
+    async def failed_plan(self, agent: Agent, run_tree: RunTree) -> Plan:
+        """The plan after an unexpected error of ``prepare``: the last valid
+        version, and a generic message (no detail of the error)."""
+        try:
+            last = await self.last_valid(agent.id)
+        except Exception:
+            _LOG.debug("code agent %s: no last valid version", agent.id)
+            last = None
+        text = "the app cannot check the file (internal error); see the app log"
+        return Plan(
+            DEFAULT_ENTRY if last is None else last.entry,
+            "dict" if last is None else last.invocation,
+            invalid=Invalid(None, (Message(FILE_NAME, text),)),
+            shadowed=(),
         )
 
     async def _check_core(  # noqa: PLR0912 - one check for each core limit
@@ -387,7 +423,7 @@ class DeclarationSync:
     async def _record_invalid(
         self, agent: Agent, invalid: Invalid, run_tree: RunTree
     ) -> None:
-        errors = [m.to_data() for m in invalid.messages]
+        errors = _capped(invalid.messages)
         last = await self.last_valid(agent.id)
         detail = {
             "fingerprint": FINGERPRINT,

@@ -24,8 +24,12 @@ the parser. The parser also:
   UTF-8;
 - refuses NaN and infinite numbers, and TOML dates and times: they are not
   JSON;
+- refuses a file that nests arrays or tables deeper than ``MAX_DEPTH``
+  levels. The check counts the brackets and braces before ``tomllib`` reads
+  the text, because ``tomllib`` recurses once for each level;
 - builds each message from the location and the error kind, never from the
-  input value (``include_input=False``).
+  input value (``include_input=False``), and clips each location and each
+  message.
 """
 
 from __future__ import annotations
@@ -65,6 +69,9 @@ MAX_FILE_BYTES = 64 * 1024
 # The most messages that one check keeps, and the most characters of each.
 MAX_MESSAGES = 20
 MAX_MESSAGE_CHARS = 300
+MAX_LOC_CHARS = 200
+# The most levels of nested arrays and tables in the file.
+MAX_DEPTH = 32
 DEFAULT_ENTRY = "agent:handle"
 MAX_ITEMS = 1000
 MAX_OUTPUTS = 500
@@ -95,6 +102,14 @@ def _tree_pattern(value: str) -> str:
     return value
 
 
+def _unique(value: list[str]) -> list[str]:
+    twice = sorted({v for v in value if value.count(v) > 1})
+    if twice:
+        msg = f"each entity ID must be unique: {', '.join(twice)}"
+        raise ValueError(msg)
+    return value
+
+
 IndexPattern = Annotated[
     str, StringConstraints(min_length=1, max_length=200), AfterValidator(_tree_pattern)
 ]
@@ -102,10 +117,16 @@ IndexPattern = Annotated[
 
 @dataclass(frozen=True, slots=True)
 class Message:
-    """One validation message. ``loc`` is the path in the file."""
+    """One validation message. ``loc`` is the path in the file. Both parts
+    are clipped: ``loc`` to ``MAX_LOC_CHARS``, ``msg`` to
+    ``MAX_MESSAGE_CHARS``."""
 
     loc: str
     msg: str
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "loc", _clip(self.loc, MAX_LOC_CHARS))
+        object.__setattr__(self, "msg", _clip(self.msg, MAX_MESSAGE_CHARS))
 
     def to_data(self) -> dict[str, str]:
         """The JSON form of an event."""
@@ -127,9 +148,12 @@ class Subscription(_Strict):
 
     id: DeclaredId
     kind: Literal["state", "event"] = "state"
-    entities: Annotated[list[EntityId], Field(min_length=1, max_length=50)] | None = (
-        None
-    )
+    entities: (
+        Annotated[
+            list[EntityId], Field(min_length=1, max_length=50), AfterValidator(_unique)
+        ]
+        | None
+    ) = None
     event_type: str | None = None
     debounce_seconds: Debounce | None = None
     include_own_writes: bool | None = None
@@ -157,6 +181,9 @@ class Subscription(_Strict):
         else:
             if self.event_type is None:
                 msg = "an event subscription needs event_type"
+                raise ValueError(msg)
+            if self.event_type == "state_changed":
+                msg = 'for state_changed use kind = "state" with entities'
                 raise ValueError(msg)
             if self.entities is not None or self.include_own_writes is not None:
                 msg = "an event subscription has no entities and no include_own_writes"
@@ -329,12 +356,8 @@ def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _clip(text: str) -> str:
-    return (
-        text
-        if len(text) <= MAX_MESSAGE_CHARS
-        else text[: MAX_MESSAGE_CHARS - 3] + "..."
-    )
+def _clip(text: str, limit: int = MAX_MESSAGE_CHARS) -> str:
+    return text if len(text) <= limit else text[: limit - 3] + "..."
 
 
 def _loc(parts: tuple[str | int, ...] | list[str | int]) -> str:
@@ -351,6 +374,63 @@ def messages_of(
             include_url=False, include_input=False, include_context=False
         )
     ][:MAX_MESSAGES]
+
+
+def _too_deep(text: str) -> bool:
+    """True when the arrays and tables of ``text`` nest deeper than
+    ``MAX_DEPTH``.
+
+    The count skips strings and comments. It counts each ``[`` and ``{`` as
+    one level and each ``]`` and ``}`` as the end of one level, so a table
+    header such as ``[[schedules]]`` counts as zero. ``tomllib`` recurses
+    only for arrays and inline tables, so a file that passes cannot exhaust
+    the stack of ``tomllib``. Dotted keys nest tables without a bracket:
+    ``_value_too_deep`` checks the parsed value for them.
+    """
+    depth = 0
+    i = 0
+    size = len(text)
+    while i < size:
+        char = text[i]
+        if char == "#":
+            end = text.find("\n", i)
+            i = size if end < 0 else end
+            continue
+        if char in "\"'":
+            quote = text[i : i + 3] if text[i : i + 3] in ('"""', "'''") else char
+            i += len(quote)
+            while i < size and not text.startswith(quote, i):
+                # A basic string can escape its quote; a literal one cannot.
+                i += 2 if quote[0] == '"' and text[i] == "\\" else 1
+            i += len(quote)
+            continue
+        if char in "[{":
+            depth += 1
+            if depth > MAX_DEPTH:
+                return True
+        elif char in "]}":
+            depth = max(depth - 1, 0)
+        i += 1
+    return False
+
+
+def _value_too_deep(value: Any) -> bool:
+    """True when the parsed value nests deeper than ``MAX_DEPTH`` levels.
+    The walk uses a list, not recursion."""
+    stack: list[tuple[Any, int]] = [(value, 0)]
+    while stack:
+        item, depth = stack.pop()
+        children: Any
+        if isinstance(item, dict):
+            children = item.values()
+        elif isinstance(item, list):
+            children = item
+        else:
+            continue
+        if depth >= MAX_DEPTH:
+            return True
+        stack.extend((child, depth + 1) for child in children)
+    return False
 
 
 def _no_float(text: str) -> float:
@@ -375,6 +455,9 @@ def _times(value: Any, path: tuple[str | int, ...]) -> list[Message]:
     return found
 
 
+_DEEP = f"the file nests arrays or tables deeper than {MAX_DEPTH} levels"
+
+
 def parse(data: bytes) -> Declarations | Invalid:  # noqa: PLR0911 - one return for each refusal
     """Check the bytes of ``agent.toml``. Return the declarations or the
     messages."""
@@ -388,6 +471,8 @@ def parse(data: bytes) -> Declarations | Invalid:  # noqa: PLR0911 - one return 
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         return Invalid(digest, (Message(FILE_NAME, "the file is not UTF-8"),))
+    if _too_deep(text):
+        return Invalid(digest, (Message(FILE_NAME, _DEEP),))
     try:
         raw = tomllib.loads(text, parse_float=_no_float)
     except tomllib.TOMLDecodeError as err:
@@ -395,14 +480,21 @@ def parse(data: bytes) -> Declarations | Invalid:  # noqa: PLR0911 - one return 
         return Invalid(digest, (Message(FILE_NAME, _clip(f"{err.msg} ({where})")),))
     except ValueError as err:
         return Invalid(digest, (Message(FILE_NAME, _clip(str(err))),))
-    found = _times(raw, ())
-    if found:
-        return Invalid(digest, tuple(found[:MAX_MESSAGES]))
+    except RecursionError:
+        return Invalid(digest, (Message(FILE_NAME, _DEEP),))
+    if _value_too_deep(raw):
+        return Invalid(digest, (Message(FILE_NAME, _DEEP),))
     try:
-        model = AgentToml.model_validate(raw)
-    except ValidationError as err:
-        return Invalid(digest, tuple(messages_of(err)))
-    return _checked(digest, model)
+        found = _times(raw, ())
+        if found:
+            return Invalid(digest, tuple(found[:MAX_MESSAGES]))
+        try:
+            model = AgentToml.model_validate(raw)
+        except ValidationError as err:
+            return Invalid(digest, tuple(messages_of(err)))
+        return _checked(digest, model)
+    except RecursionError:
+        return Invalid(digest, (Message(FILE_NAME, _DEEP),))
 
 
 def _checked(digest: str, model: AgentToml) -> Declarations | Invalid:

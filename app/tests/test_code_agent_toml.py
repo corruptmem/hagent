@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import pytest
 from hagent_app.code.agent_toml import (
+    MAX_DEPTH,
     MAX_FILE_BYTES,
+    MAX_LOC_CHARS,
+    MAX_MESSAGE_CHARS,
     Declarations,
     Invalid,
     parse,
@@ -214,3 +217,56 @@ def test_a_message_never_holds_the_input_value() -> None:
         found = parse(text.encode())
         assert isinstance(found, Invalid)
         assert all(secret not in m.loc + m.msg for m in found.messages), found
+
+
+DEEP = f"the file nests arrays or tables deeper than {MAX_DEPTH} levels"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "x = " + "[" * 1000 + "]" * 1000,
+        "x = " + "{a = " * 1000 + "1" + "}" * 1000,
+        "[[schedules]]\nid = 'tick'\ncron = '0 4 * * *'\ndata = "
+        + "{a = " * 1000
+        + "1"
+        + "}" * 1000,
+        "[[schedules]]\nid = 'tick'\ncron = '0 4 * * *'\ndata."
+        + ".".join(["a"] * 1000)
+        + " = 1",
+        "[" + ".".join(["a"] * 1000) + "]\nx = 1",
+    ],
+    ids=["array", "inline_table", "schedule_data", "dotted_key", "table_header"],
+)
+def test_a_deep_file_is_refused_with_a_message(text: str) -> None:
+    assert invalid(text) == [("agent.toml", DEEP)]
+
+
+def test_brackets_in_strings_and_comments_do_not_count() -> None:
+    text = (
+        "# " + "[" * 100 + "\n"
+        "[[schedules]]\nid = 'tick'\ncron = '0 4 * * *'\n"
+        'note = "' + "[" * 100 + '\\" ["'
+    )
+    assert valid(text).schedules["tick"]["note"].startswith("[[")
+
+
+def test_a_long_location_and_message_are_clipped() -> None:
+    found = parse(f"[outputs.{'k' * 5000}]\nplatform = 'x'\nname = 'n'".encode())
+    assert isinstance(found, Invalid)
+    assert found.messages
+    for message in found.messages:
+        assert len(message.loc) <= MAX_LOC_CHARS
+        assert len(message.msg) <= MAX_MESSAGE_CHARS
+
+
+def test_a_subscription_names_each_entity_once() -> None:
+    found = invalid("[[subscriptions]]\nid = 'a'\nentities = ['sensor.a', 'sensor.a']")
+    assert any("unique: sensor.a" in msg for _, msg in found), found
+
+
+def test_an_event_subscription_of_state_changed_points_to_kind_state() -> None:
+    found = invalid(
+        "[[subscriptions]]\nid = 'a'\nkind = 'event'\nevent_type = 'state_changed'"
+    )
+    assert any('kind = "state"' in msg for _, msg in found), found
