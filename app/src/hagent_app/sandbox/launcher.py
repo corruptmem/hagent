@@ -528,12 +528,16 @@ async def run(  # noqa: PLR0912, PLR0913, PLR0915 - one linear launch sequence
     stdin: bytes | None = None,
     ro_binds: tuple[tuple[Path, str], ...] = (),
     interpreter: str | None = None,
+    workspace_mount: str = WORKSPACE_MOUNT,
+    extra_env: Mapping[str, str] | None = None,
 ) -> RunResult:
     """Run ``code`` in the sandbox and wait for it, at most the wall time.
 
-    ``ro_binds`` and ``interpreter`` are opt-in: see ``bwrap_argv`` and
-    ``command_for``. Each bind source must be a folder, and no part of its
-    path can be a symlink.
+    ``ro_binds``, ``interpreter``, ``workspace_mount`` and ``extra_env`` are
+    opt-in: see ``bwrap_argv`` and ``command_for``. Each bind source must be
+    a folder, and no part of its path can be a symlink. A test run of a code
+    agent mounts its copy of the tree at ``REPO_MOUNT`` (design-code-first
+    9.5).
 
     ``stdin`` goes to the standard input of the code through a pipe. A
     task writes it while the readers run, so a large input cannot block
@@ -567,6 +571,8 @@ async def run(  # noqa: PLR0912, PLR0913, PLR0915 - one linear launch sequence
             code_name=code_name,
             seccomp_fd=seccomp_fd,
             ro_binds=ro_binds,
+            workspace_mount=workspace_mount,
+            extra_env=extra_env,
         )
         started = time.monotonic()
         try:

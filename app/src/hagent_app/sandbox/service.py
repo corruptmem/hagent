@@ -55,6 +55,7 @@ from typing import Any, Protocol
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.sandbox.launcher import (
     MIB,
+    WORKSPACE_MOUNT,
     Language,
     LimitName,
     Limits,
@@ -651,6 +652,11 @@ class Sandbox:
         """
         return self._runs.get(invocation_id or "", 0)
 
+    def count_run(self, invocation_id: str | None) -> None:
+        """Count one run of the invocation that ``run`` does not make, for
+        example a test run of a code agent (``code/test_runs.py``)."""
+        self._count(invocation_id)
+
     def _count(self, invocation_id: str | None) -> None:
         key = invocation_id or ""
         self._runs[key] = self._runs.get(key, 0) + 1
@@ -686,18 +692,26 @@ class Sandbox:
         ro_binds: tuple[tuple[Path, str], ...] = (),
         interpreter: str | None = None,
         uid_key: str | None = None,
+        fill: Callable[[Path], None] | None = None,
+        workspace_mount: str = WORKSPACE_MOUNT,
+        extra_env: Mapping[str, str] | None = None,
     ) -> dict[str, Any]:
         """One run in ``workspace``. The callers check and count it.
 
         ``uid_key`` names the ``sandbox_uids`` key of the outer UID. The
         default is the agent of the workspace.
 
-        ``stdin`` goes to the standard input of the code. ``ro_binds`` and
-        ``interpreter`` go to the launcher (``launcher.run``).
+        ``stdin`` goes to the standard input of the code. ``ro_binds``,
+        ``interpreter``, ``workspace_mount`` and ``extra_env`` go to the
+        launcher (``launcher.run``). ``fill`` writes the first files of the
+        folder in a thread, before the walk and before the folder goes to the
+        outer UID.
         """
         root = workspace.root
         async with workspace.lock:
             workspace.workspace  # noqa: B018 - creates the folder
+            if fill is not None:
+                await asyncio.to_thread(fill, root)
             uid = UID_BASE
             if self.runtime.as_root:
                 if self._uids is None:
@@ -775,6 +789,8 @@ class Sandbox:
                 stdin=stdin,
                 ro_binds=ro_binds,
                 interpreter=interpreter,
+                workspace_mount=workspace_mount,
+                extra_env=extra_env,
             )
             after, complete = await asyncio.to_thread(
                 snapshot, root, 2 * max_entries + 1
@@ -938,8 +954,19 @@ class Sandbox:
         ro_binds: tuple[tuple[Path, str], ...] = (),
         interpreter: str | None = None,
         uid_key: str | None = None,
+        fill: Callable[[Path], None] | None = None,
+        quota_bytes: int = SCRATCH_QUOTA_BYTES,
+        max_entries: int = SCRATCH_MAX_ENTRIES,
+        workspace_mount: str = WORKSPACE_MOUNT,
+        extra_env: Mapping[str, str] | None = None,
     ) -> dict[str, Any]:
         """Run code in a new empty folder that belongs to the agent's UID.
+
+        ``fill`` writes files into the new folder before the run, with the
+        limits ``quota_bytes`` and ``max_entries`` (a test run of a code
+        agent copies its tree, design-code-first 9.5). ``workspace_mount``
+        is the sandbox path of the folder, and ``extra_env`` holds more
+        variables for the code.
 
         ``uid_key`` names another outer UID (a key of ``sandbox_uids``) in
         place of the UID of the agent. The import check uses it: RLIMIT_NPROC
@@ -962,9 +989,9 @@ class Sandbox:
         workspace = AgentWorkspace(
             agent_id,
             folder,
-            SCRATCH_QUOTA_BYTES,
+            quota_bytes,
             asyncio.Lock(),
-            max_entries=SCRATCH_MAX_ENTRIES,
+            max_entries=max_entries,
             # A scratch folder is new and goes away after the run.
             eviction="off",
         )
@@ -979,6 +1006,9 @@ class Sandbox:
                     ro_binds=ro_binds,
                     interpreter=interpreter,
                     uid_key=uid_key,
+                    fill=fill,
+                    workspace_mount=workspace_mount,
+                    extra_env=extra_env,
                 )
             finally:
                 # Shielded: a cancelled run still removes its folder.

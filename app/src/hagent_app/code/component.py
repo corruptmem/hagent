@@ -56,7 +56,7 @@ from hagent_app.code.waker import (
     Waker,
 )
 from hagent_app.outputs.store import new_context_id
-from hagent_app.sandbox.service import SandboxUids
+from hagent_app.sandbox.service import SandboxUids, effective_limits
 from hagent_app.settings.model import (
     DEFAULT_WORKSPACE_MAX_ENTRIES,
     DEFAULT_WORKSPACE_QUOTA_MB,
@@ -339,8 +339,40 @@ class CodeComponent:
                 repos=lambda: self._repos.service if self._repos is not None else None,
                 runtime=lambda: self._runtime,
                 cost=self.cost,
+                files=self._file_tools(ctx),
             )
         )
+
+    def _file_tools(self, ctx: AppContext) -> Any:
+        """The parts of the file and shell tools of the turns: the outer UID
+        of the agent for its files, and the test runner of the commands
+        (design-code-first 9.5)."""
+        from hagent_app.code.conversation import FileToolParts  # noqa: PLC0415
+        from hagent_app.code.test_runs import TestRunner, TestRunParts  # noqa: PLC0415
+
+        runtime = self._runtime
+        if runtime is None:
+            return None
+        parts = runtime.parts
+        handle = self._sandbox
+
+        def sandbox() -> Any:
+            return handle.sandbox if handle is not None else None
+
+        def limits_for(definition: Any) -> Any:
+            return effective_limits(definition, parts.settings_limits())
+
+        tests = TestRunner(
+            TestRunParts(
+                sandbox=sandbox,
+                repos=parts.repos,
+                build=parts.build,
+                limits_for=limits_for,
+                quota=parts.quota,
+                interpreter=parts.interpreter,
+            )
+        )
+        return FileToolParts(owner=parts.uid_for, tests=lambda: tests)
 
     async def _every(self, seconds: float, step: Callable[[], Any], what: str) -> None:
         while True:

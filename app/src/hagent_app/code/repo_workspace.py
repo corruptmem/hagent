@@ -1,0 +1,270 @@
+"""The read-write workspace of a turn on the working tree (design-code-first
+7.2 point 2, 9.5, 9.6 and 11.4).
+
+The conversation of a code agent edits its working tree with the harness
+``FileSystem`` tools and runs commands with the harness ``Shell`` tool. Both
+work on the workspace of the run. This module gives that workspace. It
+shows the tree at ``/repo``, the path of the tree in the sandbox, with the
+same workspace reference as the read-only ``TreeWorkspace``, so the message
+history of earlier turns still names this workspace.
+
+Terms:
+
+- **Protected part**: the first part of a tree path that names a protected
+  file or folder: ``core.toml``, ``OPERATOR.md`` or ``env``
+  (``PROTECTED_TOPS``). The operator owns these (design-code-first 7.1).
+
+Reads follow the rules of design-code-first 5.4 in any file mode
+(``TreeBackend``): the code of the agent sets the modes of its own files, so
+the 0600 rule of the protected-file sync does not apply (TASK-66.8 note N3).
+
+Writes go through ``repos/tree.py``: atomic, with no symlink followed, and
+as the outer UID of the agent (design-code-first 9.4 "Ownership"). The
+backend refuses a write, a new folder and a removal of each path with a
+protected part. This is the last of the three layers of the file tools:
+``FileSystem`` marks the protected paths read-only, the tool executor
+refuses them in ``authorize`` (``tools/tree_tools.py``), and this backend
+refuses them again. A check of the last part only is not enough:
+``write_file`` replaces each entry that is in the way, so a write of
+``env/x/y`` or ``core.toml/x`` would remove a protected file.
+
+Two backends:
+
+- ``RepoFiles``: files only. It has no ``run`` method. The harness then
+  walks the tree for ``search_files``, ``find_files`` and ``file_info``,
+  so a file tool never starts a sandbox process.
+- ``RepoCommands``: files and commands. ``run`` gives each command to the
+  test runner (``code/test_runs.py``): a new sandbox process on a copy of
+  the tree. ``Shell`` uses it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai.workspaces import (
+    CommandResult,
+    Workspace,
+    WorkspaceBackend,
+    WorkspaceReadOnlyError,
+)
+
+from hagent_app.code.tree_workspace import MAX_READ_BYTES, ROOT, TreeBackend, tree_path
+from hagent_app.repos import tree as tree_files
+from hagent_app.repos.render import PROTECTED_PATHS
+
+if TYPE_CHECKING:
+    from pydantic_ai import RunContext
+    from pydantic_ai.messages import WorkspaceRef
+
+# The first parts of the protected paths: the top-level files and the
+# ``env`` folder (design-code-first 7.2 point 1 binds the whole folder).
+PROTECTED_TOPS: frozenset[str] = frozenset(p.split("/", 1)[0] for p in PROTECTED_PATHS)
+# The most bytes of one write. The reads of the workspace stop at the same
+# size, so the agent can read back each file that it writes.
+MAX_WRITE_BYTES = MAX_READ_BYTES
+
+# The outer UID of the agent for new files, or ``None`` (no root).
+type OwnerSource = Callable[[], Awaitable[int | None]]
+# Runs one command (a bash script) in a new sandbox process.
+type CommandRunner = Callable[
+    [str, float | None, Mapping[str, str] | None], Awaitable[CommandResult]
+]
+
+
+def protected_part(parts: Sequence[str]) -> bool:
+    """True if the tree path ``parts`` starts with a protected part."""
+    return bool(parts) and parts[0] in PROTECTED_TOPS
+
+
+def writable_parts(path: str) -> list[str]:
+    """The tree parts of ``path`` for a change. Raise ``PermissionError``
+    for a path outside the tree, for the tree root, and for a path with a
+    protected part."""
+    parts = tree_path(path)
+    if parts is None:
+        msg = f"the path is outside the working tree: {path}"
+        raise PermissionError(msg)
+    if not parts:
+        msg = "the root of the working tree cannot change"
+        raise PermissionError(msg)
+    if protected_part(parts):
+        msg = (
+            f"{path} is a protected file of the operator. Write a change "
+            "request in requests/ to ask for a change."
+        )
+        raise WorkspaceReadOnlyError(msg)
+    return parts
+
+
+class RepoFiles(TreeBackend):
+    """The working tree as a read-write file backend (no commands).
+
+    ``owner`` gives the outer UID of the agent for new files and folders.
+    ``lock`` is the repository lock: each change holds it, so a change never
+    overlaps a git command or the copy of a reload.
+    """
+
+    def __init__(
+        self,
+        tree: Path,
+        agent_id: str,
+        *,
+        owner: OwnerSource | None = None,
+        lock: asyncio.Lock | None = None,
+        limit: int = MAX_READ_BYTES,
+    ) -> None:
+        super().__init__(tree, agent_id, limit=limit)
+        self._owner = owner
+        self._lock = lock
+
+    @contextlib.asynccontextmanager
+    async def _changing(self) -> AsyncIterator[int | None]:
+        owner = await self._owner() if self._owner is not None else None
+        if self._lock is None:
+            yield owner
+            return
+        async with self._lock:
+            yield owner
+
+    async def write_bytes(self, path: str, data: bytes) -> None:  # type: ignore[override]
+        parts = writable_parts(path)
+        if len(data) > MAX_WRITE_BYTES:
+            msg = f"the file has {len(data)} bytes; the most is {MAX_WRITE_BYTES}"
+            raise ValueError(msg)
+        name = "/".join(parts)
+        async with self._changing() as owner:
+            try:
+                await asyncio.to_thread(
+                    tree_files.write_file, self._tree, name, data, owner
+                )
+            except tree_files.TreeError as err:
+                raise PermissionError(str(err)) from err
+
+    async def make_dir(self, path: str) -> None:  # type: ignore[override]
+        parts = writable_parts(path)
+        name = "/".join(parts)
+        async with self._changing() as owner:
+            try:
+                await asyncio.to_thread(tree_files.make_folder, self._tree, name, owner)
+            except OSError as err:
+                msg = f"cannot make the folder {path}: {err.strerror}"
+                raise PermissionError(msg) from err
+
+    async def remove(self, path: str) -> None:  # type: ignore[override]
+        parts = writable_parts(path)
+        name = "/".join(parts)
+        async with self._changing():
+            try:
+                found = await asyncio.to_thread(
+                    tree_files.remove_path, self._tree, name
+                )
+            except tree_files.TreeError as err:
+                raise PermissionError(str(err)) from err
+        if not found:
+            msg = f"no such file in the working tree: {path}"
+            raise FileNotFoundError(msg)
+
+
+class RepoCommands(RepoFiles):
+    """The working tree with commands. Each command runs in a new sandbox
+    process on a copy of the tree (``code/test_runs.py``)."""
+
+    def __init__(  # noqa: PLR0913 - keyword-only options
+        self,
+        tree: Path,
+        agent_id: str,
+        *,
+        commands: CommandRunner,
+        owner: OwnerSource | None = None,
+        lock: asyncio.Lock | None = None,
+        limit: int = MAX_READ_BYTES,
+    ) -> None:
+        super().__init__(tree, agent_id, owner=owner, lock=lock, limit=limit)
+        self._commands = commands
+
+    async def run(
+        self,
+        command: str | Sequence[str],
+        *,
+        shell: bool = False,
+        env: Mapping[str, str] | None = None,
+        timeout: float | None = None,  # noqa: ASYNC109 - the workspace protocol
+    ) -> CommandResult:
+        """Run ``command`` in a new sandbox process, from ``/repo``."""
+        if shell:
+            if not isinstance(command, str):
+                msg = "a shell command must be a string"
+                raise TypeError(msg)
+            script = command
+        else:
+            if isinstance(command, str):
+                msg = "an argv command must be a sequence"
+                raise TypeError(msg)
+            import shlex  # noqa: PLC0415 - only for argv commands
+
+            script = shlex.join(command)
+        return await self._commands(script, timeout, env)
+
+
+@dataclass(kw_only=True)
+class RepoWorkspace(AbstractCapability[None]):
+    """Gives a run the read-write workspace of one working tree.
+
+    With ``commands``, the workspace of the run can run commands (``Shell``).
+    ``files_workspace`` gives the same tree without commands, for the file
+    tools. A reference from the message history that names another
+    workspace gets ``None``: history never redirects a change to another
+    tree.
+    """
+
+    tree: Path
+    agent_id: str
+    owner: OwnerSource | None = None
+    lock: asyncio.Lock | None = None
+    commands: CommandRunner | None = None
+    id: str | None = "hagent_repo_workspace"
+
+    def files_backend(self) -> RepoFiles:
+        """The file backend of the tree, with no ``run`` method."""
+        return RepoFiles(self.tree, self.agent_id, owner=self.owner, lock=self.lock)
+
+    def files_workspace(self) -> Workspace:
+        """The tree as a workspace without commands, for the file tools."""
+        return Workspace(self.files_backend())
+
+    def get_workspace(
+        self, ctx: RunContext[None], *, ref: WorkspaceRef | None
+    ) -> WorkspaceBackend | None:
+        backend: RepoFiles
+        if self.commands is not None:
+            backend = RepoCommands(
+                self.tree,
+                self.agent_id,
+                commands=self.commands,
+                owner=self.owner,
+                lock=self.lock,
+            )
+        else:
+            backend = self.files_backend()
+        if ref is not None and ref != backend.ref:
+            return None
+        return Workspace(backend)
+
+
+__all__ = [
+    "MAX_WRITE_BYTES",
+    "PROTECTED_TOPS",
+    "ROOT",
+    "RepoCommands",
+    "RepoFiles",
+    "RepoWorkspace",
+    "protected_part",
+    "writable_parts",
+]

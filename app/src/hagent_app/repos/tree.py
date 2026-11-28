@@ -255,6 +255,38 @@ def _replace(dir_fd: int, name: str, data: bytes, owner: int | None) -> None:
         raise
 
 
+def remove_path(tree: Path, path: str) -> bool:
+    """Remove the entry ``path`` in ``tree``: a file, a link or a whole
+    folder. It opens each folder above it with ``O_NOFOLLOW``, so a symlink
+    on the way fails the removal. Return False for a missing entry. Raise
+    ``TreeError`` when the removal fails."""
+    parts = _parts(path)
+    try:
+        root_fd = _open_root(tree)
+    except OSError as err:
+        msg = f"cannot open the working tree: {err.strerror}"
+        raise TreeError(msg) from err
+    fds = [root_fd]
+    try:
+        for name in parts[:-1]:
+            try:
+                fds.append(os.open(name, _DIR_FLAGS, dir_fd=fds[-1]))
+            except FileNotFoundError:
+                return False
+        try:
+            os.stat(parts[-1], dir_fd=fds[-1], follow_symlinks=False)
+        except FileNotFoundError:
+            return False
+        _remove(fds[-1], parts[-1])
+    except OSError as err:
+        msg = f"cannot remove {path}: {err.strerror}"
+        raise TreeError(msg) from err
+    finally:
+        for fd in reversed(fds):
+            os.close(fd)
+    return True
+
+
 def prepare_root(tree: Path, owner: int | None) -> None:
     """Make the tree root folder (mode 0700), owned by ``owner``.
 
