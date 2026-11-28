@@ -187,6 +187,54 @@ def _read(tree: Path, path: str, limit: int) -> bytes:
     return data
 
 
+@dataclass(frozen=True, slots=True)
+class FileCheck:
+    """The result of ``check_file``: the size in bytes of the entry (also of
+    a refused one), and the reason why the read rules refuse it, or
+    ``None`` for an accepted file."""
+
+    size: int | None
+    reason: str | None
+
+
+def _refusal(info: os.stat_result, root_dev: int, limit: int) -> str | None:
+    mode = info.st_mode
+    rules = (
+        (stat.S_ISLNK(mode), "it is a symlink"),
+        (stat.S_ISDIR(mode), "it is a folder"),
+        (not stat.S_ISREG(mode), "it is not a regular file"),
+        (info.st_dev != root_dev, "it is on another file system"),
+        (info.st_nlink != 1, "it has more than one hard link"),
+        (info.st_size > limit, f"it has more than {limit} bytes"),
+    )
+    return next((reason for refused, reason in rules if refused), None)
+
+
+def check_file(tree: Path, path: str, limit: int = MAX_READ_BYTES) -> FileCheck:
+    """Tell why the workspace does not show the file ``path``, with the same
+    rules as the reads. The reason is ``it does not exist`` for a missing
+    file or folder on the way."""
+    parts = tree_path(path)
+    if not parts:
+        return FileCheck(None, "it is not a file of the tree")
+    try:
+        folder = _Folder(tree, parts[:-1])
+    except FileNotFoundError:
+        return FileCheck(None, "it does not exist")
+    except OSError:
+        return FileCheck(None, "a folder on its path is not a plain folder")
+    try:
+        info = os.stat(parts[-1], dir_fd=folder.fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return FileCheck(None, "it does not exist")
+    except OSError as err:
+        return FileCheck(None, f"the app cannot read it ({err.strerror})")
+    finally:
+        folder.close()
+    size = info.st_size if stat.S_ISREG(info.st_mode) else None
+    return FileCheck(size, _refusal(info, folder.root_dev, limit))
+
+
 class TreeBackend:
     """The workspace backend of one working tree (read-only, no commands).
 

@@ -443,16 +443,30 @@ async def test_the_last_failed_fix_attempt_blocks_the_fingerprint(env: Env) -> N
     assert len(await env.turn()) == 1
 
 
+def _code(env: Env, identity: list[str | None]) -> None:
+    """Make the code identity of each reload point the value of
+    ``identity[0]``. The test changes it in place."""
+
+    async def code_identity(_agent_id: str) -> str | None:
+        return identity[0]
+
+    env.waker.code_identity = code_identity  # type: ignore[assignment]
+
+
 async def test_a_turn_of_another_reason_gives_one_more_attempt(env: Env) -> None:
     agent = await env.agent(turns={"fix_attempts": 1, "error_interval_minutes": 0})
     fp = "limit:wall:event"
+    identity: list[str | None] = ["src=v1"]
+    _code(env, identity)
     env.starter.reload = env.waker
     await env.fail(agent, fp)
     await env.turn()
     env.clock.advance(minutes=1)
     await env.fail(agent, fp)
     assert env.waker.blocked(agent.id) == (fp,)
-    # A reload point in a turn of another reason lifts the block.
+    # A reload point in a turn of another reason with new code lifts the
+    # block.
+    identity[0] = "src=v2"
     await env.waker.request_decision(agent.id, {"request_id": "r1"})
     await env.turn()
     assert env.waker.blocked(agent.id) == ()
@@ -460,6 +474,43 @@ async def test_a_turn_of_another_reason_gives_one_more_attempt(env: Env) -> None
     env.clock.advance(minutes=1)
     await env.fail(agent, fp)
     assert env.waker.blocked(agent.id) == (fp,)
+
+
+async def test_a_turn_with_the_same_code_lifts_no_block(env: Env) -> None:
+    """S2 of the review: a schedule turn that changes no code gives a
+    blocked fingerprint no more attempt, so the block (and the HA repair
+    issue) does not flap. A reload with an unknown code identity lifts no
+    block either."""
+    agent = await env.agent(turns={"fix_attempts": 1, "error_interval_minutes": 0})
+    fp = "limit:wall:event"
+    identity: list[str | None] = ["src=v1"]
+    _code(env, identity)
+    env.starter.reload = env.waker
+    await env.fail(agent, fp)
+    await env.turn()
+    env.clock.advance(minutes=1)
+    await env.fail(agent, fp)
+    assert env.waker.blocked(agent.id) == (fp,)
+    events: list[str] = []
+    real = env.waker._publish
+
+    def publish(agent_id: str, action: str) -> None:
+        events.append(action)
+        real(agent_id, action)
+
+    env.waker._publish = publish  # type: ignore[method-assign]
+    # A schedule turn with the same code.
+    await env.waker._merge(agent.id, lambda w: w.add_schedule({"due": "x"}))
+    await env.turn()
+    assert env.waker.blocked(agent.id) == (fp,)
+    # A turn with an unknown code identity.
+    identity[0] = None
+    await env.waker.request_decision(agent.id, {"request_id": "r1"})
+    await env.turn()
+    assert env.waker.blocked(agent.id) == (fp,)
+    assert "unblocked" not in events
+    row = (await env.waker.state(agent.id))["fingerprints"][0]
+    assert row["failed_code"] == "src=v1"
 
 
 async def test_the_attempt_starts_at_the_reload_point_in_the_turn(env: Env) -> None:

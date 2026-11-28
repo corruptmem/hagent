@@ -351,6 +351,8 @@ export interface TurnLimits {
   attention_interval_minutes: number;
   attention_turns_per_day: number;
   commit_reminder_hours: number;
+  max_tokens: number;
+  max_minutes: number;
 }
 
 /** GET api/sandbox: the start-up probe and the default limits. */

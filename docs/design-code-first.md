@@ -1091,8 +1091,10 @@ so that the provider prompt cache works:
    the code running, commit when done".
 2. `OPERATOR.md`. The preamble states that it wins over `AGENTS.md` on
    a conflict.
-3. `AGENTS.md` (the `RepoContext` capability loads it).
-4. The skill catalogue (the `Skills` capability).
+3. The skill catalogue (the `Skills` capability).
+4. `AGENTS.md` (the `RepoContext` capability loads it). Pydantic AI puts
+   the catalogue of deferred capabilities in front of the `RepoContext`
+   block, so the catalogue comes first (see the as-built note in 11.3).
 5. The current state: mode, commit, dirty files, pending requests, new
    request decisions, and a
    short summary of the last 24 h (invocations, failures, cost).
@@ -1116,10 +1118,21 @@ holds the runner. The app binds it to the wake service at start.
 
 - The instructions are the preamble and the operator instructions. The
   operator instructions come from the definition, not from the tree.
-  `RepoContext` then adds `AGENTS.md` (no other file name, no walk up),
-  and `Skills` adds the catalogue of `.agents/skills/`. Pydantic AI puts
-  the skill catalogue in front of the `AGENTS.md` block. Both parts are
-  stable, so the cache holds.
+  They are in a `<hagent_operator>` element. Pydantic AI escapes each
+  registered tag in each other frame (the `AGENTS.md` block and each
+  `<hagent_data>` frame), so no other part can hold this element. The
+  preamble states that only this element, directly after the preamble,
+  is operator text.
+- `RepoContext` then adds `AGENTS.md` (no other file name, no walk up, no
+  nested files), and `Skills` adds the catalogue of `.agents/skills/`.
+  Pydantic AI puts the skill catalogue in front of the `AGENTS.md` block.
+  Both parts are stable, so the cache holds.
+- The instructions hold at most the first 32 KiB of `AGENTS.md`. The
+  prompt then has an "Agent files" part. It names a cut `AGENTS.md` with
+  its size, an `AGENTS.md` that is not in the instructions with the
+  reason (absent, a symlink, larger than 1 MiB, and so on), and each
+  skipped skill with the reason of the harness. The part is in the
+  prompt, not in the instructions, so the cache holds.
 - Parts 5 and 6 change at each turn, so they go into the user prompt and
   not into the instructions. A change of the instructions makes the
   provider read the whole history again. The prompt also holds the update
@@ -1147,7 +1160,21 @@ holds the runner. The app binds it to the wake service at start.
 - A turn that ends ok, or that made a tool call, ends with the reload
   point `turn_end`. A turn that failed before any tool call (a provider
   outage or a used-up budget) makes no reload point, so it is no fix
-  attempt.
+  attempt. A turn with no failure in its wake reasons makes the reload
+  point only when the code identity changed during the turn (section 13).
+  A turn with failures always makes it: the reload starts the fix
+  attempts, and the same code then fails them.
+- The limits of a turn are `turns.max_tokens` (default 2,000,000 tokens
+  over all requests of the turn, also cached input), `turns.max_minutes`
+  (default 30 minutes of wall time), `budget.max_tool_calls` and the
+  daily budget. `budget.max_tokens` does not apply to turns. The context
+  compacts from a tenth of `turns.max_tokens` on, at most 60,000 tokens,
+  so a turn can make about 10 requests at the full context size.
+- The update part of the prompt shows the newest 50 events, with at most
+  60,000 characters. A line gives the count of older events that did not
+  fit.
+- The step store keeps at most 3 snapshots for each turn. It always keeps
+  the newest complete one, which the next turn continues from.
 
 ### 11.4 Tools
 
@@ -1257,6 +1284,15 @@ wake service, and `code/wakes.py` holds the merge and the rate policy:
   started after the new worker took over: the old worker runs until then,
   and its failures say nothing about the fix. One turn fails at most one
   attempt of a fingerprint.
+- A reload that a turn of another reason makes gives each blocked
+  fingerprint one more attempt, but only for new code. The **code
+  identity** is one git object ID for each of `src`, `agent.toml` and
+  `env`, with the changes that no commit holds (`Git.code_identity`). The
+  fingerprint row keeps the code identity of the last failed attempt. A
+  reload with the same code identity, or with an unknown one (a git
+  error), lifts no block. So a daily schedule turn that changes no code
+  does not clear the block, and the HA repair issue does not go and come
+  back.
 - An attempt with no such failure for `turns.fix_quiet_hours` (default
   24 h) after the new worker took over ends as a success. A row with no
   open attempt and no failure for that time goes too. The count of failed
