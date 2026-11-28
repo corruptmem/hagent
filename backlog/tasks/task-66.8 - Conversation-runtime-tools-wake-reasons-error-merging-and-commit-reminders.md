@@ -4,7 +4,7 @@ title: 'Conversation runtime: tools, wake reasons, error merging and commit remi
 status: To Do
 assignee: []
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 18:23'
+updated_date: '2026-11-28 18:38'
 labels:
   - code-first
 dependencies:
@@ -39,6 +39,7 @@ Run the LLM side of a code agent (design sections 11 to 13) with Pydantic AI and
 - [ ] #11 The turn instructions hold `OPERATOR.md` before `AGENTS.md`, and the preamble states that `OPERATOR.md` wins on a conflict
 - [ ] #12 The preamble tells the agent to commit durable files in `state/` and to git-ignore high-churn files
 - [ ] #13 Test runs and code.test_invoke use an outer UID of their own, so their tasks never count toward RLIMIT_NPROC of the worker
+- [ ] #14 The change lines of each `agent_toml_applied` event (TASK-66.6) reach the history of the code agent as update entries, and a test proves it
 <!-- AC:END -->
 
 ## Implementation Notes

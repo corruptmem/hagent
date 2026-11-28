@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 18:23'
+updated_date: '2026-11-28 18:39'
 labels:
   - code-first
 dependencies:
@@ -27,7 +27,7 @@ Validate `agent.toml` at each reload point and sync subscriptions, schedules, ma
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 With `code_agents` off, no behaviour changes, and a test proves it
-- [ ] #2 A valid change creates, changes and deletes exactly the differing subscriptions, schedules and outputs, with update entries in the history
+- [ ] #2 A valid change creates, changes and deletes exactly the differing subscriptions, schedules and outputs, with the change lines in the `agent_toml_applied` event (history entries: TASK-66.8)
 - [ ] #3 An invalid file changes nothing, keeps the last valid version and records an error with the validation messages
 - [ ] #4 Declarations past the core limits (counts, intervals, outputs allowlist) are refused
 - [ ] #5 A test with a hostile symlink and a hard link in the tree proves that the app reads no file outside the tree (design section 5.4) (agent.toml parser); validation errors never echo file content from outside the tree
@@ -74,4 +74,14 @@ Decisions for the reviewer:
 Checks: mise run check passed (2970 passed, 9 skipped; frontend 397 passed; integration 51 + 10 passed). Root run in image local/hagent:task-66.5 (docker run --init, seccomp and AppArmor unconfined, git archive of HEAD, uv sync --frozen): declarations, agent_toml, runtime, library, component, repos and migration 1430 tests, 167 passed, 1 skipped (HAGENT_TEMPLATE_ENV). No sudo, no AppArmor profile.
 
 Correction of reviewer note 1 (AC2): the history part of AC2 is not met in this task. PromptBuilder._items reads the items only with tools.self on, and EpochManager.prepare with no epoch starts a first epoch that stores the state as its base and writes no update entry. So the change lines go only into the agent_toml_applied event now. TASK-66.8 must write them into the history as update entries (handoff for the lead). design-code-first 6 now says so. Also: commit da3b038 adds test_migration_1430.py, which imports modules of 064690f, so the tests fail at da3b038 alone; the branch head is green.
+
+Fix round of the review (commit 614d706):
+- B1: the parser refuses a file that nests arrays or tables deeper than 32 levels (MAX_DEPTH). It counts brackets and braces outside strings and comments before tomllib, checks the parsed value with a loop for dotted keys and table headers, and catches RecursionError. CodeRuntime._plan turns an unexpected error of prepare into an invalid plan with a generic message (DeclarationSync.failed_plan; no detail of the error in the event) and guards record. prestart logs the failure of one agent and goes on. Tests: 1000 levels for array, inline table, schedule data, dotted key and table header; a reload with deep schedule data keeps the last valid entry and records agent_toml_invalid; a broken prepare gives the generic message; two prestart tests with two agents (a deep file, and a reload that raises).
+- S1: design-code-first 9.1 and api.md state that Invocation is a union: code must call hagent.parse_invocation(...) or set invocation = "typed". Dropped frozen=True of the client models (no need found). Template lock hash updated.
+- S2: Message clips loc to 200 and msg to 300 characters; the errors of one event hold at most 20 messages and 4000 characters. Test with a 5000-character output key.
+- S3: AC2 restated through the CLI. TASK-66.8 AC #14 added for the history entries.
+- S4/N2: Tool.code_description; output.set in the client library now says "Declare outputs in [outputs] of agent.toml". self.create refuses subscription, schedule and output for code agents with declared_in_agent_toml (test for each kind; nothing written). Docs updated.
+- N1: the waiting path uses the entry and invocation form of the file when no last valid version exists (test). No retry on HA ready: prestart already waits for HA RUNNING, and no simple ready hook of the registry exists.
+- N5: duplicate entity IDs and kind event with state_changed fail in the form check with clear messages (tests).
+Checks: mise run check passed (2988 passed, 9 skipped; frontend 397; integration 51 + 10).
 <!-- SECTION:NOTES:END -->
