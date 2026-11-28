@@ -38,6 +38,7 @@ from hagent_app.agents import AgentsComponent
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.app import App, AppContext
 from hagent_app.config import Config
+from hagent_app.envs import template
 from hagent_app.http import ChangeEvent, HttpServer
 from hagent_app.repos import ReposComponent, RepoService
 from hagent_app.repos.git import APP, BRANCH_REF, BranchRefusedError, Git, GitError
@@ -508,7 +509,7 @@ async def test_failed_index_update_keeps_the_commit_and_next_sync_repairs(
     agent = await api.put(agent, budget={"daily_usd": 2.5})
     assert "cannot sync" not in caplog.text
     approved = protected_files(
-        AgentDefinition.from_json(json.dumps(agent["definition"]))
+        AgentDefinition.from_json(json.dumps(agent["definition"])), template()
     )
     assert await git.blob(CORE) == approved[CORE]
     assert (await _log(git))[0][0] == "operator"
@@ -601,7 +602,7 @@ async def test_concurrent_commit_keeps_main_and_next_sync_commits(
     assert report is not None
     assert report.commit is not None
     approved = protected_files(
-        AgentDefinition.from_json(json.dumps(agent["definition"]))
+        AgentDefinition.from_json(json.dumps(agent["definition"])), template()
     )
     assert await git.blob(CORE) == approved[CORE]
     parent = await git.text("rev-parse", report.commit + "^")
@@ -774,7 +775,7 @@ async def test_attributes_in_the_tree_change_no_stored_bytes(api: Api) -> None:
         operator_instructions="Line one.\r\n$Id: keep $\r\nLine three.",
     )
     approved = protected_files(
-        AgentDefinition.from_json(json.dumps(agent["definition"]))
+        AgentDefinition.from_json(json.dumps(agent["definition"])), template()
     )
     assert b"\r\n" in approved[OPERATOR_FILE]
     for path in (CORE, OPERATOR_FILE):

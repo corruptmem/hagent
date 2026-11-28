@@ -1,0 +1,138 @@
+"""The envs component: it builds the environment of each code agent.
+
+With the setting ``code_agents`` off, the component does nothing: it runs
+no uv, makes no folder and removes no folder. With it on:
+
+- At start it removes half-built folders, then builds the environment of
+  each live code agent in the background (a failed digest gets one more
+  try). The start does not wait for the builds.
+- A created or updated code agent gets a build when it needs one.
+- A change of the settings starts the builds when the flag is now on.
+- At stop it cancels the builds. The builder then kills uv.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Callable
+from typing import TYPE_CHECKING
+
+from hagent_app.agents.service import AgentReader
+from hagent_app.envs.builder import CACHE_DIR, ENVS_DIR, EnvBuilder
+from hagent_app.envs.check import SandboxImportCheck
+from hagent_app.envs.service import EnvService
+
+if TYPE_CHECKING:
+    from hagent_app.app import AppContext
+    from hagent_app.http.events import ChangeEvent, ChangeEvents
+    from hagent_app.sandbox.component import SandboxHandle
+
+_LOG = logging.getLogger(__name__)
+_BUILD_ACTIONS = frozenset({"created", "updated"})
+
+
+class EnvsComponent:
+    """The Python environments of code agents."""
+
+    name = "envs"
+
+    def __init__(
+        self,
+        events: ChangeEvents | None,
+        *,
+        code_agents: Callable[[], bool],
+        sandbox: SandboxHandle | None = None,
+        builder: Callable[[AppContext], EnvBuilder] | None = None,
+    ) -> None:
+        self._events = events
+        self._code_agents = code_agents
+        self._sandbox = sandbox
+        self._builder = builder
+        self._service: EnvService | None = None
+        self._unsubscribe: Callable[[], None] | None = None
+        self._tasks: set[asyncio.Task[None]] = set()
+        self._ctx: AppContext | None = None
+        self._cleaned = False
+
+    @property
+    def service(self) -> EnvService | None:
+        """The running service, or ``None`` before start."""
+        return self._service
+
+    def _make_builder(self, ctx: AppContext) -> EnvBuilder:
+        if self._builder is not None:
+            return self._builder(ctx)
+        handle = self._sandbox
+        check = SandboxImportCheck(lambda: handle.sandbox if handle else None)
+        data = ctx.config.data_dir
+        return EnvBuilder(data / ENVS_DIR, data / CACHE_DIR, check=check)
+
+    async def start(self, ctx: AppContext) -> None:
+        """Build the service, listen for changes and start the builds."""
+        self._ctx = ctx
+        self._service = EnvService(
+            ctx.db, self._make_builder(ctx), enabled=self._code_agents
+        )
+        if self._events is not None:
+            self._unsubscribe = self._events.subscribe(self._on_change)
+        await self._start_all(retry=True)
+
+    async def stop(self) -> None:
+        """Stop listening and cancel the builds."""
+        if self._unsubscribe is not None:
+            self._unsubscribe()
+            self._unsubscribe = None
+        for task in list(self._tasks):
+            task.cancel()
+        for task in list(self._tasks):
+            await asyncio.gather(task, return_exceptions=True)
+        self._service = None
+
+    async def idle(self) -> None:
+        """Wait until no build runs. For tests."""
+        while self._tasks:
+            await asyncio.gather(*list(self._tasks), return_exceptions=True)
+
+    async def _start_all(self, *, retry: bool) -> None:
+        service = self._service
+        if service is None or self._ctx is None or not self._code_agents():
+            return
+        if not self._cleaned:
+            self._cleaned = True
+            removed = await asyncio.to_thread(service.builder.cleanup)
+            if removed:
+                _LOG.info("removed %d half-built environment folders", removed)
+        for agent in await AgentReader(self._ctx.db).list_agents():
+            if agent.definition.kind == "code":
+                self._schedule(agent.id, retry=retry)
+
+    def _on_change(self, event: ChangeEvent) -> None:
+        if not self._code_agents():
+            return
+        if event.topic == "agents" and event.action in _BUILD_ACTIONS:
+            self._schedule(event.id, retry=False)
+        elif event.topic == "settings":
+            self._track(
+                asyncio.get_running_loop().create_task(self._start_all(retry=False))
+            )
+
+    def _schedule(self, agent_id: str, *, retry: bool) -> None:
+        if self._service is None:
+            return
+        self._track(
+            asyncio.get_running_loop().create_task(self._build(agent_id, retry=retry))
+        )
+
+    def _track(self, task: asyncio.Task[None]) -> None:
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _build(self, agent_id: str, *, retry: bool) -> None:
+        service = self._service
+        if service is None:
+            return
+        try:
+            await service.build(agent_id, retry=retry)
+        except Exception:
+            _LOG.exception("cannot build the environment of agent %s", agent_id)

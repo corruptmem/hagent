@@ -1,0 +1,89 @@
+"""The environment service: when to build the environment of a code agent.
+
+The service builds only when the setting ``code_agents`` is on, and only
+for a live code agent. It builds one environment at a time for the whole
+app, because a build downloads and unpacks large wheels. It skips a build
+when the current build comes from the approved digest. It does not try a
+failed digest again, except on a retry (at app start).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Literal
+
+from hagent_app.agents.service import AgentReader
+from hagent_app.envs.store import EnvStore
+
+if TYPE_CHECKING:
+    from hagent_app.envs.builder import BuildResult, EnvBuilder
+    from hagent_app.storage import Database
+
+_LOG = logging.getLogger(__name__)
+
+type Outcome = Literal["off", "not_code", "current", "failed_before", "built", "failed"]
+
+
+class EnvService:
+    """Builds the environment of each code agent from its approved files."""
+
+    def __init__(
+        self,
+        db: Database,
+        builder: EnvBuilder,
+        *,
+        enabled: Callable[[], bool],
+        store: EnvStore | None = None,
+    ) -> None:
+        self._db = db
+        self.builder = builder
+        self._enabled = enabled
+        self.store = store or EnvStore(db)
+        self._reader = AgentReader(db)
+        self._one = asyncio.Lock()
+        self.last: BuildResult | None = None
+
+    async def build(  # noqa: PLR0911 - one return for each outcome
+        self, agent_id: str, *, retry: bool = False
+    ) -> Outcome:
+        """Build the environment of ``agent_id`` if it needs a build."""
+        if not self._enabled():
+            return "off"
+        async with self._one:
+            if not self._enabled():
+                return "off"
+            agent = await self._reader.get(agent_id)
+            if agent is None or agent.definition.kind != "code":
+                return "not_code"
+            files = await self.store.ensure(agent_id)
+            record = await self.store.get(agent_id)
+            digest = files.digest
+            if (
+                record is not None
+                and record.built_digest == digest
+                and self.builder.current(agent_id) is not None
+            ):
+                return "current"
+            if record is not None and record.failed_digest == digest and not retry:
+                return "failed_before"
+            _LOG.info("building the environment of code agent %s", agent_id)
+            result = await self.builder.build(agent_id, files)
+            self.last = result
+            if result.build is not None:
+                await self.store.built(agent_id, digest, result.build)
+                _LOG.info(
+                    "code agent %s: environment %s in force", agent_id, result.build
+                )
+                return "built"
+            await self.store.failed(
+                agent_id, digest, result.stage or "build", result.error or ""
+            )
+            _LOG.warning(
+                "code agent %s: the environment build failed (%s): %s",
+                agent_id,
+                result.stage,
+                (result.error or "")[-500:],
+            )
+            return "failed"

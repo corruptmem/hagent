@@ -5,7 +5,8 @@ Terms:
 - **Repository root**: ``<data folder>/agents``. It holds one folder for
   each code agent, and the empty git home folder ``.git-home``.
 - **Approved content**: the bytes of a protected file that the app renders
-  from the current agent definition (``render.protected_files``).
+  from the current agent definition and the approved environment files
+  (``render.protected_files``, ``hagent_app.envs.store``).
 - **Committed content**: the bytes of a protected file in the last commit
   of ``main``. The git directory belongs to the app, so the code of the
   agent cannot change it.
@@ -43,8 +44,16 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from hagent_app.agents.service import AgentReader
+from hagent_app.envs.files import EnvFiles
+from hagent_app.envs.store import EnvStore
 from hagent_app.repos.git import APP, OPERATOR, Git, GitError
-from hagent_app.repos.render import GIT_EXCLUDES, layout_files, protected_files
+from hagent_app.repos.render import (
+    GIT_EXCLUDES,
+    LOCK,
+    PYPROJECT,
+    layout_files,
+    protected_files,
+)
 from hagent_app.repos.tree import Refusal, prepare_root, read_file, write_file
 
 if TYPE_CHECKING:
@@ -108,6 +117,10 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def _env_of(approved: dict[str, bytes]) -> EnvFiles:
+    return EnvFiles(approved[PYPROJECT], approved[LOCK])
+
+
 def _mkdir_app(path: Path) -> None:
     """Make an app folder with mode 0700."""
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -124,12 +137,14 @@ class RepoService:
         *,
         owner: OwnerSource | None = None,
         git: Callable[[RepoPaths], Git] | None = None,
+        envs: EnvStore | None = None,
     ) -> None:
         self._db = db
         self._root = root
         self._owner = owner
         self._git = git or (lambda p: Git(p.git_dir, p.tree, p.home))
         self._reader = AgentReader(db)
+        self._envs = envs or EnvStore(db)
         self._locks: dict[str, asyncio.Lock] = {}
 
     @property
@@ -167,14 +182,23 @@ class RepoService:
             git = self._git(paths)
             owner = await self._owner(agent_id) if self._owner is not None else None
             created = False
+            # The first sync stores a copy of the base template (TASK-66.3).
+            approved = protected_files(
+                agent.definition, await self._envs.ensure(agent_id)
+            )
             if not paths.git_dir.exists() or await git.head() is None:
-                await self._create(agent, paths, git, owner)
+                await self._create(agent, paths, git, owner, approved)
                 created = True
-            restored, commit = await self._sync(agent, paths, git, owner)
+            restored, commit = await self._sync(agent, paths, git, owner, approved)
             return SyncReport(created, restored, commit, await git.head())
 
     async def _create(
-        self, agent: Agent, paths: RepoPaths, git: Git, owner: int | None
+        self,
+        agent: Agent,
+        paths: RepoPaths,
+        git: Git,
+        owner: int | None,
+        approved: dict[str, bytes],
     ) -> None:
         def prepare() -> None:
             _mkdir_app(self._root)
@@ -190,7 +214,8 @@ class RepoService:
             info = paths.git_dir / "info"
             _mkdir_app(info)
             (info / "exclude").write_bytes(GIT_EXCLUDES)
-            for path, data in layout_files(agent.definition).items():
+            files = layout_files(agent.definition, _env_of(approved))
+            for path, data in files.items():
                 write_file(paths.tree, path, data, owner)
 
         await asyncio.to_thread(write)
@@ -198,11 +223,16 @@ class RepoService:
         _LOG.info("made the repository of code agent %s", agent.id)
 
     async def _sync(
-        self, agent: Agent, paths: RepoPaths, git: Git, owner: int | None
+        self,
+        agent: Agent,
+        paths: RepoPaths,
+        git: Git,
+        owner: int | None,
+        approved_files: dict[str, bytes],
     ) -> tuple[tuple[Restored, ...], str | None]:
         restored: list[Restored] = []
         changed: list[str] = []
-        for path, approved in protected_files(agent.definition).items():
+        for path, approved in approved_files.items():
             committed = await git.blob(path)
             current = await asyncio.to_thread(read_file, paths.tree, path, READ_LIMIT)
             if current != approved:
@@ -219,19 +249,16 @@ class RepoService:
             if committed != approved:
                 changed.append(path)
         if restored:
-            await self._record(agent.id, restored, protected_files(agent.definition))
+            await self._record(agent.id, restored, approved_files)
         commit = None
         if changed:
             # The commit holds the approved bytes, not the bytes in the tree.
-            approved_files = protected_files(agent.definition)
             commit = await git.commit_files(
                 OPERATOR,
                 f"Apply the agent definition version {agent.version}",
                 {path: approved_files[path] for path in changed},
             )
-        await self._repair_index(
-            agent.id, git, tuple(protected_files(agent.definition))
-        )
+        await self._repair_index(agent.id, git, tuple(approved_files))
         return tuple(restored), commit
 
     async def _repair_index(

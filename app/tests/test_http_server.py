@@ -148,6 +148,7 @@ async def test_default_components_serve_the_api(
         "outputs",
         "workspaces",
         "sandbox",
+        "envs",
         "tools",
         "knowledge",
         "skills",

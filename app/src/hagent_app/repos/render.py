@@ -7,8 +7,8 @@ Two groups:
   the app never writes them again.
 - **Protected files**: the renderings of the approved settings
   (design-code-first 7.2). ``core.toml`` and ``OPERATOR.md`` come from the
-  current agent definition. ``env/pyproject.toml`` and ``env/uv.lock`` hold a
-  placeholder environment until the app builds environments (TASK-66.3).
+  current agent definition. ``env/pyproject.toml`` and ``env/uv.lock`` come
+  from the approved environment files in the database (``hagent_app.envs``).
 
 Each rendering is deterministic: the same definition gives the same bytes.
 The protected-file check compares bytes, so this matters.
@@ -23,6 +23,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from hagent_app.agents.definition import AgentDefinition
+from hagent_app.envs.files import EnvFiles
 
 CORE = "core.toml"
 OPERATOR_FILE = "OPERATOR.md"
@@ -171,35 +172,14 @@ def operator_md(definition: AgentDefinition) -> bytes:
     return (_OPERATOR_HEADER + body).encode()
 
 
-# A placeholder environment. The app builds no environment yet (TASK-66.3).
-PLACEHOLDER_PYPROJECT = b"""\
-# The Python environment of this agent (design-code-first 8). The operator
-# owns this file. To ask for a package, write requests/packages.toml.
-[project]
-name = "agent"
-version = "0.0.0"
-requires-python = ">=3.14"
-dependencies = []
-"""
-PLACEHOLDER_LOCK = b"""\
-version = 1
-revision = 3
-requires-python = ">=3.14"
-
-[[package]]
-name = "agent"
-version = "0.0.0"
-source = { virtual = "." }
-"""
-
-
-def protected_files(definition: AgentDefinition) -> dict[str, bytes]:
-    """The approved content of each protected file."""
+def protected_files(definition: AgentDefinition, env: EnvFiles) -> dict[str, bytes]:
+    """The approved content of each protected file. ``env`` holds the
+    approved environment files of the agent."""
     return {
         CORE: core_toml(definition),
         OPERATOR_FILE: operator_md(definition),
-        PYPROJECT: PLACEHOLDER_PYPROJECT,
-        LOCK: PLACEHOLDER_LOCK,
+        PYPROJECT: env.pyproject,
+        LOCK: env.lock,
     }
 
 
@@ -260,7 +240,7 @@ __pycache__/
 """
 
 
-def layout_files(definition: AgentDefinition) -> dict[str, bytes]:
+def layout_files(definition: AgentDefinition, env: EnvFiles) -> dict[str, bytes]:
     """Every file of a new repository, with the protected files."""
     instructions = definition.instructions
     if not instructions.endswith("\n"):
@@ -273,5 +253,5 @@ def layout_files(definition: AgentDefinition) -> dict[str, bytes]:
         ".gitignore": _GITIGNORE,
     }
     files |= {f"{folder}/.gitkeep": b"" for folder in _EMPTY_FOLDERS}
-    files |= protected_files(definition)
+    files |= protected_files(definition, env)
     return files

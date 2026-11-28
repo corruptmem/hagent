@@ -1,0 +1,465 @@
+"""The builder of agent environments (design-code-first 8.2).
+
+Terms:
+
+- **Environment folder**: ``<data folder>/envs/<agent ID>/``. It holds one
+  folder for each build, and the links ``current`` and ``previous``.
+- **Build**: one folder ``b-<digest prefix>-<token>`` with a virtual
+  environment that uv made from the approved files.
+- **Current build**: the build that the link ``current`` names. The sandbox
+  binds it read-only at ``/env``. ``previous`` names the build before it,
+  so that a worker that still runs on it keeps its files.
+- **uv cache**: ``<data folder>/uv-cache/``. One cache serves all agents.
+  uv makes hard links from the cache into each build, so the same file of
+  the same package uses disk space once.
+
+The builder runs uv outside the sandbox, as the app user, with network. It
+starts uv with an explicit environment and explicit options, so no setting
+of the app process (for example ``UV_NO_CACHE`` or ``UV_LINK_MODE`` of the
+app image) changes a build. uv runs with ``--no-build``: it installs wheels
+only, so no build code of a package runs in the app.
+
+A build has these steps. Each failed step removes the new build and keeps
+the current build in force:
+
+1. Write the approved files to a new project folder of the app.
+2. ``uv sync --frozen --no-build`` into the new build folder, with the
+   CPython 3.14 of the sandbox root and ``--compile-bytecode``.
+3. Check the build: Python 3.14 of the sandbox root, and no pip or uv.
+4. Run the import check (``check.py``) in the sandbox.
+5. Switch ``current`` to the new build (an atomic rename of a link).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import os
+import re
+import shutil
+import signal
+import uuid
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+from hagent_app.envs.files import LOCK_NAME, PYPROJECT_NAME, EnvFiles, normalize
+from hagent_app.sandbox.launcher import ROOTFS, SANDBOX_PYTHON_HOME
+
+ENVS_DIR = "envs"
+CACHE_DIR = "uv-cache"
+HOME_DIR = ".uv-home"
+CURRENT = "current"
+PREVIOUS = "previous"
+BUILD_PREFIX = "b-"
+PROJECT_PREFIX = ".project-"
+SITE_PACKAGES = Path("lib/python3.14/site-packages")
+PYTHON_VERSION = "3.14"
+# The host path of the CPython 3.14 of the sandbox root.
+SANDBOX_PYTHON_HOST = ROOTFS / SANDBOX_PYTHON_HOME.lstrip("/") / "bin/python3.14"
+# The PATH of uv. uv needs no other program.
+UV_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
+# Variables of the app process that uv may see: proxies and certificates.
+# No UV_ variable passes.
+PASS_VARIABLES = (
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+)
+# The time limit of one uv run. The first build of the base template
+# downloads about 274 MB.
+UV_TIMEOUT_SECONDS = 1800.0
+# The part of the uv output that an error keeps.
+OUTPUT_BYTES = 64 * 1024
+# Names of programs and packages that the environment must not hold
+# (design-code-first 8.2: pip and uv are not on the sandbox path).
+_FORBIDDEN_PROGRAM = re.compile(r"(pip[0-9.]*|uv|uvx)")
+FORBIDDEN_PACKAGES = frozenset({"pip", "uv"})
+# The largest RECORD or top_level.txt file that the builder reads.
+_META_LIMIT = 4 * 1024 * 1024
+_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+# The import check: (agent ID, build folder, module names) -> the error
+# text, or None when each module imports.
+type ImportCheck = Callable[[str, Path, tuple[str, ...]], Awaitable[str | None]]
+
+
+class BuildError(Exception):
+    """A failed build step. ``stage`` names the step."""
+
+    def __init__(self, stage: str, text: str) -> None:
+        super().__init__(text)
+        self.stage = stage
+        self.text = text
+
+
+@dataclass(frozen=True, slots=True)
+class BuildResult:
+    """The outcome of one build.
+
+    ``build`` is the name of the new current build, or ``None`` after a
+    failure. ``stage`` and ``error`` describe a failure.
+    """
+
+    build: str | None
+    stage: str | None = None
+    error: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        """True when the new build is in force."""
+        return self.build is not None
+
+
+def _mkdir(path: Path, mode: int) -> None:
+    path.mkdir(mode=mode, parents=True, exist_ok=True)
+    if path.is_symlink() or not path.is_dir():
+        msg = f"{path} is not a folder"
+        raise BuildError("folder", msg)
+    path.chmod(mode)
+
+
+def _remove(path: Path) -> None:
+    """Remove a build or a project folder. Follow no symlink."""
+    if path.is_symlink() or path.is_file():
+        path.unlink(missing_ok=True)
+    elif path.exists():
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def _relink(folder: Path, name: str, target: str) -> None:
+    """Make ``folder/name`` a link to ``target`` with one atomic rename."""
+    temp = folder / f".{name}-{uuid.uuid4().hex[:8]}"
+    temp.symlink_to(target)
+    temp.replace(folder / name)
+
+
+def _link_target(link: Path) -> str | None:
+    try:
+        target = str(link.readlink())
+    except OSError:
+        return None
+    # A link of the builder names one build of the same folder.
+    if "/" in target or not target.startswith(BUILD_PREFIX):
+        return None
+    return target
+
+
+def _read_meta(path: Path) -> str:
+    with path.open("rb") as handle:
+        return handle.read(_META_LIMIT).decode(errors="replace")
+
+
+def top_level_modules(site: Path, dependencies: tuple[str, ...]) -> tuple[str, ...]:
+    """The top-level modules of the direct dependencies in ``site``.
+
+    It reads ``top_level.txt`` of each distribution, or else the first part
+    of each path in ``RECORD``. It raises ``BuildError`` when a dependency
+    is missing.
+    """
+    found: dict[str, Path] = {}
+    for entry in site.iterdir():
+        if entry.name.endswith(".dist-info") and entry.is_dir():
+            found[
+                normalize(entry.name.removesuffix(".dist-info").rsplit("-", 1)[0])
+            ] = entry
+    modules: list[str] = []
+    for name in dependencies:
+        info = found.get(name)
+        if info is None:
+            msg = f"the environment has no package {name}"
+            raise BuildError("check", msg)
+        names: list[str] = []
+        top = info / "top_level.txt"
+        if top.is_file():
+            names = [line.strip() for line in _read_meta(top).splitlines()]
+        else:
+            record = info / "RECORD"
+            for line in _read_meta(record).splitlines() if record.is_file() else []:
+                path = line.split(",", 1)[0]
+                first, _, rest = path.partition("/")
+                if rest:
+                    names.append(first)
+                elif first.endswith((".py", ".so")):
+                    names.append(first.split(".", 1)[0])
+        modules.extend(
+            n
+            for n in names
+            if _IDENTIFIER.fullmatch(n) and n != "__pycache__" and n not in modules
+        )
+    return tuple(modules)
+
+
+def verify(build: Path, python: Path) -> None:
+    """Raise ``BuildError`` unless ``build`` uses ``python`` (3.14) and
+    holds no pip or uv."""
+    config: dict[str, str] = {}
+    try:
+        text = (build / "pyvenv.cfg").read_text()
+    except OSError as err:
+        msg = f"the build has no pyvenv.cfg: {err}"
+        raise BuildError("verify", msg) from err
+    for line in text.splitlines():
+        key, sep, value = line.partition("=")
+        if sep:
+            config[key.strip()] = value.strip()
+    version = config.get("version_info", "")
+    if not version.startswith(f"{PYTHON_VERSION}."):
+        msg = f"the build uses Python {version or '(unknown)'}, not {PYTHON_VERSION}"
+        raise BuildError("verify", msg)
+    home = config.get("home", "")
+    if not home or Path(home).resolve() != python.parent.resolve():
+        msg = f"the build uses the Python in {home or '(unknown)'}, not {python}"
+        raise BuildError("verify", msg)
+    bin_dir = build / "bin"
+    programs = (
+        sorted(
+            p.name for p in bin_dir.iterdir() if _FORBIDDEN_PROGRAM.fullmatch(p.name)
+        )
+        if bin_dir.is_dir()
+        else []
+    )
+    site = build / SITE_PACKAGES
+    packages = (
+        sorted(
+            {
+                normalize(e.name.removesuffix(".dist-info").rsplit("-", 1)[0])
+                for e in site.iterdir()
+                if e.name.endswith(".dist-info")
+            }
+            & FORBIDDEN_PACKAGES
+        )
+        if site.is_dir()
+        else []
+    )
+    if programs or packages:
+        found = ", ".join([*packages, *(f"bin/{p}" for p in programs)])
+        msg = f"the environment must not hold pip or uv; it holds {found}"
+        raise BuildError("verify", msg)
+
+
+class EnvBuilder:
+    """Builds the environment of each agent and keeps the current build."""
+
+    def __init__(  # noqa: PLR0913 - one argument for each part of a build
+        self,
+        root: Path,
+        cache: Path,
+        *,
+        python: Path = SANDBOX_PYTHON_HOST,
+        uv: str | None = None,
+        check: ImportCheck | None = None,
+        timeout: float = UV_TIMEOUT_SECONDS,
+    ) -> None:
+        self.root = root
+        self.cache = cache
+        self.python = python
+        self._uv = uv
+        self._check = check
+        self._timeout = timeout
+
+    def folder(self, agent_id: str) -> Path:
+        """The environment folder of ``agent_id``."""
+        return self.root / agent_id
+
+    def current(self, agent_id: str) -> Path | None:
+        """The current build of ``agent_id`` (a real folder), or ``None``."""
+        folder = self.folder(agent_id)
+        target = _link_target(folder / CURRENT)
+        if target is None:
+            return None
+        build = folder / target
+        return build if build.is_dir() and not build.is_symlink() else None
+
+    def cleanup(self) -> int:
+        """Remove half-built folders: each build that ``current`` and
+        ``previous`` do not name, and each project folder. Call it at start,
+        before any build. Return the count."""
+        count = 0
+        try:
+            folders = [
+                p for p in self.root.iterdir() if p.is_dir() and not p.is_symlink()
+            ]
+        except FileNotFoundError:
+            return 0
+        for folder in folders:
+            if folder.name.startswith("."):
+                continue
+            keep = {
+                t
+                for t in (
+                    _link_target(folder / CURRENT),
+                    _link_target(folder / PREVIOUS),
+                )
+                if t is not None
+            }
+            for entry in folder.iterdir():
+                if entry.name in {CURRENT, PREVIOUS} or entry.name in keep:
+                    continue
+                _remove(entry)
+                count += 1
+        return count
+
+    async def build(self, agent_id: str, files: EnvFiles) -> BuildResult:
+        """Build the environment of ``agent_id`` from ``files``.
+
+        On success the new build is current. On a failure the current build
+        stays, and the new folder goes away.
+        """
+        token = uuid.uuid4().hex[:8]
+        folder = self.folder(agent_id)
+        name = f"{BUILD_PREFIX}{files.digest[:16]}-{token}"
+        build = folder / name
+        project = folder / f"{PROJECT_PREFIX}{token}"
+        done = False
+        try:
+            dependencies = self._dependencies(files)
+            await asyncio.to_thread(self._prepare, folder, project, files)
+            await self._sync(project, build)
+            await asyncio.to_thread(verify, build, self.python)
+            await self._import_check(agent_id, build, dependencies)
+            await asyncio.to_thread(self._switch, folder, name)
+            done = True
+            return BuildResult(name)
+        except BuildError as err:
+            return BuildResult(None, err.stage, err.text)
+        finally:
+            await asyncio.shield(asyncio.to_thread(_remove, project))
+            if not done:
+                await asyncio.shield(asyncio.to_thread(_remove, build))
+
+    async def _import_check(
+        self, agent_id: str, build: Path, dependencies: tuple[str, ...]
+    ) -> None:
+        if self._check is None:
+            return
+        modules = await asyncio.to_thread(
+            top_level_modules, build / SITE_PACKAGES, dependencies
+        )
+        error = await self._check(agent_id, build, modules)
+        if error is not None:
+            raise BuildError("check", error)
+
+    @staticmethod
+    def _dependencies(files: EnvFiles) -> tuple[str, ...]:
+        try:
+            return files.dependencies()
+        except ValueError as err:
+            raise BuildError("files", str(err)) from err
+
+    def _prepare(self, folder: Path, project: Path, files: EnvFiles) -> None:
+        if not self.python.is_file():
+            msg = f"the sandbox Python {PYTHON_VERSION} is missing at {self.python}"
+            raise BuildError("interpreter", msg)
+        # The sandbox reads the builds, so these folders are 0755. The
+        # cache and the uv home stay private to the app.
+        _mkdir(self.root, 0o755)
+        _mkdir(folder, 0o755)
+        _mkdir(self.cache, 0o700)
+        _mkdir(self.root / HOME_DIR, 0o700)
+        _mkdir(project, 0o700)
+        (project / PYPROJECT_NAME).write_bytes(files.pyproject)
+        (project / LOCK_NAME).write_bytes(files.lock)
+
+    def _switch(self, folder: Path, name: str) -> None:
+        old = _link_target(folder / CURRENT)
+        before = _link_target(folder / PREVIOUS)
+        if old is not None:
+            _relink(folder, PREVIOUS, old)
+        _relink(folder, CURRENT, name)
+        if before is not None and before not in {old, name}:
+            _remove(folder / before)
+
+    def uv_argv(self, uv: str, project: Path) -> list[str]:
+        """The uv command of one build."""
+        return [
+            uv,
+            "sync",
+            "--frozen",
+            "--no-build",
+            "--no-install-project",
+            "--compile-bytecode",
+            "--link-mode",
+            "hardlink",
+            "--no-config",
+            "--no-python-downloads",
+            "--python",
+            str(self.python),
+            "--cache-dir",
+            str(self.cache),
+            "--project",
+            str(project),
+            "--no-progress",
+            "--color",
+            "never",
+        ]
+
+    def uv_env(self, build: Path) -> dict[str, str]:
+        """The full environment of uv. Nothing else of the app passes."""
+        env = {
+            "PATH": UV_PATH,
+            "HOME": str(self.root / HOME_DIR),
+            "LANG": "C.UTF-8",
+            "UV_PROJECT_ENVIRONMENT": str(build),
+        }
+        for name in PASS_VARIABLES:
+            value = os.environ.get(name)
+            if value is not None:
+                env[name] = value
+        return env
+
+    async def _sync(self, project: Path, build: Path) -> None:
+        uv = self._uv or shutil.which("uv")
+        if uv is None:
+            raise BuildError("uv", "the program uv is missing")
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *self.uv_argv(uv, project),
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+                env=self.uv_env(build),
+                cwd=project,
+                start_new_session=True,
+                umask=0o022,
+            )
+        except OSError as err:
+            msg = f"cannot start uv: {err}"
+            raise BuildError("uv", msg) from err
+        output = bytearray()
+
+        async def read() -> None:
+            assert proc.stdout is not None  # noqa: S101 - PIPE above
+            while chunk := await proc.stdout.read(65536):
+                output.extend(chunk)
+                del output[:-OUTPUT_BYTES]
+
+        try:
+            await asyncio.wait_for(asyncio.gather(read(), proc.wait()), self._timeout)
+        except TimeoutError as err:
+            _kill(proc)
+            await asyncio.shield(proc.wait())
+            msg = f"uv did not finish in {self._timeout:.0f} s"
+            raise BuildError("sync", msg) from err
+        except BaseException:
+            # A cancel (the app stops) kills uv and its children.
+            _kill(proc)
+            with contextlib.suppress(TimeoutError, asyncio.CancelledError):
+                await asyncio.wait_for(asyncio.shield(proc.wait()), 5.0)
+            raise
+        if proc.returncode != 0:
+            text = output.decode(errors="replace").strip()
+            msg = f"uv sync failed (exit code {proc.returncode}): {text}"
+            raise BuildError("sync", msg)
+
+
+def _kill(proc: asyncio.subprocess.Process) -> None:
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(proc.pid, signal.SIGKILL)

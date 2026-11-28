@@ -1,0 +1,31 @@
+# The Python environment of this agent (design-code-first 8). The operator
+# owns this file and env/uv.lock. The agent cannot change them. To ask for
+# a package, write requests/packages.toml.
+[project]
+name = "agent"
+version = "0.0.0"
+requires-python = "==3.14.*"
+dependencies = [
+    "astral",
+    "holidays",
+    "hypothesis",
+    "networkx",
+    "numpy",
+    "pandas",
+    "polars",
+    "pyarrow",
+    "pydantic",
+    "pytest",
+    "python-dateutil",
+    "scikit-learn",
+    "scipy",
+    "statsmodels",
+    "sympy",
+    "tomlkit",
+]
+
+[tool.uv]
+# The project is not a package: uv installs only the dependencies.
+package = false
+# The sandbox runs on Linux x86-64 only.
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]

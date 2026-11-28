@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from hagent_app.agents import AgentsComponent
 from hagent_app.approvals import ApprovalsComponent
 from hagent_app.config import Config
+from hagent_app.envs import EnvsComponent
 from hagent_app.ha import HAClient, StateCache, StatesConfig
 from hagent_app.ha_catalog import CatalogComponent
 from hagent_app.http import HttpServer
@@ -160,6 +161,11 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     )
     tools.sandbox = sandbox.handle
     http.add_routes(sandbox.routes())
+    # The Python environment of each code agent (task-66.3). With the
+    # setting code_agents off, it does nothing.
+    envs = EnvsComponent(
+        http.events, code_agents=settings.code_agents, sandbox=sandbox.handle
+    )
     knowledge = KnowledgeComponent(
         http.events, providers=providers, registry=tools.registry_handle
     )
@@ -315,6 +321,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         outputs,
         workspaces,
         sandbox,
+        envs,
         tools,
         knowledge,
         skills,
