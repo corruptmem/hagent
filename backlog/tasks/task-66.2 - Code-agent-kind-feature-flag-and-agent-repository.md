@@ -1,10 +1,11 @@
 ---
 id: TASK-66.2
 title: 'Code agent kind, feature flag and agent repository'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@builder-66.2'
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 10:45'
+updated_date: '2026-11-28 12:14'
 labels:
   - code-first
 dependencies:
@@ -34,3 +35,47 @@ Add the definition field `kind` (`pipeline` default, `code`) and the installatio
 - [ ] #7 `OPERATOR.md` is rendered from the definition field `operator_instructions`, committed as `operator`, and protected like `core.toml`
 - [ ] #8 The repository has only the branch `main`; the git tools refuse to create or switch branches
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Definition: add kind (pipeline default, code) and operator_instructions. Refuse a kind change in store.update_agent; reset keeps kind; a code agent cannot be a sub-agent.
+2. Setting code_agents (bool, default off) in app_settings. AgentService refuses create/copy of a code agent when it is off.
+3. New package hagent_app/repos: hardened git runner (clean env, -c hardening, subcommand allowlist that refuses branch/checkout/switch/worktree/symbolic-ref, timeout), safe tree reads (5.4), TOML renderer for core.toml, layout template, RepoService (ensure, sync_protected, check_protected) with a per-agent lock.
+4. RepoComponent: subscribes to agents events; creates the repo for a new code agent, re-renders and commits as operator on update; reconciles all code agents at start. Pipeline agents and flag-off installs never touch git or /data/agents.
+5. Migration 1390: table code_repo_events for protected_file_restored; upgrade test.
+6. Router refuses invocations of code agents until the code runtime (TASK-66.4) exists.
+7. Tests: flag off unchanged, layout and one app commit, hostile hook/filter/config, re-render as operator, protected restore incl. symlink and hard link, branch refusal, TOML round trip, migration.
+8. Docs (api.md, design.md settings list) and frontend (types, help text, form controls, fixtures).
+9. mise run check; logical commits; implementation notes.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Built (commits 3d19de3, 08bd9ad, 0b7673d):
+- Definition: kind (pipeline default, code) and operator_instructions (code only). store._check_kind refuses a kind change in update_agent and in check_draft. Reset keeps the kind. A code agent cannot be a sub-agent.
+- Setting code_agents (bool, default off). AgentService refuses create, create_builtin and copy of a code agent with 409 code_agents_off when it is off.
+- Router: _admit refuses each code agent with code_runtime_missing, also a dry run. A code agent never runs as a pipeline agent until TASK-66.4.
+- Package hagent_app.repos: git.py (hardened runner, clean environment, -c options of section 5.3, subcommand allowlist, branch commands refused, HEAD must name main, time limit), tree.py (section 5.4 reads and atomic writes), render.py (layout of 5.2, core.toml with a deterministic TOML writer, OPERATOR.md, placeholder env files), service.py (sync), component.py (agents events and a start reconcile).
+- Sync rule: tree differs from approved and from committed -> restore and record protected_file_restored; approved differs from committed -> commit the changed protected files only, author operator. A tree that holds the approved content never records an event, so a crash between write and commit records no false event.
+- Migration 1390: code_repo_events. Upgrade test from 1380.
+- Docs: api.md (kind, operator_instructions, Code agents section, code_agents setting, errors); link.md (router code). Frontend: types, help text, form controls, settings checkbox, fixtures.
+
+Tests: test_code_repos.py (flag off, layout and one app commit, operator commits, no agent work in an operator commit, restore of changed file, symlink, hard link, symlinked env/, folder, FIFO, missing file, hostile hook/filter/config with an unhardened control, file protocol, branch commands, TOML round trip, root-only ownership test), test_router.py (code agent refused, draft with other kind refused), test_migration_1390.py. mise run check passes: 2641 app tests (6 skipped), integration 51 + 10, frontend 397.
+
+Checked: the epoch fingerprint hashes scopes, tools and memory only, and the built-in check compares parsed definitions. So the two new keys in the definition dump start no new epoch for existing agents.
+
+Decisions for review:
+- The repository of a deleted agent stays on disk (no destructive cleanup).
+- Protected-file sync runs also with the flag off, for code agents that exist.
+- An agent with the manage group can change code_agents, as for other settings (design.md 7).
+- A reset of a code agent clears operator_instructions.
+- code_runtime_missing comes before agent_off.
+- env/pyproject.toml and env/uv.lock are protected placeholders until TASK-66.3.
+- No API route reads code_repo_events yet. The error turn on a restore comes with TASK-66.8.
+- Own TOML writer, no new dependency. result.schema and on_failure.value are JSON text in core.toml; null fields are left out.
+- The form offers kind code while the flag is off; the server refuses it.
+- For TASK-66.8: log and diff are on the allowlist and accept --output, so the runner is not yet safe for arguments from the agent. commit(paths=None) adds the whole tree; the agent commit path needs the 5.4 checks first.
+- The root-only ownership test is skipped on this host (no root).
+<!-- SECTION:NOTES:END -->
