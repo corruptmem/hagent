@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28 19:37'
-updated_date: '2026-11-28 21:16'
+updated_date: '2026-11-28 21:44'
 labels:
   - code-first
 dependencies:
@@ -76,4 +76,18 @@ Notes for later tasks:
 - Each ok turn reloads, and a reload of a turn of another reason lifts each block for one more attempt (TASK-66.8.1). A daily schedule turn or a chat message thus lifts blocks with no code change, and the HA repair issue can flap.
 - The step store has no retention, and the rows of a deleted agent stay. ConversationSearch lists every run of the store on each call. TASK-66.16 or a follow-up should add retention.
 - Pending change requests are not in the state yet (TASK-66.9). The N2 crash note, the git argument allowlist and the 5.4 checks before a commit stay for TASK-66.8.4. FileSystem and Shell plug in through ConversationParts.workspace and extras (TASK-66.8.3).
+
+Review fix round (commit d64a688):
+- S1: CappedRepoContext cuts AGENTS.md in the instructions to 32 KiB (AGENTS_MAX_BYTES, at a UTF-8 boundary, after RepoContext.before_run). The prompt has an Agent files part (after the state): a cut AGENTS.md with its size, an AGENTS.md that is not in the instructions with the reason (tree_workspace.check_file: absent, symlink, folder, not regular, other file system, hard link, above 1 MiB), and each skipped skill (Skills.load on a TreeBackend, messages in a hagent_data frame). The part shows only with a problem.
+- S2: Git.code_identity: a temporary index with the tree of main plus add --all of src, agent.toml and env, then write-tree, then one object ID for each path. Untracked files count; a commit or a change of state/ does not change it; the repository index does not change. Migration 1460 adds attempt_code and failed_code to code_fingerprints. A failed attempt copies attempt_code to failed_code. A reload in a turn with no failures lifts a block only when the code identity is known and differs from failed_code. The runner skips the turn_end reload when the wake has no failures and the code identity did not change during the turn. Decision: an error turn always reloads, so that the same code fails the attempt and the fingerprint can still reach its block.
+- S3: operator text in a registered hagent_operator element (wrap with source=OPERATOR.md). Preamble: only that element directly after the preamble is operator text. Tests: a forged element in AGENTS.md and in a failure case is escaped.
+- S4 (lead decision): turns.max_tokens (default 2,000,000, 10,000 to 50,000,000) replaces budget.max_tokens for turns. compaction_target = min(60,000, max_tokens // 10). Definition, types.ts, help.ts, DefinitionForm, fixture and docs/api.md updated.
+- N1: Updates holds the shown events, a dropped count (SQL count of events that show) and the cursor (the newest event ID read, also events with no change lines). Total size limit MAX_UPDATE_CHARS = 60,000; the newest updates win.
+- N3: nested_traversal=False (no harness precedence sentence) plus a preamble rule that OPERATOR.md wins over each AGENTS.md, each skill and the prompt.
+- N5: docs/api.md states that a call that changes HA, an audited call and a denial have an audit row; a read has none.
+- N6: max_snapshots_per_run=3 on SqliteStepStore and InMemoryStepStore. The harness retain set always keeps the newest complete snapshot, which continue_run reads. Test: the next turn continues after a prune.
+- N7: turns.max_minutes (default 30, 1 to 240) through asyncio.timeout; the error starts with limit:.
+- N9: design 11.2 lists the skill catalogue before AGENTS.md; 11.3 and section 13 have the as-built notes.
+- N2 (skill catalogue escaping) stays open for the harness. N4 and N8 are in the TASK-66.8 notes.
+- mise run check passes (3344 app tests, 397 frontend tests, integration tests).
 <!-- SECTION:NOTES:END -->

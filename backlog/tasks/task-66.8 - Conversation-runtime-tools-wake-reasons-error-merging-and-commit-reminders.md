@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 20:38'
+updated_date: '2026-11-28 21:44'
 labels:
   - code-first
 dependencies:
@@ -73,4 +73,8 @@ From the TASK-66.7 review (S1): the tests of the conversation tools must cover s
 TASK-66.8.1 is built (wake intake, merge, rate limits, fix-attempt block with the HA repair issue, commit reminders, request-decision intake). TASK-66.8.2 to TASK-66.8.4 remain. The search scope test of AC8 moved to TASK-66.10.
 
 Later (TASK-66.8.1 review N2): agent code that changes its fingerprint after each reload never reaches the fix-attempt limit. The rate limits still hold (12 error turns and 24 turns each day), but the app never raises the repair issue. Add a block for each agent, for example after N error turns with a reload and no fall in the failure count.
+
+From the TASK-66.8.2 review (N4): the conversation tools read only the mode again before each call. The scope, the approval rules and the tool set stay at the turn-start snapshot, as for pipeline invocations. If the operator narrows a scope, turns a tool off or disables the agent during a long turn (approval waits of up to 300 s each, 20 tool calls), the old rules apply until the turn ends. Possible fix: use the current definition for the ToolContext when it is narrower, or stop the turn when the definition changes.
+
+From the TASK-66.8.2 review (N8): wake_text puts the chat text in the prompt with no hagent_data frame. Today no code calls Waker.chat outside the tests. When the chat intake comes, decide the trust level: a chat from the management UI is operator text, and each other source needs a frame.
 <!-- SECTION:NOTES:END -->
