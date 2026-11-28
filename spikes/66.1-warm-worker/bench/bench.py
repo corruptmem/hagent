@@ -126,6 +126,17 @@ def exp_start(args: argparse.Namespace) -> dict:
     return out
 
 
+def other_usage(path: str) -> float | None:
+    """usage_usec of the cpu.stat of the other container, or None."""
+    if not path:
+        return None
+    for line in Path(path).read_text().splitlines():
+        key, value = line.split()
+        if key == "usage_usec":
+            return float(value)
+    return None
+
+
 def exp_latency(args: argparse.Namespace) -> dict:
     w = Worker(workspace=ws("lat"), idle_class=not args.nice_only, nice=args.nice)
     w.start()
@@ -139,12 +150,14 @@ def exp_latency(args: argparse.Namespace) -> dict:
     rtts, samples = [], []
     budget_end = time.monotonic() + args.budget
     done = 0
+    other0 = other_usage(args.other_cpu_stat)
+    wall0 = time.monotonic()
     try:
         for i in range(args.n + WARMUP):
             if time.monotonic() > budget_end:
                 break
-            pids = w.python_pids() if args.sample_cpu else []
             t0 = time.perf_counter()
+            pids = w.python_pids() if args.sample_cpu else []
             if args.sample_cpu:
                 sample_cpu(pids)
             t1 = time.perf_counter()
@@ -160,9 +173,17 @@ def exp_latency(args: argparse.Namespace) -> dict:
                 samples.append((t1 - t0) + (t3 - t2))
                 done += 1
     finally:
+        wall = time.monotonic() - wall0
+        other1 = other_usage(args.other_cpu_stat)
         stop_load(load)
         w.stop()
     return {
+        # CPUs that the other container used during the loop (its work rate).
+        "other_cpus_used": (
+            round((other1 - other0) / 1e6 / wall, 3)
+            if other0 is not None and other1 is not None
+            else None
+        ),
         "payload_bytes": size,
         "idle_class": not args.nice_only,
         "load_local": args.load_local,
@@ -296,7 +317,9 @@ def exp_memory(args: argparse.Namespace) -> dict:
             },
         ),
     ]
-    for label, processes, env in variants:
+    # Each variant has its own outer UID, so that tasks of an earlier
+    # variant cannot count toward RLIMIT_NPROC of the next (review F7).
+    for index, (label, processes, env) in enumerate(variants):
         limits = Limits(
             cpu_seconds=86400,
             wall_seconds=86400.0,
@@ -308,6 +331,7 @@ def exp_memory(args: argparse.Namespace) -> dict:
             preload="numpy,pandas,polars,pyarrow",
             limits=limits,
             extra_env=env,
+            outer_uid=200101 + index,
         )
         w.start()
         pid = w.worker_pid()
@@ -431,6 +455,7 @@ def main() -> None:
     p.add_argument("--sample-cpu", action="store_true")
     p.add_argument("--burn-ms", type=float, default=0.0)
     p.add_argument("--nice", type=int, default=None)
+    p.add_argument("--other-cpu-stat", default="")
     args = p.parse_args()
     fn = globals()[f"exp_{args.experiment}"]
     result = fn(args)

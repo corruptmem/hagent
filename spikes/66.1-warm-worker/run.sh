@@ -87,8 +87,26 @@ if [ -z "${ONLY:-}" ] || [[ "$ONLY" == *other* ]]; then load_other 0-1 2; fi
 bench latency_load_other_idle "$small" latency --n 1000 --budget 120
 bench latency_load_other_nice "$small" latency --n 1000 --budget 120 --nice-only
 bench burn_load_other_idle "$small" latency --n 200 --burn-ms 10 --budget 120
+# Work rate of the other container against a busy worker (review F2). The
+# bench container reads the cpu.stat of the other container.
+if [ -z "${ONLY:-}" ] || [[ "$ONLY" == *other* ]]; then
+    load_id=$(docker inspect -f '{{.Id}}' "$load_name")
+    load_stat=/sys/fs/cgroup/system.slice/docker-$load_id.scope/cpu.stat
+    stat_opt="-v $load_stat:/load-cpu.stat:ro"
+    u0=$(awk '$1=="usage_usec"{print $2}' "$load_stat")
+    sleep 10
+    u1=$(awk '$1=="usage_usec"{print $2}' "$load_stat")
+    awk -v a="$u0" -v b="$u1" 'BEGIN{printf "{\"other_cpus_used\": %.3f, \"worker\": null}\n", (b - a) / 1e7}' >"$out/rate_other_alone.json"
+fi
+for v in idle:"" nice19:"--nice-only" nice10:"--nice-only --nice 10" nice5:"--nice-only --nice 5" nice0:"--nice-only --nice 0"; do
+    # shellcheck disable=SC2086 # the options are word lists on purpose
+    bench "rate_other_${v%%:*}" "$small ${stat_opt:-}" latency --n 1500 --burn-ms 10 --budget 120 \
+        --other-cpu-stat /load-cpu.stat ${v#*:}
+done
 docker rm -f "$load_name" >/dev/null 2>&1 || true
 bench memory "" memory
+# Thread counts on 1 CPU (review F11). The host has 6 CPUs.
+bench memory_1cpu "--cpuset-cpus 0" memory
 bench disk "--tmpfs /data:size=256m" disk
 bench eof "$small" eof
 echo "results in $out" >&2
