@@ -1191,6 +1191,31 @@ unavailable (os error 11)". When a timeout has this hint, the failure
 gets the fingerprint `thread_start`. So the error turn sees the cause
 and not a plain timeout.
 
+**As built (TASK-66.8.1).** `app/src/hagent_app/code/waker.py` holds the
+wake service, and `code/wakes.py` holds the merge and the rate policy:
+
+- The definition section `turns` holds the limits of the table above and
+  the reminder interval. A day is the rolling 24 hours before now.
+- An intake only merges a reason. A timer (each 30 s) starts the turns, so
+  a burst of failures merges into one turn. Only a chat message starts a
+  turn at once.
+- A turn takes the failures only when the error limits pass, and the
+  attention requests only when the attention limits pass. The other
+  reasons merge into any turn. A chat turn counts toward the turns of all
+  reasons, but that limit does not hold it back.
+- The router coalescing of task-57 merges the HA state changes of queued
+  invocations. A wake is not an invocation, so the wake service uses the
+  same rule (one pending item for each agent) with its own data.
+- Failures of the app side (for example `start:sandbox_unavailable`) and
+  cancelled invocations add no reason: a turn cannot fix them.
+- A failure counts as a failed fix attempt only when its invocation
+  started after the end of the turn that reloaded.
+- The link snapshot of a code agent has the field `blocked` (link revision
+  3, `docs/link.md`). The integration raises an HA repair issue for a
+  non-empty list. `POST api/agents/{id}/wakes/unblock` clears a block.
+- With no conversation runner bound (until TASK-66.8.2), the wakes stay
+  pending, and nothing counts against the limits.
+
 ## 13. Commit reminders
 
 The app checks each agent every 15 minutes. When the tree is dirty, no
@@ -1199,6 +1224,12 @@ reminder interval (default 6 h, set in `core.toml`), the app adds the
 wake reason `commit_reminder`. The turn shows the diff summary. The agent
 commits, reverts, or adds `.gitignore` entries. A reminder merges into
 any other pending turn, so it often costs no turn of its own.
+
+As built (TASK-66.8.1): the app cannot read the age of the oldest change
+from git. The check records the first time that it sees a dirty tree, and
+clears it for a clean tree. After a turn with a reminder, the time
+restarts at the end of the turn, so the next reminder comes one interval
+later.
 
 ## 14. Logs, index and search
 

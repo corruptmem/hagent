@@ -196,6 +196,13 @@ every default value.
 | `worker.output_kb` | integer | `64` | 1 to 1024. Code agents only. The stdout and the stderr of one invocation that the record keeps, in KiB. The app cuts the rest and records the cut. |
 | `worker.tool_calls` | integer | `500` | 1 to 10,000. Code agents only. The most calls of one invocation through the client library. A call past it fails with `tool_call_limit`. |
 | `worker.model_calls` | integer | `10` | 0 to 200. Code agents only. The most `llm.ask` and `llm.decide` calls of one invocation. A call past it fails with `model_call_limit`. `guardrails.max_model_calls` also applies. |
+| `turns.error_interval_minutes` | integer | `15` | 0 to 1440. Code agents only. The minimum time between two error turns. An error turn is a conversation turn that handles `error` or `invalid_result` wake reasons (see "Wake reasons of a code agent"). |
+| `turns.error_turns_per_day` | integer | `12` | 0 to 288. Code agents only. The most error turns in the last 24 hours. |
+| `turns.turns_per_day` | integer | `24` | 1 to 288. Code agents only. The most conversation turns of all reasons in the last 24 hours. A `chat` turn counts, but this limit does not hold it back. |
+| `turns.fix_attempts` | integer | `3` | 1 to 20. Code agents only. The most failed fix attempts for one fingerprint. After the last one, the app starts no more error turns for the fingerprint. |
+| `turns.attention_interval_minutes` | integer | `60` | 0 to 1440. Code agents only. The minimum time between two attention turns. |
+| `turns.attention_turns_per_day` | integer | `6` | 0 to 288. Code agents only. The most attention turns in the last 24 hours. |
+| `turns.commit_reminder_hours` | integer | `6` | 1 to 168. Code agents only. A working tree that stays dirty for this time adds the wake reason `commit_reminder`. |
 | `peers.send_to` | list of agent IDs | `[]` | At most 50, each once. The peer agents that the agent may send messages to. Each ID names an agent that is not this agent and not a sub-agent: else `definition_invalid` with the type `peer_not_found`, `peer_self` or `peer_sub_agent`. The ID of a deleted agent passes, so that a restore works; a message to it fails. A sub-agent has an empty list. |
 | `peers.accept_from` | list of agent IDs | `[]` | As `peers.send_to`. The peer agents whose messages the agent accepts. |
 | `peers.max_depth` | integer | 3 | 1 to 10. The most messages in one chain (see "Peer tools"). The app uses the lower value of the sender and the receiver. |
@@ -922,6 +929,60 @@ The query parameters are optional:
 
 An unknown agent gives 404 `agent_not_found`. A bad parameter gives 400
 `invalid_query`. The route works also with `code_agents` off.
+
+### Wake reasons of a code agent
+
+TASK-66.8.1, design-code-first 11.1, 12 and 13. A **wake reason** is a
+cause for a conversation turn of a code agent. The kinds are `schedule`,
+`error`, `invalid_result`, `attention`, `commit_reminder`,
+`request_decision` and `chat`. No invocation starts a turn. The app merges
+the wake reasons of one agent into one **pending wake**:
+
+- A failure merges by its **fingerprint** (the failure class): a count,
+  the first and the last time, the latest case, and the IDs of the 5
+  newest invocations.
+- An attention request merges by its text, with a count.
+- A schedule, a commit reminder, a request decision and a chat message
+  merge into any turn.
+
+The `turns` fields of the definition set the rate limits. A turn takes the
+failures only when the error limits pass, and the attention requests only
+when the attention limits pass. The conversation runner comes in a later
+task (TASK-66.8.2). Until then the wakes stay pending, and no turn counts
+against the limits.
+
+A **fix attempt** is a turn that handled a fingerprint and ended with a
+reload point. The same fingerprint from an invocation after the end of
+that turn fails the attempt. After `turns.fix_attempts` failed attempts,
+the fingerprint is **blocked**: its failures add no wake reason, the
+agent status in HA is `error`, and the integration raises an HA repair
+issue. A later turn of another reason that ends with a reload point gives
+each blocked fingerprint one more attempt.
+
+#### Show the wake state
+
+`GET api/agents/{id}/wakes` returns:
+
+| Field | Meaning |
+|---|---|
+| `pending` | The pending wake. `schedule`, `failures` (one object for each fingerprint: `fingerprint`, `kind`, `count`, `first_at`, `last_at`, `source`, `commit`, `dirty`, `case`, `validation_errors`, `result`, `invocation_ids`), `attention` (one object for each text: `text`, `count`, `first_at`, `last_at`, `invocation_ids`), `commit_reminder` (`dirty_since`, `count`, `files`), `request_decisions`, `chat` and `dropped` (the failures and texts past the limit of 50 entries). A field with no content is left out. |
+| `reasons` | The wake reason kinds of `pending`. |
+| `dirty_since` | The first time when the 15-minute check saw a dirty tree, or `null`. |
+| `fingerprints` | The fix attempts of each fingerprint: `fingerprint`, `failed_attempts`, `attempt_at`, `blocked_at`, `blocked_count`, `last_at`. |
+| `turns` | The 20 newest turns: `id`, `started_at`, `ended_at`, `reasons`, `wake`, `status` (`running`, `ok`, `failed` or `interrupted`), `reloaded`, `error`. |
+| `running` | True while a turn runs. |
+| `runner` | True when a conversation runner is bound. |
+
+An unknown agent gives 404 `agent_not_found`. A pipeline agent gives 409
+`not_code_agent`.
+
+#### Clear a block
+
+`POST api/agents/{id}/wakes/unblock` with `{"fingerprint": "<text>"}`
+clears the block and the fix attempts of one fingerprint. It returns
+`{"fingerprint": "<text>", "blocked": false}`. A fingerprint that is not
+blocked gives 404 `not_blocked`. A body without a text `fingerprint` gives
+400 `invalid_body`.
 
 ## Agent object
 
