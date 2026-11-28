@@ -94,7 +94,7 @@ def test_template_installs_from_wheels_only() -> None:
             t
             for t in tags
             if ("-cp314-" in t or "-abi3-" in t or "-py3-" in t or "-py2.py3-" in t)
-            and ("any.whl" in t or "x86_64" in t)
+            and (t.endswith("-any.whl") or ("manylinux" in t and "x86_64" in t))
         ]
         assert usable, f"{package['name']} has no wheel for CPython 3.14 on x86-64"
     assert not names & {"pip", "uv"}

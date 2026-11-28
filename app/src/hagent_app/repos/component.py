@@ -73,6 +73,9 @@ class ReposComponent:
         """Wait until no sync runs. For tests."""
         while self._tasks:
             await asyncio.gather(*list(self._tasks), return_exceptions=True)
+            # A gather of done tasks does not yield, and the done callbacks
+            # that remove the tasks run only on the next loop step.
+            await asyncio.sleep(0)
 
     def _on_change(self, event: ChangeEvent) -> None:
         if event.topic != "agents" or event.action not in _SYNC_ACTIONS:
