@@ -1,11 +1,11 @@
 ---
 id: TASK-66.1
 title: 'Spike: warm Python worker in the code sandbox'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-28 04:38'
-updated_date: '2026-11-28 11:35'
+updated_date: '2026-11-28 11:36'
 labels:
   - code-first
 dependencies: []
@@ -23,9 +23,9 @@ Prove the worker model of docs/design-code-first.md section 9 before the build. 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A worker in the real sandbox answers 1000 invocations over inherited pipes, with the seccomp filter unchanged
-- [ ] #2 The spike README records start time, warm latency (median and p95), per-invocation CPU measurement accuracy and the image size change
-- [ ] #3 The spike states whether the 100 ms target holds and which design changes it needs
+- [x] #1 A worker in the real sandbox answers 1000 invocations over inherited pipes, with the seccomp filter unchanged
+- [x] #2 The spike README records start time, warm latency (median and p95), per-invocation CPU measurement accuracy and the image size change
+- [x] #3 The spike states whether the 100 ms target holds and which design changes it needs
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -60,3 +60,9 @@ Verdict: the 100 ms target holds for the channel. It needs design changes: no SC
 
 Review round (review66.1 findings F1-F12): applied to the README. New runs: rate_other_* and rate_other_cap (F2), memory with own UIDs and memory_1cpu (F7, F11), latency_event_sampled with the process walk in the cost (F10). Build notes: frame length check on the app side (F4), tokio hint pattern (F5), posix_spawn DUP2 (F6). Not measured: several busy workers, the worker-only seccomp rule with the template, more than 6 CPUs.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Spike done (spikes/66.1-warm-worker/). A warm worker in the production sandbox chain answered 1000/1000 invocations over inherited pipes with the seccomp filter unchanged. Warm round trip 0.05-0.10 ms median, 0.09-0.14 ms p95; one tool call 0.05 ms; with the CPU sample and process walk 0.45 ms median. The 100 ms target holds. Design changes needed (README proposals, independently reviewed, review fixes applied): worker at nice 10 without SCHED_IDLE; worker as one process (worker-only seccomp rule refusing fork, clone3 ENOSYS) so RLIMIT_AS bounds it; fd numbers by argument; process CPU clock plus idle metering; allocator and thread caps; lifetime disk/quota guards with prlimit; mount points in the sandbox root; at most max_workers started at app start, one at a time, after the HA link. CPython 3.14 adds 134 MB (44 MB compressed). Verified by the recorded results files and an independent review (accept with fixes; fixes applied).
+<!-- SECTION:FINAL_SUMMARY:END -->
