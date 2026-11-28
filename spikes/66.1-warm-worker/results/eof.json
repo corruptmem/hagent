@@ -1,0 +1,1 @@
+{"eof": {"n": 10, "median_ms": 1.011, "p95_ms": 1.275, "p99_ms": 1.326, "max_ms": 1.339, "min_ms": 0.936}, "chain_exit": {"n": 10, "median_ms": 2.144, "p95_ms": 2.456, "p99_ms": 2.53, "max_ms": 2.549, "min_ms": 2.078}, "frames_after_kill": []}

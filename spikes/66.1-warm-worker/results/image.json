@@ -1,0 +1,7 @@
+{
+  "app_image": {"disk_bytes": 1210000000, "content_bytes": 283885268},
+  "app_plus_cpython314": {"disk_bytes": 1390000000, "content_bytes": 327652897, "layer_bytes": 134000000, "du_mib": 128, "gzip_bytes": 43169912, "stdlib_py": 1059, "stdlib_pyc": 1059},
+  "template_env": {"layer_bytes": 952000000, "du_mib": 908, "gzip_bytes": 273699360, "largest_mib": {"pyarrow": 170, "_polars_runtime_32": 164, "scipy": 110, "pandas": 83, "sympy": 77, "statsmodels": 66, "sklearn": 49, "numpy": 43}},
+  "versions": {"numpy": "2.5.5", "pandas": "3.1.1", "polars": "2.2.0", "pyarrow": "26.0.1", "cpython": "3.14.8"},
+  "source": "docker image ls, docker image inspect .Size, docker history, du -sm and tar | gzip -6 in the image"
+}
