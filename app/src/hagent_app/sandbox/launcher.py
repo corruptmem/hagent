@@ -73,6 +73,12 @@ WORKSPACE_MOUNT = "/workspace"
 # The code file in the private tmpfs of the sandbox.
 CODE_DIR = "/tmp/.hagent"  # noqa: S108 - a private tmpfs inside the sandbox
 SANDBOX_PATH = "/usr/local/bin:/usr/bin:/bin"
+# The uv-managed CPython 3.14 of the sandbox root (design-code-first 8.1).
+# The image installs it at /opt/python/3.14 in the root and links it here.
+SANDBOX_PYTHON = "/usr/local/bin/python3.14"
+SANDBOX_PYTHON_HOME = "/opt/python/3.14"
+# The mount point of an agent environment (design-code-first 8.2).
+ENV_MOUNT = "/env"
 # The PATH of the launch chain. The app starts the chain with only this
 # variable, so the app token never reaches the chain.
 CHAIN_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
@@ -197,10 +203,14 @@ class RunResult:
     notes: list[str] = field(default_factory=list)
 
 
-def command_for(language: Language) -> list[str]:
-    """The command that runs the code file. It never names a workspace file."""
+def command_for(language: Language, interpreter: str | None = None) -> list[str]:
+    """The command that runs the code file. It never names a workspace file.
+
+    ``interpreter`` replaces the Python of the sandbox root
+    (``/usr/bin/python3``) for a Python run, for example ``SANDBOX_PYTHON``.
+    """
     if language == "python":
-        return ["/usr/bin/python3", "-I", f"{CODE_DIR}/main.py"]
+        return [interpreter or "/usr/bin/python3", "-I", f"{CODE_DIR}/main.py"]
     return ["/usr/bin/bash", "--noprofile", "--norc", f"{CODE_DIR}/main.sh"]
 
 
@@ -213,8 +223,14 @@ def bwrap_argv(  # noqa: PLR0913 - one argument for each launch part
     code_fd: int,
     code_name: str,
     seccomp_fd: int | None,
+    ro_binds: tuple[tuple[Path, str], ...] = (),
 ) -> list[str]:
-    """The bwrap part of the launch chain."""
+    """The bwrap part of the launch chain.
+
+    ``ro_binds`` are more read-only binds (host folder, sandbox path), for
+    example an agent environment at ``ENV_MOUNT``. The mount point must
+    exist in the root file system. Without them, the argv does not change.
+    """
     argv = [
         "bwrap",
         "--unshare-user",
@@ -243,6 +259,8 @@ def bwrap_argv(  # noqa: PLR0913 - one argument for each launch part
     ]
     for source, dest in runtime.host_binds:
         argv += ["--ro-bind", source, dest]
+    for folder, dest in ro_binds:
+        argv += ["--ro-bind", str(folder), dest]
     argv += [
         "--dev",
         "/dev",
@@ -294,6 +312,7 @@ def launch_argv(  # noqa: PLR0913 - one argument for each launch part
     code_fd: int,
     code_name: str,
     seccomp_fd: int | None,
+    ro_binds: tuple[tuple[Path, str], ...] = (),
 ) -> list[str]:
     """The full launch chain."""
     chain = [
@@ -352,6 +371,7 @@ def launch_argv(  # noqa: PLR0913 - one argument for each launch part
         code_fd=code_fd,
         code_name=code_name,
         seccomp_fd=seccomp_fd,
+        ro_binds=ro_binds,
     )
 
 
@@ -450,8 +470,14 @@ async def run(  # noqa: PLR0912, PLR0913, PLR0915 - one linear launch sequence
     watch: Callable[[], Awaitable[LimitName | None]] | None = None,
     watch_seconds: float = 0.5,
     stdin: bytes | None = None,
+    ro_binds: tuple[tuple[Path, str], ...] = (),
+    interpreter: str | None = None,
 ) -> RunResult:
     """Run ``code`` in the sandbox and wait for it, at most the wall time.
+
+    ``ro_binds`` and ``interpreter`` are opt-in: see ``bwrap_argv`` and
+    ``command_for``. Each bind source must be a folder, and no part of its
+    path can be a symlink.
 
     ``stdin`` goes to the standard input of the code through a pipe. A
     task writes it while the readers run, so a large input cannot block
@@ -462,11 +488,13 @@ async def run(  # noqa: PLR0912, PLR0913, PLR0915 - one linear launch sequence
     sandbox service uses it for the workspace quota.
     """
     filter_bytes = seccomp_filter() if runtime.seccomp else None
-    command = command_for(language)
+    command = command_for(language, interpreter)
     code_name = command[-1].rsplit("/", 1)[-1]
     fds: list[int] = []
     try:
         check_workspace(workspace)
+        for folder, _ in ro_binds:
+            check_workspace(folder)
         code_fd = _data_fd(code.encode())
         fds.append(code_fd)
         seccomp_fd = None
@@ -482,6 +510,7 @@ async def run(  # noqa: PLR0912, PLR0913, PLR0915 - one linear launch sequence
             code_fd=code_fd,
             code_name=code_name,
             seccomp_fd=seccomp_fd,
+            ro_binds=ro_binds,
         )
         started = time.monotonic()
         try:

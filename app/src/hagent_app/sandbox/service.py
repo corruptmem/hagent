@@ -675,17 +675,21 @@ class Sandbox:
         self._count(invocation_id)
         return await self._run(workspace, limits, language, code)
 
-    async def _run(
+    async def _run(  # noqa: PLR0913 - one argument for each launch part
         self,
         workspace: AgentWorkspace,
         limits: EffectiveLimits,
         language: Language,
         code: str,
         stdin: bytes | None = None,
+        *,
+        ro_binds: tuple[tuple[Path, str], ...] = (),
+        interpreter: str | None = None,
     ) -> dict[str, Any]:
         """One run in ``workspace``. The callers check and count it.
 
-        ``stdin`` goes to the standard input of the code.
+        ``stdin`` goes to the standard input of the code. ``ro_binds`` and
+        ``interpreter`` go to the launcher (``launcher.run``).
         """
         root = workspace.root
         async with workspace.lock:
@@ -765,6 +769,8 @@ class Sandbox:
                 watch=watch,
                 watch_seconds=WATCH_SECONDS,
                 stdin=stdin,
+                ro_binds=ro_binds,
+                interpreter=interpreter,
             )
             after, complete = await asyncio.to_thread(
                 snapshot, root, 2 * max_entries + 1
@@ -917,7 +923,7 @@ class Sandbox:
             lock = self._scratch_locks[agent_id] = asyncio.Lock()
         return lock
 
-    async def run_scratch(
+    async def run_scratch(  # noqa: PLR0913 - one argument for each launch part
         self,
         agent_id: str,
         limits: EffectiveLimits,
@@ -925,8 +931,14 @@ class Sandbox:
         code: str,
         *,
         stdin: bytes | None = None,
+        ro_binds: tuple[tuple[Path, str], ...] = (),
+        interpreter: str | None = None,
     ) -> dict[str, Any]:
         """Run code in a new empty folder that belongs to the agent's UID.
+
+        ``ro_binds`` and ``interpreter`` are opt-in parts of the launch
+        (``launcher.run``). The import check of an agent environment uses
+        them (design-code-first 8.3).
 
         The agent workspace is not visible. The run does not hold the
         workspace lock and does not count as a run of the invocation. The
@@ -948,7 +960,15 @@ class Sandbox:
         )
         async with self._scratch_lock(agent_id):
             try:
-                return await self._run(workspace, limits, language, code, stdin)
+                return await self._run(
+                    workspace,
+                    limits,
+                    language,
+                    code,
+                    stdin,
+                    ro_binds=ro_binds,
+                    interpreter=interpreter,
+                )
             finally:
                 # Shielded: a cancelled run still removes its folder.
                 await asyncio.shield(self._remove_scratch(folder))
