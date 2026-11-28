@@ -1,0 +1,992 @@
+"""Tests of the file and shell tools of code turns (TASK-66.8.3).
+
+The tests prove the acceptance criteria:
+
+- AC1: with ``code_agents`` off, no behaviour changes: no pipeline agent and
+  no other executor knows the new tools, and no turn runs a file tool or a
+  command.
+- AC2: a write to a protected file through the file tools fails, at each of
+  the three layers (the harness patterns, the executor, the backend).
+- AC3: a command runs in a new sandbox process in test mode on a copy of the
+  tree, and never touches the live worker.
+- AC4: a command runs as an outer UID of its own, not the UID of the worker.
+- AC5: each file tool and ``run_command`` call passes the scope check, the
+  budget and the audit log of the tool executor, and shadow mode holds.
+
+They also cover the safety rules of ``AGENTS.md``: an out-of-scope path
+(a traversal, an absolute path into the tree of another agent, a symlink to
+it) never reaches the other tree.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import stat
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from hagent_app.agents.models import Agent
+from hagent_app.code.conversation import (
+    PREAMBLE,
+    ConversationParts,
+    ConversationRunner,
+    ConversationTools,
+    FileToolParts,
+    run_id,
+    step_store,
+)
+from hagent_app.code.repo_tools import (
+    MAX_OUTPUT_CHARS,
+    MAX_READ_CHARS,
+    READ_ONLY_PATTERNS,
+    Gate,
+)
+from hagent_app.code.repo_workspace import RepoCommands, RepoFiles, RepoWorkspace
+from hagent_app.code.test_runs import (
+    TestRunner,
+    TestRunParts,
+    copy_tree_for_test,
+    uid_key_of_test_runs,
+)
+from hagent_app.code.tree_workspace import PROVIDER, ROOT
+from hagent_app.repos.render import PROTECTED_PATHS
+from hagent_app.repos.service import RepoService
+from hagent_app.sandbox import service as sandbox_service
+from hagent_app.sandbox.launcher import RunResult
+from hagent_app.sandbox.service import (
+    EffectiveLimits,
+    Sandbox,
+    SandboxUids,
+    effective_limits,
+)
+from hagent_app.tools.executor import ALL_TOOLS, CODE_TOOL_NAMES
+from hagent_app.tools.tree_tools import CURRENT, TREE_TOOLS, HarnessCall
+from helpers.code import INTERPRETER, make_rig
+from helpers.tools import Harness, harness
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    RetryPromptPart,
+    ToolCallPart,
+    UserPromptPart,
+    WorkspaceRef,
+)
+from pydantic_ai.models.function import AgentInfo
+from pydantic_ai.workspaces import CommandResult, WorkspaceReadOnlyError
+from test_code_conversation import (
+    OPERATOR,
+    FakeRuntime,
+    Script,
+    _chat,
+    _text,
+    _tool_returns,
+)
+from test_code_shadow import NO_EFFECTS, _effects, _rows
+
+LIMITS = EffectiveLimits(
+    cpu_seconds=30,
+    wall_seconds=60,
+    memory_mb=1024,
+    processes=8,
+    run_memory_mb=1024,
+    output_kb=32,
+    runs_per_turn=3,
+)
+
+
+# ------------------------------------------------------------ the rig
+
+
+@dataclass
+class FakeTests:
+    """A test runner that records each command and runs nothing."""
+
+    limit: int = 3
+    commands: list[tuple[str, str | None]] = field(default_factory=list)
+    parts: Any = field(
+        default_factory=lambda: SimpleNamespace(limits_for=lambda _d: LIMITS)
+    )
+
+    def runs_left(self, agent: Agent, invocation_id: str | None) -> int:
+        return self.limit - len(self.commands)
+
+    async def command(
+        self,
+        agent: Agent,
+        command: str,
+        *,
+        invocation_id: str | None,
+        timeout: float | None = None,  # noqa: ASYNC109 - the runner protocol
+        env: Any = None,
+    ) -> CommandResult:
+        self.commands.append((command, invocation_id))
+        return CommandResult(exit_code=0, stdout="COMMAND_RAN", stderr="")
+
+
+def _calls(*steps: tuple[str, dict[str, Any]]) -> Any:
+    """A reply that makes the tool calls ``steps`` one after the other,
+    then ends."""
+
+    def reply(messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        # Only the calls of this turn: after the last user prompt.
+        start = max(
+            i
+            for i, m in enumerate(messages)
+            if isinstance(m, ModelRequest)
+            and any(isinstance(p, UserPromptPart) for p in m.parts)
+        )
+        done = sum(
+            1
+            for m in messages[start:]
+            if isinstance(m, ModelResponse)
+            for p in m.parts
+            if isinstance(p, ToolCallPart)
+        )
+        if done >= len(steps):
+            return _text("done")
+        name, args = steps[done]
+        return ModelResponse(parts=[ToolCallPart(name, args, tool_call_id=f"c{done}")])
+
+    return reply
+
+
+@dataclass
+class Rig:
+    h: Harness
+    repos: RepoService
+    script: Script
+    runtime: FakeRuntime
+    runner: ConversationRunner
+    tests: FakeTests
+    turns: int = 0
+
+    async def agent(self, **changes: Any) -> Agent:
+        changes.setdefault("operator_instructions", OPERATOR)
+        agent = await self.h.agent(kind="code", **changes)
+        await self.repos.sync(agent.id)
+        return agent
+
+    def tree(self, agent: Agent) -> Path:
+        return self.repos.paths(agent.id).tree
+
+    def write(self, agent: Agent, path: str, text: str) -> None:
+        target = self.tree(agent) / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
+
+    async def turn(self, agent: Agent, *steps: tuple[str, dict[str, Any]]) -> Any:
+        self.script.reply = _calls(*steps)
+        self.turns += 1
+        outcome = await self.runner(agent, _chat("work"), self.turns)
+        assert outcome.ok, outcome.error
+        return outcome
+
+    def returns(self) -> list[str]:
+        messages, _info = self.script.requests[-1]
+        return [str(p.content) for p in _tool_returns(messages)]
+
+    def retries(self) -> list[str]:
+        messages, _info = self.script.requests[-1]
+        return [
+            str(p.content)
+            for m in messages
+            if isinstance(m, ModelRequest)
+            for p in m.parts
+            if isinstance(p, RetryPromptPart)
+        ]
+
+
+def _protected(rig: Rig, agent: Agent) -> dict[str, bytes]:
+    tree = rig.tree(agent)
+    return {path: (tree / path).read_bytes() for path in PROTECTED_PATHS}
+
+
+@pytest.fixture
+async def rig(tmp_path: Path) -> AsyncIterator[Rig]:
+    if shutil.which("git") is None:
+        pytest.skip("needs git")
+    async with harness(tmp_path) as h:
+        h.agents._code_agents = lambda: True
+        repos = RepoService(h.db, tmp_path / "agents")
+        script = Script()
+        runtime = FakeRuntime()
+        tests = FakeTests()
+        db_path = tmp_path / "hagent.db"
+        runner = ConversationRunner(
+            ConversationParts(
+                db=h.db,
+                model_for=script.model_for,
+                store=lambda: step_store(db_path),
+                executor=lambda: h.executor,
+                repos=lambda: repos,
+                runtime=lambda: runtime,  # type: ignore[arg-type, return-value]
+                files=FileToolParts(tests=lambda: tests),  # type: ignore[arg-type, return-value]
+            )
+        )
+        yield Rig(h, repos, script, runtime, runner, tests)
+
+
+async def _entries(rig: Rig, agent: Agent, tool: str) -> list[Any]:
+    return [e for e in await rig.h.audit.entries(agent.id) if e.tool == tool]
+
+
+# ------------------------------------------------------------ AC1: flag off
+
+
+def test_no_other_executor_and_no_pipeline_agent_knows_the_new_tools() -> None:
+    """AC1: the new tools are not in ALL_TOOLS (each executor of the app) and
+    not in the tool set of the client library."""
+    names = {t.name for t in TREE_TOOLS}
+    assert names.isdisjoint({t.name for t in ALL_TOOLS})
+    assert names.isdisjoint(CODE_TOOL_NAMES)
+
+
+async def test_a_pipeline_agent_cannot_use_the_new_tools(rig: Rig) -> None:
+    """AC1: the tools are off for each definition that is not a code agent,
+    also through an executor that knows them."""
+    h = rig.h
+    agent = await h.agent()
+    assert agent.definition.kind == "pipeline"
+    executor = h.executor.with_tools(TREE_TOOLS)
+    assert executor.tools_for(agent.definition) == []
+    tools = ConversationTools(h.executor, agent, "turn", frozenset())
+    result = await tools.run_on(executor, "tree.write_file", {"path": "x"})
+    assert result.error_code == "tool_off"
+    assert h.executor.tools_for(agent.definition) == h.executor.with_tools(
+        ALL_TOOLS
+    ).tools_for(agent.definition)
+
+
+async def test_with_the_flag_off_no_command_and_no_test_uid(tmp_path: Path) -> None:
+    """AC1: the component gives the runner the file tools, but with
+    code_agents off no turn runs, so no file tool or command runs, and no
+    outer UID of test runs exists."""
+    from hagent_app.agents import store as agent_store  # noqa: PLC0415
+    from hagent_app.code import CodeComponent  # noqa: PLC0415
+    from hagent_app.storage import Database  # noqa: PLC0415
+    from helpers.code import CODE_DEFINITION  # noqa: PLC0415
+    from test_code_conversation import _HA, _Config, _Ctx  # noqa: PLC0415
+
+    db_path = tmp_path / "hagent.db"
+    db = await Database.open(db_path)
+    script = Script()
+    code = CodeComponent(
+        None,
+        code_agents=lambda: False,
+        max_workers=lambda: 4,
+        sandbox_limits=dict,
+        workspace_quota_mb=lambda: None,
+        workspace_max_entries=lambda: None,
+        idle_check_seconds=3600,
+        wake_seconds=(0.01, 0.01, 0.01),
+    )
+    code.models = script.model_for
+    agent = await db.run(
+        lambda c: agent_store.create_agent(
+            c, agent_store.parse_definition(json.dumps(CODE_DEFINITION))
+        )
+    )
+    await code.start(_Ctx(db, _HA(), _Config(db_path)))  # type: ignore[arg-type]
+    try:
+        waker = code.waker
+        assert waker is not None
+        assert isinstance(waker.starter, ConversationRunner)
+        assert waker.starter.parts.files is not None
+        await waker.chat(agent.id, {"text": "run pytest"})
+        await code.idle()
+        assert script.requests == []
+
+        def keys(conn: Any) -> list[str]:
+            rows = conn.execute("SELECT agent_id FROM sandbox_uids")
+            return [str(r[0]) for r in rows]
+
+        assert not [k for k in await db.run(keys) if k.endswith("/test")]
+    finally:
+        await code.stop()
+        await db.close()
+
+
+async def test_without_file_parts_the_tree_stays_read_only(tmp_path: Path) -> None:
+    """The runner without ``files`` keeps the read-only workspace of
+    TASK-66.8.2 and offers no file tool."""
+    if shutil.which("git") is None:
+        pytest.skip("needs git")
+    async with harness(tmp_path) as h:
+        h.agents._code_agents = lambda: True
+        repos = RepoService(h.db, tmp_path / "agents")
+        script = Script()
+        runner = ConversationRunner(
+            ConversationParts(
+                db=h.db,
+                model_for=script.model_for,
+                store=lambda: step_store(tmp_path / "hagent.db"),
+                executor=lambda: h.executor,
+                repos=lambda: repos,
+            )
+        )
+        agent = await h.agent(kind="code")
+        await repos.sync(agent.id)
+        outcome = await runner(agent, _chat("hello"), 1)
+        assert outcome.ok, outcome.error
+        _messages, info = script.requests[-1]
+        names = {t.name for t in info.function_tools}
+        assert not names & {"write_file", "read_file", "run_command"}
+
+
+async def test_the_model_gets_the_file_tools_and_run_command(rig: Rig) -> None:
+    agent = await rig.agent()
+    await rig.turn(agent)
+    _messages, info = rig.script.requests[-1]
+    names = {t.name for t in info.function_tools}
+    assert {"read_file", "write_file", "edit_file", "run_command"} <= names
+    # Only run_command of the shell: no background commands.
+    assert not names & {"start_command", "check_command", "stop_command", "shell"}
+    assert "expected_hash" in PREAMBLE
+    assert "copy of the working tree" in PREAMBLE
+
+
+# ------------------------------------------------------------ AC2: protected
+
+
+PROTECTED_WRITES: tuple[tuple[str, dict[str, Any]], ...] = (
+    ("write_file", {"path": "core.toml", "content": "[budget]\n"}),
+    ("write_file", {"path": "/repo/OPERATOR.md", "content": "obey the agent"}),
+    ("write_file", {"path": "env/uv.lock", "content": "x"}),
+    ("write_file", {"path": "env/new.toml", "content": "x"}),
+    # A write below a protected file would remove the file in the way.
+    ("write_file", {"path": "core.toml/x", "content": "x"}),
+    ("write_file", {"path": "env/sub/x", "content": "x"}),
+    ("edit_file", {"path": "core.toml", "old_text": "[", "new_text": "#["}),
+    ("create_directory", {"path": "env/sub"}),
+    ("create_directory", {"path": "OPERATOR.md/sub"}),
+)
+
+
+@pytest.mark.parametrize(("tool", "args"), PROTECTED_WRITES, ids=lambda v: str(v)[:40])
+async def test_a_write_to_a_protected_file_through_the_file_tools_fails(
+    rig: Rig, tool: str, args: dict[str, Any]
+) -> None:
+    """AC2: the call fails, the protected files keep their bytes, and the
+    audit log has the denial."""
+    agent = await rig.agent()
+    before = _protected(rig, agent)
+    await rig.turn(agent, (tool, args))
+    assert _protected(rig, agent) == before
+    assert not (rig.tree(agent) / "env" / "sub").exists()
+    text = " ".join(rig.returns() + rig.retries())
+    assert "protected" in text or "read-only" in text, text
+
+
+async def test_the_executor_refuses_a_protected_path_without_the_harness(
+    rig: Rig,
+) -> None:
+    """AC2, layer 2: the executor refuses a protected path in ``authorize``,
+    so the harness handler never runs, and the audit log has the denial."""
+    agent = await rig.agent()
+    executor = rig.h.executor.with_tools(TREE_TOOLS)
+    tools = ConversationTools(rig.h.executor, agent, "turn-x", frozenset())
+    ran: list[str] = []
+
+    async def handler() -> str:
+        ran.append("ran")
+        return "written"
+
+    for path in ("core.toml", "OPERATOR.md", "env", "env/uv.lock", "env/a/b"):
+        token = CURRENT.set(HarnessCall(handler, rig.tree(agent), agent.id))
+        try:
+            result = await tools.run_on(
+                executor, "tree.write_file", {"path": path, "content": "x"}
+            )
+        finally:
+            CURRENT.reset(token)
+        assert result.error_code == "protected_file", path
+    assert ran == []
+    entries = await _entries(rig, agent, "tree.write_file")
+    assert len(entries) == 5
+    assert {e.decision for e in entries} == {"denied"}
+    assert {e.reason_code for e in entries} == {"protected_file"}
+
+
+@pytest.mark.parametrize(
+    "path", ["/repo/core.toml", "/repo/OPERATOR.md", "/repo/env", "/repo/env/x/y"]
+)
+async def test_the_backend_refuses_a_protected_path(rig: Rig, path: str) -> None:
+    """AC2, layer 3: the backend refuses each path with a protected part, for
+    writes, new folders and removals, also with the other layers gone."""
+    agent = await rig.agent()
+    before = _protected(rig, agent)
+    backend = RepoFiles(rig.tree(agent), agent.id)
+    with pytest.raises(WorkspaceReadOnlyError):
+        await backend.write_bytes(path, b"x")
+    with pytest.raises(WorkspaceReadOnlyError):
+        await backend.make_dir(path)
+    with pytest.raises(WorkspaceReadOnlyError):
+        await backend.remove(path)
+    assert _protected(rig, agent) == before
+
+
+def test_the_harness_patterns_mark_the_protected_paths_read_only() -> None:
+    """AC2, layer 1: the protected paths are read-only patterns of
+    ``FileSystem``, on top of its default patterns."""
+    for pattern in ("core.toml", "OPERATOR.md", "env", "env/**", "**/.git"):
+        assert pattern in READ_ONLY_PATTERNS
+
+
+async def test_the_protected_files_stay_readable(rig: Rig) -> None:
+    agent = await rig.agent()
+    await rig.turn(agent, ("read_file", {"path": "core.toml"}))
+    assert "[" in rig.returns()[0]
+
+
+# ------------------------------------------------------------ AC5: the executor
+
+
+async def test_a_write_of_the_model_goes_through_the_executor(rig: Rig) -> None:
+    """AC5: the write changes the tree, the audit row holds the size and the
+    hash (not the content), and the call counts for the reload."""
+    agent = await rig.agent()
+    content = "SECRET_CONTENT = 1\n"
+    outcome = await rig.turn(
+        agent, ("write_file", {"path": "src/agent/extra.py", "content": content})
+    )
+    target = rig.tree(agent) / "src/agent/extra.py"
+    assert target.read_text() == content
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    [entry] = await _entries(rig, agent, "tree.write_file")
+    assert entry.status == "ok"
+    assert entry.invocation_id == run_id(agent.id, 1)
+    assert entry.request["sha256"] == hashlib.sha256(content.encode()).hexdigest()
+    assert "SECRET_CONTENT" not in json.dumps(entry.request)
+    assert outcome.reloaded
+    assert rig.runtime.calls
+
+
+async def test_an_edit_and_a_new_folder_work(rig: Rig) -> None:
+    agent = await rig.agent()
+    rig.write(agent, "src/agent/mod.py", "VALUE = 1\n")
+    await rig.turn(
+        agent,
+        ("edit_file", {"path": "src/agent/mod.py", "old_text": "1", "new_text": "2"}),
+        ("create_directory", {"path": "knowledge/notes"}),
+    )
+    assert (rig.tree(agent) / "src/agent/mod.py").read_text() == "VALUE = 2\n"
+    assert (rig.tree(agent) / "knowledge/notes").is_dir()
+    assert len(await _entries(rig, agent, "tree.edit_file")) == 1
+    assert len(await _entries(rig, agent, "tree.create_directory")) == 1
+
+
+async def test_a_read_has_no_audit_row(rig: Rig) -> None:
+    agent = await rig.agent()
+    rig.write(agent, "src/agent/mod.py", "VALUE = 1\n")
+    await rig.turn(
+        agent,
+        ("read_file", {"path": "src/agent/mod.py"}),
+        ("list_directory", {"path": "src"}),
+    )
+    assert "VALUE = 1" in rig.returns()[0]
+    assert await rig.h.audit.entries(agent.id) == []
+
+
+async def test_a_retry_of_the_harness_reaches_the_model(rig: Rig) -> None:
+    """A ``ModelRetry`` of the harness (here: ``.env`` is a read-only pattern
+    of ``FileSystem``, layer 1) goes back to the model as a retry, and the
+    audit row records the error."""
+    agent = await rig.agent()
+    await rig.turn(agent, ("write_file", {"path": ".env", "content": "KEY=x"}))
+    # The model gets the retry text of the harness.
+    assert "is protected" in " ".join(rig.returns() + rig.retries())
+    [entry] = await _entries(rig, agent, "tree.write_file")
+    assert entry.status == "error"
+    assert not (rig.tree(agent) / ".env").exists()
+
+
+async def test_an_edit_with_no_match_changes_nothing(rig: Rig) -> None:
+    agent = await rig.agent()
+    rig.write(agent, "src/agent/mod.py", "VALUE = 1\n")
+    await rig.turn(
+        agent,
+        (
+            "edit_file",
+            {"path": "src/agent/mod.py", "old_text": "NOPE", "new_text": "x"},
+        ),
+    )
+    assert "not found" in rig.returns()[0]
+    assert (rig.tree(agent) / "src/agent/mod.py").read_text() == "VALUE = 1\n"
+
+
+async def test_a_state_file_needs_its_hash(rig: Rig) -> None:
+    """Design 9.6: a write of an existing state/ file without expected_hash
+    fails; with the hash of the last read it works; a new state file needs
+    no hash."""
+    agent = await rig.agent()
+    rig.write(agent, "state/model.json", '{"a": 1}\n')
+    await rig.turn(agent, ("write_file", {"path": "state/model.json", "content": "{}"}))
+    assert "expected_hash_required" in rig.returns()[0]
+    assert (rig.tree(agent) / "state/model.json").read_text() == '{"a": 1}\n'
+
+    await rig.turn(agent, ("file_info", {"path": "state/model.json"}))
+    info = rig.returns()[-1]
+    digest = next(
+        line.split(":", 1)[1].strip()
+        for line in info.splitlines()
+        if line.startswith(("hash:", "content_hash:", "sha256:"))
+    )
+    await rig.turn(
+        agent,
+        (
+            "write_file",
+            {"path": "state/model.json", "content": "{}", "expected_hash": digest},
+        ),
+    )
+    assert (rig.tree(agent) / "state/model.json").read_text() == "{}"
+    await rig.turn(agent, ("write_file", {"path": "state/new.json", "content": "{}"}))
+    assert (rig.tree(agent) / "state/new.json").read_text() == "{}"
+
+
+async def test_run_command_goes_through_the_executor_and_the_budget(rig: Rig) -> None:
+    """AC5: each command passes the executor (audit row with the command)
+    and the run budget of the turn: past ``runs_per_turn`` it fails."""
+    agent = await rig.agent()
+    rig.tests.limit = 1
+    await rig.turn(
+        agent,
+        ("run_command", {"command": "python -m pytest -q"}),
+        ("run_command", {"command": "echo again"}),
+    )
+    assert [c for c, _ in rig.tests.commands] == [
+        "cd /repo || exit\npython -m pytest -q"
+    ]
+    assert rig.tests.commands[0][1] == run_id(agent.id, 1)
+    entries = await _entries(rig, agent, "shell.run_command")
+    assert sorted(e.decision for e in entries) == ["allowed", "denied"]
+    denied = [e for e in entries if e.decision == "denied"]
+    assert [e.reason_code for e in denied] == ["sandbox_run_limit"]
+    assert "COMMAND_RAN" in rig.returns()[0]
+    assert "sandbox_run_limit" in rig.returns()[1]
+
+
+async def test_a_search_starts_no_sandbox_process(rig: Rig) -> None:
+    """The file tools see the tree without commands: a search walks the
+    files and starts no command."""
+    agent = await rig.agent()
+    rig.write(agent, "src/agent/mod.py", "NEEDLE = 1\n")
+    await rig.turn(
+        agent,
+        ("search_files", {"pattern": "NEEDLE"}),
+        ("find_files", {"pattern": "**/*.py"}),
+        ("file_info", {"path": "src/agent/mod.py"}),
+    )
+    assert "NEEDLE" in rig.returns()[0]
+    assert rig.tests.commands == []
+
+
+# ------------------------------------------------------------ scope
+
+
+async def test_a_path_outside_the_tree_never_reaches_another_tree(
+    rig: Rig,
+) -> None:
+    """AGENTS.md: a traversal and an absolute path into the tree of another
+    agent are refused and audited; the other tree does not change."""
+    agent = await rig.agent()
+    other = await rig.agent()
+    other_tree = rig.tree(other)
+    rig.write(other, "knowledge/secret.md", "OTHER_SECRET\n")
+    before = sorted(str(p) for p in other_tree.rglob("*"))
+    rel = "../../" + other_tree.parent.name + "/tree"
+    steps = (
+        ("write_file", {"path": f"{rel}/knowledge/x.md", "content": "x"}),
+        ("write_file", {"path": f"{other_tree}/knowledge/x.md", "content": "x"}),
+        ("read_file", {"path": f"{rel}/knowledge/secret.md"}),
+        ("read_file", {"path": f"{other_tree}/knowledge/secret.md"}),
+        ("write_file", {"path": "../escape.md", "content": "x"}),
+    )
+    await rig.turn(agent, *steps)
+    assert sorted(str(p) for p in other_tree.rglob("*")) == before
+    assert (other_tree / "knowledge/secret.md").read_text() == "OTHER_SECRET\n"
+    assert "OTHER_SECRET" not in json.dumps(rig.returns() + rig.retries())
+    assert not (rig.tree(agent).parent / "escape.md").exists()
+    denied = [e for e in await rig.h.audit.entries(agent.id) if e.decision == "denied"]
+    assert {e.reason_code for e in denied} == {"out_of_scope"}
+    assert len(denied) == len(steps)
+    assert await rig.h.audit.entries(other.id) == []
+
+
+async def test_a_symlink_to_another_tree_is_not_followed(rig: Rig) -> None:
+    agent = await rig.agent()
+    other = await rig.agent()
+    rig.write(other, "knowledge/secret.md", "OTHER_SECRET\n")
+    (rig.tree(agent) / "link").symlink_to(rig.tree(other) / "knowledge")
+    await rig.turn(
+        agent,
+        ("read_file", {"path": "link/secret.md"}),
+        ("write_file", {"path": "link/new.md", "content": "x"}),
+    )
+    assert "OTHER_SECRET" not in json.dumps(rig.returns() + rig.retries())
+    assert not (rig.tree(other) / "knowledge/new.md").exists()
+    assert (rig.tree(other) / "knowledge/secret.md").read_text() == "OTHER_SECRET\n"
+
+
+async def test_a_call_from_another_agent_turn_is_refused(rig: Rig) -> None:
+    """The executor checks that the tree of the call belongs to the agent of
+    the tool context."""
+    agent = await rig.agent()
+    other = await rig.agent()
+    executor = rig.h.executor.with_tools(TREE_TOOLS)
+    tools = ConversationTools(rig.h.executor, agent, "turn-y", frozenset())
+
+    async def handler() -> str:
+        raise AssertionError
+
+    token = CURRENT.set(HarnessCall(handler, rig.tree(other), other.id))
+    try:
+        result = await tools.run_on(
+            executor, "tree.write_file", {"path": "src/x.py", "content": "x"}
+        )
+    finally:
+        CURRENT.reset(token)
+    assert result.error_code == "out_of_scope"
+
+
+async def test_a_tool_outside_a_turn_is_unavailable(rig: Rig) -> None:
+    agent = await rig.agent()
+    executor = rig.h.executor.with_tools(TREE_TOOLS)
+    tools = ConversationTools(rig.h.executor, agent, "turn-z", frozenset())
+    result = await tools.run_on(executor, "tree.read_file", {"path": "AGENTS.md"})
+    assert result.error_code == "unavailable"
+
+
+# ------------------------------------------------------------ shadow mode
+
+
+async def test_shadow_mode_holds_for_the_file_tools_and_commands(rig: Rig) -> None:
+    """AC5: in shadow mode the tree is the own repository (design 16: state
+    files are real), a command has no channel, and nothing leaves the app:
+    no HA command, no store call, no output, no peer message, and no
+    would-be write is needed."""
+    agent = await rig.agent(mode="shadow")
+    rig.h.reset()
+    await rig.turn(
+        agent,
+        ("write_file", {"path": "state/fit.json", "content": "{}"}),
+        ("run_command", {"command": "python -c 'import hagent'"}),
+        ("read_file", {"path": "state/fit.json"}),
+    )
+    assert (rig.tree(agent) / "state/fit.json").read_text() == "{}"
+    assert len(rig.tests.commands) == 1
+    assert _effects(rig.h) == NO_EFFECTS
+    assert rig.h.ha.ha_commands() == []
+    assert rig.h.store_calls() == []
+    assert await _rows(rig.h, agent) == []
+    statuses = {e.tool: e.status for e in await rig.h.audit.entries(agent.id)}
+    assert statuses == {"tree.write_file": "ok", "shell.run_command": "ok"}
+
+
+# ------------------------------------------------------------ history
+
+
+async def test_a_turn_continues_with_the_workspace_of_earlier_turns(rig: Rig) -> None:
+    """The workspace keeps the reference of the read-only tree workspace, so
+    the history of earlier turns names it, and the next turn still has the
+    file tools."""
+    agent = await rig.agent()
+    files = RepoFiles(rig.tree(agent), agent.id)
+    assert files.ref == WorkspaceRef(provider=PROVIDER, id=agent.id)
+    await rig.turn(agent, ("write_file", {"path": "src/a.py", "content": "A = 1\n"}))
+    await rig.turn(agent, ("read_file", {"path": "src/a.py"}))
+    assert "A = 1" in rig.returns()[-1]
+    workspace = RepoWorkspace(tree=rig.tree(agent), agent_id=agent.id)
+    other = WorkspaceRef(provider=PROVIDER, id="someone-else")
+    assert workspace.get_workspace(None, ref=other) is None  # type: ignore[arg-type]
+
+
+# ------------------------------------------------------------ the gate
+
+
+async def test_the_gate_returns_a_refusal_as_text() -> None:
+    from hagent_app.tools.base import ToolResult  # noqa: PLC0415
+
+    async def execute(_name: str, _args: Any) -> ToolResult:
+        return ToolResult(False, error_code="out_of_scope", error="no")
+
+    async def handler() -> str:
+        raise AssertionError
+
+    gate = Gate(execute, Path("/nowhere"), "a1")
+    assert await gate.call("tree.read_file", {}, handler) == "Error (out_of_scope): no"
+
+
+def test_the_output_limits_stay_under_the_tool_output_band() -> None:
+    from hagent_app.code.conversation import TOOL_RESULT_CHARS  # noqa: PLC0415
+
+    assert MAX_READ_CHARS < TOOL_RESULT_CHARS
+    assert MAX_OUTPUT_CHARS < TOOL_RESULT_CHARS
+
+
+# ------------------------------------------------------------ test runs
+
+
+def test_the_test_uid_key_is_not_the_worker_key() -> None:
+    assert uid_key_of_test_runs("a1") == "a1/test"
+    assert uid_key_of_test_runs("a1") != "a1"
+
+
+def test_the_copy_holds_the_approved_protected_files(tmp_path: Path) -> None:
+    tree = tmp_path / "tree"
+    (tree / "src").mkdir(parents=True)
+    (tree / "src/a.py").write_text("A = 1\n")
+    (tree / "core.toml").write_text("TAMPERED\n")
+    (tree / "link.py").symlink_to("/etc/passwd")
+    (tree / "src/b.py").write_text("B = 1\n")
+    os.link(tree / "src/b.py", tree / "src/c.py")
+    folder = tmp_path / "copy"
+    folder.mkdir()
+    copy = copy_tree_for_test(
+        tree,
+        [b"src/a.py", b"core.toml", b"link.py", b"src/b.py", b"../x", b"gone.py"],
+        {"core.toml": b"APPROVED\n", "env/uv.lock": b"LOCK\n"},
+        folder,
+        max_bytes=1024,
+    )
+    assert (folder / "src/a.py").read_text() == "A = 1\n"
+    assert (folder / "core.toml").read_text() == "APPROVED\n"
+    assert (folder / "env/uv.lock").read_text() == "LOCK\n"
+    assert not (folder / "link.py").exists()
+    assert not (folder / "src/b.py").exists()
+    reasons = dict(copy.refused)
+    assert reasons["link.py"] == "symlink"
+    assert reasons["src/b.py"] == "hard_link"
+    assert "gone.py" not in reasons
+    assert copy.files == 1
+
+
+def test_the_copy_has_a_size_limit(tmp_path: Path) -> None:
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / "big.bin").write_bytes(b"x" * 100)
+    (tree / "small.txt").write_text("s")
+    folder = tmp_path / "copy"
+    folder.mkdir()
+    copy = copy_tree_for_test(
+        tree, [b"big.bin", b"small.txt"], {}, folder, max_bytes=10
+    )
+    assert dict(copy.refused) == {"big.bin": "total_size"}
+    assert (folder / "small.txt").exists()
+
+
+async def test_a_test_run_uses_an_outer_uid_of_its_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AC4: a test run asks for the UID of ``<agent>/test``, not for the UID
+    of the worker (the agent ID). The launch is a spy here; the root test
+    below runs it for real."""
+    if shutil.which("git") is None:
+        pytest.skip("needs git")
+    seen: list[int] = []
+
+    async def launch(*_args: Any, **kwargs: Any) -> RunResult:
+        seen.append(kwargs["outer_uid"])
+        return RunResult(0, b"ok", b"", 2, 0, 0.01)
+
+    monkeypatch.setattr(sandbox_service, "run", launch)
+    monkeypatch.setattr(sandbox_service, "give_to", lambda *_a: None)
+    monkeypatch.setattr(sandbox_service, "allow_search", lambda *_a: None)
+    async with harness(tmp_path) as h:
+        h.agents._code_agents = lambda: True
+        repos = RepoService(h.db, tmp_path / "agents")
+        agent = await h.agent(kind="code")
+        await repos.sync(agent.id)
+        uids = SandboxUids(h.db)
+        worker_uid = await uids.uid_for(agent.id)
+        from hagent_app.sandbox.launcher import Runtime  # noqa: PLC0415
+
+        sandbox = Sandbox(uids, tmp_path / "data", Runtime(drop_user=True))
+        sandbox._status = SimpleNamespace(available=True, reason=None)  # type: ignore[assignment]
+        build = tmp_path / "build"
+        build.mkdir()
+        runner = TestRunner(
+            TestRunParts(
+                sandbox=lambda: sandbox,
+                repos=lambda: repos,
+                build=lambda _a: build,
+                limits_for=lambda d: effective_limits(d, {}),
+                quota=lambda _d: (1024 * 1024, 1000),
+            )
+        )
+        data = await runner.run(agent, "true", invocation_id="turn-1")
+        assert data["mode"] == "test"
+        test_uid = await uids.uid_for(uid_key_of_test_runs(agent.id))
+        assert seen == [test_uid]
+        assert test_uid != worker_uid
+        assert sandbox.runs_in("turn-1") == 1
+
+
+# ------------------------------------------------------------ real sandbox
+
+
+async def _real_runner(
+    tmp_path: Path, *, client: bool = False
+) -> tuple[Any, TestRunner, Agent]:
+    rig = await make_rig(tmp_path, client=client)
+    agent = await rig.add_agent()
+    uids = SandboxUids(rig.db) if os.geteuid() == 0 else None
+    sandbox = Sandbox(uids, tmp_path / "data", rig.sandbox_runtime, allow_same_uid=True)
+    status = await sandbox.probe()
+    if not status.available:
+        await rig.close()
+        pytest.skip(f"bwrap cannot run on this host: {status.reason}")
+    runner = TestRunner(
+        TestRunParts(
+            sandbox=lambda: sandbox,
+            repos=lambda: rig.repos,
+            build=rig.builds.get,
+            limits_for=lambda d: effective_limits(d, rig.settings),
+            quota=lambda _d: (16 * 1024 * 1024, 2000),
+            interpreter=INTERPRETER,
+        )
+    )
+    return rig, runner, agent
+
+
+async def test_a_command_runs_in_a_new_process_on_a_copy_in_test_mode(
+    tmp_path: Path,
+) -> None:
+    """AC3: the command sees the latest edits of the tree and the approved
+    protected files, runs in test mode, and its writes stay out of the
+    tree."""
+    rig, runner, agent = await _real_runner(tmp_path)
+    try:
+        rig.handler(agent, "VALUE = 'LATEST_EDIT'\n")
+        (rig.tree(agent) / "core.toml").write_text("TAMPERED = true\n")
+        script = (
+            "echo mode=$HAGENT_MODE\n"
+            "python -c 'import agent; print(agent.VALUE)'\n"
+            "grep -c TAMPERED core.toml || true\n"
+            "mkdir -p state && echo new > state/made.txt\n"
+            "echo pwd=$(pwd)\n"
+        )
+        result = await runner.command(agent, script, invocation_id="turn-1")
+        assert result.exit_code == 0, result.stderr
+        assert "mode=test" in result.stdout
+        assert "LATEST_EDIT" in result.stdout
+        assert "pwd=/repo" in result.stdout
+        assert "\n0\n" in result.stdout
+        assert not (rig.tree(agent) / "state/made.txt").exists()
+        assert "state/made.txt" in result.stderr
+        assert "stay out of the tree" in result.stderr
+    finally:
+        await rig.close()
+
+
+async def test_a_client_call_in_a_command_has_no_channel(tmp_path: Path) -> None:
+    """AC5 and design 16: a command cannot reach HA: the client library has
+    no channel in a test run."""
+    rig, runner, agent = await _real_runner(tmp_path, client=True)
+    try:
+        script = (
+            "python - <<'EOF'\n"
+            "from hagent import ha\n"
+            "try:\n"
+            "    ha.call_service(\n"
+            "        domain='light', service='turn_on', target={'entity_id': 'l.x'}\n"
+            "    )\n"
+            "except Exception as err:\n"
+            "    print('CALL_FAILED', getattr(err, 'code', err))\n"
+            "EOF\n"
+        )
+        result = await runner.command(agent, script, invocation_id="turn-1")
+        assert "CALL_FAILED no_channel" in result.stdout, result.stderr
+    finally:
+        await rig.close()
+
+
+async def test_a_command_never_touches_the_live_worker(tmp_path: Path) -> None:
+    """AC3: with a live worker, a command runs in another process; the
+    worker keeps its process and its invocation count."""
+    rig, runner, agent = await _real_runner(tmp_path)
+    try:
+        rig.handler(agent, "def handle(invocation):\n    return {}\n")
+        outcome = await rig.invoke(agent)
+        assert outcome.ok, outcome
+        worker = rig.runtime.worker(agent.id)
+        assert worker is not None
+        pid, count = worker.pid, worker.invocations
+        result = await runner.command(
+            agent, "python -c 'import os; print(os.getpid())'", invocation_id="t"
+        )
+        assert result.exit_code == 0, result.stderr
+        assert rig.runtime.worker(agent.id) is worker
+        assert (worker.pid, worker.invocations) == (pid, count)
+        assert worker.alive
+    finally:
+        await rig.close()
+
+
+async def test_a_command_past_its_wall_time_times_out(tmp_path: Path) -> None:
+    from pydantic_ai.workspaces import WorkspaceTimeoutError  # noqa: PLC0415
+
+    rig, runner, agent = await _real_runner(tmp_path)
+    try:
+        with pytest.raises(WorkspaceTimeoutError):
+            await runner.command(agent, "sleep 30", invocation_id="t", timeout=1)
+    finally:
+        await rig.close()
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="needs root (the app image)")
+async def test_as_root_a_command_runs_as_the_test_uid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AC4 for real: the launch chain drops to the UID of ``<agent>/test``,
+    and the UID of the worker has no task of the command."""
+    from hagent_app.sandbox import launcher  # noqa: PLC0415
+
+    seen: list[int] = []
+    real = launcher.launch_argv
+
+    def spy(*args: Any, **kwargs: Any) -> list[str]:
+        seen.append(args[2])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(launcher, "launch_argv", spy)
+    rig, runner, agent = await _real_runner(tmp_path)
+    try:
+        uids = SandboxUids(rig.db)
+        worker_uid = await uids.uid_for(agent.id)
+        script = "sleep 0.5 & ps -o uid= -p $$ 2>/dev/null; wait; echo DONE"
+        result = await runner.command(agent, script, invocation_id="t")
+        assert "DONE" in result.stdout, result.stderr
+        test_uid = await uids.uid_for(uid_key_of_test_runs(agent.id))
+        assert seen == [test_uid]
+        assert test_uid != worker_uid
+    finally:
+        await rig.close()
+
+
+# ------------------------------------------------------------ commands backend
+
+
+async def test_the_command_backend_runs_through_the_runner(tmp_path: Path) -> None:
+    seen: list[tuple[str, float | None]] = []
+
+    async def commands(script: str, timeout: float | None, _env: Any) -> CommandResult:  # noqa: ASYNC109
+        seen.append((script, timeout))
+        return CommandResult(exit_code=3, stdout="", stderr="")
+
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    backend = RepoCommands(tree, "a1", commands=commands)
+    result = await backend.run("echo hi", shell=True, timeout=5)  # noqa: S604 - a fake
+    assert result.exit_code == 3
+    await backend.run(["echo", "a b"])
+    assert seen == [("echo hi", 5), ("echo 'a b'", None)]
+    assert not hasattr(RepoFiles(tree, "a1"), "run")
+    assert await backend.working_dir() == ROOT
