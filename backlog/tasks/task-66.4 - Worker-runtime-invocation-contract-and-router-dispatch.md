@@ -4,7 +4,7 @@ title: 'Worker runtime, invocation contract and router dispatch'
 status: To Do
 assignee: []
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 10:44'
+updated_date: '2026-11-28 11:39'
 labels:
   - code-first
 dependencies:
@@ -20,7 +20,7 @@ ordinal: 81000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Run code agent invocations in one warm worker per agent (design section 9): typed Invocation and Result, validity checks, run tree and reload points, limits (wall, CPU from /proc, memory, output, worker life), on-failure result, and the router dispatch of `kind = code`. Record each invocation with commit SHA, dirty flag, times, output and fingerprinted failure.
+Run code agent invocations in one warm worker per agent (design section 9): typed Invocation and Result, validity checks, run tree and reload points, limits (wall, CPU from the process CPU clock, CPU between invocations, memory, processes, output, worker life), on-failure result, and the router dispatch of `kind = code`. The worker is one process at nice 10 without SCHED_IDLE, as spike task-66.1 proposes. Record each invocation with commit SHA, dirty flag, times, output and fingerprinted failure.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -34,4 +34,12 @@ Run code agent invocations in one warm worker per agent (design section 9): type
 - [ ] #7 A test with a hostile symlink and a hard link in the tree proves that the app reads no file outside the tree (design section 5.4) (reload copy)
 - [ ] #8 An idle worker stops after the idle time of the core, and the installation cap on resident workers holds
 - [ ] #9 `Result.attention` is validated (at most 2000 characters) and recorded with the invocation
+- [ ] #10 The worker runs at nice 10 without SCHED_IDLE; one-off sandbox runs keep nice 19 and SCHED_IDLE; a test checks the launch argv of both
+- [ ] #11 A worker-only seccomp rule refuses fork, vfork and clone without CLONE_THREAD, and makes clone3 return ENOSYS; a test proves that a fork and subprocess fail in the worker, and that the base template imports (including ctypes.util.find_library) and its thread pools work
+- [ ] #12 RLIMIT_AS of the worker is the memory per run (default 4096 MiB); RLIMIT_NPROC of the worker counts threads (default 32 plus 2 for bwrap)
+- [ ] #13 The app meters CPU with the process CPU clock of the worker, not /proc/PID/stat; a worker over the idle_cpu limit between invocations stops with idle_cpu
+- [ ] #14 The worker and test runs get MALLOC_ARENA_MAX=2, ARROW_DEFAULT_MEMORY_POOL=system, POLARS_MAX_THREADS=2 and RAYON_NUM_THREADS=2, and no other new variables
+- [ ] #15 The disk guard and the quota walk run for the whole life of the worker, also between invocations, and each tick sets RLIMIT_FSIZE of the worker with prlimit to the lower of file_size and the free quota; a test with a thread that writes after its invocation returns proves the stop
+- [ ] #16 At app start, after the HA link is up, the app starts at most max_workers workers, one at a time, most recently invoked agents first; other agents start on their first invocation
+- [ ] #17 The processes hint pattern also matches "can't spawn .* thread" and "Resource temporarily unavailable (os error 11)", and a timeout with that hint gets the fingerprint thread_start
 <!-- AC:END -->

@@ -49,6 +49,10 @@ then applies to agent logic: files, tests, commits, diffs and history.
 | Change request | A file that the agent writes to ask the operator for a change of a protected file. |
 | Shadow mode | A mode in which the entry function runs on real invocations, and the app records each HA write and each output value, but does not carry it out. |
 | Live mode | The normal mode: the app carries out the writes. |
+| cgroup | A kernel group of processes that shares a CPU weight and limits. Docker gives each container its own cgroup. The **cgroup weights** of two containers set their CPU shares against each other. |
+| SCHED_IDLE | A Linux scheduling class. A task in it runs only when no normal task in the same cgroup wants the CPU. |
+| Process CPU clock | The clock that `clock_getcpuclockid(PID)` gives. It counts the CPU time of all threads of one process, in nanoseconds. |
+| RLIMIT_NPROC | The process limit of the sandbox (`processes`). The kernel counts each task of the outer UID toward it: processes and threads. |
 
 ## 3. Requirements
 
@@ -383,6 +387,12 @@ agents need the project version, Python 3.14. The image therefore adds a
 uv-managed CPython 3.14 to `/opt/sandbox-root`. Each agent environment
 uses this interpreter.
 
+Task-66.1 measured the cost of CPython 3.14.8 in the sandbox root: 134 MB
+on disk and 43.8 MB compressed. The app image is 1.21 GB (283.9 MB
+compressed) without it. The uv build of CPython has a `.pyc` file for
+each standard library module. So the read-only root needs no compile
+step. `uv pip install --compile-bytecode` compiles each agent environment.
+
 The app ships a **base template**: a `pyproject.toml` and a `uv.lock`
 with a curated set of libraries. The first version holds, for example:
 numpy, pandas, polars, pyarrow, scipy, scikit-learn, statsmodels,
@@ -390,6 +400,12 @@ sympy, networkx, pydantic, python-dateutil, astral, holidays, tomlkit,
 pytest and hypothesis. The template also depends on the client library
 `hagent` (section 10), from a wheel in the image. A new agent gets a copy
 of the template.
+
+The environment of the base template uses 952 MB on disk (274 MB
+compressed). It is not in the image. It is in `/data/envs`, and the uv
+cache shares its files between agents (section 8.2). The largest parts
+are pyarrow (170 MiB), polars (164 MiB), scipy (110 MiB) and pandas
+(83 MiB).
 
 ### 8.2 One environment per agent
 
@@ -496,16 +512,68 @@ The working directory is `/repo`. `sys.path` holds `/code/src` and the
 site packages of `/env`. The code reads and writes files under `/repo`
 by relative paths.
 
-The worker starts on the first invocation after an app start, or after a
-reload. It runs a small bootstrap from the client library. The bootstrap
+The sandbox root is read-only, so bwrap cannot make the mount points.
+The image makes the folders `/code`, `/repo`, `/env` and `/shared/skills`
+in `/opt/sandbox-root`.
+
+**Priority.** The worker runs at nice 10, without `chrt --idle`
+(SCHED_IDLE). The rest of the launch chain of `docs/design.md` section
+19.1 stays. One-off sandbox runs (`sandbox.run`, test runs and python
+rules) keep the current chain: nice 19 and SCHED_IDLE. Task-66.1 gives
+the reasons:
+
+- The cgroup weights cap the share of the app container against HA
+  Core. nice and SCHED_IDLE cannot raise that share. With equal weights,
+  the app container can use half of the CPUs. When the app container
+  wanted 3 of 2 CPUs, the other container still kept 1.03 CPUs.
+- Inside the app container, the nice value sets the share of the worker
+  against the app. When the app keeps all CPUs busy, 10 ms of CPU work
+  takes 3.6 s with SCHED_IDLE, 728 ms at nice 19, 108 ms at nice 10 and
+  20 ms at nice 0. With SCHED_IDLE, the worker stops the work that the
+  app waits for.
+- Nice 10 and not a higher priority, because up to `max_workers` workers
+  compete with the app. The CFS weight of nice 0 is 1024, of nice 5 is
+  335 and of nice 10 is 110. Four busy nice-10 workers (440) weigh less
+  than half of the app. Four busy nice-5 workers (1340) weigh more than
+  the app.
+
+Section 23 states the risks of this choice.
+
+**Start.** The worker of an agent starts in one of these cases:
+
+- At app start, after the HA link is up, the app starts at most
+  `max_workers` workers, one after the other, not at the same time. The
+  agents with the most recent invocations start first. One start at a
+  time keeps the import load off the HA boot.
+- Any other agent starts its worker on its first invocation.
+- After an idle stop (section 23) or a stop at a limit, the next
+  invocation starts a new worker and pays the start.
+- A reload starts a new worker (section 9.3).
+
+The worker runs a small bootstrap from the client library. The bootstrap
 imports the entry function once, then waits for invocations on the
 channel. One invocation runs at a time. The concurrency mode of the core
 applies before the worker, in the router queue, as today. Mode
 `parallel` is not available for code-first agents in the first version.
 
-**Start cost.** A start with pandas takes about 1 s. A warm invocation
-pays only the channel round trip and the code of the agent. Task spike
-measurements (section 22) set the targets.
+**Start cost.** Task-66.1 measured the time from the spawn to the
+`ready` frame, with a warm page cache, on a 2-CPU slice of a 6-core
+laptop CPU:
+
+| Worker | Median | RSS |
+|---|---|---|
+| Python 3.14, no imports | 29 ms | 14 MiB |
+| Python 3.14, numpy and pandas | 281 ms | 108 MiB |
+| Python 3.14, the imports of the base template | 1082 ms | 239 MiB |
+
+The launch chain costs about 26 ms of each start. The imports cost the
+rest. The spike did not measure a small HA host, where a start takes
+longer. A start is not part of the 100 ms target.
+
+A warm invocation pays only the channel round trip and the code of the
+agent. The round trip costs 0.05 ms (median) and 0.10 ms (p95). With a
+5 KiB event and the CPU reads, it costs about 0.5 ms. So the 100 ms
+target (C6) holds for the channel with a large margin.
 
 ### 9.3 Reload points
 
@@ -532,12 +600,54 @@ runs, committed or not.
 
 ### 9.4 Limits
 
-A long-lived worker changes three parts of the current sandbox:
+A long-lived worker changes these parts of the current sandbox:
 
+- **One process.** The worker is one process with threads. A
+  worker-only rule in `seccomp_filter` refuses `fork`, `vfork` and
+  `clone` without `CLONE_THREAD`. The rule makes `clone3` return
+  `ENOSYS`, because seccomp cannot read the flags of `clone3`. glibc and
+  other libraries then fall back to `clone`, which the rule can check.
+  One-off sandbox runs do not get this rule.
+- **Memory.** RLIMIT_AS limits the address space of one process. With
+  one process, it limits the whole worker. The worker gets the memory
+  per run (default 4096 MiB) as its address space limit. The rule of
+  `docs/design.md` section 19.1 still holds: memory per process times
+  processes fits in the memory per run. The bound is for each worker.
+  The total bound is `max_workers` times this limit.
+- **Child processes.** Code in the worker cannot start a child process.
+  `subprocess`, `multiprocessing` and the joblib loky back end (used by
+  scikit-learn for `n_jobs` above 1) fail. Code that needs a child
+  process calls `sandbox.run` through the client library. Without this
+  rule, the only memory bound is a poll of the RSS of the sandbox
+  processes. An allocation between two polls can then pass the limit.
+- **Process limit.** RLIMIT_NPROC then counts the threads of the worker,
+  plus 2 for bwrap. Libraries size their thread pools from the CPU
+  count. On 6 CPUs, a worker with polars used 25 threads without the
+  variables of section 10.2, and 13 threads with them. With the current
+  default of 8, polars hangs on 6 CPUs. The default for a worker is 32.
+  It leaves a margin for hosts with more CPUs.
 - **CPU time.** RLIMIT_CPU counts the whole life of a process. The worker
-  therefore gets a high CPU rlimit (one day). The app measures the CPU
-  time of each invocation from outside, in `/proc/<PID>/stat` of the
-  worker processes. An invocation over its CPU limit stops the worker.
+  therefore gets a high CPU rlimit (one day). The app reads the process
+  CPU clock of the worker before and after each invocation. With one
+  process, this clock counts all CPU time of the worker. An invocation
+  over its CPU limit stops the worker. Task-66.1 found
+  `/proc/<PID>/stat` wrong by up to 10 ms (one tick), and the sum of the
+  thread `schedstat` files wrong when a thread exits. The process CPU
+  clock agreed with the worker to 0.1 ms.
+- **CPU between invocations.** A thread can run after the invocation
+  returns. In the spike, one thread used 295 ms of CPU between two
+  invocations. The app also meters the CPU time of the worker between
+  invocations. A worker that uses more than the `idle_cpu` limit while
+  no invocation runs stops with the limit name `idle_cpu`.
+- **Guards for the whole life.** The disk guard and the quota walk (each
+  0.5 s) run for the whole life of the worker, also between
+  invocations. In the spike, a thread wrote 200 MiB after its invocation
+  returned. A guard that ran only during the invocation did not see it.
+  On each tick, the guard also calls `prlimit(2)` on the worker. It sets
+  RLIMIT_FSIZE to the lower of the `file_size` limit and the free quota.
+  So the file size limit stays in step with the quota. The app runs as
+  root, so it can lower the limit of a running process. One call covers
+  the worker, because rlimits apply to the whole process.
 - **Lock.** The current workspace lock lasts for a whole run. A worker
   lives for hours, so it holds no lock. The app takes a short repository
   lock only for git commands and for the copy of a reload.
@@ -548,7 +658,9 @@ A long-lived worker changes three parts of the current sandbox:
 |---|---|---|
 | Wall time of one invocation | 60 s | The app stops the worker. The invocation fails with `timeout`. |
 | CPU time of one invocation | 30 s | The same, with `cpu_limit`. |
-| Memory of the worker | 2048 MiB address space for each process, 4096 MiB in total | A system call fails, or the app stops the worker (`memory_limit`). |
+| Memory of the worker | 4096 MiB address space for the worker process | A system call fails, or the app stops the worker (`memory_limit`). |
+| Processes of the worker | 32 tasks (threads), plus 2 for bwrap | A thread start fails (`processes` hint, section 12). |
+| CPU time of the worker between invocations | 10 s for each idle period | The app stops the worker (`idle_cpu`). |
 | Tool calls of one invocation | 500 | The call fails with `tool_call_limit`. |
 | LLM and decision calls of one invocation | 10 | The call fails with `model_call_limit`. |
 | Output of one invocation (stdout and stderr) | 64 KiB | The app cuts it and records the cut. |
@@ -569,7 +681,12 @@ stopped.
 in a **new** sandbox process on the working tree, not in the worker. A
 test run cannot disturb the live worker, and it sees the latest edits.
 Test runs use the same limits, with the mode `test`: each write is a dry
-run (section 16).
+run (section 16). A test run is a one-off sandbox run: it keeps the
+current launch chain and can start child processes.
+
+RLIMIT_NPROC counts every task of the outer UID. A test run therefore
+uses an outer UID of its own, not the outer UID of the worker. Otherwise
+the tasks of the test run count toward the process limit of the worker.
 
 ### 9.6 Files that the code writes
 
@@ -594,13 +711,20 @@ files. The rules:
 
 The seccomp filter of the sandbox refuses `connect` on each socket,
 including Unix sockets. So the channel uses two pipes that the app
-creates before the start and passes to the worker as file descriptors 3
-(worker to app) and 4 (app to worker). Stdin is empty. The app captures
+creates before the start. The app passes them to the worker with
+`pass_fds` and gives their file descriptor numbers to the bootstrap as
+an argument, for example `--channel 7,9` (worker to app, then app to
+worker). The numbers are not fixed. `subprocess` and `asyncio` keep the
+fd numbers of the parent, so fixed numbers need a move step under a
+lock. Stdin is empty. The app captures
 stdout and stderr in the invocation record, so a `print` cannot break the
 framing.
 
 Each message is one frame: a 4-byte length (big-endian), then UTF-8
-JSON. A frame has at most 4 MiB. The messages:
+JSON. A frame has at most 4 MiB. The worker is untrusted. The app reads
+the 4-byte length first and checks it against the 4 MiB limit before it
+reads the body. On a frame that is too large, the app stops the worker
+with the limit name `frame_size`. The messages:
 
 | Direction | Message | Content |
 |---|---|---|
@@ -633,7 +757,17 @@ tool call of an agent turn, through the current tool executor:
   step and records the call. It never runs the write (section 16).
 - **Secrets.** The sandbox gets no HA token, no API key, no link secret
   and no push secret. Its environment has only `PATH`, `HOME=/tmp`,
-  `LANG`, `TZ` and the Python flags of the current sandbox.
+  `LANG`, `TZ`, the Python flags of the current sandbox, and the
+  allocator and thread variables below.
+
+The worker and test runs get these allocator and thread variables:
+
+| Variable | Value | Effect in task-66.1 |
+|---|---|---|
+| `MALLOC_ARENA_MAX` | `2` | glibc reserves 64 MiB of address space for each thread that allocates. With the variable, VmSize after the imports went from 691 MiB to 499 MiB. Without it, polars aborted under RLIMIT_AS. |
+| `ARROW_DEFAULT_MEMORY_POOL` | `system` | The pyarrow allocator reserved about 1 GiB of address space at the first pandas job. With the variable, VmSize after that job went from 1555 MiB to 531 MiB. |
+| `POLARS_MAX_THREADS` | `2` | The polars pool no longer follows the CPU count. |
+| `RAYON_NUM_THREADS` | `2` | Caps other Rust thread pools. The spike did not test it. |
 
 ### 10.3 Library
 
@@ -746,6 +880,8 @@ sandbox refuses.
 - an exception: the exception type, and the file and the function of the
   deepest frame in `/code/src`;
 - a limit: the limit name and the invocation kind;
+- a timeout with a `processes` hint: the name `thread_start` and the
+  invocation kind, not `timeout` (see below);
 - an invalid result: the first validation error code and its path;
 - an `agent.toml` error or an import error: the kind and the file.
 
@@ -780,6 +916,18 @@ turns of all reasons.
 
 Each failure still ends with the on-failure result, so an error storm
 costs no model calls beyond these limits.
+
+**Failed thread starts.** A library that cannot start a thread can hang
+without an exception. The wall time limit then stops the worker. In
+task-66.1, polars hung this way with 8 processes on 6 CPUs. The error
+output had the tokio text "OS can't spawn worker thread: Resource
+temporarily unavailable (os error 11)". The `processes` pattern of
+`_HINTS` (`app/src/hagent_app/sandbox/launcher.py`) matches only "fork:
+... Resource temporarily unavailable" and `BlockingIOError`. The pattern
+also matches "can't spawn .* thread" and "Resource temporarily
+unavailable (os error 11)". When a timeout has this hint, the failure
+gets the fingerprint `thread_start`. So the error turn sees the cause
+and not a plain timeout.
 
 ## 13. Commit reminders
 
@@ -996,8 +1144,11 @@ as DRAFT-2.
 
 ## 23. Risks
 
-- **Memory.** Each worker stays resident. A worker with pandas loaded
-  uses about 100 to 200 MiB. A small HA host has 2 to 4 GiB for HA Core,
+- **Memory.** Each worker stays resident. A worker with numpy and
+  pandas uses 108 MiB of RSS. A worker with the imports of the base
+  template uses 239 MiB. Four such workers use about 960 MiB and about
+  4.3 s of CPU time to start. 1000 pandas invocations did not grow the
+  RSS (0.1 MiB). The spike did not measure a real agent over 24 hours. A small HA host has 2 to 4 GiB for HA Core,
   its apps and hagent. So the app stops a worker that had no invocation
   for an idle time (default 30 min, set in `core.toml`), and the next
   invocation pays the start. The installation setting `max_workers`
@@ -1006,18 +1157,42 @@ as DRAFT-2.
 - **Disk.** Each environment and each repository uses the HA host disk.
   The shared uv cache limits the cost of the environments. The tree
   quota of the current workspace applies to the working tree.
-- **Image size.** CPython 3.14 and the base libraries add to the image.
-  The spike measures it.
-- **Start time.** A worker start with large imports can take seconds on a
-  small host. The first invocation after a reload pays it.
+- **Image size.** CPython 3.14.8 adds 134 MB on disk and 43.8 MB
+  compressed to the image (section 8.1). The base libraries are not in
+  the image.
+- **Start time.** A worker start with the base template takes 1.08 s on
+  the spike host. On a small host it takes longer; the spike did not
+  measure one. The first invocation after a reload or an idle stop pays
+  it. The start at app start (section 9.2) moves this cost off the first
+  invocation of the most active agents.
+- **Several busy workers.** Up to `max_workers` workers at nice 10
+  compete with the app. Four busy workers weigh 440, against 1024 for
+  the app. When the app keeps all CPUs busy, the 100 ms target holds at
+  nice 10 only up to about 9 ms of CPU work. The spike did not measure
+  several busy workers against the app.
+- **Starved one-off runs.** `sandbox.run`, test runs and python rules
+  keep SCHED_IDLE. When workers and the app keep all CPUs busy, a
+  SCHED_IDLE run gets about 0.3 % of a CPU. It can then reach its wall
+  time. One option for later: run these at nice 19 without SCHED_IDLE
+  too, because SCHED_IDLE does not protect HA Core.
+- **cgroup weights.** The share of the app container against HA Core
+  depends on the cgroup weights that the Supervisor and HA OS set. The
+  spike did not measure them. With equal weights, the app container can
+  use half of the CPUs.
+- **No child processes in the worker.** The worker-only seccomp rule
+  breaks code that starts a child process, and some imports can start
+  one (for example `ctypes.util.find_library`). The build must test that
+  the template imports and the thread pools work with `fork` refused and
+  `clone3` as `ENOSYS`.
 - **Code with bugs runs live.** There is no test gate (C8). The shadow
   mode, the on-failure result and the fix-attempt limit reduce the harm.
   The commit rollback (C13) closes the gap later.
 - **Function writes and LLM edits.** Both write the tree. Atomic writes
   and content hashes prevent lost updates, not conflicts of meaning.
 - **Disk guard.** A worker that lives for hours can hold deleted files
-  open. The disk guard of the current sandbox stays active for the life
-  of the worker.
+  open, and its threads can write between invocations. The disk guard,
+  the quota walk and the file size update stay active for the life of
+  the worker (section 9.4).
 - **Harness changes.** pydantic-ai-harness is on 0.x releases. The app
   pins it, as today.
 

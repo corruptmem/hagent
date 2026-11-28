@@ -3492,7 +3492,13 @@ tested the design below in a container with the Supervisor settings.
   gives them as `limit_hint` from the error text, because the code can
   write that text itself. More output than the limit stops the run.
 - Priority and keys: the chain runs the code with `nice` 19 and
-  `SCHED_IDLE`, so it never starves HA Core. `keyctl session -` gives each
+  `SCHED_IDLE`. These lower the priority of the code against the app
+  inside the app container. nice and SCHED_IDLE cannot raise the share
+  of the app container against HA Core. The cgroup weights of the
+  containers set that share. With equal weights, the app can use half of
+  the CPUs (spike task-66.1). The worker of a code-first agent runs at
+  nice 10 without SCHED_IDLE (`docs/design-code-first.md` section 9.2).
+  `keyctl session -` gives each
   run a new anonymous session keyring, and the seccomp filter refuses the
   keyring calls, so runs cannot share data through keys. The launcher
   removes the "Joined session keyring" line of keyctl from stderr.
