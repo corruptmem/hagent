@@ -1240,7 +1240,13 @@ any other pending turn, so it often costs no turn of its own.
 
 `mode = "shadow"` in `core.toml` makes every write a recorded dry run.
 The definition field `mode` is `live` (default) or `shadow`. Only a code
-agent can have `shadow`. The calls of the code get `ToolContext.shadow`.
+agent can have `shadow`. `ToolContext.shadow` comes from the definition of
+the snapshot, so each tool context of a shadow agent is a shadow context,
+also one that a caller makes without the flag. The mode fails closed: a
+call is a shadow call if the definition at the start of the invocation or
+the current definition says `shadow`, so a switch to shadow takes effect at
+the next call, and a switch to live at the next invocation. The same rule
+applies to the outputs of the result.
 
 - **Checks.** A write tool runs its `authorize` step, so the scope check
   applies. A call that needs approval fails with `approval_required`, as in
@@ -1255,6 +1261,12 @@ agent can have `shadow`. The calls of the code get `ToolContext.shadow`.
   empty output list for a shadow agent, so the integration removes the
   output entities of a live agent that changes to shadow. The output specs
   stay in hagent: `output.set` and the result check need them.
+- **Service calls that only read.** A call of `ha.call_service` runs for
+  real only if the service is in `READ_ALLOWLIST`, HA declares it
+  response-only, and the call sets `return_response`. This applies on the
+  read path and on the control path. A response-only service that only
+  `tools.ha.services` permits is recorded as a would-be write: response-only
+  does not mean free of side effects.
 - **Reads, LLM calls and knowledge reads** run for real. LLM calls cost
   money, under the budget. `llm.ask` and `llm.decide` are write tools for
   a dry run (a test invocation skips them for their cost), but they run in
@@ -1271,6 +1283,16 @@ agent can have `shadow`. The calls of the code get `ToolContext.shadow`.
 - **A call response** of a `call` invocation goes back to the caller as in
   live mode. The caller named the shadow agent, and the response is not a
   write of the app.
+- **Status in HA.** The agent device, its status sensors and its last
+  result stay in HA. The integration also fires the HA result event when
+  no caller waits for the result. An HA automation that listens to every
+  hagent result thus sees the results of a shadow agent.
+- **Entity registry.** A switch from live to shadow removes the output
+  entities from the HA entity registry. A switch back makes new entities:
+  their names, areas and customisations from before are gone, and
+  automations and dashboards that use them break while the agent is in
+  shadow mode. For a comparison, make a new shadow agent beside the live
+  agent.
 
 The table `code_shadow_writes` (migration 1440) holds one row for each
 target of a would-be write: the time, the invocation ID, the kind

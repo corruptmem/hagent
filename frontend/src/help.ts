@@ -66,7 +66,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   mode: {
     label: "Mode",
-    help: "Only for a code agent. live: the app carries out each write of the code. shadow: the code runs on real invocations, and the app records each HA write, output value and peer message, but carries out none. In shadow, the outputs of the agent are not in HA, and a write to a shared knowledge store fails. Use shadow to compare a new code agent with an old agent before a switch.",
+    help: "Only for a code agent. live: the app carries out each write of the code. shadow: the code runs on real invocations, and the app records each HA write, output value and peer message, but carries out none. In shadow, the outputs of the agent are not in HA, and a write to a shared knowledge store fails. A service call runs only for the data-only services of the read allowlist. Warning: a switch from live to shadow removes the output entities from HA, with their names, areas and customisations. Automations and dashboards that use them break. The status sensors and the HA result event of the agent stay. Use shadow to compare a new code agent with an old agent before a switch: make a new agent for this.",
   },
   operator_instructions: {
     label: "Operator instructions",

@@ -847,9 +847,13 @@ mode lets a new code agent run beside an old agent before a switch.
   group, the arguments and the scope check of the tool. A call that needs
   approval fails with `approval_required`. A refused call writes no
   would-be write.
-- **HA writes.** `ha.call_service` (except a call on the read path) and
-  `ha.admin_change` do not reach HA. The result is
-  `{"shadow": true, "request": <the audit request>}`.
+- **HA writes.** `ha.call_service` and `ha.admin_change` do not reach HA.
+  The result is `{"shadow": true, "request": <the audit request>}`. A call
+  of `ha.call_service` runs for real only if the service is in the read
+  allowlist (`weather.get_forecasts`, `calendar.get_events`,
+  `todo.get_items`, `schedule.get_schedule`), HA declares it
+  response-only, and the call sets `return_response`. A response-only
+  service that only `tools.ha.services` permits is recorded.
 - **Outputs.** `output.set` checks each value against its output spec, and
   then records it. The outputs of a valid result are recorded the same
   way, and the invocation record keeps them in `outputs`. The app sets no
@@ -871,6 +875,19 @@ mode lets a new code agent run beside an old agent before a switch.
   `dry_run`. When the app cannot record the call, it fails with
   `shadow_unavailable` and does not run.
 - The invocation record has `mode` `shadow`.
+- **Mode switch.** A call is a shadow call if the definition at the start
+  of the invocation or the current definition says `shadow`. A switch to
+  shadow thus takes effect at the next call, and a switch to live at the
+  next invocation.
+- **Warning: entity registry.** A switch from live to shadow removes the
+  output entities from the HA entity registry. A switch back makes new
+  entities without the old names, areas and customisations. Automations
+  and dashboards that use the entities break while the agent is in shadow
+  mode.
+- **Warning: status in HA.** The agent device, its status sensors and its
+  last result stay in HA. The integration fires the HA result event as in
+  live mode, so an HA automation that listens to every hagent result sees
+  the results of a shadow agent.
 
 #### List the would-be writes
 
