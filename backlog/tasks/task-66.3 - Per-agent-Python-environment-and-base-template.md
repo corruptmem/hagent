@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder-66.3'
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 13:31'
+updated_date: '2026-11-28 13:52'
 labels:
   - code-first
 dependencies:
@@ -84,4 +84,22 @@ Second round:
 - The integration venvs of this worktree were damaged (homeassistant without components/network; .venv-ha2611 without propcache). A reinstall repaired them; no code changed.
 - /data/uv-cache and /data/envs use about 1.1 GB for two agents, and HA backups include /data. A later task can exclude them from backups: a missing build builds again.
 - The image local/hagent:task-66.3 stays on the host.
+
+Fix round 2 (review66.3, verdict: accept with fixes). Commit 2f6f621.
+
+- B1: removed --compile-bytecode from the uv argv. A probe showed that uv starts the interpreter of the new build to compile, and that interpreter runs the import lines of each .pth file, as the app. New step after verify and before the import check: <SANDBOX_PYTHON_HOST> -I -S -m compileall -q -j 0 <build>/lib/python3.14/site-packages. It has its own session, a clean environment (PATH, LANG), umask 022, and the time limit and kill path of uv (shared helper EnvBuilder._run). A non-zero exit fails the build with the stage compile. Probe on the real base template (690 MB build): compileall exit 0, one SyntaxWarning (sympy). So the strict choice does not break the template. Tests: test_a_pth_file_does_not_run_in_the_app (build ok, marker absent, .pyc present) with the control test_the_pth_fixture_runs_in_the_build_interpreter (<build>/bin/python writes the marker), and test_a_file_that_does_not_compile_fails_the_build. Both main tests failed on the old code.
+- B1, other places: no other step of the app starts the interpreter of a build or imports from it. verify and top_level_modules only read files. check.py runs in the sandbox. uv never starts the build interpreter without --compile-bytecode, because each build folder is new.
+- S1: the build keeps the future of the switch thread. The finally block waits for it, then removes the build only when current does not name it. Test: test_a_cancel_during_the_switch_keeps_the_new_build (failed on the old code).
+- S4: new EnvService.cleanup holds the build lock. EnvsComponent._start_all calls it. Test: test_no_build_runs_during_the_start_cleanup (two settings PATCH calls with a 0.5 s fake cleanup; failed on the old code).
+- S2: the migration test now opens the upgraded 1390 database with Database.open and calls EnvStore.ensure twice, the second time with a changed template. The first copy stays.
+- S3: design-code-first 8.1 and 8.2 and docs/api.md name the compile step, the stage compile, and why uv must not compile.
+- N3: test_the_default_sandbox_argv_has_no_env_bind pins the full default argv. The list is the same item for item as the argv of impl2.
+- Open point for the lead: AC #9 still says that uv compiles each environment (--compile-bytecode). The app now compiles with compileall. The AC text needs a change before the check.
+
+Release checklist (N1, AppArmor; verify on HA OS with the Supervisor profile):
+1. One code agent with the base template builds with code_agents on (event env_built). The build files share inodes with /data/uv-cache.
+2. The import check passes. This proves that bwrap (child profile) can --ro-bind /data/envs/<id>/b-* at /env.
+3. python -m hagent_app.sandbox exits 0, with python314 ok.
+4. The compile step (/opt/sandbox-root/opt/python/3.14/bin/python3.14 -I -S -m compileall) runs under the main profile and writes the .pyc files of the build.
+5. The kernel log shows no AppArmor DENIED line for the app during steps 1 to 4.
 <!-- SECTION:NOTES:END -->

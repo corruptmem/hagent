@@ -4,7 +4,7 @@ title: Change requests for the core and for packages
 status: To Do
 assignee: []
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 10:45'
+updated_date: '2026-11-28 13:52'
 labels:
   - code-first
 dependencies:
@@ -34,3 +34,11 @@ Read `requests/core.toml` and `requests/packages.toml` at each commit, validate 
 - [ ] #6 A test with a hostile symlink and a hard link in the tree proves that the app reads no file outside the tree (design section 5.4) (request parsers)
 - [ ] #7 `requests/OPERATOR.md` is a change request for the operator instructions; the UI shows the text diff, and approval updates the definition and re-renders `OPERATOR.md`
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+From the TASK-66.3 review (N5):
+- Do not share /data/uv-cache with a uv run that does not use --no-build. uv reuses cached wheels of built sdists also with --no-build. Today only the builder writes the cache, always with --no-build. If uv lock runs with the same cache and without --no-build, a built wheel can enter the cache, and a later sync can install it. Give uv lock the same flags as the builder: --no-build, --no-config, a clean environment.
+- --no-config turns off uv.toml discovery only. uv still reads [tool.uv] and [tool.uv.sources] in the stored pyproject.toml. When the app merges a package request into the stored copy, it must not carry [tool.uv] tables from the request (indexes, sources, find-links).
+<!-- SECTION:NOTES:END -->

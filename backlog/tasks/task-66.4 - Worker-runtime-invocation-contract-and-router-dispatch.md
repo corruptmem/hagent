@@ -4,7 +4,7 @@ title: 'Worker runtime, invocation contract and router dispatch'
 status: To Do
 assignee: []
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 11:39'
+updated_date: '2026-11-28 13:52'
 labels:
   - code-first
 dependencies:
@@ -43,3 +43,9 @@ Run code agent invocations in one warm worker per agent (design section 9): type
 - [ ] #16 At app start, after the HA link is up, the app starts at most max_workers workers, one at a time, most recently invoked agents first; other agents start on their first invocation
 - [ ] #17 The processes hint pattern also matches "can't spawn .* thread" and "Resource temporarily unavailable (os error 11)", and a timeout with that hint gets the fingerprint thread_start
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+From the TASK-66.3 review (N7): EnvBuilder._switch keeps only one older build (previous). It removes the build before previous. Two builds in quick succession can remove a build that a worker still uses. Handle this here: for example, reload each worker before the second switch, or keep each build that a live worker uses.
+<!-- SECTION:NOTES:END -->
