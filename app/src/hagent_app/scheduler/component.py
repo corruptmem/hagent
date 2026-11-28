@@ -51,6 +51,7 @@ from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.base import BaseTrigger
 from apscheduler.triggers.date import DateTrigger
+from apscheduler.triggers.interval import IntervalTrigger
 
 from hagent_app.agents import Agent, AgentReader
 from hagent_app.http.events import ChangeEvent, ChangeEvents
@@ -168,6 +169,8 @@ class _Sub:
     entity_ids: frozenset[str]
     include_own_writes: bool
     debounce: float
+    # The ID in agent.toml of a code agent (task-66.6), or None.
+    declared_id: str | None = None
     pending: list[Classified[Payload]] = field(default_factory=list)
     timer: asyncio.TimerHandle | None = None
 
@@ -509,6 +512,10 @@ class SchedulerComponent:
         if spec["type"] == "timer":
             assert item.run_at is not None  # noqa: S101 - set for each timer
             return DateTrigger(run_date=_parse(item.run_at)), f"timer {item.run_at}"
+        if spec["type"] == "interval":
+            every = int(spec["every_seconds"])
+            trigger = IntervalTrigger(seconds=every, timezone=self._tz)
+            return trigger, f"interval {every}"
         return cron_trigger(spec["cron"], self._tz), f"cron {spec['cron']} {self._tz}"
 
     def _wake_trigger(self, agent: Agent) -> tuple[BaseTrigger, str] | None:
@@ -733,7 +740,11 @@ class SchedulerComponent:
                 "due_at": _iso(due),
                 "missed_count": count,
             }
-            for key in ("cron", "note"):
+            if item.declared_id is not None:
+                # A code agent matches on the ID of its agent.toml.
+                schedule["id"] = item.declared_id
+                schedule["item_id"] = item.id
+            for key in ("cron", "every_seconds", "note"):
                 if key in spec:
                     schedule[key] = spec[key]
             data: dict[str, Any] = {"schedule": schedule}
@@ -1033,6 +1044,21 @@ class SchedulerComponent:
         """One item, or ``None``."""
         return await self._db.run(lambda c: store.get_item(c, item_id))
 
+    async def agent_items(self, agent_id: str) -> list[store.Item]:
+        """Each schedule and subscription of one agent, oldest first."""
+        return await self._db.run(lambda c: store.list_items(c, agent_id=agent_id))
+
+    def tool_env(self) -> ToolEnv | None:
+        """The tool environment of the scope checks, or ``None`` before the
+        tools start."""
+        return self._tool_env()
+
+    def check_schedule(self, agent: Agent, spec: Mapping[str, Any]) -> None:
+        """Check the time limits of a schedule of the definition of ``agent``:
+        the minimum interval, and a cron expression that fires. Raise
+        ``StoreError``."""
+        self._check_schedule(agent, spec)
+
     async def _owned(self, agent_id: str, kind: str, item_id: str) -> store.Item:
         item = await self.get_item(item_id)
         if item is None or item.agent_id != agent_id or item.kind != kind:
@@ -1094,6 +1120,15 @@ class SchedulerComponent:
             if ahead > MAX_TIMER_DELAY:
                 raise StoreError("too_far", "a timer must be at most 366 days ahead")
             return _iso(run_at)
+        if spec["type"] == "interval":
+            every = int(spec["every_seconds"])
+            if every < minimum:
+                raise StoreError(
+                    "min_interval",
+                    f"the schedule fires {every} seconds apart; the minimum "
+                    f"interval is {minimum} seconds",
+                )
+            return None
         trigger = cron_trigger(str(spec["cron"]), self._tz)
         if trigger.get_next_fire_time(None, now) is None:
             raise StoreError("never_fires", "the cron expression never fires")
@@ -1113,10 +1148,12 @@ class SchedulerComponent:
         spec: Mapping[str, Any],
         *,
         guard: Guard | None = None,
+        declared_id: str | None = None,
     ) -> dict[str, Any]:
         """Create a schedule or a subscription, within the definition limits.
 
         ``guard`` runs in the same database call as the insert.
+        ``declared_id`` is the ID of the item in agent.toml (task-66.6).
         """
         agent = await self._agent(agent_id)
         run_at = self._check_schedule(agent, spec) if kind == "schedule" else None
@@ -1134,6 +1171,7 @@ class SchedulerComponent:
                 run_at=run_at,
                 limit=limit,
                 now=now,
+                declared_id=declared_id,
             )
 
         try:
@@ -1276,6 +1314,7 @@ class SchedulerComponent:
             entity_ids=frozenset(spec.get("entity_ids") or ()),
             include_own_writes=bool(spec.get("include_own_writes", False)),
             debounce=float(spec.get("debounce_seconds") or 0.0),
+            declared_id=item.declared_id,
         )
         self._subs[item.id] = sub
         for entity_id in sub.entity_ids:
@@ -1470,8 +1509,12 @@ class SchedulerComponent:
             else:
                 entry["data"] = data
             items.append(entry)
+        subscription: dict[str, Any] = {"id": sub.item_id, "event_type": sub.event_type}
+        if sub.declared_id is not None:
+            # A code agent matches on the ID of its agent.toml.
+            subscription |= {"id": sub.declared_id, "item_id": sub.item_id}
         return {
-            "subscription": {"id": sub.item_id, "event_type": sub.event_type},
+            "subscription": subscription,
             "count": len(changes),
             "changes" if sub.event_type == "state_changed" else "events": items,
         }
@@ -1489,6 +1532,8 @@ def _describe(item: store.Item) -> str:
         text = f"{event_type} {entities}".strip()
     elif spec.get("type") == "timer":
         text = f"timer at {item.run_at}"
+    elif spec.get("type") == "interval":
+        text = f"every {spec.get('every_seconds')} s"
     else:
         text = f"cron {spec.get('cron')}"
     if spec.get("review"):

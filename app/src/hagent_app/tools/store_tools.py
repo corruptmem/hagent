@@ -736,6 +736,17 @@ class CronScheduleSpec(_ScheduleSpec):
     cron: ScheduleCron
 
 
+class IntervalScheduleSpec(_ScheduleSpec):
+    """A fixed interval: one invocation each ``every_seconds``.
+
+    Only the agent.toml of a code agent declares one (task-66.6). The self
+    tools refuse it, so pipeline agents keep timers and cron schedules.
+    """
+
+    type: Literal["interval"]
+    every_seconds: Annotated[int, Field(ge=1, le=MAX_TIMER_DELAY)]
+
+
 def _schedule_spec(ctx: ToolContext, env: ToolEnv, spec: Spec) -> dict[str, Any]:
     """Check a schedule spec. The store checks the time limits again."""
     kind = spec.get("type")

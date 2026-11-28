@@ -497,6 +497,30 @@ export function DefinitionForm({
             onValidity={onJsonValidity}
           />
         </Field>
+        <Field
+          path="guardrails.output_keys"
+          {...t("guardrails.output_keys")}
+          issues={is("guardrails.output_keys")}
+        >
+          <JsonField
+            path="guardrails.output_keys"
+            value={d.guardrails.output_keys}
+            onChange={set("guardrails.output_keys")}
+            onValidity={onJsonValidity}
+          />
+        </Field>
+        <Field
+          path="guardrails.output_platforms"
+          {...t("guardrails.output_platforms")}
+          issues={is("guardrails.output_platforms")}
+        >
+          <JsonField
+            path="guardrails.output_platforms"
+            value={d.guardrails.output_platforms}
+            onChange={set("guardrails.output_platforms")}
+            onValidity={onJsonValidity}
+          />
+        </Field>
         <div className="row">
           {LIMITS.map(({ path, min, max }) => (
             <Field key={path} path={path} {...t(path)} issues={is(path)}>

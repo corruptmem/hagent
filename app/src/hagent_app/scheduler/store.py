@@ -31,13 +31,18 @@ class Item:
     run_at: str | None
     created_at: str
     updated_at: str
+    # The ID of the item in the agent.toml of a code agent (task-66.6), or
+    # None for an item of the self tools.
+    declared_id: str | None = None
 
 
 class LimitError(Exception):
     """The agent has the maximum number of schedules and subscriptions."""
 
 
-_COLUMNS = "id, agent_id, kind, spec, enabled, run_at, created_at, updated_at"
+_COLUMNS = (
+    "id, agent_id, kind, spec, enabled, run_at, created_at, updated_at, declared_id"
+)
 
 
 def _item(row: sqlite3.Row | tuple[Any, ...]) -> Item:
@@ -50,6 +55,7 @@ def _item(row: sqlite3.Row | tuple[Any, ...]) -> Item:
         run_at=row[5],
         created_at=row[6],
         updated_at=row[7],
+        declared_id=row[8],
     )
 
 
@@ -94,8 +100,11 @@ def insert_item(  # noqa: PLR0913
     run_at: str | None,
     limit: int,
     now: str,
+    declared_id: str | None = None,
 ) -> Item:
     """Insert an item. Raise ``LimitError`` if the agent has ``limit`` items.
+
+    ``declared_id`` is the ID of the item in agent.toml (task-66.6).
 
     The count and the insert run in one transaction, so that parallel
     invocations cannot pass the limit together.
@@ -109,10 +118,12 @@ def insert_item(  # noqa: PLR0913
         item_id = uuid.uuid4().hex
         conn.execute(
             f"INSERT INTO scheduler_items ({_COLUMNS}) "  # noqa: S608
-            "VALUES (?, ?, ?, ?, 1, ?, ?, ?)",
-            (item_id, agent_id, kind, _json(spec), run_at, now, now),
+            "VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)",
+            (item_id, agent_id, kind, _json(spec), run_at, now, now, declared_id),
         )
-    return Item(item_id, agent_id, kind, dict(spec), True, run_at, now, now)
+    return Item(
+        item_id, agent_id, kind, dict(spec), True, run_at, now, now, declared_id
+    )
 
 
 def update_item(

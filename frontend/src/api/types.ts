@@ -143,6 +143,9 @@ export interface AgentDefinition {
     rollback: RollbackLimits;
     /** The most managed outputs of the agent (task-64). */
     max_outputs: number;
+    /** The outputs allowlist (task-66.6): key patterns and platforms. */
+    output_keys: string[];
+    output_platforms: ("sensor" | "binary_sensor")[];
   };
   inputs: { entities: string[]; devices: string[] };
   outputs: string[];

@@ -103,6 +103,16 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Maximum managed outputs",
     help: "The most managed outputs that the agent defines itself. A managed output is an HA sensor or binary sensor under the device of the agent. The agent creates, changes and deletes it with its self tools, and sets its value. hagent refuses a new output past the limit. 0 refuses every new output. 0 to 500.",
   },
+  "guardrails.output_keys": {
+    label: "Allowed output keys (JSON)",
+    help: "The keys that a new managed output may have, as a JSON list of patterns. * matches any characters and ? one character. An empty list (the default) permits each key. hagent refuses a new output whose key matches no pattern, from the self tools and from agent.toml.",
+    example: '["flow_*", "heating_on"]',
+  },
+  "guardrails.output_platforms": {
+    label: "Allowed output platforms (JSON)",
+    help: 'The platforms that a new managed output may have, as a JSON list: "sensor", "binary_sensor" or both. An empty list (the default) permits both. hagent refuses a new output on another platform, from the self tools and from agent.toml.',
+    example: '["sensor"]',
+  },
   "guardrails.rollback.enabled": {
     label: "Roll back bad pipeline changes automatically",
     help: "On: after the agent changes its pipeline, hagent compares the invocations after the change with the invocations before it. When failures, cost or fallback invocations rise past the limits below, hagent makes the last good pipeline version current again and tells the fallback why in its next invocation. Only invocations that pass the handlers count: not chat, Assist, reviews, wake-ups, tests or dry runs. Changes by the user, and manage changes that a person approved, are never rolled back. Off: hagent never rolls back the pipeline.",

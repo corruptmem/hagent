@@ -13,6 +13,7 @@ The service layer checks the knowledge-store IDs against the database.
 
 from __future__ import annotations
 
+import fnmatch
 import re
 from typing import Annotated, Any, Literal, Self
 
@@ -714,6 +715,12 @@ class RollbackLimits(_Model):
     max_new_cost_usd: float = Field(default=0.01, ge=0, le=10)
 
 
+# A pattern of output keys: the key characters (design-code-first 7.1),
+# with ``*`` and ``?``.
+_OUTPUT_KEY_PATTERN = re.compile(r"[a-z0-9_*?]{1,64}")
+OutputKeyPattern = Annotated[str, _match(_OUTPUT_KEY_PATTERN, "output key pattern")]
+
+
 class Guardrails(_Model):
     """The limits of the core that the agent cannot change (design 7.1).
 
@@ -731,7 +738,11 @@ class Guardrails(_Model):
       ``budget.daily_usd``.
     - ``rollback``: the limits of the automatic pipeline rollback.
     - ``max_outputs``: the most managed outputs that the agent defines with
-      the ``self`` tools (task-64).
+      the ``self`` tools or in agent.toml (task-64).
+    - ``output_keys`` and ``output_platforms``: the outputs allowlist
+      (design-code-first 7.1). A new output needs a key that matches one of
+      the patterns (``*`` and ``?`` as in shell patterns) and one of the
+      platforms. Empty (the default) permits each key or platform.
 
     The app enforces the limits outside the agent (task-51.4,
     ``guardrails/``). Task-51.5 enforces ``sub_agent_depth``.
@@ -746,6 +757,27 @@ class Guardrails(_Model):
     sub_agent_depth: int = Field(default=0, ge=0, le=3)
     rollback: RollbackLimits = RollbackLimits()
     max_outputs: int = Field(default=100, ge=0, le=500)
+    output_keys: Annotated[
+        tuple[OutputKeyPattern, ...],
+        Field(max_length=50),
+        AfterValidator(_no_duplicates),
+    ] = ()
+    output_platforms: Annotated[
+        tuple[Literal["sensor", "binary_sensor"], ...],
+        Field(max_length=2),
+        AfterValidator(_no_duplicates),
+    ] = ()
+
+    def allows_output(self, key: str, platform: str) -> str | None:
+        """``None`` when the outputs allowlist permits a new output, else the
+        reason."""
+        if self.output_keys and not any(
+            fnmatch.fnmatchcase(key, p) for p in self.output_keys
+        ):
+            return f"the key {key!r} matches no pattern of guardrails.output_keys"
+        if self.output_platforms and platform not in self.output_platforms:
+            return f"the platform {platform} is not in guardrails.output_platforms"
+        return None
 
     def allows(self, provider: str, model: str) -> bool:
         """True if the allowlist names the model."""

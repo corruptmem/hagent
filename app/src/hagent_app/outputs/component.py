@@ -177,7 +177,13 @@ class OutputsComponent:
                         "parallel_agent",
                         "concurrency 'parallel' is only for agents with no outputs",
                     )
-                limit = agent.definition.guardrails.max_outputs
+                guardrails = agent.definition.guardrails
+                refused = guardrails.allows_output(
+                    str(spec.get("key")), str(spec.get("platform"))
+                )
+                if refused is not None:
+                    raise StoreError("not_allowed", refused)
+                limit = guardrails.max_outputs
                 if store.count(conn, agent_id) >= limit:
                     raise StoreError(
                         "limit_reached",

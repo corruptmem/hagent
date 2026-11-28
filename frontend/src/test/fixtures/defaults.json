@@ -29,7 +29,9 @@
         "min_cost_increase_usd": 0.001,
         "max_new_cost_usd": 0.01
       },
-      "max_outputs": 100
+      "max_outputs": 100,
+      "output_keys": [],
+      "output_platforms": []
     },
     "inputs": {
       "entities": [],
