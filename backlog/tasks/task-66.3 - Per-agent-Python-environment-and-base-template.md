@@ -1,11 +1,11 @@
 ---
 id: TASK-66.3
 title: Per-agent Python environment and base template
-status: In Progress
+status: Done
 assignee:
   - '@builder-66.3'
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 13:55'
+updated_date: '2026-11-28 14:00'
 labels:
   - code-first
 dependencies:
@@ -26,15 +26,15 @@ Each code agent gets its own uv environment at /data/envs/<agent ID>/, built fro
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 With `code_agents` off, no behaviour changes, and a test proves it
-- [ ] #2 The app builds environments with wheels only (`--no-build`); a test proves that an sdist-only package is refused
-- [ ] #3 The sandbox sees the environment read-only at /env and has no pip or uv on its path
-- [ ] #4 A failed build or import check keeps the old environment in force
-- [ ] #5 Two agents with the same packages share cache files (no second copy on disk)
-- [ ] #6 The app builds each environment only from its stored approved pyproject.toml and uv.lock, never from the files in the tree
-- [ ] #7 The sandbox image holds a uv-managed CPython 3.14, and each agent environment uses it
-- [ ] #8 The image makes the mount points /code, /repo, /env and /shared/skills in the sandbox root
-- [ ] #9 The uv-managed CPython 3.14 in the sandbox root ships its standard library .pyc files, so the read-only root needs no compile step. The app compiles each agent environment with the base sandbox interpreter (-I -S -m compileall), not uv.
+- [x] #1 With `code_agents` off, no behaviour changes, and a test proves it
+- [x] #2 The app builds environments with wheels only (`--no-build`); a test proves that an sdist-only package is refused
+- [x] #3 The sandbox sees the environment read-only at /env and has no pip or uv on its path
+- [x] #4 A failed build or import check keeps the old environment in force
+- [x] #5 Two agents with the same packages share cache files (no second copy on disk)
+- [x] #6 The app builds each environment only from its stored approved pyproject.toml and uv.lock, never from the files in the tree
+- [x] #7 The sandbox image holds a uv-managed CPython 3.14, and each agent environment uses it
+- [x] #8 The image makes the mount points /code, /repo, /env and /shared/skills in the sandbox root
+- [x] #9 The uv-managed CPython 3.14 in the sandbox root ships its standard library .pyc files, so the read-only root needs no compile step. The app compiles each agent environment with the base sandbox interpreter (-I -S -m compileall), not uv.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -105,3 +105,9 @@ Release checklist (N1, AppArmor; verify on HA OS with the Supervisor profile):
 4. The compile step (/opt/sandbox-root/opt/python/3.14/bin/python3.14 -I -S -m compileall) runs under the main profile and writes the .pyc files of the build.
 5. The kernel log shows no AppArmor DENIED line for the app during steps 1 to 4.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Each code agent gets its own Python environment, behind the code_agents flag. The app builds it in the background from the stored, operator-approved env/pyproject.toml and env/uv.lock only: uv sync --frozen --no-build (wheels only, no package build code), one shared hard-linked cache, a clean environment, the uv-managed CPython 3.14 of the sandbox root. uv does not compile; the app compiles with the base interpreter (-I -S -m compileall), so no .pth file of a wheel runs in the app. pip and uv are refused in a build, an import check runs in the sandbox with the build read-only at /env, and only then does the build come into force; any failure keeps the old build. The image adds CPython 3.14.8 without pip and the mount points /code, /repo, /env and /shared/skills. Verified: mise run check (2683 app, 61 integration, 397 frontend tests), the real template built in the image for two agents, an independent review (one blocking finding, the .pth hole, fixed with a test) and a re-review (accept). Open for release: the AppArmor checklist in the notes.
+<!-- SECTION:FINAL_SUMMARY:END -->
