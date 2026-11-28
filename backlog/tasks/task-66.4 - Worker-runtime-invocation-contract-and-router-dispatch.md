@@ -4,7 +4,7 @@ title: 'Worker runtime, invocation contract and router dispatch'
 status: To Do
 assignee: []
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 13:52'
+updated_date: '2026-11-28 14:00'
 labels:
   - code-first
 dependencies:
@@ -48,4 +48,6 @@ Run code agent invocations in one warm worker per agent (design section 9): type
 
 <!-- SECTION:NOTES:BEGIN -->
 From the TASK-66.3 review (N7): EnvBuilder._switch keeps only one older build (previous). It removes the build before previous. Two builds in quick succession can remove a build that a worker still uses. Handle this here: for example, reload each worker before the second switch, or keep each build that a live worker uses.
+
+From the TASK-66.3 re-review (R1): a cancel after the environment switch leaves code_envs.build behind the current link. Find the build in force from the current link, not from code_envs.build. (R2): a wheel can write files into the build root (<name>.data/data/). Never run a program in the build root without -I or -P.
 <!-- SECTION:NOTES:END -->
