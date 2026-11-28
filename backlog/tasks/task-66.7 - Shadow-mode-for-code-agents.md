@@ -1,11 +1,11 @@
 ---
 id: TASK-66.7
 title: Shadow mode for code agents
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 19:33'
+updated_date: '2026-11-28 19:34'
 labels:
   - code-first
 dependencies:
@@ -26,11 +26,11 @@ With `mode = "shadow"` in the core, every write from a code agent is a recorded 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 With `code_agents` off, no behaviour changes, and a test proves it
-- [ ] #2 In shadow mode no HA service call, output publish or peer message leaves the app; a test checks each write tool
-- [ ] #3 Would-be writes and shadow output values are stored with time, invocation ID and arguments, and the API lists them
-- [ ] #4 Scope and approval checks still refuse an out-of-scope write in shadow mode
-- [ ] #5 Shadow output values and would-be writes exist only in hagent (invocation records and the comparison data); no shadow entity appears in HA
+- [x] #1 With `code_agents` off, no behaviour changes, and a test proves it
+- [x] #2 In shadow mode no HA service call, output publish or peer message leaves the app; a test checks each write tool
+- [x] #3 Would-be writes and shadow output values are stored with time, invocation ID and arguments, and the API lists them
+- [x] #4 Scope and approval checks still refuse an out-of-scope write in shadow mode
+- [x] #5 Shadow output values and would-be writes exist only in hagent (invocation records and the comparison data); no shadow entity appears in HA
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -82,3 +82,9 @@ Fix round after the independent review (accept with fixes):
 - Cost: one agent read from the database for each tool call of a live code agent (shadow_now).
 - mise run check: passed (app 3147 passed, 9 skipped; integration 52 and 10 passed; frontend 397 passed).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Shadow mode for code agents, behind the code_agents flag. With mode = shadow in the core, the executor (reading the mode from the definition, not from the caller) records every write as a dry run through authorize: ha.call_service and ha.admin_change become would-be writes, outputs are stored but never published (no shadow entities in HA), peer messages are recorded, shared store writes are refused; reads, the agent's own private store and llm.ask/llm.decide run for real. Only response-only READ_ALLOWLIST services with return_response run. Each tool declares its shadow behaviour with record as the default; invariant tests force every code tool to be classified. Scope and approval checks still refuse. A mode switch mid-invocation fails closed. Rows in code_shadow_writes (migration 1440) hold time, invocation, target, arguments and value for comparison with a live agent; GET api/agents/{id}/shadow/writes lists them; a record failure fails the call. Verified: mise run check (3147 app, 62 integration, 397 frontend tests), the root run in the image, and an independent review (no leaks; 3 should-fix for fail-closed construction, all fixed).
+<!-- SECTION:FINAL_SUMMARY:END -->
