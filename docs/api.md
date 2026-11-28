@@ -497,6 +497,8 @@ version makes the repository and keeps its protected files. It does not
 run code agents yet.
 
 - The setting `code_agents` is the feature flag. It is off by default.
+  Only a person changes it: `manage.change_settings` refuses it with
+  `person_only_setting`.
   With the flag off, a create or a copy of a code agent fails with 409
   `code_agents_off`, and no behaviour changes. A code agent that exists
   stays, and the app keeps its protected files.
@@ -514,13 +516,16 @@ run code agents yet.
   `OPERATOR.md` (`operator_instructions`), `env/pyproject.toml` and
   `env/uv.lock`. After each change of the definition, the app renders
   `core.toml` and `OPERATOR.md` again and commits each changed file with
-  the author `operator`. The commit holds no other file.
+  the author `operator`. The commit holds no other file. The app makes
+  this commit from the approved content, not from the bytes in the tree.
+  Git reads no attribute from the tree, so a `.gitattributes` file in the
+  tree does not change the stored bytes.
 - When a protected file in the tree differs from the approved content,
-  the app writes the approved content back. It records the event
-  `protected_file_restored` with the path and a reason: `changed`,
-  `missing`, `symlink`, `hard_link`, `not_a_file`, `too_large` or
-  `other_device`. The event never holds the content of the file in the
-  tree.
+  or its mode is not 0600, the app writes the approved content back with
+  mode 0600. It records the event `protected_file_restored` with the path
+  and a reason: `changed`, `missing`, `symlink`, `hard_link`,
+  `not_a_file`, `too_large`, `other_device` or `mode`. The event never
+  holds the content of the file in the tree.
 - `core.toml` holds no `null`: a field with the value `null` is not in the
   file. `result.schema` and `on_failure.value` hold JSON text.
 

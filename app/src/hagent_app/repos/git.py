@@ -13,6 +13,9 @@ that the code of the agent controls. So each command:
   Command-line options win over the configuration of the git directory.
   No configuration defines a filter, diff or merge driver, so a
   ``.gitattributes`` file in the tree cannot start a program.
+- reads attributes from the empty tree (``--attr-source``). A
+  ``.gitattributes`` file in the tree has no effect at all: no encoding,
+  no ``ident`` and no line-end change.
 - has a time limit.
 
 Terms:
@@ -23,6 +26,8 @@ Terms:
   The repository has one branch, ``main``. The runner refuses each branch
   command (``BRANCH_COMMANDS``), and it refuses each subcommand that is not
   in ``ALLOWED_COMMANDS``.
+- **Internal step**: a subcommand of ``INTERNAL_COMMANDS``. Only
+  ``Git.commit_files`` runs these. ``Git.run`` refuses them.
 """
 
 from __future__ import annotations
@@ -30,12 +35,16 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import secrets
 import shutil
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 BRANCH = "main"
 BRANCH_REF = f"refs/heads/{BRANCH}"
+# The object ID of the empty tree. Git knows it in each repository.
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 GIT_SECONDS = 30.0
 # The most bytes of git output that the runner keeps for an error text.
 _ERROR_MAX = 2000
@@ -74,6 +83,20 @@ BRANCH_COMMANDS = frozenset(
         "fetch",
         "cherry-pick",
         "revert",
+    }
+)
+
+
+# The steps of ``Git.commit_files``. Only that method runs them. ``run``
+# refuses each of them: no tool of an agent can reach them.
+INTERNAL_COMMANDS = frozenset(
+    {
+        "hash-object",
+        "read-tree",
+        "update-index",
+        "write-tree",
+        "commit-tree",
+        "update-ref",
     }
 )
 
@@ -202,6 +225,10 @@ class Git:
             "--no-replace-objects",
             f"--git-dir={self.git_dir}",
             f"--work-tree={self.tree}",
+            # Read attributes from the empty tree, not from the working tree
+            # or the index. A .gitattributes file in the tree then cannot
+            # change the bytes that git stores (S1 of the task-66.2 review).
+            f"--attr-source={EMPTY_TREE}",
         ]
         for option in hardened_options(self.tree):
             command += ["-c", option]
@@ -228,23 +255,42 @@ class Git:
             raise GitError(msg, "git_refused")
 
     async def _exec(
-        self, args: tuple[str, ...], author: Identity | None
+        self,
+        args: tuple[str, ...],
+        author: Identity | None,
+        *,
+        data: bytes | None = None,
+        index: Path | None = None,
+        internal: bool = False,
     ) -> tuple[int, bytes, bytes]:
-        self.check_command(args)
+        """Run one command. ``data`` goes to stdin. ``index`` is the index
+        file. ``internal`` allows a subcommand of ``INTERNAL_COMMANDS``
+        only: the steps of ``commit_files``."""
+        if internal:
+            if not args or args[0] not in INTERNAL_COMMANDS:
+                msg = f"git {args[0] if args else ''} is not an internal step"
+                raise GitError(msg, "git_refused")
+        else:
+            self.check_command(args)
         if not self.available():
             msg = "the git command is not installed"
             raise GitError(msg, "git_missing")
+        env = self.environment(author)
+        if index is not None:
+            env["GIT_INDEX_FILE"] = str(index)
         process = await asyncio.create_subprocess_exec(
             *self.argv(*args),
-            env=self.environment(author),
+            env=env,
             cwd=self.home,
-            stdin=asyncio.subprocess.DEVNULL,
+            stdin=asyncio.subprocess.DEVNULL
+            if data is None
+            else asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
         try:
             async with asyncio.timeout(self._timeout):
-                out, err = await process.communicate()
+                out, err = await process.communicate(data)
         except TimeoutError as exc:
             _kill(process)
             await process.wait()
@@ -258,6 +304,23 @@ class Git:
     async def run(self, *args: str, author: Identity | None = None) -> bytes:
         """Run ``git <args>`` and return its output. Raise ``GitError``."""
         code, out, err = await self._exec(args, author)
+        return self._checked(args, code, out, err)
+
+    async def _internal(
+        self,
+        *args: str,
+        author: Identity | None = None,
+        data: bytes | None = None,
+        index: Path | None = None,
+    ) -> str:
+        """Run one internal step and return its output as stripped text."""
+        code, out, err = await self._exec(
+            args, author, data=data, index=index, internal=True
+        )
+        return self._checked(args, code, out, err).decode().strip()
+
+    @staticmethod
+    def _checked(args: tuple[str, ...], code: int, out: bytes, err: bytes) -> bytes:
         if code != 0:
             text = err.decode("utf-8", errors="replace").strip()[:_ERROR_MAX]
             msg = f"git {args[0]} failed: {text or f'exit code {code}'}"
@@ -316,46 +379,82 @@ class Git:
         )
         return out if code == 0 else None
 
-    async def commit(
-        self, author: Identity, message: str, paths: tuple[str, ...] | None = None
-    ) -> str:
-        """Commit on ``main`` and return the new commit SHA.
+    async def commit(self, author: Identity, message: str) -> str:
+        """Commit each change of the tree on ``main`` (``add --all``) and
+        return the new commit SHA.
 
-        With ``paths``, the commit holds only those paths. Other changes of
-        the tree and of the index stay out of it. With ``None``, it holds
-        each change of the tree (``add --all``).
+        Only the first commit of the app uses it. ``commit_files`` makes
+        each commit of a protected file.
         """
         await self.require_main()
-        if paths is None:
-            await self.run("add", "--all")
-            await self.run(
-                "commit",
-                "--quiet",
-                "--no-verify",
-                "--no-edit",
-                "-m",
-                message,
-                author=author,
-            )
-        else:
-            await self.run("add", "--", *paths)
-            await self.run(
-                "commit",
-                "--quiet",
-                "--no-verify",
-                "--no-edit",
-                "--only",
-                "-m",
-                message,
-                "--",
-                *paths,
-                author=author,
-            )
+        await self.run("add", "--all")
+        await self.run(
+            "commit",
+            "--quiet",
+            "--no-verify",
+            "--no-edit",
+            "-m",
+            message,
+            author=author,
+        )
         head = await self.head()
         if head is None:  # pragma: no cover - a commit makes a head
             msg = "the commit made no head"
             raise GitError(msg)
         return head
+
+    async def commit_files(
+        self, author: Identity, message: str, files: Mapping[str, bytes]
+    ) -> str | None:
+        """Commit ``files`` (path to bytes) on top of ``main``.
+
+        The commit holds the given bytes, never the bytes in the tree. Code
+        that changes the tree during the commit cannot change what the
+        commit holds. No attribute and no filter applies. The steps:
+
+        1. ``hash-object --no-filters`` stores each blob from stdin.
+        2. A temporary index in the git directory gets the tree of ``main``
+           (``read-tree``) and the new blobs (``update-index``).
+        3. ``write-tree`` and ``commit-tree`` make the commit.
+        4. ``update-ref`` moves ``main`` only if it still names the old
+           commit.
+        5. The index of the repository gets the new blobs of these paths.
+           Other staged changes stay.
+
+        Return the new commit SHA, or ``None`` when ``main`` already holds
+        these bytes.
+        """
+        await self.require_main()
+        old = await self.head()
+        if old is None:
+            msg = "main has no commit"
+            raise GitError(msg)
+        blobs = {
+            path: await self._internal(
+                "hash-object", "-w", "--no-filters", "--stdin", data=data
+            )
+            for path, data in files.items()
+        }
+        cacheinfo = [
+            arg
+            for path, sha in blobs.items()
+            for arg in ("--cacheinfo", f"100644,{sha},{path}")
+        ]
+        index = self.git_dir / f"index.hagent-{secrets.token_hex(8)}"
+        try:
+            await self._internal("read-tree", BRANCH_REF, index=index)
+            await self._internal("update-index", "--add", *cacheinfo, index=index)
+            tree = await self._internal("write-tree", index=index)
+        finally:
+            index.unlink(missing_ok=True)
+        if tree == (await self.text("rev-parse", BRANCH_REF + "^{tree}")).strip():
+            return None
+        new = await self._internal(
+            "commit-tree", tree, "-p", old, "-m", message, author=author
+        )
+        await self._internal("update-ref", "-m", message, BRANCH_REF, new, old)
+        await self._internal("update-index", "--add", *cacheinfo)
+        return new
 
     async def dirty(self) -> bool:
         """True if the tree holds changes that no commit holds."""

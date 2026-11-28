@@ -210,10 +210,12 @@ class RepoService:
             await self._record(agent.id, restored, protected_files(agent.definition))
         commit = None
         if changed:
-            commit = await git.commit(
+            # The commit holds the approved bytes, not the bytes in the tree.
+            approved_files = protected_files(agent.definition)
+            commit = await git.commit_files(
                 OPERATOR,
                 f"Apply the agent definition version {agent.version}",
-                tuple(changed),
+                {path: approved_files[path] for path in changed},
             )
         return tuple(restored), commit
 

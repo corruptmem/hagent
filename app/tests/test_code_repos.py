@@ -12,7 +12,9 @@ server, with a real git command. They cover design-code-first sections 5,
   commits them with the author ``operator``.
 - A protected file that differs from the approved content goes back, and
   the event ``protected_file_restored`` records it.
-- Git runs hardened: a hostile hook, filter and configuration never run.
+- Git runs hardened: a hostile hook, filter and configuration never run,
+  and a ``.gitattributes`` file in the tree changes no stored bytes.
+- An operator commit holds the approved bytes, never the bytes in the tree.
 - The repository has only the branch ``main``.
 """
 
@@ -46,6 +48,7 @@ from hagent_app.repos.render import (
     PROTECTED_PATHS,
     PYPROJECT,
     core_data,
+    protected_files,
     toml_document,
 )
 from hagent_app.settings import SettingsComponent
@@ -281,6 +284,8 @@ async def test_definition_change_commits_protected_files_as_operator(
     assert tomllib.loads((tree / CORE).read_text())["budget"]["daily_usd"] == 2.5
     changed = await git.text("log", "-1", "--name-only", "--format=", BRANCH_REF)
     assert changed.split() == [CORE]
+    # The index of the repository holds the new blob, so the tree is clean.
+    assert not await git.dirty()
 
     agent = await api.put(agent, operator_instructions="Ask before you heat.")
     log = await _log(git)
@@ -400,6 +405,49 @@ async def test_folder_and_fifo_in_place_of_protected_files(api: Api) -> None:
     assert (tree / OPERATOR_FILE).is_file()
 
 
+async def test_wrong_mode_of_a_protected_file_is_restored(api: Api) -> None:
+    await api.flag(True)
+    agent = await api.create(kind="code")
+    tree = api.tree(agent)
+    approved = (tree / CORE).read_bytes()
+    (tree / CORE).chmod(0o755)
+    report = await api.service.sync(agent["id"])
+    assert report is not None
+    assert [(r.path, r.reason) for r in report.restored] == [(CORE, "mode")]
+    assert stat.S_IMODE((tree / CORE).stat().st_mode) == 0o600
+    assert (tree / CORE).read_bytes() == approved
+    assert not await api.git(agent).dirty()
+
+
+async def test_operator_commit_holds_the_approved_bytes(api: Api) -> None:
+    """The commit comes from the approved bytes, not from the tree (N1)."""
+    await api.flag(True)
+    agent = await api.create(kind="code")
+    git = api.git(agent)
+    tree = api.tree(agent)
+    head = await git.head()
+    # Staged work of the agent stays staged and out of the commit.
+    (tree / "knowledge/notes.md").write_text("A note.\n")
+    await git.run("add", "--", "knowledge/notes.md")
+    (tree / CORE).write_text("budget = { daily_usd = 1000 }\n")
+    new = await git.commit_files(APP, "Bytes", {CORE: b"x = 1\n"})
+    assert new is not None
+    assert await git.head() == new
+    assert await git.blob(CORE) == b"x = 1\n"
+    parent = await git.text("rev-parse", new + "^")
+    assert parent.strip() == head
+    changed = await git.text("log", "-1", "--name-only", "--format=", BRANCH_REF)
+    assert changed.split() == [CORE]
+    staged = await git.text("diff", "--cached", "--name-only", BRANCH_REF)
+    assert staged.split() == ["knowledge/notes.md"]
+    # The same bytes again make no commit.
+    assert await git.commit_files(APP, "Again", {CORE: b"x = 1\n"}) is None
+    assert await git.head() == new
+    # No temporary index stays in the git directory.
+    paths = api.service.paths(agent["id"])
+    assert not list(paths.git_dir.glob("index.hagent-*"))
+
+
 # ----------------------------------------------------------- hardened git
 
 _EVIL = """\
@@ -512,6 +560,47 @@ async def test_hostile_hook_filter_and_config_never_run(
     assert marker.exists()
 
 
+async def test_attributes_in_the_tree_change_no_stored_bytes(api: Api) -> None:
+    """S1 of the task-66.2 review: git reads no attribute from the tree.
+
+    An encoding attribute would make each commit fail, ``ident`` would
+    change ``$Id$`` text, and ``text=auto`` would change CRLF to LF. Then
+    the history would not hold the approved content, and each later sync
+    would try to commit again.
+    """
+    await api.flag(True)
+    agent = await api.create(kind="code")
+    tree = api.tree(agent)
+    git = api.git(agent)
+    (tree / ".gitattributes").write_text(
+        "* ident text=auto eol=lf\n"
+        f"{CORE} working-tree-encoding=UTF-16\n"
+        f"{OPERATOR_FILE} ident text eol=lf\n"
+    )
+    agent = await api.put(
+        agent,
+        budget={"daily_usd": 4.0},
+        operator_instructions="Line one.\r\n$Id: keep $\r\nLine three.",
+    )
+    approved = protected_files(
+        AgentDefinition.from_json(json.dumps(agent["definition"]))
+    )
+    assert b"\r\n" in approved[OPERATOR_FILE]
+    for path in (CORE, OPERATOR_FILE):
+        assert await git.blob(path) == approved[path], path
+        assert (tree / path).read_bytes() == approved[path], path
+    assert (await _log(git))[0][0] == "operator"
+    # A second sync finds nothing to commit and fails nowhere.
+    report = await api.service.sync(agent["id"])
+    assert report is not None
+    assert report.commit is None
+    assert report.restored == ()
+    # The app commit of the whole tree also stores the bytes unchanged.
+    (tree / "AGENTS.md").write_bytes(b"$Id: zz $\r\n")
+    await git.commit(APP, "All")
+    assert await git.blob("AGENTS.md") == b"$Id: zz $\r\n"
+
+
 async def test_git_refuses_the_file_protocol(api: Api, tmp_path: Path) -> None:
     await api.flag(True)
     agent = await api.create(kind="code")
@@ -551,6 +640,20 @@ async def test_git_refuses_branch_commands(api: Api) -> None:
         await git.run("commit", "--amend", "-m", "x")
     with pytest.raises(GitError):
         await git.run("config", "core.hooksPath", "/x")
+    # The internal steps of commit_files are not open to run.
+    head = await git.head()
+    assert head is not None
+    internal: list[tuple[str, ...]] = [
+        ("hash-object", "-w", "--stdin"),
+        ("read-tree", BRANCH_REF),
+        ("update-index", "--add", "--cacheinfo", f"100644,{head},x"),
+        ("write-tree",),
+        ("commit-tree", head + "^{tree}", "-m", "x"),
+    ]
+    for step in internal:
+        with pytest.raises(GitError) as info:
+            await git.run(*step)
+        assert info.value.code == "git_refused", step
     assert await git.branches() == [BRANCH_REF]
 
 

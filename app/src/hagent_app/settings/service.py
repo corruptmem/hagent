@@ -16,7 +16,7 @@ import asyncio
 import json
 import logging
 import sqlite3
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from hagent_app.providers.config import PROVIDERS, Provider, Secret
 from hagent_app.settings.model import (
     APP_ACTOR,
+    PERSON_ONLY_SETTINGS,
     SETTING_NAMES,
     Actor,
     Approvals,
@@ -76,6 +77,21 @@ def _entry(row: Any) -> HistoryEntry:
 
 class SettingsConflictError(Exception):
     """A setting changed since the caller read it (task-31.2)."""
+
+
+class SettingsPersonOnlyError(Exception):
+    """An agent tried to change a setting that only a person changes."""
+
+
+def _check_actor(actor: Actor, names: Iterable[str]) -> None:
+    """Raise ``SettingsPersonOnlyError`` when an agent changes a setting of
+    ``PERSON_ONLY_SETTINGS``."""
+    if actor.kind != "agent":
+        return
+    denied = sorted(set(names) & PERSON_ONLY_SETTINGS)
+    if denied:
+        msg = f"only a person can change these settings: {', '.join(denied)}"
+        raise SettingsPersonOnlyError(msg)
 
 
 class SettingsService:
@@ -186,6 +202,7 @@ class SettingsService:
         if unknown:
             msg = f"unknown settings: {sorted(unknown)}"
             raise ValueError(msg)
+        _check_actor(actor, changes)
         after = dict(self._values)
         for name, value in changes.items():
             if value is None:
@@ -259,6 +276,7 @@ class SettingsService:
         if unknown:
             msg = f"unknown settings: {sorted(unknown)}"
             raise ValueError(msg)
+        _check_actor(actor, chosen)
         rows: dict[str, Any] = {n: None for n in chosen if n in self._values}
         keys = list(self._keys) if api_keys else []
         rows.update({_KEY_PREFIX + p: None for p in keys})

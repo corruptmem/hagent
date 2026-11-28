@@ -42,6 +42,8 @@ from hagent_app.router import store as router_store
 from hagent_app.router.models import InvocationRequest
 from hagent_app.scheduler import SchedulerComponent
 from hagent_app.settings import SettingsComponent
+from hagent_app.settings.model import Actor
+from hagent_app.settings.service import SettingsPersonOnlyError
 from hagent_app.storage import Database
 from hagent_app.tools import ToolContext, ToolResult, ToolsComponent
 from hagent_app.tools.base import Prepared
@@ -782,6 +784,32 @@ async def test_change_settings(running: Running) -> None:
         admin, "manage.change_settings", {"changes": {"agent_daily_budget_usd": 3}}
     )
     assert same.error_code == "no_change"
+
+
+async def test_agent_cannot_change_the_code_agents_flag(running: Running) -> None:
+    """Design-code-first section 17: only a person changes ``code_agents``.
+
+    The tool refuses in the plan step, so no approval request starts. The
+    settings service refuses an agent actor also on its own.
+    """
+    admin = await running.admin()
+    service = running.settings.service()
+    for value in (True, False, None):
+        result = await running.call(
+            admin, "manage.change_settings", {"changes": {"code_agents": value}}
+        )
+        assert result.error_code == "person_only_setting", value
+    assert service.stored("code_agents") is None
+    assert await running.changes() == []
+    assert await service.history(10) == []
+    with pytest.raises(SettingsPersonOnlyError):
+        await service.update({"code_agents": True}, Actor("agent", admin.id))
+    with pytest.raises(SettingsPersonOnlyError):
+        await service.reset(["code_agents"], actor=Actor("agent", admin.id))
+    assert service.stored("code_agents") is None
+    # A person changes it.
+    await service.update({"code_agents": True}, Actor("person"))
+    assert service.stored("code_agents") is True
 
 
 # ------------------------------------------------------------ approvals

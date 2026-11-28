@@ -86,6 +86,9 @@ SETTING_NAMES = (
     "rule_backtest_seconds",
     "code_agents",
 )
+# The settings that only a person changes (design-code-first section 17).
+# An agent cannot change them, also with the manage group and approval.
+PERSON_ONLY_SETTINGS = frozenset({"code_agents"})
 
 Usd = Annotated[float, Field(ge=0, le=10000, allow_inf_nan=False)]
 Rate = Annotated[float, Field(ge=0, le=100000, allow_inf_nan=False)]

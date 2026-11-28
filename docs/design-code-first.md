@@ -197,6 +197,10 @@ runs git with a hardened configuration:
   `protocol.file.allow=never`, `submodule.recurse=false`,
   `core.symlinks=true`. Git defines no filter driver, so a
   `.gitattributes` file in the tree cannot start a program.
+- `--attr-source` names the empty tree. Git then reads no attribute from
+  the working tree or the index. A `.gitattributes` file in the tree
+  cannot change the stored bytes (no encoding, no `ident`, no line-end
+  change), and it cannot make a commit fail.
 - A timeout on each git command.
 
 The repository has one branch, `main`. The working tree always shows
@@ -207,6 +211,14 @@ agent. The app commits protected files with the author `operator`.
 Git refuses a repository whose owner is another user ("dubious
 ownership"), so each command also sets `safe.directory` to the one tree.
 `git.restore` writes its files as the outer UID.
+
+An operator commit does not read the tree. The app stores the approved
+bytes as blobs (`hash-object --no-filters`), builds the new tree in a
+temporary index in the git directory, and makes the commit with
+`commit-tree`. `update-ref` then moves `main` only if `main` still names
+the old commit. These steps are internal: the command list that agent
+tools can reach does not hold them. So code that changes a protected
+file during the commit cannot change what the commit holds.
 
 ### 5.4 Reads of the tree by the app
 
@@ -337,7 +349,8 @@ The app enforces the protection at five points:
    protected file in the tree differs from its approved content.
 4. **Reload points.** At each reload point and before each commit, the
    app compares each protected file with the approved content (by
-   SHA-256). On a difference, it writes the approved content back,
+   SHA-256). It also checks that the file is a regular file with mode
+   0600. On a difference, it writes the approved content back,
    records the event `protected_file_restored`, and starts an error turn
    that names the file.
 5. **No pull.** The app never fetches or merges from the remote. A
@@ -1012,6 +1025,12 @@ to the conversation, so that the new agent can study the difference.
 - The installation setting `code_agents` (off by default) is the feature
   flag. With the flag off, the app refuses to create a code agent, and no
   behaviour changes. Each build step (section 22) works behind it.
+- Only a person changes `code_agents`. The flag opens a new execution
+  surface, so an agent cannot change it, also with the `manage` group and
+  an approval. `manage.change_settings` refuses the setting in its plan
+  step with `person_only_setting`, so no approval request starts. The
+  settings service also refuses a change with the actor kind `agent`.
+  The TASK-66.2 review (note N4) asked for this decision.
 - A conversion of a pipeline agent into a code agent is not in the first
   version. The plan is a new agent (section 20).
 

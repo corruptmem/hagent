@@ -9,7 +9,8 @@ the tree as root. So this module treats each entry of the tree as hostile:
    read. No path text is given to the kernel as a whole.
 2. A read accepts a regular file only. It refuses a file with more than
    one hard link and a file on another file system than the tree (a bind
-   mount). It reads at most a size limit.
+   mount). It refuses a file whose mode is not 0600. It reads at most a
+   size limit.
 3. A write goes to a new temporary file in the target folder, and then
    ``os.replace`` moves it into place. The replace never follows a
    symlink. A write first removes an entry that is in the way: a symlink,
@@ -40,8 +41,16 @@ _NEW_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
 _TEMP_PREFIX = ".hagent-tmp-"
 
 type RefusalReason = Literal[
-    "missing", "symlink", "hard_link", "not_a_file", "too_large", "other_device"
+    "missing",
+    "symlink",
+    "hard_link",
+    "not_a_file",
+    "too_large",
+    "other_device",
+    "mode",
 ]
+# The mode of each file that the app writes. A read refuses another mode.
+FILE_MODE = 0o600
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +98,8 @@ def _read_open(fd: int, root_dev: int, limit: int) -> bytes | Refusal:
         return Refusal("hard_link")
     if info.st_dev != root_dev:
         return Refusal("other_device")
+    if stat.S_IMODE(info.st_mode) != FILE_MODE:
+        return Refusal("mode")
     if info.st_size > limit:
         return Refusal("too_large")
     data = b""
@@ -199,10 +210,12 @@ def write_file(tree: Path, path: str, data: bytes, owner: int | None) -> None:
 
 def _replace(dir_fd: int, name: str, data: bytes, owner: int | None) -> None:
     temp = _TEMP_PREFIX + secrets.token_hex(8)
-    fd = os.open(temp, _NEW_FLAGS, 0o600, dir_fd=dir_fd)
+    fd = os.open(temp, _NEW_FLAGS, FILE_MODE, dir_fd=dir_fd)
     try:
         try:
             _chown(fd, owner)
+            # The umask can remove bits from the mode of os.open.
+            os.fchmod(fd, FILE_MODE)
             view = memoryview(data)
             while view:
                 view = view[os.write(fd, view) :]

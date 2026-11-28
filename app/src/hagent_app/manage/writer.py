@@ -43,7 +43,10 @@ from hagent_app.pipeline.author import authored
 from hagent_app.scheduler import store as scheduler_store
 from hagent_app.settings.api import apply_settings_change
 from hagent_app.settings.model import Actor, parse_patch
-from hagent_app.settings.service import SettingsConflictError
+from hagent_app.settings.service import (
+    SettingsConflictError,
+    SettingsPersonOnlyError,
+)
 from hagent_app.tools.base import ToolUnavailableError
 from hagent_app.tools.manage_change import (
     ChangePlan,
@@ -869,6 +872,8 @@ class ManageWriterComponent:
             )
         except SettingsConflictError as err:
             raise _stale(str(err)) from err
+        except SettingsPersonOnlyError as err:
+            raise StoreError("person_only_setting", str(err)) from err
         return {"changed": sorted(values)}, entry_id
 
     # ------------------------------------------------------------ apply
