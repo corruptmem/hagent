@@ -1117,3 +1117,341 @@ async def test_the_command_backend_runs_through_the_runner(tmp_path: Path) -> No
     assert seen == [("echo hi", 5), ("echo 'a b'", None)]
     assert not hasattr(RepoFiles(tree, "a1"), "run")
     assert await backend.working_dir() == ROOT
+
+
+# ------------------------------------------------------------ review 66.8.3
+
+
+async def _direct(  # noqa: PLR0913 - keyword-only options
+    rig: Rig,
+    agent: Agent,
+    name: str,
+    arguments: dict[str, Any],
+    *,
+    quota: tuple[int, int] | None = None,
+    runs_left: int = 3,
+) -> tuple[Any, list[str]]:
+    """Run the executor tool ``name`` with a stub harness handler. Return
+    the result and the list of handler runs."""
+    executor = rig.h.executor.with_tools(TREE_TOOLS)
+    tools = ConversationTools(rig.h.executor, agent, "turn-r", frozenset())
+    ran: list[str] = []
+
+    async def handler() -> str:
+        ran.append(name)
+        return "done"
+
+    call = HarnessCall(
+        handler, rig.tree(agent), agent.id, lambda: runs_left, quota=quota
+    )
+    token = CURRENT.set(call)
+    try:
+        result = await tools.run_on(executor, name, arguments)
+    finally:
+        CURRENT.reset(token)
+    return result, ran
+
+
+BIG = "BIG_CONTENT_" * 1250  # 15 000 characters
+RAW_KEYS = {"content", "old_text", "new_text"}
+
+
+@pytest.mark.parametrize(
+    ("name", "arguments", "code"),
+    [
+        ("tree.write_file", {"path": "core.toml", "content": BIG}, "protected_file"),
+        ("tree.write_file", {"path": "/etc/x", "content": BIG}, "out_of_scope"),
+        (
+            "tree.edit_file",
+            {"path": "env/uv.lock", "old_text": BIG, "new_text": BIG},
+            "protected_file",
+        ),
+        (
+            "tree.edit_file",
+            {
+                "path": "core.toml",
+                "replacements": [{"old_text": BIG, "new_text": BIG}],
+            },
+            "protected_file",
+        ),
+        ("tree.write_file", {"path": 5, "content": BIG}, "invalid_arguments"),
+        (
+            "tree.write_file",
+            {"path": "d/" * 70 + "x", "content": BIG},
+            "path_too_deep",
+        ),
+    ],
+    ids=["protected", "out_of_scope", "edit", "replacements", "invalid", "deep"],
+)
+async def test_a_denied_write_holds_no_content_in_its_audit_row(
+    rig: Rig, name: str, arguments: dict[str, Any], code: str
+) -> None:
+    """Review S1: the audit row of a denied call holds a digest of the
+    arguments (path, hash, size, SHA-256), never the content."""
+    agent = await rig.agent()
+    result, ran = await _direct(rig, agent, name, arguments)
+    assert result.error_code == code
+    assert ran == []
+    [entry] = await _entries(rig, agent, name)
+    assert entry.decision == "denied"
+    assert entry.reason_code == code
+    assert not RAW_KEYS & set(entry.request)
+    text = json.dumps(entry.request)
+    assert "BIG_CONTENT_" not in text
+    assert len(text) < 1000
+
+
+async def test_a_denied_write_row_has_the_size_and_the_hash(rig: Rig) -> None:
+    agent = await rig.agent()
+    await _direct(rig, agent, "tree.write_file", {"path": "core.toml", "content": BIG})
+    [entry] = await _entries(rig, agent, "tree.write_file")
+    assert set(entry.request) == {"path", "expected_hash", "chars", "sha256"}
+    assert entry.request["chars"] == len(BIG)
+    assert entry.request["sha256"] == hashlib.sha256(BIG.encode()).hexdigest()
+
+
+async def test_a_denied_command_row_holds_a_cut_command(rig: Rig) -> None:
+    agent = await rig.agent()
+    result, _ran = await _direct(
+        rig, agent, "shell.run_command", {"command": "x" * 20_000}, runs_left=0
+    )
+    assert result.error_code == "sandbox_run_limit"
+    [entry] = await _entries(rig, agent, "shell.run_command")
+    assert len(entry.request["command"]) == 4000
+
+
+async def test_a_path_has_at_most_64_parts(rig: Rig) -> None:
+    """Review S2: a path with more than 64 parts is refused for each file
+    tool; 64 parts pass the check."""
+    agent = await rig.agent()
+    deep = "/".join(["d"] * 64)
+    result, ran = await _direct(rig, agent, "tree.create_directory", {"path": deep})
+    assert result.ok, result.error
+    assert ran == ["tree.create_directory"]
+    for name in ("tree.create_directory", "tree.read_file", "tree.write_file"):
+        result, ran = await _direct(
+            rig, agent, name, {"path": deep + "/e", "content": "x"}
+        )
+        assert result.error_code == "path_too_deep", name
+        assert ran == []
+
+
+async def test_the_backend_refuses_a_deep_path(rig: Rig) -> None:
+    agent = await rig.agent()
+    backend = RepoFiles(rig.tree(agent), agent.id)
+    with pytest.raises(PermissionError, match="parts"):
+        await backend.make_dir("/".join(["d"] * 65))
+    assert not (rig.tree(agent) / "d").exists()
+
+
+def _usage(rig: Rig, agent: Agent) -> tuple[int, int]:
+    return sandbox_service.usage(rig.tree(agent), 1_000_000)
+
+
+async def test_a_change_past_the_entry_limit_is_refused(rig: Rig) -> None:
+    """Review S2: a write or a new folder that puts the tree past its most
+    entries fails with ``workspace_entries``, before the harness runs."""
+    agent = await rig.agent()
+    used, count = _usage(rig, agent)
+    quota = (used + 100 * 1024 * 1024, count + 2)
+    result, ran = await _direct(
+        rig, agent, "tree.create_directory", {"path": "a/b/c"}, quota=quota
+    )
+    assert result.error_code == "workspace_entries"
+    assert ran == []
+    result, ran = await _direct(
+        rig,
+        agent,
+        "tree.write_file",
+        {"path": "a/b/c.txt", "content": "x"},
+        quota=quota,
+    )
+    assert result.error_code == "workspace_entries"
+    result, ran = await _direct(
+        rig, agent, "tree.create_directory", {"path": "a/b"}, quota=quota
+    )
+    assert result.ok, result.error
+    # A write of an existing file adds no entry.
+    result, ran = await _direct(
+        rig,
+        agent,
+        "tree.write_file",
+        {"path": "AGENTS.md", "content": "x"},
+        quota=(used + 100 * 1024 * 1024, count),
+    )
+    assert result.ok, result.error
+    [denied, *_] = [
+        e
+        for e in await _entries(rig, agent, "tree.create_directory")
+        if e.decision == "denied"
+    ]
+    assert denied.reason_code == "workspace_entries"
+
+
+async def test_a_change_past_the_byte_quota_is_refused(rig: Rig) -> None:
+    """Review S2: a write or an edit that puts the tree past its quota fails
+    with ``workspace_quota``."""
+    agent = await rig.agent()
+    used, count = _usage(rig, agent)
+    quota = (used + 1000, count + 100)
+    result, ran = await _direct(
+        rig,
+        agent,
+        "tree.write_file",
+        {"path": "AGENTS.md", "content": "é" * 600},
+        quota=quota,
+    )
+    # 600 characters, 1200 bytes: the check counts bytes.
+    assert result.error_code == "workspace_quota"
+    assert ran == []
+    result, _ran = await _direct(
+        rig,
+        agent,
+        "tree.edit_file",
+        {"path": "AGENTS.md", "old_text": "a", "new_text": "x" * 2000},
+        quota=quota,
+    )
+    assert result.error_code == "workspace_quota"
+    result, ran = await _direct(
+        rig,
+        agent,
+        "tree.write_file",
+        {"path": "AGENTS.md", "content": "x" * 10},
+        quota=quota,
+    )
+    assert result.ok, result.error
+
+
+async def test_a_turn_applies_the_tree_quota_of_the_definition(
+    rig: Rig,
+) -> None:
+    """Review S2: ``FileToolParts.quota`` reaches the gate of the turn, so a
+    write of the model past the quota fails with its code."""
+    agent = await rig.agent()
+    used, count = _usage(rig, agent)
+    files = rig.runner.parts.files
+    assert files is not None
+    rig.runner.parts.files = dataclasses.replace(
+        files, quota=lambda _d: (used + 1000, count + 100)
+    )
+    await rig.turn(agent, ("write_file", {"path": "big.txt", "content": "x" * 5000}))
+    assert not (rig.tree(agent) / "big.txt").exists()
+    assert "workspace_quota" in " ".join(rig.returns())
+
+
+async def test_remove_path_removes_a_file_and_a_folder(rig: Rig) -> None:
+    """Review S2: the conversation can remove an entry of its own tree. The
+    removal goes through the executor and has an audit row."""
+    agent = await rig.agent()
+    rig.write(agent, "junk/a/b.txt", "x")
+    rig.write(agent, "old.txt", "x")
+    await rig.turn(
+        agent,
+        ("remove_path", {"path": "junk"}),
+        ("remove_path", {"path": "/repo/old.txt"}),
+        ("remove_path", {"path": "missing.txt"}),
+    )
+    assert not (rig.tree(agent) / "junk").exists()
+    assert not (rig.tree(agent) / "old.txt").exists()
+    assert "no such file" in " ".join(rig.retries() + rig.returns()), (
+        rig.retries(),
+        rig.returns(),
+    )
+    entries = await _entries(rig, agent, "tree.remove_path")
+    assert len(entries) == 3
+    assert {e.decision for e in entries} == {"allowed"}
+
+
+async def test_the_model_gets_remove_path(rig: Rig) -> None:
+    agent = await rig.agent()
+    await rig.turn(agent)
+    _messages, info = rig.script.requests[-1]
+    names = {t.name for t in info.function_tools}
+    assert "remove_path" in names
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "core.toml",
+        "OPERATOR.md",
+        "env",
+        "env/uv.lock",
+        "Core.toml",
+        "/repo",
+        "sub/.git",
+        "/etc/passwd",
+        "../other",
+    ],
+)
+async def test_remove_path_refuses_protected_and_outside_paths(
+    rig: Rig, path: str
+) -> None:
+    """Review S2: the remove tool refuses the protected paths, the read-only
+    patterns of the harness (``.git``), the tree root and each path outside
+    the tree. Nothing changes."""
+    agent = await rig.agent()
+    rig.write(agent, "sub/.git", "gitdir: x")
+    before = _protected(rig, agent)
+    await rig.turn(agent, ("remove_path", {"path": path}))
+    assert _protected(rig, agent) == before
+    assert (rig.tree(agent) / "sub/.git").exists()
+    assert (rig.tree(agent) / "AGENTS.md").exists()
+    text = " ".join(rig.returns() + rig.retries())
+    assert "Error" in text or "protected" in text, text
+
+
+async def test_each_layer_of_remove_path_refuses_a_protected_path(rig: Rig) -> None:
+    """The three layers of the remove tool: the read-only patterns, the
+    executor (``protected_file``) and the backend."""
+    from hagent_app.code.repo_tools import _remove  # noqa: PLC0415
+    from pydantic_ai.exceptions import ModelRetry  # noqa: PLC0415
+
+    agent = await rig.agent()
+    before = _protected(rig, agent)
+    for path in ("core.toml", "env/uv.lock", "OPERATOR.md"):
+        result, ran = await _direct(rig, agent, "tree.remove_path", {"path": path})
+        assert result.error_code == "protected_file", path
+        assert ran == []
+    result, ran = await _direct(rig, agent, "tree.remove_path", {"path": "."})
+    assert result.error_code == "protected_file"
+    with pytest.raises(ModelRetry, match="protected"):
+        await _remove(RepoFiles(rig.tree(agent), agent.id), "core.toml")
+    assert _protected(rig, agent) == before
+
+
+def test_protected_part_ignores_case() -> None:
+    """Review N6: the compare ignores case, as the harness patterns do."""
+    from hagent_app.code.repo_workspace import protected_part  # noqa: PLC0415
+
+    for parts in (
+        ["core.toml"],
+        ["Core.toml"],
+        ["OPERATOR.md"],
+        ["operator.md"],
+        ["ENV", "x"],
+        ["env"],
+    ):
+        assert protected_part(parts), parts
+    assert not protected_part(["src", "env"])
+    assert not protected_part([])
+
+
+@pytest.mark.parametrize("timeout", [float("inf"), float("nan"), 0.0, -1.0])
+async def test_a_bad_timeout_is_refused_before_the_run_counts(
+    rig: Rig,
+    timeout: float,  # noqa: ASYNC109 - a tool argument, not a wait
+) -> None:
+    """Review N7: inf, NaN and a timeout of zero or less fail with
+    ``invalid_arguments``, and the command does not run."""
+    agent = await rig.agent()
+    result, ran = await _direct(
+        rig,
+        agent,
+        "shell.run_command",
+        {"command": "echo", "timeout_seconds": timeout},
+    )
+    assert result.error_code == "invalid_arguments"
+    assert ran == []
+    [entry] = await _entries(rig, agent, "shell.run_command")
+    json.dumps(entry.request, allow_nan=False)

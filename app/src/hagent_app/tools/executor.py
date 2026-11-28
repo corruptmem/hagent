@@ -230,6 +230,20 @@ def _validation_message(err: ValidationError) -> str:
     return "; ".join(parts)
 
 
+def _audit_request(tool: Tool | None, arguments: object) -> dict[str, Any] | None:
+    """The request of the first audit row of a call: the audit form of the
+    tool (``Tool.audit_request``), or the raw arguments of an unknown tool."""
+    if not isinstance(arguments, Mapping):
+        return None
+    if tool is None:
+        return dict(arguments)
+    try:
+        return tool.audit_request(arguments)
+    except Exception:
+        _LOG.exception("the audit form of tool %s failed", tool.name)
+        return None
+
+
 class ToolExecutor:
     """Run tool calls for agent turns, with the scope check first."""
 
@@ -289,7 +303,7 @@ class ToolExecutor:
             invocation_id=ctx.invocation_id,
             tool=name,
             level=tool.level(ctx.definition) if tool else "unknown",
-            request=dict(arguments) if isinstance(arguments, Mapping) else None,
+            request=_audit_request(tool, arguments),
             origin=ctx.origin,
         )
         return await self._deny(call, code, message)
@@ -345,7 +359,7 @@ class ToolExecutor:
             invocation_id=ctx.invocation_id,
             tool=name,
             level=tool.level(ctx.definition) if tool else "unknown",
-            request=dict(arguments) if isinstance(arguments, Mapping) else None,
+            request=_audit_request(tool, arguments),
             origin=ctx.origin,
         )
         if tool is None:

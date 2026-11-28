@@ -329,6 +329,13 @@ class Tool(ABC):
     # a store from another group.
     approval_refs: ClassVar[tuple[str, ...]] = ()
 
+    def audit_request(self, arguments: Mapping[str, Any]) -> dict[str, Any] | None:
+        """The audit form of the raw arguments of a call, before the scope
+        check. The executor uses it for the audit row of a call that fails
+        before ``authorize`` returns. A tool whose arguments hold large text
+        returns a digest (review 66.8.3 S1). It never raises."""
+        return dict(arguments)
+
     def available(self, definition: AgentDefinition) -> bool:
         """True if the definition turns on this tool."""
         return definition.tools.enabled(self.group)

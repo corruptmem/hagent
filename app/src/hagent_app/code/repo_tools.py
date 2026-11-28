@@ -18,6 +18,11 @@ module puts the tool executor in front of each of their calls:
   patterns (``READ_ONLY_PATTERNS``). Its read results stay under the size
   limit of ``ToolOutputLimits``, so that limit never cuts a read in the
   middle of a line.
+- ``RemoveTool`` gives ``remove_path``: the harness has no tool that
+  removes a file or a folder, and the conversation needs one to bring a
+  full tree back under its limits. It is a function tool behind the same
+  gate, with three layers as the harness tools: the read-only patterns
+  here, the executor tool ``tree.remove_path`` and ``RepoFiles.remove``.
 - ``Shell`` offers ``run_command`` only. Each command is a new sandbox
   process on a copy of the tree (``code/test_runs.py``), so background
   commands have no meaning here. Its output stays under the same limit, so
@@ -35,11 +40,19 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from pydantic_ai.toolsets import WrapperToolset
+from pydantic_ai import Tool as FunctionTool
+from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai.exceptions import ModelRetry
+from pydantic_ai.toolsets import FunctionToolset, WrapperToolset
 from pydantic_ai_harness.filesystem import FileSystem
+
+# The pattern match of the harness ``FileSystem``. It is not exported; the
+# remove tool must refuse the same paths as the harness write tools.
+from pydantic_ai_harness.filesystem._access import first_matching_pattern
 from pydantic_ai_harness.shell import Shell
 
-from hagent_app.code.repo_workspace import PROTECTED_TOPS
+from hagent_app.code.repo_workspace import PROTECTED_TOPS, RepoFiles
+from hagent_app.code.tree_workspace import tree_path
 from hagent_app.tools.tree_tools import (
     CURRENT,
     FILE_TOOL_NAMES,
@@ -82,12 +95,15 @@ class Gate:
     ``execute`` runs one executor tool for the turn (``ConversationTools.
     run_on``). ``tree`` and ``agent_id`` name the working tree of the turn.
     ``runs_left`` gives the sandbox runs that the turn can still make.
+    ``quota`` holds the quota in bytes and the most entries of the tree, or
+    ``None`` for no room check.
     """
 
     execute: GateRun
     tree: Path
     agent_id: str
     runs_left: Callable[[], int] = lambda: 0
+    quota: tuple[int, int] | None = None
 
     async def call(
         self,
@@ -98,7 +114,9 @@ class Gate:
         """Run the executor tool ``name``. Its ``run`` step runs
         ``handler``. Return the result of the harness tool, or the text of a
         refusal."""
-        call = HarnessCall(handler, self.tree, self.agent_id, self.runs_left)
+        call = HarnessCall(
+            handler, self.tree, self.agent_id, self.runs_left, quota=self.quota
+        )
         token = CURRENT.set(call)
         try:
             result = await self.execute(name, arguments)
@@ -180,6 +198,60 @@ class GatedShell(Shell[None]):
         return GatedToolset(
             super().get_toolset(), gate=self.gate, names=SHELL_TOOL_NAMES
         )
+
+
+REMOVE_TOOL = "remove_path"
+
+
+async def _remove(files: RepoFiles, path: str) -> str:
+    parts = tree_path(path)
+    if parts is not None and parts:
+        name = "/".join(parts)
+        matched = first_matching_pattern(name, READ_ONLY_PATTERNS)
+        if matched is not None:
+            msg = f"Path {name!r} is protected (matches {matched!r})."
+            raise ModelRetry(msg)
+    try:
+        await files.remove(path)
+    except (PermissionError, FileNotFoundError) as err:
+        raise ModelRetry(str(err)) from err
+    return f"Removed {path}."
+
+
+@dataclass
+class RemoveTool(AbstractCapability[None]):
+    """The tool ``remove_path`` behind the tool executor. It removes a file
+    or a folder with all its entries from the working tree."""
+
+    gate: Gate | None = None
+    files: RepoFiles | None = None
+
+    def get_toolset(self) -> AbstractToolset[None]:
+        files = self.files
+
+        async def remove_path(path: str) -> str:
+            """Remove a file, or a folder with all its entries, from the
+            working tree. Protected paths cannot be removed.
+
+            Args:
+                path: The path of the file or the folder, below /repo.
+            """
+            if files is None:
+                msg = "the working tree is not available"
+                raise ModelRetry(msg)
+            return await _remove(files, path)
+
+        toolset = FunctionToolset[None](
+            [FunctionTool(remove_path, takes_ctx=False, name=REMOVE_TOOL)]
+        )
+        return GatedToolset(
+            toolset, gate=self.gate, names={REMOVE_TOOL: "tree.remove_path"}
+        )
+
+
+def remove_tool(gate: Gate, files: RepoFiles) -> RemoveTool:
+    """The remove tool of a turn."""
+    return RemoveTool(gate=gate, files=files)
 
 
 def file_system(gate: Gate, files: Workspace) -> GatedFileSystem:

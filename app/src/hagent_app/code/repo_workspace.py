@@ -42,6 +42,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
+import stat
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -58,6 +60,7 @@ from pydantic_ai.workspaces import (
 from hagent_app.code.tree_workspace import MAX_READ_BYTES, ROOT, TreeBackend, tree_path
 from hagent_app.repos import tree as tree_files
 from hagent_app.repos.render import PROTECTED_PATHS
+from hagent_app.sandbox.service import usage
 
 if TYPE_CHECKING:
     from pydantic_ai import RunContext
@@ -66,6 +69,14 @@ if TYPE_CHECKING:
 # The first parts of the protected paths: the top-level files and the
 # ``env`` folder (design-code-first 7.2 point 1 binds the whole folder).
 PROTECTED_TOPS: frozenset[str] = frozenset(p.split("/", 1)[0] for p in PROTECTED_PATHS)
+# The same parts in lower case. The compare ignores case, as the read-only
+# patterns of the harness do (review 66.8.3 N6).
+_PROTECTED_LOWER: frozenset[str] = frozenset(top.lower() for top in PROTECTED_TOPS)
+# The most parts of a tree path. A deeper path is refused: each part of a
+# new path is a new folder (review 66.8.3 S2).
+MAX_PATH_PARTS = 64
+# The quota size of one new folder, for the room check.
+FOLDER_BYTES = 4096
 # The most bytes of one write. The reads of the workspace stop at the same
 # size, so the agent can read back each file that it writes.
 MAX_WRITE_BYTES = MAX_READ_BYTES
@@ -80,7 +91,58 @@ type CommandRunner = Callable[
 
 def protected_part(parts: Sequence[str]) -> bool:
     """True if the tree path ``parts`` starts with a protected part."""
-    return bool(parts) and parts[0] in PROTECTED_TOPS
+    return bool(parts) and parts[0].lower() in _PROTECTED_LOWER
+
+
+def new_entries(tree: Path, parts: Sequence[str]) -> int:
+    """The count of entries that a write or a new folder at ``parts`` adds
+    to ``tree``. A part that is missing or is not a folder counts as new,
+    and so does each part after it. The count follows no symlink."""
+    path = tree
+    for index, name in enumerate(parts):
+        path /= name
+        try:
+            info = os.lstat(path)
+        except FileNotFoundError:
+            return len(parts) - index
+        is_last = index == len(parts) - 1
+        if not is_last and not stat.S_ISDIR(info.st_mode):
+            return len(parts) - index
+    return 0
+
+
+def room_error(
+    tree: Path,
+    parts: Sequence[str],
+    data_bytes: int,
+    quota: tuple[int, int],
+) -> tuple[str, str] | None:
+    """Check that a change fits in the tree quota (design-code-first 23).
+
+    ``quota`` holds the quota in bytes and the most entries of the tree:
+    the limits that the start of the worker applies. The change adds
+    ``data_bytes`` bytes and the new entries of ``parts``. Return the code
+    and the text of the limit that the change passes, or ``None``. It runs
+    in a thread: the walk reads the whole tree.
+    """
+    quota_bytes, max_entries = quota
+    used, count = usage(tree, max_entries)
+    added = new_entries(tree, parts)
+    if count + added > max_entries:
+        return (
+            "workspace_entries",
+            f"the working tree holds {count} files and folders, and the "
+            f"change adds {added}; the most is {max_entries}. Remove files "
+            "with tree.remove_path first.",
+        )
+    if used + data_bytes + added * FOLDER_BYTES > quota_bytes:
+        return (
+            "workspace_quota",
+            f"the working tree uses {used} of {quota_bytes} bytes, and the "
+            f"change adds {data_bytes}. Remove files with tree.remove_path "
+            "first.",
+        )
+    return None
 
 
 def writable_parts(path: str) -> list[str]:
@@ -93,6 +155,9 @@ def writable_parts(path: str) -> list[str]:
         raise PermissionError(msg)
     if not parts:
         msg = "the root of the working tree cannot change"
+        raise PermissionError(msg)
+    if len(parts) > MAX_PATH_PARTS:
+        msg = f"the path has {len(parts)} parts; the most is {MAX_PATH_PARTS}"
         raise PermissionError(msg)
     if protected_part(parts):
         msg = (
@@ -259,12 +324,15 @@ class RepoWorkspace(AbstractCapability[None]):
 
 
 __all__ = [
+    "MAX_PATH_PARTS",
     "MAX_WRITE_BYTES",
     "PROTECTED_TOPS",
     "ROOT",
     "RepoCommands",
     "RepoFiles",
     "RepoWorkspace",
+    "new_entries",
     "protected_part",
+    "room_error",
     "writable_parts",
 ]

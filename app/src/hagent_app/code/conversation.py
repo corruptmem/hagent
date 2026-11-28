@@ -128,7 +128,7 @@ from pydantic_ai_harness.warn_on_cache_busts import WarnOnCacheBusts
 from hagent_app.agents.service import AgentReader
 from hagent_app.code import wake_store
 from hagent_app.code.declarations import APPLIED, APPLY_FAILED, get_last_valid
-from hagent_app.code.repo_tools import Gate, file_system, shell
+from hagent_app.code.repo_tools import Gate, file_system, remove_tool, shell
 from hagent_app.code.repo_workspace import RepoWorkspace
 from hagent_app.code.tree_workspace import (
     MAX_READ_BYTES,
@@ -152,6 +152,7 @@ if TYPE_CHECKING:
     from pydantic_ai.messages import ModelMessage
     from pydantic_ai.workspaces import CommandResult
 
+    from hagent_app.agents.definition import AgentDefinition
     from hagent_app.agents.models import Agent
     from hagent_app.code.runtime import CodeRuntime
     from hagent_app.code.test_runs import TestRunner
@@ -260,7 +261,8 @@ temporary data, files that change at each invocation) to `.gitignore`.
 - The file tools (`read_file`, `write_file`, `edit_file` and the others) \
 change the working tree. When you write or edit a file in `state/`, pass \
 `expected_hash` from your last read of it: the code can change the file at \
-any time.
+any time. `remove_path` removes a file or a folder. The tree has a quota \
+and a most count of files and folders: a write past them fails.
 - `run_command` runs a command in a new sandbox process in test mode, on a \
 copy of the working tree, for example `python -m pytest -q`, `python` or \
 `rg`. It has no network and no channel to the app, so a call of the client \
@@ -634,10 +636,14 @@ class FileToolParts:
       write, or ``None`` without root.
     - ``tests``: the test runner of the commands, or ``None``. Without it,
       the turn has the file tools and no ``run_command``.
+    - ``quota``: the quota in bytes and the most entries of the tree of a
+      definition, the limits of the worker start. With it, each write and
+      new folder must fit in them. ``None``: no room check.
     """
 
     owner: Callable[[str], Awaitable[int | None]] | None = None
     tests: Callable[[], TestRunner | None] = lambda: None
+    quota: Callable[[AgentDefinition], tuple[int, int]] | None = None
 
 
 class ConversationStore(StepStore, SnapshotStore, Protocol):
@@ -982,9 +988,11 @@ class ConversationRunner:
             lock=repos.lock(agent.id),
             commands=commands,
         )
-        gate = Gate(execute, tree, agent.id, runs_left)
+        quota = None if files.quota is None else files.quota(agent.definition)
+        gate = Gate(execute, tree, agent.id, runs_left, quota=quota)
         capabilities: list[AbstractCapability[None]] = [
-            file_system(gate, workspace.files_workspace())
+            file_system(gate, workspace.files_workspace()),
+            remove_tool(gate, workspace.files_backend()),
         ]
         if runner is not None:
             wall = runner.parts.limits_for(agent.definition).wall_seconds

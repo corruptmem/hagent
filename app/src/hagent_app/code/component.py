@@ -372,7 +372,9 @@ class CodeComponent:
                 interpreter=parts.interpreter,
             )
         )
-        return FileToolParts(owner=parts.uid_for, tests=lambda: tests)
+        return FileToolParts(
+            owner=parts.uid_for, tests=lambda: tests, quota=parts.quota
+        )
 
     async def _every(self, seconds: float, step: Callable[[], Any], what: str) -> None:
         while True:

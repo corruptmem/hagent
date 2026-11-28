@@ -1243,29 +1243,43 @@ holds the runner. The app binds it to the wake service at start.
   `grep` need `rg` in the workspace, so they are not in the set.
   `FileSystem` sees the tree without commands, so a search walks the files
   and starts no sandbox process.
+- `remove_path` removes a file, or a folder with all its entries. The
+  harness has no remove tool, so hagent gives a function tool behind the
+  same gate (`tree.remove_path`). The conversation uses it to bring a full
+  tree back under its limits.
+- A write, an edit and a new folder must fit in the tree quota and the
+  most entries of the tree. These are the limits that the start of the
+  worker applies (section 23). A call past a limit fails with
+  `workspace_quota` or `workspace_entries`. A path has at most 64 parts
+  (`path_too_deep`). Without these checks, one call can put the tree past
+  its limits, and then the worker cannot start.
 - `Shell` offers only `run_command`. Each command is a new sandbox
   process (section 9.5), so background commands have no meaning.
 - The protected files are read-only at three layers: the read-only
   patterns of `FileSystem` (the protected paths on top of its default
   patterns), the tool executor, and the workspace. Each layer refuses
-  each path whose first part is `core.toml`, `OPERATOR.md` or `env`. A
-  check of the last part only is not enough: a write of `env/x/y` would
-  remove the entry in its way.
+  each path whose first part is `core.toml`, `OPERATOR.md` or `env`, in
+  any case. A check of the last part only is not enough: a write of
+  `env/x/y` would remove the entry in its way. `remove_path` has the same
+  three layers: the read-only patterns (also `.git`), the tool executor,
+  and the workspace.
 - Each call goes through the tool executor
   (`app/src/hagent_app/tools/tree_tools.py`), with one executor tool for
   each harness tool: `tree.<name>` and `shell.run_command`. So each call
   gets the scope check, the approval check, the audit log and the shadow
   step. The path must stay in `/repo`. A write or an edit of a file that
   exists under `state/` needs `expected_hash` (section 9.6). Each write,
-  edit, new folder and command has an audit row with the path, the size
-  and the SHA-256 of new text, not the text itself. A read has no audit
-  row. Each call counts toward `budget.max_tool_calls` of the turn.
+  edit, new folder, removal and command has an audit row with the path,
+  the size and the SHA-256 of new text, not the text itself. A denied
+  call also has this form of row (`Tool.audit_request`). A read has no
+  audit row. Each call counts toward `budget.max_tool_calls` of the turn.
 - In shadow mode, each of these tools runs for real: the tree is the own
   repository of the agent (section 16), and a command has no channel.
 - Only code agents have these tools. They are not in the tool set of the
   client library, so the code of an agent cannot call them. The approval
   rules of the core cannot name them yet: the definition accepts only the
-  tool groups of the client library.
+  tool groups of the client library. A follow-up task adds the groups
+  `tree` and `shell` to the definition.
 
 `python.run` lets the agent use a tool that is hidden from the LLM (C4):
 the agent writes Python that calls the client library. The harness
