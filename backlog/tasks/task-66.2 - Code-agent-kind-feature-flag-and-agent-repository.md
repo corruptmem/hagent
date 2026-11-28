@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder-66.2'
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 12:31'
+updated_date: '2026-11-28 12:45'
 labels:
   - code-first
 dependencies:
@@ -87,4 +87,12 @@ Review fix round (findings of the independent review, accept with fixes):
 - N5: ran tests/test_code_repos.py as root (uid 0) in the app image local/hagent:smoke (HA base-debian trixie, git 2.47.3, CPython 3.14.8) with docker: 20 passed, 0 skipped. So test_tree_of_another_uid_works_with_safe_directory passed: safe.directory and the fchown calls work, and --attr-source works with git 2.47.3.
 - N2 and N6: left for later tasks. N2 is in the TASK-66.8 notes.
 - mise run check: passed (app 2645 passed, 6 skipped; integration 51 and 10 passed; frontend 397 passed).
+
+Re-review fix round (commit 90c4277):
+- S1: Git.repair_index compares the index entry of each protected file (ls-files -s) with the blob of main and updates each entry that differs (internal update-index step). Each sync runs it at the end. A failure of the check logs a warning and does not fail the sync. In commit_files, a failure of the index update after update-ref logs a warning and returns the new SHA. Tests: index.lock during the index update; the repair at the next sync; staged bytes of the agent on a protected file.
+- N1: test moves main between head() and update-ref. Main keeps the concurrent commit and the old core.toml. The next sync commits on top of it.
+- N2: a read refused only for its mode keeps the bytes in Refusal.data (never returned as a read). New bytes with a wrong mode get the reason changed, and the event detail holds also: [mode].
+- N3: _check_actor is an allow-list: only actor kind person changes a person-only setting. The app actor (the default of update and reset) is refused too. Note: reset() of all settings with the app actor is now refused, because it names code_agents. No current caller does this.
+- The hostile hook test comment names the current git steps.
+- mise run check passed: 2649 passed, 6 skipped (app); integration 51 + 10 passed; frontend 397 passed.
 <!-- SECTION:NOTES:END -->
