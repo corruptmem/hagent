@@ -385,6 +385,18 @@ def _check_peers(
         raise DefinitionInvalidError(msg, errors)
 
 
+def _check_kind(current: Agent, definition: AgentDefinition) -> None:
+    """Raise ``DefinitionInvalidError`` if ``definition`` changes the kind.
+
+    A conversion is not in the first version (design-code-first section 17).
+    """
+    if definition.kind != current.definition.kind:
+        msg = "the kind of an agent cannot change"
+        raise DefinitionInvalidError(
+            msg, [{"loc": ["kind"], "msg": msg, "type": "kind_fixed"}]
+        )
+
+
 def check_draft(
     conn: sqlite3.Connection, agent_id: str, definition: AgentDefinition
 ) -> Agent:
@@ -392,6 +404,9 @@ def check_draft(
     a write. Return the agent. Raise ``AgentNotFoundError`` or
     ``DefinitionInvalidError``."""
     current = get_agent(conn, agent_id)
+    # A test invocation of a draft must not run a code agent as a pipeline
+    # agent (task-66.2).
+    _check_kind(current, definition)
     if current.private_store is not None:
         _check_stores(conn, definition, current.private_store.id)
     _check_peers(conn, agent_id, definition)
@@ -550,14 +565,9 @@ def update_agent(  # noqa: PLR0913
                 f"not the base version {base_version}"
             )
             raise VersionConflictError(msg, {"current_version": current.version})
-        if definition.kind != current.definition.kind:
-            # Every write path passes here: the API, the manage tools,
-            # restore and reset. A conversion is not in the first version
-            # (design-code-first section 17).
-            msg = "the kind of an agent cannot change"
-            raise DefinitionInvalidError(
-                msg, [{"loc": ["kind"], "msg": msg, "type": "kind_fixed"}]
-            )
+        # Every write path passes here: the API, the manage tools, restore
+        # and reset.
+        _check_kind(current, definition)
         if current.private_store is not None:
             _check_stores(conn, definition, current.private_store.id)
         _check_peers(conn, agent_id, definition)

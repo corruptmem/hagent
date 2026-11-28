@@ -20,6 +20,7 @@ from typing import Any
 import pytest
 from hagent_app.agents import Agent, AgentDefinition
 from hagent_app.agents import store as agents_store
+from hagent_app.agents.models import DefinitionInvalidError
 from hagent_app.app import AppContext
 from hagent_app.config import Config
 from hagent_app.providers import (
@@ -436,6 +437,10 @@ async def test_code_agent_never_runs_as_a_pipeline_agent(env: Env) -> None:
     assert result.error_code == "code_runtime_missing"
     outcome = await env.router.test(created.id, text="x")
     assert outcome.result.error_code == "code_runtime_missing"
+    # A draft with another kind fails the draft check: it never runs.
+    draft = defn.model_copy(update={"kind": "pipeline"})
+    with pytest.raises(DefinitionInvalidError):
+        await env.router.test(created.id, text="x", definition=draft)
     assert env.turns.calls == []
 
 

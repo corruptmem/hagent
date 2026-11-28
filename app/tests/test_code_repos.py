@@ -607,3 +607,44 @@ def test_core_toml_round_trips_hostile_text() -> None:
     assert parsed["guardrails"]["models"][0]["model"] == hostile
     # The same definition gives the same bytes.
     assert toml_document(core_data(defn)) == toml_document(data)
+
+
+# --------------------------------------------------------------- as root
+
+
+@pytest.mark.skipif(
+    os.geteuid() != 0, reason="needs root: the tree belongs to another UID"
+)
+async def test_tree_of_another_uid_works_with_safe_directory(tmp_path: Path) -> None:
+    """On the live system the tree belongs to the outer UID of the agent,
+    and git trusts it only through ``safe.directory`` (design-code-first
+    5.3)."""
+    from hagent_app.agents import store as agents_store  # noqa: PLC0415
+    from hagent_app.storage import Database  # noqa: PLC0415
+
+    uid = 64000
+    db = await Database.open(tmp_path / "hagent.db")
+    try:
+        defn = AgentDefinition.from_json(json.dumps(definition(kind="code")))
+        created = await db.run(lambda c: agents_store.create_agent(c, defn))
+
+        async def owner(_agent_id: str) -> int:
+            return uid
+
+        service = RepoService(db, tmp_path / "agents", owner=owner)
+        report = await service.sync(created.id)
+        assert report is not None
+        assert report.created
+        paths = service.paths(created.id)
+        for path in [paths.tree, *paths.tree.rglob("*")]:
+            assert path.lstat().st_uid == uid, path
+        assert paths.git_dir.stat().st_uid == 0
+        git = service.git(created.id)
+        assert not await git.dirty()
+        (paths.tree / CORE).write_text("x")
+        report = await service.sync(created.id)
+        assert report is not None
+        assert [r.path for r in report.restored] == [CORE]
+        assert (paths.tree / CORE).stat().st_uid == uid
+    finally:
+        await db.close()
