@@ -4,6 +4,7 @@ title: Change requests for the core and for packages
 status: To Do
 assignee: []
 created_date: '2026-11-28 04:39'
+updated_date: '2026-11-28 04:43'
 labels:
   - code-first
 dependencies:
@@ -30,4 +31,5 @@ Read `requests/core.toml` and `requests/packages.toml` at each commit, validate 
 - [ ] #3 An approved core request creates a new definition version and re-renders `core.toml` as `operator`
 - [ ] #4 An approved package request shows the lock diff before the build, and a failed build rejects the request with the error
 - [ ] #5 The operator can edit a request before approval
+- [ ] #6 A test with a hostile symlink and a hard link in the tree proves that the app reads no file outside the tree (design section 5.4) (request parsers)
 <!-- AC:END -->

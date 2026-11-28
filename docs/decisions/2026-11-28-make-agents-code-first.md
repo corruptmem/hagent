@@ -59,8 +59,8 @@ points:
   restores a protected file that differs, and only the app commits. The
   agent asks for a change with a request file, and the operator decides.
 - **Conversation.** The LLM runs on the agent's own schedule (daily by
-  default), on errors, on invalid results, on an attention request, on
-  commit reminders, on request decisions and on chat. The app merges
+  default), on errors, on invalid results, on commit reminders and on
+  chat. The app merges
   error wake-ups by fingerprint, limits their rate, and stops after three
   failed fix attempts for one fingerprint.
 - **No deploy step.** The code at the end of each turn runs, committed or

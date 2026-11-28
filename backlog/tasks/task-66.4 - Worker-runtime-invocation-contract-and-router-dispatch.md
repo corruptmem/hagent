@@ -4,6 +4,7 @@ title: 'Worker runtime, invocation contract and router dispatch'
 status: To Do
 assignee: []
 created_date: '2026-11-28 04:39'
+updated_date: '2026-11-28 04:43'
 labels:
   - code-first
 dependencies:
@@ -30,4 +31,6 @@ Run code agent invocations in one warm worker per agent (design section 9): type
 - [ ] #4 A failed import at a reload keeps the old worker running and records an error
 - [ ] #5 An invocation over its wall or CPU limit stops the worker, ends with the on-failure result, and the next invocation gets a new worker
 - [ ] #6 Invalid results (wrong type, unknown output key, bad value, missing response) are recorded with their validation errors
+- [ ] #7 A test with a hostile symlink and a hard link in the tree proves that the app reads no file outside the tree (design section 5.4) (reload copy)
+- [ ] #8 An idle worker stops after the idle time of the core, and the installation cap on resident workers holds
 <!-- AC:END -->

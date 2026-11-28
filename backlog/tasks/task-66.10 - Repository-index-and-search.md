@@ -4,6 +4,7 @@ title: Repository index and search
 status: To Do
 assignee: []
 created_date: '2026-11-28 04:39'
+updated_date: '2026-11-28 04:43'
 labels:
   - code-first
 dependencies:
@@ -28,4 +29,5 @@ Index the text files of each code agent repository in the existing hybrid search
 - [ ] #2 Only changed files are embedded again; binary files, files over 1 MiB, ignored files and index excludes are skipped
 - [ ] #3 Embedding cost counts toward the agent budget
 - [ ] #4 Search results never include another agent's repository or records
+- [ ] #5 A test with a hostile symlink and a hard link in the tree proves that the app reads no file outside the tree (design section 5.4) (indexer)
 <!-- AC:END -->

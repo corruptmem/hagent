@@ -4,6 +4,7 @@ title: Migrate the heating controller agent to a code agent
 status: To Do
 assignee: []
 created_date: '2026-11-28 04:40'
+updated_date: '2026-11-28 04:43'
 labels:
   - code-first
 dependencies:
@@ -21,7 +22,7 @@ ordinal: 92000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Port the live heating controller pipeline agent to a new code agent and switch over (design section 20): instructions to AGENTS.md, thermal model files and parameters, the model file, managed and alert outputs, the device control, the safe-floor and radiant temperature logic with tests; run it in shadow mode beside the old agent; compare; switch the old agent off and the new one live; repoint the HA consumers of the old outputs. Keep home details out of the public repository.
+Port the live heating controller pipeline agent to a new code agent and switch over (design section 20): instructions to AGENTS.md, model files and fitted parameters, managed and alert outputs, the control of other devices, the safety limits and the comfort-model logic with tests; run it in shadow mode beside the old agent; compare; switch the old agent off and the new one live; repoint the HA consumers of the old outputs. Keep home details out of the public repository.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria

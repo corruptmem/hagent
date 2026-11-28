@@ -4,6 +4,7 @@ title: Per-agent Python environment and base template
 status: To Do
 assignee: []
 created_date: '2026-11-28 04:39'
+updated_date: '2026-11-28 04:43'
 labels:
   - code-first
 dependencies:
@@ -29,4 +30,5 @@ Each code agent gets its own uv environment at /data/envs/<agent ID>/, built fro
 - [ ] #3 The sandbox sees the environment read-only at /env and has no pip or uv on its path
 - [ ] #4 A failed build or import check keeps the old environment in force
 - [ ] #5 Two agents with the same packages share cache files (no second copy on disk)
+- [ ] #6 The app builds each environment only from its stored approved pyproject.toml and uv.lock, never from the files in the tree
 <!-- AC:END -->

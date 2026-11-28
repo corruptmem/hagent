@@ -4,6 +4,7 @@ title: agent.toml declarations and sync
 status: To Do
 assignee: []
 created_date: '2026-11-28 04:39'
+updated_date: '2026-11-28 04:43'
 labels:
   - code-first
 dependencies:
@@ -28,4 +29,5 @@ Validate `agent.toml` at each reload point and sync subscriptions, schedules, ma
 - [ ] #2 A valid change creates, changes and deletes exactly the differing subscriptions, schedules and outputs, with update entries in the history
 - [ ] #3 An invalid file changes nothing, keeps the last valid version and records an error with the validation messages
 - [ ] #4 Declarations past the core limits (counts, intervals, outputs allowlist) are refused
+- [ ] #5 A test with a hostile symlink and a hard link in the tree proves that the app reads no file outside the tree (design section 5.4) (agent.toml parser); validation errors never echo file content from outside the tree
 <!-- AC:END -->

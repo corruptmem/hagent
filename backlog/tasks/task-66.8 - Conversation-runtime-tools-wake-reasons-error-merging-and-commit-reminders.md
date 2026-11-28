@@ -4,6 +4,7 @@ title: 'Conversation runtime: tools, wake reasons, error merging and commit remi
 status: To Do
 assignee: []
 created_date: '2026-11-28 04:39'
+updated_date: '2026-11-28 04:43'
 labels:
   - code-first
 dependencies:
@@ -32,4 +33,5 @@ Run the LLM side of a code agent (design sections 11 to 13) with Pydantic AI and
 - [ ] #5 A write to a protected file through the file tools fails, and `git.commit` refuses a commit with a changed protected file
 - [ ] #6 A dirty tree older than the reminder interval adds a `commit_reminder` wake reason, merged with other pending reasons
 - [ ] #7 Tests and `code.test_invoke` run in a new sandbox process in test mode and never touch the live worker
+- [ ] #8 For each new tool (python.run with and without live, code.test_invoke, logs.*, git.*, search), a test proves that an out-of-scope call never reaches HA, a store or another agent's data
 <!-- AC:END -->

@@ -42,7 +42,7 @@ then applies to agent logic: files, tests, commits, diffs and history.
 | Client library | The Python package `hagent` in the agent environment. It sends tool calls from Python to the app. |
 | Channel | The pair of pipes between the app and one worker. The client library and the worker protocol use it. |
 | Conversation | The LLM side of a code-first agent: one Pydantic AI agent with file, shell, git and hagent tools on the agent repository. A **turn** is one run of the conversation. |
-| Wake reason | The cause of one turn: schedule, error, invalid result, attention, commit reminder, request decision, or a user message. |
+| Wake reason | The cause of one turn: schedule, error, invalid result, commit reminder, or a user message. |
 | Error fingerprint | A short key that names one kind of failure. The app merges failures with the same fingerprint. |
 | Operator | The person who controls the agent: the user of the management UI. |
 | Protected file | A file of the agent repository that only the operator changes through the app. The agent reads it and cannot change it. |
@@ -76,7 +76,8 @@ These requirements come from the user decision of 2026-11-28.
   acceptable. The default limits for time, memory and cost are generous.
 - C7. The conversation runs only on its own schedule (once a day when
   the agent sets none), when the entry function raises, and when it
-  returns an invalid result. The app tells the agent the reason and asks
+  returns an invalid result. Commit reminders (C9) and messages of the
+  user (C12) also start turns. The app tells the agent the reason and asks
   it to fix the cause. The app merges error wake-ups and limits their
   rate.
 - C8. The agent runs the code of its working tree. There is no deploy
@@ -117,7 +118,7 @@ These requirements come from the user decision of 2026-11-28.
 |    |                        |   (scope, approval,      |  import agent    |
 |    |                        |    audit, shadow)        |  handle(inv)     |
 |    |                        |                          |  /repo  (rw)     |
-|    |                        +-- meter, guard, budget   |  /run   (ro)     |
+|    |                        +-- meter, guard, budget   |  /code  (ro)     |
 |    |                                                   |  /env   (ro)     |
 |    +--(pipeline agent)--> handlers, fallback           +------------------+
 |                                                                           |
@@ -195,6 +196,28 @@ The first version has one branch, `main`. The working tree always shows
 this branch. The agent commits through the `git.commit` tool (section
 11.4). The commit author is the agent, with the commit message of the
 agent. The app commits protected files with the author `operator`.
+
+Git refuses a repository whose owner is another user ("dubious
+ownership"), so each command also sets `safe.directory` to the one tree.
+`git.restore` writes its files as the outer UID.
+
+### 5.4 Reads of the tree by the app
+
+Code in the sandbox can make symlinks and hard links in the tree. The
+app reads files of the tree as root in several places: the copy of a
+reload, the indexer, the parsers of `agent.toml` and of the request
+files, and the protected file check. Each of these reads follows the
+rules of the current workspace (`docs/design.md` section 13.5):
+
+- It follows no symlink (`O_NOFOLLOW`, and a walk that does not enter a
+  linked folder).
+- It accepts regular files only.
+- It refuses a file with more than one link.
+- It reads at most a size limit for each file.
+
+A refused file never enters the run tree, the index or an error text. So
+a symlink such as `src/x -> /data/options.json` cannot copy an app file
+into a place that the sandbox or the LLM can read.
 
 A **dirty tree** is a working tree with changes that no commit holds.
 The app records the dirty state and the commit SHA of the run tree in
@@ -333,9 +356,9 @@ changed request it:
 The operator approves or rejects each request, and can edit it before
 approval. The app then writes the decision to
 `requests/decisions/<request ID>.toml`, removes the request file, and
-commits both with the author `operator`. The decision starts a turn with
-the wake reason `request_decision`. A request does not wait in a turn:
-the agent keeps working, and reads the answer later.
+commits both with the author `operator`. A decision starts no turn of its own. The next turn shows each new decision in its state
+part (section 11.2). A request does not wait in a turn: the agent keeps
+working, and reads the answer later.
 
 An approved core request creates a new definition version, as a change
 in the management UI does. The app then renders `core.toml` again. Section
@@ -372,16 +395,23 @@ of the template.
 - The sandbox binds the environment read-only at `/env`. Code cannot
   install a package at runtime. pip and uv are not on the sandbox path.
 
+The app database holds the approved `pyproject.toml` and `uv.lock`, as
+it holds the approved core. The app builds each environment only from
+this stored copy. The two files in the tree are a rendering, the same as
+`core.toml`, and the protection of section 7.2 applies to them.
+
 ### 8.3 Package requests
 
 1. The agent writes `requests/packages.toml` and commits it.
 2. The operator approves the request (section 7.3).
-3. The app adds the package to `env/pyproject.toml`, runs `uv lock`, and
-   shows the change of the lock: new packages and their versions.
+3. The app adds the package to its stored copy of `pyproject.toml`,
+   runs `uv lock` on that copy, and shows the change of the lock: new
+   packages and their versions.
 4. The app builds the new environment in a new folder. Then it runs an
    import check in the sandbox. Only after the check passes does it switch
    `/data/envs/<agent ID>/` to the new folder.
-5. The app commits `env/pyproject.toml` and `env/uv.lock` with the author
+5. The app stores the new approved files, renders them into
+   `env/pyproject.toml` and `env/uv.lock`, commits both with the author
    `operator`, and reloads the worker.
 
 A failed lock or a failed check rejects the request with the error text.
@@ -426,7 +456,6 @@ of the run tree, with a dirty flag).
 |---|---|
 | `outputs` | Values for managed outputs, by key. The app sets them after the function returns. |
 | `response` | The answer to a `call`: text, or a value for the expected schema. |
-| `attention` | A short text. The app starts a turn with the wake reason `attention` (section 12). The function uses it when it sees something that needs the LLM, for example a value outside its model. |
 | `log` | Short structured notes for the invocation record. |
 
 A **valid result** passes all of these checks:
@@ -446,13 +475,13 @@ code sandbox of `docs/design.md` section 19.1, with these binds:
 
 | Path in the sandbox | Source | Access |
 |---|---|---|
-| `/run` | the run tree | read-only |
+| `/code` | the run tree | read-only |
 | `/repo` | the working tree | read-write; protected files read-only |
 | `/env` | the environment | read-only |
 | `/shared/skills` | the shared skills | read-only |
 | `/tmp` | a private tmpfs | read-write |
 
-The working directory is `/repo`. `sys.path` holds `/run/src` and the
+The working directory is `/repo`. `sys.path` holds `/code/src` and the
 site packages of `/env`. The code reads and writes files under `/repo`
 by relative paths.
 
@@ -636,9 +665,7 @@ these wake reasons:
 | `schedule` | The `[wake]` schedule of `agent.toml`. With no schedule: 24 h after the last turn. |
 | `error` | An exception, a limit, an import failure, an invalid `agent.toml`, or a restored protected file. |
 | `invalid_result` | A result that is not valid (section 9.1). |
-| `attention` | A `Result.attention` text. |
 | `commit_reminder` | A dirty tree for too long (section 13). |
-| `request_decision` | The operator decided a change request. |
 | `chat` | A message of the user in the management UI chat. |
 
 One turn runs at a time for each agent. Wake reasons that arrive during a
@@ -654,7 +681,8 @@ so that the provider prompt cache works:
    the code running, commit when done".
 2. `AGENTS.md` (the `RepoContext` capability loads it).
 3. The skill catalogue (the `Skills` capability).
-4. The current state: mode, commit, dirty files, pending requests, and a
+4. The current state: mode, commit, dirty files, pending requests, new
+   request decisions, and a
    short summary of the last 24 h (invocations, failures, cost).
 5. The wake reasons of this turn. For an error: the fingerprint, the
    count, the first and the last time, the commit, the traceback of the
@@ -699,7 +727,7 @@ sandbox refuses.
 **Fingerprint.** The app makes a fingerprint for each failure:
 
 - an exception: the exception type, and the file and the function of the
-  deepest frame in `/run/src`;
+  deepest frame in `/code/src`;
 - a limit: the limit name and the invocation kind;
 - an invalid result: the first validation error code and its path;
 - an `agent.toml` error or an import error: the kind and the file.
@@ -875,11 +903,11 @@ until the switch.
      `knowledge/` and `state/`;
    - the model file and the logic of the active rules, into Python
      modules in `src/`, with tests;
-   - the safe-floor logic and the mean radiant temperature logic, as
-     functions with tests for the edge cases;
+   - the safety limits and the comfort-model logic, as functions with
+     tests for the edge cases;
    - the managed outputs and the alert outputs, into `agent.toml`;
-   - the dehumidifier control, as `ha.call_service` calls of the entry
-     function;
+   - the control of other devices, as `ha.call_service` calls of the
+     entry function;
    - the subscriptions and schedules, into `agent.toml`.
    The operator exports the private store and the workspace of the old
    agent into the new tree with a management action. The new agent never
@@ -942,6 +970,13 @@ as DRAFT-2.
 
 ## 23. Risks
 
+- **Memory.** Each worker stays resident. A worker with pandas loaded
+  uses about 100 to 200 MiB. A small HA host has 2 to 4 GiB for HA Core,
+  its apps and hagent. So the app stops a worker that had no invocation
+  for an idle time (default 30 min, set in `core.toml`), and the next
+  invocation pays the start. The installation setting `max_workers`
+  (default 4) caps the resident workers; the least recently used one
+  stops first.
 - **Disk.** Each environment and each repository uses the HA host disk.
   The shared uv cache limits the cost of the environments. The tree
   quota of the current workspace applies to the working tree.
@@ -975,6 +1010,12 @@ as DRAFT-2.
    read?
 5. **Branches.** One branch, `main`, in the first version. Should the
    agent get a work branch with an explicit switch of the live branch?
-6. **Python version.** This design adds CPython 3.14 to the sandbox root.
+6. **More wake reasons.** Two more reasons could start a turn: an
+   `attention` field in `Result` (the function asks for the LLM, for
+   example when a value is outside its model), and a decision of the
+   operator on a change request. This design leaves both out, because
+   each turn costs money and C7 does not name them. Should either one
+   start a turn?
+7. **Python version.** This design adds CPython 3.14 to the sandbox root.
    Is the larger image acceptable, or should code agents use the Debian
    3.13 for now?
