@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from hagent_app import json_text
 from hagent_app.providers.prices import from_pusd
 from hagent_app.storage import transaction
 
@@ -38,7 +39,11 @@ def now() -> str:
 
 
 def _dump(value: Any) -> str | None:
-    return None if value is None else json.dumps(value, ensure_ascii=False, default=str)
+    return (
+        None
+        if value is None
+        else json_text.dumps(value, ensure_ascii=False, default=str)
+    )
 
 
 def _load(text: str | None) -> Any:

@@ -144,7 +144,9 @@ def finish(conn: sqlite3.Connection, result: InvocationResult) -> None:
             (
                 None
                 if not result.handler_chain
-                else json.dumps([dict(s) for s in result.handler_chain], default=str)
+                else json_text.dumps(
+                    [dict(s) for s in result.handler_chain], default=str
+                )
             ),
             result.invocation_id,
         ),

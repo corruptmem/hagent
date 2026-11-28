@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
+from hagent_app import json_text
 from hagent_app.storage import transaction
 
 type ItemKind = Literal["schedule", "subscription"]
@@ -53,7 +54,7 @@ def _item(row: sqlite3.Row | tuple[Any, ...]) -> Item:
 
 
 def _json(value: Mapping[str, Any]) -> str:
-    return json.dumps(dict(value), ensure_ascii=False, sort_keys=True)
+    return json_text.dumps(dict(value), ensure_ascii=False, sort_keys=True)
 
 
 def get_item(conn: sqlite3.Connection, item_id: str) -> Item | None:

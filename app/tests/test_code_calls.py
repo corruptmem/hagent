@@ -655,7 +655,9 @@ def handle(inv):
     fd = _fd()
     for seq in range(20000):
         _call(fd, seq)
-        time.sleep(0.003)
+        # The first two calls write audit rows; later refusals write none
+        # and are fast. A frame before a reply would be a protocol stop.
+        time.sleep(1.0 if seq < 2 else 0.003)
     return None
 """
         ),

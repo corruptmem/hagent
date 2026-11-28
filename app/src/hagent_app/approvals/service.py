@@ -47,6 +47,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
+from hagent_app import json_text
 from hagent_app.agents import AgentReader
 from hagent_app.approvals.config import ApprovalsConfig
 from hagent_app.approvals.notifier import ApprovalMessage, Delivery, Notifier
@@ -666,9 +667,11 @@ class ApprovalService:
             ctx.invocation_id,
             tool,
             summary,
-            json.dumps(dict(prepared.request), default=str),
+            json_text.dumps(dict(prepared.request), default=str),
             json.dumps(sorted(approvers)),
-            None if prepared.diff is None else json.dumps(prepared.diff, default=str),
+            None
+            if prepared.diff is None
+            else json_text.dumps(prepared.diff, default=str),
         )
 
         def run(conn: sqlite3.Connection) -> None:

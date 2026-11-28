@@ -29,6 +29,7 @@ import sqlite3
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from hagent_app import json_text
 from hagent_app.agents.pipeline import (
     EMPTY_PIPELINE,
     PipelineConfig,
@@ -147,7 +148,7 @@ def record(  # noqa: PLR0913 - keyword-only options
         (
             agent_id,
             number,
-            json.dumps(new.to_data(), sort_keys=True),
+            json_text.dumps(new.to_data(), sort_keys=True),
             reason[:MAX_REASON],
             author,
             _now(),

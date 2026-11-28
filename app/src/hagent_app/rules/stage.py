@@ -45,6 +45,7 @@ from typing import Any, Protocol
 
 from pydantic import ValidationError
 
+from hagent_app import json_text
 from hagent_app.agents import Agent
 from hagent_app.agents.pipeline import PipelineSettings
 from hagent_app.guardrails.runtime import GuardrailError, InvocationGuard, current_guard
@@ -1021,7 +1022,7 @@ class RuleEngine:
                             step["reason"] = f"fork failed: {error}"[:2000]
                 conn.execute(
                     "UPDATE invocations SET handler_chain = ? WHERE id = ?",
-                    (json.dumps(chain, default=str), started_by),
+                    (json_text.dumps(chain, default=str), started_by),
                 )
 
         await self._db.run(run)
