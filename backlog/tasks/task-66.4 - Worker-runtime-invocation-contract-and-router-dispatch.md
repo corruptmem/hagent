@@ -1,11 +1,11 @@
 ---
 id: TASK-66.4
 title: 'Worker runtime, invocation contract and router dispatch'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 16:17'
+updated_date: '2026-11-28 16:18'
 labels:
   - code-first
 dependencies:
@@ -26,23 +26,23 @@ Run code agent invocations in one warm worker per agent (design section 9): type
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 With `code_agents` off, no behaviour changes, and a test proves it
-- [ ] #2 A warm invocation that does no tool call meets the latency target that the spike set
-- [ ] #3 An edit of the working tree does not change the running code until a reload point
-- [ ] #4 A failed import at a reload keeps the old worker running and records an error
-- [ ] #5 An invocation over its wall or CPU limit stops the worker, ends with the on-failure result, and the next invocation gets a new worker
-- [ ] #6 Invalid results (wrong type, unknown output key, bad value, missing response) are recorded with their validation errors
-- [ ] #7 A test with a hostile symlink and a hard link in the tree proves that the app reads no file outside the tree (design section 5.4) (reload copy)
-- [ ] #8 An idle worker stops after the idle time of the core, and the installation cap on resident workers holds
-- [ ] #9 `Result.attention` is validated (at most 2000 characters) and recorded with the invocation
-- [ ] #10 The worker runs at nice 10 without SCHED_IDLE; one-off sandbox runs keep nice 19 and SCHED_IDLE; a test checks the launch argv of both
-- [ ] #11 A worker-only seccomp rule refuses fork, vfork and clone without CLONE_THREAD, and makes clone3 return ENOSYS; a test proves that a fork and subprocess fail in the worker, and that the base template imports (including ctypes.util.find_library) and its thread pools work
-- [ ] #12 RLIMIT_AS of the worker is the memory per run (default 4096 MiB); RLIMIT_NPROC of the worker counts threads (default 32, plus 2 for bwrap and 1 for the RLIMIT_FSIZE helper: 35); one-off runs keep processes plus 2
-- [ ] #13 The app meters CPU with the process CPU clock of the worker, not /proc/PID/stat; a worker over the idle_cpu limit between invocations stops with idle_cpu
-- [ ] #14 The worker and test runs get MALLOC_ARENA_MAX=2, ARROW_DEFAULT_MEMORY_POOL=system, POLARS_MAX_THREADS=2 and RAYON_NUM_THREADS=2, and no other new variables
-- [ ] #15 The disk guard and the quota walk run for the whole life of the worker (from the spawn, during the start, during and between invocations); each quota walk lowers RLIMIT_FSIZE of the worker to the lower of file_size and the free quota. As root the limit only falls: after the quota frees it stays down until the next worker start (the safe direction). A test with a thread that writes after its invocation returns proves the stop
-- [ ] #16 At app start, after the HA link is up, the app starts at most max_workers workers, one at a time, most recently invoked agents first; other agents start on their first invocation
-- [ ] #17 The processes hint pattern also matches "can't spawn .* thread" and "Resource temporarily unavailable (os error 11)", and a timeout with that hint gets the fingerprint thread_start
+- [x] #1 With `code_agents` off, no behaviour changes, and a test proves it
+- [x] #2 A warm invocation that does no tool call meets the latency target that the spike set
+- [x] #3 An edit of the working tree does not change the running code until a reload point
+- [x] #4 A failed import at a reload keeps the old worker running and records an error
+- [x] #5 An invocation over its wall or CPU limit stops the worker, ends with the on-failure result, and the next invocation gets a new worker
+- [x] #6 Invalid results (wrong type, unknown output key, bad value, missing response) are recorded with their validation errors
+- [x] #7 A test with a hostile symlink and a hard link in the tree proves that the app reads no file outside the tree (design section 5.4) (reload copy)
+- [x] #8 An idle worker stops after the idle time of the core, and the installation cap on resident workers holds
+- [x] #9 `Result.attention` is validated (at most 2000 characters) and recorded with the invocation
+- [x] #10 The worker runs at nice 10 without SCHED_IDLE; one-off sandbox runs keep nice 19 and SCHED_IDLE; a test checks the launch argv of both
+- [x] #11 A worker-only seccomp rule refuses fork, vfork and clone without CLONE_THREAD, and makes clone3 return ENOSYS; a test proves that a fork and subprocess fail in the worker, and that the base template imports (including ctypes.util.find_library) and its thread pools work
+- [x] #12 RLIMIT_AS of the worker is the memory per run (default 4096 MiB); RLIMIT_NPROC of the worker counts threads (default 32, plus 2 for bwrap and 1 for the RLIMIT_FSIZE helper: 35); one-off runs keep processes plus 2
+- [x] #13 The app meters CPU with the process CPU clock of the worker, not /proc/PID/stat; a worker over the idle_cpu limit between invocations stops with idle_cpu
+- [x] #14 The worker and test runs get MALLOC_ARENA_MAX=2, ARROW_DEFAULT_MEMORY_POOL=system, POLARS_MAX_THREADS=2 and RAYON_NUM_THREADS=2, and no other new variables
+- [x] #15 The disk guard and the quota walk run for the whole life of the worker (from the spawn, during the start, during and between invocations); each quota walk lowers RLIMIT_FSIZE of the worker to the lower of file_size and the free quota. As root the limit only falls: after the quota frees it stays down until the next worker start (the safe direction). A test with a thread that writes after its invocation returns proves the stop
+- [x] #16 At app start, after the HA link is up, the app starts at most max_workers workers, one at a time, most recently invoked agents first; other agents start on their first invocation
+- [x] #17 The processes hint pattern also matches "can't spawn .* thread" and "Resource temporarily unavailable (os error 11)", and a timeout with that hint gets the fingerprint thread_start
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -150,3 +150,9 @@ S1 test follow-up: the first version of the test did not catch a guard that stil
 
 Root run in the app image after the S1 fix (commit e2e29f0): image local/hagent:66-4b (no build input changed since that build). Run: docker run --rm --init --security-opt seccomp=unconfined --security-opt apparmor=unconfined, git archive of HEAD copied to /work, uv sync --frozen --group dev, pytest as root (UID 0). No AppArmor profile loaded. No sudo. test_code_runtime, test_code_envs, test_code_repos, test_code_component, test_migration_1410: 105 passed, 1 skipped (the template test). This covers the real setpriv and prlimit helper in its own task (test_the_guard_keeps_the_file_size_limit_in_step_with_the_quota), the root test test_as_root_the_worker_runs_as_the_agent_uid, and the new slow-helper test.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Code agents now run in one warm sandboxed worker per agent, behind the code_agents flag. The router sends invocations of kind code to the new runtime (app/src/hagent_app/code/). The worker runs at nice 10 inside bwrap with a worker-only seccomp rule (no fork, vfork, non-thread clone; clone3 ENOSYS; SysV IPC denied in the shared prefix), RLIMIT_AS, RLIMIT_NPROC (processes + 3), the allocator and thread variables, and guards that run from spawn for the whole worker life: disk, quota and entry walk, CPU from the process CPU clock (start, invocation and idle_cpu), and RLIMIT_FSIZE lowered by a helper as the worker UID. Results are validated (types, outputs, response, attention, non-finite numbers); failures end with the on-failure result and a fingerprint; a failed output write stays ok with a structured mark. Reloads copy src/ and agent.toml with the hostile-link rules and keep the old worker on an import failure. The protected env/ folder is a read-only folder bind. max_workers caps resident workers; app start brings up the most recently used agents one at a time after HA is running. Migration 1410. Verified: mise run check (2730+ app, 61 integration, 397 frontend tests), warm latency about 0.3 ms, the root tests in the app image (105 passed), an independent review (2 blocking, both fixed), a re-review (accept) and the follow-up guard fix. Open for release: the AppArmor checklist in the notes.
+<!-- SECTION:FINAL_SUMMARY:END -->
