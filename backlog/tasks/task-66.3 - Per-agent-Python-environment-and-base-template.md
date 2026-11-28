@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder-66.3'
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 13:54'
+updated_date: '2026-11-28 13:55'
 labels:
   - code-first
 dependencies:
@@ -34,7 +34,7 @@ Each code agent gets its own uv environment at /data/envs/<agent ID>/, built fro
 - [ ] #6 The app builds each environment only from its stored approved pyproject.toml and uv.lock, never from the files in the tree
 - [ ] #7 The sandbox image holds a uv-managed CPython 3.14, and each agent environment uses it
 - [ ] #8 The image makes the mount points /code, /repo, /env and /shared/skills in the sandbox root
-- [ ] #9 The uv-managed CPython 3.14 in the sandbox root ships its standard library .pyc files, so the read-only root needs no compile step; uv compiles each agent environment (--compile-bytecode)
+- [ ] #9 The uv-managed CPython 3.14 in the sandbox root ships its standard library .pyc files, so the read-only root needs no compile step. The app compiles each agent environment with the base sandbox interpreter (-I -S -m compileall), not uv.
 <!-- AC:END -->
 
 ## Implementation Plan
