@@ -74,6 +74,8 @@ CONVERSATION_SOURCES = frozenset({"assist", "chat"})
 # Stable error codes of a result with status ``error`` or ``cancelled``.
 AGENT_NOT_FOUND = "agent_not_found"
 AGENT_OFF = "agent_off"
+# The agent is a code agent. The code runtime (task-66.4) is not built yet.
+CODE_RUNTIME_MISSING = "code_runtime_missing"
 # The source is ``assist`` and the agent definition does not allow Assist.
 ASSIST_OFF = "assist_off"
 BUSY = "busy"

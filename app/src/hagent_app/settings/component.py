@@ -217,6 +217,15 @@ class SettingsComponent:
                 seconds = stored
         return cases, seconds
 
+    def code_agents(self) -> bool:
+        """The ``code_agents`` setting: False unless the user turned it on.
+
+        It returns False before start.
+        """
+        if self._service is None:
+            return False
+        return self._service.stored("code_agents") is True
+
     def providers_config(self, base: ProvidersConfig | None = None) -> ProvidersConfig:
         """``base`` (the option section) with the stored settings applied."""
         base = base or self.base

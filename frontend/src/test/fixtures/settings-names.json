@@ -2,6 +2,7 @@
   "agent_daily_budget_usd",
   "approvals",
   "cache_lifetime_overrides",
+  "code_agents",
   "decision_models",
   "default_cache_lifetime",
   "genai_prices_auto_update",

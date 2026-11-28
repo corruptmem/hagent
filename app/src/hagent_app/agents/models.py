@@ -115,6 +115,13 @@ class DefinitionInvalidError(AgentError):
     code = "definition_invalid"
 
 
+class CodeAgentsOffError(AgentError):
+    """The installation setting ``code_agents`` is off, so the app refuses
+    to make a code agent (design-code-first section 17)."""
+
+    code = "code_agents_off"
+
+
 class StoreChoiceRequiredError(AgentError):
     """A delete must say whether to keep or delete the private store."""
 

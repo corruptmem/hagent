@@ -3,6 +3,7 @@ import type {
   AgentDefinition,
   CacheLifetime,
   CacheLifetimeTable,
+  AgentKind,
   ConcurrencyMode,
   FallbackMode,
   HaLevel,
@@ -56,6 +57,8 @@ const COALESCE_SOURCES: PickerOption[] = [
   { value: "event", label: "event", hint: "subscriptions" },
   { value: "schedule", label: "schedule", hint: "timers and cron schedules" },
 ];
+
+const KINDS: readonly AgentKind[] = ["pipeline", "code"];
 
 const CONCURRENCY: readonly ConcurrencyMode[] = [
   "queued",
@@ -370,9 +373,23 @@ export function DefinitionForm({
 
   return (
     <div className="definition-form">
-      <FormSection legend={SECTION.general} paths={["name", "instructions"]}>
+      <FormSection
+        legend={SECTION.general}
+        paths={["name", "kind", "instructions", "operator_instructions"]}
+      >
         <Field path="name" {...t("name")} issues={is("name")}>
           <TextInput path="name" value={d.name} onChange={set("name")} />
+        </Field>
+        <Field path="kind" {...t("kind")} issues={is("kind")}>
+          <Select
+            path="kind"
+            labels={DEFINITION_OPTIONS.kind}
+            value={d.kind}
+            options={KINDS}
+            // The kind is fixed when the agent is made.
+            disabled={agentId !== null}
+            onChange={set("kind")}
+          />
         </Field>
         <Field
           path="instructions"
@@ -383,6 +400,21 @@ export function DefinitionForm({
             path="instructions"
             value={d.instructions}
             onChange={set("instructions")}
+            multiline
+          />
+        </Field>
+        <Field
+          path="operator_instructions"
+          {...t("operator_instructions")}
+          issues={is("operator_instructions")}
+        >
+          <TextInput
+            path="operator_instructions"
+            value={d.operator_instructions ?? ""}
+            onChange={(value) => {
+              set("operator_instructions")(value.trim() ? value : null);
+            }}
+            disabled={d.kind !== "code"}
             multiline
           />
         </Field>

@@ -193,6 +193,7 @@ function settings(): SettingsResponse {
     sandbox_min_free_disk_mb: null,
     rule_backtest_cases: null,
     rule_backtest_seconds: null,
+    code_agents: null,
   };
   return {
     keys: {
@@ -247,6 +248,7 @@ function settings(): SettingsResponse {
       sandbox_min_free_disk_mb: 1024,
       rule_backtest_cases: 50,
       rule_backtest_seconds: 120,
+      code_agents: false,
     },
     built_in_decision_models: [{ provider: "openai", model: "gpt-6-luna" }],
   };

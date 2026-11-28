@@ -60,6 +60,14 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Name",
     help: "The name of the agent in hagent and on its HA device. It must be unique among the agents. Use 1 to 64 characters.",
   },
+  kind: {
+    label: "Kind",
+    help: "pipeline: the agent answers with its pipeline of handlers and with agent turns. code: a code agent keeps its logic as Python code in its own git repository. You select the kind when you make the agent. Later it cannot change. The settings must allow code agents.",
+  },
+  operator_instructions: {
+    label: "Operator instructions",
+    help: "Only for a code agent. Rules that the agent must follow. The app writes them to the file OPERATOR.md in the repository of the agent. The agent can read the file and cannot change it. Empty: no operator instructions.",
+  },
   instructions: {
     label: "Instructions",
     help: "The fallback instructions: what the agent is for and how it must work, in plain text. The agent reads this text in each agent turn. The agent cannot change it. A change starts a new history epoch and queues one review turn. A history epoch is one part of the agent history. When an epoch starts, the summary model writes a summary of the old history, and that call costs money.",
@@ -466,6 +474,10 @@ export const DEFINITION_OPTIONS = {
     assist: "assist: Assist and chat turns",
     all: "all: every agent turn",
   },
+  kind: {
+    pipeline: "pipeline",
+    code: "code: Python code in a repository",
+  },
   "concurrency.mode": {
     queued: "queued: wait",
     single: "single: fail at once",
@@ -612,6 +624,10 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     example:
       "openai:gpt-6 or openrouter:vendor/model; by lifetime: 30m=2.5, 12h=5",
   },
+  code_agents: {
+    label: "Allow code agents",
+    help: "On: you can make agents of the kind code. Each code agent gets its own git repository in the data folder of the app. Off: the app refuses to make a code agent, and nothing else changes. This version cannot run code agents yet.",
+  },
   genai_prices_auto_update: {
     label: "Update the genai-prices data from GitHub once an hour",
     help: "On: the app downloads the newest price data of the genai-prices project from GitHub each hour. Off: the app uses the genai-prices data that came with it. In both cases, the daily OpenRouter price list and your overrides also apply.",
@@ -690,6 +706,11 @@ export const SETTINGS_SECTIONS = {
       "The HA users who can accept or reject tool calls that need approval. An agent definition marks the tools, services and entities that need approval.",
     fromOptions:
       "No approvers are set here: the app uses the approvals app option.",
+  },
+  codeAgents: {
+    title: "Code agents",
+    intro:
+      "A code agent keeps its logic as Python code in a git repository. This feature is in development.",
   },
   prices: {
     title: "Prices",

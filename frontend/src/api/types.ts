@@ -115,10 +115,17 @@ export interface RollbackLimits {
  * One version of the core of an agent (design section 7.1). The agent owns
  * its pipeline apart from it (see Pipeline).
  */
+/** The kind of an agent (design-code-first section 17). */
+export type AgentKind = "pipeline" | "code";
+
 export interface AgentDefinition {
   name: string;
+  /** Fixed when the agent is made. */
+  kind: AgentKind;
   /** The fallback instructions. */
   instructions: string;
+  /** The text of OPERATOR.md of a code agent (task-66.2). */
+  operator_instructions: string | null;
   models: {
     /** The fallback model. */
     chat: ModelRef;
@@ -646,6 +653,8 @@ export interface SettingValues {
   sandbox_min_free_disk_mb: number | null;
   rule_backtest_cases: number | null;
   rule_backtest_seconds: number | null;
+  /** The feature flag of code agents (task-66.2). */
+  code_agents: boolean | null;
 }
 
 /** One entry of an agent workspace (docs/api.md, "Workspaces"). */

@@ -262,7 +262,7 @@ definition too, because the app owns it.
 
 A response with `success` true can still hold `status` `error`, for
 example with the router codes `agent_not_found`, `agent_off`,
-`assist_off`, `busy` or `queue_full`. The integration turns such a result into an HA error.
+`assist_off`, `code_runtime_missing`, `busy` or `queue_full`. The integration turns such a result into an HA error.
 
 ### cancel
 

@@ -31,6 +31,7 @@ const EMPTY: SettingValues = {
   sandbox_min_free_disk_mb: null,
   rule_backtest_cases: null,
   rule_backtest_seconds: null,
+  code_agents: null,
 };
 
 const DEFAULTS: SettingValues = {
@@ -60,6 +61,7 @@ const DEFAULTS: SettingValues = {
   sandbox_min_free_disk_mb: 1024,
   rule_backtest_cases: 50,
   rule_backtest_seconds: 120,
+  code_agents: false,
 };
 
 function makeSettings(

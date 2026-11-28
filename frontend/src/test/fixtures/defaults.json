@@ -1,7 +1,9 @@
 {
   "definition": {
     "name": "New agent",
+    "kind": "pipeline",
     "instructions": "Describe what the agent is for.",
+    "operator_instructions": null,
     "models": {
       "chat": {
         "provider": "openai",

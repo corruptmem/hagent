@@ -49,7 +49,7 @@ class AgentsComponent:
 
     name = "agents"
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - keyword-only options
         self,
         events: ChangeEvents,
         *,
@@ -57,6 +57,7 @@ class AgentsComponent:
         prompt_settings: PromptSettings | None = None,
         cache_table: CacheTable | None = None,
         default_cache_lifetime: Callable[[], str | None] | None = None,
+        code_agents: Callable[[], bool] | None = None,
     ) -> None:
         """``default_budget`` gives the settings default agent budget (task-20).
 
@@ -66,6 +67,9 @@ class AgentsComponent:
         ``cache_table`` is the prompt cache lifetime table (task-29). A save
         refuses a chat-model cache lifetime that the table does not list for
         the model. ``default_cache_lifetime`` gives the settings default.
+
+        ``code_agents`` gives the installation setting ``code_agents``. With
+        no value or False, a create or copy of a code agent fails.
         """
         self._events = events
         self._service: AgentService | None = None
@@ -78,6 +82,7 @@ class AgentsComponent:
             cache_lifetimes=self._cache_lifetimes if cache_table else None,
         )
         self._default_cache_lifetime = default_cache_lifetime
+        self._code_agents = code_agents
 
     def service(self) -> AgentService:
         """The running service. Raise ``ApiError`` 503 before start."""
@@ -99,7 +104,9 @@ class AgentsComponent:
 
     async def start(self, ctx: AppContext) -> None:
         """Bind the service to the database."""
-        self._service = AgentService(ctx.db, self._events, self.definition_check)
+        self._service = AgentService(
+            ctx.db, self._events, self.definition_check, self._code_agents
+        )
 
     def check_definition(self, definition: AgentDefinition) -> list[dict[str, Any]]:
         """The errors of the checks against outside data (the cache lifetime

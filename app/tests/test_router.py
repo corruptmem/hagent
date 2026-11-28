@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 from hagent_app.agents import Agent, AgentDefinition
+from hagent_app.agents import store as agents_store
 from hagent_app.app import AppContext
 from hagent_app.config import Config
 from hagent_app.providers import (
@@ -413,6 +414,28 @@ async def test_turned_off_and_unknown_agents_are_refused(env: Env) -> None:
     assert (await env.row(off.invocation_id))["status"] == "error"
     unknown = await env.router.invoke(InvocationRequest("f" * 32, "invoke"))
     assert unknown.error_code == "agent_not_found"
+    assert env.turns.calls == []
+
+
+async def test_code_agent_never_runs_as_a_pipeline_agent(env: Env) -> None:
+    """Task-66.2: until the code runtime exists, the router refuses a code
+    agent, also in a test invocation (a dry run)."""
+    defn = AgentDefinition.from_json(
+        json.dumps(
+            {
+                "name": "Code",
+                "kind": "code",
+                "instructions": "x",
+                "models": {"chat": {"provider": "openai", "model": "m"}},
+            }
+        )
+    )
+    created = await env.h.db.run(lambda c: agents_store.create_agent(c, defn))
+    result = await env.router.invoke(InvocationRequest(created.id, "invoke"))
+    assert result.status == "error"
+    assert result.error_code == "code_runtime_missing"
+    outcome = await env.router.test(created.id, text="x")
+    assert outcome.result.error_code == "code_runtime_missing"
     assert env.turns.calls == []
 
 

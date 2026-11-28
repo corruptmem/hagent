@@ -760,6 +760,12 @@ Name = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)
 ]
 Instructions = Annotated[str, StringConstraints(min_length=1, max_length=100_000)]
+OperatorInstructions = Annotated[
+    str, StringConstraints(min_length=1, max_length=100_000), AfterValidator(_not_blank)
+]
+# The kinds of agent (design-code-first section 17). ``pipeline`` is the
+# current kind. ``code`` is a code-first agent with its own repository.
+type AgentKind = Literal["pipeline", "code"]
 
 
 class AgentDefinition(_Model):
@@ -769,10 +775,17 @@ class AgentDefinition(_Model):
     cannot change. ``instructions``, ``models.chat`` and ``skills`` are the
     fallback instructions, model and skills. The agent owns its pipeline
     separately (``agents/pipeline.py``).
+
+    ``kind`` is fixed when the agent is made. For a ``code`` agent,
+    ``instructions`` is the first text of ``AGENTS.md`` in the agent
+    repository, and ``operator_instructions`` is the text of the protected
+    file ``OPERATOR.md`` (design-code-first sections 5 and 7).
     """
 
     name: Name
+    kind: AgentKind = "pipeline"
     instructions: Instructions
+    operator_instructions: OperatorInstructions | None = None
     models: Models
     guardrails: Guardrails = Guardrails()
     inputs: Inputs = Inputs()
@@ -798,6 +811,9 @@ class AgentDefinition(_Model):
 
     @model_validator(mode="after")
     def _check(self) -> Self:
+        if self.operator_instructions is not None and self.kind != "code":
+            msg = "operator_instructions is only for agents of the kind 'code'"
+            raise ValueError(msg)
         if self.concurrency.mode == "parallel" and self.outputs:
             msg = "concurrency 'parallel' is only for agents with no outputs"
             raise ValueError(msg)

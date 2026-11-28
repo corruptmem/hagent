@@ -480,6 +480,12 @@ def create_agent(  # noqa: PLR0913 - keyword-only options
     ``BuiltinExistsError``.
     """
     agent_id, store_id, now = _new_id(), _new_id(), _now()
+    if parent_agent_id is not None and definition.kind == "code":
+        # Design-code-first section 18: no sub-agents for code agents.
+        msg = "a sub-agent cannot be a code agent"
+        raise DefinitionInvalidError(
+            msg, [{"loc": ["kind"], "msg": msg, "type": "kind_not_allowed"}]
+        )
     with transaction(conn):
         if parent_agent_id is not None:
             _check_tree_size(conn, parent_agent_id)
@@ -544,6 +550,14 @@ def update_agent(  # noqa: PLR0913
                 f"not the base version {base_version}"
             )
             raise VersionConflictError(msg, {"current_version": current.version})
+        if definition.kind != current.definition.kind:
+            # Every write path passes here: the API, the manage tools,
+            # restore and reset. A conversion is not in the first version
+            # (design-code-first section 17).
+            msg = "the kind of an agent cannot change"
+            raise DefinitionInvalidError(
+                msg, [{"loc": ["kind"], "msg": msg, "type": "kind_fixed"}]
+            )
         if current.private_store is not None:
             _check_stores(conn, definition, current.private_store.id)
         _check_peers(conn, agent_id, definition)
@@ -660,6 +674,8 @@ def reset_target(
         target = builtin
     else:
         data = json.loads(json.dumps(defaults))
+        # The kind is fixed (design-code-first section 17).
+        data["kind"] = agent.definition.kind
         if keep.name:
             data["name"] = agent.name
         data["knowledge"] = (

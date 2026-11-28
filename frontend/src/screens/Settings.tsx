@@ -115,6 +115,7 @@ export function Settings() {
             ])}
             data={settings.data}
           />
+          <CodeAgents data={settings.data} />
           <Approvals
             key={JSON.stringify(settings.data.settings.approvals)}
             data={settings.data}
@@ -176,6 +177,7 @@ const SETTING_NAMES: readonly SettingName[] = [
   "sandbox_min_free_disk_mb",
   "rule_backtest_cases",
   "rule_backtest_seconds",
+  "code_agents",
 ];
 
 /**
@@ -1433,6 +1435,29 @@ function Prices({ data }: { data: SettingsResponse }) {
         disabled={patch.isPending}
         onChange={(checked) => {
           patch.mutate({ genai_prices_auto_update: checked });
+        }}
+      />
+      <SettingsError error={patch.error} />
+    </FormSection>
+  );
+}
+
+// ------------------------------------------------------------ code agents
+
+function CodeAgents({ data }: { data: SettingsResponse }) {
+  const patch = usePatch();
+  const on = data.settings.code_agents ?? data.defaults.code_agents ?? false;
+  return (
+    <FormSection legend={SECTION.codeAgents.title} paths={["code_agents"]}>
+      <p className="help">{SECTION.codeAgents.intro}</p>
+      <Checkbox
+        path="code_agents"
+        label={text("code_agents").label}
+        help={helpContent(text("code_agents"))}
+        value={on}
+        disabled={patch.isPending}
+        onChange={(checked) => {
+          patch.mutate({ code_agents: checked });
         }}
       />
       <SettingsError error={patch.error} />

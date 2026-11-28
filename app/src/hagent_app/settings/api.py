@@ -125,6 +125,7 @@ def settings_view(component: SettingsComponent) -> dict[str, Any]:
             "sandbox_min_free_disk_mb": DEFAULT_SANDBOX_MIN_FREE_DISK_MB,
             "rule_backtest_cases": DEFAULT_RULE_BACKTEST_CASES,
             "rule_backtest_seconds": DEFAULT_RULE_BACKTEST_SECONDS,
+            "code_agents": False,
             "default_cache_lifetime": base.default_cache_lifetime,
             "cache_lifetime_overrides": dict(base.cache_lifetime_overrides),
         },

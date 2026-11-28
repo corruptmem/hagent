@@ -84,6 +84,7 @@ SETTING_NAMES = (
     "sandbox_min_free_disk_mb",
     "rule_backtest_cases",
     "rule_backtest_seconds",
+    "code_agents",
 )
 
 Usd = Annotated[float, Field(ge=0, le=10000, allow_inf_nan=False)]
@@ -219,6 +220,9 @@ class SettingsPatch(_Strict):
     # The limits of a backtest of a python rule (design section 10.8).
     rule_backtest_cases: Annotated[int, Field(ge=1, le=1000)] | None = None
     rule_backtest_seconds: Annotated[int, Field(ge=10, le=3600)] | None = None
+    # The feature flag of code-first agents (design-code-first section 17).
+    # Off by default: the app then makes no code agent.
+    code_agents: bool | None = None
 
     @model_validator(mode="after")
     def _check(self) -> SettingsPatch:

@@ -20,6 +20,7 @@ from hagent_app.agents.definition import AgentDefinition
 from hagent_app.agents.models import (
     Agent,
     AgentVersion,
+    CodeAgentsOffError,
     DefinitionInvalidError,
     FieldChange,
     NameConflictError,
@@ -35,6 +36,9 @@ TOPIC = "agents"
 # lifetime table. Returns errors in the API format (``loc``, ``msg``,
 # ``type``), or an empty list.
 type DefinitionCheck = Callable[[AgentDefinition], list[dict[str, Any]]]
+# The installation setting ``code_agents``: True when the app may make code
+# agents (design-code-first section 17).
+type CodeAgentsFlag = Callable[[], bool]
 
 
 class AgentReader:
@@ -149,11 +153,21 @@ class AgentService:
         db: Database,
         events: ChangeEvents,
         check: DefinitionCheck | None = None,
+        code_agents: CodeAgentsFlag | None = None,
     ) -> None:
         self._db = db
         self._events = events
         self._check = check
+        self._code_agents = code_agents
         self.reader = AgentReader(db)
+
+    def _require_kind(self, definition: AgentDefinition) -> None:
+        """Raise ``CodeAgentsOffError`` for a new code agent with the flag off."""
+        if definition.kind == "code" and not (
+            self._code_agents is not None and self._code_agents()
+        ):
+            msg = "the setting code_agents is off, so the app makes no code agents"
+            raise CodeAgentsOffError(msg)
 
     def check(self, definition: AgentDefinition) -> None:
         """Run the outside check. Raise ``DefinitionInvalidError``."""
@@ -185,6 +199,7 @@ class AgentService:
 
         ``parent_agent_id`` creates a sub-agent of that agent (task-51.5).
         """
+        self._require_kind(definition)
         self.check(definition)
         agent = await self._db.run(
             lambda c: store.create_agent(c, definition, parent_agent_id=parent_agent_id)
@@ -201,6 +216,7 @@ class AgentService:
         wins. Raise ``BuiltinExistsError`` if a live agent has ``key``, and
         ``NameConflictError`` if no name is free (task-31.3).
         """
+        self._require_kind(definition)
         self.check(definition)
         for name in names[:-1]:
             try:
@@ -240,6 +256,7 @@ class AgentService:
         self, agent_id: str, name: str | None = None, base_version: int | None = None
     ) -> Agent:
         """Copy an agent. The copy gets its own private store."""
+        self._require_kind((await self.get(agent_id)).definition)
         agent = await self._db.run(
             lambda c: store.copy_agent(c, agent_id, name, base_version=base_version)
         )

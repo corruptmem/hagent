@@ -75,6 +75,7 @@ from hagent_app.router.models import (
     ASSIST_OFF,
     BUSY,
     CANCELLED,
+    CODE_RUNTIME_MISSING,
     EXCEEDS_PARENT,
     FALLBACK_ERROR,
     FOLLOW_UP_FAILED,
@@ -1194,6 +1195,11 @@ class RouterComponent:
         if agent is None:
             return None, (AGENT_NOT_FOUND, "the agent does not exist"), None
         job.parent_agent_id = agent.parent_agent_id
+        if agent.definition.kind == "code":
+            # The code runtime comes with task-66.4. Until then a code agent
+            # never runs as a pipeline agent, also not in a test invocation.
+            msg = "code agents cannot run in this version"
+            return agent, (CODE_RUNTIME_MISSING, msg), None
         # The agent and its definition can change while the job waits.
         refusal = None if job.dry_run else _agent_refusal(agent, job.request)
         if refusal is not None:

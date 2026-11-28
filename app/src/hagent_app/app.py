@@ -127,6 +127,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         cache_table=providers.cache_table,
         default_cache_lifetime=lambda: providers.default_cache_lifetime,
         prompt_settings=settings.prompt_text,
+        code_agents=settings.code_agents,
     )
     http.add_routes(agents.routes())
     approvals = ApprovalsComponent(http.events, settings=settings)

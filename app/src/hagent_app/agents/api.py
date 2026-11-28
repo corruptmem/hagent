@@ -32,6 +32,7 @@ _STATUS = {
     "private_store_in_use": 409,
     "sub_agent_limit": 409,
     "definition_invalid": 422,
+    "code_agents_off": 409,
     "private_store_choice_required": 400,
 }
 
