@@ -103,6 +103,11 @@ for v in idle:"" nice19:"--nice-only" nice10:"--nice-only --nice 10" nice5:"--ni
     bench "rate_other_${v%%:*}" "$small ${stat_opt:-}" latency --n 1500 --burn-ms 10 --budget 120 \
         --other-cpu-stat /load-cpu.stat ${v#*:}
 done
+# The app container wants all CPUs: two busy loops and a nice-0 worker.
+# This tests the cap of the cgroup weights.
+# shellcheck disable=SC2086 # the options are word lists on purpose
+bench rate_other_cap "$small ${stat_opt:-}" latency --n 200 --burn-ms 10 --budget 60 \
+    --load-local 2 --nice-only --nice 0 --other-cpu-stat /load-cpu.stat
 docker rm -f "$load_name" >/dev/null 2>&1 || true
 bench memory "" memory
 # Thread counts on 1 CPU (review F11). The host has 6 CPUs.

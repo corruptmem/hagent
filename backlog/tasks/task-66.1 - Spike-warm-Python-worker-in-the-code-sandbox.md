@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28 04:38'
-updated_date: '2026-11-28 11:33'
+updated_date: '2026-11-28 11:35'
 labels:
   - code-first
 dependencies: []
@@ -49,7 +49,7 @@ Results (Ryzen 5 6600U, 2 CPUs by cpuset, app AppArmor profile):
 - Channel: 1000 of 1000 invocations answered in each run. The filter refuses AF_INET, Unix connect and memfd_create in the worker. bwrap closes its --file and --seccomp fds. EOF reaches the app 1.0 ms after a worker kill.
 - Start: 29 ms bare 3.14, 281 ms (108 MiB RSS) with numpy and pandas, 1082 ms (239 MiB RSS) with the template imports.
 - Warm round trip: 0.052 ms median, 0.094 ms p95 (72 B); 0.104 / 0.140 ms (5 KiB event); about 0.45 / 0.56 ms with the CPU reads and the process walk. A tool call costs 0.051 ms.
-- Load in another container (equal cgroup weights): 10 ms of CPU work takes 16.1 ms with the full chain, 10.1 ms at nice 10 or lower. The other container keeps at least 1.0 of 2 CPUs with any worker priority (1.41 SCHED_IDLE, 1.37 nice 19, 1.02 nice 10, 1.09 nice 5, 1.01 nice 0; 2.00 alone).
+- Load in another container (equal cgroup weights): 10 ms of CPU work takes 16.1 ms with the full chain, 10.1 ms at nice 0 to 10. CPUs left to the other container: 2.00 alone, 1.41 SCHED_IDLE, 1.37 nice 19, 1.02 nice 10, 1.09 nice 5, 1.01 nice 0. With two more busy loops in the app container (it wants 3 of 2 CPUs), the other container keeps 1.03: the cgroup weights cap the app container at half.
 - All CPUs busy in the app container: 10 ms of CPU work takes 3.6 s with SCHED_IDLE, 728 ms at nice 19, 108 ms at nice 10, 42 ms at nice 5, 20 ms at nice 0. One busy loop on 2 CPUs: 10.1 ms.
 - CPU: /proc stat is wrong by up to 10 ms (ticks). The process CPU clock and the schedstat sum agree with the worker to 0.1 ms. The schedstat sum loses exited threads. CPU of background threads between invocations is not seen by a per-invocation meter (295 ms in the test).
 - RLIMIT_AS 2048 MiB and 8 processes on 6 CPUs: polars hangs (thread start fails). On 1 CPU it works (8 threads). With 64 processes on 6 CPUs it aborts. MALLOC_ARENA_MAX=2, ARROW_DEFAULT_MEMORY_POOL=system and POLARS_MAX_THREADS=2 with 16 processes work (589 MiB, 13 threads on 6 CPUs, 11 on 1 CPU). Own UID per variant gives the same results. MemoryError recovers. No growth over 1000 invocations.
@@ -58,5 +58,5 @@ Results (Ryzen 5 6600U, 2 CPUs by cpuset, app AppArmor profile):
 
 Verdict: the 100 ms target holds for the channel. It needs design changes: no SCHED_IDLE and nice 10 for the worker (cgroup weights, not nice, cap the share against HA Core); the worker as one process (worker-only seccomp rule refuses fork, clone3 returns ENOSYS) so RLIMIT_AS bounds it; fd numbers by argument; the process CPU clock plus idle CPU metering; allocator and thread variables; guards for the worker life with prlimit for the file size; mount points in the sandbox root; a start of at most max_workers workers at app start, one at a time, after the HA link is up.
 
-Review round (review66.1 findings F1-F12): applied to the README. New runs: rate_other_* (F2), memory with own UIDs and memory_1cpu (F7, F11), latency_event_sampled with the process walk in the cost (F10). Build notes: frame length check on the app side (F4), tokio hint pattern (F5), posix_spawn DUP2 (F6). Not measured: several busy workers, the worker-only seccomp rule with the template, more than 6 CPUs.
+Review round (review66.1 findings F1-F12): applied to the README. New runs: rate_other_* and rate_other_cap (F2), memory with own UIDs and memory_1cpu (F7, F11), latency_event_sampled with the process walk in the cost (F10). Build notes: frame length check on the app side (F4), tokio hint pattern (F5), posix_spawn DUP2 (F6). Not measured: several busy workers, the worker-only seccomp rule with the template, more than 6 CPUs.
 <!-- SECTION:NOTES:END -->

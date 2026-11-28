@@ -36,8 +36,8 @@ in all conditions with the current priority settings.
   event and the CPU reads before and after, it costs about 0.45 ms
   (median) and at most about 0.56 ms (p95).
 - A load in another container on the same 2 CPUs slows the worker. With
-  the current chain, 10 ms of CPU work takes 16.1 ms. At nice 10 or
-  lower, without SCHED_IDLE, it takes 10.1 ms.
+  the current chain, 10 ms of CPU work takes 16.1 ms. At nice 0 to 10,
+  without SCHED_IDLE, it takes 10.1 ms.
 - A load inside the app container that keeps one of two CPUs busy does
   not slow the worker. 10 ms of CPU work takes 10.1 ms.
 - A load inside the app container that keeps all CPUs busy stops the
@@ -105,6 +105,8 @@ only the named measurements.
   invocations with 10 ms of CPU work. The rate is the CPU time of the
   other container divided by the wall time of the loop, in CPUs.
   `rate_other_alone` is the same rate over 10 s without a worker.
+  `rate_other_cap` adds two busy loops at nice 0 in the app container, so
+  that the app container wants more than its share (200 invocations).
 - Memory runs: each variant has its own outer UID (200101 and up). So
   tasks of an earlier variant cannot count toward RLIMIT_NPROC of the
   next variant. `memory` runs on all 6 CPUs, `memory_1cpu` on CPU 0 only.
@@ -215,13 +217,16 @@ weights. One run each.
 | `nice 10` only | 1.02 | 10.1 ms | 10.2 ms |
 | `nice 5` only | 1.09 | 10.1 ms | 16.1 ms |
 | `nice 0` only | 1.01 | 10.1 ms | 10.2 ms |
+| `nice 0` only, two busy loops in the app container | 1.03 | 35.4 ms | 40.6 ms |
 
 Observations:
 
-- The other container kept at least 1.0 of its 2 CPUs in each variant.
-  The cgroup weights cap the share of the app container at half of the
-  CPUs. No nice value of the worker lets the app container take more.
-- One busy worker at nice 10 or lower takes one full CPU, the full half of
+- One worker has one thread, so alone it can use at most 1 of the 2 CPUs.
+  So the single-worker rows cannot show a cap. The last row can: the app
+  container then wants 3 CPUs, and the other container still kept 1.03
+  CPUs. The cgroup weights cap the share of the app container at half of
+  the CPUs.
+- One busy worker at nice 0 to 10 takes one full CPU, the full half of
   the app container. Nice 5 and nice 10 give the same result (1.09 and
   1.02 CPUs). The difference is in the noise of one run.
 - At nice 19 and with SCHED_IDLE, the worker gets less than half. So nice
@@ -230,8 +235,8 @@ Observations:
   probable cause (not measured): CFS divides the weight of a cgroup
   across the CPUs by the load of its tasks. A worker with a low weight
   then gets less than the share of its cgroup.
-- This run covers one worker and the HA Core side only. It does not test
-  several busy workers against the app.
+- These runs cover the HA Core side only. They do not test several busy
+  workers against the app process.
 
 ### Priority inside and across containers
 
@@ -376,10 +381,10 @@ The spike does not change the design. These are proposals for
 1. **Priority of the worker (section 9.2).** Start the worker without
    `chrt --idle`, with nice 10. Reasons:
    - The cgroup weights cap the share of the app container against HA
-     Core. nice and SCHED_IDLE cannot raise that share. A busy worker at
-     nice 10 or lower took half of the CPUs from the other container, not
-     more (1.02 CPUs left of 2). The spike did not measure the weights of
-     the Supervisor and HA OS. With equal weights, the app container can
+     Core. nice and SCHED_IDLE cannot raise that share. When the app
+     container wanted 3 of 2 CPUs at nice 0, the other container still
+     kept 1.03 CPUs. The spike did not measure the weights of the
+     Supervisor and HA OS. With equal weights, the app container can
      use half of the CPUs.
    - Inside the app container, the nice value sets the share of the
      worker against the app. When the app keeps all CPUs busy, 10 ms of
