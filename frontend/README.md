@@ -443,6 +443,19 @@ A code agent has the Code tab in place of Workspace
 (`agentTabGroups`). The `workspace` route of a code agent goes to the
 `code` route and makes no workspace request.
 
+A code agent has no Pipeline, Rules or Versions tab (`PIPELINE_ONLY_TABS`,
+TASK-66.13.2, design-code-first section 18). `PipelineOnly` wraps these
+routes: for a code agent, it opens the definition and sends no request of
+the screen. The chat of a code agent has no "Run review now" and no
+"Compact now".
+
+The definition form of a code agent hides each field of
+`RETIRED_FOR_CODE` (`src/definitionKinds.ts`): the code runtime does not
+read them. The form keeps their values in the draft, so a save sends the
+whole definition and changes no hidden value. A field that the code
+runtime starts to read must leave the list. A pipeline agent shows every
+field.
+
 ### Code view
 
 The Code view (`src/screens/CodeView.tsx`, TASK-66.13.1) shows the

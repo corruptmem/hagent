@@ -9,6 +9,15 @@
   `api/agents/{id}/code/`. They refuse absolute paths, `..` parts, `.git`
   paths, symlinks out of the tree and hard links, and never read through
   a symlink.
+- Code agents: the agent screen of a code agent leaves out the retired
+  pipeline features (design-code-first section 18): the Pipeline, Rules
+  and Versions tabs, the review and compaction actions of the chat, and
+  the definition fields that the code runtime does not read (rollback,
+  pipeline change limit, sub-agent depth, the memory, manage, skill,
+  workspace and sandbox tool groups, tool results, history, retrieval,
+  skills, the main-turn injection, the token budget of a pipeline turn,
+  the minimum wake-up and the summary instructions). A save keeps their
+  values. Pipeline agents keep the full screen.
 
 ## 0.5.1
 

@@ -31,7 +31,12 @@ export function Chat({
     <div className="chat">
       <div className="chat-head">
         <Intro id="chat" />
-        <ChatActions agentId={agentId} disabled={off} />
+        {/* A code agent has no review and no own compaction (TASK-66.13.2,
+            design-code-first 18): its [wake] schedule and the harness
+            replace them. */}
+        {agent.data?.definition.kind === "code" ? null : (
+          <ChatActions agentId={agentId} disabled={off} />
+        )}
       </div>
       {off ? (
         <p className="warning-box" role="status">

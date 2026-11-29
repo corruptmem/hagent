@@ -15,6 +15,7 @@ import { TestPanel } from "./screens/TestPanel";
 import { Chat } from "./screens/Chat";
 import { Workspace } from "./screens/Workspace";
 import { CodeView, type CodeSection } from "./screens/CodeView";
+import { PipelineOnly } from "./screens/PipelineOnly";
 import { agentQuery } from "./api/queries";
 import { Loading } from "./components/ui";
 import { parseAbout } from "./components/about";
@@ -90,7 +91,11 @@ const agentVersionsRoute = createRoute({
   path: "/versions",
   component: function AgentVersionsPage() {
     const { agentId } = agentVersionsRoute.useParams();
-    return <Versions agentId={agentId} />;
+    return (
+      <PipelineOnly>
+        <Versions agentId={agentId} />
+      </PipelineOnly>
+    );
   },
 });
 
@@ -101,7 +106,11 @@ const agentPipelineRoute = createRoute({
   path: "/pipeline",
   component: function AgentPipelinePage() {
     const { agentId } = agentPipelineRoute.useParams();
-    return <Pipeline agentId={agentId} />;
+    return (
+      <PipelineOnly>
+        <Pipeline agentId={agentId} />
+      </PipelineOnly>
+    );
   },
 });
 
@@ -273,7 +282,13 @@ const agentTraceRoute = createRoute({
 const agentRulesRoute = createRoute({
   getParentRoute: () => agentRoute,
   path: "/rules",
-  component: Rules,
+  component: function AgentRulesPage() {
+    return (
+      <PipelineOnly>
+        <Rules />
+      </PipelineOnly>
+    );
+  },
 });
 
 const agentRuleRoute = createRoute({
@@ -281,7 +296,11 @@ const agentRuleRoute = createRoute({
   path: "/rules/$ruleId",
   component: function AgentRulePage() {
     const { agentId, ruleId } = agentRuleRoute.useParams();
-    return <RuleView key={ruleId} agentId={agentId} ruleId={ruleId} />;
+    return (
+      <PipelineOnly>
+        <RuleView key={ruleId} agentId={agentId} ruleId={ruleId} />
+      </PipelineOnly>
+    );
   },
 });
 
