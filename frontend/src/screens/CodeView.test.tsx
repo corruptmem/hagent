@@ -265,6 +265,26 @@ describe("code view: history", () => {
     ).toBe("new");
   });
 
+  it("shows the names only above the cap of changed files", async () => {
+    withRepo({
+      changes: {
+        ...CHANGES,
+        refused: [],
+        diff: "",
+        file_count: 250,
+        too_many_files: true,
+      },
+    });
+    renderApp(`/agents/${AGENT_ID}/code?view=changes`);
+    expect(
+      await screen.findByRole("list", { name: "Uncommitted files" }),
+    ).toHaveTextContent("src/extra.py");
+    expect(screen.getByRole("note")).toHaveTextContent(
+      "The working tree has 250 changed files.",
+    );
+    expect(screen.queryByLabelText("Diff against HEAD")).toBeNull();
+  });
+
   it("says when the tree is clean", async () => {
     withRepo({
       changes: { head: SHA, dirty: false, files: [], refused: [], diff: "" },

@@ -187,7 +187,7 @@ every default value.
 | `sandbox.processes` | integer or `null` | `null` | 1 to 64. The processes (and threads) of the code at one time. The app adds 2 for bwrap itself. |
 | `sandbox.run_memory_mb` | integer or `null` | `null` | 256 to 32,768. The memory of all processes of one run in MiB. The app lowers the process limit until `memory_mb` times processes fits. |
 | `sandbox.output_kb` | integer or `null` | `null` | 1 to 1024. The output of stdout and of stderr that the app reads, in KiB. |
-| `sandbox.runs_per_turn` | integer or `null` | `null` | 1 to 20. The sandbox runs in one agent turn. The `sandbox_limits` setting, or else the built-in default, is a ceiling for each `sandbox` value: a definition value can only lower it. `null` uses the ceiling (see "Code sandbox"). |
+| `sandbox.runs_per_turn` | integer or `null` | `null` | 1 to 20. The sandbox runs in one agent turn. For a code agent, each test run and each one-off run of a turn counts too. The `sandbox_limits` setting, or else the built-in default, is a ceiling for each `sandbox` value: a definition value can only lower it. `null` uses the ceiling (see "Code sandbox"). |
 | `worker.processes` | integer | `32` | 1 to 64. Code agents only. The most threads of the worker. The app adds 2 for bwrap itself. |
 | `worker.idle_cpu_seconds` | integer | `10` | 1 to 600. Code agents only. The most CPU time of the worker while no invocation runs, for each idle period. |
 | `worker.idle_minutes` | integer | `30` | 1 to 1440. Code agents only. A worker with no invocation for this time stops. |
@@ -1137,6 +1137,10 @@ reads at most 1 MiB:
 first line of the message, at most 200 characters. `message` has at most
 10000 characters.
 
+The app reads at most 4 MiB of git output for one page. Then it stops git.
+`truncated` is then `true`, and the page holds fewer than `limit` commits.
+`next_skip` continues after the last commit of the page.
+
 #### Show one commit
 
 The fields of a commit in the log, and:
@@ -1147,6 +1151,8 @@ The fields of a commit in the log, and:
 | `files` | One object for each changed file: `status` (`A`, `M`, `D` or `T`) and `path`. |
 | `diff` | The unified diff against the parent. |
 | `truncated` | `true` when the diff is above 512 KiB. `diff` then holds its start, cut at a line end. |
+
+The app reads at most 512 KiB of the diff from git. Then it stops git.
 
 An unknown commit gives 404 `commit_not_found`.
 
@@ -1160,6 +1166,12 @@ An unknown commit gives 404 `commit_not_found`.
 | `refused` | Each entry that the app does not read: `path` and `reason` (as in the reasons of `protected_file_restored`, or `embedded_repository`). A commit of the agent refuses them too. |
 | `diff` | The unified diff of HEAD against the vetted snapshot, at most 512 KiB. |
 | `truncated` | `true` when the diff is cut. |
+| `file_count` | The number of changed files. |
+| `too_many_files` | `true` above 200 changed files. `files` then holds the first 2000 names by path, with the status `A`, `M` or `D`. `diff` is empty. |
+
+Above 200 changed files, the app makes no diff. It stores no blob and runs
+no git process for each file. It holds the repository lock while it
+reads, and the turn of the agent waits for that lock.
 
 The diff uses the **vetted snapshot** of `git.commit` and `git.diff`
 (design-code-first 5.4): the app reads each file with the path rules, and

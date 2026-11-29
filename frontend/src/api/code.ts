@@ -62,6 +62,8 @@ export interface CodeLog {
   skip: number;
   limit: number;
   next_skip: number | null;
+  /** True when the page ends early: its git output reached 4 MiB. */
+  truncated?: boolean;
 }
 
 /** One changed file: the git status letter (A, M, D, T) and the path. */
@@ -84,6 +86,10 @@ export interface CodeChanges {
   refused: { path: string; reason: string }[];
   diff: string;
   truncated?: boolean;
+  /** The number of changed files. `files` lists at most 2000. */
+  file_count?: number;
+  /** True above 200 changed files: `files` has the names only, no diff. */
+  too_many_files?: boolean;
 }
 
 const base = (id: string) => `api/agents/${encodeURIComponent(id)}/code`;

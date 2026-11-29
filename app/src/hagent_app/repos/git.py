@@ -267,6 +267,44 @@ def _kill(process: asyncio.subprocess.Process) -> None:
         process.kill()
 
 
+# The size of one read of a capped output.
+_CHUNK = 64 * 1024
+# The most bytes of stderr that a capped run keeps.
+_STDERR_KEEP = 64 * 1024
+
+
+async def _read_capped(
+    process: asyncio.subprocess.Process, cap: int
+) -> tuple[bytes, bool]:
+    """Read stdout up to ``cap + 1`` bytes. Kill the process when it writes
+    more, and return True with the first ``cap + 1`` bytes."""
+    stream = process.stdout
+    if stream is None:
+        return b"", False
+    chunks: list[bytes] = []
+    size = 0
+    while True:
+        chunk = await stream.read(_CHUNK)
+        if not chunk:
+            return b"".join(chunks), False
+        chunks.append(chunk)
+        size += len(chunk)
+        if size > cap:
+            _kill(process)
+            return b"".join(chunks)[: cap + 1], True
+
+
+async def _drain(stream: asyncio.StreamReader | None) -> bytes:
+    """Read all of ``stream`` and keep its first ``_STDERR_KEEP`` bytes."""
+    if stream is None:
+        return b""
+    kept = b""
+    while chunk := await stream.read(_CHUNK):
+        if len(kept) < _STDERR_KEEP:
+            kept += chunk[: _STDERR_KEEP - len(kept)]
+    return kept
+
+
 class Git:
     """Runs hardened git commands on one agent repository.
 
@@ -366,7 +404,7 @@ class Git:
             msg = "git commit may only add a new commit on top of main"
             raise GitError(msg, "git_refused")
 
-    async def _exec(
+    async def _exec(  # noqa: PLR0913 - one option for each kind of run
         self,
         args: tuple[str, ...],
         author: Identity | None,
@@ -374,10 +412,12 @@ class Git:
         data: bytes | None = None,
         index: Path | None = None,
         internal: bool = False,
+        max_output: int | None = None,
     ) -> tuple[int, bytes, bytes]:
         """Run one command. ``data`` goes to stdin. ``index`` is the index
         file. ``internal`` allows a subcommand of ``INTERNAL_COMMANDS``
-        only: the steps of ``commit_files`` and ``repair_index``."""
+        only: the steps of ``commit_files`` and ``repair_index``.
+        ``max_output`` caps stdout: see ``run``."""
         if internal:
             if not args or args[0] not in INTERNAL_COMMANDS:
                 msg = f"git {args[0] if args else ''} is not an internal step"
@@ -410,7 +450,16 @@ class Git:
         )
         try:
             async with asyncio.timeout(self._timeout):
-                out, err = await process.communicate(data)
+                if max_output is None:
+                    out, err = await process.communicate(data)
+                else:
+                    (out, cut), err = await asyncio.gather(
+                        _read_capped(process, max_output), _drain(process.stderr)
+                    )
+                    await process.wait()
+                    if cut:
+                        # The kill ends git: its exit code is no failure.
+                        return 0, out, err
         except TimeoutError as exc:
             _kill(process)
             await process.wait()
@@ -421,9 +470,19 @@ class Git:
             raise
         return process.returncode or 0, out, err
 
-    async def run(self, *args: str, author: Identity | None = None) -> bytes:
-        """Run ``git <args>`` and return its output. Raise ``GitError``."""
-        code, out, err = await self._exec(args, author)
+    async def run(
+        self,
+        *args: str,
+        author: Identity | None = None,
+        max_output: int | None = None,
+    ) -> bytes:
+        """Run ``git <args>`` and return its output. Raise ``GitError``.
+
+        With ``max_output``, the app reads stdout in chunks and keeps at most
+        ``max_output + 1`` bytes. When git writes more, the app kills it and
+        returns those bytes: a result longer than ``max_output`` is cut.
+        """
+        code, out, err = await self._exec(args, author, max_output=max_output)
         return self._checked(args, code, out, err)
 
     async def _internal(

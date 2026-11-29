@@ -152,6 +152,15 @@ describe("code agent screen: definition", () => {
       container.querySelector(`[data-path="${p}"]`),
     );
     expect(shown).toEqual(CODE_FIELDS);
+    // The code runtime reads these fields, so the editor keeps them.
+    for (const path of [
+      "sandbox.runs_per_turn",
+      "models.summary",
+      "assist.enabled",
+      "tools.self",
+    ]) {
+      expect(shown, path).toContain(path);
+    }
     for (const path of RETIRED_FOR_CODE) {
       expect(
         container.querySelector(`[data-path^="${path}"]`),

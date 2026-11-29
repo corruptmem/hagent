@@ -32,7 +32,7 @@ import stat
 from pathlib import Path
 from typing import Any
 
-from hagent_app.repos.agent_git import AgentGitError, resolve, snapshot
+from hagent_app.repos.agent_git import AgentGitError, Snapshot, resolve, snapshot
 from hagent_app.repos.git import Git, GitError
 
 # The largest file that the viewer shows.
@@ -41,6 +41,14 @@ MAX_FILE_BYTES = 1024 * 1024
 MAX_DIFF_BYTES = 512 * 1024
 # The most characters of one commit message.
 MAX_MESSAGE_CHARS = 10_000
+# The most bytes of git output for one page of the log. A larger page ends
+# early, with ``truncated``.
+MAX_LOG_BYTES = 4 * 1024 * 1024
+# The most changed files that the changes view diffs. Above it the view
+# gives the names only, with ``too_many_files``.
+MAX_CHANGED_FILES = 200
+# The most names that the changes view lists.
+MAX_CHANGED_NAMES = 2000
 # The most characters of a tree path.
 MAX_PATH_CHARS = 4096
 # The most entries of one folder that a listing reads.
@@ -368,6 +376,11 @@ def read_file(tree: Path, path: str) -> dict[str, Any]:
         if stat.S_ISDIR(info.st_mode):
             msg = f"{path[:200]!r} is a folder"
             raise ViewerError(409, "not_a_file", msg)
+        if not stat.S_ISREG(info.st_mode):
+            # No open of a FIFO, socket or device: an open of a device as
+            # root can have side effects. ``_read_fd`` checks again after
+            # the open, against a swap between the two calls.
+            raise _refused_file(path, "not_a_file")
         try:
             fd = os.open(name, _FILE_FLAGS, dir_fd=dir_fd)
         except FileNotFoundError as err:
@@ -426,7 +439,9 @@ async def log(git: Git, *, skip: int = 0, limit: int = DEFAULT_LOG) -> dict[str,
         f"--max-count={limit + 1}",
         "--format=%H%x00%aI%x00%an%x00%ae%x00%B",
         head,
+        max_output=MAX_LOG_BYTES,
     )
+    cut = len(out) > MAX_LOG_BYTES
     fields = out.split(b"\0")
     commits: list[dict[str, Any]] = []
     for start in range(0, len(fields) - _LOG_FIELDS + 1, _LOG_FIELDS):
@@ -443,12 +458,24 @@ async def log(git: Git, *, skip: int = 0, limit: int = DEFAULT_LOG) -> dict[str,
                 "message": body,
             }
         )
+    if cut:
+        # The cap cut the output: the last commit can be incomplete. A
+        # first commit above the cap stays, with its cut message.
+        commits = (commits[:-1] or commits[:1])[:limit]
+        return {
+            "commits": commits,
+            "skip": skip,
+            "limit": limit,
+            "next_skip": skip + len(commits) if commits else None,
+            "truncated": True,
+        }
     more = len(commits) > limit
     return {
         "commits": commits[:limit],
         "skip": skip,
         "limit": limit,
         "next_skip": skip + limit if more else None,
+        "truncated": False,
     }
 
 
@@ -486,7 +513,14 @@ async def commit(git: Git, sha: str) -> dict[str, Any]:
     files = await git.run(
         "show", *_DIFF_OPTIONS, "--format=", "--name-status", "-z", full
     )
-    patch = await git.run("show", *_DIFF_OPTIONS, "--format=", "--patch", full)
+    patch = await git.run(
+        "show",
+        *_DIFF_OPTIONS,
+        "--format=",
+        "--patch",
+        full,
+        max_output=MAX_DIFF_BYTES,
+    )
     diff, truncated = cut_bytes(patch)
     return {
         "id": full,
@@ -511,19 +545,59 @@ async def changes(git: Git, tree: Path) -> dict[str, Any]:
     """
     head = await git.head()
     if head is None:
-        return {"head": None, "dirty": False, "files": [], "refused": [], "diff": ""}
+        return {
+            "head": None,
+            "dirty": False,
+            "files": [],
+            "file_count": 0,
+            "refused": [],
+            "diff": "",
+            "truncated": False,
+            "too_many_files": False,
+        }
     snap = await snapshot(git, tree)
+    refused = [{"path": p, "reason": r} for p, r in snap.refused[:200]]
+    count = len(snap.files) + len(snap.removed)
+    if count > MAX_CHANGED_FILES:
+        # No blob writes and no diff: one git process for each changed file
+        # under the repository lock is too much.
+        return {
+            "head": head,
+            "dirty": True,
+            "files": await _changed_names(git, head, snap),
+            "file_count": count,
+            "refused": refused,
+            "diff": "",
+            "truncated": False,
+            "too_many_files": True,
+        }
     target = await git.tree_with(snap.files, snap.removed)
     names = await git.run("diff", *_DIFF_OPTIONS, "--name-status", "-z", head, target)
-    patch = await git.run("diff", *_DIFF_OPTIONS, head, target)
+    patch = await git.run(
+        "diff", *_DIFF_OPTIONS, head, target, max_output=MAX_DIFF_BYTES
+    )
     diff, truncated = cut_bytes(patch)
     files = _name_status(names)
-    refused = [{"path": p, "reason": r} for p, r in snap.refused[:200]]
     return {
         "head": head,
         "dirty": bool(files or refused),
         "files": files,
+        "file_count": len(files),
         "refused": refused,
         "diff": diff,
         "truncated": truncated,
+        "too_many_files": False,
     }
+
+
+async def _changed_names(git: Git, head: str, snap: Snapshot) -> list[dict[str, str]]:
+    """The first ``MAX_CHANGED_NAMES`` changed files of ``snap`` by path,
+    with the status ``A``, ``M`` or ``D``. One ``ls-tree`` names the files
+    of HEAD: no blob write and no diff."""
+    out = await git.run("ls-tree", "-r", "-z", "--name-only", "--full-tree", head)
+    known = {n.decode("utf-8", "surrogateescape") for n in out.split(b"\0") if n}
+    status = {p: "M" if p in known else "A" for p in snap.files}
+    status.update(dict.fromkeys(snap.removed, "D"))
+    return [
+        {"status": status[p], "path": p} for p in sorted(status)[:MAX_CHANGED_NAMES]
+    ]

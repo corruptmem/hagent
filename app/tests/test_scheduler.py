@@ -985,6 +985,31 @@ async def test_a_definition_change_moves_or_removes_the_wake_up_job(
         await wait_until(lambda: env.job(f"wake:{agent.id}") is None)
 
 
+async def test_a_code_agent_has_no_wake_up_job(home: FakeHA, tmp_path: Path) -> None:
+    """The router refuses the source review for a code agent, so the
+    scheduler makes no wake-up job for it, also after a definition change."""
+    clock = Clock()
+    async with scheduler_env(home, tmp_path, clock=clock) as env:
+        # The test makes the code agent as with the setting code_agents on.
+        env.agents._code_agents = lambda: True
+        pipeline = await env.agent(wake_up__min_interval_seconds=3600, **READ_HALL)
+        code = await env.agent(
+            kind="code", wake_up__min_interval_seconds=3600, **READ_HALL
+        )
+        await wait_until(lambda: env.job(f"wake:{pipeline.id}") is not None)
+        assert env.job(f"wake:{code.id}") is None
+        first = _wake_due(env, pipeline)
+        await env.update(code, wake_up__min_interval_seconds=7200)
+        await env.update(pipeline, wake_up__min_interval_seconds=7200)
+        # The pipeline job moves, so the scheduler applied both updates.
+        await wait_until(lambda: _wake_due(env, pipeline) != first)
+        assert env.job(f"wake:{code.id}") is None
+        # A fire of a job that an older version stored submits nothing.
+        clock.offset = timedelta(hours=3)
+        await env.scheduler.fire(f"wake:{code.id}")
+        assert env.router.of("review") == []
+
+
 # ---------------------------------------------------------- redaction
 
 

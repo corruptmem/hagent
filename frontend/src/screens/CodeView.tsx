@@ -596,7 +596,13 @@ function Changes({ agentId }: { agentId: string }) {
               </ul>
             </div>
           ) : null}
-          <DiffText text={data.diff} label="Diff against HEAD" />
+          {data.too_many_files ? (
+            <p className="warning-box" role="note">
+              {NOTES.codeTooManyFiles(data.file_count ?? data.files.length)}
+            </p>
+          ) : (
+            <DiffText text={data.diff} label="Diff against HEAD" />
+          )}
           {data.truncated ? (
             <p className="warning-box" role="note">
               {NOTES.codeDiffCut}

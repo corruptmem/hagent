@@ -17,7 +17,16 @@
   workspace and sandbox tool groups, tool results, history, retrieval,
   skills, the main-turn injection, the token budget of a pipeline turn,
   the minimum wake-up and the summary instructions). A save keeps their
-  values. Pipeline agents keep the full screen.
+  values. Pipeline agents keep the full screen. The editor keeps
+  `sandbox.runs_per_turn` for a code agent: each test run and one-off run
+  counts toward it.
+- Code agents: the scheduler makes no minimum wake-up job for a code
+  agent. Before, each interval stored a refused invocation.
+- Code agents: the repository view reads at most 512 KiB of a diff and
+  4 MiB of a log page from git, then stops git. Above 200 uncommitted
+  files, the view lists the names only and makes no diff.
+- Code agents: the repository view refuses a FIFO, socket or device file
+  before it opens the file.
 
 ## 0.5.1
 

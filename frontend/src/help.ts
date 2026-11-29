@@ -275,7 +275,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "sandbox.runs_per_turn": {
     label: "Runs per turn",
-    help: "The most sandbox runs in one agent turn, 1 to 20. Each run also counts as a tool call for the tool call limit of the turn. The value of the settings is a ceiling: a value here can only lower it. Empty: the default sandbox limit of the settings.",
+    help: "The most sandbox runs in one agent turn, 1 to 20. Each run also counts as a tool call for the tool call limit of the turn. For a code agent, each test run and each one-off run of a turn counts too. The value of the settings is a ceiling: a value here can only lower it. Empty: the default sandbox limit of the settings.",
   },
   "worker.processes": {
     label: "Worker threads",
@@ -1343,6 +1343,8 @@ export const NOTES = {
   codeDiffCut:
     "The diff is larger than 512 KiB. The view shows its start only.",
   codeClean: "The working tree has no uncommitted changes.",
+  codeTooManyFiles: (count: number | string) =>
+    `The working tree has ${count} changed files. Above 200 changed files, the view lists the names only (at most 2000) and shows no diff.`,
   codeRefused:
     "The app does not read these entries (a symlink, a hard link, a special file, a file above 4 MiB or an embedded repository). A commit refuses them, and the diff leaves them out:",
   explorerShown: (shown: string) =>

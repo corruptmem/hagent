@@ -6,6 +6,8 @@
  * memory, the analysis workspace and the skill library. The editor hides
  * them for a code agent, but keeps their values: a save sends the whole
  * definition. Each entry is a dotted path or the prefix of one.
+ * `sandbox.runs_per_turn` stays: each test run and each one-off run of a
+ * code turn counts toward it.
  */
 export const RETIRED_FOR_CODE: readonly string[] = [
   "guardrails.max_pipeline_changes_per_day",
@@ -19,7 +21,6 @@ export const RETIRED_FOR_CODE: readonly string[] = [
   "workspace.eviction",
   "tool_results",
   "history",
-  "sandbox.runs_per_turn",
   "skills",
   "retrieval",
   "knowledge.inject_main",

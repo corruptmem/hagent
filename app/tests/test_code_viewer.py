@@ -335,6 +335,42 @@ async def test_hard_link_and_fifo_are_refused(api: Api, agent: str) -> None:
     assert data["error"]["details"]["reason"] == "not_a_file"
 
 
+def test_an_entry_that_is_not_a_regular_file_is_never_opened(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The lstat result refuses a FIFO, a socket or a device before the
+    open: an open of a device as root can have side effects."""
+    os.mkfifo(tmp_path / "pipe")
+    opened: list[str] = []
+    real_open = os.open
+
+    def spy(name: Any, *args: Any, **kwargs: Any) -> int:
+        opened.append(str(name))
+        return real_open(name, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", spy)
+    with pytest.raises(viewer.ViewerError) as caught:
+        viewer.read_file(tmp_path, "pipe")
+    assert caught.value.details == {"path": "pipe", "reason": "not_a_file"}
+    assert "pipe" not in opened
+
+
+def test_the_check_after_the_open_still_refuses_a_swapped_entry(
+    tmp_path: Path,
+) -> None:
+    """The fstat check stays: an entry that changed between the lstat and
+    the open (here a FIFO) is refused after the open too."""
+    os.mkfifo(tmp_path / "pipe")
+    fd = os.open(tmp_path / "pipe", os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        root_dev = tmp_path.stat().st_dev
+        with pytest.raises(viewer.ViewerError) as caught:
+            viewer._read_fd(fd, root_dev, "pipe")
+    finally:
+        os.close(fd)
+    assert caught.value.details == {"path": "pipe", "reason": "not_a_file"}
+
+
 def test_link_target_resolves_as_text() -> None:
     assert viewer.link_target(["a", "b", "l"], "../c") == "a/c"
     assert viewer.link_target(["l"], "./src/./x") == "src/x"
@@ -430,6 +466,76 @@ async def test_changes_show_the_vetted_diff_against_head(api: Api, agent: str) -
     assert "+print('new')" in data["diff"]
     assert "+X = 1" in data["diff"]
     assert "root:" not in data["diff"]
+    assert data["too_many_files"] is False
+    assert data["file_count"] == len(data["files"])
+
+
+async def test_a_capped_git_run_stops_at_the_cap(api: Api, agent: str) -> None:
+    """``max_output`` keeps at most cap + 1 bytes and kills git: the cut
+    output is no failure."""
+    line = b"y" * 99 + b"\n"
+    sha = await _commit(api, agent, "Big", {"src/big.txt": line * 5000})
+    git = api.git(agent)
+    full = await git.run("show", "--format=", "--patch", sha)
+    assert len(full) > 500_000
+    cut = await git.run("show", "--format=", "--patch", sha, max_output=1000)
+    assert cut == full[:1001]
+    small = await git.run("log", "--format=%H", "-1", sha, max_output=1000)
+    assert small.decode().strip() == sha
+
+
+async def test_a_large_log_page_ends_early(
+    api: Api, agent: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shas = [
+        await _commit(api, agent, f"Commit {n}\n\n{'z' * 200}", {"a.txt": b"%d" % n})
+        for n in range(6)
+    ]
+    monkeypatch.setattr(viewer, "MAX_LOG_BYTES", 900)
+    status, data = await api.code(agent, "commits", {"limit": "10"})
+    assert status == 200, data
+    assert data["truncated"] is True
+    ids = [c["id"] for c in data["commits"]]
+    assert ids == shas[::-1][: len(ids)]
+    assert 0 < len(ids) < 6
+    assert all(c["message"].endswith("z" * 200) for c in data["commits"])
+    assert data["next_skip"] == len(ids)
+    # One commit above the cap still gives a page, so the paging goes on.
+    monkeypatch.setattr(viewer, "MAX_LOG_BYTES", 100)
+    status, data = await api.code(agent, "commits", {"limit": "10"})
+    assert [c["id"] for c in data["commits"]] == [shas[-1]]
+    assert data["next_skip"] == 1
+    monkeypatch.setattr(viewer, "MAX_LOG_BYTES", 4 * 1024 * 1024)
+    status, data = await api.code(agent, "commits", {"limit": "10"})
+    assert data["truncated"] is False
+
+
+async def test_too_many_changed_files_give_the_names_only(
+    api: Api, agent: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Above the cap, the view writes no blob and runs no diff."""
+    tree = api.tree(agent)
+    await _commit(api, agent, "Add", {"src/gone.py": b"x = 1\n"})
+    (tree / "src" / "agent" / "__init__.py").write_text("print('new')\n")
+    for n in range(4):
+        (tree / "src" / f"new{n}.py").write_text(f"N = {n}\n")
+    monkeypatch.setattr(viewer, "MAX_CHANGED_FILES", 3)
+
+    async def refuse(*_args: Any, **_kwargs: Any) -> str:
+        raise AssertionError
+
+    monkeypatch.setattr(Git, "tree_with", refuse)
+    status, data = await api.code(agent, "changes")
+    assert status == 200, data
+    assert data["too_many_files"] is True
+    assert data["dirty"] is True
+    assert data["diff"] == ""
+    assert data["file_count"] == 6
+    assert data["files"] == [
+        {"status": "M", "path": "src/agent/__init__.py"},
+        {"status": "D", "path": "src/gone.py"},
+        *({"status": "A", "path": f"src/new{n}.py"} for n in range(4)),
+    ]
 
 
 async def test_diffs_run_no_external_diff_or_textconv(

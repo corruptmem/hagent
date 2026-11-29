@@ -473,6 +473,8 @@ and queries (`docs/api.md`, "Repository of a code agent").
   opens the target path.
 - A diff shows each added, removed, hunk and header line with its own
   class (`DiffText`). A commit query never goes stale.
+- Above 200 changed files, Uncommitted changes shows the file names and a
+  note (`too_many_files`), and no diff.
 
 ### Inspect tabs of an agent
 
