@@ -1,11 +1,11 @@
 ---
 id: TASK-66.13.1
 title: Read-only repository viewer for code agents
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-29 13:13'
-updated_date: '2026-11-29 19:07'
+updated_date: '2026-11-29 19:24'
 labels:
   - code-first
 dependencies: []
@@ -22,10 +22,10 @@ The operator cannot see the code of a code agent. The repository is in the priva
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The operator can browse the files of a code agent and read a file in the UI
-- [ ] #2 The operator can read the commit log, one commit with its diff, and the uncommitted changes
-- [ ] #3 A path outside the tree, a symlink out of the tree and a .git path are refused, and tests prove it
-- [ ] #4 The routes refuse agents that are not of the kind code, and with code_agents off no behaviour changes, and a test proves it
+- [x] #1 The operator can browse the files of a code agent and read a file in the UI
+- [x] #2 The operator can read the commit log, one commit with its diff, and the uncommitted changes
+- [x] #3 A path outside the tree, a symlink out of the tree and a .git path are refused, and tests prove it
+- [x] #4 The routes refuse agents that are not of the kind code, and with code_agents off no behaviour changes, and a test proves it
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -58,4 +58,12 @@ Fix round (review66.13, commit 410dc1b):
 - N3 and N4 left as they are (brief).
 - Docs: docs/api.md (log, commit and changes fields), frontend/README.md, hagent/CHANGELOG.md.
 Tests: test_code_viewer.py now 34 (was 29), CodeView.test.tsx 9. Related Python files (code_*, scheduler) pass; ruff, ruff format, mypy and npm run check pass.
+
+Verified: mise run check on impl2 after the merges (3639 passed, 11 skipped; integration 57 + 10; frontend 421), plus an independent hc review and a fix round. Review: accept with fixes; fixes in 410dc1b (non-regular files refused before open, git output caps, changed-file cap).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Read-only repository viewer: routes under api/agents/{id}/code/ (folder, file, commits, commit diff, changes) with hardened git, output caps and strict path checks; a Code tab replaces the Workspace tab for code agents. Verified: mise run check on impl2 after the merges (3639 passed, 11 skipped; integration 57 + 10; frontend 421), plus an independent hc review and a fix round.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -1,11 +1,11 @@
 ---
 id: TASK-66.13.2
 title: Code agent screen without retired pipeline features
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-29 13:22'
-updated_date: '2026-11-29 19:07'
+updated_date: '2026-11-29 19:24'
 labels:
   - code-first
 dependencies: []
@@ -22,9 +22,9 @@ The agent screen of a code agent still shows the features that design-code-first
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A code agent's screen shows no tab, field or action for a retired feature
-- [ ] #2 Each definition field that the editor shows for a code agent is read by the code runtime (a test or a list in the implementation notes proves it)
-- [ ] #3 Pipeline agents keep the full view, and a test proves it
+- [x] #1 A code agent's screen shows no tab, field or action for a retired feature
+- [x] #2 Each definition field that the editor shows for a code agent is read by the code runtime (a test or a list in the implementation notes proves it)
+- [x] #3 Pipeline agents keep the full view, and a test proves it
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -56,4 +56,12 @@ Fix round (review66.13, commit 410dc1b):
 - N5: scheduler/component.py _wake_trigger returns None for kind code, and _fire_wake drops a stored wake job of a code agent. Before, each interval stored a refused invocation (code_source_unsupported). Test: test_scheduler.py test_a_code_agent_has_no_wake_up_job (fails without the fix).
 - N3 and N4 left as they are (brief).
 Checks: ruff, ruff format, mypy, npm run check (417 vitest) pass. CodeAgentScreen.test.tsx: 11 tests.
+
+Verified: mise run check on impl2 after the merges (3639 passed, 11 skipped; integration 57 + 10; frontend 421), plus an independent hc review and a fix round. sandbox.runs_per_turn stays shown (the code runtime reads it); the scheduler makes no wake-up job for code agents.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The code agent screen hides the Pipeline, Rules and Versions tabs, the review and compaction actions and the definition fields that the code runtime does not read; hidden values are kept on save; pipeline agents keep the full screen. Verified: mise run check on impl2 after the merges (3639 passed, 11 skipped; integration 57 + 10; frontend 421), plus an independent hc review and a fix round.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -1,11 +1,11 @@
 ---
 id: TASK-66.17
 title: Retire the private store and analysis workspace for code agents
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-29 13:14'
-updated_date: '2026-11-29 18:50'
+updated_date: '2026-11-29 19:24'
 labels:
   - code-first
 dependencies: []
@@ -22,9 +22,9 @@ Design-code-first section 18 replaces the private knowledge store of a code agen
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Creating a code agent creates no private store, and a test proves it
-- [ ] #2 Pipeline agents keep their private store, and a test proves it
-- [ ] #3 In a code turn, a data tool with output_file writes into the working tree through the tree checks, or refuses with a message that names the tree tools; a test proves no write reaches the analysis workspace
+- [x] #1 Creating a code agent creates no private store, and a test proves it
+- [x] #2 Pipeline agents keep their private store, and a test proves it
+- [x] #3 In a code turn, a data tool with output_file writes into the working tree through the tree checks, or refuses with a message that names the tree tools; a test proves no write reaches the analysis workspace
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -64,4 +64,12 @@ Review fix round (commit 8d57bc3):
 - Tests: legacy code agent with code_agents off keeps its store and version; kept-store name and description; free name when <agent>_notes is taken; migration failure does not stop the start. Renamed test_the_migration_runs_in_one_transaction to test_the_migration_changes_nothing_for_a_code_agent_with_no_store.
 - Docs: rewrapped the long lines in design-code-first.md section 16/17 bullets; section 18 as-built notes the name, the failure handling, the restore refusal and the pinned files. api.md: restore after a deleted store fails with store_not_found; the folder delete removes pinned files and keep/.
 - Checks: related suites 757 passed, 2 skipped; touched tests re-run 29 passed; ruff, ruff format --check and mypy pass.
+
+Verified: mise run check on impl2 after the merges (3639 passed, 11 skipped; integration 57 + 10; frontend 421), plus an independent hc review and a fix round. Review: scratchpad review66.17 (accept with fixes; fixes in 8d57bc3).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+New code agents get no private store; data tools refuse output_file for code agents (output_file_retired), so nothing reaches the analysis workspace; memory, workspace and sandbox tools are not offered; a start-up migration removes the empty private store of existing code agents (a store with data stays, renamed, attached read only); the workspace delete removes a code agent's folder. Verified: mise run check on impl2 after the merges (3639 passed, 11 skipped; integration 57 + 10; frontend 421), plus an independent hc review and a fix round.
+<!-- SECTION:FINAL_SUMMARY:END -->

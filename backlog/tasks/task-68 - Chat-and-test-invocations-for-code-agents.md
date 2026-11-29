@@ -1,11 +1,11 @@
 ---
 id: TASK-68
 title: Chat and test invocations for code agents
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-29 11:04'
-updated_date: '2026-11-29 19:09'
+updated_date: '2026-11-29 19:24'
 labels:
   - code-first
 dependencies: []
@@ -21,9 +21,9 @@ On the live system (0.5.0) a chat message to a code agent ends with code_source_
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A chat message to a code agent starts a conversation turn with the chat wake reason, under the turn limits, and its reply shows in the chat timeline
-- [ ] #2 A test invocation of a code agent runs its code on a one-off test worker as a dry run and returns the result and the would-be writes
-- [ ] #3 With code_agents off, both behave as today, and a test proves it
+- [x] #1 A chat message to a code agent starts a conversation turn with the chat wake reason, under the turn limits, and its reply shows in the chat timeline
+- [x] #2 A test invocation of a code agent runs its code on a one-off test worker as a dry run and returns the result and the would-be writes
+- [x] #3 With code_agents off, both behave as today, and a test proves it
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -86,4 +86,12 @@ Check results:
 - test_router*, test_chat*, test_migrations, test_migration_1450: 124 passed.
 - ruff check, ruff format --check, mypy strict: pass. npm run check: pass (401 vitest tests).
 - I did not run the full pytest suite or the integration checks in this round.
+
+Verified: mise run check on impl2 after the merges (3639 passed, 11 skipped; integration 57 + 10; frontend 421), plus an independent hc review and a fix round. Re-review accepted the fixes (chat text framed in hagent_chat, run at most once, drop on cancel, end on agent off, 2 parallel tests per agent). Open note R1: unicode look-alike tags are not folded (same limit as all frames).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Chat messages to a code agent wake a conversation turn under the turn limits, framed as operator text, run at most once, with the reply in the chat timeline; test invocations run on a one-off worker as a dry run and return the result, the planned calls and the logs. Verified: mise run check on impl2 after the merges (3639 passed, 11 skipped; integration 57 + 10; frontend 421), plus an independent hc review and a fix round.
+<!-- SECTION:FINAL_SUMMARY:END -->
