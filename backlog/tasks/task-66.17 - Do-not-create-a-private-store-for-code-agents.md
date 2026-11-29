@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-29 13:14'
-updated_date: '2026-11-29 13:45'
+updated_date: '2026-11-29 18:27'
 labels:
   - code-first
 dependencies: []
@@ -54,4 +54,6 @@ Built (TASK-66.17):
 - Docs: api.md (Code agents, Create, Copy, Delete, Clear the workspace, Output files), design-code-first 11.4, 16, 18 (as-built note), CHANGELOG Unreleased.
 - Not changed: the frontend (Workspace screen is TASK-66.13.1); OUTPUT_FILE_HELP texts, so the generated client modules stay the same.
 - Check env: integration/.venv had a half-installed homeassistant (83 component folders) after the first parallel sync in this new worktree; uv sync --reinstall-package homeassistant fixed it.
+
+Checks (commit 8889412): ruff, ruff format, mypy strict, the integration type check and the integration tests pass. App pytest: 3562 passed, 10 skipped, 13 failed. The 12 failures in test_code_envs.py come from the /dev/shm user quota. The parallel task runs used it up, so multiprocessing cannot create a semaphore. The code envs code is not changed. test_workspace_eviction passed again on tmpfs. It failed only once, when TMPDIR was on ext4, because of the block size. Frontend: 395 of 397 pass. The 2 timing tests (Markdown many urls, Invocations wait) pass when run alone, and the frontend is not changed. Run test_code_envs.py again when /dev/shm has space.
 <!-- SECTION:NOTES:END -->
