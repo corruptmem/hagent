@@ -60,6 +60,8 @@ SOURCES = frozenset(
     }
 )
 PEER_SOURCE = "peer"
+# The chat of the management UI (task-23).
+CHAT_SOURCE = "chat"
 # The key of the sender block in the caller data and the turn data of a
 # peer message (task-55).
 PEER_KEY = "peer"
@@ -77,8 +79,9 @@ AGENT_OFF = "agent_off"
 # The agent is a code agent, and the code runtime does not run: the
 # setting code_agents is off.
 CODE_RUNTIME_MISSING = "code_runtime_missing"
-# The code runtime does not run invocations of this source yet: test, chat,
-# review, system, fork and parent invocations, and dry runs.
+# The code runtime does not run invocations of this source yet: review,
+# system, fork and parent invocations. Chat and test invocations run since
+# TASK-68.
 CODE_SOURCE_UNSUPPORTED = "code_source_unsupported"
 # The source is ``assist`` and the agent definition does not allow Assist.
 ASSIST_OFF = "assist_off"

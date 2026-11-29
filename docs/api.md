@@ -594,9 +594,11 @@ function is `def` or `async def`.
 
 - The runtime runs the sources `event`, `schedule`, `invoke`, `ai_task`,
   `ai_task_evaluate`, `assist` and `peer`. The invocation kind is
-  `event`, `schedule`, `call` (the four call sources) or `peer`. Each other
-  source (`test`, `chat`, `review`, `system`, `fork`, `parent`) and each
-  test invocation ends with the status `error` and the router code
+  `event`, `schedule`, `call` (the four call sources) or `peer`. A chat
+  message (source `chat`) goes to the conversation of the agent (see
+  "Chat"). A test invocation runs on a one-off worker as a dry run (see
+  "Test invocation"). Each other source (`review`, `system`, `fork`,
+  `parent`) ends with the status `error` and the router code
   `code_source_unsupported`.
 - The **invocation data** is a JSON object: `id`, `agent_id`, `kind`,
   `now` (an ISO time in the HA time zone), `mode` (`live` or `shadow`, from
@@ -950,9 +952,18 @@ the wake reasons of one agent into one **pending wake**:
 
 The `turns` fields of the definition set the rate limits. A turn takes the
 failures only when the error limits pass, and the attention requests only
-when the attention limits pass. The app binds the conversation runner
-(TASK-66.8.2) at start. Without a runner, the wakes stay pending, and no
-turn counts against the limits.
+when the attention limits pass. A chat message passes each rate limit: a
+person waits. The app binds the conversation runner (TASK-66.8.2) at start.
+Without a runner, the wakes stay pending, and no turn counts against the
+limits. While the daily budget of the agent is spent, no turn starts: the
+pending wake stays, and the next check (every 30 seconds) tries again.
+
+A **chat message** of a code agent (TASK-68) is a `chat` wake reason with
+the invocation ID and the text. The prompt shows the text as the message
+of the operator in the chat, not in a data frame. The final text of the
+turn is the reply. A turn that fails puts the message back into the
+pending wake. After 4 failed turns in a row, the app drops the message, and
+the chat message ends with the error `turn_failed`.
 
 A **conversation turn** is one model run with the chat model of the core.
 Its prompt holds the agent.toml changes since the last turn as update
@@ -1431,6 +1442,56 @@ Response (status 200):
 Errors: `agent_not_found`, `definition_invalid`, `invalid_body`, and 503
 `not_ready` when the runtime is not running.
 
+#### Test invocation of a code agent
+
+TASK-68. With `code_agents` on, a test invocation of a code agent runs its
+entry function once on a **one-off worker**: a new sandbox process on a
+copy of the working tree, as the conversation tool `code.test_invoke`
+does. It never uses the warm worker of the agent.
+
+- The invocation has the kind `call` and the mode `test`. `input.text` and
+  `input.data` are its `text` and `data`.
+- Each call of the code is a dry run. The scope check and the approval
+  check run, and no call reaches HA. LLM calls do not run. No output is
+  set, and no shadow write is stored.
+- The code reads `states` in place of the state cache.
+- `definition` applies as for a pipeline agent: the run uses its limits,
+  scopes and result type.
+- With `code_agents` off, the test ends with the status `error` and the
+  code `code_runtime_missing`, as before.
+
+The response has the fields above. `path` is `code`, `result` is the
+`response` of the result, and `tokens` is 0. `tool_calls` is the count of
+calls of the code. A run that fails or returns a result that is not valid
+gives the fallback with `code_failed` or `invalid_result`. A run that
+cannot start (for example no environment build) ends with the status
+`error` and the code of the one-off runner (`unavailable`,
+`environment_missing`). `code` holds the run:
+
+```json
+{
+  "code": {
+    "status": "ok",
+    "wall_ms": 41.2,
+    "cpu_ms": 30.1,
+    "stdout": "...",
+    "stderr": "...",
+    "output_cut": false,
+    "notes": [],
+    "result": {"outputs": {}, "response": "done", "attention": null, "log": null},
+    "calls": [{"tool": "ha.call_service", "ok": true, "error": null}]
+  }
+}
+```
+
+- `status` is `ok`, `failed` (an exception or a limit), `invalid` (the
+  result is not valid) or `start_failed`.
+- A failed run also has `exception` and `traceback`, or `limit`. An
+  invalid run has `validation_errors`. A run that did not start has
+  `kind`, `error` and `stderr`.
+- `stdout` and `stderr` hold the last 3000 characters of each.
+  `output_cut` is then true.
+
 ### Chat
 
 Each agent has one **chat**: the chat messages from the management UI to
@@ -1454,6 +1515,17 @@ invocations of the agent from all sources, newest first, and a marker at
 the start of each history epoch. Chat messages from an earlier version
 can have other conversation IDs. The timeline shows them as chat messages
 too.
+
+A chat message to a **code agent** (TASK-68, with `code_agents` on) does
+not run an agent turn. It goes to the conversation of the code agent as a
+`chat` wake reason (see "Wake reasons of a code agent"). The invocation
+stays `running` until a conversation turn that holds the message ends. The
+final text of that turn is the `reply`, with the path `code`. A message
+that waits for a turn has the timeline status `pending`, and `code_turn`
+says why. A message that waits when the app stops runs again after the
+restart, and its turn answers it once. With no chat model, the message
+ends at once with the error `code_chat_unavailable`. With `code_agents`
+off, it ends with `code_runtime_missing`, as before.
 
 An approval request of a chat turn has the channel `chat` (see "Approval
 request object"). The app sends no notification for it. The chat shows it
@@ -1532,6 +1604,7 @@ with `type` `epoch` marks the start of a history epoch.
 | `status` | Meaning |
 |---|---|
 | `queued` | The invocation waits in its queue. |
+| `pending` | A chat message of a code agent waits for a conversation turn. `code_turn.reason` says why. |
 | `running` | The invocation runs. |
 | `waiting_approval` | The turn waits for an answer to an approval request of the chat message. |
 | `ok` | The invocation ended with a result. `reply` holds it. |
@@ -1567,6 +1640,11 @@ with `type` `epoch` marks the start of a history epoch.
   `schedule`. It is null for every other invocation. The UI labels the
   row with it, so an old row with the source `review` shows its real
   reason.
+- `code_turn` is set only on a chat message of a code agent that has not
+  ended: `{"state", "reason", "turn_id"}`. `state` is `pending` (the
+  message waits; `reason` says why, for example another turn runs or the
+  daily budget is spent) or `running` (`turn_id` is the conversation turn,
+  see "Code agents").
 - `invocation_id` opens the trace ("Read an invocation trace").
 - The timeline leaves out an invocation of another source that the router
   refused at once (for example `busy`). That invocation never reached the
@@ -1597,6 +1675,12 @@ submits the invocation and returns at once with status 202:
 ```json
 {"invocation_id": "<32 hex>"}
 ```
+
+For a code agent, the response also has `turn`, in the form of
+`code_turn` of the timeline. The app waits at most 2 seconds for it.
+`state` is `running` (a turn started), `pending` (the message waits;
+`reason` says why), `queued` (an earlier message of the chat still runs)
+or `ended`.
 
 The turn runs in the background. The `invocations` change events and
 "Read the timeline" show its progress.

@@ -122,8 +122,29 @@ def _denied(call: ToolCallRecord) -> dict[str, Any] | None:
     return denied
 
 
+# The fields of the outcome of a code test run that the response shows.
+_CODE_FIELDS = (
+    "status",
+    "wall_ms",
+    "cpu_ms",
+    "stdout",
+    "stderr",
+    "output_cut",
+    "exception",
+    "traceback",
+    "limit",
+    "kind",
+    "error",
+    "validation_errors",
+    "notes",
+    "result",
+)
+
+
 def test_json(outcome: TestOutcome) -> dict[str, Any]:
     """The response body of a test invocation."""
+    if outcome.code is not None:
+        return _code_json(outcome)
     result = outcome.result
     calls = () if outcome.record is None else outcome.record.tool_call_records
     usage = None if outcome.turn is None else outcome.turn.usage
@@ -137,6 +158,37 @@ def test_json(outcome: TestOutcome) -> dict[str, Any]:
         "tool_calls": 0 if usage is None else usage.tool_calls,
         "tokens": 0 if usage is None else usage.input_tokens + usage.output_tokens,
         "cost_usd": float(result.cost_usd),
+    }
+    if result.fallback_reason is not None:
+        body["fallback_reason"] = result.fallback_reason
+    if result.error_code is not None:
+        body["error"] = {"code": result.error_code, "message": result.error}
+    return body
+
+
+def _code_json(outcome: TestOutcome) -> dict[str, Any]:
+    """The response body of a test invocation of a code agent (TASK-68).
+
+    ``planned_calls`` and ``denied_calls`` have the form of a pipeline
+    test. ``code`` holds the run: its status, the full result, the output
+    (stdout, stderr, exception, traceback) and the calls of the code.
+    """
+    result = outcome.result
+    run = outcome.code
+    assert run is not None  # noqa: S101 - checked by the caller
+    code = {k: run.outcome[k] for k in _CODE_FIELDS if k in run.outcome}
+    code["calls"] = run.calls
+    body: dict[str, Any] = {
+        "invocation_id": result.invocation_id,
+        "status": result.status,
+        "path": result.path,
+        "result": result.result,
+        "planned_calls": run.planned,
+        "denied_calls": run.denied,
+        "tool_calls": len(run.calls),
+        "tokens": 0,
+        "cost_usd": float(result.cost_usd),
+        "code": code,
     }
     if result.fallback_reason is not None:
         body["fallback_reason"] = result.fallback_reason

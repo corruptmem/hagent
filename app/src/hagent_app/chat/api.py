@@ -76,6 +76,8 @@ class ChatApi:
             page = await self._component.db().run(run)
         except queries.CursorError as err:
             raise ApiError(400, "invalid_query", str(err)) from err
+        if agent.definition.kind == "code":
+            self._code_states(page["entries"])
         return self._json(
             {"agent_id": agent_id, "agent_enabled": agent.enabled, **page}
         )
@@ -90,8 +92,23 @@ class ChatApi:
             raise ApiError(
                 400, "invalid_body", f"text has more than {MAX_TEXT} characters"
             )
-        invocation_id = await self._component.send(request.match_info["agent_id"], text)
-        return self._json({"invocation_id": invocation_id}, status=202)
+        sent = await self._component.send(request.match_info["agent_id"], text)
+        return self._json(sent, status=202)
+
+    def _code_states(self, entries: list[dict[str, Any]]) -> None:
+        """Mark each running chat message of a code agent that waits for
+        its conversation turn as ``pending``, with the reason (TASK-68)."""
+        for entry in entries:
+            if entry.get("source") != queries.CHAT_SOURCE:
+                continue
+            if entry.get("status") != "running":
+                continue
+            found = self._component.pending(entry["invocation_id"])
+            if found is None:
+                continue
+            entry["code_turn"] = found
+            if found.get("state") == "pending":
+                entry["status"] = "pending"
 
     async def review(self, request: web.Request) -> web.Response:
         """POST: a review invocation now (202)."""

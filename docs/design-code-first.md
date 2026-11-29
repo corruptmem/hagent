@@ -1461,6 +1461,20 @@ sandbox refuses.
   GitHub API, and `Coder` runs git through `Shell` in the workspace, where
   the sandbox has no git directory.
 
+### 11.5 Chat and test invocations (TASK-68)
+
+The chat of the management UI reaches a code agent through the router. The
+router hands each chat message to the wake service as a `chat` reason with
+its invocation ID. The invocation waits until a turn that holds the
+message ends. The final text of that turn is its reply. The step store
+keeps the conversation. Only the final text goes into the invocation
+result, as for each other invocation. A turn that fails puts the message
+back. A spent daily budget starts no turn, so the message is not lost. A
+restart runs the waiting invocation again, and the message merges once.
+
+A test invocation of a code agent runs on a one-off worker as a dry run,
+as `code.test_invoke` does. It never reaches the warm worker or HA.
+
 ## 12. Errors, invalid results and rate limits
 
 **Fingerprint.** The app makes a fingerprint for each failure:

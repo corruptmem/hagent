@@ -20,6 +20,7 @@ it. The component also starts a review on request, and a new history epoch
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any
@@ -43,6 +44,10 @@ if TYPE_CHECKING:
     from hagent_app.turns import TurnsComponent
 
 _LOG = logging.getLogger(__name__)
+# How long a chat message of a code agent waits for the state of its turn
+# before the response (TASK-68).
+CODE_WAIT_SECONDS = 2.0
+CODE_POLL_SECONDS = 0.05
 
 # Router error codes of a refused chat message -> HTTP status.
 _REFUSALS = {
@@ -71,6 +76,10 @@ class ChatComponent:
         self._secrets = secrets
         self._ctx: AppContext | None = None
         self._reader: AgentReader | None = None
+        # The state of a chat message of a code agent that waits for its
+        # conversation turn (TASK-68, ``CodeComponent.chat_state``).
+        self.code_state: Callable[[str], dict[str, Any] | None] | None = None
+        self.code_wait_seconds = CODE_WAIT_SECONDS
 
     def routes(self) -> list[web.RouteDef]:
         """The routes for ``HttpServer.add_routes``."""
@@ -118,9 +127,10 @@ class ChatComponent:
 
     # ------------------------------------------------------------ actions
 
-    async def send(self, agent_id: str, text: str) -> str:
-        """Submit one chat message. Return the invocation ID at once."""
-        await self.enabled_agent(agent_id)
+    async def send(self, agent_id: str, text: str) -> dict[str, Any]:
+        """Submit one chat message. Return the invocation ID at once, and
+        for a code agent the state of its turn (``turn``)."""
+        agent = await self.enabled_agent(agent_id)
         request = InvocationRequest(
             agent_id,
             queries.CHAT_SOURCE,
@@ -130,7 +140,37 @@ class ChatComponent:
         )
         handle = await self._submit(lambda: self._router.submit(request))
         await self._raise_refusal(handle)
-        return str(handle.invocation_id)
+        body: dict[str, Any] = {"invocation_id": str(handle.invocation_id)}
+        if agent.definition.kind == "code":
+            body["turn"] = await self._code_turn(handle)
+        return body
+
+    async def _code_turn(self, handle: Any) -> dict[str, Any]:
+        """The state of the turn of a chat message of a code agent: the
+        router hands the message to the conversation in a moment. Until
+        then the message is ``queued`` (an earlier message of the chat
+        runs)."""
+        ident = str(handle.invocation_id)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.code_wait_seconds
+        while True:
+            found = None if self.code_state is None else self.code_state(ident)
+            if found is not None:
+                return found
+            if handle.done():
+                await self._raise_refusal(handle)
+                return {"state": "ended", "reason": None, "turn_id": None}
+            if loop.time() >= deadline:
+                return {
+                    "state": "queued",
+                    "reason": "an earlier message of the chat runs",
+                    "turn_id": None,
+                }
+            await asyncio.sleep(CODE_POLL_SECONDS)
+
+    def pending(self, invocation_id: str) -> dict[str, Any] | None:
+        """The turn state of a chat message of a code agent, or ``None``."""
+        return None if self.code_state is None else self.code_state(invocation_id)
 
     async def review(self, agent_id: str) -> str:
         """Submit a review invocation now. Return the invocation ID.

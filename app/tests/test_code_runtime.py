@@ -1134,14 +1134,25 @@ async def test_with_code_agents_off_nothing_changes(rig: Rig) -> None:
     rig.flag[0] = False
     agent = await rig.add_agent()
     router = RouterComponent(turns=None)  # type: ignore[arg-type]
-    router.code = rig.runtime
+    router.code = rig.runtime  # type: ignore[assignment]  # no chat or test here
     await router.start(_router_ctx(rig))
     try:
         result = await router.invoke(InvocationRequest(agent.id, "event"))
+        # A chat message and a test invocation behave as before TASK-68.
+        chat = await router.invoke(
+            InvocationRequest(agent.id, "chat", text="hi", conversation_id="chat")
+        )
+        dry = await router.test(agent.id, text="x")
     finally:
         await router.stop()
     assert result.status == "error"
     assert result.error_code == "code_runtime_missing"
+    assert (chat.status, chat.error_code, chat.path) == (
+        "error",
+        "code_runtime_missing",
+        None,
+    )
+    assert (dry.result.error_code, dry.code) == ("code_runtime_missing", None)
     assert rig.runtime.live_workers() == {}
     assert not (rig.repos.paths(agent.id).base / RUN_DIR).exists()
     count = await rig.db.run(
@@ -1164,7 +1175,7 @@ def handle(inv):
 """),
     )
     router = RouterComponent(turns=None)  # type: ignore[arg-type]
-    router.code = rig.runtime
+    router.code = rig.runtime  # type: ignore[assignment]  # no chat or test here
     await router.start(_router_ctx(rig))
     try:
         ok = await router.invoke(InvocationRequest(agent.id, "invoke", text="x"))
@@ -1187,17 +1198,9 @@ def handle(inv):
         assert "ValueError: bad input" in (failed.error or "")
         row = await rig.db.run(lambda c: router_store.get(c, ok.invocation_id))
         assert row is not None and row["path"] == "code"
-        for source in ("chat", "review", "test"):
-            refused = await router.invoke(
-                InvocationRequest(
-                    agent.id,
-                    source,
-                    conversation_id="c1" if source == "chat" else None,
-                )
-            )
-            assert refused.error_code == "code_source_unsupported", source
-        dry = await router.test(agent.id, text="x")
-        assert dry.result.error_code == "code_source_unsupported"
+        # Chat and test invocations run since TASK-68 (test_code_chat.py).
+        refused = await router.invoke(InvocationRequest(agent.id, "review"))
+        assert refused.error_code == "code_source_unsupported"
     finally:
         await router.stop()
 

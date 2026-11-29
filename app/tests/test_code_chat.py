@@ -1,0 +1,569 @@
+"""Tests of the chat and test invocations of code agents (TASK-68).
+
+The tests prove the acceptance criteria:
+
+- AC1: a chat message to a code agent starts a conversation turn with the
+  chat wake reason, under the turn limits, and the reply of the turn shows
+  in the chat timeline. A message that a limit holds stays pending, and
+  the timeline says why. A restart does not lose it.
+- AC2: a test invocation of a code agent runs its code on a one-off worker
+  as a dry run and returns the result, the would-be writes and the output.
+- AC3: with ``code_agents`` off, both behave as before
+  (``test_code_runtime.py``, ``test_with_code_agents_off_nothing_changes``).
+
+They also cover the safety rules of ``AGENTS.md``: a test invocation never
+writes to HA and never reaches the warm worker, an out-of-scope call of a
+test is refused, and a chat turn keeps the scope and shadow checks.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import pytest
+from hagent_app.agents.models import Agent
+from hagent_app.app import AppContext
+from hagent_app.chat import queries
+from hagent_app.chat.api import ChatApi
+from hagent_app.code import wake_store
+from hagent_app.code.conversation import model_tool_name, run_id
+from hagent_app.code.oneoff import OneOffRunner
+from hagent_app.code.test_invocation import CodeTestRun, run_test
+from hagent_app.code.waker import (
+    MAX_REQUEUES,
+    ChatRefusedError,
+    ChatReply,
+    TurnOutcome,
+    WakeParts,
+    Waker,
+)
+from hagent_app.config import Config
+from hagent_app.router import store as router_store
+from hagent_app.router.api import test_json as body_of
+from hagent_app.router.component import RouterComponent
+from hagent_app.router.models import InvocationRequest
+from hagent_app.storage import Database
+from hagent_app.tools.base import StateView
+from hagent_app.tools.executor import ToolExecutor
+from helpers.wait import wait_until
+from pydantic_ai.messages import ModelRequest, UserPromptPart
+from test_code_calls import TURN_ON
+from test_code_conversation import (
+    CONTROL_KITCHEN,
+    Rig,
+    _call_then_done,
+    rig,
+)
+from test_code_shadow import NO_EFFECTS, _effects, _rows
+from test_code_turn_tools import HANDLER, Real, _code_agent, real
+from test_code_wakes import Env, _make_env
+
+__all__ = ["real", "rig"]
+
+
+@pytest.fixture
+async def wenv(tmp_path: Path) -> AsyncIterator[Env]:
+    db = await Database.open(tmp_path / "hagent.db")
+    built = _make_env(db, tmp_path)
+    await built.waker.load()
+    yield built
+    await built.waker.close()
+    await db.close()
+
+
+async def _ticket(env: Env, agent: Agent, ident: str, text: str = "hi") -> Any:
+    return await env.waker.send_chat(agent.id, ident, text)
+
+
+# ------------------------------------------------------------ the waker
+
+
+async def test_a_chat_message_starts_a_turn_and_its_ticket_gets_the_reply(
+    wenv: Env,
+) -> None:
+    """AC1: the message is the chat reason of a turn, and the final text of
+    the turn ends its ticket."""
+    agent = await wenv.agent()
+    wenv.starter.outcome = TurnOutcome(reply="the reply")
+    future = await _ticket(wenv, agent, "inv-1", "what do you do?")
+    reply = await asyncio.wait_for(future, 5)
+    assert reply == ChatReply(True, text="the reply", turn_id=1)
+    [(_, wake, _)] = wenv.starter.turns
+    assert wake.kinds() == ["chat"]
+    [message] = wake.chat
+    assert (message["invocation_id"], message["text"]) == ("inv-1", "what do you do?")
+    assert wenv.waker.chat_state("inv-1") is None
+
+
+async def test_a_chat_message_waits_while_another_turn_runs(wenv: Env) -> None:
+    """A chat message that arrives during a turn waits, with the reason,
+    and the next turn answers it."""
+    agent = await wenv.agent()
+    wenv.starter.gate = asyncio.Event()
+    await wenv.waker.request_decision(agent.id, {"request_id": "r1"})
+    await wenv.waker.tick()
+    await wait_until(lambda: bool(wenv.starter.turns))
+    future = await _ticket(wenv, agent, "inv-1")
+    state = wenv.waker.chat_state("inv-1")
+    assert state is not None and state["state"] == "pending"
+    assert "another turn" in (state["reason"] or "")
+    wenv.starter.gate.set()
+    reply = await asyncio.wait_for(future, 5)
+    assert reply.ok and reply.turn_id == 2
+    assert [t[1].kinds() for t in wenv.starter.turns] == [
+        ["request_decision"],
+        ["chat"],
+    ]
+
+
+async def test_a_spent_budget_keeps_the_chat_message_pending(tmp_path: Path) -> None:
+    """A spent daily budget starts no turn: the message stays in the wake
+    over many ticks, and the first tick with budget answers it."""
+    db = await Database.open(tmp_path / "hagent.db")
+    env = _make_env(db, tmp_path)
+    left = [Decimal(0)]
+
+    async def budget_left(_agent_id: str) -> Decimal | None:
+        return left[0]
+
+    env.waker.parts.budget_left = budget_left
+    await env.waker.load()
+    try:
+        agent = await env.agent()
+        future = await _ticket(env, agent, "inv-1")
+        for _ in range(MAX_REQUEUES + 3):
+            env.clock.advance(seconds=30)
+            await env.turn()
+        assert env.starter.turns == []
+        assert not future.done()
+        state = env.waker.chat_state("inv-1")
+        assert state is not None and "budget" in (state["reason"] or "")
+        assert [m["invocation_id"] for m in (await env.pending(agent)).chat] == [
+            "inv-1"
+        ]
+        left[0] = Decimal("0.2")
+        await env.turn()
+        assert (await asyncio.wait_for(future, 5)).ok
+    finally:
+        await env.waker.close()
+        await db.close()
+
+
+async def test_a_failed_turn_reopens_the_ticket_until_the_app_drops_it(
+    wenv: Env,
+) -> None:
+    """A failed turn puts the message back and the ticket waits again. After
+    MAX_REQUEUES failed retries the ticket ends with the error."""
+    agent = await wenv.agent()
+    wenv.starter.outcome = TurnOutcome(ok=False, error="provider down")
+    future = await _ticket(wenv, agent, "inv-1")
+    await wenv.waker.idle()
+    state = wenv.waker.chat_state("inv-1")
+    assert state is not None and state["state"] == "pending"
+    assert "provider down" in (state["reason"] or "")
+    for _ in range(MAX_REQUEUES):
+        wenv.clock.advance(seconds=30)
+        await wenv.turn()
+    reply = await asyncio.wait_for(future, 5)
+    assert not reply.ok
+    assert "dropped" in (reply.error or "")
+
+
+async def test_a_second_send_of_the_same_message_merges_once(wenv: Env) -> None:
+    """After a restart the router sends the same message again: it merges
+    once, and the new ticket gets the reply."""
+    agent = await wenv.agent()
+    wenv.waker.starter = None
+
+    def put(conn: Any) -> None:
+        row = wake_store.load(conn, agent.id)
+        row.wake.add_chat({"invocation_id": "inv-1", "text": "hi"})
+        wake_store.save(conn, agent.id, row, "2026-11-01T08:00:00+00:00")
+
+    await wenv.db.run(put)
+    wenv.waker.starter = wenv.starter
+    future = await _ticket(wenv, agent, "inv-1")
+    assert (await asyncio.wait_for(future, 5)).ok
+    [(_, wake, _)] = wenv.starter.turns
+    assert [m["invocation_id"] for m in wake.chat] == ["inv-1"]
+
+
+async def test_a_chat_without_a_runner_is_refused_at_once(wenv: Env) -> None:
+    """With no conversation runner, the caller does not wait for ever."""
+    agent = await wenv.agent()
+    wenv.waker.starter = None
+    with pytest.raises(ChatRefusedError) as err:
+        await _ticket(wenv, agent, "inv-1")
+    assert err.value.code == "code_chat_unavailable"
+    wenv.waker.starter = wenv.starter
+    wenv.flag[0] = False
+    with pytest.raises(ChatRefusedError) as err:
+        await _ticket(wenv, agent, "inv-1")
+    assert err.value.code == "code_runtime_missing"
+
+
+# ------------------------------------------------------------ the router
+
+
+@dataclass
+class ChatCode:
+    """The code runtime as the router sees it, with the chat of a waker.
+    The warm worker and the test path must not run here."""
+
+    waker: Waker
+    invoked: list[str] = field(default_factory=list)
+
+    def enabled(self) -> bool:
+        return self.waker.enabled()
+
+    async def invoke(self, agent: Agent, invocation_id: str, request: Any) -> Any:
+        self.invoked.append(invocation_id)
+        msg = "the warm worker must not run"
+        raise AssertionError(msg)
+
+    async def chat(self, agent: Agent, invocation_id: str, request: Any) -> ChatReply:
+        future = await self.waker.send_chat(agent.id, invocation_id, request.text)
+        try:
+            return await future
+        finally:
+            self.waker.forget_chat(invocation_id)
+
+    async def test(
+        self,
+        agent: Agent,
+        invocation_id: str,
+        request: Any,
+        states: StateView | None = None,
+    ) -> CodeTestRun:
+        msg = "no test here"
+        raise AssertionError(msg)
+
+
+def _ctx(db: Database, base: Path) -> AppContext:
+    config = Config(ha_url="http://127.0.0.1:1", ha_token="t", data_dir=base)  # noqa: S106
+    return AppContext(config, db, None, None, "test")  # type: ignore[arg-type]
+
+
+def _chat_request(agent: Agent, text: str) -> InvocationRequest:
+    return InvocationRequest(
+        agent.id,
+        queries.CHAT_SOURCE,
+        text=text,
+        conversation_id=queries.CHAT_CONVERSATION,
+        caller={"chat": True},
+    )
+
+
+async def test_the_reply_of_the_turn_shows_in_the_chat_timeline(wenv: Env) -> None:
+    """AC1 end to end: the router hands the chat message to the
+    conversation, and the timeline shows the message, then the reply."""
+    agent = await wenv.agent()
+    wenv.starter.gate = asyncio.Event()
+    wenv.starter.outcome = TurnOutcome(reply="**hello** from the code agent")
+    code = ChatCode(wenv.waker)
+    router = RouterComponent(turns=None)  # type: ignore[arg-type]
+    router.code = code
+    await router.start(_ctx(wenv.db, wenv.base))
+    try:
+        handle = await router.submit(_chat_request(agent, "hello"))
+        await wait_until(lambda: bool(wenv.starter.turns))
+        # The timeline follows the turn: running now, the reply at the end.
+        page = await wenv.db.run(lambda c: queries.timeline(c, agent.id, None, 10))
+        [entry] = page["entries"]
+        assert (entry["status"], entry["reply"]) == ("running", None)
+        state = wenv.waker.chat_state(handle.invocation_id)
+        assert state is not None and state["state"] == "running"
+        wenv.starter.gate.set()
+        result = await asyncio.wait_for(handle.result(), 5)
+    finally:
+        await router.stop()
+    assert (result.status, result.path) == ("ok", "code")
+    assert result.result == "**hello** from the code agent"
+    page = await wenv.db.run(lambda c: queries.timeline(c, agent.id, None, 10))
+    [entry] = page["entries"]
+    assert entry["status"] == "ok"
+    assert entry["text"] == "hello"
+    assert entry["reply"] == "**hello** from the code agent"
+    assert code.invoked == []
+    [(_, wake, _)] = wenv.starter.turns
+    assert wake.chat[0]["invocation_id"] == handle.invocation_id
+
+
+async def test_the_timeline_marks_a_waiting_chat_message_as_pending() -> None:
+    """The chat API adds the turn state of a code agent message: a message
+    that waits shows ``pending`` with its reason."""
+
+    @dataclass
+    class Component:
+        states: dict[str, dict[str, Any]]
+
+        def pending(self, ident: str) -> dict[str, Any] | None:
+            return self.states.get(ident)
+
+    held = {"state": "pending", "reason": "budget", "turn_id": None}
+    running = {"state": "running", "reason": None, "turn_id": 3}
+    api = ChatApi(Component({"a": held, "b": running}))  # type: ignore[arg-type]
+    entries: list[dict[str, Any]] = [
+        {"invocation_id": "a", "source": "chat", "status": "running"},
+        {"invocation_id": "b", "source": "chat", "status": "running"},
+        {"invocation_id": "c", "source": "chat", "status": "ok"},
+    ]
+    api._code_states(entries)
+    assert [e["status"] for e in entries] == ["pending", "running", "ok"]
+    assert entries[0]["code_turn"] == held
+    assert entries[1]["code_turn"] == running
+    assert "code_turn" not in entries[2]
+
+
+async def test_a_restart_keeps_a_waiting_chat_message(wenv: Env) -> None:
+    """A chat message of a code agent that waited when the app stopped runs
+    again after the restart. The turn answers it once, and its row gets
+    the reply."""
+    agent = await wenv.agent()
+    request = _chat_request(agent, "hello")
+    ident = "a" * 32
+
+    def leave(conn: Any) -> None:
+        router_store.insert(conn, ident, request, status="queued")
+        router_store.mark_running(conn, ident, agent.version)
+        row = wake_store.load(conn, agent.id)
+        row.wake.add_chat({"invocation_id": ident, "text": "hello"})
+        wake_store.save(conn, agent.id, row, "2026-11-01T08:00:00+00:00")
+
+    await wenv.db.run(leave)
+    wenv.starter.outcome = TurnOutcome(reply="after the restart")
+    router = RouterComponent(turns=None)  # type: ignore[arg-type]
+    router.code = ChatCode(wenv.waker)
+    await router.start(_ctx(wenv.db, wenv.base))
+    try:
+
+        async def ended() -> bool:
+            row = await wenv.db.run(lambda c: router_store.get(c, ident))
+            return row is not None and row["status"] == "ok"
+
+        for _ in range(500):
+            if await ended():
+                break
+            await asyncio.sleep(0.01)
+    finally:
+        await router.stop()
+    row = await wenv.db.run(lambda c: router_store.get(c, ident))
+    assert row is not None
+    assert row["status"] == "ok", dict(row)
+    assert row["result"] == "after the restart", row
+    [(_, wake, _)] = wenv.starter.turns
+    assert [m["invocation_id"] for m in wake.chat] == [ident]
+
+
+# ------------------------------------------------------------ a chat turn
+
+
+async def test_a_chat_turn_keeps_the_scope_check(rig: Rig) -> None:
+    """Safety: the operator asks for a call outside the scope. The model
+    calls it; HA sees nothing, and the reply reaches the ticket."""
+    agent = await rig.agent(tools__ha=CONTROL_KITCHEN)
+    rig.script.reply = _call_then_done(
+        model_tool_name("ha.call_service"),
+        {
+            "domain": "light",
+            "service": "turn_on",
+            "target": {"entity_id": "light.hall"},
+        },
+    )
+    waker = Waker(WakeParts(db=rig.h.db, enabled=lambda: True))
+    waker.starter = rig.runner
+    rig.h.reset()
+    try:
+        future = await waker.send_chat(agent.id, "inv-1", "turn on the hall light")
+        reply = await asyncio.wait_for(future, 30)
+    finally:
+        await waker.close()
+    assert reply.ok, reply
+    assert reply.text == "done"
+    assert rig.h.ha.commands_of("call_service") == []
+    entries = await rig.h.audit.entries(agent.id)
+    assert entries[0].decision == "denied"
+    assert entries[0].invocation_id == run_id(agent.id, 1)
+    # The message is the operator's message in the prompt, not a data frame.
+    messages, _info = rig.script.requests[0]
+    prompt = "\n".join(
+        str(p.content)
+        for m in messages
+        if isinstance(m, ModelRequest)
+        for p in m.parts
+        if isinstance(p, UserPromptPart)
+    )
+    assert "### chat: a message of the operator in the chat" in prompt
+    assert "turn on the hall light" in prompt
+    head, _, _ = prompt.partition("turn on the hall light")
+    assert head.rfind("<hagent_data") <= head.rfind("### chat")
+
+
+async def test_a_chat_turn_of_a_shadow_agent_records_the_write(rig: Rig) -> None:
+    """Safety: in shadow mode, a write that the operator asks for in the
+    chat is recorded and never reaches HA."""
+    agent = await rig.agent(tools__ha=CONTROL_KITCHEN, mode="shadow")
+    rig.script.reply = _call_then_done(model_tool_name("ha.call_service"), TURN_ON)
+    waker = Waker(WakeParts(db=rig.h.db, enabled=lambda: True))
+    waker.starter = rig.runner
+    rig.h.reset()
+    try:
+        future = await waker.send_chat(agent.id, "inv-1", "turn on the kitchen")
+        reply = await asyncio.wait_for(future, 30)
+    finally:
+        await waker.close()
+    assert reply.ok, reply
+    assert _effects(rig.h) == NO_EFFECTS
+    assert await _rows(rig.h, agent)
+
+
+# ------------------------------------------------------------ a test run
+
+
+@dataclass
+class TestCode:
+    """The code runtime as the router sees it, with the one-off runner of
+    the real sandbox. The warm worker must not run."""
+
+    __test__ = False
+
+    runner: OneOffRunner
+    executor: ToolExecutor
+    invoked: list[str] = field(default_factory=list)
+
+    def enabled(self) -> bool:
+        return True
+
+    async def invoke(self, agent: Agent, invocation_id: str, request: Any) -> Any:
+        self.invoked.append(invocation_id)
+        msg = "the warm worker must not run"
+        raise AssertionError(msg)
+
+    async def chat(self, agent: Agent, invocation_id: str, request: Any) -> Any:
+        msg = "no chat here"
+        raise AssertionError(msg)
+
+    async def test(
+        self,
+        agent: Agent,
+        invocation_id: str,
+        request: InvocationRequest,
+        states: StateView | None = None,
+    ) -> CodeTestRun:
+        from datetime import UTC  # noqa: PLC0415
+
+        return await run_test(
+            self.runner,
+            self.executor,
+            agent,
+            invocation_id,
+            request,
+            states=states,
+            time_zone=UTC,
+        )
+
+
+async def _test(real: Real, agent: Agent, **options: Any) -> tuple[Any, TestCode]:
+    code = TestCode(real.runner, real.h.executor)
+    router = RouterComponent(turns=None)  # type: ignore[arg-type]
+    router.code = code
+    config = Config(ha_url="http://127.0.0.1:1", ha_token="t", data_dir=real.rig.base)  # noqa: S106
+    await router.start(AppContext(config, real.h.db, None, real.h.states, "test"))  # type: ignore[arg-type]
+    try:
+        outcome = await router.test(agent.id, **options)
+    finally:
+        await router.stop()
+    return outcome, code
+
+
+async def test_a_test_invocation_runs_as_a_dry_run_on_a_one_off_worker(
+    real: Real,
+) -> None:
+    """AC2 and safety: the code runs once in test mode on a one-off worker.
+    The would-be write is a planned call, nothing reaches HA, the warm
+    worker never runs and no shadow write is stored."""
+    agent = await _code_agent(real, tools__ha=CONTROL_KITCHEN)
+    real.turn.write(agent, "src/agent/__init__.py", HANDLER)
+    real.h.reset()
+    outcome, code = await _test(real, agent, text="hello")
+    body = body_of(outcome)
+    assert (body["status"], body["path"], body["result"]) == ("ok", "code", "done")
+    [planned] = body["planned_calls"]
+    assert (planned["domain"], planned["service"]) == ("light", "turn_on")
+    assert planned["target"] == {"entity_id": ["light.kitchen"]}
+    assert planned["needs_approval"] is False
+    assert body["denied_calls"] == []
+    assert body["code"]["status"] == "ok"
+    assert "mode test call" in body["code"]["stdout"]
+    assert body["code"]["result"]["log"] == {"text": "hello"}
+    assert body["tool_calls"] == 1
+    assert real.h.ha.commands_of("call_service") == []
+    assert _effects(real.h) == NO_EFFECTS
+    assert code.invoked == []
+    assert real.rig.runtime.worker(agent.id) is None
+    assert await _rows(real.h, agent) == []
+
+
+OUT_OF_SCOPE = """\
+from hagent import ha
+
+
+def handle(invocation):
+    ha.call_service(domain="light", service="turn_on",
+                    target={"entity_id": "light.hall"})
+    return {"response": "never"}
+"""
+
+
+async def test_an_out_of_scope_call_of_a_test_never_reaches_ha(real: Real) -> None:
+    """Safety: the scope check refuses the call of the test. The code gets
+    the error, so the run fails, and the response lists the denied call."""
+    agent = await _code_agent(real, tools__ha=CONTROL_KITCHEN)
+    real.turn.write(agent, "src/agent/__init__.py", OUT_OF_SCOPE)
+    real.h.reset()
+    outcome, code = await _test(real, agent)
+    body = body_of(outcome)
+    assert body["planned_calls"] == []
+    [denied] = body["denied_calls"]
+    assert denied["tool"] == "ha.call_service"
+    assert denied["code"] not in {None, "unavailable"}
+    assert body["code"]["status"] == "failed"
+    assert body["code"]["traceback"]
+    assert body["fallback_reason"] == "code_failed"
+    assert real.h.ha.commands_of("call_service") == []
+    assert code.invoked == []
+    entries = await real.h.audit.entries(agent.id)
+    assert entries[0].decision == "denied"
+
+
+READ_STATE = """\
+from hagent import ha
+
+
+def handle(invocation):
+    state = ha.get_state(entity_id="light.kitchen")
+    return {"response": str(state)}
+"""
+
+
+async def test_a_test_invocation_reads_the_sample_states(real: Real) -> None:
+    """The sample states of the request replace the state cache."""
+    agent = await _code_agent(
+        real,
+        tools__ha={"level": "read", "scope": {"areas": ["kitchen"]}},
+    )
+    real.turn.write(agent, "src/agent/__init__.py", READ_STATE)
+    outcome, _code = await _test(
+        real,
+        agent,
+        states={"light.kitchen": {"state": "SAMPLE_21", "attributes": {}}},
+    )
+    body = body_of(outcome)
+    assert body["status"] == "ok", json.dumps(body, default=str)
+    assert "SAMPLE_21" in json.dumps(body["result"])

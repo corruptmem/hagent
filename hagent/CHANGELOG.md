@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Code agents: the chat of the management UI talks to the conversation of
+  a code agent. Each message is a `chat` wake reason; the final text of
+  the turn is the reply in the chat. A message that waits for a turn shows
+  as pending with the reason. A spent daily budget holds the message, and
+  a restart keeps it.
+- Code agents: the test panel runs the code once on a one-off worker as a
+  dry run. It shows the result, the planned and denied calls, and the
+  output and traceback of the code.
+
 ## 0.5.1
 
 - Code agent workers start on kernels without CONFIG_PROC_CHILDREN, such

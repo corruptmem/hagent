@@ -28,6 +28,11 @@ invocation of a code agent as before (``code_runtime_missing``). With it on:
   when the app gives the component its model factory (``models``). With
   the flag off, each timer does nothing, so no turn runs and the runner
   opens no step store.
+- A chat message of a code agent (TASK-68) goes to the wake service as a
+  chat ticket (``chat``): the router invocation waits until a turn answers
+  it. A test invocation (``test``) runs on a one-off worker as a dry run
+  (``code/test_invocation.py``), never on the warm worker. The one-off
+  runner does not need the chat models.
 """
 
 from __future__ import annotations
@@ -52,6 +57,8 @@ from hagent_app.code.waker import (
     DIRTY_CHECK_SECONDS,
     SCHEDULE_CHECK_SECONDS,
     TICK_SECONDS,
+    ChatRefusedError,
+    ChatReply,
     WakeParts,
     Waker,
 )
@@ -67,12 +74,15 @@ if TYPE_CHECKING:
     from hagent_app.agents.models import Agent
     from hagent_app.app import AppContext
     from hagent_app.code.declarations import Scheduler
+    from hagent_app.code.oneoff import OneOffRunner
+    from hagent_app.code.test_invocation import CodeTestRun
     from hagent_app.envs.component import EnvsComponent
     from hagent_app.http.events import ChangeEvent, ChangeEvents
     from hagent_app.outputs.component import OutputsComponent
     from hagent_app.repos.component import ReposComponent
     from hagent_app.router.models import InvocationRequest
     from hagent_app.sandbox.component import SandboxHandle
+    from hagent_app.tools.base import StateView
     from hagent_app.tools.component import ToolsComponent
     from hagent_app.tools.executor import ToolExecutor
     from hagent_app.turns.summaries import ModelFactory
@@ -139,6 +149,10 @@ class CodeComponent:
         # cost of an agent today in USD. Without models, no runner binds.
         self.models: ModelFactory | None = None
         self.cost: Callable[[str], Awaitable[Decimal | None]] | None = None
+        # The rest of the daily budget of an agent in USD (TASK-68): no turn
+        # starts while it is spent.
+        self.budget_left: Callable[[str], Awaitable[Decimal | None]] | None = None
+        self._oneoff_runner: OneOffRunner | None = None
 
     def routes(self) -> list[web.RouteDef]:
         """The management routes of code agents (``code/api.py``)."""
@@ -176,6 +190,65 @@ class CodeComponent:
             msg = "the code runtime is not running"
             raise RuntimeError(msg)
         return await self._runtime.invoke(agent, invocation_id, request)
+
+    async def chat(
+        self, agent: Agent, invocation_id: str, request: InvocationRequest
+    ) -> ChatReply:
+        """Send one chat message to the conversation of a code agent and
+        wait until a turn answers it (``Waker.send_chat``). Raise
+        ``ChatRefusedError`` when no turn can answer it now."""
+        waker = self._waker
+        if waker is None or not self.enabled():
+            raise ChatRefusedError(
+                "code_runtime_missing", "the code runtime is not running"
+            )
+        future = await waker.send_chat(agent.id, invocation_id, request.text or "")
+        try:
+            return await future
+        finally:
+            waker.forget_chat(invocation_id)
+
+    def chat_state(self, invocation_id: str) -> dict[str, Any] | None:
+        """The state of a chat message that waits for a turn, or ``None``."""
+        waker = self._waker
+        return None if waker is None else waker.chat_state(invocation_id)
+
+    async def test(
+        self,
+        agent: Agent,
+        invocation_id: str,
+        request: InvocationRequest,
+        states: StateView | None = None,
+    ) -> CodeTestRun:
+        """Run a test invocation on a one-off worker as a dry run. Raise
+        ``OneOffError`` when the run cannot start."""
+        from hagent_app.code.oneoff import OneOffError  # noqa: PLC0415
+        from hagent_app.code.test_invocation import run_test  # noqa: PLC0415
+
+        runner = self._oneoff_runner
+        if runner is None or not self.enabled():
+            raise OneOffError("unavailable", "the code runtime is not running")
+        executor = self._executor()
+        if executor is None:
+            raise OneOffError("unavailable", "the tools do not run yet")
+        return await run_test(
+            runner,
+            executor,
+            agent,
+            invocation_id,
+            request,
+            states=states,
+            time_zone=self._time_zone,
+        )
+
+    def _executor(self) -> ToolExecutor | None:
+        tools = self._tools
+        if tools is None:
+            return None
+        try:
+            return tools.executor()
+        except ToolsUnavailableError:
+            return None
 
     # ------------------------------------------------------------ lifecycle
 
@@ -271,6 +344,7 @@ class CodeComponent:
         self._waker = await self._make_waker(ctx)
         runtime = CodeRuntime(self._parts(ctx))
         self._runtime = runtime
+        self._oneoff_runner = self._oneoff(ctx)()
         service = self._envs.service if self._envs is not None else None
         if service is not None:
             service.builder.in_use = runtime.builds_in_use
@@ -302,6 +376,7 @@ class CodeComponent:
                 wake_cron=wake_cron,
                 time_zone=lambda: self._time_zone,
                 events=self._events,
+                budget_left=self.budget_left,
             )
         )
         await waker.load()
@@ -340,7 +415,7 @@ class CodeComponent:
                 runtime=lambda: self._runtime,
                 cost=self.cost,
                 files=self._file_tools(ctx),
-                oneoff=self._oneoff(ctx),
+                oneoff=lambda: self._oneoff_runner,
             )
         )
 
@@ -432,6 +507,7 @@ class CodeComponent:
             await self._runtime.close()
         self._runtime = None
         self._waker = None
+        self._oneoff_runner = None
         self._ctx = None
 
     async def idle(self) -> None:
