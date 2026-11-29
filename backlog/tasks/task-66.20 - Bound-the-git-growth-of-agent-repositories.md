@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-29 20:09'
-updated_date: '2026-11-29 23:09'
+updated_date: '2026-11-29 23:20'
 labels:
   - code-first
 dependencies: []
@@ -54,4 +54,14 @@ Built in 3b398f9.
 - mise run check passes. The integration venv had a half-installed pytest-xdist and homeassistant; uv sync --reinstall fixed it. That was a local environment fault.
 
 Follow-up commit: the size warning logs only in the pass at the quiet hour (once a day, not each hourly tick). Before the first repack, all commits of main count against the 100-commit trigger. The footer warning shows the limit in MiB. The timer ticks one hour after each pass, so on some days no tick lands in hour 03; the next day or the commit trigger covers it (documented in design-code-first 5.3).
+
+Review fix round (commit 386575c), from review66.20 findings:
+- S1: the git size warning (help.ts codeGitWarning) now says that the history keeps each old file, that a removal stops only new growth, and that only a change of the history outside the app makes the git directory smaller. The other choice is a higher limit.
+- S2: the Code tab footer shows the error text of a failed repack (last repack failed <time>: <error>). Design 5.3 states what the operator does when each repack fails at the 120 s limit: stop the app, run the same repack by hand with no limit, start the app. api.md and the CHANGELOG mention the error text.
+- N1: test_stopped_repack_loses_no_object runs real repacks with limits of 0.02 to 0.2 s, checks fsck and the object set after each stop, then a full repack (one pack, no loose objects, no temporary files).
+- N4: the repack runs with -c pack.deltaCacheSize=32m (REPACK_CONFIG, through the new config option of Git.argv and Git._exec). The argv test checks it.
+- N8: design-code-first 5.3 has no semicolon in the tick sentence, and the long reflow lines are wrapped.
+Checks: pytest test_code_repack, test_code_repos, test_settings, test_settings_reset (83 passed, 1 skipped: needs root); ruff check, ruff format --check, mypy (403 files); npm run check (415 tests).
+
+Design 5.3 names the footer text of a timeout, says that the manual repack needs a shell on the data folder, and that the operator runs git as the owner of the git directory, not as root.
 <!-- SECTION:NOTES:END -->
