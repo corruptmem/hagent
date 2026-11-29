@@ -117,7 +117,8 @@ class ModelCallError(Exception):
 
     ``code`` is stable: ``model_not_allowed``, ``tool_off``, ``limit``,
     ``budget``, ``guardrail`` (task-51.4), ``provider_error``,
-    ``invalid_output``, ``timeout`` or ``unavailable``.
+    ``invalid_output``, ``invalid_schema``, ``check_too_large``, ``timeout``
+    or ``unavailable``.
     """
 
     def __init__(self, code: str, message: str, written: tuple[str, ...] = ()) -> None:
@@ -286,6 +287,9 @@ class ModelAccess:
         ``record`` records a turn row (a live run that is not a dry run).
         """
         self.check_chat_model(agent, action.model)
+        # A result schema that the app refuses fails the call before the
+        # turn row starts: the app never accepts an answer with no check.
+        validator = _result_validator(agent)
         factory = self._factory()
         specs = handler_tools(executor, agent, action)
         instructions = await self._instructions(agent, action)
@@ -314,7 +318,6 @@ class ModelAccess:
             ],
             retries={"tools": 1, "output": 1},
         )
-        validator = _result_validator(agent)
         if validator is not None:
             check = validator
 
@@ -326,8 +329,10 @@ class ModelAccess:
                     try:
                         errors = schema_errors(check, output.result, limit=1)
                     except SchemaRefusedError as err:
-                        msg = f"The result schema cannot be applied: {err}"
-                        raise ModelRetry(msg) from err
+                        # Fail closed: a retry cannot make the check work.
+                        raise ModelCallError(
+                            err.code, f"the result schema cannot be applied: {err}"
+                        ) from err
                     if errors:
                         msg = (
                             "The result does not match the result schema: "
@@ -549,13 +554,15 @@ def handler_tools(
 
 
 def _result_validator(agent: Agent) -> Validator | None:
+    """The safe validator of the result schema. Raise ``ModelCallError``."""
     result = agent.definition.result
     if result.type != "structured" or result.schema_ is None:
         return None
     try:
         return safe_validator(dict(result.schema_))
-    except SchemaRefusedError:
-        return None
+    except SchemaRefusedError as err:
+        msg = f"the app refuses the result schema of the agent: {err}"
+        raise ModelCallError(err.code, msg) from err
 
 
 def _call_error(  # noqa: PLR0911 - one mapping

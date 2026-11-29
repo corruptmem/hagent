@@ -42,6 +42,7 @@ from hagent_app.agents.models import (
     VersionNotFoundError,
 )
 from hagent_app.agents.pipeline import EMPTY_PIPELINE, PipelineConfig
+from hagent_app.json_schema import SchemaRefusedError, safe_validator
 from hagent_app.storage import transaction
 
 _AGENT_SELECT = """
@@ -467,6 +468,26 @@ def _insert_version(  # noqa: PLR0913, PLR0917 - one argument per column
     )
 
 
+def _check_result_schema(definition: AgentDefinition) -> None:
+    """Refuse a result schema that the safe validator refuses (``json_schema.py``).
+
+    The check runs at save time only, not when the app loads a stored
+    definition: a stored schema that a later rule refuses still loads, and
+    its calls fail with the reason.
+    """
+    schema = definition.result.schema_
+    if schema is None:
+        return
+    try:
+        safe_validator(dict(schema))
+    except SchemaRefusedError as err:
+        msg = f"the result schema is refused: {err}"
+        raise DefinitionInvalidError(
+            msg,
+            [{"loc": ["result", "schema"], "msg": str(err), "type": err.code}],
+        ) from err
+
+
 def _name_conflict(name: str) -> NameConflictError:
     return NameConflictError(f"another agent has the name {name!r}")
 
@@ -495,6 +516,7 @@ def create_agent(  # noqa: PLR0913 - keyword-only options
     ``BuiltinExistsError``.
     """
     agent_id, store_id, now = _new_id(), _new_id(), _now()
+    _check_result_schema(definition)
     if parent_agent_id is not None and definition.kind == "code":
         # Design-code-first section 18: no sub-agents for code agents.
         msg = "a sub-agent cannot be a code agent"
@@ -568,6 +590,7 @@ def update_agent(  # noqa: PLR0913
         # Every write path passes here: the API, the manage tools, restore
         # and reset.
         _check_kind(current, definition)
+        _check_result_schema(definition)
         if current.private_store is not None:
             _check_stores(conn, definition, current.private_store.id)
         _check_peers(conn, agent_id, definition)

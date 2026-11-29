@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -575,6 +576,65 @@ async def test_a_structured_result_must_match_the_result_schema(env: Env) -> Non
     assert result.result == {"warm": True}
     # The schema is in the instructions of the handler model.
     assert '"warm"' in strong.instructions[-1]
+
+
+async def test_a_refused_result_schema_fails_the_handler_call(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-66.8.4 re-review S1: a stored result schema that the app
+    refuses fails the call with the reason. The app accepts no answer with
+    no check, and the model does not run."""
+    from hagent_app.agents import store  # noqa: PLC0415
+
+    # A save refuses the schema, so the test stores it past that check, as
+    # a schema from before a new rule.
+    monkeypatch.setattr(store, "_check_result_schema", lambda _d: None)
+    agent = await env.agent(
+        guardrails__models=[STRONG],
+        result={
+            "type": "structured",
+            "schema": {
+                "type": "object",
+                "properties": {"a": {"type": "string", "pattern": "(?=a)"}},
+            },
+        },
+    )
+    await env.add_handler(agent, _model_spec())
+    strong = env.scripts[STRONG["model"]]
+    strong.final = ("answer", {"result": {"a": "b"}})
+    runs = strong.runs
+    result = await env.invoke(agent)
+    [step] = list(result.handler_chain)
+    assert step["outcome"] == "failed"
+    assert step["reason"].startswith("invalid_schema:"), step
+    assert "look-around" in step["reason"]
+    assert strong.runs == runs
+
+
+async def test_the_step_budget_bounds_the_handler_result_check(env: Env) -> None:
+    """TASK-66.8.4 re-review B1: the pipeline check runs on the event loop.
+    A 30-level oneOf chain fails the call in under 1 s, with no retry."""
+    defs: dict[str, Any] = {
+        f"d{i}": {"oneOf": [{"$ref": f"#/$defs/d{i + 1}"}] * 2} for i in range(30)
+    }
+    defs["d30"] = {"type": "integer"}
+    schema = {
+        "type": "object",
+        "$defs": defs,
+        "properties": {"x": {"$ref": "#/$defs/d0"}},
+    }
+    agent = await env.agent(
+        guardrails__models=[STRONG], result={"type": "structured", "schema": schema}
+    )
+    await env.add_handler(agent, _model_spec())
+    strong = env.scripts[STRONG["model"]]
+    strong.final = ("answer", {"result": {"x": 1}})
+    start = time.perf_counter()
+    result = await env.invoke(agent)
+    assert time.perf_counter() - start < 1
+    [step] = list(result.handler_chain)
+    assert step["outcome"] == "failed"
+    assert step["reason"].startswith("check_too_large:"), step
 
 
 async def test_a_decision_handler_uses_its_own_allowed_model(env: Env) -> None:

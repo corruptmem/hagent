@@ -337,7 +337,7 @@ Error codes of the link:
 | HA feature | Link use |
 |---|---|
 | `hagent.invoke` action | `invoke` with the source `invoke`. The action targets one agent device, or one entity of an agent device. |
-| AI Task `GENERATE_DATA` | `invoke` with the source `ai_task`. `text` is the task instructions. `data.task_name` is the task name. A task structure becomes `result_schema`. |
+| AI Task `GENERATE_DATA` | `invoke` with the source `ai_task`. `text` is the task instructions. `data.task_name` is the task name. A task structure becomes `result_schema`. The app checks the result against it with the safe validator (`docs/design-code-first.md`, section 11.4). A `pattern` uses the ECMA-262 syntax with no look-around, no back-references and no `\Z`, and `$` matches only at the end of the text. A structure with a `vol.Match` pattern in Python syntax that uses one of these features fails with `invalid_schema`. |
 | AI Task `SUPPORT_ATTACHMENTS` | The integration reads the attachment files and sends them in `attachments`. |
 | AI Task `EVALUATE` | `invoke` with the source `ai_task_evaluate`. `data` holds `task_name`, `questions` and `state`. `result_schema` asks for one answer for each question. HA Core 2026.11 adds this feature. On an older HA Core, the entity does not offer it. |
 | Conversation entity | `invoke` with the source `assist` and the HA conversation ID. |

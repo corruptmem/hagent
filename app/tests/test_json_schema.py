@@ -18,11 +18,41 @@ import pytest
 from hagent_app import json_schema
 from hagent_app.code import contract
 from hagent_app.code.contract import ReturnedValue, check_result, check_result_async
-from hagent_app.json_schema import SchemaRefusedError, safe_validator, schema_errors
+from hagent_app.json_schema import (
+    CheckTooLargeError,
+    SchemaRefusedError,
+    safe_validator,
+    schema_errors,
+)
 from pydantic_ai.exceptions import UnexpectedModelBehavior
 from referencing import Registry
 
 EVIL = "^(a+)+$"
+
+
+def chain(levels: int = 30, keyword: str = "oneOf") -> dict[str, Any]:
+    """A chain of ``$defs``: each level has two branches with ``$ref`` to the
+    next level, so the work of a check doubles at each level."""
+    defs: dict[str, Any] = {
+        f"d{i}": {keyword: [{"$ref": f"#/$defs/d{i + 1}"}] * 2} for i in range(levels)
+    }
+    defs[f"d{levels}"] = {"type": "integer"}
+    return {
+        "type": "object",
+        "$defs": defs,
+        "properties": {"x": {"$ref": "#/$defs/d0"}},
+    }
+
+
+UNIQUE = {
+    "type": "object",
+    "properties": {"rows": {"type": "array", "uniqueItems": True}},
+}
+
+
+def rows(count: int = 20_000) -> list[dict[str, int]]:
+    """``count`` distinct objects: jsonschema compares each pair of them."""
+    return [{"a": i} for i in range(count)]
 
 
 def _errors(schema: dict[str, Any], instance: Any) -> list[str]:
@@ -231,19 +261,30 @@ async def test_the_result_check_runs_off_the_loop_with_a_time_limit(
     assert ticks >= 3
 
 
-def test_the_pipeline_drops_a_refused_result_schema() -> None:
-    """``pipeline/models.py`` keeps its rule: no validator for a schema that
-    the app does not use."""
+def test_the_pipeline_fails_closed_on_a_refused_result_schema() -> None:
+    """TASK-66.8.4 re-review S1: ``pipeline/models.py`` fails the call for
+    a schema that the app refuses. It never drops the check."""
     from types import SimpleNamespace  # noqa: PLC0415
 
-    from hagent_app.pipeline.models import _result_validator  # noqa: PLC0415
+    from hagent_app.pipeline.models import (  # noqa: PLC0415
+        ModelCallError,
+        _result_validator,
+    )
 
-    def agent(schema: dict[str, Any]) -> Any:
-        result = SimpleNamespace(type="structured", schema_=schema)
+    def agent(schema: dict[str, Any] | None, kind: str = "structured") -> Any:
+        result = SimpleNamespace(type=kind, schema_=schema)
         return SimpleNamespace(definition=SimpleNamespace(result=result))
 
-    assert _result_validator(agent({"$ref": "http://127.0.0.1:9/x"})) is None
+    for schema in (
+        {"$ref": "http://127.0.0.1:9/x"},
+        {"type": "object", "properties": {"a": {"pattern": "(?=a)"}}},
+    ):
+        with pytest.raises(ModelCallError) as err:
+            _result_validator(agent(schema))
+        assert err.value.code == "invalid_schema"
+        assert "refuses the result schema" in err.value.message
     assert _result_validator(agent({"type": "object"})) is not None
+    assert _result_validator(agent(None, "text")) is None
 
 
 def test_the_turn_runner_refuses_a_remote_result_schema() -> None:
@@ -284,3 +325,154 @@ def test_a_ref_into_a_data_value_cannot_reach_re(where: str) -> None:
         start = time.monotonic()
         _refused(schema, instance)
         assert time.monotonic() - start < 1.0
+
+
+# ------------------------------------------- TASK-66.8.4 re-review B1: budget
+
+
+@pytest.mark.parametrize("keyword", ["oneOf", "anyOf", "allOf"])
+def test_the_step_budget_stops_a_branching_chain(keyword: str) -> None:
+    """A 30-level chain would run for hours. The step budget refuses it in
+    under 1 s, also through the helpers of ``unevaluatedProperties``."""
+    for schema in (
+        chain(keyword=keyword),
+        {**chain(keyword=keyword), "unevaluatedProperties": False},
+    ):
+        validator = safe_validator(schema)
+        # anyOf stops at its first valid branch: give it a value that fails.
+        value = {"x": "no"} if keyword == "anyOf" else {"x": 1}
+        start = time.perf_counter()
+        with pytest.raises(CheckTooLargeError) as err:
+            schema_errors(validator, value)
+        assert time.perf_counter() - start < 1
+        assert err.value.code == "check_too_large"
+        assert "steps" in str(err.value)
+
+
+def test_the_budget_is_new_for_each_check() -> None:
+    """One validator checks many values (a turn retries its output). Each
+    call of ``schema_errors`` gets a full budget."""
+    validator = safe_validator(UNIQUE)
+    value = {"rows": rows(json_schema.MAX_CHECK_STEPS // 2)}
+    for _ in range(3):
+        assert schema_errors(validator, value) == []
+
+
+def test_a_check_outside_schema_errors_is_refused() -> None:
+    """The keyword functions need the budget of ``schema_errors``."""
+    with pytest.raises(SchemaRefusedError, match="schema_errors"):
+        safe_validator({"minimum": 1}).is_valid(0)
+
+
+def test_a_large_plain_result_fits_the_budget() -> None:
+    """A result near 1 MiB of plain objects passes."""
+    item = {
+        "type": "object",
+        "properties": {c: {"type": "string"} for c in "abcde"},
+        "required": list("abcde"),
+        "additionalProperties": False,
+    }
+    schema = {"type": "object", "properties": {"r": {"type": "array", "items": item}}}
+    value = {"r": [dict.fromkeys("abcde", f"v{i}") for i in range(14_000)]}
+    assert len(json.dumps(value)) < contract.MAX_RESULT_BYTES
+    assert _errors(schema, value) == []
+
+
+def test_unique_items_is_linear() -> None:
+    """20,000 distinct objects take less than 1 s (jsonschema: 200 s)."""
+    validator = safe_validator(UNIQUE)
+    start = time.perf_counter()
+    assert schema_errors(validator, {"rows": rows()}) == []
+    [error] = schema_errors(validator, {"rows": [*rows(), {"a": 7}]})
+    assert time.perf_counter() - start < 1
+    assert "not unique" in error.message
+    assert list(error.absolute_path) == ["rows"]
+
+
+@pytest.mark.parametrize(
+    ("items", "unique"),
+    [
+        ([1, 1.0], False),
+        ([True, 1], True),
+        ([False, 0], True),
+        ([{"a": 1}, {"a": 1.0}], False),
+        ([{"a": 1, "b": 2}, {"b": 2, "a": 1}], False),
+        ([[1, 2], [2, 1]], True),
+        ([[1], [1.0]], False),
+        ([None, False, 0, "", [], {}], True),
+        (["1", 1], True),
+        ([1.5, 1.5], False),
+    ],
+)
+def test_unique_items_keeps_the_json_schema_rules(
+    items: list[Any], unique: bool
+) -> None:
+    """1 and 1.0 are equal. true and 1 are not. Key order does not count."""
+    assert (_errors({"uniqueItems": True}, items) == []) is unique
+    assert _errors({"uniqueItems": False}, items) == []
+
+
+async def test_the_code_check_refuses_large_work_quickly() -> None:
+    """The code path: each attack is a clear result in under 1 s."""
+    start = time.perf_counter()
+    checked = await check_result_async(
+        ReturnedValue({"response": {"x": 1}}, "dict"),
+        specs={},
+        kind="call",
+        request_schema=chain(),
+    )
+    assert [e.code for e in checked.errors] == ["check_too_large"]
+    checked = await check_result_async(
+        ReturnedValue({"response": {"rows": rows()}}, "dict"),
+        specs={},
+        kind="call",
+        request_schema=UNIQUE,
+    )
+    assert checked.errors == ()
+    assert time.perf_counter() - start < 2
+
+
+async def test_the_result_checks_never_fill_the_default_pool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The result checks use a pool of their own. Checks that run on past
+    the time limit leave the default pool of the event loop free."""
+    import threading  # noqa: PLC0415
+
+    release = threading.Event()
+
+    def stuck(*_args: Any, **_kwargs: Any) -> contract.Checked:
+        release.wait(10)
+        raise AssertionError
+
+    monkeypatch.setattr(contract, "check_result", stuck)
+    monkeypatch.setattr(contract, "CHECK_SECONDS", 0.05)
+    try:
+        checks = await asyncio.gather(
+            *(
+                check_result_async(ReturnedValue({}, "dict"), specs={}, kind="call")
+                for _ in range(20)
+            )
+        )
+        assert {e.code for c in checks for e in c.errors} == {"check_timeout"}
+        # 20 abandoned checks: the default pool still runs work at once.
+        start = time.perf_counter()
+        await asyncio.wait_for(asyncio.to_thread(lambda: None), 1)
+        assert time.perf_counter() - start < 0.5
+    finally:
+        release.set()
+
+
+def test_a_deep_value_names_its_depth() -> None:
+    """N3: a value that is nested too deep says so."""
+    value: Any = 1
+    for _ in range(5000):
+        value = [value]
+    message = _refused({"items": {"$ref": "#"}}, value)
+    assert "nested too deep" in message
+
+
+def test_a_lone_surrogate_gives_a_clear_error() -> None:
+    """N3: the Rust engine cannot read a lone surrogate. The error says so."""
+    [message] = _errors({"pattern": "^.+$"}, "a\udc80b")
+    assert "lone surrogate" in message

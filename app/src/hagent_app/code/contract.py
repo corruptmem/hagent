@@ -20,6 +20,7 @@ import hashlib
 import json
 import math
 from collections.abc import Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal
@@ -53,6 +54,13 @@ NON_FINITE = "non_finite"
 MAX_ATTENTION_CHARS = 2000
 # The most seconds of one result check off the event loop.
 CHECK_SECONDS = 10.0
+# The threads of the result checks (``check_result_async``). The pool is
+# not the default pool of the event loop, so a slow check never stops the
+# other thread work of the app.
+CHECK_WORKERS = 2
+_CHECK_POOL = ThreadPoolExecutor(
+    max_workers=CHECK_WORKERS, thread_name_prefix="hagent-result-check"
+)
 # The folder of the agent code in the sandbox. The fingerprint of an
 # exception names the deepest frame in it.
 CODE_SRC = f"{CODE_MOUNT}/src/"
@@ -270,14 +278,21 @@ def check_result(  # noqa: PLR0913 - one argument for each check input
 
 
 async def check_result_async(returned: ReturnedValue, **kwargs: Any) -> Checked:
-    """``check_result`` in a thread, with a time limit of ``CHECK_SECONDS``.
+    """``check_result`` in the check pool, with a time limit of ``CHECK_SECONDS``.
 
-    The schema check of a large response can take time (each ``anyOf`` and
-    ``oneOf`` branch is a new check), so it must not block the event loop.
-    A check that takes too long is a refusal. Python cannot stop the thread,
-    but the size limits of the schema and of the result bound its work.
+    The check of a result of 1 MiB can take a few tenths of a second, so it
+    runs in a thread and not on the event loop. The step budget of the
+    schema check (``json_schema.MAX_CHECK_STEPS``) bounds its work, so each
+    check ends by itself in about 1 s or less. The time limit is only a
+    backstop: Python cannot stop a thread, so a check past the limit runs on
+    in its thread. The checks use a pool of their own (``_CHECK_POOL``), so
+    that they never fill the default pool of the event loop, which the other
+    ``asyncio.to_thread`` calls use.
     """
-    task = asyncio.to_thread(functools.partial(check_result, returned, **kwargs))
+    loop = asyncio.get_running_loop()
+    task = loop.run_in_executor(
+        _CHECK_POOL, functools.partial(check_result, returned, **kwargs)
+    )
     try:
         return await asyncio.wait_for(task, CHECK_SECONDS)
     except TimeoutError:

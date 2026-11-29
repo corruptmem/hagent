@@ -92,8 +92,11 @@ REFUSED_SHORT = ("-O",)
 # The subcommands that read the .gitignore files of the working tree
 # (``ls-files`` only with ``--others``).
 IGNORE_READERS = frozenset({"ls-files", "status", "add"})
-# The short options whose next argument is a value (a commit message).
+# The short options whose next argument is a value (a commit message), and
+# the subcommands where it is a value. In ``log``, ``show`` and
+# ``diff-tree``, ``-m`` is a flag with no value.
 VALUE_SHORT = frozenset({"-m"})
+VALUE_COMMANDS = frozenset({"commit"})
 # The subcommands that make, change or switch a branch. The runner names
 # them in its refusal.
 BRANCH_COMMANDS = frozenset(
@@ -147,6 +150,11 @@ def hardened_options(tree: Path) -> tuple[str, ...]:
         "commit.gpgSign=false",
         "tag.gpgSign=false",
         "credential.helper=",
+        # Git opens .mailmap without O_NONBLOCK for log and show, so a FIFO
+        # with that name stalls them until the time limit.
+        "log.mailmap=false",
+        f"mailmap.file={os.devnull}",
+        "mailmap.blob=",
         "gc.auto=0",
         "maintenance.auto=false",
         "init.defaultBranch=" + BRANCH,
@@ -187,15 +195,16 @@ class BranchRefusedError(GitError):
         super().__init__(message, "branch_refused")
 
 
-def refused_option(args: Sequence[str]) -> str | None:
+def refused_option(args: Sequence[str], command: str | None = None) -> str | None:
     """The first refused option of ``args`` before ``--``, or ``None``.
 
     An option matches with its value too (``--output=x``) and as a prefix
     that git accepts (``--out``). A short option also matches in a bundle
-    (``-pO<file>``): git parse-options reads each letter of it. The value of
-    ``-m`` is a message, not an option. The pathspecs after ``--`` are not
-    options.
+    (``-pO<file>``): git parse-options reads each letter of it. For a
+    ``command`` in ``VALUE_COMMANDS``, the value of ``-m`` is a message, not
+    an option. The pathspecs after ``--`` are not options.
     """
+    values = command in VALUE_COMMANDS
     skip = False
     for arg in args:
         if skip:
@@ -203,7 +212,7 @@ def refused_option(args: Sequence[str]) -> str | None:
             continue
         if arg == "--":
             return None
-        if arg in VALUE_SHORT:
+        if values and arg in VALUE_SHORT:
             skip = True
             continue
         if arg.startswith("--"):
@@ -346,7 +355,7 @@ class Git:
         if sub not in ALLOWED_COMMANDS:
             msg = f"git {sub} is not allowed"
             raise GitError(msg, "git_refused")
-        refused = refused_option(args[1:])
+        refused = refused_option(args[1:], sub)
         if refused is not None:
             msg = f"git {sub} is refused with the option {refused[:100]!r}"
             raise GitError(msg, "git_refused")

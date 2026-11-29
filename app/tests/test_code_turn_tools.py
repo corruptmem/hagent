@@ -1340,11 +1340,16 @@ async def test_git_restore_keeps_a_name_that_is_not_utf8(turn: Turn) -> None:
 
 
 def test_the_runner_refuses_bundled_short_options() -> None:
-    """N5: a bundle with -O is refused; the value of -m is a message."""
+    """N5: a bundle with -O is refused; the value of -m is a message only
+    in git commit. In log, show and diff-tree, -m is a flag, so the next
+    argument is checked (TASK-66.8.4 re-review N3)."""
     for args in (("-pO/x",), ("-zO", "/x"), ("-O",)):
         assert refused_option(args) is not None, args
-    for args in (("-m", "-Oops"), ("-m", "--output=x"), ("-p", "--stat")):
-        assert refused_option(args) is None, args
+    for args in (("-m", "-Oops"), ("-m", "--output=x")):
+        assert refused_option(args, "commit") is None, args
+        for command in ("log", "show", "diff-tree", None):
+            assert refused_option(args, command) is not None, (command, args)
+    assert refused_option(("-p", "--stat"), "log") is None
 
 
 async def test_a_fifo_gitignore_does_not_stall_the_git_tools(turn: Turn) -> None:
@@ -1362,6 +1367,18 @@ async def test_a_fifo_gitignore_does_not_stall_the_git_tools(turn: Turn) -> None
     (tree / "src/sub/.gitignore").unlink()
     result = await turn.call(agent, "git.status", {})
     assert result.ok, result
+
+
+async def test_a_fifo_mailmap_does_not_stall_git_log_or_show(turn: Turn) -> None:
+    """TASK-66.8.4 re-review N1: git log and show read ./.mailmap. With the
+    hardened options, a FIFO .mailmap stalls neither of them. Git runs in
+    its home folder, not in the tree, so the test puts a FIFO in both."""
+    agent = await turn.agent()
+    os.mkfifo(turn.tree(agent) / ".mailmap")
+    os.mkfifo(turn.repos.git(agent.id).home / ".mailmap")
+    for name, args in (("git.log", {}), ("git.show", {"ref": "main"})):
+        result = await asyncio.wait_for(turn.call(agent, name, args), 10)
+        assert result.ok, (name, result)
 
 
 OWN_STORE_WRITE = """\

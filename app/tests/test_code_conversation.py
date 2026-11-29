@@ -927,17 +927,29 @@ async def test_with_the_flag_off_no_turn_runs_and_no_store_opens(
         def turns(conn: Any) -> int:
             return int(conn.execute("SELECT count(*) FROM code_turns").fetchone()[0])
 
+        def first_turn(conn: Any) -> tuple[str, str]:
+            row = conn.execute(
+                "SELECT reasons, wake FROM code_turns ORDER BY id LIMIT 1"
+            ).fetchone()
+            return str(row[0]), str(row[1])
+
         assert not {"runs", "events", "snapshots"} & await db.run(tables)
         assert waker.starter._store is None
         assert await db.run(turns) == 0
         assert (await waker.state(agent.id))["runner"] is False
         # The control: with the flag on, the same chat message starts a turn
         # of the bound runner (it fails here: the component has no tools).
+        # The failed turn puts the chat back, and the fast tick can start a
+        # retry before the count (TASK-66.8.4 re-review S2). So the test
+        # asserts that a turn started and that the first one is the chat.
         flag[0] = True
         await waker.chat(agent.id, {"text": "hello"})
         await wait_until(lambda: not waker.running(agent.id))
         await code.idle()
-        assert await db.run(turns) == 1
+        assert await db.run(turns) >= 1
+        reasons, wake = await db.run(first_turn)
+        assert json.loads(reasons) == ["chat"]
+        assert json.loads(wake)["chat"] == [{"text": "hello"}]
         assert (await waker.state(agent.id))["runner"] is True
     finally:
         await code.stop()

@@ -153,6 +153,10 @@ class _TurnState:
     turn_id: str
     tool_calls: int = 0
     invalid_result: bool = False
+    # The reason when the result check cannot run. Pydantic AI wraps the
+    # error of an output validator in a general message, so the turn keeps
+    # the reason here.
+    result_refusal: str | None = None
     collapse: CollapseLedger | None = None
     # The history messages of the prompt, with replayed reasoning (task-60).
     history: HistoryPrompt | None = None
@@ -166,6 +170,7 @@ class _TurnState:
         """Clear what one run attempt set, before the turn runs again."""
         self.tool_calls = 0
         self.invalid_result = False
+        self.result_refusal = None
         self.collapse = None
         self.history = None
         self.replay = None
@@ -361,7 +366,11 @@ class TurnRunner:
         except UnexpectedModelBehavior as err:
             reason: StopReason = "invalid_result" if state.invalid_result else "error"
             result = await self._finish(
-                state, messages, status="failed", stop_reason=reason, error=str(err)
+                state,
+                messages,
+                status="failed",
+                stop_reason=reason,
+                error=state.result_refusal or str(err),
             )
         except Exception as err:
             _LOG.exception("agent turn %s failed", state.turn_id)
@@ -664,7 +673,8 @@ class TurnRunner:
                     errors = schema_errors(check, output, limit=5)
                 except SchemaRefusedError as err:
                     state.invalid_result = True
-                    msg = f"the result schema is not valid: {err}"
+                    msg = f"the result check cannot run ({err.code}): {err}"
+                    state.result_refusal = msg
                     raise UnexpectedModelBehavior(msg) from err
                 if errors:
                     state.invalid_result = True

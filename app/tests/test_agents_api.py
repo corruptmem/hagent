@@ -531,6 +531,36 @@ async def test_events_websocket(api: Api) -> None:
         assert event["data"]["version"] == 2
 
 
+async def test_a_save_refuses_a_result_schema_that_the_app_refuses(api: Api) -> None:
+    """TASK-66.8.4 re-review S1: create and save run the safe validator on
+    ``result.schema``. The API gives the reason."""
+    refused = {
+        "type": "object",
+        "properties": {"a": {"type": "string", "pattern": "(?=a)"}},
+    }
+    status, data = await api.call(
+        "POST",
+        "/api/agents",
+        {"definition": definition(result={"type": "structured", "schema": refused})},
+    )
+    assert status == 422, data
+    assert data["error"]["code"] == "definition_invalid"
+    [issue] = data["error"]["details"]
+    assert issue["loc"] == ["result", "schema"]
+    assert issue["type"] == "invalid_schema"
+    assert "look-around" in issue["msg"]
+    agent = await api.create()
+    status, data = await api.put(
+        agent, result={"type": "structured", "schema": refused}
+    )
+    assert status == 422, data
+    assert data["error"]["details"][0]["loc"] == ["result", "schema"]
+    status, data = await api.put(
+        agent, result={"type": "structured", "schema": {"type": "object"}}
+    )
+    assert status == 200, data
+
+
 async def test_api_returns_503_before_start() -> None:
     agents = AgentsComponent(HttpServer().events)
     server = HttpServer()

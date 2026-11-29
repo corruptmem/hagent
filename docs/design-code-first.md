@@ -1403,8 +1403,14 @@ sandbox refuses.
     app send a request;
   - `pattern`, `patternProperties` and `additionalProperties` match with
     the Rust `regex` engine of `pydantic_core`. This engine does not
-    backtrack, so a match takes linear time. A pattern with look-around or
-    a back-reference is refused. A schema with both
+    backtrack, so a match takes linear time. The pattern syntax is the
+    ECMA-262 syntax that JSON Schema names, without look-around,
+    back-references and `\Z`. A pattern with one of them is refused. `$`
+    matches only at the end of the text, so `^ab$` does not match `"ab\n"`
+    (Python `re` matches it). A pattern that HA makes from a `vol.Match`
+    in Python syntax can fail for these reasons (see `docs/link.md`). A
+    text with a lone surrogate matches no pattern, and the error says so.
+    A schema with both
     `unevaluatedProperties` and `patternProperties` is refused, because
     jsonschema matches the patterns of that pair with `re`. Only the root
     can name `$schema`, because a subschema with `$schema` changes the
@@ -1414,10 +1420,29 @@ sandbox refuses.
   - at most 64000 characters and 32 levels;
   - `check_schema` first. Each failure, also a local reference that does
     not resolve or a loop of references, is a clear refusal
-    (`invalid_schema`), not an internal error.
-  The code runtime and the one-off worker run the result check in a
-  thread with a time limit of 10 s (`check_result_async`), so a large
-  check cannot block the event loop.
+    (`invalid_schema`), not an internal error;
+  - a **step budget** for each check: at most 200,000 keyword calls
+    (`MAX_CHECK_STEPS`). A `$ref` or `$dynamicRef` costs 6 steps, and
+    `uniqueItems` costs one step for each item. A check past the budget
+    is a refusal (`check_too_large`). So a chain of `oneOf` branches with
+    `$ref`, which doubles the work at each level, stops in less than
+    about 1 s. One step takes 2 to 7 µs on the development host. A result
+    of 1 MiB with 14,000 plain objects needs about 126,000 steps;
+  - `uniqueItems` in linear time: the validator puts the canonical JSON
+    of each item in a set. `1` and `1.0` are equal, and `true` and `1`
+    are not, as JSON Schema says.
+  The step budget also bounds the checks of the pipeline and of turns,
+  which run on the event loop. The code runtime and the one-off worker run
+  the result check in a pool of two threads of its own
+  (`check_result_async`), because the check of a result of 1 MiB can take
+  a few tenths of a second. The pool is not the default pool of the event
+  loop, so the checks never stop the other thread work of the app. The
+  time limit of 10 s is only a backstop.
+  A definition save runs the safe validator on `result.schema`: the API
+  refuses a refused schema with `definition_invalid`, with the reason. A
+  stored schema that a later rule refuses still loads. Its pipeline calls
+  fail with the code `invalid_schema` and the reason, and the app accepts
+  no answer with no check.
 - `python.run` runs the snippet in the entry function of a module of the
   run tree. By default it changes no data. The calls are shadow calls with
   `record_own` (`ToolContext.record_own`): reads and LLM calls run, and

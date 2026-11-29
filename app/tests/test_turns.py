@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -1029,6 +1030,50 @@ async def test_caller_schema_replaces_the_result_type(h: Harness) -> None:
         agent, TurnInput("ai_task", result_schema=STRUCTURED)
     )
     assert result.ok and result.result == {"target": 20}
+
+
+def _chain(levels: int = 30) -> dict[str, Any]:
+    defs: dict[str, Any] = {
+        f"d{i}": {"oneOf": [{"$ref": f"#/$defs/d{i + 1}"}] * 2} for i in range(levels)
+    }
+    defs[f"d{levels}"] = {"type": "integer"}
+    return {
+        "type": "object",
+        "$defs": defs,
+        "properties": {"x": {"$ref": "#/$defs/d0"}},
+    }
+
+
+async def test_the_step_budget_bounds_the_turn_result_check(h: Harness) -> None:
+    """TASK-66.8.4 re-review B1: the turn check runs on the event loop. A
+    oneOf chain fails the turn in under 1 s, and a linear uniqueItems
+    checks 20,000 distinct objects. Pydantic AI refuses the 30-level chain
+    itself (its ``$ref`` values expand past its limit), so a 14-level chain
+    reaches the step budget of the check."""
+    agent = await make_agent(h)
+    for levels, reason in ((30, None), (14, "invalid_result")):
+        chat = Script(default=final({"x": 1}))
+        start = time.perf_counter()
+        result = await runner(h, Models(chat)).run_turn(
+            agent, TurnInput("ai_task", result_schema=_chain(levels))
+        )
+        assert time.perf_counter() - start < 1, levels
+        assert result.status == "failed", levels
+        if reason is not None:
+            assert result.stop_reason == reason
+            assert "steps" in (result.error or "")
+            assert len(chat.calls) == 1
+    unique = {
+        "type": "object",
+        "properties": {"rows": {"type": "array", "uniqueItems": True}},
+    }
+    chat = Script(default=final({"rows": [{"a": i} for i in range(20_000)]}))
+    start = time.perf_counter()
+    result = await runner(h, Models(chat)).run_turn(
+        agent, TurnInput("ai_task", result_schema=unique)
+    )
+    assert result.ok, result.error
+    assert time.perf_counter() - start < 2
 
 
 async def test_result_type_none_returns_no_result(h: Harness) -> None:
