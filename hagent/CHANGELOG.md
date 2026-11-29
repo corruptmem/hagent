@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.3
 
 - Code agents: the repository holds the full brain of the agent. The
   conversation history moves from the app database into `.hagent/history/`
