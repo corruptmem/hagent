@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.2
 
 - A new code agent gets no private store. `knowledge/` in its tree
   replaces the store. Pipeline agents keep their private store. The copy
