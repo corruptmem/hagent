@@ -385,6 +385,13 @@ async def test_one_commit_with_its_diff(api: Api, agent: str) -> None:
     assert data["files"] == [{"status": "M", "path": "src/a.py"}]
     assert "-a = 1\n+a = 2\n" in data["diff"]
     assert data["truncated"] is False
+    status, log = await api.code(agent, "commits")
+    root = log["commits"][-1]["id"]
+    status, data = await api.code(agent, f"commits/{root}")
+    assert status == 200, data
+    assert data["parents"] == []
+    assert {"status": "A", "path": "AGENTS.md"} in data["files"]
+    assert "+++ b/AGENTS.md" in data["diff"]
     status, data = await api.code(agent, f"commits/{'f' * 40}")
     assert status == 404
     assert data["error"]["code"] == "commit_not_found"
