@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.3
+## Unreleased
 
 - Code agents: pydantic-ai-slim 2.77 and pydantic-ai-harness 0.77.
 - Code agents: the conversation turns get the Pydantic AI and harness
@@ -34,6 +34,8 @@
 - Code agents: a turn no longer offers `read_tool_result` and
   `grep_tool_result`. They read only spilled results, and a turn spills
   none.
+
+## 0.5.3
 
 - Code agents: the repository holds the full brain of the agent. The
   conversation history moves from the app database into `.hagent/history/`
