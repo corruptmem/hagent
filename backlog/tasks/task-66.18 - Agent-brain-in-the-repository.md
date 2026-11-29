@@ -1,11 +1,11 @@
 ---
 id: TASK-66.18
 title: Agent brain in the repository
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-29 13:27'
-updated_date: '2026-11-29 20:51'
+updated_date: '2026-11-29 21:06'
 labels:
   - code-first
 dependencies:
@@ -24,11 +24,11 @@ Operator decision 2026-11-29: the repository of a code agent is a full copy of i
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A conversation turn reads and writes its history only in the tree, and a restart continues from it
-- [ ] #2 The app commits the brain paths at the end of each turn without the agent's dirty files, and a test proves it
-- [ ] #3 The agent's tree tools refuse writes to the history paths, and a test proves it
-- [ ] #4 An existing SqliteStepStore conversation migrates into the tree once, and a test proves it
-- [ ] #5 Operational records stay in the app database and are not written to the tree
+- [x] #1 A conversation turn reads and writes its history only in the tree, and a restart continues from it
+- [x] #2 The app commits the brain paths at the end of each turn without the agent's dirty files, and a test proves it
+- [x] #3 The agent's tree tools refuse writes to the history paths, and a test proves it
+- [x] #4 An existing SqliteStepStore conversation migrates into the tree once, and a test proves it
+- [x] #5 Operational records stay in the app database and are not written to the tree
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -78,4 +78,12 @@ Lead follow-up (commit fa1164e):
 - Protected case: git.changes() and dirty() leave out a protected top in another case (CORE.TOML, operator.md, Env/x). An icase exclude of the exact protected paths broke test_failed_index_update_keeps_the_commit_and_next_sync_repairs (dirty() must report a stale core.toml index entry), so the exact paths stay dirty files. Test: test_a_protected_path_in_another_case_is_not_a_dirty_file.
 - Docs: 5.3 dirty rule, 11.3 Bound and Migration, api.md migration text.
 Checks: 569 related tests pass; ruff, ruff format --check and mypy pass.
+
+Verified: mise run check on impl2 after the merges (3677 passed, 11 skipped; integration 57 + 10; frontend 412), plus an independent hc review and a fix round. Follow-up: every legacy run reaches git in batches before the prune (fa1164e).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The code agent repository holds the full brain: conversation history in .hagent/history/ (harness FileStepStore, ConversationSearch on the same store), the chat transcript in .hagent/chat.jsonl, memory in knowledge/. The app commits only .hagent/ at the end of each turn (hardened git, batches within bounds, every run reaches git); .hagent/ is read-only to the agent; legacy SQLite history migrates once; operational records stay in the database. Verified: mise run check on impl2 after the merges (3677 passed, 11 skipped; integration 57 + 10; frontend 412), plus an independent hc review and a fix round.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -1,11 +1,11 @@
 ---
 id: TASK-69
 title: Remove the built-in admin agent
-status: In Progress
+status: Done
 assignee:
   - '@builder-69'
 created_date: '2026-11-29 13:40'
-updated_date: '2026-11-29 20:45'
+updated_date: '2026-11-29 21:06'
 labels: []
 dependencies: []
 priority: medium
@@ -20,10 +20,10 @@ Operator decision 2026-11-29: remove the built-in admin agent entirely. Remove i
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A fresh install creates no admin agent, and a test proves it
-- [ ] #2 An existing admin agent, its private store and its HA entities are removed at start-up once, and a test proves it
-- [ ] #3 No code path names the admin agent any more (grep in the implementation notes), and mise run check passes
-- [ ] #4 Other agents that attached the reference store keep working, and a test proves it
+- [x] #1 A fresh install creates no admin agent, and a test proves it
+- [x] #2 An existing admin agent, its private store and its HA entities are removed at start-up once, and a test proves it
+- [x] #3 No code path names the admin agent any more (grep in the implementation notes), and mise run check passes
+- [x] #4 Other agents that attached the reference store keep working, and a test proves it
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -62,6 +62,8 @@ Review fix round (a28b5d4):
 - The removal deletes the history entries of every agent that service.delete returns (the agent and its sub-agents). Test: test_the_removal_forgets_the_history_of_the_sub_agents. delete_agent itself does not touch history_entries, so the test fails without the fix.
 - Removed the chat about feature: components/about.ts, ABOUT in help.ts, the about search handling of the chat route, the about prop of Chat and Thread, and its Chat test. Nothing else used it. CHANGELOG and design.md updated.
 - Checks: ruff check, ruff format --check, mypy (394 files), related app tests (test_builtin, test_agents_reset, test_http_server, test_manage_changes, test_manage_tools, test_agent_core, test_link, test_agents_api: 232 passed), npm run check (39 files, 412 tests). Not run: full app pytest and the integration tests.
+
+Verified: mise run check on impl2 after the merges (3677 passed, 11 skipped; integration 57 + 10; frontend 412), plus an independent hc review and a fix round.
 <!-- SECTION:NOTES:END -->
 
 ## Comments
@@ -73,3 +75,9 @@ created: 2026-11-29 13:45
 Divergence from the description: tools/admin.py, ha.admin_read/ha.admin_change and the admin special cases in scope, executor, approvals and rules belong to the generic HA level 'admin', not to the admin agent. The admin agent had HA level none and never used them. I keep them. The manage tool group is generic too (any definition sets tools.manage) and stays.
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Removed the built-in admin agent: no creation on a fresh install; a start-up removal deletes an existing admin agent through the normal delete path (private store, outputs, history of it and its sub-agents; HA device through the link), failures logged without stopping the start; the reference store stays as a plain read-only store; the HA level admin and the manage group stay as generic features; the dead about feature is gone. Verified: mise run check on impl2 after the merges (3677 passed, 11 skipped; integration 57 + 10; frontend 412), plus an independent hc review and a fix round.
+<!-- SECTION:FINAL_SUMMARY:END -->
