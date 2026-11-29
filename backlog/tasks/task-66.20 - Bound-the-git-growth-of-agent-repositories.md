@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-29 20:09'
-updated_date: '2026-11-29 22:58'
+updated_date: '2026-11-29 23:09'
 labels:
   - code-first
 dependencies: []
@@ -52,4 +52,6 @@ Built in 3b398f9.
 - Tests: app/tests/test_code_repack.py (15 tests), with real git: every object is kept (rev-list --objects --all is the same, cat-file --batch-all-objects is a superset, the unreachable tree_with blob stays, fsck passes, one pack with no loose objects); the argv has the hardened options; the process group is killed at the time limit; the repack waits for the lock; a busy lock is skipped; due rules; a failure is logged and the pass and timer go on; storage route and warning. Frontend: CodeView footer tests.
 - Docs: design-code-first 5.3 (Repack) and 23, api.md (storage route, setting, vetted snapshot sentence), CHANGELOG Unreleased.
 - mise run check passes. The integration venv had a half-installed pytest-xdist and homeassistant; uv sync --reinstall fixed it. That was a local environment fault.
+
+Follow-up commit: the size warning logs only in the pass at the quiet hour (once a day, not each hourly tick). Before the first repack, all commits of main count against the 100-commit trigger. The footer warning shows the limit in MiB. The timer ticks one hour after each pass, so on some days no tick lands in hour 03; the next day or the commit trigger covers it (documented in design-code-first 5.3).
 <!-- SECTION:NOTES:END -->
