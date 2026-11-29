@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-29 13:14'
-updated_date: '2026-11-29 13:19'
+updated_date: '2026-11-29 13:22'
 labels:
   - code-first
 dependencies: []
@@ -41,4 +41,6 @@ Design-code-first section 18 replaces the private knowledge store of a code agen
 
 <!-- SECTION:NOTES:BEGIN -->
 Seen live 2026-11-29 11:10: in a code turn, knowledge.read with output_file wrote knowledge/heating-model.md, knowledge/thermal-model.md and state/params.json into the old analysis workspace (<data>/workspaces/<id>), not the repository. The Workspace screen shows these files, and the agent may believe they are in its tree. For code agents, an output_file of a data tool must write into the working tree (for example below workspace/ or the given tree path, through the tree write checks), or the parameter must be refused with a clear message. The Workspace screen for a code agent should show the tree (TASK-66.13.1) or say that the tree replaces it.
+
+Lead, 2026-11-29: the operator wants the private store of existing code agents removed too. Add a start-up migration (or an operator action): for each code agent, delete its private store when it is empty; when it is not empty, keep the store, attach it read only, stop calling it private, and log it. Also allow DELETE of the analysis workspace folder of a code agent to remove the folder itself.
 <!-- SECTION:NOTES:END -->
