@@ -271,29 +271,17 @@ def author_of(agent: Agent) -> Identity:
     return Identity(agent.id, f"{agent.id}@hagent.invalid")
 
 
-async def protected_differences(repos: RepoService, agent: Agent) -> list[str]:
-    """The protected files whose tree content differs from the approved
-    content (design-code-first 7.2 point 3)."""
-    approved = await repos.approved_files(agent)
-    tree = repos.paths(agent.id).tree
-    found: list[str] = []
-    for path, data in approved.items():
-        current = await asyncio.to_thread(read_file, tree, path, MAX_FILE_BYTES)
-        if current != data:
-            found.append(path)
-    return found
-
-
 async def commit(
     repos: RepoService, agent: Agent, message: str, paths: Sequence[str] = ()
 ) -> Commit:
     """Commit the changes of ``paths`` (all when empty) with the agent as
     the author. Raise ``AgentGitError``.
 
-    A changed protected file refuses the commit (``protected_file``). The
-    sync then writes the approved content back and records the event
-    ``protected_file_restored``. The sync takes the repository lock itself,
-    so it runs before this function takes it.
+    The sync runs first, with the current definition. A protected file
+    that it writes back (event ``protected_file_restored``) refuses the
+    commit (``protected_file``). A new rendering of an operator change is
+    no refusal. The sync takes the repository lock itself, so it runs
+    before this function takes it.
     """
     text = message.strip()
     if not text:
@@ -302,10 +290,15 @@ async def commit(
     if len(text) > MAX_MESSAGE_CHARS:
         msg = f"the commit message has more than {MAX_MESSAGE_CHARS} characters"
         raise AgentGitError(msg, "invalid_arguments")
-    changed = await protected_differences(repos, agent)
-    if changed:
-        await repos.sync(agent.id)
-        names = ", ".join(changed)
+    # The sync reads the current definition (the agent snapshot of the
+    # turn can be old), writes each changed protected file back, records
+    # the event and commits a new rendering of the operator.
+    report = await repos.sync(agent.id)
+    if report is None:
+        msg = "the agent is not a code agent any more"
+        raise AgentGitError(msg, "unavailable")
+    if report.restored:
+        names = ", ".join(item.path for item in report.restored)
         msg = (
             f"the protected files {names} differ from the approved content. "
             "The app wrote the approved content back. Write a change request "

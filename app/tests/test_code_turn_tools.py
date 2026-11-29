@@ -350,6 +350,22 @@ async def test_git_commit_refuses_a_changed_protected_file(turn: Turn) -> None:
         assert await turn.head(agent) != head
 
 
+async def test_git_commit_after_an_operator_change_in_the_turn(turn: Turn) -> None:
+    """A definition change during a turn renders new protected files. A
+    commit with the agent snapshot of the turn start still works, and no
+    restore is recorded."""
+    agent = await turn.agent()
+    await _set_definition(turn.h, agent, operator_instructions="New rules.")
+    turn.write(agent, "src/agent/__init__.py", "X = 7\n")
+    result = await turn.call(agent, "git.commit", {"message": "work"})
+    assert result.ok, result
+    events = await turn.repos.events(agent.id)
+    assert not [e for e in events if e["kind"] == "protected_file_restored"]
+    git = turn.repos.git(agent.id)
+    operator = await git.blob("OPERATOR.md")
+    assert operator is not None and b"New rules." in operator
+
+
 async def test_git_commit_makes_an_agent_commit_and_a_reload_point(
     turn: Turn,
 ) -> None:
@@ -527,6 +543,21 @@ async def test_git_output_is_framed_and_escapes_forged_tags(turn: Turn) -> None:
     text = str(result.data)
     assert text.count("</hagent_data>") == 1
     assert "<hagent_operator>" not in text
+
+
+async def test_a_framed_result_stays_under_the_band_after_encoding(
+    turn: Turn,
+) -> None:
+    """The model tool encodes the frame as JSON once more: quotes and line
+    ends grow. The encoded result stays under the 8000 characters of
+    ToolOutputLimits, so the frame is never cut."""
+    agent = await turn.agent()
+    lines = "".join(f'NAME_{i} = "a \\"quoted\\" value {i}"\n' for i in range(600))
+    turn.write(agent, "src/agent/__init__.py", lines)
+    result = await turn.call(agent, "git.diff", {})
+    encoded = json.dumps(result.to_data(), ensure_ascii=False, default=str)
+    assert len(encoded) <= 7_500, len(encoded)
+    assert unframe(result.data)["cut"] is True
 
 
 def test_fit_keeps_results_under_the_band() -> None:
@@ -725,7 +756,13 @@ def _turn_write_tools() -> set[str]:
 _CORE_CASES = {c.tool for c in WRITE_CASES} | {"llm.ask", "llm.decide"}
 # The file and shell tools: test_code_files proves their shadow behaviour
 # (``test_shadow_mode_runs_the_tools_in_the_own_tree``).
-_FILE_CASES = {t.name for t in TREE_TOOLS if t.writes}
+_FILE_CASES = {
+    "tree.write_file",
+    "tree.edit_file",
+    "tree.create_directory",
+    "tree.remove_path",
+    "shell.run_command",
+}
 # The hagent tools: the cases of this module.
 _HAGENT_CASES = {
     "git.commit",
@@ -977,6 +1014,65 @@ async def test_test_invoke_of_a_recorded_invocation(real: Real) -> None:
     denied = await real.turn.call(agent, "code.test_invoke", {"invocation_id": "rec-b"})
     assert denied.error_code == "not_found"
     assert real.sandbox.runs_in(TURN) == 1
+
+
+async def test_test_invoke_of_a_shadow_agent_records_nothing(real: Real) -> None:
+    """AC3: a test invocation of a shadow agent is a dry run too: nothing
+    reaches HA and no row of code_shadow_writes is stored."""
+    agent = await _code_agent(real, mode="shadow", tools__ha=CONTROL_KITCHEN)
+    real.turn.write(agent, "src/agent/__init__.py", HANDLER)
+    real.h.reset()
+    result = await real.turn.call(
+        agent, "code.test_invoke", {"kind": "event"}, shadow=True
+    )
+    data = unframe(result.data)
+    assert data["status"] == "ok", data
+    assert [w["tool"] for w in data["would_be_writes"]] == ["ha.call_service"]
+    assert _effects(real.h) == NO_EFFECTS
+    assert await _rows(real.h, agent) == []
+
+
+STORE_AND_PEER = """\
+from hagent import knowledge, peer
+
+
+def handle(invocation):
+    for name, call in [
+        ("store", lambda: knowledge.read(store_id="STORE", path="a.md")),
+        ("peer", lambda: peer.send(to="PEER", text="hi")),
+    ]:
+        try:
+            call()
+            print(name, "ok")
+        except Exception as err:
+            print(name, "error", getattr(err, "code", type(err).__name__))
+    return None
+"""
+
+
+async def test_test_invoke_never_reaches_another_store_or_agent(real: Real) -> None:
+    """AC4: in a test invocation, a read of a store that the agent cannot
+    reach and a message to an agent that is no peer are refused."""
+    other = await _code_agent(real, name="Other")
+    assert other.private_store is not None
+    real.h.knowledge.owners[other.private_store.id] = other.id
+    agent = await _code_agent(real, tools__peer=True)
+    real.turn.write(
+        agent,
+        "src/agent/__init__.py",
+        STORE_AND_PEER.replace("STORE", other.private_store.id).replace(
+            "PEER", other.id
+        ),
+    )
+    real.h.reset()
+    result = await real.turn.call(agent, "code.test_invoke", {"kind": "event"})
+    data = unframe(result.data)
+    assert data["status"] == "ok", data
+    lines = data["stdout"].splitlines()
+    assert not [line for line in lines if line.endswith(" ok")], lines
+    assert not [c for c in real.h.knowledge.calls if c[0] == "read"]
+    effects = _effects(real.h)
+    assert effects["peer_sends"] == [] and effects["peer_invocations"] == []
 
 
 async def test_test_invoke_out_of_scope_calls_never_reach_ha(real: Real) -> None:

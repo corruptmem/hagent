@@ -181,8 +181,19 @@ def fit(data: dict[str, Any], limit: int = MAX_RESULT_CHARS) -> dict[str, Any]:
 
 
 def framed(source: str, data: dict[str, Any]) -> str:
-    """The JSON of ``data`` in a ``hagent_data`` frame."""
-    return wrap(DATA, _json(fit(data)), source=source)
+    """The JSON of ``data`` in a ``hagent_data`` frame. The frame is a text
+    value of the tool result, so the model tool encodes it as JSON once more:
+    each quote and line end grows. The frame is cut until that encoded form
+    has at most ``MAX_RESULT_CHARS`` characters."""
+    limit = MAX_RESULT_CHARS
+    text = wrap(DATA, _json(fit(data, limit)), source=source)
+    for _ in range(8):
+        size = len(_json(text))
+        if size <= MAX_RESULT_CHARS:
+            break
+        limit = max(200, int(limit * MAX_RESULT_CHARS / size) - 100)
+        text = wrap(DATA, _json(fit(data, limit)), source=source)
+    return text
 
 
 def _cut(value: Any, limit: int = MAX_TEXT) -> Any:

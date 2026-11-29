@@ -242,9 +242,10 @@ file during the commit cannot change what the commit holds.
   `repos/tree.read_file` (at most 4 MiB). `git.commit` stores these bytes
   with `hash-object --no-filters` and a temporary index. `git.diff` of the
   working tree diffs `main` against the tree of the snapshot.
-- `git.commit` refuses a commit when a protected file differs from its
-  approved content (`protected_file`). The sync then writes the approved
-  content back and records `protected_file_restored`. It also refuses a
+- `git.commit` first runs the sync with the current definition. When the
+  sync writes a protected file back (`protected_file_restored`), the
+  commit fails (`protected_file`). A new rendering of an operator change
+  during the turn is no refusal. It also refuses a
   commit that holds a symlink, a hard link, a file that is not regular or a
   file above 4 MiB (`refused_files`). The commit holds blobs only, so an
   embedded repository never becomes a gitlink. git does not list a FIFO,
@@ -935,8 +936,11 @@ the tasks of the test run count toward the process limit of the worker.
 
 **As built (TASK-66.8.3).** `app/src/hagent_app/code/test_runs.py` holds
 the test runner. `run_command` uses it. `code.test_invoke` and
-`python.run` use a one-off worker with the same rules (TASK-66.8.4, section
-11.4): they need the channel of a worker, and the test runner has none.
+`python.run` use a one-off worker (TASK-66.8.4, section 11.4): they need
+the channel of a worker, and the test runner has none. The one-off worker
+has the outer UID, the copy of the tree, the limits and the priority of a
+test run. It differs in two points: it has a channel to the app, and it
+keeps the seccomp rule of a worker, so it cannot start a child process.
 
 - The outer UID of the test runs of an agent has the `sandbox_uids` key
   `<agent ID>/test`. The worker uses the key `<agent ID>`.
