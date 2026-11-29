@@ -316,12 +316,12 @@ file during the commit cannot change what the commit holds.
   local time), and also after 100 new commits of `main` since the last
   repack (or in all, before the first repack). The timer ticks one hour
   after the end of each pass, so on some days no tick falls in the quiet
-  hour; the next day or the commit count then starts the repack. The app
+  hour. The next day or the commit count then starts the repack. The app
   then runs
-  `git repack -a -d --keep-unreachable -q -n --no-write-bitmap-index
-  --threads=1 --window-memory=64m` with the hardened options
-  (`Git.repack`). `repack` is an internal step: no tool of an agent can
-  run it.
+  `git -c pack.deltaCacheSize=32m repack -a -d --keep-unreachable -q -n
+  --no-write-bitmap-index --threads=1 --window-memory=64m` with the
+  hardened options (`Git.repack`). `repack` is an internal step: no tool
+  of an agent can run it.
   - The repack writes one new pack with each object, then deletes the old
     packs and the packed loose objects. Git renames the new pack into place
     only when it is complete, so a stopped repack loses no object. Before
@@ -337,19 +337,27 @@ file during the commit cannot change what the commit holds.
     start wait for it. The time limit is 120 seconds: git starts in a
     session of its own, and at the limit the app kills the whole process
     group (`git pack-objects` too). An agent whose lock is held waits for
-    the next check. One thread and 64 MiB of delta window keep the load
-    small on a small HA host. One repack runs at a time.
+    the next check. One thread, 64 MiB of delta window and 32 MiB of delta
+    cache keep the load small on a small HA host. One repack runs at a
+    time.
   - The app records each repack in `hagent-repack.json` in the git
     directory: the time, the commit of `main`, the git size before and
     after, and the error text. A failed repack is logged and recorded, and
-    it waits for the next day. The check goes on with the next agent.
+    it waits for the next day. The check goes on with the next agent. The
+    Code tab footer shows the error text of the last repack.
+  - A repository can be too large for the time limit. Then each repack
+    fails with `git_timeout`, and the loose objects grow each day. When
+    the footer shows this error on two days or more, the operator stops
+    the app and runs the same repack command on the git directory of the
+    agent with no time limit. The repack is safe to run by hand, because
+    it removes no object. Then the operator starts the app again.
   - The **git size** is the sum of the sizes of the regular files of the
     git directory. `GET api/agents/{id}/code/storage` shows it, and the
     Code tab shows it in its footer. Above the installation setting
     `repo_git_warning_mb` (default 512 MiB), the route gives
     `warning: true`, the Code tab shows a warning, and the check at the
-    quiet hour logs a warning once a day. The app does not delete history to stay below the limit: the
-    operator decides.
+    quiet hour logs a warning once a day. The app does not delete history
+    to stay below the limit. The operator decides.
   - With the setting `code_agents` off, the check does nothing.
 - **Written content** (TASK-66.2 review N2). Before the sync writes a
   protected file, it records the SHA-256 of the bytes in

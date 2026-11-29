@@ -1307,6 +1307,7 @@ objects. It removes no object. Each object that no ref names stays in the
 pack. The app runs it under the repository lock, at most once a day at
 03:00 local time, and also after 100 new commits of `main`. Each repack
 has a time limit of 120 seconds. A failed repack waits for the next day.
+The Code tab footer shows the error text of a failed repack.
 With the setting `code_agents` off, the app runs no repack.
 
 ## Agent object

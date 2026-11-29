@@ -107,7 +107,7 @@ function Storage({ agentId }: { agentId: string }) {
           <>
             {" · "}
             {repack.error
-              ? `last repack failed ${readableTime(repack.time)}`
+              ? `last repack failed ${readableTime(repack.time)}: ${repack.error}`
               : `last repack ${readableTime(repack.time)}`}
           </>
         ) : (

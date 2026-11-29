@@ -77,6 +77,9 @@ REPACK_ARGS = (
     "--threads=1",
     "--window-memory=64m",
 )
+# The configuration of the repack only. A delta cache of 32 MiB (git uses
+# 256 MiB) keeps the memory small on a small HA host.
+REPACK_CONFIG = ("pack.deltaCacheSize=32m",)
 # The names of the temporary files of a stopped repack in ``objects/pack``.
 REPACK_TEMP = ("tmp_pack_*", "tmp_idx_*", "tmp_rev_*", ".tmp-*")
 # The most bytes of git output that the runner keeps for an error text.
@@ -416,7 +419,7 @@ class Git:
             }
         return env
 
-    def argv(self, *args: str) -> list[str]:
+    def argv(self, *args: str, config: Sequence[str] = ()) -> list[str]:
         """The full command line of ``git <args>``, with no check.
 
         ``run`` checks the subcommand. Tests use this to prove the options.
@@ -432,7 +435,7 @@ class Git:
             # change the bytes that git stores (S1 of the task-66.2 review).
             f"--attr-source={EMPTY_TREE}",
         ]
-        for option in hardened_options(self.tree):
+        for option in (*hardened_options(self.tree), *config):
             command += ["-c", option]
         return [*command, *args]
 
@@ -471,13 +474,15 @@ class Git:
         max_output: int | None = None,
         seconds: float | None = None,
         group: bool = False,
+        config: Sequence[str] = (),
     ) -> tuple[int, bytes, bytes]:
         """Run one command. ``data`` goes to stdin. ``index`` is the index
         file. ``internal`` allows a subcommand of ``INTERNAL_COMMANDS``
         only: the steps of ``commit_files`` and ``repair_index``.
         ``max_output`` caps stdout: see ``run``. ``seconds`` replaces the
         time limit of the runner. With ``group``, git starts in a session of
-        its own, and a stop kills its whole process group."""
+        its own, and a stop kills its whole process group. ``config`` adds
+        ``-c`` options after the hardened options."""
         if internal:
             if not args or args[0] not in INTERNAL_COMMANDS:
                 msg = f"git {args[0] if args else ''} is not an internal step"
@@ -499,7 +504,7 @@ class Git:
         if index is not None:
             env["GIT_INDEX_FILE"] = str(index)
         process = await asyncio.create_subprocess_exec(
-            *self.argv(*args),
+            *self.argv(*args, config=config),
             env=env,
             cwd=self.home,
             stdin=asyncio.subprocess.DEVNULL
@@ -746,7 +751,8 @@ class Git:
     async def repack(self, seconds: float = REPACK_SECONDS) -> None:
         """Pack each object of the git directory into one pack
         (``REPACK_ARGS``), with the hardened options and the time limit
-        ``seconds``. Raise ``GitError``.
+        ``seconds`` and the configuration ``REPACK_CONFIG``. Raise
+        ``GitError``.
 
         The caller holds the repository lock. The repack removes no object,
         also no object that no ref names. First it removes the temporary
@@ -756,7 +762,12 @@ class Git:
         """
         await asyncio.to_thread(self._remove_repack_temp)
         code, out, err = await self._exec(
-            REPACK_ARGS, None, internal=True, seconds=seconds, group=True
+            REPACK_ARGS,
+            None,
+            internal=True,
+            seconds=seconds,
+            group=True,
+            config=REPACK_CONFIG,
         )
         self._checked(REPACK_ARGS, code, out, err)
 

@@ -8,7 +8,8 @@
   no object. Before, the git directory kept each object loose and grew by
   about one compressed snapshot for each turn.
 - Code agents: the new route `GET api/agents/{id}/code/storage` shows the
-  git size and the last repack. The Code tab shows them in its footer.
+  git size and the last repack. The Code tab shows them in its footer,
+  with the error text of a failed repack.
 - The new setting `repo_git_warning_mb` (default 512) sets the git size
   warning of an agent repository. Above it, the Code tab shows a warning,
   and the app logs a warning.

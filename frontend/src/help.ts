@@ -1444,7 +1444,7 @@ export const NOTES = {
     "The diff is larger than 512 KiB. The view shows its start only.",
   codeClean: "The working tree has no uncommitted changes.",
   codeGitWarning: (limit: number | string) =>
-    `The git directory is above the warning limit of ${limit}. The app never deletes history. Remove large files from the brain or the code of the agent, or set a higher limit in Settings (Git size warning).`,
+    `The git directory is above the warning limit of ${limit}. The history keeps each old version of each file, and the app never deletes history. When you remove a large file from the brain or the code of the agent, the git directory grows less, but it does not get smaller. To make it smaller, you must change the history yourself, outside the app. Or you can set a higher limit in Settings (Git size warning).`,
   codeTooManyFiles: (count: number | string) =>
     `The working tree has ${count} changed files. Above 200 changed files, the view lists the names only (at most 2000) and shows no diff.`,
   codeRefused:

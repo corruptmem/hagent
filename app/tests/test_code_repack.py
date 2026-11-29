@@ -9,6 +9,7 @@ server, with a real git command. They cover design-code-first 5.3:
   under the repository lock.
 - A repository is due after ``REPACK_COMMITS`` new commits, or once a day at
   the quiet hour.
+- A repack that the time limit stops loses no object.
 - A failed repack is logged, and the maintenance pass and the timer go on.
 - The storage route shows the git size and the warning above the setting
   ``repo_git_warning_mb``.
@@ -37,7 +38,14 @@ from hagent_app.http import HttpServer
 from hagent_app.repos import ReposComponent, RepoService
 from hagent_app.repos import service as repo_service
 from hagent_app.repos.component import REPACK_HOUR
-from hagent_app.repos.git import APP, REPACK_ARGS, Git, GitError, hardened_options
+from hagent_app.repos.git import (
+    APP,
+    REPACK_ARGS,
+    REPACK_CONFIG,
+    Git,
+    GitError,
+    hardened_options,
+)
 from hagent_app.settings import SettingsComponent
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
@@ -189,6 +197,45 @@ async def test_repack_keeps_each_object_and_packs_the_loose_ones(rig: Rig) -> No
     assert _counts(git)["packs"] == 1
 
 
+async def test_stopped_repack_loses_no_object(rig: Rig) -> None:
+    """A real repack that the time limit stops keeps each object, and the
+    next repack removes its temporary files (design-code-first 5.3)."""
+    agent_id = await rig.create()
+    git = rig.git(agent_id)
+    for n in range(6):
+        files = {f"workspace/data-{n}-{k:03d}.bin": os.urandom(4096) for k in range(50)}
+        await git.commit_files(APP, f"Data {n}", files)
+    loose_tree = await git.tree_with({"workspace/notes.txt": os.urandom(512)})
+    blob = _raw(git, "rev-parse", f"{loose_tree}:workspace/notes.txt").strip()
+    reachable = _reachable(git)
+    every = _all_objects(git)
+    assert blob in every
+
+    stopped = 0
+    for seconds in (0.02, 0.05, 0.1, 0.2, 0.02, 0.05):
+        try:
+            await git.repack(seconds=seconds)
+        except GitError as err:
+            assert err.code == "git_timeout"
+            stopped += 1
+        assert _all_objects(git) >= every
+        _raw(git, "fsck", "--full", "--no-dangling")
+    if stopped == 0:
+        pytest.skip("each repack ended before the time limit")
+
+    await git.repack()
+
+    assert _reachable(git) == reachable
+    assert _all_objects(git) >= every
+    assert blob in _all_objects(git)
+    _raw(git, "fsck", "--full", "--no-dangling")
+    counts = _counts(git)
+    assert counts["count"] == 0
+    assert counts["packs"] == 1
+    pack = git.git_dir / "objects" / "pack"
+    assert not [p for p in pack.iterdir() if p.name.startswith(("tmp_", ".tmp-"))]
+
+
 async def test_repack_runs_with_the_hardened_options(tmp_path: Path) -> None:
     calls = tmp_path / "argv"
     fake = tmp_path / "fake-git"
@@ -209,8 +256,9 @@ async def test_repack_runs_with_the_hardened_options(tmp_path: Path) -> None:
 
     argv = calls.read_text().splitlines()
     assert argv[-len(REPACK_ARGS) :] == list(REPACK_ARGS)
-    for option in hardened_options(tree):
+    for option in (*hardened_options(tree), *REPACK_CONFIG):
         assert option in argv
+    assert "pack.deltaCacheSize=32m" in argv
     assert "gc.auto=0" in argv
     assert f"--git-dir={git_dir}" in argv
     assert not stale.exists()

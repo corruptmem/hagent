@@ -332,6 +332,29 @@ describe("code view: footer", () => {
     expect(within(footer).queryByRole("note")).toBeNull();
   });
 
+  it("shows the error of a failed repack", async () => {
+    withRepo({
+      storage: {
+        ...STORAGE,
+        repack: {
+          time: "2026-11-28T03:00:00+00:00",
+          head: SHA,
+          before_bytes: 9_000_000,
+          after_bytes: null,
+          error: "git repack took longer than 120 seconds",
+        },
+      },
+    });
+    renderApp(`/agents/${AGENT_ID}/code`);
+    const footer = await screen.findByRole("contentinfo", {
+      name: "Repository size",
+    });
+    await waitFor(() => {
+      expect(footer).toHaveTextContent("last repack failed");
+    });
+    expect(footer).toHaveTextContent("git repack took longer than 120 seconds");
+  });
+
   it("warns above the git size limit", async () => {
     withRepo({
       storage: {
@@ -348,6 +371,9 @@ describe("code view: footer", () => {
     expect(footer).toHaveTextContent("no repack yet");
     expect(within(footer).getByRole("note")).toHaveTextContent(
       "above the warning limit of 512 MiB",
+    );
+    expect(within(footer).getByRole("note")).toHaveTextContent(
+      "it does not get smaller",
     );
   });
 });
