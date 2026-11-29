@@ -10,6 +10,7 @@ definition writer.
 
 from hagent_app.tools.audit import AuditEntry, AuditLog
 from hagent_app.tools.base import (
+    ApprovalOutcome,
     Prepared,
     ServiceCallObserver,
     StateView,
@@ -22,7 +23,6 @@ from hagent_app.tools.component import ToolsComponent
 from hagent_app.tools.executor import (
     ALL_TOOLS,
     ApprovalGate,
-    ApprovalOutcome,
     ToolExecutor,
 )
 from hagent_app.tools.registry import HARegistry, RegistrySnapshot

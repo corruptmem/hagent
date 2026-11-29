@@ -51,6 +51,37 @@ class Args(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+# The denial codes of an approval gate. They live here, not in the
+# executor, so that the approvals package can import them without an
+# import cycle (tools.executor -> ha_tools -> ... -> approvals).
+APPROVAL_DENIAL_CODES = frozenset(
+    {
+        "approval_rejected",
+        "approval_timeout",
+        "approval_unavailable",
+        "approval_stale",
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovalOutcome:
+    """The answer of an approval gate.
+
+    ``accepted`` is True only if an approver accepted the call. For a
+    denial, ``code`` is one of ``APPROVAL_DENIAL_CODES``. The executor maps
+    any other code to ``approval_rejected``. For an accept, ``request_id``
+    and ``approver`` name the approval request and the HA user who
+    accepted it, if the gate knows them.
+    """
+
+    accepted: bool
+    code: str = "approval_rejected"
+    message: str = "the approver did not accept the call"
+    request_id: str | None = None
+    approver: str | None = None
+
+
 @dataclass(frozen=True, slots=True)
 class ToolContext:
     """One tool call's view of its invocation.

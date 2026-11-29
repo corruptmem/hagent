@@ -33,8 +33,7 @@ from hagent_app.approvals.notifier import MobileAppNotifier, Notifier
 from hagent_app.approvals.service import ACTION_EVENT, ApprovalService
 from hagent_app.ha.client import HAError, Subscription
 from hagent_app.http.events import ChangeEvent, ChangeEvents
-from hagent_app.tools.base import Prepared, ToolContext
-from hagent_app.tools.executor import ApprovalOutcome
+from hagent_app.tools.base import ApprovalOutcome, Prepared, ToolContext
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext

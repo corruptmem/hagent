@@ -54,8 +54,7 @@ from hagent_app.approvals.notifier import ApprovalMessage, Delivery, Notifier
 from hagent_app.http.events import ChangeEvents
 from hagent_app.storage import Database, transaction
 from hagent_app.tools.admin import CHANGE_COMMANDS, HELPER_DOMAINS
-from hagent_app.tools.base import Prepared, ToolContext
-from hagent_app.tools.executor import ApprovalOutcome
+from hagent_app.tools.base import ApprovalOutcome, Prepared, ToolContext
 
 _LOG = logging.getLogger(__name__)
 

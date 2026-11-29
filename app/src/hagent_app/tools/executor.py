@@ -52,7 +52,7 @@ import asyncio
 import contextlib
 import logging
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from typing import Any, Protocol
 
 from pydantic import ValidationError
@@ -62,6 +62,8 @@ from hagent_app.ha.client import HAError
 from hagent_app.pipeline.author import authored
 from hagent_app.tools.audit import AuditCall, AuditLog
 from hagent_app.tools.base import (
+    APPROVAL_DENIAL_CODES,
+    ApprovalOutcome,
     Prepared,
     StateView,
     Tool,
@@ -148,34 +150,6 @@ SHADOW_UNAVAILABLE = "shadow_unavailable"
 # The tools whose permitted calls change HA. The "Changes to HA" view of
 # the audit log shows only these permitted calls (design section 7).
 HA_CHANGE_TOOLS: frozenset[str] = frozenset(t.name for t in ALL_TOOLS if t.changes_ha)
-
-
-APPROVAL_DENIAL_CODES = frozenset(
-    {
-        "approval_rejected",
-        "approval_timeout",
-        "approval_unavailable",
-        "approval_stale",
-    }
-)
-
-
-@dataclass(frozen=True, slots=True)
-class ApprovalOutcome:
-    """The answer of an approval gate.
-
-    ``accepted`` is True only if an approver accepted the call. For a
-    denial, ``code`` is one of ``APPROVAL_DENIAL_CODES``. The executor maps
-    any other code to ``approval_rejected``. For an accept, ``request_id``
-    and ``approver`` name the approval request and the HA user who
-    accepted it, if the gate knows them.
-    """
-
-    accepted: bool
-    code: str = "approval_rejected"
-    message: str = "the approver did not accept the call"
-    request_id: str | None = None
-    approver: str | None = None
 
 
 class ApprovalGate(Protocol):
