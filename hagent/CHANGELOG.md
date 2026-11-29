@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- Code agents: the repository holds the full brain of the agent. The
+  conversation history moves from the app database into `.hagent/history/`
+  of the tree (the harness `FileStepStore`), and the chat transcript into
+  `.hagent/chat.jsonl`. A restart continues from the tree. At the end of
+  each turn the app commits the folder with the author `app`. The commit
+  holds no other file, so the uncommitted files of the agent stay
+  uncommitted. The tree keeps the newest 50 turns; git keeps the older
+  ones.
+- Code agents: only the app writes `.hagent/`. The file tools, the remove
+  tool and `git.restore` refuse it (`protected_file`), the commit of the
+  agent keeps its content, and the worker sees it read-only. A test run
+  and a one-off run get no copy of it. The tree quota does not count it.
+- Code agents: at start, the app copies the history of each code agent
+  from the app database into the tree once, records the event
+  `history_migrated` and commits the folder. A failure does not stop the
+  start. The turns of that agent fail until a copy works.
+- Code agents: `knowledge/` is the memory of the agent. The preamble says
+  so, and names `.hagent/`.
 - A new code agent gets no private store. `knowledge/` in its tree
   replaces the store. Pipeline agents keep their private store. The copy
   of a code agent does not attach the private store of the source.

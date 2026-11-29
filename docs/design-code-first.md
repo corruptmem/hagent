@@ -177,7 +177,18 @@ workspace/                analysis files; large files ignored by default
 .agents/skills/           private skills (Agent Skills format)
 requests/                 change requests (section 7.3)
 .gitignore                ignores workspace/tmp/, caches and *.pyc
+.hagent/history/          conversation history (app-written, section 11.3)
+.hagent/chat.jsonl        chat transcript (app-written, section 11.5)
 ```
+
+The repository is a full copy of the brain of the agent: its code, its
+instructions, its memory (`knowledge/`), its state and its conversation
+history. The operator decides what to remove before a copy of the
+repository leaves the installation. The app does not remove anything.
+Operational records stay in the app database only, and the app never
+writes them to the tree: the audit log, the shadow writes, the invocation
+records, the cost meter, the error fingerprints, the fix attempts and the
+blocks.
 
 The agent can change the layout, with one exception: the protected files
 stay at their paths. The agent can add `.gitignore` entries. The app adds
@@ -271,6 +282,20 @@ file during the commit cannot change what the commit holds.
   git opens these files without `O_NONBLOCK`, so a FIFO would stall each
   call until the time limit. The option guard also finds a refused short
   option in a bundle (`-pO<file>`).
+- **Brain commit** (TASK-66.18). At the end of each turn the app commits
+  the **brain folder** `.hagent/` with the author `app` and the message
+  `Conversation turn <turn ID>` (`RepoService.commit_brain`). The commit
+  uses the steps of an operator commit: the app reads each file of the
+  folder with the rules of section 5.4 and stores the bytes with
+  `hash-object --no-filters`. Each brain path of `main` that the tree no
+  longer has (an old run, section 11.3) leaves the commit and the index.
+  The commit holds no other path. So the dirty files of the agent stay
+  dirty, and their index entries do not change. Each commit then holds
+  the code and the brain of the same moment. The commit runs on the ok
+  path and on the error path of a turn, before the reload point. A failed
+  commit is logged, and the next turn commits the folder. `git status`
+  of the app (the dirty state, the commit reminders and the state part of
+  the prompt) leaves out the brain folder.
 - **Written content** (TASK-66.2 review N2). Before the sync writes a
   protected file, it records the SHA-256 of the bytes in
   `hagent-written.json` in the git directory. A tree file with that content
@@ -433,6 +458,7 @@ them.
 | Index excludes | Agent | `agent.toml` |
 | Operator instructions: rules that the agent must follow | Operator | `OPERATOR.md` |
 | Instructions | Agent | `AGENTS.md` |
+| Conversation history and chat transcript | App | `.hagent/` (read-only to the agent) |
 | Code, tests, knowledge, state, skills | Agent | the rest of the tree |
 
 The rule: a setting that limits cost, time, reach or risk belongs to the
@@ -469,6 +495,35 @@ The app enforces the protection at five points:
    that names the file.
 5. **No pull.** The app never fetches or merges from the remote. A
    change on the remote never reaches the tree.
+
+**As built (TASK-66.18): the brain folder.** `.hagent/` is not a
+protected file: it has no approved content, and the sync does not restore
+it. The app is its only writer. The agent reads and searches it. The
+protection uses the write layers of the protected files only:
+
+- **Folder.** The app makes `.hagent/` and `.hagent/history/` as root with
+  mode 0755 (`repos/brain.py`). The outer UID of the agent cannot make an
+  entry in them. Before each turn and each worker start, the app checks
+  that `.hagent` is a real folder of root. An entry of the agent at that
+  path (a symlink, a file or a folder of the outer UID) moves aside to
+  `.hagent-moved-<hex>`. The app never writes through it.
+- **Sandbox.** The resident worker binds `tree/.hagent` read-only over
+  `/repo/.hagent` (`WorkerConfig.app_folders`). It is a mount point at
+  the top of `/repo`, so code cannot rename it away. A test run and a
+  one-off worker run on a copy of the tree. The copy leaves out the brain
+  folder, so a write there stays in the copy.
+- **File tools.** The read-only patterns of `FileSystem` hold `.hagent`
+  and `.hagent/**`. The tool executor refuses a write, a new folder and a
+  removal of a brain path with `protected_file`, and the backend refuses
+  them again. The compare ignores case.
+- **git.** `git.restore` refuses a brain path. The vetted snapshot of
+  `git.commit` leaves out the brain paths, so the commit of the agent
+  keeps the brain of `main`.
+- **Quota.** The tree quota (`room_error`) and the quota check of the
+  worker do not count the brain folder of root. The bound of section 11.3
+  limits its size.
+
+The operator can still change the history with git outside the app.
 
 ### 7.3 Change requests
 
@@ -1200,8 +1255,9 @@ so that the provider prompt cache works:
 ### 11.3 History
 
 The conversation keeps one message history per agent, across turns.
-`StepPersistence` stores it with a SQLite store in the app database.
-Compaction keeps it small (section 19). `ConversationSearch` lets the
+`StepPersistence` stores it in the tree of the agent, with the harness
+`FileStepStore` (TASK-66.18, below). Compaction keeps it small (section
+19). `ConversationSearch` lets the
 agent find older turns. The current history records, epochs and carried
 reasoning stay for pipeline agents. Code-first agents use the harness
 parts instead (section 17).
@@ -1232,10 +1288,9 @@ holds the runner. The app binds it to the wake service at start.
   entries: the change lines of each `agent_toml_applied` and
   `agent_toml_apply_failed` event since the last turn. Text that the agent
   code controls goes in a `<hagent_data>` frame.
-- The harness has a SQLite store (`SqliteStepStore`). It uses the app
-  database file with its own connections, not the connection of the app.
-  Its tables have no name of an app table. Each turn is one run in the
-  conversation `code:<agent ID>`. The next turn continues from the newest
+- The step store is the harness `FileStepStore` on `.hagent/history/` in
+  the tree (TASK-66.18). Each turn is one run in the conversation
+  `code:<agent ID>`. The next turn continues from the newest
   complete snapshot of that conversation. The metadata of each run keeps
   the ID of the last update event in its prompt. A turn that leaves no
   snapshot thus uses up no event.
@@ -1268,8 +1323,64 @@ holds the runner. The app binds it to the wake service at start.
 - The update part of the prompt shows the newest 50 events, with at most
   60,000 characters. A line gives the count of older events that did not
   fit.
-- The step store keeps at most 3 snapshots for each turn. It always keeps
-  the newest complete one, which the next turn continues from.
+- The step store keeps 1 snapshot for each turn: the newest complete one,
+  which the next turn continues from. When the newest snapshot is not
+  complete, the store keeps it too.
+
+**As built (TASK-66.18): the history in the tree.**
+`app/src/hagent_app/code/history.py` and `app/src/hagent_app/repos/brain.py`.
+
+- The store of each agent is a `FileStepStore` on
+  `.hagent/history/`. `ConversationSearch` reads the same store through
+  `SnapshotHistorySource`. One folder for each turn holds `run.json` (the
+  run record, with the turn ID and the event cursor), `events.jsonl`,
+  `tool_effects.jsonl`, `snapshot-keys.jsonl` and `snapshots/<seq>.json`.
+  The compaction summaries are in the snapshots. The store has no media
+  store, so each snapshot is one JSON file that the agent can read and
+  grep.
+- A turn reads and writes its history only in the tree. A restart
+  continues from the newest complete snapshot in the tree. The app
+  database holds no step store table.
+- **Bound.** `max_snapshots_per_run=1` keeps one snapshot for each turn.
+  After each turn the app removes the oldest run folders past the newest
+  50 (`MAX_TREE_RUNS`). git keeps the removed runs and the older
+  snapshots in earlier commits. The trade-off: `ConversationSearch` reads
+  only the runs and snapshots in the tree. A message that compaction
+  dropped inside one turn is not in the newest snapshot of that turn, so
+  the search does not find it. The operator can still find it with git.
+- **Preparation.** Before the first turn of an agent, and at each app
+  start with `code_agents` on, the runner prepares the history
+  (`ConversationRunner.prepare`): it makes or checks the brain folder,
+  opens the store and migrates the legacy history once. A failure fails
+  the turn before the model runs (the error starts with `history:`). So
+  no turn starts a new conversation over a history that did not migrate.
+  At start, the app logs each failure and starts.
+- **Migration.** An earlier version kept the history in the harness
+  `SqliteStepStore` on the app database file (the **legacy store**). The
+  migration copies each run of the conversation `code:<agent ID>`: the
+  step events, the newest complete snapshot and then the run record. The
+  store lists a run only with its record, so a run that a failure cut is
+  not in the history, and the next try copies it again. A run that the
+  tree already has stays. After the copy, the app records the repository
+  event `history_migrated` with the count of runs, and commits the brain
+  folder. The event is the durable marker: an agent with it never
+  migrates again, also after the operator removed runs from the tree. A
+  failure records no event. The app opens the legacy store only when the
+  database has its tables, so a new installation gets none. The legacy
+  rows stay in the database.
+- **Memory.** The memory of a code agent is `knowledge/`, one place. The
+  harness `Memory` capability is not used. The reasons:
+  - `knowledge/` already exists. The agent writes it with the file tools,
+    its code reads it, and the agent commits it with the rest of its work.
+  - `Memory` with a `FileStore` in the tree would give the folder a second
+    writer (the memory tools, as root) next to the file tools. The brain
+    commit of the app would then also commit files of the agent. That
+    breaks the rule that the dirty files of the agent stay dirty.
+  - The memory tools would run outside the tool executor and need their
+    own scope rules. Section 18 offers no memory tools to code agents.
+
+  The preamble tells the agent that `knowledge/` is its memory across
+  turns.
 
 ### 11.4 Tools
 
@@ -1491,6 +1602,14 @@ turned off or deleted (`agent_off`), or `code_agents` goes off
 cancel of the invocation (not an app stop) also removes the message, so no
 later turn acts on it. A turn that holds a cancelled message goes on, but
 does not put the message back.
+
+**Chat transcript (TASK-66.18).** The snapshots alone cannot rebuild the
+chat: compaction can drop a message, and the tree keeps one snapshot for
+each turn. So at the end of each ok turn with chat messages, the app
+appends one JSON line for each message to `.hagent/chat.jsonl`:
+`turn_id`, `invocation_id`, `at` (the time of the message), `message`,
+`reply` and `replied_at`. The brain commit of the turn holds it.
+`code_turns.reply` stays in the app database for the restart rule above.
 
 A test invocation of a code agent runs on a one-off worker as a dry run,
 as `code.test_invoke` does. It never reaches the warm worker or HA. At
@@ -1789,6 +1908,8 @@ to the conversation, so that the new agent can study the difference.
 | Sub-agents | Not offered to code agents in the first version. |
 | Peer messages | Reused, as the invocation kind `peer` and the client function `peers.send`. |
 | Epochs, own compaction, history entries, carried reasoning | Replaced by the harness parts of section 19. Carried reasoning comes from the provider layer and stays where the provider supports it. |
+| Conversation history | In the tree: `StepPersistence` with `FileStepStore` on `.hagent/history/`, and the chat transcript in `.hagent/chat.jsonl` (section 11.3, TASK-66.18). |
+| Agent memory | `knowledge/` in the tree (section 11.3). |
 | Skill library | Moves to the shared skill repository (section 15). |
 | Assist | A code agent answers Assist with its conversation, off by default as today. Code answers through `call` invocations are an option. |
 
@@ -1841,7 +1962,7 @@ to the conversation, so that the new agent can study the difference.
 | Commands in the sandbox | harness `Shell`, on a hagent workspace backend that wraps the launcher (`docs/design.md` section 19.1) |
 | `AGENTS.md` in the instructions | harness `RepoContext` |
 | Private and shared skills | harness `Skills` |
-| History across turns, recovery after a crash | harness `StepPersistence` with a SQLite store |
+| History across turns, recovery after a crash | harness `StepPersistence` with the `FileStepStore` in the tree (`.hagent/history/`) |
 | Search of older turns | harness `ConversationSearch` |
 | Small context | harness `TieredCompaction` and `ClearToolResults` (already in use), and `ToolOutputLimits` |
 | Prompt cache | Pydantic AI `Caching`, harness `WarnOnCacheBusts` |
