@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder-69'
 created_date: '2026-11-29 13:40'
-updated_date: '2026-11-29 18:33'
+updated_date: '2026-11-29 20:45'
 labels: []
 dependencies: []
 priority: medium
@@ -55,6 +55,13 @@ Implementation (builder-69):
 Checks: mise run check with TMPDIR=/dev/shm/hagent-69. Lint, format, mypy (app and integration), integration tests (57 + 10) and frontend (389) passed. The app pytest run failed with sqlite 'disk I/O error' and 'OSError: [Errno 122] Disk quota exceeded' on /dev/shm, which the parallel builders share; a rerun of all 40 affected test files passed (864 passed, 6 skipped). One frontend timing test (Markdown 'renders many urls quickly') failed once under load and passed alone. Commit c7ee1d0.
 
 Correction: the chat timeline reads the invocations table, not history_entries. The removal deletes history_entries (the agent history that turns read), but the invocation records, which hold the chat requests and responses, stay for the audit trail as for every deleted agent. No route serves the chat of a deleted agent. Docs, CHANGELOG and the component docstring say so (commit 37598a3). If the lead wants the invocation rows gone too, that needs a delete across the tables that reference invocations; not done here.
+
+Review fix round (a28b5d4):
+- Merged impl2. Conflicts: agents/service.py keeps import logging and drops the unused Sequence; CHANGELOG puts Unreleased above 0.5.2; design.md 7.3 says 'up to 0.5.2'.
+- BuiltinComponent.start catches Exception for the removal, logs it and goes on; the next start tries again. No noqa: the ruff config does not enable BLE001, so ruff (RUF100) rejects the directive. Test: test_a_failed_removal_does_not_stop_the_start.
+- The removal deletes the history entries of every agent that service.delete returns (the agent and its sub-agents). Test: test_the_removal_forgets_the_history_of_the_sub_agents. delete_agent itself does not touch history_entries, so the test fails without the fix.
+- Removed the chat about feature: components/about.ts, ABOUT in help.ts, the about search handling of the chat route, the about prop of Chat and Thread, and its Chat test. Nothing else used it. CHANGELOG and design.md updated.
+- Checks: ruff check, ruff format --check, mypy (394 files), related app tests (test_builtin, test_agents_reset, test_http_server, test_manage_changes, test_manage_tools, test_agent_core, test_link, test_agents_api: 232 passed), npm run check (39 files, 412 tests). Not run: full app pytest and the integration tests.
 <!-- SECTION:NOTES:END -->
 
 ## Comments
