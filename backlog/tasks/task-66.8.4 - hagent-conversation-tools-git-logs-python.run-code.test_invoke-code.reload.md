@@ -3,7 +3,7 @@ id: TASK-66.8.4
 title: >-
   hagent conversation tools: git, logs, python.run, code.test_invoke,
   code.reload
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-28 19:37'
@@ -28,10 +28,10 @@ Add the hagent tools of design-code-first 11.4 to the conversation of a code age
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 With code_agents off, no behaviour changes, and a test proves it
-- [ ] #2 git.commit refuses a commit with a changed protected file, and git log and diff refuse arguments outside the allowlist (for example --output)
-- [ ] #3 For a code agent in shadow mode, each write tool that the conversation can reach records a would-be write and does not leave the app, and a test proves it
-- [ ] #4 For each new tool (python.run with and without live, code.test_invoke, logs.*, git.*), a test proves that an out-of-scope call never reaches HA, a store or another agent's data. The search tool and its scope test come with the index of TASK-66.10.
+- [x] #1 With code_agents off, no behaviour changes, and a test proves it
+- [x] #2 git.commit refuses a commit with a changed protected file, and git log and diff refuse arguments outside the allowlist (for example --output)
+- [x] #3 For a code agent in shadow mode, each write tool that the conversation can reach records a would-be write and does not leave the app, and a test proves it
+- [x] #4 For each new tool (python.run with and without live, code.test_invoke, logs.*, git.*), a test proves that an out-of-scope call never reaches HA, a store or another agent's data. The search tool and its scope test come with the index of TASK-66.10.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -129,3 +129,9 @@ Second review round (re-review: accept with fixes, 1 blocking). Commit 9937807.
 Tests: test_json_schema.py (51): the budget on oneOf, anyOf and allOf chains, also with unevaluatedProperties, each under 1 s; a new budget for each call; a check outside schema_errors is refused; a 1 MiB plain result passes; linear uniqueItems and its equality rules; the code path; the default pool stays free with 20 stuck checks; the pipeline fails closed; the deep value and lone surrogate messages. test_turns.py, test_handlers.py and test_agents_api.py: the turn, pipeline and API paths. test_code_turn_tools.py: the FIFO .mailmap and the -m rule.
 - mise run check passes (TMPDIR=/dev/shm/hagent-66-8-4c): app 3551 passed and 11 skipped, integration 57 and 10, frontend 397, lint and mypy clean.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Conversation tools git.*, logs.*, code.reload, code.test_invoke and python.run for code agents, behind the code_agents flag. Git: no model text reaches git as an option (refs resolve to SHAs, literal paths, an option guard, hardened options incl. mailmap off); commits are built by the app from bytes read with the 5.4 rules and refuse changed protected files; a commit is a reload point. The N2 crash note is fixed with a record of the last written protected content. Logs are limited to the turn's agent and framed. code.test_invoke and python.run run on a one-off worker as <agent>/test with a scoped channel: test_invoke is a dry run with the definition's schema only; python.run is a dry run by default (also for the private store), live: true only for a live agent. Every tool output and error with agent text is framed. A safe JSON schema validator for every schema check in the app: no remote refs, a non-backtracking regex engine (ECMA-262 subset), size and depth caps, a step budget of 200,000, linear uniqueItems, a pool of its own; refused schemas fail closed and are refused at definition save. Verified: mise run check (3551 app tests), the root run in the image, an independent review (1 blocking: schema SSRF/ReDoS) and two re-reviews (1 blocking: unbounded schema work), all fixed.
+<!-- SECTION:FINAL_SUMMARY:END -->
