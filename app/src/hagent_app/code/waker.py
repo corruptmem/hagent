@@ -57,7 +57,9 @@ conversation turn only for them:
   if its turn runs.
 - **Budget.** With ``budget_left``, no turn starts while the daily budget
   of the agent is spent: the wake stays pending, so a chat message is not
-  dropped. The next tick tries again.
+  dropped. The next tick tries again. A turn that the budget stops during
+  the run does not count toward ``MAX_REQUEUES`` (its error starts with
+  ``budget: ``), and the next turn of the agent waits ``BUDGET_WAIT``.
 
 With the setting ``code_agents`` off, each intake and each timer does
 nothing, and ``blocked`` returns nothing.
@@ -110,6 +112,13 @@ TOPIC = "code_wakes"
 # does not.
 # ``commit``: a commit of ``git.commit`` during a turn (TASK-66.8.4).
 TURN_RELOADS = frozenset({"code_reload", "commit", "turn_end"})
+# After a turn that the daily budget stopped, the next turn of the agent
+# waits this long.
+BUDGET_WAIT = timedelta(minutes=10)
+BUDGET_HELD = (
+    "the daily budget of the agent is spent; the message waits until the "
+    "budget allows a turn"
+)
 # The most failed or interrupted turns in a row that put their request
 # decisions and chat messages back into the pending wake.
 MAX_REQUEUES = 3
@@ -143,6 +152,9 @@ class TurnOutcome:
     # The final text of the model, for the chat messages of the turn. It is
     # no part of the identity of the outcome.
     reply: str | None = field(default=None, compare=False)
+    # The daily budget stopped the turn. Its error starts with
+    # ``BUDGET_PREFIX``, so it does not count toward ``MAX_REQUEUES``.
+    held: bool = field(default=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -228,6 +240,9 @@ class _State:
     reloaded: bool = False
     # Why the last start check started no turn, for the chat.
     held: str | None = None
+    # After a turn that the daily budget stopped, no turn starts before
+    # this time.
+    budget_wait: datetime | None = None
 
 
 def failure_of(record: CodeRecord) -> Failure | None:
@@ -672,6 +687,10 @@ class Waker:
         """False while the daily budget of the agent is spent. A turn then
         fails at its first model call, and a chat message would count a
         failed turn toward ``MAX_REQUEUES``."""
+        state = self._state(agent_id)
+        if state.budget_wait is not None and self.parts.now() < state.budget_wait:
+            self._mark_held(agent_id, BUDGET_HELD)
+            return False
         check = self.parts.budget_left
         if check is None:
             return True
@@ -682,11 +701,7 @@ class Waker:
             return True
         if left is None or left > 0:
             return True
-        self._mark_held(
-            agent_id,
-            "the daily budget of the agent is spent; the message waits until "
-            "the budget allows a turn",
-        )
+        self._mark_held(agent_id, BUDGET_HELD)
         return False
 
     async def _run(self, agent: Agent, starter: TurnStarter, started: _Started) -> None:
@@ -741,7 +756,11 @@ class Waker:
                     ended,
                     "ok" if outcome.ok else "failed",
                     reloaded=reloaded,
-                    error=outcome.error,
+                    error=(
+                        f"{wake_store.BUDGET_PREFIX}{outcome.error}"
+                        if outcome.held
+                        else outcome.error
+                    ),
                 )
                 if not outcome.ok:
                     kept = _requeue(conn, agent.id, started.wake, ended)
@@ -757,6 +776,8 @@ class Waker:
             kept = await self.parts.db.run(end)
             state.turn = None
             state.reloaded = False
+            if outcome.held:
+                state.budget_wait = self.parts.now() + BUDGET_WAIT
             self._settle_chat(started, outcome, kept)
 
     def _settle_chat(self, started: _Started, outcome: TurnOutcome, kept: bool) -> None:

@@ -110,6 +110,9 @@ def pending_agents(conn: sqlite3.Connection) -> list[str]:
     return [r[0] for r in rows]
 
 
+# The error prefix of a turn that the daily budget stopped (TASK-68).
+BUDGET_PREFIX = "budget: "
+
 # ------------------------------------------------------------------ turns
 
 
@@ -164,20 +167,23 @@ def interrupt_running(conn: sqlite3.Connection, now: str) -> list[tuple[str, Wak
 def failed_streak(conn: sqlite3.Connection, agent_id: str, limit: int) -> int:
     """The count of ended turns of an agent with request decisions or chat
     messages, newest first, that failed or were interrupted, up to the first
-    such turn that ended ``ok``. Turns of other reasons do not count. At
-    most ``limit``."""
+    such turn that ended ``ok``. Turns of other reasons do not count, and
+    neither do turns that the daily budget stopped (their error starts with
+    ``BUDGET_PREFIX``). At most ``limit``."""
     rows = conn.execute(
-        "SELECT status FROM code_turns WHERE agent_id = ? AND status != 'running' "
+        "SELECT status, error FROM code_turns WHERE agent_id = ? "
+        "AND status != 'running' "
         "AND EXISTS (SELECT 1 FROM json_each(reasons) "
         "WHERE value IN ('request_decision', 'chat')) "
         "ORDER BY started_at DESC, id DESC LIMIT ?",
         (agent_id, limit),
     ).fetchall()
     count = 0
-    for (status,) in rows:
+    for status, error in rows:
         if status == "ok":
             break
-        count += 1
+        if not (error or "").startswith(BUDGET_PREFIX):
+            count += 1
     return count
 
 

@@ -567,3 +567,135 @@ async def test_a_test_invocation_reads_the_sample_states(real: Real) -> None:
     body = body_of(outcome)
     assert body["status"] == "ok", json.dumps(body, default=str)
     assert "SAMPLE_21" in json.dumps(body["result"])
+
+
+# ------------------------------------------------------------ review fixes
+
+
+async def test_an_app_stop_during_the_turn_keeps_the_chat_message(
+    tmp_path: Path,
+) -> None:
+    """A graceful app stop during the turn of a chat message: the row stays
+    running, the next start resumes it, and the reply reaches the row."""
+    db = await Database.open(tmp_path / "hagent.db")
+    env = _make_env(db, tmp_path)
+    await env.waker.load()
+    agent = await env.agent()
+    env.starter.gate = asyncio.Event()
+    router = RouterComponent(turns=None)  # type: ignore[arg-type]
+    router.code = ChatCode(env.waker)
+    await router.start(_ctx(db, tmp_path))
+    handle = await router.submit(_chat_request(agent, "hello"))
+    await wait_until(lambda: bool(env.starter.turns))
+    await router.stop()
+    await env.waker.close()
+    stopped = await db.run(lambda c: router_store.get(c, handle.invocation_id))
+    assert stopped is not None and stopped["status"] == "running"
+    # The next app run.
+    again = _make_env(db, tmp_path)
+    again.starter.outcome = TurnOutcome(reply="after the stop")
+    await again.waker.load()
+    router = RouterComponent(turns=None)  # type: ignore[arg-type]
+    router.code = ChatCode(again.waker)
+    await router.start(_ctx(db, tmp_path))
+    try:
+        for _ in range(500):
+            row = await db.run(lambda c: router_store.get(c, handle.invocation_id))
+            if row is not None and row["status"] == "ok":
+                break
+            await asyncio.sleep(0.01)
+    finally:
+        await router.stop()
+        await again.waker.close()
+    row = await db.run(lambda c: router_store.get(c, handle.invocation_id))
+    await db.close()
+    assert row is not None
+    assert (row["status"], row["result"]) == ("ok", "after the stop")
+    [(_, wake, _)] = again.starter.turns
+    assert [m["invocation_id"] for m in wake.chat] == [handle.invocation_id]
+
+
+async def _chat_component(env: Env, router: RouterComponent) -> Any:
+    from hagent_app.chat.component import ChatComponent  # noqa: PLC0415
+
+    chat = ChatComponent(router, None)  # type: ignore[arg-type]
+    chat.code_state = env.waker.chat_state
+    await chat.start(_ctx(env.db, env.base))
+    return chat
+
+
+async def test_with_the_flag_off_a_chat_message_is_accepted_as_before(
+    wenv: Env,
+) -> None:
+    """AC3 at the chat: the message gets 202 at once, and the timeline shows
+    it failed with code_runtime_missing."""
+    agent = await wenv.agent()
+    wenv.flag[0] = False
+    router = RouterComponent(turns=None)  # type: ignore[arg-type]
+    router.code = ChatCode(wenv.waker)
+    await router.start(_ctx(wenv.db, wenv.base))
+    try:
+        chat = await _chat_component(wenv, router)
+        sent = await chat.send(agent.id, "hello")
+        for _ in range(500):
+            row = await wenv.db.run(
+                lambda c: router_store.get(c, sent["invocation_id"])
+            )
+            if row is not None and row["status"] not in {"queued", "running"}:
+                break
+            await asyncio.sleep(0.01)
+    finally:
+        await router.stop()
+    assert sent["turn"]["state"] in {"ended", "queued"}
+    page = await wenv.db.run(lambda c: queries.timeline(c, agent.id, None, 10))
+    [entry] = page["entries"]
+    assert entry["invocation_id"] == sent["invocation_id"]
+    assert entry["status"] == "failed"
+    assert entry["error"]["code"] == "code_runtime_missing"
+    assert wenv.starter.turns == []
+
+
+async def test_the_chat_response_says_that_the_message_waits(wenv: Env) -> None:
+    """A message that arrives while another turn runs: the response says
+    that it waits, and why."""
+    agent = await wenv.agent()
+    wenv.starter.gate = asyncio.Event()
+    await wenv.waker.request_decision(agent.id, {"request_id": "r1"})
+    await wenv.waker.tick()
+    await wait_until(lambda: bool(wenv.starter.turns))
+    router = RouterComponent(turns=None)  # type: ignore[arg-type]
+    router.code = ChatCode(wenv.waker)
+    await router.start(_ctx(wenv.db, wenv.base))
+    try:
+        chat = await _chat_component(wenv, router)
+        sent = await chat.send(agent.id, "hello")
+        assert sent["turn"]["state"] == "pending"
+        assert "another turn" in sent["turn"]["reason"]
+        wenv.starter.gate.set()
+        await wait_until(lambda: len(wenv.starter.turns) == 2)
+    finally:
+        await router.stop()
+
+
+async def test_a_turn_that_the_budget_stops_does_not_drop_the_message(
+    wenv: Env,
+) -> None:
+    """A turn that the daily budget stops ends held: it puts the message
+    back without a count, and the next turn waits BUDGET_WAIT."""
+    agent = await wenv.agent()
+    wenv.starter.outcome = TurnOutcome(ok=False, held=True, error="budget spent")
+    future = await _ticket(wenv, agent, "inv-1")
+    await wenv.waker.idle()
+    wenv.clock.advance(minutes=1)
+    assert await wenv.turn() == []  # the budget wait holds the next turn
+    for _ in range(MAX_REQUEUES + 2):
+        wenv.clock.advance(minutes=11)
+        assert len(await wenv.turn()) == 1
+    assert not future.done()
+    state = wenv.waker.chat_state("inv-1")
+    assert state is not None and state["state"] == "pending"
+    wenv.starter.outcome = TurnOutcome(reply="at last")
+    wenv.clock.advance(minutes=11)
+    await wenv.turn()
+    reply = await asyncio.wait_for(future, 5)
+    assert (reply.ok, reply.text) == (True, "at last")

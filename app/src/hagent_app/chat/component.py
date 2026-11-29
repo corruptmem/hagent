@@ -158,7 +158,8 @@ class ChatComponent:
             if found is not None:
                 return found
             if handle.done():
-                await self._raise_refusal(handle)
+                # A refusal of the code runtime (for example code_agents
+                # off) shows in the timeline, as for each chat message.
                 return {"state": "ended", "reason": None, "turn_id": None}
             if loop.time() >= deadline:
                 return {

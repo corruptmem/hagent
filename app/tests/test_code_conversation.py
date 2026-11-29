@@ -793,6 +793,8 @@ async def test_a_budget_stop_ends_the_turn_without_a_reload(rig: Rig) -> None:
     outcome = await rig.turn(agent)
     assert not outcome.ok
     assert "BudgetExceededError" in (outcome.error or "")
+    # The budget holds the turn (TASK-68): its chat does not count it.
+    assert outcome.held
     assert not outcome.reloaded
     assert rig.runtime.calls == []
 

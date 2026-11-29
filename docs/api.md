@@ -956,7 +956,11 @@ when the attention limits pass. A chat message passes each rate limit: a
 person waits. The app binds the conversation runner (TASK-66.8.2) at start.
 Without a runner, the wakes stay pending, and no turn counts against the
 limits. While the daily budget of the agent is spent, no turn starts: the
-pending wake stays, and the next check (every 30 seconds) tries again.
+pending wake stays, and the next check (every 30 seconds) tries again. A
+turn that the budget stops during the run fails with an `error` that
+starts with `budget: `. It puts its chat messages back without a count
+toward the limit of failed turns, and the next turn of the agent waits 10
+minutes.
 
 A **chat message** of a code agent (TASK-68) is a `chat` wake reason with
 the invocation ID and the text. The prompt shows the text as the message

@@ -143,7 +143,7 @@ from hagent_app.code.tree_workspace import (
 )
 from hagent_app.code.waker import TurnOutcome
 from hagent_app.guardrails.runtime import clear_context, start_invocation
-from hagent_app.providers.errors import ProviderError
+from hagent_app.providers.errors import BudgetExceededError, ProviderError
 from hagent_app.providers.meter import current_invocation, current_purpose
 from hagent_app.tools.base import ToolContext, ToolResult
 from hagent_app.tools.conversation_tools import SERVICES, TURN_TOOLS, TurnServices
@@ -799,6 +799,7 @@ class ConversationRunner:
         minutes = definition.turns.max_minutes
         error: str | None = None
         reply: str | None = None
+        held = False
         limit = asyncio.timeout(minutes * MINUTE_SECONDS)
         try:
             async with limit:
@@ -823,7 +824,9 @@ class ConversationRunner:
         except UsageLimitExceeded as err:
             error = f"limit: {err}"
         except ProviderError as err:
-            # Also BudgetExceededError: the daily budget of the agent.
+            # Also BudgetExceededError: the daily budget of the agent. The
+            # budget holds the turn: its chat messages do not count it.
+            held = isinstance(err, BudgetExceededError)
             error = f"{type(err).__name__}: {err}"
         except (ModelAPIError, UnexpectedModelBehavior, AgentRunError) as err:
             error = f"{type(err).__name__}: {err}"
@@ -841,6 +844,7 @@ class ConversationRunner:
             reloaded=reloaded,
             error=error and error[:2000],
             reply=cut_utf8(reply, MAX_REPLY_BYTES) if reply else None,
+            held=held,
         )
 
     async def _needs_reload(

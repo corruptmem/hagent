@@ -1261,6 +1261,15 @@ class RouterComponent:
             self._cancel_children(job.id)
             if job.request.source == "parent":
                 self._cancel_forks_of(job.id)
+            if job.cancel_reason == "app_stopped" and _code_chat(job):
+                # The message waits in the pending wake of the code agent
+                # (TASK-68). The row stays running, so the next start
+                # resumes it (``_recover``) and the reply reaches it.
+                if not job.future.done():
+                    job.future.set_result(
+                        self._refusal(job, NOT_RUNNING, "the app stops; it runs later")
+                    )
+                return
             if job.cancel_reason == "app_stopped":
                 result = await asyncio.shield(self._fallback(job, "app_stopped"))
             else:
@@ -1955,6 +1964,18 @@ class RouterComponent:
             msg = "the router is not running"
             raise RouterNotRunningError(msg)
         return self._reader
+
+
+def _code_chat(job: _Job) -> bool:
+    """True for a chat message of a code agent (TASK-68)."""
+    agent = job.agent
+    return (
+        agent is not None
+        and agent.definition.kind == "code"
+        and job.request.source == CHAT_SOURCE
+        and not job.dry_run
+        and not job.fork
+    )
 
 
 async def fallback_result(
