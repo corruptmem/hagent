@@ -214,8 +214,8 @@ caller's core. No agent can change its own core (ADR 2026-11-22):
 `manage.update_agent` and `manage.delete_agent` refuse the calling agent
 with `core_owned_by_user`. `manage.copy_agent` refuses a copy of the
 calling agent too: `manage.update_agent` could widen such a twin.
-`manage.create_agent` stays open: the admin agent creates agents, and a
-person approves each `manage` change by default. `manage.change_settings` refuses each setting
+`manage.create_agent` stays open: an agent with the `manage` group can
+create agents, and a person approves each `manage` change by default. `manage.change_settings` refuses each setting
 that would widen a limit of the calling agent: the installation budget,
 the sandbox ceiling, the price overrides (the cost that budgets count),
 the approval settings (who approves held calls), and the default agent
@@ -342,45 +342,9 @@ agent.
 - The default limits of the code sandbox, and the result of its start-up
   probe (section 19.1).
 
-### 7.3 Built-in admin agent
+### 7.3 Built-in reference store
 
-The **admin agent** helps the user build and maintain the other agents. It
-writes and checks definitions, analyses rules, history, knowledge and cost,
-and changes agents and settings when the user asks. It is a normal agent.
-Only its default definition is special. No code serves the admin agent
-alone.
-
-**Creation.** The app creates the admin agent on the first start of an
-installation. An existing installation gets it on its first start after the
-update. The agent row keeps the **built-in key** `admin`, also after a
-delete. So the app creates the agent only once. If the user deletes it, the
-next start does not create it again. The agents list then offers "Create
-the admin agent", which creates it from the default definition.
-
-**Built-in definition.** The default definition of the current app version
-is the **built-in definition** of the agent. "Reset to default" returns the
-agent to it (task-32). Each start stores the built-in definition of the
-installed version, so an app update changes the reset target. An update
-does not change the live definition. The default definition:
-
-| Field | Value |
-|---|---|
-| Tools | `manage` on, `knowledge` and `memory` on, `self` off. |
-| HA tools | Level `none`. The agent reads the HA catalogue through `manage.ha_catalog`. It needs no HA service access. |
-| Approval | Every `manage` change tool. No read tool. |
-| Review | Off. |
-| Assist | Off. |
-| Budget | Not set: the agent uses the default agent budget of the settings. |
-| Knowledge | The private store, and the reference store with `read` access. |
-
-With `self`, the minimum wake-up and Assist off, no automatic source starts
-the agent.
-The user talks to it in a chat (section 9.1). The definition has no source
-filter, so an HA automation can still call the agent through
-`hagent.invoke` (section 9.2) or its AI Task entity (section 9.3). An
-approval request of such a call goes to the approvers as a notification,
-not to the chat. The user can edit the admin agent as any other agent. The
-agents list marks it as built-in.
+The app creates no agent itself. A person creates each agent.
 
 **Reference store.** A **built-in store** is a knowledge store that the app
 writes itself. The reference store `hagent-reference` is the only one. It
@@ -391,13 +355,26 @@ and the JSON schema of a definition. The app builds the text on each start
 from the documents in the app image, so an app update replaces it. The
 start writes only the documents that changed, and deletes the documents
 that the new version does not have. People and agents can read and search
-the store. Nobody can change it. A definition can attach it with `read`
-access only.
+the store. Nobody can change it. Any definition can attach it with `read`
+access only. The store has a fixed ID on each installation.
 
-**Ask the admin agent.** An agent, a rule and an invocation each have an
-"Ask the admin agent" action. It opens the chat with the admin agent. The
-message box then starts with the kind and the ID of the item. The admin agent
-reads the item with its `manage` read tools.
+**Removal of the admin agent.** App versions up to 0.5.1 created a
+built-in **admin agent** with the **built-in key** `admin`. The built-in
+key is a column of the agent row that names an agent that the app created.
+TASK-69 removes the admin agent. On each start, the app looks for a live
+agent with the key `admin`. If it finds one, it deletes it with the normal
+agent delete (section 7.1):
+
+- The private store goes. If another agent attaches it, the store stays
+  as a normal store.
+- The history of the agent goes, and with it the chat.
+- The managed outputs go. The link tells the integration that the agent
+  is gone. The integration then removes the HA device of the agent and its
+  entities.
+
+The app logs the removal. The deleted agent row keeps its key, so the next
+start finds no live agent and does nothing. Other agents keep their
+attachment of the reference store.
 
 ### 7.4 Pipeline
 
@@ -785,7 +762,7 @@ each attachment.
 - Read rule statistics (section 10.4).
 
 **`manage`** — read the management data of the installation (task-31).
-The group is the base of the admin agent. It is off by default. It has read
+Any definition can turn it on. It is off by default. It has read
 tools for:
 
 - agent definitions, their versions and the diff between two versions;

@@ -10,8 +10,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from hagent_app.agents import store
-from hagent_app.agents.definition import AgentDefinition
 from test_agents_api import Api
 from test_agents_api import api as api_fixture
 
@@ -47,12 +45,12 @@ async def _changed_agent(api: Api) -> dict[str, Any]:
     return agent  # type: ignore[no-any-return]
 
 
-async def test_agent_defaults_and_builtin_flag(api: Api) -> None:
+async def test_agent_defaults(api: Api) -> None:
     agent = await api.create()
-    assert agent["builtin"] is False
+    assert "builtin" not in agent
     status, data = await api.call("GET", f"/api/agents/{agent['id']}/defaults")
     assert status == 200, data
-    assert data["builtin"] is False
+    assert "builtin" not in data
     assert data["definition"]["name"] == "Heating"
     assert data["definition"]["knowledge"] == agent["definition"]["knowledge"]
     assert data["definition"]["instructions"] == "Describe what the agent is for."
@@ -132,68 +130,6 @@ async def test_undo_reset_through_version_restore(api: Api) -> None:
     assert status == 200, restored
     assert restored["definition"] == agent["definition"]
     assert restored["version"] == reset["version"] + 1
-
-
-async def test_builtin_agent_returns_to_its_builtin_definition(api: Api) -> None:
-    builtin = AgentDefinition.model_validate(
-        {
-            "name": "Built-in test agent",
-            "instructions": "The built-in instructions.",
-            "models": {"chat": {"provider": "openrouter", "model": "vendor/model"}},
-            "tools": {"self": True},
-        },
-        by_alias=True,
-        strict=False,
-    )
-    created = await api.ctx.db.run(
-        lambda c: store.create_agent(c, builtin, builtin=builtin)
-    )
-    agent_id = created.id
-    _, agent = await api.call("GET", f"/api/agents/{agent_id}")
-    assert agent["builtin"] is True
-    status, agent = await api.put(
-        agent, name="Renamed", instructions="Changed by a person."
-    )
-    assert status == 200, agent
-
-    _, defaults = await api.call("GET", f"/api/agents/{agent_id}/defaults")
-    assert defaults["builtin"] is True
-    assert defaults["definition"]["instructions"] == "The built-in instructions."
-
-    # The keep choices do not apply to a built-in definition.
-    status, data = await api.call(
-        "POST", f"/api/agents/{agent_id}/reset", {"keep": {"name": True}}
-    )
-    assert status == 200, data
-    d = data["definition"]
-    assert d["name"] == "Built-in test agent"
-    assert d["instructions"] == "The built-in instructions."
-    assert d["models"]["chat"]["model"] == "vendor/model"
-    assert d["tools"]["self"] is True
-    assert d["knowledge"][0]["store_id"] == created.private_store.id  # type: ignore[union-attr]
-
-    status, restored = await api.call(
-        "POST", f"/api/agents/{agent_id}/versions/{agent['version']}/restore", {}
-    )
-    assert status == 200, restored
-    assert restored["definition"]["instructions"] == "Changed by a person."
-
-
-async def test_set_builtin_definition(api: Api) -> None:
-    agent = await api.create()
-    builtin = AgentDefinition.model_validate(
-        {**agent["definition"], "instructions": "New built-in text."},
-        by_alias=True,
-        strict=False,
-    )
-    await api.ctx.db.run(
-        lambda c: store.set_builtin_definition(c, agent["id"], builtin)
-    )
-    _, data = await api.call("GET", f"/api/agents/{agent['id']}")
-    assert data["builtin"] is True
-    await api.ctx.db.run(lambda c: store.set_builtin_definition(c, agent["id"], None))
-    _, data = await api.call("GET", f"/api/agents/{agent['id']}")
-    assert data["builtin"] is False
 
 
 async def test_reset_errors(api: Api) -> None:

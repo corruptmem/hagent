@@ -136,29 +136,27 @@ assert n > 0
 ' || fail "migrations"
 docker exec "${app}" ls /data
 
-step "reference store and admin agent"
-# The image must hold docs/, so that the app builds the reference store of
-# the admin agent (task-31.3). A missing document logs an error.
+step "reference store"
+# The image must hold docs/, so that the app builds the built-in reference
+# store (task-31.3). A missing document logs an error. The app creates no
+# agent itself (TASK-69).
 docker exec "${app}" python -c '
 import sqlite3, time
 db = sqlite3.connect("/data/hagent.db")
-# The built-in component writes the store and the admin agent after the
-# HTTP server starts; wait for it up to 60 s on a slow or busy host.
+# The built-in component writes the store after the HTTP server starts;
+# wait for it up to 60 s on a slow or busy host.
+query = (
+    "SELECT count(*) FROM knowledge_items i JOIN knowledge_stores s "
+    "ON s.id = i.store_id WHERE s.builtin = 1 AND i.kind = \"document\"")
 for _ in range(120):
-    admin = db.execute(
-        "SELECT count(*) FROM agents WHERE builtin_key = \"admin\" "
-        "AND deleted_at IS NULL").fetchone()[0]
-    if admin:
+    docs = db.execute(query).fetchone()[0]
+    if docs > 5:
         break
     time.sleep(0.5)
-docs = db.execute(
-    "SELECT count(*) FROM knowledge_items i JOIN knowledge_stores s "
-    "ON s.id = i.store_id WHERE s.builtin = 1 AND i.kind = \"document\"").fetchone()[0]
-admin = db.execute(
-    "SELECT count(*) FROM agents WHERE builtin_key = \"admin\" "
-    "AND deleted_at IS NULL").fetchone()[0]
-print(f"PASS reference documents={docs} admin agents={admin}")
-assert docs > 5 and admin == 1
+agents = db.execute(
+    "SELECT count(*) FROM agents WHERE deleted_at IS NULL").fetchone()[0]
+print(f"PASS reference documents={docs} agents={agents}")
+assert docs > 5 and agents == 0
 ' || fail "reference store"
 if docker logs "${app}" 2>&1 | grep -q "reference documents are missing"; then
   fail "the image has no reference documents"

@@ -1,5 +1,4 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AskAdmin } from "../../components/AskAdmin";
 import { Explain, ExplainedHeader } from "../../components/Explain";
 import { Intro } from "../../components/helpText";
 import { useState } from "react";
@@ -318,7 +317,6 @@ export function RuleView({
         <StatusChip tone={ruleTone(data.deleted, data.state)}>
           {data.deleted ? "deleted" : data.state}
         </StatusChip>
-        <AskAdmin about={{ kind: "rule", agentId, ruleId: data.id }} />
       </div>
       <Intro id="rule" />
       <ErrorMessage error={setState.error ?? rollback.error ?? remove.error} />

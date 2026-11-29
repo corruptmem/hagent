@@ -1,9 +1,9 @@
-"""The reference store of the admin agent (task-31.3).
+"""The built-in reference store (task-31.3).
 
 The reference store is a built-in knowledge store. It holds reference text
 that teaches an agent how hagent works: the definition schema, the rule
 template language, the scope and approval model, history and epochs, and
-cost and caching.
+cost and caching. Any agent can attach it with read access.
 
 The app builds the text on each start from the documents in ``docs/`` and
 from the definition model. The app image copies ``docs/`` next to ``app/``,
@@ -24,8 +24,8 @@ from hagent_app.agents.definition import AgentDefinition
 # repository. The app image keeps the same layout in /opt/hagent.
 DOCS_DIR = Path(__file__).resolve().parents[4] / "docs"
 
-# A fixed ID, so that the built-in definition of the admin agent can attach
-# the store, also after a reset.
+# A fixed ID, so that a definition can attach the store on each
+# installation.
 REFERENCE_STORE_ID = "00000000000000000000000000000a01"
 REFERENCE_STORE_NAME = "hagent-reference"
 REFERENCE_STORE_DESCRIPTION = (

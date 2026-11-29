@@ -71,7 +71,6 @@ Each error response has this body:
 | 409 | `version_conflict` | The `base_version` is not the current version. `details.current_version` gives the current version. |
 | 409 | `private_store_in_use` | Other agents attach the private store, so the app cannot delete it. `details.agent_ids` lists them. |
 | 409 | `sub_agent_limit` | The parent has 20 live sub-agents, or the tree below its top agent has 50 (a create or a copy of a sub-agent). |
-| 409 | `builtin_exists` | A live agent already has this built-in key ("Create the admin agent again"). |
 | 409 | `builtin_store` | The store is a built-in store. The app writes it, and nobody can change it. |
 | 409 | `code_agents_off` | The setting `code_agents` is off, so the app makes no code agent (a create or a copy of an agent with the kind `code`). |
 | 422 | `definition_invalid` | The definition is not valid. `details` lists the errors. |
@@ -239,7 +238,7 @@ The design gives no default for `budget.max_tokens` and
 ### Migration of older definitions
 
 Migration 1300 (task-51.1) converts each stored definition: each version
-and the built-in copy of the admin agent.
+and the stored built-in definition of the admin agent of earlier versions.
 
 | Before | After |
 |---|---|
@@ -1040,8 +1039,6 @@ The API returns an agent as this object:
   "updated_at": "<time>",
   "private_store": {"id": "<store ID>", "name": "heating_private"},
   "definition": {"name": "Heating", "...": "..."},
-  "builtin": false,
-  "builtin_key": null,
   "pipeline_version": 4,
   "parent_agent_id": null,
   "prompts": {
@@ -1054,15 +1051,6 @@ The API returns an agent as this object:
 - `version` is the current version.
 - `enabled` is not part of the definition. A change to it adds no version.
 - `private_store` is `null` only if the store is missing.
-- `builtin` is `true` when the agent has a **built-in definition**: a
-  default definition that the app supplies for an agent that it creates
-  itself (for example the admin agent). "Reset to default" returns such an
-  agent to its built-in definition.
-- `builtin_key` names an agent that the app creates itself. The admin agent
-  has the key `admin`. It is `null` for an agent that a person creates. A
-  copy of a built-in agent is a normal agent: it has no key and no
-  built-in definition.
-
 - `pipeline_version` is the current version of the pipeline of the agent
   (see "Pipeline"). 0 means that the agent has no pipeline version yet.
 - `parent_agent_id` names the parent agent of a **sub-agent**: an agent
@@ -1226,19 +1214,6 @@ again, because a store can be gone. If the old definition is equal to the
 current definition, the app adds no version. `base_version` works as in
 "Edit an agent". Returns the agent.
 
-### Create the admin agent again
-
-`POST api/agents/builtin/admin` creates the **admin agent** from its
-built-in definition (design section 7.3). The body is empty or `{}`. The
-response is 201 with the agent object.
-
-- The app creates the admin agent itself on the first start of an
-  installation. It does not create it again after a person deletes it.
-  This route is how the person gets it back.
-- The new agent gets the name `Admin agent`. If a live agent has that
-  name, it gets `Admin agent 2`, and so on.
-- Errors: 409 `builtin_exists` when a live admin agent exists.
-
 ### Definition schema and defaults
 
 - `GET api/agents/schema` returns the JSON schema of a definition.
@@ -1249,7 +1224,7 @@ response is 201 with the agent object.
   the texts that apply when a definition sets none: the settings text
   (`level` `settings`) or the built-in default (`level` `default`).
 - `GET api/agents/{id}/defaults` returns
-  `{"definition": <definition>, "builtin": <boolean>}`: the **default
+  `{"definition": <definition>}`: the **default
   definition** of one agent. It is the definition that "Reset to default"
   saves with the default choices. The UI marks each field that differs
   from it.
@@ -1267,9 +1242,7 @@ Body (each field is optional):
 
 The reset target:
 
-- An agent with a built-in definition returns to its built-in definition.
-  The app ignores `keep`.
-- Another agent returns to the definition of `GET api/agents/defaults`,
+- The agent returns to the definition of `GET api/agents/defaults`,
   but `budget.daily_usd` is `null`: the agent then follows the default
   agent budget of the settings, also after a later change. `keep.name`
   (default `true`) keeps the agent name. `keep.knowledge`
@@ -1282,7 +1255,7 @@ The reset target:
 With `"preview": true`, the app saves nothing and returns:
 
 ```json
-{"preview": true, "builtin": false, "version": 4,
+{"preview": true, "version": 4,
  "definition": {"...": "..."},
  "changes": [{"path": "retrieval.mode", "old": "all", "new": "off"}]}
 ```
@@ -1297,8 +1270,7 @@ current definition, the app adds no version.
 Errors: 400 `invalid_body` (an unknown field, or a `keep` or `preview`
 value that is not `true` or `false`), 404 `agent_not_found`, 409
 `name_conflict` (`keep.name` is `false` and another agent has the default
-name), 409 `version_conflict`, 422 `definition_invalid` (for example a
-built-in definition that attaches a store that is gone).
+name), 409 `version_conflict`, 422 `definition_invalid`.
 
 ### Cache lifetimes
 
@@ -2851,8 +2823,8 @@ store. A store with `private` true is the private store of
 `owner_agent_id`.
 
 A store with `builtin` true is a **built-in store**: the app writes its
-content itself on each start. The reference store of the admin agent
-(`hagent-reference`) is the only built-in store. It holds documents with
+content itself on each start. The reference store (`hagent-reference`) is
+the only built-in store. Any agent can attach it with `read` access. It holds documents with
 reference text from the documents of the installed app version (design
 section 7.3). People and agents can read and search it. Each change fails
 with 409 `builtin_store`: a file write, an upload, a delete of an item or

@@ -132,7 +132,7 @@ async def test_no_tool_changes_the_callers_own_core(running: Running) -> None:  
 
 
 async def test_another_agents_core_can_still_change(running: Running) -> None:  # noqa: F811
-    """The admin agent manages other agents: only its own core is closed."""
+    """A manage agent manages other agents: only its own core is closed."""
     admin = await running.admin()
     other = await running.agent(name="Other")
     result = await running.call(

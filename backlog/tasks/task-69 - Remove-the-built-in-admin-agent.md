@@ -1,9 +1,11 @@
 ---
 id: TASK-69
 title: Remove the built-in admin agent
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@builder-69'
 created_date: '2026-11-29 13:40'
+updated_date: '2026-11-29 14:05'
 labels: []
 dependencies: []
 priority: medium
@@ -23,3 +25,40 @@ Operator decision 2026-11-29: remove the built-in admin agent entirely. Remove i
 - [ ] #3 No code path names the admin agent any more (grep in the implementation notes), and mise run check passes
 - [ ] #4 Other agents that attached the reference store keep working, and a test proves it
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Replace the admin agent creation in builtin/component.py with a start-up removal: find the live agent with builtin_key 'admin', delete it through AgentsService.delete (private store delete, fall back to keep if another agent attaches it), delete its history entries, log it. Idempotent because the deleted row keeps its key.
+2. Delete builtin/admin.py and the POST api/agents/builtin/admin route.
+3. Remove the built-in agent machinery: create_builtin, builtin_definition, set_builtin_definition, the built-in branch of reset_target, BuiltinExistsError, Agent.builtin and builtin_key and the API fields. Keep the DB columns and old migrations.
+4. Keep the reference store (...0a01) as a plain built-in read-only store: its content is generic hagent reference text. Update docstrings.
+5. Keep the manage tool group, the HA admin level, tools/admin.py and ha.admin_* tools: they are generic (the admin agent had HA level none).
+6. Frontend: remove AskAdmin, about.ts, findAdmin, createAdminAgent, admin buttons and chips, the AgentReset built-in branch, AdminAgent.test.tsx.
+7. Tests: fresh start creates no agent; seeded admin agent with private store, history and managed output is removed once; an agent that attaches the reference store keeps working; integration removes the device of a deleted agent.
+8. Docs: design.md, api.md, CHANGELOG Unreleased. Run mise run check. Commit.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Implementation (builder-69):
+- builtin/admin.py deleted. builtin/component.py no longer creates an agent and has no route. On start it writes the reference store, then remove_old_builtin(): it finds the live agent with builtin_key 'admin' and calls AgentsService.delete(id, 'delete'). On StoreInUseError (another agent attaches the private store) it deletes with 'keep'. Then it deletes the history_entries of the agent (the chat). It logs a warning. Idempotent: the deleted row keeps its key, so the next start finds no live agent.
+- HA device and entities: the normal delete publishes agents/deleted. The link sends agent_removed for it (app/tests/test_link.py::test_agent_changes_reach_the_integration), and a later hello leaves the agent out. The integration removes the device on both paths (integration/tests/test_init.py::test_agents_appear_update_and_disappear and ::test_hello_after_reconnect_removes_agents_deleted_meanwhile). The builtin component starts before the link, so on a normal start the first hello already lacks the agent. delete_agent also deletes managed_outputs. New test test_builtin.py::test_the_removal_publishes_the_normal_delete_event proves the event.
+- Reference store (...0a01): kept as a plain built-in read-only store. Its content is generic hagent reference text (design parts, API definition section, rule templates, definition schema), not admin-specific, and other agents (including a code agent on the live install) attach it read only. No detach needed. Test: test_agents_that_attach_the_reference_store_keep_working.
+- Built-in agent machinery removed: AgentService.create_builtin, store.builtin_agent/builtin_definition/set_builtin_definition, the built-in branch of reset_target, BuiltinExistsError and builtin_exists, Agent.builtin/builtin_key, the builtin/builtin_key API fields of an agent, the builtin field of GET defaults and reset preview. DB columns builtin_key and builtin_definition stay (old migrations and the removal need them). Applied migrations unchanged.
+- Kept: the manage tool group (generic: any definition sets tools.manage). Kept: tools/admin.py, ha.admin_read/ha.admin_change, and the 'admin' special cases in scope, executor, approvals and rules: they belong to the HA level 'admin', which any definition can set. The admin agent had HA level none. turns/prompt.py had no admin-agent code.
+- Frontend: removed AskAdmin, findAdmin/ADMIN_KEY, createAdminAgent, the create/ask buttons in AgentsList, the built-in chip on agents (AgentsList, Shell), AskAdmin in Trace and Rules, the built-in branch in AgentReset, AdminAgent.test.tsx. help ADMIN split into BUILTIN (store mark/text) and ABOUT (chat about text). The chat 'about' search parameter stays (generic, and it keeps the Chat.tsx diff to one comment line for TASK-68).
+- Docs: design.md 7.3 is now 'Built-in reference store' with the removal; manage group text generic. api.md: route, builtin fields and builtin_exists removed. CHANGELOG Unreleased entry. Comments in Dockerfile, package-app.sh; spikes/task-21/smoke.sh now expects zero agents.
+- Grep 'admin agent|admin_definition|ADMIN_KEY|builtin/admin|ensure_admin|AskAdmin|findAdmin|createAdminAgent|admin_approval_tools' outside backlog/CHANGELOG: only the removal docs (design.md 7.3, api.md migration 1300 note), old migration 0102 comments, migration test fixtures, and test_builtin.py (the removal tests). No code path creates or serves the admin agent; the only code that names it is REMOVED_KEY in builtin/component.py.
+<!-- SECTION:NOTES:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+author: @builder-69
+created: 2026-11-29 13:45
+---
+Divergence from the description: tools/admin.py, ha.admin_read/ha.admin_change and the admin special cases in scope, executor, approvals and rules belong to the generic HA level 'admin', not to the admin agent. The admin agent had HA level none and never used them. I keep them. The manage tool group is generic too (any definition sets tools.manage) and stays.
+---
+<!-- COMMENTS:END -->

@@ -22,7 +22,7 @@ export function Chat({
   about,
 }: {
   agentId: string;
-  /** An item for the message box (task-31.3, "Ask the admin agent"). */
+  /** An item for the message box (task-31.3). */
   about?: string | undefined;
 }) {
   const agent = useQuery(agentQuery(agentId));

@@ -370,8 +370,8 @@ async def test_create_agent_returns_the_definition_errors(running: Running) -> N
     )
     assert result.error_code == "definition_invalid"
     assert "concurrency.mode" in (result.error or "")
-    # The test admin and the built-in admin agent (task-31.3).
-    assert len(await running.agents.list_agents()) == 2
+    # Only the test admin: the app creates no agent itself (TASK-69).
+    assert len(await running.agents.list_agents()) == 1
 
 
 async def test_create_agent_name_conflict(running: Running) -> None:

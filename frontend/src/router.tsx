@@ -111,7 +111,7 @@ const agentTestRoute = createRoute({
 });
 
 // The chat with the agent. Each agent has one chat. `about` names an
-// item for the message box ("Ask the admin agent", task-31.3).
+// item for the message box (task-31.3).
 const agentChatRoute = createRoute({
   getParentRoute: () => agentRoute,
   path: "/chat",

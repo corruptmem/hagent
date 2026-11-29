@@ -1,16 +1,17 @@
-"""The built-in items component: the reference store and the admin agent.
+"""The built-in items component: the reference store.
 
 On each start the component:
 
 1. writes the reference store from the packaged documents
    (``builtin/reference.py``);
-2. creates the admin agent if the installation never had one, also on the
-   first start of an existing installation;
-3. stores the built-in definition of the current app version for a live
-   admin agent, so that "Reset to default" uses the new default.
+2. removes the agent that earlier app versions created with the built-in
+   key ``admin`` (TASK-69), if it is still live.
 
-If the person deletes the admin agent, the next start does not create it
-again. ``POST api/agents/builtin/admin`` creates it again from the default.
+The removal uses the normal agent delete: the private store goes, and the
+link tells the integration that the agent is gone, so that the integration
+removes its HA device and entities. The removal also deletes the history
+of the agent, which holds its chat. The deleted agent row keeps its key, so
+the next start finds no live agent and does nothing.
 """
 
 from __future__ import annotations
@@ -19,11 +20,7 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from aiohttp import web
-
-from hagent_app.agents import store
-from hagent_app.agents.models import AgentError, BuiltinExistsError
-from hagent_app.builtin.admin import ADMIN_KEY, ADMIN_NAME, admin_definition
+from hagent_app.agents.models import AgentError, StoreInUseError
 from hagent_app.builtin.reference import (
     DOCS_DIR,
     REFERENCE_STORE_DESCRIPTION,
@@ -32,11 +29,13 @@ from hagent_app.builtin.reference import (
     ReferenceSourceError,
     reference_documents,
 )
-from hagent_app.http.errors import ApiError
 from hagent_app.knowledge.text import ExtractError
+from hagent_app.storage import transaction
 from hagent_app.tools.stores import StoreError
 
 if TYPE_CHECKING:
+    import sqlite3
+
     from hagent_app.agents.component import AgentsComponent
     from hagent_app.app import AppContext
     from hagent_app.knowledge.component import KnowledgeComponent
@@ -44,13 +43,12 @@ if TYPE_CHECKING:
 
 _LOG = logging.getLogger(__name__)
 
-# The names that the app tries for a new admin agent, in order. A person's
-# agent can already use the first name.
-ADMIN_NAMES = (ADMIN_NAME, *(f"{ADMIN_NAME} {n}" for n in range(2, 10)))
+# The built-in key of the agent that app versions before TASK-69 created.
+REMOVED_KEY = "admin"
 
 
 class BuiltinComponent:
-    """Writes the reference store and creates the admin agent."""
+    """Writes the reference store and removes the old built-in agent."""
 
     name = "builtin"
 
@@ -66,12 +64,8 @@ class BuiltinComponent:
         self._docs_dir = docs_dir
         self._db: Database | None = None
 
-    def routes(self) -> list[web.RouteDef]:
-        """The routes for ``HttpServer.add_routes``."""
-        return [web.post("/api/agents/builtin/admin", self.create_admin)]
-
     async def start(self, ctx: AppContext) -> None:
-        """Write the reference store, then make sure of the admin agent."""
+        """Write the reference store, then remove the old built-in agent."""
         self._db = ctx.db
         try:
             await self.sync_reference()
@@ -79,10 +73,10 @@ class BuiltinComponent:
             # A start must not fail because of the reference text.
             _LOG.exception("cannot write the reference store")
         try:
-            await self.ensure_admin()
+            await self.remove_old_builtin()
         except AgentError:
-            # A start must not fail because of the admin agent.
-            _LOG.exception("cannot create the admin agent")
+            # A start must not fail because of the removal.
+            _LOG.exception("cannot remove the built-in agent %r", REMOVED_KEY)
 
     async def stop(self) -> None:
         """Release the database."""
@@ -93,7 +87,7 @@ class BuiltinComponent:
         try:
             documents = reference_documents(self._docs_dir)
         except ReferenceSourceError:
-            # The store must exist, because the admin definition attaches it.
+            # Agents can attach the store, so it must exist.
             _LOG.exception("the reference documents are missing")
             documents = {
                 "README.md": (
@@ -111,46 +105,46 @@ class BuiltinComponent:
             _LOG.info("reference store: %s", result)
         return result
 
-    def _require_db(self) -> Database:
-        if self._db is None:
-            raise ApiError(503, "not_ready", "the app is not running")
-        return self._db
+    async def remove_old_builtin(self) -> str | None:
+        """Delete the live agent with the built-in key ``admin``, if any.
 
-    async def ensure_admin(self) -> str | None:
-        """Create the admin agent once, or refresh its built-in definition.
-
-        Return the ID of the live admin agent, or ``None`` when the person
-        deleted it.
+        Return the ID of the deleted agent, or ``None``.
         """
-        db = self._require_db()
-        created, live = await db.run(lambda c: store.builtin_agent(c, ADMIN_KEY))
-        if not created:
-            agent = await self._agents.service().create_builtin(
-                admin_definition(), ADMIN_KEY, ADMIN_NAMES
-            )
-            _LOG.info("created the admin agent %s", agent.id)
-            return agent.id
-        if live is not None:
-            agent_id = live
-            current = await db.run(lambda c: store.builtin_definition(c, agent_id))
-            default = admin_definition()
-            if current is not None:
-                default = default.model_copy(update={"name": current.name})
-            if current is None or current.to_json() != default.to_json():
-                await db.run(
-                    lambda c: store.set_builtin_definition(c, agent_id, default)
-                )
-        return live
+        if self._db is None:
+            return None
+        db = self._db
 
-    async def create_admin(self, _request: web.Request) -> web.Response:
-        """POST /api/agents/builtin/admin: create the admin agent again."""
+        def live(conn: sqlite3.Connection) -> str | None:
+            row = conn.execute(
+                "SELECT id FROM agents WHERE builtin_key = ? AND deleted_at IS NULL",
+                (REMOVED_KEY,),
+            ).fetchone()
+            return None if row is None else str(row["id"])
+
+        agent_id = await db.run(live)
+        if agent_id is None:
+            return None
+        service = self._agents.service()
         try:
-            agent = await self._agents.service().create_builtin(
-                admin_definition(), ADMIN_KEY, ADMIN_NAMES
-            )
-        except BuiltinExistsError as err:
-            raise ApiError(409, err.code, err.message) from err
-        except AgentError as err:
-            status = 409 if err.code == "name_conflict" else 400
-            raise ApiError(status, err.code, err.message, err.details) from err
-        return web.json_response(self._agents.agent_json(agent), status=201)
+            await service.delete(agent_id, "delete")
+            kept = False
+        except StoreInUseError:
+            # Another agent attaches the private store: keep the store.
+            await service.delete(agent_id, "keep")
+            kept = True
+
+        def forget(conn: sqlite3.Connection) -> None:
+            with transaction(conn):
+                conn.execute(
+                    "DELETE FROM history_entries WHERE agent_id = ?", (agent_id,)
+                )
+
+        await db.run(forget)
+        _LOG.warning(
+            "removed the built-in agent %r (%s): %s its private store and "
+            "deleted its history",
+            REMOVED_KEY,
+            agent_id,
+            "kept" if kept else "deleted",
+        )
+        return agent_id

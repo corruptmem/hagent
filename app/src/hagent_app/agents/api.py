@@ -27,7 +27,6 @@ _STATUS = {
     "agent_not_found": 404,
     "version_not_found": 404,
     "name_conflict": 409,
-    "builtin_exists": 409,
     "version_conflict": 409,
     "private_store_in_use": 409,
     "sub_agent_limit": 409,
@@ -63,8 +62,6 @@ def agent_json(agent: Agent, settings: PromptSettings | None = None) -> dict[str
             else None
         ),
         "definition": agent.definition.to_data(),
-        "builtin": agent.builtin,
-        "builtin_key": agent.builtin_key,
         "pipeline_version": agent.pipeline_version,
         "parent_agent_id": agent.parent_agent_id,
         "prompts": effective_prompts(agent.definition, settings),
@@ -229,12 +226,10 @@ class AgentsApi:
         It is the definition that "Reset to default" saves with the default
         choices. The UI marks the fields that differ from it.
         """
-        agent, target, _ = await self._service().reset_target(
+        _, target, _ = await self._service().reset_target(
             request.match_info["agent_id"], self._reset_defaults(), ResetKeep()
         )
-        return web.json_response(
-            {"definition": target.to_data(), "builtin": agent.builtin}
-        )
+        return web.json_response({"definition": target.to_data()})
 
     async def reset(self, request: web.Request) -> web.Response:
         """POST /api/agents/{id}/reset: return the agent to its default."""
@@ -259,7 +254,6 @@ class AgentsApi:
             return web.json_response(
                 {
                     "preview": True,
-                    "builtin": agent.builtin,
                     "version": agent.version,
                     "definition": target.to_data(),
                     "changes": [_change_json(c) for c in changes],

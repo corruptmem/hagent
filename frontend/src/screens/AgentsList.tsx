@@ -16,7 +16,6 @@ import { agentsQuery, costQuery, keys } from "../api/queries";
 import { ago, formatCount, formatUsd, when } from "./inspect/format";
 import type { AgentSummary, DeleteChoice } from "../api/types";
 import { ErrorMessage } from "../components/ErrorMessage";
-import { findAdmin } from "../components/about";
 import {
   Dialog,
   EmptyState,
@@ -25,7 +24,7 @@ import {
   StatusChip,
   TableWrap,
 } from "../components/ui";
-import { ADMIN, SUB_AGENTS } from "../help";
+import { SUB_AGENTS } from "../help";
 
 const features = tableFeatures({
   rowSortingFeature,
@@ -128,19 +127,6 @@ export function AgentsList() {
     },
     onError,
   });
-  const createAdmin = useMutation({
-    mutationFn: () => api.createAdminAgent(),
-    onSuccess: async (agent) => {
-      await refresh();
-      await navigate({
-        to: "/agents/$agentId/chat",
-        params: { agentId: agent.id },
-        search: {},
-      });
-    },
-    onError,
-  });
-  const admin = findAdmin(agents.data);
   const remove = useMutation({
     mutationFn: ({
       agent,
@@ -190,14 +176,6 @@ export function AgentsList() {
               >
                 {info.getValue()}
               </Link>
-              {info.row.original.builtin ? (
-                <>
-                  {" "}
-                  <StatusChip tone="info" title={ADMIN.builtinTitle}>
-                    {ADMIN.builtinMark}
-                  </StatusChip>
-                </>
-              ) : null}
               {info.row.original.parent_agent_id ? (
                 <>
                   {" "}
@@ -295,30 +273,6 @@ export function AgentsList() {
   return (
     <section>
       <PageHeader title="Agents">
-        {admin ? (
-          <Link
-            to="/agents/$agentId/chat"
-            params={{ agentId: admin.id }}
-            search={{}}
-            className="button"
-            title={ADMIN.askTitle}
-          >
-            {ADMIN.ask}
-          </Link>
-        ) : agents.isSuccess ? (
-          <button
-            type="button"
-            title={ADMIN.createHelp}
-            disabled={createAdmin.isPending}
-            aria-busy={createAdmin.isPending}
-            onClick={() => {
-              setActionError(null);
-              createAdmin.mutate();
-            }}
-          >
-            {ADMIN.create}
-          </button>
-        ) : null}
         <Link to="/agents/new" className="button primary">
           New agent
         </Link>

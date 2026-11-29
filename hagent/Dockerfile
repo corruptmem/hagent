@@ -117,7 +117,7 @@ RUN uv sync --frozen --no-dev --package hagent-app --no-install-workspace \
 
 COPY source/app/src app/src
 COPY source/client client
-# The reference store of the admin agent is built from these documents on
+# The built-in reference store is built from these documents on
 # each start (task-31.3). The app finds them in docs/ next to app/.
 COPY source/docs docs
 RUN uv sync --frozen --no-dev --package hagent-app --python "${PYTHON_VERSION}"

@@ -45,7 +45,7 @@ import {
   PageHeader,
   StatusChip,
 } from "../../components/ui";
-import { ADMIN, NOTES, STORE_FIELDS } from "../../help";
+import { BUILTIN, NOTES, STORE_FIELDS } from "../../help";
 import { ItemPreview, type DeleteTarget } from "./ItemPreview";
 import { AttachedAgents } from "./KnowledgeList";
 
@@ -90,7 +90,7 @@ export function StoreView({
       <Intro id="store" />
       {data.builtin ? (
         <p className="warning-box" role="note">
-          {ADMIN.builtinStore}
+          {BUILTIN.store}
         </p>
       ) : null}
       <h2>Items</h2>

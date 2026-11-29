@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- The app no longer has a built-in admin agent (TASK-69). A new
+  installation creates no agent.
+  - On start, the app deletes the admin agent of an earlier version once,
+    with the normal agent delete: its private store, its history and chat,
+    and its managed outputs go, and the integration removes its HA device
+    and entities. The app logs the removal. If another agent attaches the
+    private store, the store stays as a normal store.
+  - The reference store `hagent-reference` stays as a built-in, read-only
+    store. Agents that attach it keep it.
+  - Removed: `POST api/agents/builtin/admin`, the `builtin` and
+    `builtin_key` fields of an agent, the `builtin` field of the reset
+    defaults and preview, and the reset to a built-in definition. The UI
+    has no "Create the admin agent" or "Ask the admin agent" actions.
+  - The `manage` tool group and the HA level `admin` stay: any definition
+    can use them.
+
 ## 0.5.1
 
 - Code agent workers start on kernels without CONFIG_PROC_CHILDREN, such
