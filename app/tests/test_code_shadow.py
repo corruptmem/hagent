@@ -986,7 +986,7 @@ async def test_with_code_agents_off_a_shadow_agent_does_not_run(
     rig.flag[0] = False
     config = Config(ha_url="http://127.0.0.1:1", ha_token="t", data_dir=rig.base)  # noqa: S106
     router = RouterComponent(turns=None)  # type: ignore[arg-type]
-    router.code = rig.runtime
+    router.code = rig.runtime  # type: ignore[assignment]  # no chat or test here
     await router.start(AppContext(config, rig.db, None, None, "test"))  # type: ignore[arg-type]
     try:
         result = await router.invoke(InvocationRequest(agent.id, "event"))

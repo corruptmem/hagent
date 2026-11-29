@@ -46,6 +46,25 @@ conversation turn only for them:
   turn. After ``MAX_REQUEUES`` failed turns in a row with such items, the
   app drops them and logs a warning, so a provider that is down cannot
   loop. Failed turns of other reasons do not count.
+- **Chat tickets.** The chat of the management UI sends each message of a
+  code agent with its invocation ID (``send_chat``, TASK-68). The message
+  merges into the pending wake once: a second send of the same ID (after
+  an app restart) only waits again. When a turn that ended ok holds the
+  ID, the second send ends at once with the reply of that turn
+  (``code_turns.reply``), so the message never runs twice. The ticket of
+  a waiting message ends with an error when the agent or ``code_agents``
+  goes off (``check_chats``), and a cancel removes the message from the
+  wake (``drop_chat``). The ticket of the message ends when a
+  turn that holds it ends ok (with the final text of the turn as the
+  reply), or when the app drops it after ``MAX_REQUEUES`` failed turns. A
+  turn that fails or stops puts the message back, and its ticket waits
+  again. ``chat_state`` tells the chat if the message waits (and why) or
+  if its turn runs.
+- **Budget.** With ``budget_left``, no turn starts while the daily budget
+  of the agent is spent: the wake stays pending, so a chat message is not
+  dropped. The next tick tries again. A turn that the budget stops during
+  the run does not count toward ``MAX_REQUEUES`` (its error starts with
+  ``budget: ``), and the next turn of the agent waits ``BUDGET_WAIT``.
 
 With the setting ``code_agents`` off, each intake and each timer does
 nothing, and ``blocked`` returns nothing.
@@ -57,7 +76,7 @@ import asyncio
 import contextlib
 import logging
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta, tzinfo
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -71,6 +90,7 @@ from hagent_app.storage.database import transaction
 
 if TYPE_CHECKING:
     import sqlite3
+    from decimal import Decimal
 
     from hagent_app.agents.definition import TurnLimits
     from hagent_app.agents.models import Agent
@@ -97,6 +117,13 @@ TOPIC = "code_wakes"
 # does not.
 # ``commit``: a commit of ``git.commit`` during a turn (TASK-66.8.4).
 TURN_RELOADS = frozenset({"code_reload", "commit", "turn_end"})
+# After a turn that the daily budget stopped, the next turn of the agent
+# waits this long.
+BUDGET_WAIT = timedelta(minutes=10)
+BUDGET_HELD = (
+    "the daily budget of the agent is spent; the message waits until the "
+    "budget allows a turn"
+)
 # The most failed or interrupted turns in a row that put their request
 # decisions and chat messages back into the pending wake.
 MAX_REQUEUES = 3
@@ -127,6 +154,43 @@ class TurnOutcome:
     ok: bool = True
     reloaded: bool = False
     error: str | None = None
+    # The final text of the model, for the chat messages of the turn. It is
+    # no part of the identity of the outcome.
+    reply: str | None = field(default=None, compare=False)
+    # The daily budget stopped the turn. Its error starts with
+    # ``BUDGET_PREFIX``, so it does not count toward ``MAX_REQUEUES``.
+    held: bool = field(default=False, compare=False)
+
+
+@dataclass(frozen=True, slots=True)
+class ChatReply:
+    """The end of the ticket of one chat message."""
+
+    ok: bool
+    text: str | None = None
+    error: str | None = None
+    turn_id: int | None = None
+    # A stable error code when the ticket ended without a reply.
+    code: str | None = None
+
+
+class ChatRefusedError(RuntimeError):
+    """The wake service cannot take a chat message. ``code`` is stable."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+@dataclass(slots=True)
+class _ChatWait:
+    agent_id: str
+    future: asyncio.Future[ChatReply]
+    # "pending" (in the pending wake) or "running" (in the running turn).
+    state: str = "pending"
+    reason: str | None = None
+    turn_id: int | None = None
 
 
 class TurnStarter(Protocol):
@@ -145,6 +209,9 @@ class WakeParts:
     - ``repos``: the repository service, for the dirty check.
     - ``wake_cron``: the ``[wake]`` cron of the last valid ``agent.toml``
       of an agent, or ``None``.
+    - ``budget_left``: the rest of the daily budget of an agent in USD, or
+      ``None`` when the app cannot tell. With it, no turn starts while the
+      budget is spent.
     - ``now``: the clock (tests set it).
     """
 
@@ -154,6 +221,7 @@ class WakeParts:
     wake_cron: Callable[[str], Awaitable[str | None]] | None = None
     time_zone: Callable[[], tzinfo] = lambda: UTC
     events: ChangeEvents | None = None
+    budget_left: Callable[[str], Awaitable[Decimal | None]] | None = None
     now: Callable[[], datetime] = lambda: datetime.now(UTC)
 
 
@@ -177,6 +245,11 @@ class _State:
     # The running turn, and whether a reload point came during it.
     turn: _Started | None = None
     reloaded: bool = False
+    # Why the last start check started no turn, for the chat.
+    held: str | None = None
+    # After a turn that the daily budget stopped, no turn starts before
+    # this time.
+    budget_wait: datetime | None = None
 
 
 def failure_of(record: CodeRecord) -> Failure | None:
@@ -246,12 +319,12 @@ def _quiet_success(fp: FingerprintRow, at: str, quiet: timedelta) -> bool:
     return datetime.fromisoformat(at) - datetime.fromisoformat(since) >= quiet
 
 
-def _requeue(conn: sqlite3.Connection, agent_id: str, wake: Wake, now: str) -> None:
+def _requeue(conn: sqlite3.Connection, agent_id: str, wake: Wake, now: str) -> bool:
     """Put the request decisions and the chat messages of a turn that failed
     or was interrupted back into the pending wake. The caller ended the turn
-    first and holds a transaction."""
+    first and holds a transaction. Return False if the app dropped them."""
     if not wake.request_decisions and not wake.chat:
-        return
+        return True
     streak = wake_store.failed_streak(conn, agent_id, MAX_REQUEUES + 1)
     if streak > MAX_REQUEUES:
         _LOG.warning(
@@ -262,10 +335,20 @@ def _requeue(conn: sqlite3.Connection, agent_id: str, wake: Wake, now: str) -> N
             len(wake.request_decisions),
             len(wake.chat),
         )
-        return
+        return False
     row = wake_store.load(conn, agent_id)
     row.wake.requeue(wake)
     wake_store.save(conn, agent_id, row, now)
+    return True
+
+
+def _chat_ids(wake: Wake) -> list[str]:
+    """The invocation IDs of the chat messages of a wake."""
+    return [
+        ident
+        for message in wake.chat
+        if isinstance(ident := message.get("invocation_id"), str)
+    ]
 
 
 class Waker:
@@ -278,6 +361,11 @@ class Waker:
         self._states: dict[str, _State] = {}
         self._blocked: dict[str, tuple[str, ...]] = {}
         self._tasks: set[asyncio.Task[Any]] = set()
+        # The tickets of the chat messages that a caller waits for.
+        self._chats: dict[str, _ChatWait] = {}
+        # The chat messages that their caller dropped while a turn held
+        # them: the turn does not put them back.
+        self._dropped: set[str] = set()
 
     # ------------------------------------------------------------ state
 
@@ -433,6 +521,162 @@ class Waker:
         if await self._merge(agent_id, lambda wake: wake.add_chat(dict(message))):
             self._kick(agent_id)
 
+    async def send_chat(
+        self, agent_id: str, invocation_id: str, text: str
+    ) -> asyncio.Future[ChatReply]:
+        """Merge the chat message ``invocation_id`` of the operator once and
+        try to start a turn now. Return the future of its ticket. Raise
+        ``ChatRefusedError`` when no turn can ever answer it now."""
+        if not self.enabled():
+            raise ChatRefusedError(
+                "code_runtime_missing",
+                "code agents do not run: the setting code_agents is off",
+            )
+        if self.starter is None:
+            raise ChatRefusedError(
+                "code_chat_unavailable",
+                "no conversation runner runs: the app has no chat model yet",
+            )
+        found = await self._limits(agent_id)
+        if found is None:
+            raise ChatRefusedError("agent_not_found", "no code agent with this ID")
+        if not found[0].enabled:
+            raise ChatRefusedError("agent_off", "the agent is turned off")
+        wait = self._chats.get(invocation_id)
+        if wait is None or wait.future.done():
+            future = asyncio.get_running_loop().create_future()
+            wait = self._chats[invocation_id] = _ChatWait(agent_id, future)
+        message = {"invocation_id": invocation_id, "text": text, "at": self._iso()}
+        now = self._iso()
+
+        def merge(conn: sqlite3.Connection) -> tuple[int, str | None] | None:
+            with transaction(conn):
+                row = wake_store.load(conn, agent_id)
+                if invocation_id in _chat_ids(row.wake):
+                    return None
+                # A turn answered the message, but its caller stopped
+                # waiting first (an app stop or a crash after the turn).
+                answered = wake_store.answered_chat(conn, agent_id, invocation_id)
+                if answered is not None:
+                    return answered
+                row.wake.add_chat(message)
+                wake_store.save(conn, agent_id, row, now)
+                return None
+
+        state = self._state(agent_id)
+        async with state.lock:
+            turn = state.turn
+            if (
+                turn is not None
+                and self.running(agent_id)
+                and invocation_id in _chat_ids(turn.wake)
+            ):
+                wait.state, wait.turn_id = "running", turn.turn_id
+            else:
+                answered = await self.parts.db.run(merge)
+                if answered is not None:
+                    turn_id, reply = answered
+                    del self._chats[invocation_id]
+                    wait.future.set_result(ChatReply(True, text=reply, turn_id=turn_id))
+                    return wait.future
+        if wait.state == "pending":
+            await self.maybe_start(agent_id)
+        if wait.state == "pending" and wait.reason is None:
+            wait.reason = self._held(agent_id)
+        return wait.future
+
+    def chat_state(self, invocation_id: str) -> dict[str, Any] | None:
+        """The state of the ticket of a chat message: ``pending`` with its
+        reason or ``running`` with the turn ID. ``None`` without a ticket."""
+        wait = self._chats.get(invocation_id)
+        if wait is None or wait.future.done():
+            return None
+        return {"state": wait.state, "reason": wait.reason, "turn_id": wait.turn_id}
+
+    def forget_chat(self, invocation_id: str) -> None:
+        """Drop the ticket of a chat message (its caller stopped waiting).
+        The message stays in the wake."""
+        wait = self._chats.pop(invocation_id, None)
+        if wait is not None and not wait.future.done():
+            wait.future.cancel()
+
+    async def drop_chat(self, agent_id: str, invocation_id: str) -> None:
+        """Drop the ticket and the message of a chat invocation that its
+        caller cancelled: no later turn acts on it. A turn that runs with
+        the message goes on, but does not put it back."""
+        wait = self._chats.pop(invocation_id, None)
+        if wait is not None and not wait.future.done():
+            wait.future.cancel()
+        await self._drop_message(agent_id, invocation_id)
+
+    async def _drop_message(self, agent_id: str, invocation_id: str) -> None:
+        now = self._iso()
+
+        def drop(conn: sqlite3.Connection) -> None:
+            with transaction(conn):
+                row = wake_store.load(conn, agent_id)
+                if row.wake.drop_chat(invocation_id):
+                    wake_store.save(conn, agent_id, row, now)
+
+        state = self._state(agent_id)
+        async with state.lock:
+            turn = state.turn
+            if turn is not None and invocation_id in _chat_ids(turn.wake):
+                self._dropped.add(invocation_id)
+            await self.parts.db.run(drop)
+
+    def _kept(self, wake: Wake) -> Wake:
+        """``wake`` without the chat messages that their caller dropped."""
+        if not self._dropped:
+            return wake
+        chat = [m for m in wake.chat if m.get("invocation_id") not in self._dropped]
+        self._dropped.difference_update(_chat_ids(wake))
+        return replace(wake, chat=chat)
+
+    async def check_chats(self) -> None:
+        """End each chat ticket that waits for a turn that cannot come: the
+        setting ``code_agents`` is off, or the agent is off or gone. The
+        message leaves the pending wake, and the caller gets an error."""
+        pending = [
+            (ident, wait)
+            for ident, wait in self._chats.items()
+            if wait.state == "pending" and not wait.future.done()
+        ]
+        for ident, wait in pending:
+            if not self.enabled():
+                code, error = (
+                    "code_runtime_missing",
+                    "code agents do not run: the setting code_agents is off",
+                )
+            else:
+                found = await self._limits(wait.agent_id)
+                if found is not None and found[0].enabled:
+                    continue
+                code, error = "agent_off", "the agent is turned off or deleted"
+            if self._chats.get(ident) is not wait or wait.state != "pending":
+                continue
+            del self._chats[ident]
+            await self._drop_message(wait.agent_id, ident)
+            if not wait.future.done():
+                wait.future.set_result(ChatReply(False, error=error, code=code))
+
+    def _held(self, agent_id: str) -> str:
+        if self.running(agent_id):
+            return "another turn of the agent runs; the message waits for the next one"
+        state = self._states.get(agent_id)
+        if state is not None and state.held is not None:
+            return state.held
+        return "the message waits for the next turn"
+
+    def _chat_waits(self, wake: Wake) -> list[_ChatWait]:
+        return [w for i in _chat_ids(wake) if (w := self._chats.get(i)) is not None]
+
+    def _mark_held(self, agent_id: str, reason: str) -> None:
+        self._state(agent_id).held = reason
+        for wait in self._chats.values():
+            if wait.agent_id == agent_id and wait.state == "pending":
+                wait.reason = reason
+
     async def _merge(self, agent_id: str, change: Callable[[Wake], None]) -> bool:
         if not self.enabled() or await self._limits(agent_id) is None:
             return False
@@ -480,7 +724,7 @@ class Waker:
         if found is None:
             return False
         agent, limits = found
-        if not agent.enabled:
+        if not agent.enabled or not await self._budget_ok(agent_id):
             return False
         now = self.parts.now()
 
@@ -492,6 +736,8 @@ class Waker:
                 turns = wake_store.recent_turns(conn, agent_id, now - DAY)
                 admission = admit(row.wake, limits, turns, now)
                 if not admission.start:
+                    # A chat message passes each rate limit, so it never
+                    # waits here.
                     return None
                 turn, rest = row.wake.split(
                     errors=admission.errors, attention=admission.attention
@@ -510,9 +756,34 @@ class Waker:
                 return False
             state.turn = started
             state.reloaded = False
+            state.held = None
+            for wait in self._chat_waits(started.wake):
+                wait.state, wait.reason = "running", None
+                wait.turn_id = started.turn_id
             state.task = asyncio.ensure_future(self._run(agent, starter, started))
         self._publish(agent_id, "turn_started")
         return True
+
+    async def _budget_ok(self, agent_id: str) -> bool:
+        """False while the daily budget of the agent is spent. A turn then
+        fails at its first model call, and a chat message would count a
+        failed turn toward ``MAX_REQUEUES``."""
+        state = self._state(agent_id)
+        if state.budget_wait is not None and self.parts.now() < state.budget_wait:
+            self._mark_held(agent_id, BUDGET_HELD)
+            return False
+        check = self.parts.budget_left
+        if check is None:
+            return True
+        try:
+            left = await check(agent_id)
+        except Exception:
+            _LOG.warning("cannot read the budget of code agent %s", agent_id)
+            return True
+        if left is None or left > 0:
+            return True
+        self._mark_held(agent_id, BUDGET_HELD)
+        return False
 
     async def _run(self, agent: Agent, starter: TurnStarter, started: _Started) -> None:
         try:
@@ -520,14 +791,17 @@ class Waker:
         except asyncio.CancelledError:
             ended = self._iso()
 
-            def interrupt(conn: sqlite3.Connection) -> None:
+            kept_wake = self._kept(started.wake)
+
+            def interrupt(conn: sqlite3.Connection) -> bool:
                 with transaction(conn):
                     wake_store.end_turn(
                         conn, started.turn_id, ended, "interrupted", reloaded=False
                     )
-                    _requeue(conn, agent.id, started.wake, ended)
+                    return _requeue(conn, agent.id, kept_wake, ended)
 
-            await asyncio.shield(self.parts.db.run(interrupt))
+            kept = await asyncio.shield(self.parts.db.run(interrupt))
+            self._settle_chat(started, TurnOutcome(ok=False, error="interrupted"), kept)
             raise
         except Exception as err:
             _LOG.exception("code agent %s: the conversation turn failed", agent.id)
@@ -555,8 +829,10 @@ class Waker:
         ended = self._iso()
         state = self._state(agent.id)
         reloaded = outcome.reloaded or state.reloaded
+        kept_wake = started.wake
 
-        def end(conn: sqlite3.Connection) -> None:
+        def end(conn: sqlite3.Connection) -> bool:
+            kept = True
             with transaction(conn):
                 wake_store.end_turn(
                     conn,
@@ -564,21 +840,64 @@ class Waker:
                     ended,
                     "ok" if outcome.ok else "failed",
                     reloaded=reloaded,
-                    error=outcome.error,
+                    error=(
+                        f"{wake_store.BUDGET_PREFIX}{outcome.error}"
+                        if outcome.held
+                        else outcome.error
+                    ),
+                    reply=outcome.reply if outcome.ok else None,
                 )
                 if not outcome.ok:
-                    _requeue(conn, agent.id, started.wake, ended)
+                    kept = _requeue(conn, agent.id, kept_wake, ended)
                 if started.wake.commit_reminder is not None:
                     row = wake_store.load(conn, agent.id)
                     if row.dirty_since is not None:
                         # The next reminder comes one interval after this turn.
                         row.dirty_since = ended
                         wake_store.save(conn, agent.id, row, ended)
+            return kept
 
         async with state.lock:
-            await self.parts.db.run(end)
+            # Under the lock: a drop that runs first marks its message here,
+            # and a drop that runs later finds it in the pending wake.
+            kept_wake = self._kept(started.wake)
+            kept = await self.parts.db.run(end)
             state.turn = None
             state.reloaded = False
+            if outcome.held:
+                state.budget_wait = self.parts.now() + BUDGET_WAIT
+            self._settle_chat(started, outcome, kept)
+
+    def _settle_chat(self, started: _Started, outcome: TurnOutcome, kept: bool) -> None:
+        """End or reopen the chat tickets of a turn that ended. ``kept``: a
+        failed turn put its chat messages back into the pending wake."""
+        for ident in _chat_ids(started.wake):
+            wait = self._chats.get(ident)
+            if wait is None or wait.future.done():
+                self._chats.pop(ident, None)
+                continue
+            if outcome.ok or not kept:
+                del self._chats[ident]
+                error = None
+                if not outcome.ok:
+                    error = (
+                        f"{MAX_REQUEUES + 1} turns in a row failed; the app "
+                        f"dropped the message (last error: {outcome.error})"
+                    )
+                wait.future.set_result(
+                    ChatReply(
+                        outcome.ok,
+                        text=outcome.reply if outcome.ok else None,
+                        error=error,
+                        turn_id=started.turn_id,
+                    )
+                )
+                continue
+            wait.state, wait.turn_id = "pending", None
+            wait.reason = (
+                f"turn {started.turn_id} failed ({outcome.error}); the message "
+                "waits for the next turn"
+            )
 
     async def reload_point(self, agent_id: str, reason: str) -> None:
         """A reload point of an agent starts now (the runtime calls it before
@@ -745,7 +1064,9 @@ class Waker:
         ]
 
     async def tick(self) -> None:
-        """Try to start a turn for each pending wake."""
+        """End the chat tickets that cannot get a turn, and try to start a
+        turn for each pending wake."""
+        await self.check_chats()
         if not self.enabled() or self.starter is None:
             return
         agents = await self.parts.db.run(wake_store.pending_agents)
@@ -857,3 +1178,7 @@ class Waker:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        for wait in self._chats.values():
+            if not wait.future.done():
+                wait.future.cancel()
+        self._chats.clear()

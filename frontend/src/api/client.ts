@@ -14,6 +14,7 @@ import type {
   AgentResetPreview,
   ApprovalRequest,
   ChatTimelinePage,
+  CodeTurnState,
   CompactResult,
   EpochTrace,
   AuditEntry,
@@ -640,7 +641,7 @@ export const api = {
       }`,
     ),
   sendChatMessage: (agentId: string, text: string) =>
-    request<{ invocation_id: string }>(
+    request<{ invocation_id: string; turn?: CodeTurnState }>(
       "POST",
       `${agentPath(agentId)}/chat/messages`,
       { text },

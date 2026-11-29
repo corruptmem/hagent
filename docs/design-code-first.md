@@ -1460,6 +1460,43 @@ sandbox refuses.
   GitHub API, and `Coder` runs git through `Shell` in the workspace, where
   the sandbox has no git directory.
 
+### 11.5 Chat and test invocations (TASK-68)
+
+The chat of the management UI reaches a code agent through the router. The
+router hands each chat message to the wake service as a `chat` reason with
+its invocation ID. The invocation waits until a turn that holds the
+message ends. The final text of that turn is its reply. The step store
+keeps the conversation. Only the final text goes into the invocation
+result, as for each other invocation. A turn that fails puts the message
+back. A spent daily budget starts no turn, so the message is not lost.
+
+The prompt puts each chat message in its own `hagent_chat` element. The
+text stays a request of the operator. The element escapes framing tags in
+the text and marks the end of the message, so a message cannot fake a wake
+reason or the operator element.
+
+A restart runs the waiting invocation again. The new send finds the
+message in one of three places, and the message runs at most once:
+
+- In the pending wake or in the running turn: the invocation waits again.
+- In a turn that ended ok: the invocation ends at once with the reply of
+  that turn. `code_turns.reply` keeps the final text of each ok turn. This
+  covers an app stop or a crash after the turn and before the router
+  stored the result.
+- Nowhere: the message merges into the pending wake again.
+
+A waiting message ends with an error when no turn can come: the agent is
+turned off or deleted (`agent_off`), or `code_agents` goes off
+(`code_runtime_missing`). The message then leaves the pending wake. A
+cancel of the invocation (not an app stop) also removes the message, so no
+later turn acts on it. A turn that holds a cancelled message goes on, but
+does not put the message back.
+
+A test invocation of a code agent runs on a one-off worker as a dry run,
+as `code.test_invoke` does. It never reaches the warm worker or HA. At
+most 2 test invocations of one agent run at the same time, because each one
+starts a sandbox process.
+
 ## 12. Errors, invalid results and rate limits
 
 **Fingerprint.** The app makes a fingerprint for each failure:

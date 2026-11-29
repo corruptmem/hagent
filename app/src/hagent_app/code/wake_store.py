@@ -110,6 +110,9 @@ def pending_agents(conn: sqlite3.Connection) -> list[str]:
     return [r[0] for r in rows]
 
 
+# The error prefix of a turn that the daily budget stopped (TASK-68).
+BUDGET_PREFIX = "budget: "
+
 # ------------------------------------------------------------------ turns
 
 
@@ -137,13 +140,30 @@ def end_turn(  # noqa: PLR0913 - one argument for each column
     *,
     reloaded: bool,
     error: str | None = None,
+    reply: str | None = None,
 ) -> None:
-    """Store the end of a turn."""
+    """Store the end of a turn. ``reply``: the final text of a turn that
+    ended ok, for its chat messages."""
     conn.execute(
-        "UPDATE code_turns SET ended_at = ?, status = ?, reloaded = ?, error = ? "
-        "WHERE id = ?",
-        (ended_at, status, int(reloaded), error, turn_id),
+        "UPDATE code_turns SET ended_at = ?, status = ?, reloaded = ?, error = ?, "
+        "reply = ? WHERE id = ?",
+        (ended_at, status, int(reloaded), error, reply, turn_id),
     )
+
+
+def answered_chat(
+    conn: sqlite3.Connection, agent_id: str, invocation_id: str
+) -> tuple[int, str | None] | None:
+    """The ID and the reply of the newest turn of an agent that ended ok
+    and held the chat message ``invocation_id``, or ``None``."""
+    row = conn.execute(
+        "SELECT id, reply FROM code_turns WHERE agent_id = ? AND status = 'ok' "
+        "AND EXISTS (SELECT 1 FROM json_each(wake, '$.chat') "
+        "WHERE json_extract(value, '$.invocation_id') = ?) "
+        "ORDER BY id DESC LIMIT 1",
+        (agent_id, invocation_id),
+    ).fetchone()
+    return None if row is None else (int(row[0]), row[1])
 
 
 def interrupt_running(conn: sqlite3.Connection, now: str) -> list[tuple[str, Wake]]:
@@ -164,20 +184,23 @@ def interrupt_running(conn: sqlite3.Connection, now: str) -> list[tuple[str, Wak
 def failed_streak(conn: sqlite3.Connection, agent_id: str, limit: int) -> int:
     """The count of ended turns of an agent with request decisions or chat
     messages, newest first, that failed or were interrupted, up to the first
-    such turn that ended ``ok``. Turns of other reasons do not count. At
-    most ``limit``."""
+    such turn that ended ``ok``. Turns of other reasons do not count, and
+    neither do turns that the daily budget stopped (their error starts with
+    ``BUDGET_PREFIX``). At most ``limit``."""
     rows = conn.execute(
-        "SELECT status FROM code_turns WHERE agent_id = ? AND status != 'running' "
+        "SELECT status, error FROM code_turns WHERE agent_id = ? "
+        "AND status != 'running' "
         "AND EXISTS (SELECT 1 FROM json_each(reasons) "
         "WHERE value IN ('request_decision', 'chat')) "
         "ORDER BY started_at DESC, id DESC LIMIT ?",
         (agent_id, limit),
     ).fetchall()
     count = 0
-    for (status,) in rows:
+    for status, error in rows:
         if status == "ok":
             break
-        count += 1
+        if not (error or "").startswith(BUDGET_PREFIX):
+            count += 1
     return count
 
 

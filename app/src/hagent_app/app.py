@@ -294,6 +294,11 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     code.models = models
     code.cost = agent_spent
 
+    async def agent_left(agent_id: str) -> Decimal | None:
+        return (await agent_cost(agent_id))[1]
+
+    code.budget_left = agent_left
+
     link = LinkComponent(
         http.events, router, cost=agent_cost, outputs=outputs, blocked=code.blocked
     )
@@ -317,6 +322,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # The chat screen: real chat turns through the router, a review and a
     # manual compaction on request (task-23).
     chat = ChatComponent(router, turns, secrets=inspect_secrets)
+    chat.code_state = code.chat_state
     http.add_routes(chat.routes())
     catalog = CatalogComponent()
     http.add_routes(catalog.routes())
