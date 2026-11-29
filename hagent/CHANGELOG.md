@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.2
+## Unreleased
 
 - Code agents: the repository holds the full brain of the agent. The
   conversation history moves from the app database into `.hagent/history/`
@@ -20,6 +20,9 @@
   start. The turns of that agent fail until a copy works.
 - Code agents: `knowledge/` is the memory of the agent. The preamble says
   so, and names `.hagent/`.
+
+## 0.5.2
+
 - A new code agent gets no private store. `knowledge/` in its tree
   replaces the store. Pipeline agents keep their private store. The copy
   of a code agent does not attach the private store of the source.
