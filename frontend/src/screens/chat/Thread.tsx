@@ -4,7 +4,6 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   useLayoutEffect,
@@ -16,14 +15,8 @@ import {
   type SyntheticEvent,
 } from "react";
 import { api } from "../../api/client";
-import {
-  agentsQuery,
-  chatHeadQuery,
-  chatOlderQuery,
-  keys,
-} from "../../api/queries";
+import { chatHeadQuery, chatOlderQuery, keys } from "../../api/queries";
 import type { ChatEntry, ChatMessage, ChatTimelinePage } from "../../api/types";
-import { aboutText } from "../../components/about";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { EmptyState, Loading } from "../../components/ui";
 import { useScrollFocus } from "../../components/ui/useScrollFocus";
@@ -130,33 +123,20 @@ function useFillHeight(ref: RefObject<HTMLElement | null>): number | null {
  */
 export function Thread({
   agentId,
-  about,
   disabled,
 }: {
   agentId: string;
-  about?: string | undefined;
   disabled: boolean;
 }) {
   const client = useQueryClient();
-  const navigate = useNavigate();
   const panelRef = useRef<HTMLElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLTextAreaElement>(null);
   const height = useFillHeight(panelRef);
   useScrollFocus(scrollRef);
 
-  // The message box. An `about` item fills it (task-31.3).
-  const agents = useQuery({ ...agentsQuery(), enabled: Boolean(about) });
-  const aboutName = about?.startsWith("agent:")
-    ? agents.data?.find((a) => a.id === about.split(":")[1])?.name
-    : undefined;
-  const [text, setText] = useState(about ? aboutText(about) : "");
-  const [named, setNamed] = useState(false);
-  // Add the agent name to the untouched start text when the list arrives.
-  if (about && aboutName && !named) {
-    setNamed(true);
-    if (text === aboutText(about)) setText(aboutText(about, aboutName));
-  }
+  // The message box.
+  const [text, setText] = useState("");
 
   // The data: the head page, the bridge, a gap and the older pages.
   const head = useQuery(chatHeadQuery(agentId));
@@ -287,15 +267,6 @@ export function Thread({
       setText("");
       setSent({ id: result.invocation_id, text: message });
       void client.invalidateQueries({ queryKey: keys.chat });
-      // The item is sent, so a reload must not fill the box again.
-      if (about) {
-        void navigate({
-          to: "/agents/$agentId/chat",
-          params: { agentId },
-          search: {},
-          replace: true,
-        });
-      }
     },
   });
   const present = sent

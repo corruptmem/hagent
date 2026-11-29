@@ -259,9 +259,6 @@ export const api = {
     }),
   setEnabled: (id: string, enabled: boolean) =>
     request<Agent>("PUT", `${agentPath(id)}/enabled`, { enabled }),
-  /** Create the built-in admin agent again (task-31.3). */
-  createAdminAgent: () =>
-    request<Agent>("POST", "api/agents/builtin/admin", {}),
   copyAgent: (id: string, name?: string) =>
     request<Agent>("POST", `${agentPath(id)}/copy`, name ? { name } : {}),
   deleteAgent: (id: string, privateStore: DeleteChoice) =>

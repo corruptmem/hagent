@@ -41,7 +41,6 @@ export function AgentResetDialog({
     enabled: rulesOff,
   });
   const activeRules = (rules.data ?? []).filter((r) => r.state === "active");
-  const builtin = preview.data?.builtin ?? agent.builtin ?? false;
 
   const reset = useMutation({
     mutationFn: async () => {
@@ -95,43 +94,39 @@ export function AgentResetDialog({
       }
     >
       <p>
-        {builtin
-          ? "The agent returns to its built-in definition."
-          : "The agent returns to the defaults of a new agent."}{" "}
-        The reset saves a new version. A restore of version {agent.version} on
-        the Versions tab undoes it.
+        The agent returns to the defaults of a new agent. The reset saves a new
+        version. A restore of version {agent.version} on the Versions tab undoes
+        it.
       </p>
       {dirty ? (
         <p className="warning" role="note">
           The form has unsaved changes. The reset discards them.
         </p>
       ) : null}
-      {!builtin ? (
-        <fieldset>
-          <legend>Keep</legend>
-          <label className="checkbox">
-            <input
-              type="checkbox"
-              checked={keep.name}
-              onChange={(e) => {
-                setKeep({ ...keep, name: e.target.checked });
-              }}
-            />
-            Keep the name
-          </label>
-          <label className="checkbox">
-            <input
-              type="checkbox"
-              checked={keep.knowledge}
-              onChange={(e) => {
-                setKeep({ ...keep, knowledge: e.target.checked });
-              }}
-            />
-            Keep the knowledge attachments
-          </label>
-          <p className="help">{NOTES.resetKeep}</p>
-        </fieldset>
-      ) : null}
+      <fieldset>
+        <legend>Keep</legend>
+        <label className="checkbox">
+          <input
+            type="checkbox"
+            checked={keep.name}
+            onChange={(e) => {
+              setKeep({ ...keep, name: e.target.checked });
+            }}
+          />
+          Keep the name
+        </label>
+        <label className="checkbox">
+          <input
+            type="checkbox"
+            checked={keep.knowledge}
+            onChange={(e) => {
+              setKeep({ ...keep, knowledge: e.target.checked });
+            }}
+          />
+          Keep the knowledge attachments
+        </label>
+        <p className="help">{NOTES.resetKeep}</p>
+      </fieldset>
       <label className="checkbox">
         <input
           type="checkbox"

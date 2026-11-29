@@ -28,7 +28,6 @@ from hagent_app.agents.models import (
     Agent,
     AgentNotFoundError,
     AgentVersion,
-    BuiltinExistsError,
     Change,
     DefinitionInvalidError,
     FieldChange,
@@ -48,7 +47,6 @@ from hagent_app.storage import transaction
 
 _AGENT_SELECT = """
 SELECT a.id, a.name, a.enabled, a.current_version, a.created_at, a.updated_at,
-       a.builtin_definition IS NOT NULL AS builtin, a.builtin_key,
        a.parent_agent_id,
        v.definition, s.id AS store_id, s.name AS store_name,
        p.version AS pipeline_version, p.config AS pipeline_config
@@ -110,8 +108,6 @@ def _agent(row: sqlite3.Row) -> Agent:
         private_store=store,
         created_at=row["created_at"],
         updated_at=row["updated_at"],
-        builtin=bool(row["builtin"]),
-        builtin_key=row["builtin_key"],
         pipeline_version=row["pipeline_version"] or 0,
         pipeline=(
             EMPTY_PIPELINE
@@ -525,8 +521,6 @@ def create_agent(  # noqa: PLR0913 - keyword-only options
     change: Change = "create",
     source: tuple[str, int] | None = None,
     replace_store: str | None = None,
-    builtin: AgentDefinition | None = None,
-    builtin_key: str | None = None,
     parent_agent_id: str | None = None,
 ) -> Agent:
     """Create an agent, its private store and version 1.
@@ -539,12 +533,6 @@ def create_agent(  # noqa: PLR0913 - keyword-only options
     ``parent_agent_id`` makes a sub-agent of that live agent (task-51.5).
     The core must stay inside the core of each ancestor
     (``agents/bounds.py``), else ``DefinitionInvalidError``.
-
-    ``builtin`` is the built-in default definition of an agent that the app
-    creates itself (for example the admin agent, task-31.3). "Reset to
-    default" returns the agent to it. ``builtin_key`` names such an agent
-    (for example ``admin``). A live agent with the same key raises
-    ``BuiltinExistsError``.
     """
     agent_id, now = _new_id(), _now()
     store_id: str | None = None if definition.kind == "code" else _new_id()
@@ -561,22 +549,11 @@ def create_agent(  # noqa: PLR0913 - keyword-only options
         try:
             conn.execute(
                 "INSERT INTO agents (id, name, enabled, current_version, "
-                "created_at, updated_at, builtin_definition, builtin_key, "
-                "parent_agent_id) VALUES (?, ?, 1, 1, ?, ?, ?, ?, ?)",
-                (
-                    agent_id,
-                    definition.name,
-                    now,
-                    now,
-                    builtin.to_json() if builtin is not None else None,
-                    builtin_key,
-                    parent_agent_id,
-                ),
+                "created_at, updated_at, parent_agent_id) "
+                "VALUES (?, ?, 1, 1, ?, ?, ?)",
+                (agent_id, definition.name, now, now, parent_agent_id),
             )
         except sqlite3.IntegrityError as err:
-            if builtin_key is not None and "builtin_key" in str(err):
-                msg = f"a live agent has the built-in key {builtin_key!r}"
-                raise BuiltinExistsError(msg) from err
             raise _name_conflict(definition.name) from err
         if store_id is not None:
             conn.execute(
@@ -688,44 +665,6 @@ def restore_version(
     )
 
 
-def builtin_agent(conn: sqlite3.Connection, key: str) -> tuple[bool, str | None]:
-    """Whether an agent with the built-in ``key`` ever existed, and the ID
-    of the live one, or ``None`` (task-31.3)."""
-    rows = conn.execute(
-        "SELECT id, deleted_at FROM agents WHERE builtin_key = ?", (key,)
-    ).fetchall()
-    live = next((r["id"] for r in rows if r["deleted_at"] is None), None)
-    return bool(rows), live
-
-
-def builtin_definition(
-    conn: sqlite3.Connection, agent_id: str
-) -> AgentDefinition | None:
-    """The built-in default definition of an agent, or ``None``."""
-    row = conn.execute(
-        "SELECT builtin_definition FROM agents WHERE id = ?", (agent_id,)
-    ).fetchone()
-    if row is None or row[0] is None:
-        return None
-    return parse_definition(row[0])
-
-
-def set_builtin_definition(
-    conn: sqlite3.Connection, agent_id: str, definition: AgentDefinition | None
-) -> None:
-    """Store or clear the built-in default definition of a live agent.
-
-    It changes no version. The app calls it when a new app release brings
-    a new built-in definition.
-    """
-    with transaction(conn):
-        get_agent(conn, agent_id)
-        conn.execute(
-            "UPDATE agents SET builtin_definition = ? WHERE id = ?",
-            (definition.to_json() if definition is not None else None, agent_id),
-        )
-
-
 def reset_target(
     conn: sqlite3.Connection,
     agent_id: str,
@@ -734,31 +673,26 @@ def reset_target(
 ) -> tuple[Agent, AgentDefinition]:
     """The live agent and the definition that "Reset to default" saves.
 
-    The target is the built-in definition when the agent has one. Otherwise
-    it is ``defaults`` (the new-agent defaults) with the name and the
-    knowledge attachments of the agent when ``keep`` says so. The private
-    store always stays attached.
+    The target is ``defaults`` (the new-agent defaults) with the name and
+    the knowledge attachments of the agent when ``keep`` says so. The
+    private store always stays attached.
     """
     agent = get_agent(conn, agent_id)
-    builtin = builtin_definition(conn, agent_id)
-    if builtin is not None:
-        target = builtin
-    else:
-        data = json.loads(json.dumps(defaults))
-        # The kind is fixed (design-code-first section 17).
-        data["kind"] = agent.definition.kind
-        if keep.name:
-            data["name"] = agent.name
-        data["knowledge"] = (
-            [a.model_dump(mode="json") for a in agent.definition.knowledge]
-            if keep.knowledge
-            else []
-        )
-        try:
-            target = AgentDefinition.model_validate(data, strict=False, by_alias=True)
-        except ValidationError as err:
-            msg = "the agent definition is not valid"
-            raise DefinitionInvalidError(msg, validation_details(err)) from err
+    data = json.loads(json.dumps(defaults))
+    # The kind is fixed (design-code-first section 17).
+    data["kind"] = agent.definition.kind
+    if keep.name:
+        data["name"] = agent.name
+    data["knowledge"] = (
+        [a.model_dump(mode="json") for a in agent.definition.knowledge]
+        if keep.knowledge
+        else []
+    )
+    try:
+        target = AgentDefinition.model_validate(data, strict=False, by_alias=True)
+    except ValidationError as err:
+        msg = "the agent definition is not valid"
+        raise DefinitionInvalidError(msg, validation_details(err)) from err
     if agent.private_store is not None:
         target = _with_private_store(target, agent.private_store.id)
     return agent, target

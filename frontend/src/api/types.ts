@@ -397,10 +397,6 @@ export interface AgentSummary {
   created_at: string;
   updated_at: string;
   private_store: StoreRef | null;
-  /** true: the agent has a built-in default definition. */
-  builtin?: boolean;
-  /** The key of an agent that the app creates itself, such as "admin". */
-  builtin_key?: string | null;
   /** The parent agent of a sub-agent (task-51.5), else null. */
   parent_agent_id?: string | null;
 }
@@ -413,7 +409,6 @@ export interface Agent extends AgentSummary {
 /** The default definition of one agent (`GET api/agents/{id}/defaults`). */
 export interface AgentResetDefaults {
   definition: AgentDefinition;
-  builtin: boolean;
 }
 
 /** What a reset to the new-agent defaults keeps. */
@@ -424,7 +419,6 @@ export interface ResetKeep {
 
 export interface AgentResetPreview {
   preview: true;
-  builtin: boolean;
   version: number;
   definition: AgentDefinition;
   changes: FieldChange[];

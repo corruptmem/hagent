@@ -42,8 +42,6 @@ class Agent:
     private_store: StoreRef | None
     created_at: str
     updated_at: str
-    builtin: bool = False
-    builtin_key: str | None = None
     pipeline_version: int = 0
     pipeline: PipelineConfig = EMPTY_PIPELINE
     parent_agent_id: str | None = None
@@ -89,12 +87,6 @@ class NameConflictError(AgentError):
     """Another live agent has the same name."""
 
     code = "name_conflict"
-
-
-class BuiltinExistsError(AgentError):
-    """A live agent already has the built-in key (task-31.3)."""
-
-    code = "builtin_exists"
 
 
 class SubAgentLimitError(AgentError):

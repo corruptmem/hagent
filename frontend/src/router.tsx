@@ -18,7 +18,6 @@ import { CodeView, type CodeSection } from "./screens/CodeView";
 import { PipelineOnly } from "./screens/PipelineOnly";
 import { agentQuery } from "./api/queries";
 import { Loading } from "./components/ui";
-import { parseAbout } from "./components/about";
 import { Versions } from "./screens/Versions";
 import { Pipeline } from "./screens/Pipeline";
 import { Settings } from "./screens/Settings";
@@ -123,22 +122,13 @@ const agentTestRoute = createRoute({
   },
 });
 
-// The chat with the agent. Each agent has one chat. `about` names an
-// item for the message box ("Ask the admin agent", task-31.3).
+// The chat with the agent. Each agent has one chat.
 const agentChatRoute = createRoute({
   getParentRoute: () => agentRoute,
   path: "/chat",
-  validateSearch: (search: Record<string, unknown>): { about?: string } => {
-    const result: { about?: string } = {};
-    const about = parseAbout(search.about);
-    if (about) result.about = about;
-    return result;
-  },
   component: function AgentChatPage() {
     const { agentId } = agentChatRoute.useParams();
-    const { about } = agentChatRoute.useSearch();
-    // The root route passes unknown search values through, so check again.
-    return <Chat agentId={agentId} about={parseAbout(about)} />;
+    return <Chat agentId={agentId} />;
   },
 });
 

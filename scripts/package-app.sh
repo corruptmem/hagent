@@ -34,7 +34,7 @@ mkdir -p "${dest}/source/client"
 cp "${root}/client/pyproject.toml" "${root}/client/README.md" "${dest}/source/client/"
 cp -R "${root}/client/src" "${dest}/source/client/src"
 
-# The documents for the reference store of the admin agent (task-31.3).
+# The documents for the built-in reference store (task-31.3).
 mkdir -p "${dest}/source/docs"
 cp "${root}/docs/"*.md "${dest}/source/docs/"
 

@@ -205,10 +205,10 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # Messages between peer agents (task-55): the peer tools.
     tools.peers = sub_agents.peers
     skills.lineage = sub_agents.service.lineage
-    # The reference store and the admin agent (task-31.3). It starts after
-    # the agents and knowledge components, and before the router.
+    # The reference store (task-31.3), and the removal of the old built-in
+    # agent (TASK-69). It starts after the agents and knowledge components,
+    # and before the router and the link.
     builtin = BuiltinComponent(agents, knowledge)
-    http.add_routes(builtin.routes())
     # Chat models retry a failed request with backoff (design section 18).
     models = RetryingChatModels(
         lambda ref, agent_id, cache_lifetime: provider_chat_model(

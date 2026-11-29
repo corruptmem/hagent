@@ -1,30 +1,27 @@
-"""The built-in admin agent and its reference store (task-31.3).
+"""The built-in reference store (task-31.3) and the removal of the old
+admin agent (TASK-69).
 
-The app creates the admin agent once, also on the first start of an
-existing installation. It does not create it again after a delete. The
-reference store is a built-in store that the app writes on each start from
-the packaged documents. People and agents cannot change it.
+The app creates no agent. A start deletes the agent that earlier versions
+created with the built-in key ``admin``, once. The reference store is a
+built-in store that the app writes on each start from the packaged
+documents. People and agents cannot change it.
 """
 
 from __future__ import annotations
 
 import json
+import sqlite3
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
 import aiohttp
 import pytest
-from hagent_app.agents import AgentsComponent, AgentService, store
+from hagent_app.agents import AgentsComponent, AgentService
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.app import App, default_components
 from hagent_app.builtin import BuiltinComponent
-from hagent_app.builtin.admin import (
-    ADMIN_KEY,
-    ADMIN_NAME,
-    admin_approval_tools,
-    admin_definition,
-)
+from hagent_app.builtin.component import REMOVED_KEY
 from hagent_app.builtin.reference import (
     DOCS_DIR,
     PARTS,
@@ -35,10 +32,9 @@ from hagent_app.builtin.reference import (
 )
 from hagent_app.config import Config
 from hagent_app.http import HttpServer
+from hagent_app.http.events import ChangeEvent
 from hagent_app.knowledge import KnowledgeComponent
 from hagent_app.tools import ToolContext, ToolsComponent
-from hagent_app.tools.manage import MANAGE_TOOLS
-from hagent_app.tools.manage_change import MANAGE_CHANGE_TOOLS
 from hagent_app.tools.stores import StoreError
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
@@ -94,9 +90,6 @@ class Install:
     def tools(self) -> ToolsComponent:
         return _component(self.components, ToolsComponent)
 
-    async def admins(self) -> list[Any]:
-        return [a for a in await self.agents.list_agents() if a.builtin_key]
-
     async def call(self, method: str, path: str, body: Any = None) -> tuple[int, Any]:
         http = self.components[-1]
         assert isinstance(http, HttpServer)
@@ -120,162 +113,234 @@ async def install(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Install]:
         await inst.stop()
 
 
-# ------------------------------------------------- the default definition
+# ------------------------------------- the removal of the old admin agent
 
 
-def test_default_definition() -> None:
-    d = admin_definition()
-    assert d.name == ADMIN_NAME
-    assert d.tools.manage is True
-    assert d.tools.knowledge is True
-    assert d.tools.memory is True
-    assert d.tools.self_ is False
-    assert d.tools.ha.level == "none"
-    assert d.wake_up.min_interval_seconds is None
-    assert d.assist.enabled is False
-    assert d.budget.daily_usd is None
-    assert [(k.store_id, k.access) for k in d.knowledge] == [
-        (REFERENCE_STORE_ID, "read")
+async def _seed_old_builtin(inst: Install, *, attach: str | None = None) -> Any:
+    """Make the state of an installation from before TASK-69.
+
+    The old built-in agent has the key ``admin``, a private store, a chat
+    history entry and a managed output. ``attach`` names another agent that
+    attaches its private store.
+    """
+    data = definition(name="Admin agent", tools__manage=True)
+    data["knowledge"] = [
+        {"store_id": REFERENCE_STORE_ID, "access": "read", "inject_main": False}
     ]
-    assert "build and maintain" in d.instructions
-    assert "Explain your analysis" in d.instructions
+    old = await inst.agents.create(AgentDefinition.from_json(json.dumps(data)))
+    assert old.private_store is not None
+    db = inst.app.ctx.db  # type: ignore[union-attr]
+    now = "2026-11-01T00:00:00+00:00"
+
+    def seed(conn: Any) -> None:
+        conn.execute(
+            "UPDATE agents SET builtin_key = ?, builtin_definition = ? WHERE id = ?",
+            (REMOVED_KEY, old.definition.to_json(), old.id),
+        )
+        conn.execute(
+            "INSERT INTO history_epochs (agent_id, epoch, created_at, reasons, "
+            "agent_version, instructions_sha256, fingerprint, parts, base, state) "
+            "VALUES (?, 1, ?, '[]', 1, 'x', 'x', '{}', 'x', '{}')",
+            (old.id, now),
+        )
+        conn.execute(
+            "INSERT INTO history_entries (agent_id, seq, epoch, created_at, kind, "
+            "source, conversation_id, text) "
+            "VALUES (?, 1, 1, ?, 'message', 'chat', 'chat', 'Hello.')",
+            (old.id, now),
+        )
+        conn.execute(
+            "INSERT INTO managed_outputs (id, agent_id, key, spec, created_at, "
+            "updated_at) VALUES (?, ?, 'state', '{}', ?, ?)",
+            ("e" * 32, old.id, now, now),
+        )
+        conn.commit()
+
+    await db.run(seed)
+    if attach is not None:
+        other = await inst.agents.get(attach)
+        changed = other.definition.to_data()
+        changed["knowledge"].append(
+            {"store_id": old.private_store.id, "access": "read", "inject_main": False}
+        )
+        await inst.agents.update(attach, AgentDefinition.from_json(json.dumps(changed)))
+    return old
 
 
-def test_approval_lists_every_change_tool_and_no_read_tool() -> None:
-    approval = set(admin_definition().approval.tools)
-    assert approval == {t.name for t in MANAGE_CHANGE_TOOLS}
-    assert approval == set(admin_approval_tools())
-    assert not approval & {t.name for t in MANAGE_TOOLS if not t.writes}
+async def _rows(inst: Install, sql: str, *args: Any) -> int:
+    db = inst.app.ctx.db  # type: ignore[union-attr]
+    row = await db.run(lambda c: c.execute(sql, args).fetchone())
+    return int(row[0])
 
 
-# ------------------------------------------------------ the admin agent
-
-
-async def test_new_installation_creates_the_admin_agent(install: Install) -> None:
-    admins = await install.admins()
-    assert len(admins) == 1
-    agent = admins[0]
-    assert agent.name == ADMIN_NAME
-    assert agent.builtin is True
-    assert agent.builtin_key == ADMIN_KEY
-    assert agent.enabled is True
-    assert agent.private_store is not None
-    expected = admin_definition().to_data()
-    data = agent.definition.to_data()
-    # The live definition is the default plus the private store.
-    assert {k["store_id"] for k in data["knowledge"]} == {
-        REFERENCE_STORE_ID,
-        agent.private_store.id,
-    }
-    data.pop("knowledge")
-    expected.pop("knowledge")
-    assert data == expected
-    status, body = await install.call("GET", f"/api/agents/{agent.id}")
+async def test_new_installation_creates_no_agent(install: Install) -> None:
+    assert await install.agents.list_agents() == []
+    status, body = await install.call("GET", "/api/agents")
     assert status == 200, body
-    assert body["builtin"] is True
-    assert body["builtin_key"] == "admin"
+    assert body["agents"] == []
+    status, body = await install.call("POST", "/api/agents/builtin/admin")
+    assert status in {404, 405}, body
+    await install.restart()
+    assert await install.agents.list_agents() == []
 
 
-async def test_a_restart_does_not_create_a_second_admin_agent(
+async def test_a_start_removes_the_old_admin_agent_once(
+    install: Install, caplog: pytest.LogCaptureFixture
+) -> None:
+    old = await _seed_old_builtin(install)
+    store_id = old.private_store.id
+    await install.restart()
+    assert f"removed the built-in agent 'admin' ({old.id})" in caplog.text
+
+    assert [a.id for a in await install.agents.list_agents()] == []
+    count = "SELECT COUNT(*) FROM {} WHERE agent_id = ?"
+    assert await _rows(install, count.format("history_entries"), old.id) == 0
+    assert await _rows(install, count.format("managed_outputs"), old.id) == 0
+    assert (
+        await _rows(
+            install, "SELECT COUNT(*) FROM knowledge_stores WHERE id = ?", store_id
+        )
+        == 0
+    )
+    # The agent row stays for history, marked as deleted with its key.
+    assert (
+        await _rows(
+            install,
+            "SELECT COUNT(*) FROM agents WHERE id = ? AND deleted_at IS NOT NULL "
+            "AND builtin_key = ?",
+            old.id,
+            REMOVED_KEY,
+        )
+        == 1
+    )
+    builtin = _component(install.components, BuiltinComponent)
+    assert await builtin.remove_old_builtin() is None
+    caplog.clear()
+    await install.restart()
+    assert "removed the built-in agent" not in caplog.text
+    assert await install.agents.list_agents() == []
+
+
+async def test_the_removal_publishes_the_normal_delete_event(
     install: Install,
 ) -> None:
-    first = await install.admins()
-    await install.restart()
-    assert [a.id for a in await install.admins()] == [first[0].id]
+    """The link sends ``agent_removed`` for this event, and a new hello
+    leaves the agent out. The integration then removes the HA device and its
+    entities (integration tests ``test_agents_appear_update_and_disappear``
+    and ``test_hello_after_reconnect_removes_agents_deleted_meanwhile``)."""
+    old = await _seed_old_builtin(install)
+    http = install.components[-1]
+    assert isinstance(http, HttpServer)
+    events: list[ChangeEvent] = []
+    unsubscribe = http.events.subscribe(events.append)
+    try:
+        builtin = _component(install.components, BuiltinComponent)
+        assert await builtin.remove_old_builtin() == old.id
+    finally:
+        unsubscribe()
+    assert ("agents", "deleted", old.id) in {(e.topic, e.action, e.id) for e in events}
 
 
-async def test_a_deleted_admin_agent_stays_deleted_and_can_be_created_again(
+async def test_the_removal_keeps_a_private_store_that_another_agent_attaches(
     install: Install,
 ) -> None:
-    (admin,) = await install.admins()
-    await install.agents.delete(admin.id, "delete")
+    other = await install.agents.create(
+        AgentDefinition.from_json(json.dumps(definition(name="Reader")))
+    )
+    old = await _seed_old_builtin(install, attach=other.id)
     await install.restart()
-    assert await install.admins() == []
-
-    status, body = await install.call("POST", "/api/agents/builtin/admin")
-    assert status == 201, body
-    assert body["builtin_key"] == "admin"
-    assert body["builtin"] is True
-    assert body["id"] != admin.id
-    assert body["name"] == ADMIN_NAME
-    status, body = await install.call("POST", "/api/agents/builtin/admin")
-    assert status == 409, body
-    assert body["error"]["code"] == "builtin_exists"
-    await install.restart()
-    assert len(await install.admins()) == 1
+    assert [a.id for a in await install.agents.list_agents()] == [other.id]
+    assert (
+        await _rows(
+            install,
+            "SELECT COUNT(*) FROM knowledge_stores WHERE id = ? AND private = 0",
+            old.private_store.id,
+        )
+        == 1
+    )
 
 
-async def test_existing_installation_gets_the_admin_agent_with_a_free_name(
-    fake_ha: FakeHA, tmp_path: Path
+async def test_the_removal_forgets_the_history_of_the_sub_agents(
+    install: Install,
 ) -> None:
-    """An installation from before task-31.3 has no admin agent, and a
-    person's agent can use the name."""
+    old = await _seed_old_builtin(install)
+    child = await install.agents.create(
+        AgentDefinition.from_json(json.dumps(definition(name="Child")))
+    )
+    db = install.app.ctx.db  # type: ignore[union-attr]
+    now = "2026-11-01T00:00:00+00:00"
+
+    def seed(conn: Any) -> None:
+        conn.execute(
+            "UPDATE agents SET parent_agent_id = ? WHERE id = ?", (old.id, child.id)
+        )
+        conn.execute(
+            "INSERT INTO history_epochs (agent_id, epoch, created_at, reasons, "
+            "agent_version, instructions_sha256, fingerprint, parts, base, state) "
+            "VALUES (?, 1, ?, '[]', 1, 'x', 'x', '{}', 'x', '{}')",
+            (child.id, now),
+        )
+        conn.execute(
+            "INSERT INTO history_entries (agent_id, seq, epoch, created_at, kind, "
+            "source, conversation_id, text) "
+            "VALUES (?, 1, 1, ?, 'message', 'chat', 'chat', 'Hello.')",
+            (child.id, now),
+        )
+        conn.commit()
+
+    await db.run(seed)
+    await install.restart()
+    assert await install.agents.list_agents() == []
+    count = "SELECT COUNT(*) FROM history_entries WHERE agent_id = ?"
+    assert await _rows(install, count, old.id) == 0
+    assert await _rows(install, count, child.id) == 0
+
+
+async def test_a_failed_removal_does_not_stop_the_start(
+    fake_ha: FakeHA,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def broken(_self: BuiltinComponent) -> str | None:
+        msg = "database is locked"
+        raise sqlite3.OperationalError(msg)
+
+    monkeypatch.setattr(BuiltinComponent, "remove_old_builtin", broken)
     populate(fake_ha)
     inst = Install(fake_ha, tmp_path / "data")
     await inst.start()
     try:
-        (admin,) = await inst.admins()
-        db = inst.app.ctx.db  # type: ignore[union-attr]
-        # Make the state of an old installation: no built-in agent rows.
-        await db.run(
-            lambda c: c.execute(
-                "UPDATE agents SET builtin_key = NULL, "
-                "builtin_definition = NULL WHERE id = ?",
-                (admin.id,),
-            )
-        )
-        await inst.agents.update(
-            admin.id,
-            AgentDefinition.from_json(
-                json.dumps({**admin.definition.to_data(), "name": ADMIN_NAME})
-            ),
-        )
-        await inst.restart()
-        (new,) = await inst.admins()
-        assert new.id != admin.id
-        assert new.name == f"{ADMIN_NAME} 2"
-        builtin = await inst.app.ctx.db.run(  # type: ignore[union-attr]
-            lambda c: store.builtin_definition(c, new.id)
-        )
-        assert builtin is not None
-        assert builtin.name == f"{ADMIN_NAME} 2"
+        assert "cannot remove the built-in agent 'admin'" in caplog.text
+        assert "database is locked" in caplog.text
+        status, _ = await inst.call("GET", "/api/agents")
+        assert status == 200
     finally:
         await inst.stop()
 
 
-async def test_person_edits_and_resets_the_admin_agent(install: Install) -> None:
-    (admin,) = await install.admins()
-    changed = admin.definition.to_data()
-    changed["instructions"] = "Only explain costs."
-    changed["approval"]["tools"] = []
-    edited = await install.agents.update(
-        admin.id, AgentDefinition.from_json(json.dumps(changed))
-    )
-    assert edited.version == 2
-    status, body = await install.call(
-        "POST", f"/api/agents/{admin.id}/reset", {"base_version": 2}
-    )
-    assert status == 200, body
-    assert body["version"] == 3
-    assert body["definition"]["instructions"] == admin.definition.instructions
-    assert set(body["definition"]["approval"]["tools"]) == set(admin_approval_tools())
-    assert body["definition"] == admin.definition.to_data()
-
-
-async def test_a_start_stores_the_new_builtin_definition(install: Install) -> None:
-    """An app update brings a new default: "Reset to default" uses it, and
-    the live definition stays as the person left it."""
-    (admin,) = await install.admins()
-    db = install.app.ctx.db  # type: ignore[union-attr]
-    old = admin_definition().model_copy(update={"instructions": "Old text."})
-    await db.run(lambda c: store.set_builtin_definition(c, admin.id, old))
+async def test_agents_that_attach_the_reference_store_keep_working(
+    install: Install,
+) -> None:
+    data = definition(name="Reader", tools__knowledge=True)
+    data["knowledge"] = [
+        {"store_id": REFERENCE_STORE_ID, "access": "read", "inject_main": False}
+    ]
+    reader = await install.agents.create(AgentDefinition.from_json(json.dumps(data)))
+    await _seed_old_builtin(install)
     await install.restart()
-    db = install.app.ctx.db  # type: ignore[union-attr]
-    builtin = await db.run(lambda c: store.builtin_definition(c, admin.id))
-    assert builtin is not None
-    assert builtin.to_json() == admin_definition().to_json()
-    (again,) = await install.admins()
-    assert again.version == admin.version
+
+    (live,) = await install.agents.list_agents()
+    assert live.id == reader.id
+    assert live.enabled is True
+    assert REFERENCE_STORE_ID in {k.store_id for k in live.definition.knowledge}
+    install.agents.check(live.definition)
+    result = await install.tools.executor().execute(
+        ToolContext(live, invocation_id=None),
+        "knowledge.read",
+        {"store_id": REFERENCE_STORE_ID, "path": "README.md"},
+    )
+    assert result.ok, result.error
 
 
 # ---------------------------------------------------- the reference store
@@ -381,7 +446,6 @@ async def test_nobody_can_change_the_reference_store(install: Install) -> None:
 
 
 async def test_agents_cannot_change_the_reference_store(install: Install) -> None:
-    (admin,) = await install.admins()
     data = definition(name="Writer", tools__manage=True)
     data["knowledge"] = [
         {"store_id": REFERENCE_STORE_ID, "access": "read", "inject_main": False}
@@ -416,7 +480,6 @@ async def test_agents_cannot_change_the_reference_store(install: Install) -> Non
     assert result.error_code == "builtin_store", result.error
     items = await install.knowledge.service().list_items(REFERENCE_STORE_ID)
     assert "x.md" not in {i["path"] for i in items}
-    assert admin.id != writer.id
 
 
 async def test_a_definition_cannot_attach_the_reference_store_for_writing(
@@ -442,10 +505,7 @@ async def test_a_failed_reference_sync_does_not_stop_the_start(
     inst = Install(fake_ha, tmp_path / "data")
     await inst.start()
     try:
-        # The admin definition attaches the missing store, so the app does
-        # not create the agent, and it runs.
         status, _ = await inst.call("GET", "/api/agents")
         assert status == 200
-        assert await inst.admins() == []
     finally:
         await inst.stop()

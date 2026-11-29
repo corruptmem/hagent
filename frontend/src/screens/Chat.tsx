@@ -17,14 +17,7 @@ import { InvocationLink } from "./inspect/common";
  * one-line rows. Each message runs a real agent turn. The screen also
  * starts a review and a compaction.
  */
-export function Chat({
-  agentId,
-  about,
-}: {
-  agentId: string;
-  /** An item for the message box (task-31.3, "Ask the admin agent"). */
-  about?: string | undefined;
-}) {
+export function Chat({ agentId }: { agentId: string }) {
   const agent = useQuery(agentQuery(agentId));
   const off = agent.data ? !agent.data.enabled : false;
   return (
@@ -44,12 +37,7 @@ export function Chat({
           its history.
         </p>
       ) : null}
-      <Thread
-        key={`${agentId}:${about ?? ""}`}
-        agentId={agentId}
-        about={about}
-        disabled={off}
-      />
+      <Thread key={agentId} agentId={agentId} disabled={off} />
     </div>
   );
 }

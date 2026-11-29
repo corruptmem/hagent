@@ -240,8 +240,7 @@ async def test_agent_tools(running: Running) -> None:
     result = await running.call(admin, "manage.list_agents")
     assert result.ok, result.error
     names = {a["name"] for a in result.data["items"]}
-    # "Admin agent" is the built-in admin agent (task-31.3).
-    assert names == {"Admin", "Admin agent", "Other"}
+    assert names == {"Admin", "Other"}
     assert "definition" not in result.data["items"][0]
 
     result = await running.call(admin, "manage.get_agent", {"agent_id": other.id})

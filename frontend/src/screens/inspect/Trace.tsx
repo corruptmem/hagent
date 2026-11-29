@@ -1,6 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
 import { requestReview, reviewWords } from "./reviewText";
-import { AskAdmin } from "../../components/AskAdmin";
 import { ExplainedHeader } from "../../components/Explain";
 import { Intro } from "../../components/helpText";
 import { api } from "../../api/client";
@@ -400,7 +399,6 @@ export function Trace({
             SOURCE_WORDS[inv.source] ??
             inv.source}
         </h2>
-        <AskAdmin about={{ kind: "invocation", invocationId: inv.id }} />
       </div>
       {compact ? null : <Intro id="trace" />}
       <dl className="figures compact" aria-label="Invocation">

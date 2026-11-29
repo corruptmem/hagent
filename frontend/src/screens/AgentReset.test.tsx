@@ -5,7 +5,6 @@ import type { Agent, AgentDefinition } from "../api/types";
 import {
   AGENT_ID,
   DEFAULTS,
-  STORE_ID,
   fakeApi,
   makeAgent,
   type Call,
@@ -43,7 +42,7 @@ function api(agent: Agent, extra: (call: Call) => unknown = () => undefined) {
     if (call.method === "GET" && call.path === `/api/agents/${AGENT_ID}`)
       return ok(agent);
     if (call.path === `/api/agents/${AGENT_ID}/defaults`)
-      return ok({ definition: defaultsOf(agent), builtin: agent.builtin });
+      return ok({ definition: defaultsOf(agent) });
     return undefined;
   });
 }
@@ -124,7 +123,6 @@ describe("agent defaults", () => {
         return body.preview
           ? ok({
               preview: true,
-              builtin: false,
               version: 2,
               definition: after.definition,
               changes: [{ path: "retrieval.mode", old: "all", new: "off" }],
@@ -177,45 +175,6 @@ describe("agent defaults", () => {
     expect(states.map((c) => [c.path, c.body])).toEqual([
       [`/api/agents/${AGENT_ID}/rules/r1/state`, { state: "off" }],
     ]);
-  });
-
-  it("returns a built-in agent to its built-in definition", async () => {
-    const agent = changedAgent({ builtin: true });
-    const fake = api(agent, (call) =>
-      call.path === `/api/agents/${AGENT_ID}/reset`
-        ? (call.body as { preview?: boolean }).preview
-          ? ok({
-              preview: true,
-              builtin: true,
-              version: 2,
-              definition: agent.definition,
-              changes: [{ path: "instructions", old: "x", new: "y" }],
-            })
-          : ok({ ...agent, version: 3 })
-        : undefined,
-    );
-    renderApp(`/agents/${AGENT_ID}`);
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Reset to default" }),
-    );
-    const dialog = screen.getByRole("dialog", { name: "Reset to default" });
-    expect(
-      await within(dialog).findByText(/returns to its built-in definition/),
-    ).toBeInTheDocument();
-    expect(within(dialog).queryByLabelText("Keep the name")).toBeNull();
-    await userEvent.click(
-      within(dialog).getByRole("button", { name: "Reset" }),
-    );
-    await waitFor(() => {
-      expect(
-        fake.calls.some(
-          (c) =>
-            c.path === `/api/agents/${AGENT_ID}/reset` &&
-            !(c.body as { preview?: boolean }).preview,
-        ),
-      ).toBe(true);
-    });
-    expect(STORE_ID).toBeTruthy();
   });
 
   it("marks a prompt that the definition sets and resets it to inherit", async () => {

@@ -169,7 +169,7 @@ export function fakeApi(handler: Handler = () => undefined, base = "") {
       case `GET /api/agents/${AGENT_ID}/defaults`:
         return {
           status: 200,
-          body: { definition: agent.definition, builtin: false },
+          body: { definition: agent.definition },
         };
       case `GET /api/agents/${AGENT_ID}/versions`:
         return { status: 200, body: { versions: VERSIONS } };

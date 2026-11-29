@@ -20,6 +20,26 @@
   start. The turns of that agent fail until a copy works.
 - Code agents: `knowledge/` is the memory of the agent. The preamble says
   so, and names `.hagent/`.
+- The app no longer has a built-in admin agent (TASK-69). A new
+  installation creates no agent.
+  - On start, the app deletes the admin agent of an earlier version once,
+    with the normal agent delete. Its private store, its managed outputs
+    and the history entries of it and its sub-agents go. The invocation
+    records stay for the audit trail. The integration removes its HA device
+    and entities. The app logs the removal. If another agent attaches the
+    private store, the store stays as a normal store. If the removal
+    fails, the app logs the error, starts, and tries again on the next
+    start.
+  - The reference store `hagent-reference` stays as a built-in, read-only
+    store. Agents that attach it keep it.
+  - Removed: `POST api/agents/builtin/admin`, the `builtin` and
+    `builtin_key` fields of an agent, the `builtin` field of the reset
+    defaults and preview, and the reset to a built-in definition. The UI
+    has no "Create the admin agent" or "Ask the admin agent" actions.
+  - Removed: the `about` search parameter of the chat route. Only "Ask
+    the admin agent" used it.
+  - The `manage` tool group and the HA level `admin` stay: any definition
+    can use them.
 
 ## 0.5.2
 

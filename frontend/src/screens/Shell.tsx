@@ -1,9 +1,8 @@
 import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, Outlet, useLocation, useParams } from "@tanstack/react-router";
 import { agentQuery } from "../api/queries";
-import { AskAdmin } from "../components/AskAdmin";
 import { PageHeader, StatusChip, TabGroup, Tabs } from "../components/ui";
-import { ADMIN, NOTES } from "../help";
+import { NOTES } from "../help";
 import { useChangeEvents } from "../events";
 import { agentTabGroups, agentTabOf } from "./agentTabs";
 import { InspectAgentScope } from "./inspect/common";
@@ -102,16 +101,9 @@ export function AgentShell() {
             {agent.data && !agent.data.enabled ? (
               <StatusChip>off</StatusChip>
             ) : null}
-            {agent.data?.builtin ? (
-              <StatusChip tone="info" title={ADMIN.builtinTitle}>
-                {ADMIN.builtinMark}
-              </StatusChip>
-            ) : null}
           </>
         }
-      >
-        <AskAdmin about={{ kind: "agent", agentId }} />
-      </PageHeader>
+      />
       <Tabs label="Agent">
         {agentTabGroups(agent.data?.definition.kind).map((group) => (
           <TabGroup key={group.label} label={group.label}>
