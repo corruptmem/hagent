@@ -93,6 +93,9 @@ IDLE_CHECK_SECONDS = 15.0
 RUNNING_WAIT_SECONDS = 600.0
 RUNNING_POLL_SECONDS = 5.0
 _RELOAD_ACTIONS = frozenset({"updated", "enabled", "disabled"})
+# The most test invocations of one agent that run at the same time
+# (TASK-68). Each one starts a sandbox process.
+MAX_PARALLEL_TESTS = 2
 
 
 class CodeComponent:
@@ -153,6 +156,9 @@ class CodeComponent:
         # starts while it is spent.
         self.budget_left: Callable[[str], Awaitable[Decimal | None]] | None = None
         self._oneoff_runner: OneOffRunner | None = None
+        # The test invocations that run now, per agent (at most
+        # MAX_PARALLEL_TESTS each).
+        self._tests: dict[str, int] = {}
 
     def routes(self) -> list[web.RouteDef]:
         """The management routes of code agents (``code/api.py``)."""
@@ -208,6 +214,13 @@ class CodeComponent:
         finally:
             waker.forget_chat(invocation_id)
 
+    async def drop_chat(self, agent_id: str, invocation_id: str) -> None:
+        """Drop a chat message that its caller cancelled: no later turn acts
+        on it (``Waker.drop_chat``)."""
+        waker = self._waker
+        if waker is not None:
+            await waker.drop_chat(agent_id, invocation_id)
+
     def chat_state(self, invocation_id: str) -> dict[str, Any] | None:
         """The state of a chat message that waits for a turn, or ``None``."""
         waker = self._waker
@@ -231,15 +244,30 @@ class CodeComponent:
         executor = self._executor()
         if executor is None:
             raise OneOffError("unavailable", "the tools do not run yet")
-        return await run_test(
-            runner,
-            executor,
-            agent,
-            invocation_id,
-            request,
-            states=states,
-            time_zone=self._time_zone,
-        )
+        running = self._tests.get(agent.id, 0)
+        if running >= MAX_PARALLEL_TESTS:
+            raise OneOffError(
+                "test_busy",
+                f"{running} test invocations of this agent run now; "
+                f"at most {MAX_PARALLEL_TESTS} run at the same time",
+            )
+        self._tests[agent.id] = running + 1
+        try:
+            return await run_test(
+                runner,
+                executor,
+                agent,
+                invocation_id,
+                request,
+                states=states,
+                time_zone=self._time_zone,
+            )
+        finally:
+            left = self._tests.get(agent.id, 1) - 1
+            if left > 0:
+                self._tests[agent.id] = left
+            else:
+                self._tests.pop(agent.id, None)
 
     def _executor(self) -> ToolExecutor | None:
         tools = self._tools
@@ -602,6 +630,11 @@ class CodeComponent:
         runtime = self._runtime
         if runtime is None:
             return
+        waker = self._waker
+        if waker is not None and event.topic in {"settings", "agents"}:
+            # A chat message that waits for a turn of an agent that went
+            # off ends now (TASK-68), not at the next tick.
+            self._track(waker.check_chats())
         if event.topic == "settings":
             if not self._code_agents():
                 self._track(runtime.stop_all("code_agents_off"))

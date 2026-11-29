@@ -239,6 +239,8 @@ class CodeRunner(Protocol):
         self, agent: Agent, invocation_id: str, request: InvocationRequest
     ) -> CodeChatLike: ...
 
+    async def drop_chat(self, agent_id: str, invocation_id: str) -> None: ...
+
     async def test(
         self,
         agent: Agent,
@@ -260,6 +262,9 @@ class CodeChatLike(Protocol):
 
     @property
     def error(self) -> str | None: ...
+
+    @property
+    def code(self) -> str | None: ...
 
 
 class CodeTestLike(Protocol):
@@ -1273,6 +1278,12 @@ class RouterComponent:
             if job.cancel_reason == "app_stopped":
                 result = await asyncio.shield(self._fallback(job, "app_stopped"))
             else:
+                if _code_chat(job) and self.code is not None:
+                    # The operator stops waiting: no later turn acts on the
+                    # message (TASK-68).
+                    await asyncio.shield(
+                        self.code.drop_chat(job.request.agent_id, job.id)
+                    )
                 result = await asyncio.shield(self._cancelled(job))
         except Exception as err:
             _LOG.exception("invocation %s failed", job.id)
@@ -1422,7 +1433,7 @@ class RouterComponent:
                 job,
                 "error",
                 path="code",
-                error_code="turn_failed",
+                error_code=reply.code or "turn_failed",
                 error=reply.error or "the conversation turn failed",
             )
         )

@@ -291,6 +291,14 @@ class Wake:
         self.chat = [*turn.chat, *self.chat][-MAX_ITEMS:]
         return len(turn.request_decisions) + len(turn.chat)
 
+    def drop_chat(self, invocation_id: str) -> bool:
+        """Remove the chat message ``invocation_id``. Return True if the
+        wake held it."""
+        kept = [m for m in self.chat if m.get("invocation_id") != invocation_id]
+        found = len(kept) != len(self.chat)
+        self.chat = kept
+        return found
+
     def drop_fingerprint(self, fingerprint: str) -> None:
         """Remove the entry of a blocked fingerprint."""
         self.failures.pop(fingerprint, None)

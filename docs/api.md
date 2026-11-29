@@ -964,8 +964,9 @@ minutes.
 
 A **chat message** of a code agent (TASK-68) is a `chat` wake reason with
 the invocation ID and the text. The prompt shows the text as the message
-of the operator in the chat, not in a data frame. The final text of the
-turn is the reply. A turn that fails puts the message back into the
+of the operator in the chat, not in a data frame. Each message is in its
+own `<hagent_chat>` element, with framing tags in the text escaped. The
+final text of the turn is the reply, and `code_turns.reply` keeps it. A turn that fails puts the message back into the
 pending wake. After 4 failed turns in a row, the app drops the message, and
 the chat message ends with the error `turn_failed`.
 
@@ -1470,7 +1471,9 @@ calls of the code. A run that fails or returns a result that is not valid
 gives the fallback with `code_failed` or `invalid_result`. A run that
 cannot start (for example no environment build) ends with the status
 `error` and the code of the one-off runner (`unavailable`,
-`environment_missing`). `code` holds the run:
+`environment_missing`). At most 2 test invocations of one agent run at the
+same time: a third one ends with the status `error` and the code
+`test_busy`. `code` holds the run:
 
 ```json
 {
@@ -1527,9 +1530,19 @@ stays `running` until a conversation turn that holds the message ends. The
 final text of that turn is the `reply`, with the path `code`. A message
 that waits for a turn has the timeline status `pending`, and `code_turn`
 says why. A message that waits when the app stops runs again after the
-restart, and its turn answers it once. With no chat model, the message
-ends at once with the error `code_chat_unavailable`. With `code_agents`
-off, it ends with `code_runtime_missing`, as before.
+restart, and its turn answers it once. When a turn answered the message
+before the app stopped, the invocation ends with the reply of that turn,
+and no second turn runs. With no chat model, the message ends at once with
+the error `code_chat_unavailable`. With `code_agents` off, it ends with
+`code_runtime_missing`, as before.
+
+A waiting message ends with the status `error` when no turn can come:
+
+- The agent is turned off or deleted: `agent_off`.
+- `code_agents` goes off: `code_runtime_missing`.
+
+The message then leaves the pending wake. A cancel of the invocation also
+removes the message from the pending wake.
 
 An approval request of a chat turn has the channel `chat` (see "Approval
 request object"). The app sends no notification for it. The chat shows it

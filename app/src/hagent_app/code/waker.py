@@ -49,7 +49,12 @@ conversation turn only for them:
 - **Chat tickets.** The chat of the management UI sends each message of a
   code agent with its invocation ID (``send_chat``, TASK-68). The message
   merges into the pending wake once: a second send of the same ID (after
-  an app restart) only waits again. The ticket of the message ends when a
+  an app restart) only waits again. When a turn that ended ok holds the
+  ID, the second send ends at once with the reply of that turn
+  (``code_turns.reply``), so the message never runs twice. The ticket of
+  a waiting message ends with an error when the agent or ``code_agents``
+  goes off (``check_chats``), and a cancel removes the message from the
+  wake (``drop_chat``). The ticket of the message ends when a
   turn that holds it ends ok (with the final text of the turn as the
   reply), or when the app drops it after ``MAX_REQUEUES`` failed turns. A
   turn that fails or stops puts the message back, and its ticket waits
@@ -71,7 +76,7 @@ import asyncio
 import contextlib
 import logging
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta, tzinfo
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -165,6 +170,8 @@ class ChatReply:
     text: str | None = None
     error: str | None = None
     turn_id: int | None = None
+    # A stable error code when the ticket ended without a reply.
+    code: str | None = None
 
 
 class ChatRefusedError(RuntimeError):
@@ -356,6 +363,9 @@ class Waker:
         self._tasks: set[asyncio.Task[Any]] = set()
         # The tickets of the chat messages that a caller waits for.
         self._chats: dict[str, _ChatWait] = {}
+        # The chat messages that their caller dropped while a turn held
+        # them: the turn does not put them back.
+        self._dropped: set[str] = set()
 
     # ------------------------------------------------------------ state
 
@@ -539,13 +549,19 @@ class Waker:
         message = {"invocation_id": invocation_id, "text": text, "at": self._iso()}
         now = self._iso()
 
-        def merge(conn: sqlite3.Connection) -> None:
+        def merge(conn: sqlite3.Connection) -> tuple[int, str | None] | None:
             with transaction(conn):
                 row = wake_store.load(conn, agent_id)
                 if invocation_id in _chat_ids(row.wake):
-                    return
+                    return None
+                # A turn answered the message, but its caller stopped
+                # waiting first (an app stop or a crash after the turn).
+                answered = wake_store.answered_chat(conn, agent_id, invocation_id)
+                if answered is not None:
+                    return answered
                 row.wake.add_chat(message)
                 wake_store.save(conn, agent_id, row, now)
+                return None
 
         state = self._state(agent_id)
         async with state.lock:
@@ -557,7 +573,12 @@ class Waker:
             ):
                 wait.state, wait.turn_id = "running", turn.turn_id
             else:
-                await self.parts.db.run(merge)
+                answered = await self.parts.db.run(merge)
+                if answered is not None:
+                    turn_id, reply = answered
+                    del self._chats[invocation_id]
+                    wait.future.set_result(ChatReply(True, text=reply, turn_id=turn_id))
+                    return wait.future
         if wait.state == "pending":
             await self.maybe_start(agent_id)
         if wait.state == "pending" and wait.reason is None:
@@ -578,6 +599,66 @@ class Waker:
         wait = self._chats.pop(invocation_id, None)
         if wait is not None and not wait.future.done():
             wait.future.cancel()
+
+    async def drop_chat(self, agent_id: str, invocation_id: str) -> None:
+        """Drop the ticket and the message of a chat invocation that its
+        caller cancelled: no later turn acts on it. A turn that runs with
+        the message goes on, but does not put it back."""
+        wait = self._chats.pop(invocation_id, None)
+        if wait is not None and not wait.future.done():
+            wait.future.cancel()
+        await self._drop_message(agent_id, invocation_id)
+
+    async def _drop_message(self, agent_id: str, invocation_id: str) -> None:
+        now = self._iso()
+
+        def drop(conn: sqlite3.Connection) -> None:
+            with transaction(conn):
+                row = wake_store.load(conn, agent_id)
+                if row.wake.drop_chat(invocation_id):
+                    wake_store.save(conn, agent_id, row, now)
+
+        state = self._state(agent_id)
+        async with state.lock:
+            turn = state.turn
+            if turn is not None and invocation_id in _chat_ids(turn.wake):
+                self._dropped.add(invocation_id)
+            await self.parts.db.run(drop)
+
+    def _kept(self, wake: Wake) -> Wake:
+        """``wake`` without the chat messages that their caller dropped."""
+        if not self._dropped:
+            return wake
+        chat = [m for m in wake.chat if m.get("invocation_id") not in self._dropped]
+        self._dropped.difference_update(_chat_ids(wake))
+        return replace(wake, chat=chat)
+
+    async def check_chats(self) -> None:
+        """End each chat ticket that waits for a turn that cannot come: the
+        setting ``code_agents`` is off, or the agent is off or gone. The
+        message leaves the pending wake, and the caller gets an error."""
+        pending = [
+            (ident, wait)
+            for ident, wait in self._chats.items()
+            if wait.state == "pending" and not wait.future.done()
+        ]
+        for ident, wait in pending:
+            if not self.enabled():
+                code, error = (
+                    "code_runtime_missing",
+                    "code agents do not run: the setting code_agents is off",
+                )
+            else:
+                found = await self._limits(wait.agent_id)
+                if found is not None and found[0].enabled:
+                    continue
+                code, error = "agent_off", "the agent is turned off or deleted"
+            if self._chats.get(ident) is not wait or wait.state != "pending":
+                continue
+            del self._chats[ident]
+            await self._drop_message(wait.agent_id, ident)
+            if not wait.future.done():
+                wait.future.set_result(ChatReply(False, error=error, code=code))
 
     def _held(self, agent_id: str) -> str:
         if self.running(agent_id):
@@ -710,12 +791,14 @@ class Waker:
         except asyncio.CancelledError:
             ended = self._iso()
 
+            kept_wake = self._kept(started.wake)
+
             def interrupt(conn: sqlite3.Connection) -> bool:
                 with transaction(conn):
                     wake_store.end_turn(
                         conn, started.turn_id, ended, "interrupted", reloaded=False
                     )
-                    return _requeue(conn, agent.id, started.wake, ended)
+                    return _requeue(conn, agent.id, kept_wake, ended)
 
             kept = await asyncio.shield(self.parts.db.run(interrupt))
             self._settle_chat(started, TurnOutcome(ok=False, error="interrupted"), kept)
@@ -746,6 +829,7 @@ class Waker:
         ended = self._iso()
         state = self._state(agent.id)
         reloaded = outcome.reloaded or state.reloaded
+        kept_wake = self._kept(started.wake)
 
         def end(conn: sqlite3.Connection) -> bool:
             kept = True
@@ -761,9 +845,10 @@ class Waker:
                         if outcome.held
                         else outcome.error
                     ),
+                    reply=outcome.reply if outcome.ok else None,
                 )
                 if not outcome.ok:
-                    kept = _requeue(conn, agent.id, started.wake, ended)
+                    kept = _requeue(conn, agent.id, kept_wake, ended)
                 if started.wake.commit_reminder is not None:
                     row = wake_store.load(conn, agent.id)
                     if row.dirty_since is not None:
@@ -976,7 +1061,9 @@ class Waker:
         ]
 
     async def tick(self) -> None:
-        """Try to start a turn for each pending wake."""
+        """End the chat tickets that cannot get a turn, and try to start a
+        turn for each pending wake."""
+        await self.check_chats()
         if not self.enabled() or self.starter is None:
             return
         agents = await self.parts.db.run(wake_store.pending_agents)

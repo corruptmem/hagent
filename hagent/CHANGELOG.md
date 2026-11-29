@@ -6,10 +6,12 @@
   a code agent. Each message is a `chat` wake reason; the final text of
   the turn is the reply in the chat. A message that waits for a turn shows
   as pending with the reason. A spent daily budget holds the message, and
-  a restart keeps it.
+  a restart keeps it. A message runs at most once, also after a stop or a
+  crash. A message of an agent that goes off ends with an error.
 - Code agents: the test panel runs the code once on a one-off worker as a
   dry run. It shows the result, the planned and denied calls, and the
-  output and traceback of the code.
+  output and traceback of the code. At most 2 tests of one agent run at
+  the same time.
 
 ## 0.5.1
 
