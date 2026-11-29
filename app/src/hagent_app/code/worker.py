@@ -276,28 +276,64 @@ def cpu_ns(pid: int) -> int | None:
         return None
 
 
-def _children(pid: int) -> list[int]:
-    found: list[int] = []
+def parent_pid(stat: str) -> int | None:
+    """The parent PID (field 4) in the text of ``/proc/PID/stat``.
+
+    Field 2 (comm) is in parentheses and can hold spaces and parentheses,
+    so the fields after it start after the last ``)``.
+    """
+    _, close, rest = stat.rpartition(")")
+    fields = rest.split()
+    if not close or len(fields) < 2:  # noqa: PLR2004 - state and ppid
+        return None
     try:
-        tasks = os.listdir(f"/proc/{pid}/task")  # noqa: PTH208 - names only
+        return int(fields[1])
+    except ValueError:
+        return None
+
+
+def _read_stat(pid: str) -> str | None:
+    try:
+        return Path(f"/proc/{pid}/stat").read_text(encoding="ascii", errors="replace")
+    except OSError:
+        return None
+
+
+def _child_map() -> dict[int, list[int]]:
+    """The children of each process, from one scan of ``/proc``.
+
+    The scan reads the parent PID in ``/proc/PID/stat`` of each process.
+    It does not read ``/proc/PID/task/TID/children``: that file exists only
+    with CONFIG_PROC_CHILDREN, and the HA OS kernel does not have it. One
+    code path on all kernels keeps the tests true for HA OS.
+    """
+    found: dict[int, list[int]] = {}
+    try:
+        names = os.listdir("/proc")  # noqa: PTH208 - names only
     except OSError:
         return found
-    for task in tasks:
-        try:
-            text = Path(f"/proc/{pid}/task/{task}/children").read_text()
-        except OSError:
+    for name in names:
+        if not name.isdigit():
             continue
-        found += [int(x) for x in text.split()]
+        text = _read_stat(name)
+        ppid = None if text is None else parent_pid(text)
+        if ppid is not None:
+            found.setdefault(ppid, []).append(int(name))
     return found
 
 
 def find_worker_pid(chain_pid: int) -> int | None:
     """The host PID of the worker process: the only grandchild of the chain
-    process (outer bwrap, then bwrap as PID 1 of the namespace)."""
-    inits = _children(chain_pid)
+    process (outer bwrap, then bwrap as PID 1 of the namespace).
+
+    The guard calls it each tick until it finds the PID. One call scans
+    ``/proc`` once: a few hundred small reads in the app container.
+    """
+    tree = _child_map()
+    inits = tree.get(chain_pid, [])
     if len(inits) != 1:
         return None
-    workers = _children(inits[0])
+    workers = tree.get(inits[0], [])
     return workers[0] if len(workers) == 1 else None
 
 

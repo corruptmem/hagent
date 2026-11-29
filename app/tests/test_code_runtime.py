@@ -242,6 +242,60 @@ def handle(inv):
     assert (await rig.invoke(agent, "c", data={"seconds": 0})).ok
 
 
+def test_the_parent_pid_is_read_after_the_last_parenthesis() -> None:
+    # comm can hold spaces and parentheses, also ") (".
+    assert worker_module.parent_pid("4321 (a) (b) S 77 4321 1 0") == 77
+    assert worker_module.parent_pid("9 (x y)) S 1 9 9 0\n") == 1
+    assert worker_module.parent_pid("9 (x") is None
+    assert worker_module.parent_pid("9 (x) S") is None
+    assert worker_module.parent_pid("9 (x) S ?") is None
+
+
+async def test_a_worker_starts_and_is_metered_without_children_files(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The HA OS kernel has no CONFIG_PROC_CHILDREN, so
+    # /proc/PID/task/TID/children does not exist.
+    reads: list[str] = []
+    real_read_text = Path.read_text
+
+    def read_text(self: Path, *args: Any, **kwargs: Any) -> str:
+        if self.name == "children" and str(self).startswith("/proc/"):
+            reads.append(str(self))
+            raise FileNotFoundError(errno.ENOENT, "no CONFIG_PROC_CHILDREN", str(self))
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    real_open = os.open
+
+    def no_children_open(path: Any, *args: Any, **kwargs: Any) -> int:
+        text = os.fsdecode(path)
+        if text.startswith("/proc/") and text.endswith("/children"):
+            reads.append(text)
+            raise FileNotFoundError(errno.ENOENT, "no CONFIG_PROC_CHILDREN", text)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", no_children_open)
+    agent = await rig.add_agent(sandbox={"cpu_seconds": 1, "wall_seconds": 20})
+    rig.handler(
+        agent,
+        code("""
+import time
+def handle(inv):
+    end = time.thread_time() + inv["data"]["seconds"]
+    while time.thread_time() < end:
+        pass
+    return {"log": "done"}
+"""),
+    )
+    ok = await rig.invoke(agent, "a", data={"seconds": 0.2})
+    assert ok.ok, ok.record
+    assert ok.record.cpu_ms is not None and ok.record.cpu_ms >= 150
+    stopped = await rig.invoke(agent, "b", data={"seconds": 30})
+    assert stopped.record.limit_name == "cpu_limit"
+    assert reads == []
+
+
 async def test_cpu_between_invocations_stops_the_worker(rig: Rig) -> None:
     agent = await rig.add_agent(worker={"idle_cpu_seconds": 1})
     rig.handler(

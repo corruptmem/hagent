@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.1
+
+- Code agent workers start on kernels without CONFIG_PROC_CHILDREN, such
+  as HA OS.
+
 ## 0.5.0
 
 - Code agents (preview, behind the installation setting `code_agents`,
