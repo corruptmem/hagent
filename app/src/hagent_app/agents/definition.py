@@ -548,6 +548,11 @@ class TurnLimits(_Model):
       compacts from a tenth of it on (at most 60,000 tokens).
     - ``max_minutes``: the most wall time of one turn, also approval waits
       and provider retries.
+    - ``max_tool_calls``: the most tool calls of one turn. The tool calls of
+      the capabilities (plan, memory, tool search, advisor, code mode,
+      sub-agents and their helper agent) count too. It replaces
+      ``budget.max_tool_calls`` for turns. ``max_tokens`` and
+      ``max_minutes`` are the main limits; this one stops a runaway loop.
     """
 
     error_interval_minutes: int = Field(default=15, ge=0, le=1440)
@@ -560,6 +565,41 @@ class TurnLimits(_Model):
     commit_reminder_hours: int = Field(default=6, ge=1, le=168)
     max_tokens: int = Field(default=2_000_000, ge=10_000, le=50_000_000)
     max_minutes: int = Field(default=30, ge=1, le=240)
+    max_tool_calls: int = Field(default=400, ge=1, le=5000)
+
+
+class Capabilities(_Model):
+    """The Pydantic AI and harness capabilities of the conversation turns of
+    a code agent (design-code-first 19). A pipeline agent ignores them.
+
+    Each capability is on by default. ``false`` turns it off for the turns
+    of the agent. ``docs/design-code-first.md`` section 19 describes each
+    one: what it adds, its model calls and its safety rules.
+    """
+
+    thinking: bool = True
+    announce_working_directory: bool = True
+    report_stale_files: bool = True
+    current_time: bool = True
+    goal: bool = True
+    report_tool_errors: bool = True
+    handle_deferred_tool_calls: bool = True
+    planning: bool = True
+    smart_search: bool = True
+    tool_search: bool = True
+    use_thread_executor: bool = True
+    native_compaction: bool = True
+    memory: bool = True
+    advisor: bool = True
+    background_tools: bool = True
+    file_understanding: bool = True
+    web_search: bool = True
+    web_fetch: bool = True
+    sub_agents: bool = True
+    dynamic_workflow: bool = True
+    code_mode: bool = True
+    trajectory_judge: bool = True
+    refine_output: bool = True
 
 
 class Assist(_Model):
@@ -923,6 +963,7 @@ class AgentDefinition(_Model):
     sandbox: SandboxLimits = SandboxLimits()
     worker: WorkerLimits = WorkerLimits()
     turns: TurnLimits = TurnLimits()
+    capabilities: Capabilities = Capabilities()
     skills: Annotated[tuple[SkillRef, ...], Field(max_length=MAX_SKILL_REFS)] = ()
     peers: Peers = Peers()
 

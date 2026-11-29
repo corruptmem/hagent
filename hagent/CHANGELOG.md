@@ -2,6 +2,39 @@
 
 ## 0.5.3
 
+- Code agents: pydantic-ai-slim 2.77 and pydantic-ai-harness 0.77.
+- Code agents: the conversation turns get the Pydantic AI and harness
+  capabilities of `docs/design-code-first.md` section 19.1: thinking, the
+  working directory, changed files, the current time, a goal, tool errors,
+  refused deferred calls, planning, smart search, tool search, a thread
+  pool, provider compaction, a memory notebook, an advisor, background
+  tools, file understanding, web search and web fetch, sub-agents, a
+  dynamic workflow, code mode, a trajectory judge and a refine round. Each
+  one is on by default. The new definition table `capabilities` (in
+  `core.toml`) turns each one off.
+- Code agents: each tool call of code mode, of a sub-agent, of a workflow,
+  of a background tool and of a searched tool goes through the tool
+  executor, so the scope check, shadow mode and the audit log apply. Each
+  model call of a capability counts against the daily budget with its own
+  purpose (`code_<capability>`).
+- Code agents: the code mode is the harness `CodeMode` (Monty), not
+  `IPythonCodeMode`, which is not a sandbox. `python.run` stays.
+- Code agents: the memory notebook is `knowledge/memory/`, behind the tool
+  executor.
+- Code agents: the context of a long turn stays at its compaction target.
+  Before, the arguments of old file writes stayed in the history, and a
+  turn could reach the token limit of the turn.
+- Provider compaction goes through the meter.
+- Code agents: the new definition field `turns.max_tool_calls` (default
+  400) limits the tool calls of a conversation turn. The tool calls of the
+  capabilities count too. `budget.max_tool_calls` (default 20) now applies
+  only to pipeline turns.
+- Code agents: with no reasoning effort set, the `thinking` capability
+  sends `medium`, and the meter records `medium`.
+- Code agents: a turn no longer offers `read_tool_result` and
+  `grep_tool_result`. They read only spilled results, and a turn spills
+  none.
+
 - Code agents: the repository holds the full brain of the agent. The
   conversation history moves from the app database into `.hagent/history/`
   of the tree (the harness `FileStepStore`), and the chat transcript into

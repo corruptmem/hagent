@@ -61,8 +61,8 @@ from hagent_app.tools.conversation_tools import (
 )
 from hagent_app.tools.executor import ALL_TOOLS, CODE_TOOL_NAMES
 from hagent_app.tools.tree_tools import TREE_TOOLS
+from helpers.code import PLAIN_CAPABILITIES, make_rig
 from helpers.code import Rig as CodeRig
-from helpers.code import make_rig
 from helpers.legacy import with_legacy_private_store
 from helpers.tools import Harness, harness
 from test_code_calls import TURN_ON
@@ -103,7 +103,9 @@ class Turn:
 
     async def agent(self, **changes: Any) -> Agent:
         changes.setdefault("operator_instructions", OPERATOR)
-        agent = await self.h.agent(kind="code", **changes)
+        agent = await self.h.agent(
+            kind="code", **{"capabilities": PLAIN_CAPABILITIES, **changes}
+        )
         await self.repos.sync(agent.id)
         return agent
 
@@ -843,7 +845,9 @@ async def test_a_turn_commits_through_the_model_tool(tmp_path: Path) -> None:
                 runtime=lambda: runtime,  # type: ignore[arg-type, return-value]
             )
         )
-        agent = await h.agent(kind="code", operator_instructions=OPERATOR)
+        agent = await h.agent(
+            kind="code", operator_instructions=OPERATOR, capabilities=PLAIN_CAPABILITIES
+        )
         await repos.sync(agent.id)
         tree = repos.paths(agent.id).tree
         (tree / "src/agent/__init__.py").write_text("X = 6\n")
@@ -932,7 +936,9 @@ async def real(tmp_path: Path) -> AsyncIterator[Real]:
 
 async def _code_agent(real: Real, **changes: Any) -> Agent:
     """A code agent of the harness with a repository and a build."""
-    agent = await real.h.agent(kind="code", **changes)
+    agent = await real.h.agent(
+        kind="code", **{"capabilities": PLAIN_CAPABILITIES, **changes}
+    )
     await real.rig.repos.sync(agent.id)
     build = real.rig.base / "envs" / agent.id / "b-test"
     build.mkdir(parents=True)

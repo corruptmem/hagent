@@ -534,6 +534,9 @@ class _Call:
     mode: str
     usage: RunUsage | None = None
     recorded: bool = False
+    # The text of the reducer. The harness puts its own summary header in
+    # front of it, so the capability returns this text instead.
+    output: str | None = None
 
 
 _CURRENT: ContextVar[_Call | None] = ContextVar("hagent_tool_result_call", default=None)
@@ -903,7 +906,8 @@ class ToolResultLimits(AbstractCapability[None]):
                 call = _CURRENT.get()
                 if call is None:  # pragma: no cover - set in after_tool_execute
                     call = _Call(None, _tool_name, "auto")
-                return await self.reducer.reduce(call, text, action)
+                call.output = await self.reducer.reduce(call, text, action)
+                return call.output
 
             return [Band(over=over, action=Summarize(summarize=run, then=cut))]
 
@@ -940,6 +944,11 @@ class ToolResultLimits(AbstractCapability[None]):
             )
         finally:
             _CURRENT.reset(token)
+        if current.output is not None and isinstance(out, str):
+            # The harness ``Summarize`` action opens the text with its own
+            # header ("rerun the original tool"). The reducer text says
+            # where the full result is, so it goes to the model unchanged.
+            out = current.output
         if out is not result and not current.recorded and isinstance(result, str):
             # The Truncate band or fallback cut the result without a file.
             text = out if isinstance(out, str) else str(out)

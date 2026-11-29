@@ -30,6 +30,7 @@ from typing import Any
 
 import pytest
 from hagent_app.agents import store
+from hagent_app.agents.definition import Capabilities
 from hagent_app.agents.models import Agent
 from hagent_app.code.runtime import CodeRuntime, RuntimeParts, quota_of
 from hagent_app.outputs.spec import OutputSpec
@@ -289,3 +290,9 @@ async def make_rig(
 
 
 Factory = Callable[..., Awaitable[Rig]]
+
+
+# The capabilities of a code turn all off (TASK-66.19). The tests of one
+# part of a turn use it, so that no capability changes the requests of the
+# turn. ``test_code_capabilities.py`` tests the capabilities.
+PLAIN_CAPABILITIES: dict[str, bool] = dict.fromkeys(Capabilities.model_fields, False)

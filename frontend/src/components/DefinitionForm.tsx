@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { REASONING_EFFORTS } from "../api/types";
 import type {
+  Capabilities,
   AgentDefinition,
   CacheLifetime,
   CacheLifetimeTable,
@@ -70,6 +71,31 @@ const CONCURRENCY: readonly ConcurrencyMode[] = [
   "restart",
   "parallel",
 ];
+const CAPABILITY_PATHS: readonly (keyof Capabilities)[] = [
+  "thinking",
+  "announce_working_directory",
+  "report_stale_files",
+  "current_time",
+  "goal",
+  "report_tool_errors",
+  "handle_deferred_tool_calls",
+  "planning",
+  "smart_search",
+  "tool_search",
+  "use_thread_executor",
+  "native_compaction",
+  "memory",
+  "advisor",
+  "background_tools",
+  "file_understanding",
+  "web_search",
+  "web_fetch",
+  "sub_agents",
+  "dynamic_workflow",
+  "code_mode",
+  "trajectory_judge",
+  "refine_output",
+];
 type LimitPath =
   | "guardrails.max_chain_depth"
   | "guardrails.max_pipeline_changes_per_day"
@@ -95,7 +121,8 @@ type TurnPath =
   | "turns.attention_turns_per_day"
   | "turns.commit_reminder_hours"
   | "turns.max_tokens"
-  | "turns.max_minutes";
+  | "turns.max_minutes"
+  | "turns.max_tool_calls";
 /** The bounds of each worker limit of a code agent (docs/api.md). */
 const WORKER_LIMITS: readonly { path: WorkerPath; min: number; max: number }[] =
   [
@@ -117,6 +144,7 @@ const WORKER_LIMITS: readonly { path: WorkerPath; min: number; max: number }[] =
     { path: "turns.commit_reminder_hours", min: 1, max: 168 },
     { path: "turns.max_tokens", min: 10000, max: 50000000 },
     { path: "turns.max_minutes", min: 1, max: 240 },
+    { path: "turns.max_tool_calls", min: 1, max: 5000 },
   ];
 /** The bounds of each recursion limit of the guardrails (docs/api.md). */
 const LIMITS: readonly { path: LimitPath; min: number; max: number }[] = [
@@ -684,6 +712,7 @@ export function DefinitionForm({
           "sandbox",
           "worker",
           "turns",
+          "capabilities",
         ])}
       >
         <div className="row">
@@ -1007,6 +1036,17 @@ export function DefinitionForm({
                 onChange={set(path)}
               />
             </Field>
+          ))}
+        </div>
+        <div className="row">
+          {CAPABILITY_PATHS.map((key) => (
+            <Checkbox
+              key={key}
+              path={`capabilities.${key}`}
+              {...c(`capabilities.${key}`)}
+              value={d.capabilities[key]}
+              onChange={set(`capabilities.${key}`)}
+            />
           ))}
         </div>
         <Field

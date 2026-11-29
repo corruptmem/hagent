@@ -220,6 +220,9 @@ export interface AgentDefinition {
   worker: WorkerLimits;
   /** The rate limits of the conversation turns of a code agent (task-66.8.1). */
   turns: TurnLimits;
+  /** The capabilities of the conversation turns of a code agent
+   * (task-66.19, design-code-first 19). Each one is on by default. */
+  capabilities: Capabilities;
   /** The fallback skills of the core (design section 13.7). */
   skills: SkillRef[];
   /** Messages between peer agents (task-55): agent IDs and limits. */
@@ -353,6 +356,34 @@ export interface TurnLimits {
   commit_reminder_hours: number;
   max_tokens: number;
   max_minutes: number;
+  max_tool_calls: number;
+}
+
+/** The capabilities of the conversation turns of a code agent. */
+export interface Capabilities {
+  thinking: boolean;
+  announce_working_directory: boolean;
+  report_stale_files: boolean;
+  current_time: boolean;
+  goal: boolean;
+  report_tool_errors: boolean;
+  handle_deferred_tool_calls: boolean;
+  planning: boolean;
+  smart_search: boolean;
+  tool_search: boolean;
+  use_thread_executor: boolean;
+  native_compaction: boolean;
+  memory: boolean;
+  advisor: boolean;
+  background_tools: boolean;
+  file_understanding: boolean;
+  web_search: boolean;
+  web_fetch: boolean;
+  sub_agents: boolean;
+  dynamic_workflow: boolean;
+  code_mode: boolean;
+  trajectory_judge: boolean;
+  refine_output: boolean;
 }
 
 /** GET api/sandbox: the start-up probe and the default limits. */

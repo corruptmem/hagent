@@ -158,7 +158,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "models.chat.reasoning_effort": {
     label: "Chat reasoning effort",
-    help: "How much the chat model thinks before it answers: minimal, low, medium or high. More effort gives more reasoning tokens, which cost the output price. When it is not set, the provider default applies. An OpenAI model without reasoning gets no effort. When a model does not accept a level, hagent sends the nearest level. For example, OpenRouter gets minimal as low. An unset summary model uses this effort.",
+    help: "How much the chat model thinks before it answers: minimal, low, medium or high. More effort gives more reasoning tokens, which cost the output price. When it is not set, the provider default applies. A code agent with the Thinking capability on sends medium instead. An OpenAI model without reasoning gets no effort. When a model does not accept a level, hagent sends the nearest level. For example, OpenRouter gets minimal as low. An unset summary model uses this effort.",
   },
   "models.cache_lifetime": {
     label: "Prompt cache lifetime",
@@ -349,6 +349,102 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Minutes per turn",
     help: "Code agents only. The most wall time of one conversation turn, also approval waits, 1 to 240 minutes. The default is 30.",
   },
+  "turns.max_tool_calls": {
+    label: "Tool calls per turn",
+    help: "Code agents only. The most tool calls of one conversation turn, 1 to 5000. The tool calls of the capabilities (plan, memory, tool search, advisor, code mode, helpers) count too. The tool call limit of the budget does not apply to conversation turns. The default is 400.",
+  },
+  "capabilities.thinking": {
+    label: "Thinking",
+    help: "Code agents only. The model reasons before it answers. The effort is the reasoning effort of the chat model. With no effort set, the requests carry medium. Reasoning tokens cost as output tokens. On by default.",
+  },
+  "capabilities.announce_working_directory": {
+    label: "Announce the working directory",
+    help: "Code agents only. The instructions name the working directory /repo, so the model uses relative paths. On by default.",
+  },
+  "capabilities.report_stale_files": {
+    label: "Report changed files",
+    help: "Code agents only. Before each model request, the app tells the model which files that it read or wrote have changed since then, for example because the agent code wrote them. On by default.",
+  },
+  "capabilities.current_time": {
+    label: "Current time",
+    help: "Code agents only. The instructions give the current date and hour in the time zone of Home Assistant. On by default.",
+  },
+  "capabilities.goal": {
+    label: "Goal",
+    help: "Code agents only. The instructions state the goal of a turn: handle each wake reason, keep the code running and commit the work. On by default.",
+  },
+  "capabilities.report_tool_errors": {
+    label: "Report tool errors",
+    help: "Code agents only. An exception of a tool goes back to the model as a failed tool result, so the turn continues. The model sees the tool name and the exception type. On by default.",
+  },
+  "capabilities.handle_deferred_tool_calls": {
+    label: "Refuse deferred tool calls",
+    help: "Code agents only. A tool call that waits for an approval outside the tool executor is refused, and the turn continues. The approval rules of the agent stay in the tool executor. On by default.",
+  },
+  "capabilities.planning": {
+    label: "Planning",
+    help: "Code agents only. The model keeps a task list for the turn with plan tools. The plan stays in the tool results, so the prompt cache stays valid. On by default.",
+  },
+  "capabilities.smart_search": {
+    label: "Smart search",
+    help: "Code agents only. A smart_search tool finds code in the working tree by a description. The summary model rates each candidate snippet: one model call for each snippet, up to 128 for each search. The cost counts against the agent budget. On by default.",
+  },
+  "capabilities.tool_search": {
+    label: "Tool search",
+    help: "Code agents only. Rarely used tools stay hidden until the model searches for them. This keeps the tool list of each request short. On by default.",
+  },
+  "capabilities.use_thread_executor": {
+    label: "Thread pool for sync tools",
+    help: "Code agents only. Synchronous tool functions run in a thread pool of the app, not in the default pool. On by default.",
+  },
+  "capabilities.native_compaction": {
+    label: "Provider compaction",
+    help: "Code agents only. When the context is above its target, the provider compacts the history where the model supports it (OpenAI Responses). Other models use the compaction of the app. The compaction call counts against the agent budget. On by default.",
+  },
+  "capabilities.memory": {
+    label: "Memory notebook",
+    help: "Code agents only. Memory tools keep a notebook in knowledge/memory/ of the working tree. Each write goes through the tool executor. A short part of MEMORY.md goes into each turn. On by default.",
+  },
+  "capabilities.advisor": {
+    label: "Advisor",
+    help: "Code agents only. The model can ask the summary model for advice, at most 3 times in a turn. The advisor sees the conversation and has no tools. The cost counts against the agent budget. On by default.",
+  },
+  "capabilities.background_tools": {
+    label: "Background tools",
+    help: "Code agents only. Slow tools (run_command, code.test_invoke, python.run) can run in the background while the model works on. Each call still goes through the tool executor. On by default.",
+  },
+  "capabilities.file_understanding": {
+    label: "File understanding",
+    help: "Code agents only. A file that the chat model cannot read (for example a PDF or an image) goes to the summary model, which describes it. The cost counts against the agent budget. On by default.",
+  },
+  "capabilities.web_search": {
+    label: "Web search",
+    help: "Code agents only. The provider searches the web for the model, where the model supports it. The search runs at the provider, not in the app. On by default.",
+  },
+  "capabilities.web_fetch": {
+    label: "Web fetch",
+    help: "Code agents only. The provider reads a web page for the model, where the model supports it. The fetch runs at the provider, not in the app. On by default.",
+  },
+  "capabilities.sub_agents": {
+    label: "Sub-agents",
+    help: "Code agents only. The model can give a self-contained task to a helper agent on the summary model, with the same tools. Each tool call of the helper goes through the tool executor. The cost counts against the agent budget. On by default.",
+  },
+  "capabilities.dynamic_workflow": {
+    label: "Dynamic workflow",
+    help: "Code agents only. The model can run a short script that calls helper agents in parallel or in sequence. The script runs in the Monty sandbox. Each tool call of a helper goes through the tool executor. On by default.",
+  },
+  "capabilities.code_mode": {
+    label: "Code mode",
+    help: "Code agents only. The model can call several tools from one Python script. The script runs in the Monty sandbox, with no files and no network. Each tool call goes through the tool executor. On by default.",
+  },
+  "capabilities.trajectory_judge": {
+    label: "Trajectory judge",
+    help: "Code agents only. Every 10 model requests, the summary model reviews the recent turn and can steer the model back to its goal. The cost counts against the agent budget. On by default.",
+  },
+  "capabilities.refine_output": {
+    label: "Refine the reply",
+    help: "Code agents only. Before the turn ends, the model reviews its final text once and gives it again, revised. This adds at least one model request. On by default.",
+  },
   "tool_results.summaries": {
     label: "Summarise large tool results",
     help: "On: when a tool result is larger than the threshold, the app saves the full result as a file in the workspace of the agent, under tool-results/. The agent receives a summary with the file path, the size and the structure. The summary model writes the summary, and the cost counts against the agent budget. If the budget does not allow it, the app writes a short structural summary itself. Off: the agent receives each result in full, up to the hard limit of the app options. In both cases a tool call can ask for the full result or for the file only.",
@@ -465,7 +561,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "budget.max_tool_calls": {
     label: "Maximum tool calls per turn",
-    help: "When a turn reaches this number of tool calls, the turn stops and returns the fallback result. 1 to 500.",
+    help: "When a turn reaches this number of tool calls, the turn stops and returns the fallback result. 1 to 500. A code agent uses the tool calls per turn of its turn limits instead.",
   },
   "budget.max_tokens": {
     label: "Maximum tokens per turn",
@@ -1166,7 +1262,7 @@ export const TERMS = {
   },
   "cost.reasoning_effort": {
     name: "Requested effort",
-    text: "The reasoning effort that the definition set for the model of the call. The request can carry the nearest level that the model accepts instead: for example, OpenRouter gets minimal as low. (not sent): the model has no reasoning, so the request had no effort. –: the definition set no effort, so the provider default applied.",
+    text: "The reasoning effort that the definition set for the model of the call. The request can carry the nearest level that the model accepts instead: for example, OpenRouter gets minimal as low. (not sent): the model has no reasoning, so the request had no effort. –: the definition set no effort, so the provider default applied. A code agent turn with the Thinking capability shows the effort that the capability sent: medium when the definition set none.",
   },
   "trace.scope_decision": {
     name: "Scope decision",

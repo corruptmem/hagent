@@ -155,7 +155,7 @@ every default value.
 | `approval.entities` | list of entity IDs | `[]` | See "Approval". |
 | `assist.enabled` | true or false | `false` | |
 | `budget.daily_usd` | number or `null` | `null` | 0 to 1000. The daily budget of the agent in USD. `null` uses the default agent budget of the settings (see "Settings"). |
-| `budget.max_tool_calls` | integer | 20 | 1 to 500. Limit for one agent turn. |
+| `budget.max_tool_calls` | integer | 20 | 1 to 500. Limit for one agent turn of a pipeline agent. The conversation turns of a code agent use `turns.max_tool_calls`. |
 | `budget.max_tokens` | integer | 200,000 | 1000 to 10,000,000. Limit for one agent turn. A conversation turn of a code agent uses `turns.max_tokens` instead. |
 | `concurrency.mode` | `queued`, `single`, `restart` or `parallel` | `queued` | `parallel` only for an agent with no outputs. |
 | `concurrency.queue_size` | integer | 10 | 1 to 100. |
@@ -205,6 +205,30 @@ every default value.
 | `turns.commit_reminder_hours` | integer | `6` | 1 to 168. Code agents only. A working tree that stays dirty for this time adds the wake reason `commit_reminder`. |
 | `turns.max_tokens` | integer | `2000000` | 10,000 to 50,000,000. Code agents only. The most tokens of one conversation turn, over all of its model requests. Each request counts its full input, also cached input. `budget.max_tokens` does not apply to conversation turns. The context of a turn compacts from a tenth of this value on, at most 60,000 tokens. A turn past the limit ends with an error that starts with `limit:`. |
 | `turns.max_minutes` | integer | `30` | 1 to 240. Code agents only. The most wall time of one conversation turn, also approval waits and provider retries. A turn past the limit stops and ends with an error that starts with `limit:`. |
+| `turns.max_tool_calls` | integer | `400` | 1 to 5000. Code agents only. The most tool calls of one conversation turn. The tool calls of the capabilities count too: the plan tools, the memory tools, the tool search, the advisor, `run_code`, `delegate_task`, `run_workflow`, the background wait tools, and each tool call of a helper agent. `budget.max_tool_calls` does not apply to conversation turns. `turns.max_tokens` and `turns.max_minutes` are the main limits. This one stops a loop. A turn past the limit ends with an error that starts with `limit:`. |
+| `capabilities.thinking` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
+| `capabilities.announce_working_directory` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
+| `capabilities.report_stale_files` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
+| `capabilities.current_time` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
+| `capabilities.goal` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
+| `capabilities.report_tool_errors` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
+| `capabilities.handle_deferred_tool_calls` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
+| `capabilities.planning` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
+| `capabilities.smart_search` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
+| `capabilities.tool_search` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
+| `capabilities.use_thread_executor` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
+| `capabilities.native_compaction` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
+| `capabilities.memory` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
+| `capabilities.advisor` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
+| `capabilities.background_tools` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
+| `capabilities.file_understanding` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
+| `capabilities.web_search` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
+| `capabilities.web_fetch` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
+| `capabilities.sub_agents` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
+| `capabilities.dynamic_workflow` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
+| `capabilities.code_mode` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
+| `capabilities.trajectory_judge` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
+| `capabilities.refine_output` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `peers.send_to` | list of agent IDs | `[]` | At most 50, each once. The peer agents that the agent may send messages to. Each ID names an agent that is not this agent and not a sub-agent: else `definition_invalid` with the type `peer_not_found`, `peer_self` or `peer_sub_agent`. The ID of a deleted agent passes, so that a restore works; a message to it fails. A sub-agent has an empty list. |
 | `peers.accept_from` | list of agent IDs | `[]` | As `peers.send_to`. The peer agents whose messages the agent accepts. |
 | `peers.max_depth` | integer | 3 | 1 to 10. The most messages in one chain (see "Peer tools"). The app uses the lower value of the sender and the receiver. |
@@ -217,7 +241,11 @@ Formats:
   "reasoning_effort": "minimal" | "low" | "medium" | "high" | null}`.
   `reasoning_effort` is optional, and `null` is the default. A **reasoning
   effort** tells a reasoning model how much to think before it answers.
-  `null` sends nothing, so the provider default applies. The app sends the
+  For a pipeline agent, `null` sends nothing, so the provider default
+  applies. For the conversation turns of a code agent with
+  `capabilities.thinking` on (the default), `null` sends `medium`, and the
+  meter records `medium` (`docs/design-code-first.md` section 19.1). The
+  app sends the
   effort in the form of each provider (design section 16): `reasoning.effort`
   to OpenAI, and `reasoning: {"effort": ..., "enabled": true}` to
   OpenRouter. It sends no effort to an OpenAI model without reasoning. An
@@ -1023,7 +1051,7 @@ goes through the tool executor (the scope check, the approval check and
 the shadow mode). A call that changes HA, a call of an audited tool and a
 denied call have an audit row with the invocation ID
 `code-<agent ID>-<turn ID>`. A read has no audit row. The limits of a turn
-are `turns.max_tokens`, `turns.max_minutes`, `budget.max_tool_calls` and
+are `turns.max_tokens`, `turns.max_minutes`, `turns.max_tool_calls` and
 the daily budget. A turn that ends ok, or that made a tool call, ends with
 a reload point (`turn_end`). A turn with no `error` or `invalid_result`
 wake reason makes the reload point only when the code identity changed
@@ -4749,7 +4777,9 @@ that is too long.
   model accepts (for example `minimal` as `low`). The UI labels it
   "Requested effort". It is `null` when the definition set
   none, for decision and embedding calls, and for calls from before this
-  field. `reasoning_effort_sent` is `true` when the request carried the
+  field. For a conversation turn of a code agent with
+  `capabilities.thinking` on, it is the effort that the capability sent:
+  `medium` when the definition set none. `reasoning_effort_sent` is `true` when the request carried the
   effort. It is `false` when the model has no reasoning, so the request
   left the effort out.
 - The `cache_write` rate is the rate for the cache lifetime of the call:

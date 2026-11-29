@@ -3274,7 +3274,10 @@ reasoning, and OpenAI refuses such a request.
 
 The meter records the requested effort of each call
 (`provider_calls.reasoning_effort`), not the level after the mapping, and
-whether the request carried an effort (`reasoning_effort_sent`). The
+whether the request carried an effort (`reasoning_effort_sent`). For a
+code turn with the `thinking` capability, the requested effort is the
+effort that the capability sent: `medium` when the definition set none
+(`docs/design-code-first.md` section 19.1). The
 management UI labels it "Requested effort". In the agent editor, "Set" on
 the summary model copies the chat effort into the new model, so
 the effort that applies stays the same. The trace of

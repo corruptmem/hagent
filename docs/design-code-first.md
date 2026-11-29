@@ -1327,8 +1327,8 @@ holds the runner. The app binds it to the wake service at start.
   attempts, and the same code then fails them.
 - The limits of a turn are `turns.max_tokens` (default 2,000,000 tokens
   over all requests of the turn, also cached input), `turns.max_minutes`
-  (default 30 minutes of wall time), `budget.max_tool_calls` and the
-  daily budget. `budget.max_tokens` does not apply to turns. The context
+  (default 30 minutes of wall time), `turns.max_tool_calls` (default 400
+  tool calls, section 19.1) and the daily budget. `budget.max_tokens` does not apply to turns. The context
   compacts from a tenth of `turns.max_tokens` on, at most 60,000 tokens,
   so a turn can make about 10 requests at the full context size.
 - The update part of the prompt shows the newest 50 events, with at most
@@ -1408,19 +1408,26 @@ holds the runner. The app binds it to the wake service at start.
   failure records no event. The app opens the legacy store only when the
   database has its tables, so a new installation gets none. The legacy
   rows stay in the database.
-- **Memory.** The memory of a code agent is `knowledge/`, one place. The
-  harness `Memory` capability is not used. The reasons:
-  - `knowledge/` already exists. The agent writes it with the file tools,
-    its code reads it, and the agent commits it with the rest of its work.
-  - `Memory` with a `FileStore` in the tree would give the folder a second
-    writer (the memory tools, as root) next to the file tools. The brain
-    commit of the app would then also commit files of the agent. That
-    breaks the rule that the dirty files of the agent stay dirty.
-  - The memory tools would run outside the tool executor and need their
-    own scope rules. Section 18 offers no memory tools to code agents.
+- **Memory.** The memory of a code agent is `knowledge/`, one place.
+  The agent writes it with the file tools, its code reads it, and the
+  agent commits it with the rest of its work. The preamble tells the agent
+  that `knowledge/` is its memory across turns.
 
-  The preamble tells the agent that `knowledge/` is its memory across
-  turns.
+  TASK-66.18 did not use the harness `Memory` capability, for three
+  reasons: a second writer as root, a commit of agent files by the brain
+  commit, and memory tools outside the tool executor. TASK-66.19 adds
+  `Memory` with a store that removes each reason
+  (`app/src/hagent_app/code/memory_store.py`):
+  - The notebook files are in `knowledge/memory/`, so the memory stays in
+    one place.
+  - Each read, write, removal and listing is a call of a tree tool of the
+    executor (`tree.read_file`, `tree.write_file`, `tree.remove_path`,
+    `tree.list_directory`). So it gets the scope check, the protected
+    paths, the tree quota, the audit row and the tool call count.
+  - The writes go through `RepoFiles`, as the file tools do: atomic, with
+    no symlink, and owned by the outer UID of the agent.
+  - The brain commit holds only `.hagent/`, so the notebook files stay
+    dirty until the agent commits them.
 
 ### 11.4 Tools
 
@@ -1483,7 +1490,7 @@ holds the runner. The app binds it to the wake service at start.
   edit, new folder, removal and command has an audit row with the path,
   the size and the SHA-256 of new text, not the text itself. A denied
   call also has this form of row (`Tool.audit_request`). A read has no
-  audit row. Each call counts toward `budget.max_tool_calls` of the turn.
+  audit row. Each call counts toward `turns.max_tool_calls` of the turn.
 - In shadow mode, each of these tools runs for real: the tree is the own
   repository of the agent (section 16), and a command has no channel.
 - Only code agents have these tools. They are not in the tool set of the
@@ -1494,9 +1501,11 @@ holds the runner. The app binds it to the wake service at start.
 
 `python.run` lets the agent use a tool that is hidden from the LLM (C4):
 the agent writes Python that calls the client library. The harness
-`CodeMode` (Monty) and `IPythonCodeMode` do not fit here. Monty does not
-run the agent environment. IPython needs network sockets that the
-sandbox refuses.
+`CodeMode` (Monty) does not replace it: Monty does not run the agent
+environment. `IPythonCodeMode` is not a sandbox, and its kernel needs
+Unix sockets that the sandbox refuses. Since TASK-66.19, `CodeMode` runs
+next to `python.run` for scripts over the hagent tools of the core
+(section 19.1).
 
 **As built (TASK-66.8.4).** The hagent tools of the table, except
 `search` (TASK-66.10):
@@ -2013,11 +2022,84 @@ to the conversation, so that the new agent can study the difference.
 | Private and shared skills | harness `Skills` |
 | History across turns, recovery after a crash | harness `StepPersistence` with the `FileStepStore` in the tree (`.hagent/history/`) |
 | Search of older turns | harness `ConversationSearch` |
-| Small context | harness `TieredCompaction` and `ClearToolResults` (already in use), and `ToolOutputLimits` |
+| Small context | harness `TieredCompaction`, `ClearToolResults` and `ToolOutputLimits`, or Pydantic AI `NativeCompaction` (section 19.1). `ClearToolResults` also clears the arguments of old tool calls, and the summary tier keeps a tail of a quarter of the target in tokens (TASK-66.19): the arguments of file writes in a tail of 20 messages held more tokens than the target. `app/tests/test_code_compaction.py` runs three long turns with each capability on, on both paths, and each request stays at the target. |
 | Prompt cache | Pydantic AI `Caching`, harness `WarnOnCacheBusts` |
 | Loops in a turn | harness `DetectLoops` (task-62.1) |
 | Guidance that fades in a long turn | harness `SystemReminders`, for "commit when done" |
 | Broken tool arguments | harness `RepairToolArguments` |
+| The capabilities of section 19.1 | Pydantic AI and the harness, one flag each |
+
+### 19.1 Capabilities of a code turn (TASK-66.19)
+
+The operator decided on 2026-11-29: each capability of this table is on
+by default, and the operator turns each one off in `core.toml`, in the
+table `[capabilities]`. A **capability** is a Pydantic AI or harness part
+that adds instructions, tools, model settings or hooks to the agent run of
+a turn. `app/src/hagent_app/code/capabilities.py` builds the list for a
+turn from the flags. A pipeline agent ignores the table.
+
+| Capability | On by default | Opt-out key | Notes |
+|---|---|---|---|
+| Pydantic AI `Thinking` | yes | `capabilities.thinking` | Sends the `reasoning_effort` of the chat model. It replaces the reasoning settings of the model factory for the chat model of a turn. The meter still records the effort and whether the request carries it. With no effort set, the capability sends `medium`, and the meter records `medium`. This is the same request as `Thinking(True)`: Pydantic AI sends `True` as `medium` to OpenAI and to OpenRouter. On a hybrid model at OpenRouter it turns reasoning on, so it is not the provider default. Before TASK-66.19 nothing was sent. A pipeline agent still sends nothing for no effort. |
+| harness `AnnounceWorkingDirectory` | yes | `capabilities.announce_working_directory` | Names `/repo` in the instructions. `FileSystem` and `Shell` add the same line; the lines merge. |
+| harness `ReportStaleFiles` | yes | `capabilities.report_stale_files` | Before each request, names the files that changed since the model read or wrote them, for example a `state/` file of the code. |
+| harness `CurrentTime` | yes | `capabilities.current_time` | The date and hour in the time zone of HA. A change of the hour is appended to the history, so the prompt cache stays valid. |
+| harness `Goal` | yes | `capabilities.goal` | The goal of a turn in the instructions. No verifier: the goal does not hold the turn back. |
+| harness `ReportToolErrors` | yes | `capabilities.report_tool_errors` | An exception of a tool goes to the model as a failed result with the tool name and the exception type. A budget stop still ends the turn: the next chat request goes through the same meter. |
+| Pydantic AI `HandleDeferredToolCalls` | yes | `capabilities.handle_deferred_tool_calls` | Refuses each deferred call (an approval or an external call), so the turn continues. The approval rules stay in the tool executor. |
+| harness `Planning` | yes | `capabilities.planning` | Plan tools for the turn. The plan stays in the tool results, so the prompt cache stays valid. The plan is not stored across turns. |
+| harness `SmartSearch` | yes | `capabilities.smart_search` | Code search by description in the tree. It needs a workspace with commands and `rg`, so it is offered only with `run_command`. Its file listing is a sandbox run of `rg`, which counts toward `sandbox.runs_per_turn`. The summary model judges up to 128 snippets for each search: one model call each (purpose `code_smart_search`). It covers the code search of TASK-66.10, not the search of the invocation records and of the turns. |
+| Pydantic AI `ToolSearch` | yes | `capabilities.tool_search` | Hides the rarely used tools (`logs.*`, `git.show`, `git.restore`) until the model searches for them. Native search where the provider has it. A found tool is the same function, so it goes through the tool executor. |
+| Pydantic AI `UseThreadExecutor` | yes | `capabilities.use_thread_executor` | Synchronous tool functions run in a pool of 4 threads of the app. The context of the turn (meter purpose, invocation) goes with each call. |
+| Pydantic AI `NativeCompaction` | yes | `capabilities.native_compaction` | On a model that compacts on demand (the OpenAI Responses API), the provider compacts the history when the context is above the target. The context is the reported usage of the last response, or an estimate of the history, the instructions and the tool definitions when that is larger. It then replaces `TieredCompaction`. Each compaction call goes through the meter (purpose `code_compaction`). Other models (OpenRouter) keep `TieredCompaction`. |
+| harness `Memory` | yes | `capabilities.memory` | The notebook in `knowledge/memory/`, behind the tool executor (section 11.3). Only with the file tools. |
+| harness `Advisor` | yes | `capabilities.advisor` | The model asks the summary model for advice, at most 3 times in a turn. Local only, so the call goes through the meter (purpose `code_advisor`). |
+| harness `BackgroundTools` | yes | `capabilities.background_tools` | `run_command`, `code.test_invoke` and `python.run` run in the background. Each call still goes through the tool executor. |
+| Pydantic AI `FileUnderstanding` | yes | `capabilities.file_understanding` | A file that the chat model cannot read goes to the summary model (purpose `code_file_understanding`). |
+| Pydantic AI `WebSearch` | yes | `capabilities.web_search` | Runs at the provider. The native tool is optional: a model without it leaves it out, and the turn does not fail. No local fallback. |
+| Pydantic AI `WebFetch` | yes | `capabilities.web_fetch` | As `WebSearch`. OpenAI and OpenRouter do not offer it today, so it has no effect there. |
+| harness `SubAgents` | yes | `capabilities.sub_agents` | `delegate_task` runs a helper agent on the summary model (purpose `code_sub_agent`) with the same tool functions as the turn, so each of its tool calls goes through the tool executor. At most 5 delegations, 20 requests and 10 minutes each, depth 2. |
+| harness `DynamicWorkflow` | yes | `capabilities.dynamic_workflow` | `run_workflow` runs a Monty script that calls the helper agent. At most 8 helper calls. The same tool rule as `SubAgents`. |
+| harness `CodeMode` | yes | `capabilities.code_mode` | `run_code` runs a Monty script that calls the hagent tools of the core (`ha.*`, `knowledge.*`, `llm.*`). Monty has no files and no network. Each tool call goes through the tool executor. These tools are then not offered as direct tool calls. |
+| harness `TrajectoryJudge` | yes | `capabilities.trajectory_judge` | Every 10 requests, the summary model reviews the recent turn and can steer it (purpose `code_judge`). |
+| harness `RefineOutput` | yes | `capabilities.refine_output` | One more request before the turn ends: the model reviews its final text and gives it again. |
+
+Rules:
+
+- **Tool paths.** Code mode, the sub-agents, the dynamic workflow, the
+  background tools, the tool search and the deferred calls call the tools
+  of the turn on another path. Each path calls the same tool functions,
+  so each call goes through `ToolExecutor.execute`: the scope check, the
+  approval check, shadow mode, the tool call count and the audit log.
+  `app/tests/test_code_capabilities.py` proves for each path that an HA
+  write of a shadow agent is recorded and not sent.
+- **Budgets.** Each model call of a capability goes to a model of the
+  model factory, so the meter counts it against the daily budget of the
+  agent. Each one has its own purpose (`code_<capability>`). The calls of
+  the helper agent also count toward `turns.max_tokens`.
+- **Tool calls.** Pydantic AI counts each call of a function tool, and the
+  tools of the capabilities are function tools: the plan tools, the memory
+  tools, the tool search, the advisor, `run_code`, `delegate_task`,
+  `run_workflow` and the background wait tools. Each tool call of a helper
+  agent counts too. So a code turn has its own limit,
+  `turns.max_tool_calls` (default 400). `budget.max_tool_calls` (default
+  20) stays the limit of a pipeline turn. `turns.max_tokens` and
+  `turns.max_minutes` are the main limits of a code turn.
+- **Result tools.** `ToolOutputLimits` has one `Truncate` band, so it
+  spills no result. Its tools `read_tool_result` and `grep_tool_result`
+  read only spills, so a filter (`PrepareTools`) hides them. The helper
+  agent has the same limit on its tool results.
+- **IPython code mode is not used.** The task named `IPythonCodeMode` as the
+  replacement of `python.run`. `IPythonCodeMode` is not a sandbox: the
+  model code would run in a kernel as the app process, with administrator
+  access to HA, the secrets and the database. That breaks the safety rule
+  of `AGENTS.md`. The kernel also cannot run in the sandbox: it talks over
+  Unix sockets, and the seccomp filter refuses them. So the code mode is
+  the harness `CodeMode` (Monty). `python.run` stays, because Monty does
+  not run the environment of the agent and the client library. The
+  review of TASK-66.19 confirmed this: the harness 0.77 has no sandboxed
+  code mode with full CPython. So `IPythonCodeMode` is rejected for
+  safety, and `python.run` stays.
 
 hagent keeps its own code for the parts that the harness does not cover,
 or that must stay under the app's control: the scope check, the budget
