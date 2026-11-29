@@ -39,7 +39,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import re
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -64,6 +64,9 @@ MAX_PATHS = 100
 PROTECTED_TOPS = frozenset(p.split("/", 1)[0].lower() for p in PROTECTED_PATHS)
 _GITLINK = "160000"
 _SYMLINK = "120000"
+# The folder of the state files (design-code-first 9.6). A restore of an
+# existing state file needs its expected hash.
+STATE_FOLDER = "state"
 
 
 class AgentGitError(GitError):
@@ -428,6 +431,73 @@ async def show(git: Git, *, ref: str, path: str | None, patch: bool) -> dict[str
 type RoomCheck = Callable[[list[str], int], Awaitable[tuple[str, str] | None]]
 
 
+def content_hash(data: bytes) -> str:
+    """The hash of a file as the tree tools report it: the first 12 hex
+    characters of the SHA-256 of its bytes (the ``bytes_hash`` rule of the
+    Pydantic AI Harness file tools). A hash from ``tree.read_file`` or
+    ``tree.file_info`` thus works as an expected hash."""
+    return hashlib.sha256(data).hexdigest()[:12]
+
+
+def shown(name: str) -> str:
+    """A tree name for the model: a byte that is not UTF-8 becomes U+FFFD."""
+    return name.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+
+
+def is_state(name: str) -> bool:
+    """True for a file below ``state/``."""
+    return name.startswith(f"{STATE_FOLDER}/")
+
+
+async def _check_state(
+    tree: Path, name: str, data: bytes, expected: Mapping[str, str]
+) -> None:
+    """Refuse the restore of an existing state file without its current
+    hash. The live function can write the file at any time, so a restore
+    without the check could overwrite a newer value (design-code-first
+    9.6). A file that already holds ``data`` needs no hash: the write
+    changes nothing."""
+    current = await asyncio.to_thread(
+        read_file, tree, name, MAX_FILE_BYTES, any_mode=True
+    )
+    if isinstance(current, Refusal):
+        if current.reason == "missing":
+            return
+        msg = (
+            f"the state file {shown(name)!r} exists but cannot be read "
+            f"({current.reason}), so its hash cannot be checked"
+        )
+        raise AgentGitError(msg, "expected_hash_required")
+    if current == data:
+        return
+    want = expected.get(name)
+    if want is None:
+        msg = (
+            f"{shown(name)!r} is a state file that the code of the agent "
+            "can change. Read it first, and pass its hash in expected_hashes."
+        )
+        raise AgentGitError(msg, "expected_hash_required")
+    if want != content_hash(current):
+        msg = (
+            f"the state file {shown(name)!r} changed (expected hash {want[:20]}, "
+            f"current hash {content_hash(current)}). Read it again."
+        )
+        raise AgentGitError(msg, "conflict")
+
+
+async def _check_states(
+    git: Git,
+    tree: Path,
+    entries: Sequence[tuple[str, str, str]],
+    expected: Mapping[str, str],
+) -> None:
+    """``_check_state`` for each state file of the entries of ``ls-tree``."""
+    for name, mode, blob in entries:
+        if is_state(name) and mode not in {_SYMLINK, _GITLINK}:
+            data = await git.run("cat-file", "blob", blob)
+            await _check_state(tree, name, data, expected)
+
+
 async def restore(  # noqa: PLR0913 - one argument for each part of the restore
     repos: RepoService,
     agent: Agent,
@@ -436,11 +506,13 @@ async def restore(  # noqa: PLR0913 - one argument for each part of the restore
     paths: Sequence[str],
     owner: int | None,
     room: RoomCheck | None = None,
+    expected_hashes: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Write the files of ``paths`` at the commit ``ref`` into the working
     tree, as the outer UID ``owner``. A folder restores each file below it.
     A protected path is refused. A symlink or an embedded repository of the
-    commit is skipped. Raise ``AgentGitError``."""
+    commit is skipped. An existing file below ``state/`` needs its current
+    hash in ``expected_hashes`` (``content_hash``). Raise ``AgentGitError``."""
     if not paths or any(not p for p in paths):
         msg = "name the files or folders to restore"
         raise AgentGitError(msg, "invalid_path")
@@ -466,17 +538,21 @@ async def restore(  # noqa: PLR0913 - one argument for each part of the restore
                 continue
             meta, _, raw_name = record.partition(b"\t")
             mode, _kind, blob = meta.decode().split(" ")
-            entries.append((raw_name.decode("utf-8", "replace"), mode, blob))
+            # surrogateescape keeps each byte of a name that is not UTF-8,
+            # so the file restores under its own name (as in ``_entries``).
+            entries.append((raw_name.decode("utf-8", "surrogateescape"), mode, blob))
         if not entries:
             msg = f"the commit {sha[:12]} has none of these paths"
             raise AgentGitError(msg, "not_found")
+        # Each state check passes before the first write.
+        await _check_states(git, tree, entries, expected_hashes or {})
         for name, mode, blob in entries:
             if is_protected(name):
                 continue
             if mode in {_SYMLINK, _GITLINK}:
                 skipped.append(
                     {
-                        "path": name,
+                        "path": shown(name),
                         "reason": "symlink"
                         if mode == _SYMLINK
                         else "embedded_repository",
@@ -489,7 +565,7 @@ async def restore(  # noqa: PLR0913 - one argument for each part of the restore
                 if error is not None:
                     raise AgentGitError(error[1], error[0])
             await asyncio.to_thread(write_file, tree, name, data, owner)
-            written.append(name)
+            written.append(shown(name))
     return {
         "commit": sha,
         "restored": written[:200],

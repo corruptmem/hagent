@@ -163,7 +163,10 @@ async def _shadow_store_action(
     cannot change what other agents read.
     """
     owner = await _knowledge(env).private_owner(store_id)
-    return "run" if owner == ctx.agent.id else "refuse"
+    if owner != ctx.agent.id:
+        return "refuse"
+    # The default python.run of the conversation records its own writes too.
+    return "record" if ctx.record_own else "run"
 
 
 class KnowledgeListArgs(Args):

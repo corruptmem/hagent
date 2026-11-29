@@ -55,7 +55,7 @@ from hagent_app.code.contract import (
     Checked,
     InvocationKind,
     ReturnedValue,
-    check_result,
+    check_result_async,
     exception_fingerprint,
     fingerprint_part,
     import_fingerprint,
@@ -513,7 +513,7 @@ class CodeRuntime:
     ) -> CodeOutcome:
         specs = await self.parts.specs(agent.id) if self.parts.specs else {}
         definition = agent.definition
-        checked: Checked = check_result(
+        checked: Checked = await check_result_async(
             ReturnedValue(
                 frame.value, frame.value_type, frame.unserialisable, frame.size
             ),

@@ -14,6 +14,8 @@ Terms:
 
 from __future__ import annotations
 
+import asyncio
+import functools
 import hashlib
 import json
 import math
@@ -22,9 +24,9 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal
 
-from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 
+from hagent_app.json_schema import SchemaRefusedError, safe_validator, schema_errors
 from hagent_app.outputs.spec import OutputSpec, OutputValueError, check_value
 from hagent_app.sandbox.launcher import CODE_MOUNT, hint_in
 
@@ -49,6 +51,8 @@ MAX_RESULT_BYTES = 1024 * 1024
 # The check code of a NaN or infinite number in a result.
 NON_FINITE = "non_finite"
 MAX_ATTENTION_CHARS = 2000
+# The most seconds of one result check off the event loop.
+CHECK_SECONDS = 10.0
 # The folder of the agent code in the sandbox. The fingerprint of an
 # exception names the deepest frame in it.
 CODE_SRC = f"{CODE_MOUNT}/src/"
@@ -265,6 +269,25 @@ def check_result(  # noqa: PLR0913 - one argument for each check input
     return Checked(None, tuple(errors)) if errors else Checked(result)
 
 
+async def check_result_async(returned: ReturnedValue, **kwargs: Any) -> Checked:
+    """``check_result`` in a thread, with a time limit of ``CHECK_SECONDS``.
+
+    The schema check of a large response can take time (each ``anyOf`` and
+    ``oneOf`` branch is a new check), so it must not block the event loop.
+    A check that takes too long is a refusal. Python cannot stop the thread,
+    but the size limits of the schema and of the result bound its work.
+    """
+    task = asyncio.to_thread(functools.partial(check_result, returned, **kwargs))
+    try:
+        return await asyncio.wait_for(task, CHECK_SECONDS)
+    except TimeoutError:
+        return _invalid(
+            "check_timeout",
+            ("response",),
+            f"the check of the result took more than {CHECK_SECONDS:g} s",
+        )
+
+
 def _check_response(
     response: Any, schema: Mapping[str, Any] | None
 ) -> list[ResultError]:
@@ -278,17 +301,19 @@ def _check_response(
                 ResultError("wrong_type", ("response",), "the response must be text")
             ]
         return []
-    errors = sorted(
-        Draft202012Validator(dict(schema)).iter_errors(response),
-        key=lambda e: list(e.absolute_path),
-    )
+    # The safe validator (``json_schema.py``): no remote reference, a
+    # linear-time regular expression engine and a size limit.
+    try:
+        errors = schema_errors(safe_validator(schema), response)
+    except SchemaRefusedError as err:
+        return [ResultError(err.code, ("response",), str(err)[:500])]
     return [
         ResultError(
             "schema",
             ("response", *(str(p) for p in e.absolute_path)),
             e.message[:500],
         )
-        for e in errors[:10]
+        for e in errors
     ]
 
 

@@ -39,7 +39,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from hagent_app.code.channel import ErrorFrame
-from hagent_app.code.contract import ReturnedValue, check_result
+from hagent_app.code.contract import ReturnedValue, check_result_async
 from hagent_app.code.declarations import entry_of, get_last_valid
 from hagent_app.code.runtree import RunTree, copy_tree
 from hagent_app.code.test_runs import copy_tree_for_test, uid_key_of_test_runs
@@ -307,7 +307,7 @@ class OneOffRunner:
             return data | {"status": "ok"}
         specs = await self.parts.specs(agent.id) if self.parts.specs else {}
         definition = agent.definition
-        checked = check_result(
+        checked = await check_result_async(
             ReturnedValue(
                 frame.value, frame.value_type, frame.unserialisable, frame.size
             ),
@@ -369,7 +369,22 @@ class OneOffRunner:
                 give_to(repo, group)
             return _Folders(root, repo, run)
 
-        return await asyncio.to_thread(make)
+        try:
+            return await asyncio.to_thread(make)
+        except BaseException:
+            # A failed copy (for example ENOSPC, or an OSError on an entry of
+            # the tree) must not leave the folder below scratch_root.
+            await asyncio.shield(self._remove_root(sandbox, root))
+            raise
+
+    @staticmethod
+    async def _remove_root(sandbox: Sandbox, root: Path) -> None:
+        if not await asyncio.to_thread(root.exists):
+            return
+        try:
+            await sandbox.remove_scratch(root)
+        except Exception:
+            _LOG.warning("cannot remove the one-off folder %s", root)
 
     @staticmethod
     def _write_snippet(run: RunTree, code: str, group: int | None) -> None:
@@ -389,9 +404,6 @@ class OneOffRunner:
         if group is not None:
             os.chown(target, 0, group)
 
-    @staticmethod
-    async def _remove(sandbox: Sandbox, folders: _Folders) -> None:
-        try:
-            await sandbox.remove_scratch(folders.root)
-        except Exception:
-            _LOG.warning("cannot remove the one-off folder %s", folders.root)
+    @classmethod
+    async def _remove(cls, sandbox: Sandbox, folders: _Folders) -> None:
+        await cls._remove_root(sandbox, folders.root)

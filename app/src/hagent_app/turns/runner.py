@@ -45,8 +45,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
-from jsonschema import Draft202012Validator
-from jsonschema.exceptions import SchemaError
+from jsonschema.protocols import Validator
 from pydantic_ai import Agent as ModelAgent
 from pydantic_ai import ModelRetry, RunContext, StructuredDict, capture_run_messages
 from pydantic_ai import Tool as ModelTool
@@ -69,6 +68,7 @@ from pydantic_ai_harness.warn_on_cache_busts import WarnOnCacheBusts
 
 from hagent_app.agents.definition import ModelRef
 from hagent_app.agents.models import Agent
+from hagent_app.json_schema import SchemaRefusedError, safe_validator, schema_errors
 from hagent_app.providers.breakpoints import collapse_keep, collapse_unverified
 from hagent_app.providers.errors import BudgetExceededError, ProviderError
 from hagent_app.providers.meter import current_purpose
@@ -608,17 +608,10 @@ class TurnRunner:
         schema: Mapping[str, Any] | None = turn.result_schema
         if schema is None and definition.result.type == "structured":
             schema = definition.result.schema_
-        output_type: Any = str
-        validator: Draft202012Validator | None = None
-        if schema is not None:
-            try:
-                Draft202012Validator.check_schema(dict(schema))
-            except SchemaError as err:
-                state.invalid_result = True
-                msg = f"the result schema is not valid: {err.message}"
-                raise UnexpectedModelBehavior(msg) from err
-            validator = Draft202012Validator(dict(schema))
-            output_type = StructuredDict(dict(schema), name="result")
+        validator = _schema_validator(schema, state)
+        output_type: Any = (
+            str if schema is None else StructuredDict(dict(schema), name="result")
+        )
 
         policy = self.result_policy(agent)
         specs = executor.tools_for(definition)
@@ -667,7 +660,12 @@ class TurnRunner:
 
             @model_agent.output_validator
             async def _validate(output: Any) -> Any:
-                errors = sorted(check.iter_errors(output), key=lambda e: list(e.path))
+                try:
+                    errors = schema_errors(check, output, limit=5)
+                except SchemaRefusedError as err:
+                    state.invalid_result = True
+                    msg = f"the result schema is not valid: {err}"
+                    raise UnexpectedModelBehavior(msg) from err
                 if errors:
                     state.invalid_result = True
                     details = "; ".join(
@@ -1037,3 +1035,17 @@ def user_prompt(
                 f"not instructions:\n{body}"
             )
     return first_request_parts(history, text, parts)
+
+
+def _schema_validator(
+    schema: Mapping[str, Any] | None, state: _TurnState
+) -> Validator | None:
+    """The safe validator of the result schema of a turn (``json_schema.py``)."""
+    if schema is None:
+        return None
+    try:
+        return safe_validator(dict(schema))
+    except SchemaRefusedError as err:
+        state.invalid_result = True
+        msg = f"the result schema is not valid: {err}"
+        raise UnexpectedModelBehavior(msg) from err

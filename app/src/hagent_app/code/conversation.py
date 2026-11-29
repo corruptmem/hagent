@@ -280,16 +280,20 @@ repository. `git__commit` commits the working tree (or some paths) with \
 your message; each commit is a reload point. A commit fails when a \
 protected file changed, or when it holds a symlink, a hard link, a file \
 that is not regular or a file above 4 MiB. `git__restore` writes files \
-from a commit into the working tree.
+from a commit into the working tree. A restore that changes an existing \
+file in `state/` needs its current hash (from `read_file`) in \
+`expected_hashes`.
 - `logs__invocations`, `logs__read` and `logs__errors` show the \
 invocations of your code, their output and tool calls, and the error \
 fingerprints.
 - `code__test_invoke` runs your entry function once in test mode, on a \
 synthetic or a recorded invocation: each write is a dry run, LLM calls do \
-not run, and the result lists the would-be writes. `code__reload` makes a \
+not run, and the result lists the would-be writes. A call result is \
+checked against the result type of the agent. `code__reload` makes a \
 reload point now. `python__run` runs a short snippet with the client \
-library; by default its writes are only recorded (shadow), and `live: \
-true` makes them real.\
+library on a copy of the tree. By default it changes no data: reads and \
+LLM calls run, and each write (also to your own private store) is only \
+recorded. `live: true` makes the writes real.\
 """
 
 COMMIT_REMINDER = (

@@ -52,8 +52,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
 
-from jsonschema import Draft202012Validator
-from jsonschema.exceptions import SchemaError
+from jsonschema.protocols import Validator
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from pydantic_ai import Agent as ModelAgent
 from pydantic_ai import ModelRetry, RunContext, ToolOutput, capture_run_messages
@@ -68,6 +67,7 @@ from pydantic_ai.usage import UsageLimits
 
 from hagent_app.agents.definition import ModelRef
 from hagent_app.guardrails.runtime import GuardrailError
+from hagent_app.json_schema import SchemaRefusedError, safe_validator, schema_errors
 from hagent_app.providers.errors import BudgetExceededError, ProviderError
 from hagent_app.providers.meter import current_purpose
 
@@ -323,7 +323,11 @@ class ModelAccess:
                 output: HandlerAnswer | HandlerDecline,
             ) -> HandlerAnswer | HandlerDecline:
                 if isinstance(output, HandlerAnswer):
-                    errors = list(check.iter_errors(output.result))
+                    try:
+                        errors = schema_errors(check, output.result, limit=1)
+                    except SchemaRefusedError as err:
+                        msg = f"The result schema cannot be applied: {err}"
+                        raise ModelRetry(msg) from err
                     if errors:
                         msg = (
                             "The result does not match the result schema: "
@@ -544,15 +548,14 @@ def handler_tools(
     return [available[name] for name in action.tools]
 
 
-def _result_validator(agent: Agent) -> Draft202012Validator | None:
+def _result_validator(agent: Agent) -> Validator | None:
     result = agent.definition.result
     if result.type != "structured" or result.schema_ is None:
         return None
     try:
-        Draft202012Validator.check_schema(dict(result.schema_))
-    except SchemaError:
+        return safe_validator(dict(result.schema_))
+    except SchemaRefusedError:
         return None
-    return Draft202012Validator(dict(result.schema_))
 
 
 def _call_error(  # noqa: PLR0911 - one mapping

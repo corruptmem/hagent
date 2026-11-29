@@ -258,7 +258,19 @@ file during the commit cannot change what the commit holds.
 - `git.restore` reads each file of the commit with `ls-tree` and
   `cat-file`, and writes it with `repos/tree.write_file` as the outer UID.
   It refuses a protected path, skips a symlink and an embedded repository
-  of the commit, and checks the tree quota.
+  of the commit, and checks the tree quota. A restore that changes an
+  existing file below `state/` needs the current hash of the file in
+  `expected_hashes` (section 9.6). The hash is the hash of the file tools:
+  the first 12 hex characters of the SHA-256 of the bytes. A missing hash
+  gives `expected_hash_required`, and a different hash gives `conflict`.
+  All checks pass before the first write. A file that already holds the
+  content of the commit needs no hash. A name that is not UTF-8 restores
+  under its own bytes.
+- The git runner refuses a `.gitignore` of the tree that is not a regular
+  file (`invalid_tree`) before `ls-files --others`, `status` and `add`.
+  git opens these files without `O_NONBLOCK`, so a FIFO would stall each
+  call until the time limit. The option guard also finds a refused short
+  option in a bundle (`-pO<file>`).
 - **Written content** (TASK-66.2 review N2). Before the sync writes a
   protected file, it records the SHA-256 of the bytes in
   `hagent-written.json` in the git directory. A tree file with that content
@@ -1273,7 +1285,7 @@ holds the runner. The app binds it to the wake service at start.
 | `search` | hagent | Hybrid search over the tree, the invocation records and the turns (section 14). |
 | `logs.invocations`, `logs.read` | hagent | List invocations with filters; read one in full with its tool calls and its output. |
 | `logs.errors` | hagent | List the error fingerprints with counts. |
-| `python.run` | hagent | Run a short Python snippet with the client library in a new sandbox process. Shadow behaviour by default; `live: true` makes writes real, under the normal checks. |
+| `python.run` | hagent | Run a short Python snippet with the client library in a new sandbox process. By default it changes no data (each write is recorded); `live: true` makes writes real, under the normal checks. |
 | hagent tools | the core | The tools of the core that `agent.toml` does not hide. |
 | `load_capability` | harness `Skills` | Load a private or shared skill. |
 
@@ -1352,9 +1364,13 @@ sandbox refuses.
   fix-attempt rows. Each query has the agent ID of the turn, so the ID of
   an invocation of another agent is `not_found`, as a missing ID is.
 - The output of each tool that holds text of the agent code (diffs, files,
-  commit messages, logs, results, tracebacks) is in a `<hagent_data>`
-  frame. Each result stays under 7000 characters, below the band of
-  `ToolOutputLimits`.
+  file names, commit messages, logs, results, tracebacks) is in a
+  `<hagent_data>` frame. This includes the outputs of `git.commit` and
+  `git.restore`. Each result stays under 7000 characters, below the band
+  of `ToolOutputLimits`. An error of these tools has a fixed sentence of
+  the app and then its details in a `<hagent_data>` frame: the details can
+  name files of the tree (`refused_files`), hold git stderr or hold a
+  traceback.
 - `code.reload` makes the reload point `code_reload`.
 - A **one-off worker** (`app/src/hagent_app/code/oneoff.py`) runs
   `code.test_invoke` and `python.run`. It is a worker that runs one
@@ -1372,11 +1388,41 @@ sandbox refuses.
   a recorded invocation of the agent by its ID. The invocation keeps its
   kind and has the mode `test`. Each write is a dry run, and LLM calls do
   not run. The result has the checked result, the would-be writes, the
-  calls, the output and the time. No output is set.
+  calls, the output and the time. No output is set. The model gives no
+  result schema. A synthetic call is checked against the result type of
+  the definition, as a live call is. A recorded call is checked against
+  the schema of its stored request.
+- Each JSON schema that the app applies goes through the **safe
+  validator** (`app/src/hagent_app/json_schema.py`): the results of code
+  (`contract.check_result`), of the pipeline (`pipeline/models.py`) and of
+  turns (`turns/runner.py`). The safe validator is a draft 2020-12
+  validator with these limits:
+  - a `referencing.Registry` with no retrieval, and each `$ref` and
+    `$dynamicRef` must be a local `#` pointer. So a schema cannot make the
+    app send a request;
+  - `pattern`, `patternProperties` and `additionalProperties` match with
+    the Rust `regex` engine of `pydantic_core`. This engine does not
+    backtrack, so a match takes linear time. A pattern with look-around or
+    a back-reference is refused. A schema with both
+    `unevaluatedProperties` and `patternProperties` is refused, because
+    jsonschema matches the patterns of that pair with `re`. Only the root
+    can name `$schema`, because a subschema with `$schema` changes the
+    validator class. No format checker runs;
+  - at most 64000 characters and 32 levels;
+  - `check_schema` first. Each failure, also a local reference that does
+    not resolve or a loop of references, is a clear refusal
+    (`invalid_schema`), not an internal error.
+  The code runtime and the one-off worker run the result check in a
+  thread with a time limit of 10 s (`check_result_async`), so a large
+  check cannot block the event loop.
 - `python.run` runs the snippet in the entry function of a module of the
-  run tree. By default the calls are shadow calls: reads and LLM calls
-  run, and the executor records each other write and does not carry it
-  out. With `live`, the writes are real, under the normal checks. A call
+  run tree. By default it changes no data. The calls are shadow calls with
+  `record_own` (`ToolContext.record_own`): reads and LLM calls run, and
+  the executor records each write and does not carry it out. This includes
+  a write to the agent's own private store, which a shadow agent makes for
+  real (section 16). State files are in the copy of the tree, which goes
+  away after the run. With `live`, the writes are real, under the normal
+  checks. A call
   that needs approval fails with `approval_required`, as each call from
   code. A shadow agent stays in shadow mode: the context of the turn says
   `shadow`, and the current mode is read before each call.

@@ -82,6 +82,9 @@ class CodeCalls:
     dry_run: bool = False
     shadow: bool = False
     shadow_now: Callable[[], Awaitable[bool]] | None = None
+    # Record the writes to the agent's own private stores too
+    # (``ToolContext.record_own``). It applies to shadow calls only.
+    record_own: bool = False
     tool_calls: int = 0
     model_calls: int = 0
     # The limits that have their audit row in this invocation.
@@ -98,7 +101,8 @@ class CodeCalls:
             dry_run=self.dry_run,
             source=self.source,
             origin=CODE_ORIGIN,
-            force_shadow=self.shadow,
+            force_shadow=self.shadow or self.record_own,
+            record_own=self.record_own,
         )
 
     async def __call__(self, frame: CallFrame) -> dict[str, Any]:

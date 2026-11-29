@@ -74,7 +74,10 @@ class ToolContext:
     makes without the flag (fail closed). ``force_shadow`` makes a shadow
     context for an agent whose snapshot says ``live``: the code runtime sets
     it when the current definition says ``shadow`` (a switch during an
-    invocation).
+    invocation). ``record_own`` makes a shadow call record a write to the
+    agent's own private store too, instead of running it: the default
+    ``python.run`` of the conversation (design-code-first 11.4) changes no
+    data.
     """
 
     agent: Agent
@@ -83,6 +86,7 @@ class ToolContext:
     source: str | None = None
     origin: str | None = None
     force_shadow: bool = False
+    record_own: bool = False
 
     @property
     def definition(self) -> AgentDefinition:

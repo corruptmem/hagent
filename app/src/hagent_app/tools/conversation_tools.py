@@ -24,8 +24,9 @@ approval check, the audit log and the shadow step (``ToolExecutor``):
   - ``code.test_invoke`` has the mode ``test``: each write of the code is a
     dry run (``CodeCalls`` with ``dry_run``), and LLM calls do not run. The
     result lists the would-be writes. No output is set.
-  - ``python.run`` has shadow behaviour by default: reads and LLM calls run,
-    and the executor records each other write and does not carry it out.
+  - ``python.run`` changes no data by default: reads and LLM calls run,
+    and the executor records each write and does not carry it out, also a
+    write to the agent's own private store (``ToolContext.record_own``).
     With ``live``, the writes are real, under the normal checks. A shadow
     agent stays in shadow mode: the context of the turn says ``shadow``, and
     the current mode is read before each call (fail closed). A call that
@@ -36,8 +37,11 @@ approval check, the audit log and the shadow step (``ToolExecutor``):
   and worker, or they run code whose calls get the shadow step themselves.
   So each one runs in shadow mode (``shadow_action`` ``run``).
 - **Text of the agent.** The output of each tool that holds text of the
-  agent code (diffs, files, commit messages, logs, results, tracebacks) is
-  in a ``hagent_data`` frame.
+  agent code (diffs, files, file names, commit messages, logs, results,
+  tracebacks) is in a ``hagent_data`` frame. The details of an error are in
+  a frame too (``framed_error``).
+- **Schemas.** The model gives no result schema to ``code.test_invoke``.
+  Each schema check uses the safe validator (``json_schema.py``).
 
 Only code agents have these tools (``available``). They are not in
 ``ALL_TOOLS`` and not in ``CODE_TOOL_NAMES``: a pipeline agent never sees
@@ -99,6 +103,8 @@ MAX_RESULT_CHARS = 7_000
 MAX_SNIPPET_CHARS = 20_000
 MAX_ROWS = 50
 MAX_TEXT = 300
+# The most characters of the details of a failure.
+MAX_ERROR_CHARS = 2_000
 # The reload reason of a commit and of ``code.reload`` (``waker.TURN_RELOADS``).
 COMMIT_RELOAD = "commit"
 CODE_RELOAD = "code_reload"
@@ -196,6 +202,17 @@ def framed(source: str, data: dict[str, Any]) -> str:
     return text
 
 
+def framed_error(source: str, code: str, text: str) -> StoreError:
+    """The ``StoreError`` of a failure whose text can hold names or text of
+    the agent code (file names, git output, tracebacks). The text is in a
+    ``hagent_data`` frame after a fixed sentence of the app, so that a file
+    name cannot speak as the app (design-code-first 11.4)."""
+    body = wrap(DATA, text[:MAX_ERROR_CHARS], source=source)
+    return StoreError(
+        code, f"the call failed ({code}). The details are data of the tree: {body}"
+    )
+
+
 def _cut(value: Any, limit: int = MAX_TEXT) -> Any:
     if isinstance(value, str) and len(value) > limit:
         return value[:limit] + " [cut]"
@@ -233,11 +250,15 @@ class _TurnTool(Tool):
         try:
             data = await self.act(ctx, services, prepared.payload)
         except AgentGitError as err:
-            raise StoreError(err.code, str(err)) from err
+            raise framed_error(self.name, err.code, str(err)) from err
         except GitError as err:
-            raise StoreError(err.code, str(err)[:2000]) from err
+            raise framed_error(self.name, err.code, str(err)) from err
         except OneOffError as err:
-            raise StoreError(err.code, err.message) from err
+            raise framed_error(self.name, err.code, err.message) from err
+        except OSError as err:
+            # The text of an OSError names the file, and the agent code
+            # chooses the file names.
+            raise framed_error(self.name, "os_error", str(err)) from err
         if self.frame_output:
             return framed(self.name, data)
         return fit(data)
@@ -427,7 +448,6 @@ class GitCommit(_TurnTool):
     args_model = GitCommitArgs
     writes = True
     audited = True
-    frame_output = False
 
     def check(self, args: GitCommitArgs) -> Any:
         return (args.message, _paths(args.paths))
@@ -461,6 +481,10 @@ class GitCommit(_TurnTool):
 class GitRestoreArgs(Args):
     ref: str = Field(max_length=100)
     paths: list[str] = Field(min_length=1, max_length=agent_git.MAX_PATHS)
+    # The current hash of each existing state file that the restore writes.
+    expected_hashes: dict[str, str] = Field(
+        default_factory=dict, max_length=agent_git.MAX_PATHS
+    )
 
 
 class GitRestore(_TurnTool):
@@ -469,12 +493,13 @@ class GitRestore(_TurnTool):
     description = (
         "Write files or folders (paths) from a commit into the working tree. "
         "Files below a folder that the commit does not have stay. Protected "
-        "paths cannot be restored."
+        "paths cannot be restored. An existing file below state/ needs its "
+        "current hash (from tree.read_file) in expected_hashes, because the "
+        "code can change it at any time."
     )
     args_model = GitRestoreArgs
     writes = True
     audited = True
-    frame_output = False
 
     def check(self, args: GitRestoreArgs) -> Any:
         _ref(args.ref)
@@ -490,12 +515,14 @@ class GitRestore(_TurnTool):
                     f"{path} is a protected file of the operator. Write a change "
                     "request in requests/ to ask for a change.",
                 )
-        return (args.ref, paths)
+        names = list(args.expected_hashes)
+        hashes = dict(zip(_paths(names), args.expected_hashes.values(), strict=True))
+        return (args.ref, paths, hashes)
 
     async def act(
         self, ctx: ToolContext, services: TurnServices, payload: Any
     ) -> dict[str, Any]:
-        ref, paths = payload
+        ref, paths, hashes = payload
         from hagent_app.code.repo_workspace import room_error  # noqa: PLC0415 - cycle
 
         tree = services.repos.paths(services.agent_id).tree
@@ -513,6 +540,7 @@ class GitRestore(_TurnTool):
             paths=paths,
             owner=await services.owner(),
             room=room,
+            expected_hashes=hashes,
         )
 
 
@@ -784,13 +812,14 @@ class MemoryShadow:
         return None
 
 
-def _calls(
+def _calls(  # noqa: PLR0913 - one argument for each part of the call mode
     services: TurnServices,
     agent: Agent,
     invocation_id: str,
     *,
     dry_run: bool,
     shadow: bool,
+    record_own: bool = False,
 ) -> CallCapture:
     from hagent_app.code.calls import CodeCalls  # noqa: PLC0415 - cycle
 
@@ -803,6 +832,7 @@ def _calls(
         dry_run=dry_run,
         shadow=shadow,
         shadow_now=services.shadow_now,
+        record_own=record_own,
     )
     return CallCapture(calls)
 
@@ -823,7 +853,6 @@ class TestInvokeArgs(Args):
     text: str | None = Field(default=None, max_length=20_000)
     data: dict[str, Any] = Field(default_factory=dict)
     caller: dict[str, Any] = Field(default_factory=dict)
-    result_schema: dict[str, Any] | None = None
 
 
 class CodeTestInvoke(_TurnTool):
@@ -833,8 +862,10 @@ class CodeTestInvoke(_TurnTool):
     group = CODE_GROUP
     description = (
         "Run the entry function of the working tree once, in test mode, on a "
-        "synthetic invocation (kind, text, data) or on a recorded invocation "
-        "of the agent (invocation_id). It runs in a new sandbox process on a "
+        "synthetic invocation (kind, text, data, caller) or on a recorded "
+        "invocation of the agent (invocation_id). A call result is checked "
+        "against the result type of the definition, or against the schema of "
+        "the recorded request. It runs in a new sandbox process on a "
         "copy of the tree. Each write is a dry run, and LLM calls do not "
         "run. Returns the result, the would-be writes, the calls, the output "
         "and the time."
@@ -860,12 +891,12 @@ class CodeTestInvoke(_TurnTool):
 
         agent = ctx.agent
         kind: Any = args.kind
-        text, data, caller, schema = (
-            args.text,
-            args.data,
-            args.caller,
-            args.result_schema,
-        )
+        # The model gives no result schema: a synthetic call checks against
+        # the result type of the definition, as a live call does, and a
+        # recorded call against the schema of its request. Each schema goes
+        # through the safe validator (``json_schema.py``).
+        text, data, caller = args.text, args.data, args.caller
+        schema: dict[str, Any] | None = None
         if args.invocation_id is not None:
             ident = args.invocation_id
 
@@ -934,10 +965,12 @@ class PythonRun(_TurnTool):
     description = (
         "Run a short Python snippet with the client library hagent (for "
         "example a tool that agent.toml hides from you) in a new sandbox "
-        "process on a copy of the tree. By default it has shadow behaviour: "
-        "reads and LLM calls run, other writes are only recorded. live true "
-        "makes the writes real, under the normal checks; a call that needs "
-        "approval fails. print() goes to stdout."
+        "process on a copy of the tree. By default it changes no data: reads "
+        "and LLM calls run, and each write (also to your own private store) "
+        "is only recorded. State files are in the copy, which goes away. live "
+        "true makes the writes real, under the normal checks (a shadow agent "
+        "stays in shadow mode); a call that needs approval fails. print() "
+        "goes to stdout."
     )
     args_model = PythonRunArgs
     writes = True
@@ -975,7 +1008,17 @@ class PythonRun(_TurnTool):
             caller={"source": "python.run"},
             result_schema=None,
         )
-        capture = _calls(services, agent, run_id, dry_run=False, shadow=shadow)
+        # The default run changes no data: a write to the agent's own private
+        # store is recorded too. State files are in the copy of the tree,
+        # which goes away after the run.
+        capture = _calls(
+            services,
+            agent,
+            run_id,
+            dry_run=False,
+            shadow=shadow,
+            record_own=not args.live,
+        )
         outcome = await _runner(services).run(
             agent,
             turn_id=services.turn_id,

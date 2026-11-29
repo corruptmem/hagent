@@ -39,6 +39,7 @@ import logging
 import os
 import secrets
 import shutil
+import stat
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -88,6 +89,11 @@ REFUSED_OPTIONS = (
 )
 # Short options that read a file (``-O<file>``).
 REFUSED_SHORT = ("-O",)
+# The subcommands that read the .gitignore files of the working tree
+# (``ls-files`` only with ``--others``).
+IGNORE_READERS = frozenset({"ls-files", "status", "add"})
+# The short options whose next argument is a value (a commit message).
+VALUE_SHORT = frozenset({"-m"})
 # The subcommands that make, change or switch a branch. The runner names
 # them in its refusal.
 BRANCH_COMMANDS = frozenset(
@@ -185,12 +191,21 @@ def refused_option(args: Sequence[str]) -> str | None:
     """The first refused option of ``args`` before ``--``, or ``None``.
 
     An option matches with its value too (``--output=x``) and as a prefix
-    that git accepts (``--out``). The pathspecs after ``--`` are not
+    that git accepts (``--out``). A short option also matches in a bundle
+    (``-pO<file>``): git parse-options reads each letter of it. The value of
+    ``-m`` is a message, not an option. The pathspecs after ``--`` are not
     options.
     """
+    skip = False
     for arg in args:
+        if skip:
+            skip = False
+            continue
         if arg == "--":
             return None
+        if arg in VALUE_SHORT:
+            skip = True
+            continue
         if arg.startswith("--"):
             name = arg.split("=", 1)[0]
             if len(name) > 2 and any(  # noqa: PLR2004 - more than the dashes
@@ -198,8 +213,43 @@ def refused_option(args: Sequence[str]) -> str | None:
                 for option in REFUSED_OPTIONS
             ):
                 return arg
-        elif any(arg.startswith(short) for short in REFUSED_SHORT):
+        elif arg.startswith("-") and any(
+            short[1:] in arg[1:] for short in REFUSED_SHORT
+        ):
             return arg
+    return None
+
+
+def odd_ignore_file(tree: Path) -> str | None:
+    """The first ``.gitignore`` of ``tree`` that is not a regular file, or
+    ``None``.
+
+    Git opens each ``.gitignore`` of the tree without ``O_NONBLOCK``, so a
+    FIFO with that name stalls each listing until the time limit. The walk
+    uses ``lstat`` and follows no symlink. The top ``.git`` is skipped, as
+    git skips it.
+    """
+    stack: list[tuple[Path, str]] = [(tree, "")]
+    while stack:
+        folder, prefix = stack.pop()
+        try:
+            entries = list(os.scandir(folder))
+        except OSError:
+            continue
+        for entry in entries:
+            if not prefix and entry.name == ".git":
+                continue
+            name = f"{prefix}{entry.name}"
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if entry.name == ".gitignore" and not stat.S_ISREG(info.st_mode):
+                return name.encode("utf-8", "surrogateescape").decode(
+                    "utf-8", "replace"
+                )
+            if stat.S_ISDIR(info.st_mode):
+                stack.append((Path(entry.path), f"{name}/"))
     return None
 
 
@@ -325,6 +375,14 @@ class Git:
                 raise GitError(msg, "git_refused")
         else:
             self.check_command(args)
+        if args[0] in IGNORE_READERS and (args[0] != "ls-files" or "--others" in args):
+            bad = await asyncio.to_thread(odd_ignore_file, self.tree)
+            if bad is not None:
+                msg = (
+                    f"the working tree has a .gitignore that is not a regular "
+                    f"file ({bad[:200]!r}); remove it first"
+                )
+                raise GitError(msg, "invalid_tree")
         if not self.available():
             msg = "the git command is not installed"
             raise GitError(msg, "git_missing")
