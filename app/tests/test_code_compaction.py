@@ -115,9 +115,7 @@ async def _long_turns(
     Return the agent and the compaction target."""
     monkeypatch.setattr(function_model, "_estimate_usage", _usage)
     rig.runner.parts.extras.append(_files)
-    agent = await rig.agent(
-        tools__ha=CONTROL_KITCHEN, budget__max_tool_calls=500, capabilities={}
-    )
+    agent = await rig.agent(tools__ha=CONTROL_KITCHEN, capabilities={})
     assert all(agent.definition.capabilities.model_dump().values())
     # A large AGENTS.md (30,000 characters) and a large prompt.
     rig.write(agent, "AGENTS.md", "# Agent\n\n" + "a rule of the agent " * 1500)

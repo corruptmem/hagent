@@ -735,7 +735,7 @@ async def test_the_gate_returns_a_refusal_as_text() -> None:
 
 
 def test_the_output_limits_stay_under_the_tool_output_band() -> None:
-    from hagent_app.code.conversation import TOOL_RESULT_CHARS  # noqa: PLC0415
+    from hagent_app.code.capabilities import TOOL_RESULT_CHARS  # noqa: PLC0415
 
     assert MAX_READ_CHARS < TOOL_RESULT_CHARS
     assert MAX_OUTPUT_CHARS < TOOL_RESULT_CHARS

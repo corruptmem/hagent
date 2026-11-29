@@ -11,10 +11,13 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from hagent_app.code.capabilities import BACKGROUND_TOOLS, DEFERRED_PREFIXES
+from hagent_app.code.conversation import model_tool_name
 from hagent_app.code.memory_store import MEMORY_FOLDER, TreeMemoryStore
 from hagent_app.code.repo_tools import Gate
 from hagent_app.code.repo_workspace import RepoFiles
 from hagent_app.tools.base import ToolContext
+from hagent_app.tools.conversation_tools import TURN_TOOLS
 from hagent_app.tools.tree_tools import TREE_TOOLS
 from helpers.code import PLAIN_CAPABILITIES
 from pydantic_ai_harness.memory import MemoryConflictError
@@ -114,3 +117,23 @@ async def test_a_turn_with_the_file_tools_and_every_capability_runs(
     _messages, info = rig.script.requests[0]
     names = {t.name for t in info.function_tools}
     assert {"write_memory", "smart_search", "run_command", "run_code"} <= names
+
+
+async def test_the_background_and_deferred_names_are_real_tools(
+    files_rig: Rig,
+) -> None:
+    """Each name in ``BACKGROUND_TOOLS`` and each prefix in
+    ``DEFERRED_PREFIXES`` names a tool of a code turn, so a rename does not
+    turn the capability off without notice."""
+    rig = files_rig
+    agent = await rig.agent(capabilities={})
+    await rig.turn(agent)
+    _messages, info = rig.script.requests[0]
+    offered = {t.name for t in info.function_tools}
+    turn_tools = {model_tool_name(t.name) for t in TURN_TOOLS}
+    for name in BACKGROUND_TOOLS:
+        assert name in offered | turn_tools, name
+    for prefix in DEFERRED_PREFIXES:
+        assert any(n.startswith(prefix) for n in turn_tools), prefix
+        # The tool search hides them until the model searches.
+        assert not any(n.startswith(prefix) for n in offered), prefix

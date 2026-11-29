@@ -25,6 +25,15 @@
   Before, the arguments of old file writes stayed in the history, and a
   turn could reach the token limit of the turn.
 - Provider compaction goes through the meter.
+- Code agents: the new definition field `turns.max_tool_calls` (default
+  400) limits the tool calls of a conversation turn. The tool calls of the
+  capabilities count too. `budget.max_tool_calls` (default 20) now applies
+  only to pipeline turns.
+- Code agents: with no reasoning effort set, the `thinking` capability
+  sends `medium`, and the meter records `medium`.
+- Code agents: a turn no longer offers `read_tool_result` and
+  `grep_tool_result`. They read only spilled results, and a turn spills
+  none.
 
 - Code agents: the repository holds the full brain of the agent. The
   conversation history moves from the app database into `.hagent/history/`

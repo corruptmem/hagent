@@ -356,6 +356,7 @@ export interface TurnLimits {
   commit_reminder_hours: number;
   max_tokens: number;
   max_minutes: number;
+  max_tool_calls: number;
 }
 
 /** The capabilities of the conversation turns of a code agent. */

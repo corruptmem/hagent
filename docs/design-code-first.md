@@ -1327,8 +1327,8 @@ holds the runner. The app binds it to the wake service at start.
   attempts, and the same code then fails them.
 - The limits of a turn are `turns.max_tokens` (default 2,000,000 tokens
   over all requests of the turn, also cached input), `turns.max_minutes`
-  (default 30 minutes of wall time), `budget.max_tool_calls` and the
-  daily budget. `budget.max_tokens` does not apply to turns. The context
+  (default 30 minutes of wall time), `turns.max_tool_calls` (default 400
+  tool calls, section 19.1) and the daily budget. `budget.max_tokens` does not apply to turns. The context
   compacts from a tenth of `turns.max_tokens` on, at most 60,000 tokens,
   so a turn can make about 10 requests at the full context size.
 - The update part of the prompt shows the newest 50 events, with at most
@@ -1490,7 +1490,7 @@ holds the runner. The app binds it to the wake service at start.
   edit, new folder, removal and command has an audit row with the path,
   the size and the SHA-256 of new text, not the text itself. A denied
   call also has this form of row (`Tool.audit_request`). A read has no
-  audit row. Each call counts toward `budget.max_tool_calls` of the turn.
+  audit row. Each call counts toward `turns.max_tool_calls` of the turn.
 - In shadow mode, each of these tools runs for real: the tree is the own
   repository of the agent (section 16), and a command has no channel.
 - Only code agents have these tools. They are not in the tool set of the
@@ -2040,7 +2040,7 @@ turn from the flags. A pipeline agent ignores the table.
 
 | Capability | On by default | Opt-out key | Notes |
 |---|---|---|---|
-| Pydantic AI `Thinking` | yes | `capabilities.thinking` | Sends the `reasoning_effort` of the chat model. It replaces the reasoning settings of the model factory for the chat model of a turn. The meter still records the effort and whether the request carries it. With no effort set, the capability asks for the provider default, and the meter records no effort (before TASK-66.19 nothing was sent). |
+| Pydantic AI `Thinking` | yes | `capabilities.thinking` | Sends the `reasoning_effort` of the chat model. It replaces the reasoning settings of the model factory for the chat model of a turn. The meter still records the effort and whether the request carries it. With no effort set, the capability sends `medium`, and the meter records `medium`. This is the same request as `Thinking(True)`: Pydantic AI sends `True` as `medium` to OpenAI and to OpenRouter. On a hybrid model at OpenRouter it turns reasoning on, so it is not the provider default. Before TASK-66.19 nothing was sent. A pipeline agent still sends nothing for no effort. |
 | harness `AnnounceWorkingDirectory` | yes | `capabilities.announce_working_directory` | Names `/repo` in the instructions. `FileSystem` and `Shell` add the same line; the lines merge. |
 | harness `ReportStaleFiles` | yes | `capabilities.report_stale_files` | Before each request, names the files that changed since the model read or wrote them, for example a `state/` file of the code. |
 | harness `CurrentTime` | yes | `capabilities.current_time` | The date and hour in the time zone of HA. A change of the hour is appended to the history, so the prompt cache stays valid. |
@@ -2077,6 +2077,18 @@ Rules:
   model factory, so the meter counts it against the daily budget of the
   agent. Each one has its own purpose (`code_<capability>`). The calls of
   the helper agent also count toward `turns.max_tokens`.
+- **Tool calls.** Pydantic AI counts each call of a function tool, and the
+  tools of the capabilities are function tools: the plan tools, the memory
+  tools, the tool search, the advisor, `run_code`, `delegate_task`,
+  `run_workflow` and the background wait tools. Each tool call of a helper
+  agent counts too. So a code turn has its own limit,
+  `turns.max_tool_calls` (default 400). `budget.max_tool_calls` (default
+  20) stays the limit of a pipeline turn. `turns.max_tokens` and
+  `turns.max_minutes` are the main limits of a code turn.
+- **Result tools.** `ToolOutputLimits` has one `Truncate` band, so it
+  spills no result. Its tools `read_tool_result` and `grep_tool_result`
+  read only spills, so a filter (`PrepareTools`) hides them. The helper
+  agent has the same limit on its tool results.
 - **IPython code mode is not used.** The task named `IPythonCodeMode` as the
   replacement of `python.run`. `IPythonCodeMode` is not a sandbox: the
   model code would run in a kernel as the app process, with administrator
@@ -2085,7 +2097,9 @@ Rules:
   Unix sockets, and the seccomp filter refuses them. So the code mode is
   the harness `CodeMode` (Monty). `python.run` stays, because Monty does
   not run the environment of the agent and the client library. The
-  operator decides if this changes.
+  review of TASK-66.19 confirmed this: the harness 0.77 has no sandboxed
+  code mode with full CPython. So `IPythonCodeMode` is rejected for
+  safety, and `python.run` stays.
 
 hagent keeps its own code for the parts that the harness does not cover,
 or that must stay under the app's control: the scope check, the budget

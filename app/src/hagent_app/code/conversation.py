@@ -76,7 +76,7 @@ merged wake reasons. The runner runs one Pydantic AI agent run:
   executor. Their scope is the agent itself (its conversation and its tree).
 - **Limits.** The model calls go through the meter of the app, so the daily
   budget of the agent applies. The guard of the turn covers the model tools
-  (``llm.ask``, ``llm.decide``). ``budget.max_tool_calls``,
+  (``llm.ask``, ``llm.decide``). ``turns.max_tool_calls``,
   ``turns.max_tokens`` and ``turns.max_minutes`` limit the run. The context
   compacts from a tenth of ``turns.max_tokens`` on (``compaction_target``).
 - **End.** A turn that ended ok, or that made a tool call, ends with a
@@ -147,18 +147,20 @@ from pydantic_ai_harness.step_persistence import (
     continue_run,
 )
 from pydantic_ai_harness.system_reminders import Reminder, SystemReminders
-from pydantic_ai_harness.tool_output_limits import Band, ToolOutputLimits, Truncate
 from pydantic_ai_harness.warn_on_cache_busts import WarnOnCacheBusts
 
 from hagent_app.agents.service import AgentReader
 from hagent_app.code import wake_store
 from hagent_app.code.capabilities import (
     PURPOSE_COMPACTION,
+    TOOL_RESULT_CHARS,
     CapabilityParts,
     CompactionPurposeModel,
     PurposeModel,
     native_compaction,
+    output_limits,
     supports_native_compaction,
+    thinking_effort,
     turn_capabilities,
 )
 from hagent_app.code.declarations import APPLIED, APPLY_FAILED, get_last_valid
@@ -232,8 +234,6 @@ MAX_DIRTY_FILES = 50
 MAX_REPLY_BYTES = 64 * 1024
 # The most characters of one data block of the prompt.
 MAX_BLOCK_CHARS = 12_000
-# The size from which ToolOutputLimits truncates a tool result.
-TOOL_RESULT_CHARS = 8_000
 # The context size from which TieredCompaction compacts: at most this, and
 # at most a tenth of the token limit of a turn (``compaction_target``).
 COMPACTION_TARGET_TOKENS = 60_000
@@ -977,7 +977,7 @@ class ConversationRunner:
                     conversation_id=conversation_id(agent.id),
                     usage_limits=UsageLimits(
                         request_limit=None,
-                        tool_calls_limit=definition.budget.max_tool_calls,
+                        tool_calls_limit=definition.turns.max_tool_calls,
                         total_tokens_limit=definition.turns.max_tokens,
                     ),
                 )
@@ -1187,14 +1187,7 @@ class ConversationRunner:
             ),
             skills,
             *self._compaction(model, summary, target, native=native),
-            ToolOutputLimits(
-                bands=[
-                    Band(
-                        over=TOOL_RESULT_CHARS,
-                        action=Truncate(max_chars=TOOL_RESULT_CHARS),
-                    )
-                ]
-            ),
+            *output_limits(TOOL_RESULT_CHARS),
             Caching(),
             WarnOnCacheBusts(),
             DetectLoops(),
@@ -1224,7 +1217,9 @@ class ConversationRunner:
             turn_capabilities(
                 CapabilityParts(
                     flags=flags,
-                    effort=definition.models.chat.reasoning_effort,
+                    effort=thinking_effort(
+                        flags, definition.models.chat.reasoning_effort
+                    ),
                     side_model=side_model,
                     time_zone=self._time_zone(),
                     tools=[*core_tools, *turn_tools],
@@ -1310,18 +1305,20 @@ class ConversationRunner:
     def _chat_model(self, agent: Agent) -> Model:
         """The chat model of a turn. With the ``thinking`` capability, the
         capability sends the reasoning effort, not the model settings of
-        the factory. The meter still records the effort and whether the
-        requests carry it."""
+        the factory. With no effort in the definition, the capability sends
+        ``DEFAULT_EFFORT`` (``thinking_effort``). The meter records the
+        effort that the requests carry, and whether they carry it."""
         definition = agent.definition
         ref = definition.models.chat
         lifetime = definition.models.cache_lifetime
-        if not definition.capabilities.thinking or ref.reasoning_effort is None:
+        if not definition.capabilities.thinking:
             return self.parts.model_for(ref, agent.id, cache_lifetime=lifetime)
+        effort = thinking_effort(definition.capabilities, ref.reasoning_effort)
         plain = ref.model_copy(update={"reasoning_effort": None})
         model = self.parts.model_for(plain, agent.id, cache_lifetime=lifetime)
         metered = _metered(model)
         if metered is not None:
-            metered.reasoning_effort = ref.reasoning_effort
+            metered.reasoning_effort = effort
             metered.reasoning_effort_sent = effort_applies(metered.wrapped)
         return model
 

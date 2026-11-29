@@ -48,6 +48,7 @@ from pydantic_ai.capabilities import (
     FileUnderstanding,
     HandleDeferredToolCalls,
     NativeCompaction,
+    PrepareTools,
     Thinking,
     ToolSearch,
     UseThreadExecutor,
@@ -73,6 +74,14 @@ from pydantic_ai_harness.report_stale_files import ReportStaleFiles
 from pydantic_ai_harness.report_tool_errors import ReportToolErrors
 from pydantic_ai_harness.smart_search import SmartSearch
 from pydantic_ai_harness.sub_agents import SubAgent, SubAgents
+from pydantic_ai_harness.tool_output_limits import (
+    GREP_TOOL_NAME,
+    READ_TOOL_NAME,
+    Band,
+    Passthrough,
+    ToolOutputLimits,
+    Truncate,
+)
 from pydantic_ai_harness.trajectory_judge import TrajectoryJudge
 
 from hagent_app.providers.meter import current_purpose
@@ -87,11 +96,17 @@ if TYPE_CHECKING:
         StreamedResponse,
     )
     from pydantic_ai.settings import ModelSettings
-    from pydantic_ai.tools import DeferredToolRequests
+    from pydantic_ai.tools import DeferredToolRequests, ToolDefinition
     from pydantic_ai_harness.memory import MemoryStore
 
     from hagent_app.agents.definition import Capabilities
 
+# The effort of the ``thinking`` capability when the chat model names none.
+# Pydantic AI sends ``Thinking(True)`` as ``medium`` to OpenAI and to
+# OpenRouter, so this is the same request, and the meter records it.
+DEFAULT_EFFORT = "medium"
+# The size from which ToolOutputLimits truncates a tool result.
+TOOL_RESULT_CHARS = 8_000
 # The meter purposes of the model calls of the capabilities.
 PURPOSE_ADVISOR = "code_advisor"
 PURPOSE_SUB_AGENT = "code_sub_agent"
@@ -284,12 +299,46 @@ def _deferred(_ctx: RunContext[None], tool_def: Any) -> bool:
     return str(tool_def.name).startswith(DEFERRED_PREFIXES)
 
 
+def thinking_effort(flags: Capabilities, effort: str | None) -> str | None:
+    """The reasoning effort that the requests of a turn carry: the effort of
+    the chat model, or ``DEFAULT_EFFORT`` when the ``thinking`` capability
+    is on and the chat model names none. ``None``: nothing is sent."""
+    if not flags.thinking:
+        return effort
+    return effort or DEFAULT_EFFORT
+
+
+_RESULT_TOOLS = frozenset({READ_TOOL_NAME, GREP_TOOL_NAME})
+
+
+def _without_result_tools(
+    _ctx: RunContext[None], tool_defs: list[ToolDefinition]
+) -> list[ToolDefinition]:
+    return [t for t in tool_defs if t.name not in _RESULT_TOOLS]
+
+
+def output_limits(
+    max_chars: int = TOOL_RESULT_CHARS,
+) -> list[AbstractCapability[None]]:
+    """The harness ``ToolOutputLimits`` with one ``Truncate`` band, and a
+    filter that hides its tools ``read_tool_result`` and
+    ``grep_tool_result``. These tools read only spilled results, and a band
+    that truncates spills none. So they could never return a result, and
+    each request would send them for nothing."""
+    bands = [Band(over=max_chars, action=Truncate(max_chars=max_chars))]
+    out: list[AbstractCapability[None]] = [ToolOutputLimits(bands=bands)]
+    if all(isinstance(b.action, (Truncate, Passthrough)) for b in bands):
+        out.append(PrepareTools(_without_result_tools))
+    return out
+
+
 @dataclass(frozen=True, slots=True)
 class CapabilityParts:
     """What ``turn_capabilities`` needs from the turn.
 
     - ``flags``: the capability flags of the definition.
-    - ``effort``: the reasoning effort of the chat model, or ``None``.
+    - ``effort``: the reasoning effort that the requests carry
+      (``thinking_effort``), or ``None``.
     - ``side_model``: the summary model with a meter purpose.
     - ``time_zone``: the time zone of HA.
     - ``tools``: the tools of the helper agent: the tool functions of the
@@ -311,7 +360,8 @@ class CapabilityParts:
 
 def helper_agent(parts: CapabilityParts) -> ModelAgent[None, str]:
     """The helper agent of the sub-agents and of the dynamic workflow: the
-    summary model, the tools of the turn, no persistence."""
+    summary model, the tools of the turn, no persistence. Its tool results
+    have the same size limit as the results of the turn."""
     return ModelAgent(
         parts.side_model(PURPOSE_SUB_AGENT),
         name="helper",
@@ -322,6 +372,7 @@ def helper_agent(parts: CapabilityParts) -> ModelAgent[None, str]:
         instructions=HELPER_INSTRUCTIONS,
         tools=list(parts.tools),
         output_type=str,
+        capabilities=output_limits(),
     )
 
 
@@ -338,7 +389,8 @@ def _prompt_capabilities(  # noqa: PLR0912 - one branch for each flag
     flags = parts.flags
     out: list[AbstractCapability[None]] = []
     if flags.thinking:
-        out.append(Thinking(effort=parts.effort or True))  # type: ignore[arg-type]
+        effort = thinking_effort(flags, parts.effort)
+        out.append(Thinking(effort=effort))  # type: ignore[arg-type]
     if flags.announce_working_directory:
         out.append(AnnounceWorkingDirectory())
     if flags.report_stale_files:
@@ -392,6 +444,9 @@ def _model_capabilities(parts: CapabilityParts) -> list[AbstractCapability[None]
         helper = helper_agent(parts)
         limits = UsageLimits(request_limit=HELPER_REQUESTS)
         if flags.sub_agents:
+            # Keep agent_folders unset (no definitions from files): the
+            # agent can write its tree, so it could define its own
+            # sub-agents. The models menu stays empty for the same reason.
             out.append(
                 SubAgents(
                     agents=[

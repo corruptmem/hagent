@@ -548,6 +548,11 @@ class TurnLimits(_Model):
       compacts from a tenth of it on (at most 60,000 tokens).
     - ``max_minutes``: the most wall time of one turn, also approval waits
       and provider retries.
+    - ``max_tool_calls``: the most tool calls of one turn. The tool calls of
+      the capabilities (plan, memory, tool search, advisor, code mode,
+      sub-agents and their helper agent) count too. It replaces
+      ``budget.max_tool_calls`` for turns. ``max_tokens`` and
+      ``max_minutes`` are the main limits; this one stops a runaway loop.
     """
 
     error_interval_minutes: int = Field(default=15, ge=0, le=1440)
@@ -560,6 +565,7 @@ class TurnLimits(_Model):
     commit_reminder_hours: int = Field(default=6, ge=1, le=168)
     max_tokens: int = Field(default=2_000_000, ge=10_000, le=50_000_000)
     max_minutes: int = Field(default=30, ge=1, le=240)
+    max_tool_calls: int = Field(default=400, ge=1, le=5000)
 
 
 class Capabilities(_Model):

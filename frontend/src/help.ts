@@ -158,7 +158,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "models.chat.reasoning_effort": {
     label: "Chat reasoning effort",
-    help: "How much the chat model thinks before it answers: minimal, low, medium or high. More effort gives more reasoning tokens, which cost the output price. When it is not set, the provider default applies. An OpenAI model without reasoning gets no effort. When a model does not accept a level, hagent sends the nearest level. For example, OpenRouter gets minimal as low. An unset summary model uses this effort.",
+    help: "How much the chat model thinks before it answers: minimal, low, medium or high. More effort gives more reasoning tokens, which cost the output price. When it is not set, the provider default applies. A code agent with the Thinking capability on sends medium instead. An OpenAI model without reasoning gets no effort. When a model does not accept a level, hagent sends the nearest level. For example, OpenRouter gets minimal as low. An unset summary model uses this effort.",
   },
   "models.cache_lifetime": {
     label: "Prompt cache lifetime",
@@ -349,9 +349,13 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Minutes per turn",
     help: "Code agents only. The most wall time of one conversation turn, also approval waits, 1 to 240 minutes. The default is 30.",
   },
+  "turns.max_tool_calls": {
+    label: "Tool calls per turn",
+    help: "Code agents only. The most tool calls of one conversation turn, 1 to 5000. The tool calls of the capabilities (plan, memory, tool search, advisor, code mode, helpers) count too. The tool call limit of the budget does not apply to conversation turns. The default is 400.",
+  },
   "capabilities.thinking": {
     label: "Thinking",
-    help: "Code agents only. The model reasons before it answers. The effort is the reasoning effort of the chat model. With no effort set, the provider default applies. Reasoning tokens cost as output tokens. On by default.",
+    help: "Code agents only. The model reasons before it answers. The effort is the reasoning effort of the chat model. With no effort set, the requests carry medium. Reasoning tokens cost as output tokens. On by default.",
   },
   "capabilities.announce_working_directory": {
     label: "Announce the working directory",
@@ -557,7 +561,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "budget.max_tool_calls": {
     label: "Maximum tool calls per turn",
-    help: "When a turn reaches this number of tool calls, the turn stops and returns the fallback result. 1 to 500.",
+    help: "When a turn reaches this number of tool calls, the turn stops and returns the fallback result. 1 to 500. A code agent uses the tool calls per turn of its turn limits instead.",
   },
   "budget.max_tokens": {
     label: "Maximum tokens per turn",

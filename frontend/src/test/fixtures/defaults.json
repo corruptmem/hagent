@@ -153,7 +153,8 @@
       "attention_turns_per_day": 6,
       "commit_reminder_hours": 6,
       "max_tokens": 2000000,
-      "max_minutes": 30
+      "max_minutes": 30,
+      "max_tool_calls": 400
     },
     "capabilities": {
       "thinking": true,

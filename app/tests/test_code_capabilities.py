@@ -11,6 +11,10 @@ The tests prove the acceptance criteria:
   sent.
 - AC4: the built-in replaces own code: the ``thinking`` capability sends the
   reasoning effort, and the meter still records it.
+- Review fixes: the tool calls of the capabilities fit in the default tool
+  call limit of a turn (``turns.max_tool_calls``); the meter records the
+  effort that ``Thinking`` sends when the chat model names none; the tools
+  of ``ToolOutputLimits`` that read spills are hidden.
 
 The function model of the rig serves the chat model and the summary model,
 so the helper agent of the sub-agents and of the workflow runs on it too.
@@ -26,10 +30,13 @@ import pytest
 from hagent_app.agents.definition import AgentDefinition, Capabilities
 from hagent_app.code import capabilities as caps
 from hagent_app.code.capabilities import (
+    DEFAULT_EFFORT,
     DEFERRED_REFUSAL,
     CapabilityParts,
     CompactAtTarget,
     PurposeModel,
+    output_limits,
+    thinking_effort,
     turn_capabilities,
 )
 from hagent_app.code.conversation import model_tool_name
@@ -39,7 +46,7 @@ from hagent_app.providers.reasoning import effort_applies
 from hagent_app.repos import render
 from helpers.agents import definition
 from helpers.code import PLAIN_CAPABILITIES
-from helpers.fake_providers import Reply, route
+from helpers.fake_providers import Reply, fixture, route
 from pydantic_ai import Agent
 from pydantic_ai.capabilities import (
     AbstractCapability,
@@ -56,11 +63,20 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai_harness.background_tools import BackgroundTools
+from pydantic_ai_harness.tool_output_limits import (
+    GREP_TOOL_NAME,
+    READ_TOOL_NAME,
+    Band,
+    ToolOutputLimits,
+    Truncate,
+)
 from test_code_calls import TURN_ON
+from test_code_compaction import _files
 from test_code_conversation import (
     CONTROL_KITCHEN,
     Rig,
     _call_then_done,
+    _chat,
     _text,
     _tool_returns,
     rig,
@@ -512,3 +528,165 @@ async def test_an_out_of_scope_call_from_each_path_never_reaches_ha(
     ]
     assert rows
     assert {(r.decision, r.reason_code) for r in rows} == {("denied", "out_of_scope")}
+
+
+# ------------------------------------------------------------ review fixes
+
+# A realistic step of a turn with each capability on: the plan, the
+# advisor, a helper, code mode, and the work on the files.
+STEP: tuple[tuple[str, dict[str, Any]], ...] = (
+    ("read_plan", {}),
+    ("update_task_status", {"task_id": "t1", "status": "in_progress"}),
+    ("delegate_task", {"agent_name": "helper", "task": "Check the kitchen."}),
+    ("run_code", {"code": "1 + 1"}),
+    ("read_source", {"path": "src/a.py"}),
+    ("write_source", {"path": "src/a.py", "content": "VALUE = 1\n"}),
+    ("advisor", {"prompt": "Is the plan sound?"}),
+    ("read_plan", {}),
+)
+# The steps of the turn: 15 steps of 8 calls, 6 times the old limit of 20.
+STEPS = 15
+
+
+def _steps(steps: int) -> tuple[Any, list[str]]:
+    """A reply that makes ``steps`` steps of ``STEP``, then ends. The side
+    model (advisor, helper, judge) answers at once."""
+    calls = [step for _ in range(steps) for step in STEP]
+    made: list[str] = []
+
+    def reply(_messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if info.output_tools:
+            good = next(t for t in info.output_tools if "AllGood" in t.name)
+            return ModelResponse(parts=[ToolCallPart(good.name, {})])
+        if "read_source" not in _tool_names(info):
+            return _text("a short report")
+        if len(made) >= len(calls):
+            return _text("done")
+        name, args = calls[len(made)]
+        made.append(name)
+        return ModelResponse(parts=[ToolCallPart(name, args)])
+
+    return reply, made
+
+
+async def test_the_capability_tools_fit_in_the_default_tool_call_limit(
+    rig: Rig,
+) -> None:
+    """S1: with the default definition, a turn makes 120 calls of the plan,
+    the advisor, a helper, code mode and the files, and ends ok."""
+    rig.runner.parts.extras.append(_files)
+    agent = await rig.agent(tools__ha=CONTROL_KITCHEN, capabilities={})
+    assert agent.definition.turns.max_tool_calls == 400
+    assert agent.definition.budget.max_tool_calls == 20
+    rig.script.reply, made = _steps(STEPS)
+    outcome = await rig.turn(agent, _chat("work"))
+    assert outcome.ok, outcome.error
+    assert len(made) == STEPS * len(STEP)
+
+
+async def test_the_tool_call_limit_of_a_turn_stops_it(rig: Rig) -> None:
+    rig.runner.parts.extras.append(_files)
+    agent = await rig.agent(
+        tools__ha=CONTROL_KITCHEN, capabilities={}, turns__max_tool_calls=10
+    )
+    rig.script.reply, _made = _steps(STEPS)
+    outcome = await rig.turn(agent, _chat("work"))
+    assert not outcome.ok
+    assert outcome.error is not None
+    assert outcome.error.startswith("limit:")
+    assert "tool_calls_limit of 10" in outcome.error
+
+
+def test_thinking_sends_the_default_effort_when_none_is_set() -> None:
+    """S2: Pydantic AI sends ``Thinking(True)`` as medium to OpenAI and to
+    OpenRouter. hagent names that effort, so the meter records it."""
+    on = Capabilities()
+    off = Capabilities(thinking=False)
+    assert thinking_effort(on, None) == DEFAULT_EFFORT == "medium"
+    assert thinking_effort(on, "high") == "high"
+    assert thinking_effort(off, None) is None
+    parts = replace(_parts(on), effort=None)
+    [thinking] = [c for c in turn_capabilities(parts) if isinstance(c, Thinking)]
+    assert thinking.effort == DEFAULT_EFFORT
+
+
+async def test_the_meter_records_the_default_effort(providers_env: Any) -> None:
+    """S2: the request to OpenRouter carries medium, and the meter row
+    says so."""
+    env = await providers_env(unknown_price_reserve_usd=0.01)
+    body = fixture("chat-openrouter")["response"]
+    body.setdefault("provider", "Test")
+    env.fake.reply(route("openrouter", "/chat/completions"), Reply(json_body=body))
+    model = env.component.chat_model("openrouter", "openai/gpt-5.4", agent_id="a1")
+    model.reasoning_effort = thinking_effort(Capabilities(), None)
+    model.reasoning_effort_sent = effort_applies(model.wrapped)
+    agent = Agent(model, capabilities=[Thinking(effort=model.reasoning_effort)])
+    await agent.run("Name a primary colour.")
+    sent = env.fake.seen[-1].body
+    assert sent["reasoning"] == {"effort": "medium", "enabled": True}
+    [row] = await env.calls()
+    assert (row["reasoning_effort"], row["reasoning_effort_sent"]) == ("medium", 1)
+
+
+async def test_the_turn_model_records_the_default_effort(rig: Rig) -> None:
+    inner = FunctionModel(
+        lambda _m, _i: _text("ok"), profile={"supports_thinking": True}
+    )
+
+    def model_for(ref: Any, agent_id: str, /, *, cache_lifetime: Any = None) -> Any:
+        meter: Any = None
+        return MeteredModel(
+            inner, meter, provider="openai", agent_id=agent_id, max_output_tokens=100
+        )
+
+    rig.runner.parts.model_for = model_for
+    on = await rig.agent(capabilities=ALL_ON)
+    model = rig.runner._chat_model(on)
+    assert isinstance(model, MeteredModel)
+    assert (model.reasoning_effort, model.reasoning_effort_sent) == ("medium", True)
+    off = await rig.agent(capabilities={**ALL_ON, "thinking": False})
+    plain = rig.runner._chat_model(off)
+    assert isinstance(plain, MeteredModel)
+    assert plain.reasoning_effort is None
+
+
+def _offered(capabilities: list[AbstractCapability[None]]) -> set[str]:
+    seen: list[AgentInfo] = []
+
+    def reply(_messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen.append(info)
+        return _text("ok")
+
+    Agent(FunctionModel(reply), capabilities=capabilities).run_sync("hi")
+    return _tool_names(seen[0])
+
+
+def test_the_spill_tools_are_hidden_while_no_band_spills() -> None:
+    """S3: a ``Truncate`` band spills nothing, so ``read_tool_result`` and
+    ``grep_tool_result`` could return nothing. Without the filter the
+    harness offers them."""
+    band = Band(over=10, action=Truncate(max_chars=10))
+    assert {READ_TOOL_NAME, GREP_TOOL_NAME} <= _offered(
+        [ToolOutputLimits(bands=[band])]
+    )
+    assert not {READ_TOOL_NAME, GREP_TOOL_NAME} & _offered(output_limits())
+
+
+async def test_a_turn_offers_no_spill_tools(rig: Rig) -> None:
+    seen: list[AgentInfo] = []
+
+    def reply(_messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen.append(info)
+        return _text("done")
+
+    rig.script.reply = reply
+    agent = await rig.agent(tools__ha=CONTROL_KITCHEN, capabilities=ALL_ON)
+    outcome = await rig.turn(agent)
+    assert outcome.ok, outcome.error
+    assert not {READ_TOOL_NAME, GREP_TOOL_NAME} & _tool_names(seen[0])
+
+
+def test_the_helper_agent_has_the_output_limits() -> None:
+    helper = caps.helper_agent(_parts(Capabilities()))
+    names = {type(c).__name__ for c in helper.root_capability.capabilities}
+    assert {"ToolOutputLimits", "PrepareTools"} <= names
