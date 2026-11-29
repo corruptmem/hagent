@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-29 13:14'
-updated_date: '2026-11-29 18:27'
+updated_date: '2026-11-29 18:50'
 labels:
   - code-first
 dependencies: []
@@ -56,4 +56,12 @@ Built (TASK-66.17):
 - Check env: integration/.venv had a half-installed homeassistant (83 component folders) after the first parallel sync in this new worktree; uv sync --reinstall-package homeassistant fixed it.
 
 Checks (commit 8889412): ruff, ruff format, mypy strict, the integration type check and the integration tests pass. App pytest: 3562 passed, 10 skipped, 13 failed. The 12 failures in test_code_envs.py come from the /dev/shm user quota. The parallel task runs used it up, so multiprocessing cannot create a semaphore. The code envs code is not changed. test_workspace_eviction passed again on tmpfs. It failed only once, when TMPDIR was on ext4, because of the block size. Frontend: 395 of 397 pass. The 2 timing tests (Markdown many urls, Invocations wait) pass when run alone, and the frontend is not changed. Run test_code_envs.py again when /dev/shm has space.
+
+Review fix round (commit 8d57bc3):
+- A kept store now gets the name <agent>_notes (the next free name, through _store_name) and the description 'Notes of the code agent X from before TASK-66.17.'.
+- AgentsComponent.start catches a failure of retire_code_private_stores, logs it and continues. The transaction rolls back; the next start tries again.
+- Removed '(also to your own private store)' from the code conversation prompt and from the python.run description.
+- Tests: legacy code agent with code_agents off keeps its store and version; kept-store name and description; free name when <agent>_notes is taken; migration failure does not stop the start. Renamed test_the_migration_runs_in_one_transaction to test_the_migration_changes_nothing_for_a_code_agent_with_no_store.
+- Docs: rewrapped the long lines in design-code-first.md section 16/17 bullets; section 18 as-built notes the name, the failure handling, the restore refusal and the pinned files. api.md: restore after a deleted store fails with store_not_found; the folder delete removes pinned files and keep/.
+- Checks: related suites 757 passed, 2 skipped; touched tests re-run 29 passed; ruff, ruff format --check and mypy pass.
 <!-- SECTION:NOTES:END -->
