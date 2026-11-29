@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-11-29 23:32'
-updated_date: '2026-11-29 23:50'
+updated_date: '2026-11-29 23:52'
 labels:
   - code-first
   - bug
@@ -44,4 +44,7 @@ Why the tests missed it: test_a_long_turn_with_provider_compaction replaces comp
 Fix: MeteredModel.compact_messages projects the request context messages with self.wrapped.prepare_messages(messages, model_request_parameters) before the provider call. It is a shim for the upstream gap: if Pydantic AI later projects inside compact_messages, remove it (a second projection is not known to be safe).
 Tests (app/tests/test_code_instruction_state.py): each-capability code turn on the real chain (CompactionPurposeModel, RetryingModel, MeteredModel, HagentResponsesModel on a fake OpenAI API, small turns.max_tokens); a narrow compact_messages test on a FileStepStore history; NativeCompaction on the real chain; two pipeline turns through RetryingChatModels. The first three fail without the fix with the live UserError. mise run check passes (3754 passed).
 Not verified: the live agent's provider and history. The brief excluded HA access. The default model and the error text match this path. Commit 536cd67.
+
+Review follow-up (commit 8dd81d0): the turn test now checks that the compaction request carries the turn instructions (the goal text). A new test runs the advisor path on a continued turn. The advisor does not forward the history (forward_history is off), so its model gets only the prompt through its own Agent. Coverage of the other model paths: test_code_compaction (judge and SummarizingCompaction across 3 persisted turns) and test_code_capabilities (code mode, sub-agents, workflow), each on a FunctionModel, which refuses unprojected instruction state in request and stream. Code reading only covers smart search and file understanding: both use their own Agent.
+Scope of the live failure: any code turn on a model that compacts on demand (OpenAI Responses, the default) fails when its context passes the CompactAtTarget target. The turn does not have to continue a history: without the fix, the turn test fails in turn 1, at the refine round.
 <!-- SECTION:NOTES:END -->
