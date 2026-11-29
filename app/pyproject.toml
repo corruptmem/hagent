@@ -16,7 +16,7 @@ dependencies = [
     "sqlite-vec==0.1.9",
     "pypdf>=7.1.0",
     # 0.x: the interface can change between minor releases, so pin it.
-    "pydantic-ai-harness[repair-tool-arguments,skills]==0.77.0",
+    "pydantic-ai-harness[code-mode,repair-tool-arguments,skills]==0.77.0",
     "jsonschema==4.26.0",
     "apscheduler==3.11.3",
     "sqlalchemy==2.1.8",

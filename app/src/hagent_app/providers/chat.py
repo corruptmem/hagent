@@ -52,7 +52,12 @@ from pydantic_ai.messages import (
     ModelResponse,
     UserPromptPart,
 )
-from pydantic_ai.models import Model, ModelRequestParameters, StreamedResponse
+from pydantic_ai.models import (
+    Model,
+    ModelRequestContext,
+    ModelRequestParameters,
+    StreamedResponse,
+)
 from pydantic_ai.models.openai import OpenAIResponsesModel
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.providers.openai import OpenAIProvider
@@ -304,11 +309,23 @@ class MeteredModel(WrapperModel):
                 else:
                     call.complete(token_usage(response.usage), reported_cost(response))
 
-    async def compact_messages(self, *args: Any, **kwargs: Any) -> ModelResponse:
-        """Provider-side compaction is a model call outside the meter, so
-        ``MeteredModel`` refuses it. Use local compaction strategies."""
-        msg = "provider-side compaction is not metered"
-        raise NotImplementedError(msg)
+    async def compact_messages(
+        self, request_context: ModelRequestContext, *, instructions: str | None = None
+    ) -> ModelResponse:
+        """Provider-side compaction (Pydantic AI ``NativeCompaction``): one
+        metered call, as a request. The meter reserves its cost first and
+        records its usage. The purpose is ``current_purpose``."""
+        messages = request_context.messages
+        settings = request_context.model_settings
+        estimate = self._estimate(
+            messages, settings, request_context.model_request_parameters
+        )
+        async with self._meter.call(self._spec(messages, settings), estimate) as call:
+            response = await self.wrapped.compact_messages(
+                request_context, instructions=instructions
+            )
+            call.complete(token_usage(response.usage), reported_cost(response))
+        return response
 
     async def batch_create(self, requests: Sequence[Any]) -> Any:
         """Batch requests bypass the meter, so ``MeteredModel`` refuses them."""

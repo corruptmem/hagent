@@ -562,6 +562,40 @@ class TurnLimits(_Model):
     max_minutes: int = Field(default=30, ge=1, le=240)
 
 
+class Capabilities(_Model):
+    """The Pydantic AI and harness capabilities of the conversation turns of
+    a code agent (design-code-first 19). A pipeline agent ignores them.
+
+    Each capability is on by default. ``false`` turns it off for the turns
+    of the agent. ``docs/design-code-first.md`` section 19 describes each
+    one: what it adds, its model calls and its safety rules.
+    """
+
+    thinking: bool = True
+    announce_working_directory: bool = True
+    report_stale_files: bool = True
+    current_time: bool = True
+    goal: bool = True
+    report_tool_errors: bool = True
+    handle_deferred_tool_calls: bool = True
+    planning: bool = True
+    smart_search: bool = True
+    tool_search: bool = True
+    use_thread_executor: bool = True
+    native_compaction: bool = True
+    memory: bool = True
+    advisor: bool = True
+    background_tools: bool = True
+    file_understanding: bool = True
+    web_search: bool = True
+    web_fetch: bool = True
+    sub_agents: bool = True
+    dynamic_workflow: bool = True
+    code_mode: bool = True
+    trajectory_judge: bool = True
+    refine_output: bool = True
+
+
 class Assist(_Model):
     """Assist exposure (design section 15). Off by default."""
 
@@ -923,6 +957,7 @@ class AgentDefinition(_Model):
     sandbox: SandboxLimits = SandboxLimits()
     worker: WorkerLimits = WorkerLimits()
     turns: TurnLimits = TurnLimits()
+    capabilities: Capabilities = Capabilities()
     skills: Annotated[tuple[SkillRef, ...], Field(max_length=MAX_SKILL_REFS)] = ()
     peers: Peers = Peers()
 

@@ -124,6 +124,7 @@ from pydantic_ai.exceptions import (
     UsageLimitExceeded,
 )
 from pydantic_ai.framing import register_tag, wrap
+from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.usage import UsageLimits
 from pydantic_ai_harness.compaction import (
     ClearToolResults,
@@ -151,8 +152,18 @@ from pydantic_ai_harness.warn_on_cache_busts import WarnOnCacheBusts
 
 from hagent_app.agents.service import AgentReader
 from hagent_app.code import wake_store
+from hagent_app.code.capabilities import (
+    PURPOSE_COMPACTION,
+    CapabilityParts,
+    CompactionPurposeModel,
+    PurposeModel,
+    native_compaction,
+    supports_native_compaction,
+    turn_capabilities,
+)
 from hagent_app.code.declarations import APPLIED, APPLY_FAILED, get_last_valid
 from hagent_app.code.history import conversation_id
+from hagent_app.code.memory_store import TreeMemoryStore
 from hagent_app.code.repo_tools import Gate, file_system, remove_tool, shell
 from hagent_app.code.repo_workspace import RepoWorkspace
 from hagent_app.code.tree_workspace import (
@@ -163,8 +174,10 @@ from hagent_app.code.tree_workspace import (
 )
 from hagent_app.code.waker import TurnOutcome
 from hagent_app.guardrails.runtime import clear_context, start_invocation
+from hagent_app.providers.chat import MeteredModel
 from hagent_app.providers.errors import BudgetExceededError, ProviderError
 from hagent_app.providers.meter import current_invocation, current_purpose
+from hagent_app.providers.reasoning import effort_applies
 from hagent_app.repos import brain
 from hagent_app.tools.base import ToolContext, ToolResult
 from hagent_app.tools.conversation_tools import SERVICES, TURN_TOOLS, TurnServices
@@ -177,6 +190,7 @@ if TYPE_CHECKING:
 
     from pydantic_ai import RunContext
     from pydantic_ai.messages import ModelMessage
+    from pydantic_ai.models import Model
     from pydantic_ai.workspaces import CommandResult
 
     from hagent_app.agents.definition import AgentDefinition
@@ -393,6 +407,16 @@ class CappedRepoContext(RepoContext[None]):
             self._context_files = [
                 replace(f, content=cut_utf8(f.content, AGENTS_MAX_BYTES)) for f in files
             ]
+
+
+def _metered(model: Model) -> MeteredModel | None:
+    """The ``MeteredModel`` in the wrappers of ``model``, or ``None``."""
+    inner: Model = model
+    while not isinstance(inner, MeteredModel):
+        if not isinstance(inner, WrapperModel):
+            return None
+        inner = inner.wrapped
+    return inner
 
 
 def _block(text: str, kind: str) -> str:
@@ -1119,20 +1143,23 @@ class ConversationRunner:
         repos: RepoService | None = None,
     ) -> ModelAgent[None, str]:
         definition = agent.definition
+        flags = definition.capabilities
         lifetime = definition.models.cache_lifetime
-        model = self.parts.model_for(
-            definition.models.chat, agent.id, cache_lifetime=lifetime
-        )
+        model = self._chat_model(agent)
         summary = self.parts.model_for(
             definition.models.summary_model, agent.id, cache_lifetime=lifetime
         )
         target = compaction_target(definition.turns.max_tokens)
+        native = flags.native_compaction and supports_native_compaction(model)
+        if native:
+            model = CompactionPurposeModel(model, PURPOSE_COMPACTION)
         edits: list[AbstractCapability[None]] = []
+        memory: TreeMemoryStore | None = None
         workspace: AbstractCapability[None]
         if self.parts.workspace is not None:
             workspace = self.parts.workspace(agent, tree)
         elif self.parts.files is not None and repos is not None:
-            workspace, edits = self._file_tools(
+            workspace, edits, memory = self._file_tools(
                 agent,
                 tree=tree,
                 tools=tools,
@@ -1159,23 +1186,7 @@ class ConversationRunner:
                 nested_traversal=False,
             ),
             skills,
-            TieredCompaction(
-                tiers=[
-                    ClearToolResults(
-                        max_tokens=1,
-                        keep_pairs=COMPACTION_KEEP_PAIRS,
-                        min_clear_tokens=COMPACTION_MIN_CLEAR_TOKENS,
-                        clear_tool_inputs=True,
-                    ),
-                    SummarizingCompaction(
-                        model=summary,
-                        max_messages=1,
-                        keep_messages=SUMMARY_KEEP_MESSAGES,
-                        keep_tokens=target // SUMMARY_KEEP_SHARE,
-                    ),
-                ],
-                target_tokens=target,
-            ),
+            *self._compaction(model, summary, target, native=native),
             ToolOutputLimits(
                 bands=[
                     Band(
@@ -1199,18 +1210,36 @@ class ConversationRunner:
             ),
             RepairToolArguments(),
         ]
-        for extra in self.parts.extras:
-            capabilities.extend(extra(agent))
         turn_tools = (
             []
             if repos is None
             else self._turn_tools(agent, tools=tools, rid=rid, repos=repos)
         )
+        core_tools = tools.model_tools()
+
+        def side_model(purpose: str) -> Model:
+            return PurposeModel(summary, purpose)
+
+        capabilities.extend(
+            turn_capabilities(
+                CapabilityParts(
+                    flags=flags,
+                    effort=definition.models.chat.reasoning_effort,
+                    side_model=side_model,
+                    time_zone=self._time_zone(),
+                    tools=[*core_tools, *turn_tools],
+                    code_tools=frozenset(t.name for t in core_tools),
+                    memory=memory,
+                )
+            )
+        )
+        for extra in self.parts.extras:
+            capabilities.extend(extra(agent))
         return ModelAgent(
             model,
             name="code",
             instructions=[PREAMBLE, operator_text(agent)],
-            tools=tools.model_tools() + turn_tools,
+            tools=core_tools + turn_tools,
             output_type=str,
             retries={"tools": 1, "output": 1},
             capabilities=capabilities,
@@ -1225,9 +1254,12 @@ class ConversationRunner:
         rid: str,
         repos: RepoService,
         files: FileToolParts,
-    ) -> tuple[AbstractCapability[None], list[AbstractCapability[None]]]:
+    ) -> tuple[
+        AbstractCapability[None], list[AbstractCapability[None]], TreeMemoryStore
+    ]:
         """The read-write workspace of the turn, with ``FileSystem`` and
-        ``Shell`` behind the tool executor (``code/repo_tools.py``)."""
+        ``Shell`` behind the tool executor (``code/repo_tools.py``), and the
+        memory store on the same gate."""
         owner_of = files.owner
 
         async def owner() -> int | None:
@@ -1272,7 +1304,54 @@ class ConversationRunner:
         if runner is not None:
             wall = runner.parts.limits_for(agent.definition).wall_seconds
             capabilities.append(shell(gate, float(wall)))
-        return workspace, capabilities
+        memory = TreeMemoryStore(gate, workspace.files_backend())
+        return workspace, capabilities, memory
+
+    def _chat_model(self, agent: Agent) -> Model:
+        """The chat model of a turn. With the ``thinking`` capability, the
+        capability sends the reasoning effort, not the model settings of
+        the factory. The meter still records the effort and whether the
+        requests carry it."""
+        definition = agent.definition
+        ref = definition.models.chat
+        lifetime = definition.models.cache_lifetime
+        if not definition.capabilities.thinking or ref.reasoning_effort is None:
+            return self.parts.model_for(ref, agent.id, cache_lifetime=lifetime)
+        plain = ref.model_copy(update={"reasoning_effort": None})
+        model = self.parts.model_for(plain, agent.id, cache_lifetime=lifetime)
+        metered = _metered(model)
+        if metered is not None:
+            metered.reasoning_effort = ref.reasoning_effort
+            metered.reasoning_effort_sent = effort_applies(metered.wrapped)
+        return model
+
+    def _compaction(
+        self, model: Model, summary: Model, target: int, *, native: bool
+    ) -> list[AbstractCapability[None]]:
+        """The compaction of a turn: at the provider for a model that
+        compacts on demand (``native_compaction``), else ``TieredCompaction``
+        (first ``ClearToolResults``, then ``SummarizingCompaction``)."""
+        if native and supports_native_compaction(model):
+            return native_compaction(target)
+        return [
+            TieredCompaction(
+                tiers=[
+                    ClearToolResults(
+                        max_tokens=1,
+                        keep_pairs=COMPACTION_KEEP_PAIRS,
+                        min_clear_tokens=COMPACTION_MIN_CLEAR_TOKENS,
+                        clear_tool_inputs=True,
+                    ),
+                    SummarizingCompaction(
+                        model=PurposeModel(summary, PURPOSE_COMPACTION),
+                        max_messages=1,
+                        keep_messages=SUMMARY_KEEP_MESSAGES,
+                        keep_tokens=target // SUMMARY_KEEP_SHARE,
+                    ),
+                ],
+                target_tokens=target,
+            )
+        ]
 
     def _turn_tools(
         self,

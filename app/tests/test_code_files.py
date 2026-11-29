@@ -76,7 +76,7 @@ from hagent_app.sandbox.service import (
 )
 from hagent_app.tools.executor import ALL_TOOLS, CODE_TOOL_NAMES
 from hagent_app.tools.tree_tools import CURRENT, TREE_TOOLS, HarnessCall
-from helpers.code import INTERPRETER, make_rig
+from helpers.code import INTERPRETER, PLAIN_CAPABILITIES, make_rig
 from helpers.sandbox import open_to_others
 from helpers.tools import Harness, harness
 from pydantic_ai.messages import (
@@ -179,7 +179,9 @@ class Rig:
 
     async def agent(self, **changes: Any) -> Agent:
         changes.setdefault("operator_instructions", OPERATOR)
-        agent = await self.h.agent(kind="code", **changes)
+        agent = await self.h.agent(
+            kind="code", **{"capabilities": PLAIN_CAPABILITIES, **changes}
+        )
         await self.repos.sync(agent.id)
         return agent
 
@@ -340,7 +342,7 @@ async def test_without_file_parts_the_tree_stays_read_only(tmp_path: Path) -> No
                 repos=lambda: repos,
             )
         )
-        agent = await h.agent(kind="code")
+        agent = await h.agent(kind="code", capabilities=PLAIN_CAPABILITIES)
         await repos.sync(agent.id)
         outcome = await runner(agent, _chat("hello"), 1)
         assert outcome.ok, outcome.error
@@ -810,7 +812,7 @@ async def test_a_test_run_uses_an_outer_uid_of_its_own(
     async with harness(tmp_path) as h:
         h.agents._code_agents = lambda: True
         repos = RepoService(h.db, tmp_path / "agents")
-        agent = await h.agent(kind="code")
+        agent = await h.agent(kind="code", capabilities=PLAIN_CAPABILITIES)
         await repos.sync(agent.id)
         uids = SandboxUids(h.db)
         worker_uid = await uids.uid_for(agent.id)
@@ -852,7 +854,7 @@ async def test_parallel_commands_keep_the_run_limit(
     async with harness(tmp_path) as h:
         h.agents._code_agents = lambda: True
         repos = RepoService(h.db, tmp_path / "agents")
-        agent = await h.agent(kind="code")
+        agent = await h.agent(kind="code", capabilities=PLAIN_CAPABILITIES)
         await repos.sync(agent.id)
         sandbox = Sandbox(None, tmp_path / "data", Runtime(drop_user=False))
         sandbox._status = SimpleNamespace(available=True, reason=None)  # type: ignore[assignment]

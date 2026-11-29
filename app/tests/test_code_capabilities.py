@@ -1,0 +1,446 @@
+"""The capabilities of a code turn (TASK-66.19).
+
+The tests prove the acceptance criteria:
+
+- AC2: each capability is on by default, and ``false`` in the
+  ``capabilities`` section of the definition (``core.toml``) turns it off.
+- AC3: each capability that calls the tools of the turn on another path
+  (code mode, the sub-agents, the dynamic workflow, the background tools,
+  the tool search and the deferred calls) reaches HA only through the tool
+  executor. A shadow agent's HA write from each path is recorded and not
+  sent.
+- AC4: the built-in replaces own code: the ``thinking`` capability sends the
+  reasoning effort, and the meter still records it.
+
+The function model of the rig serves the chat model and the summary model,
+so the helper agent of the sub-agents and of the workflow runs on it too.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import replace
+from typing import Any
+
+import pytest
+from hagent_app.agents.definition import AgentDefinition, Capabilities
+from hagent_app.code import capabilities as caps
+from hagent_app.code.capabilities import (
+    DEFERRED_REFUSAL,
+    CapabilityParts,
+    CompactAtTarget,
+    PurposeModel,
+    turn_capabilities,
+)
+from hagent_app.code.conversation import model_tool_name
+from hagent_app.providers.chat import MeteredModel
+from hagent_app.providers.meter import current_purpose
+from hagent_app.providers.reasoning import effort_applies
+from hagent_app.repos import render
+from helpers.agents import definition
+from helpers.code import PLAIN_CAPABILITIES
+from helpers.fake_providers import Reply, route
+from pydantic_ai import Agent
+from pydantic_ai.capabilities import (
+    AbstractCapability,
+    NativeCompaction,
+    PrepareTools,
+    Thinking,
+    ToolSearch,
+)
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelResponse,
+    ToolCallPart,
+    ToolReturnPart,
+)
+from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai_harness.background_tools import BackgroundTools
+from test_code_calls import TURN_ON
+from test_code_conversation import (
+    CONTROL_KITCHEN,
+    Rig,
+    _call_then_done,
+    _text,
+    _tool_returns,
+    rig,
+)
+from test_code_shadow import _rows
+
+__all__ = ["rig"]
+
+CALL_SERVICE = model_tool_name("ha.call_service")
+ALL_ON: dict[str, bool] = dict.fromkeys(Capabilities.model_fields, True)
+
+# The capability class that each flag adds.
+ADDS: dict[str, str] = {
+    "thinking": "Thinking",
+    "announce_working_directory": "AnnounceWorkingDirectory",
+    "report_stale_files": "ReportStaleFiles",
+    "current_time": "CurrentTime",
+    "goal": "Goal",
+    "report_tool_errors": "ReportToolErrors",
+    "handle_deferred_tool_calls": "HandleDeferredToolCalls",
+    "planning": "Planning",
+    "smart_search": "SmartSearch",
+    "tool_search": "ToolSearch",
+    "use_thread_executor": "UseThreadExecutor",
+    "memory": "Memory",
+    "advisor": "Advisor",
+    "background_tools": "BackgroundTools",
+    "file_understanding": "FileUnderstanding",
+    "web_search": "WebSearch",
+    "web_fetch": "WebFetch",
+    "sub_agents": "SubAgents",
+    "dynamic_workflow": "DynamicWorkflow",
+    "code_mode": "CodeMode",
+    "trajectory_judge": "TrajectoryJudge",
+    "refine_output": "RefineOutput",
+}
+
+
+def _model() -> FunctionModel:
+    return FunctionModel(lambda _m, _i: _text("ok"))
+
+
+def _parts(flags: Capabilities, purposes: list[str] | None = None) -> CapabilityParts:
+    def side(purpose: str) -> PurposeModel:
+        if purposes is not None:
+            purposes.append(purpose)
+        return PurposeModel(_model(), purpose)
+
+    return CapabilityParts(
+        flags=flags,
+        effort="high",
+        side_model=side,
+        code_tools=frozenset({CALL_SERVICE}),
+        memory=object(),  # type: ignore[arg-type]
+    )
+
+
+def _names(found: list[AbstractCapability[None]]) -> set[str]:
+    return {type(c).__name__ for c in found}
+
+
+# ------------------------------------------------------------ AC2: the flags
+
+
+def test_each_capability_is_on_by_default() -> None:
+    flags = Capabilities()
+    assert all(getattr(flags, name) for name in Capabilities.model_fields)
+    assert set(ADDS) | {"native_compaction"} == set(Capabilities.model_fields)
+    assert _names(turn_capabilities(_parts(flags))) == set(ADDS.values())
+
+
+@pytest.mark.parametrize("flag", sorted(ADDS))
+def test_a_false_flag_turns_its_capability_off(flag: str) -> None:
+    flags = Capabilities(**{**ALL_ON, flag: False})
+    names = _names(turn_capabilities(_parts(flags)))
+    assert ADDS[flag] not in names
+    assert names == set(ADDS.values()) - {ADDS[flag]}
+
+
+def test_the_flags_are_in_core_toml() -> None:
+    data = definition(kind="code", capabilities__refine_output=False)
+    text = render.core_toml(AgentDefinition.model_validate(data)).decode()
+    assert "[capabilities]" in text
+    assert "refine_output = false" in text
+    assert "code_mode = true" in text
+
+
+def test_native_compaction_replaces_the_tiers_for_a_model_that_supports_it(
+    rig: Rig,
+) -> None:
+    runner = rig.runner
+    plain = _model()
+    tiers = runner._compaction(plain, plain, 1000, native=True)
+    assert [type(c).__name__ for c in tiers] == ["TieredCompaction"]
+    native = FunctionModel(
+        lambda _m, _i: _text("ok"),
+        profile={"supports_compaction_on_demand": True},
+    )
+    found = runner._compaction(native, plain, 1000, native=True)
+    assert [type(c) for c in found] == [CompactAtTarget, NativeCompaction]
+    off = runner._compaction(native, plain, 1000, native=False)
+    assert [type(c).__name__ for c in off] == ["TieredCompaction"]
+
+
+def test_each_side_model_has_its_own_meter_purpose() -> None:
+    purposes: list[str] = []
+    turn_capabilities(_parts(Capabilities(), purposes))
+    assert set(purposes) == {
+        caps.PURPOSE_SMART_SEARCH,
+        caps.PURPOSE_ADVISOR,
+        caps.PURPOSE_FILE_UNDERSTANDING,
+        caps.PURPOSE_SUB_AGENT,
+        caps.PURPOSE_JUDGE,
+    }
+
+
+async def test_the_purpose_model_sets_the_meter_purpose() -> None:
+    seen: list[str | None] = []
+
+    def reply(_m: list[ModelMessage], _i: AgentInfo) -> ModelResponse:
+        seen.append(current_purpose.get())
+        return _text("ok")
+
+    model = PurposeModel(FunctionModel(reply), "code_advisor")
+    await Agent(model).run("x")
+    assert seen == ["code_advisor"]
+    assert current_purpose.get() is None
+
+
+# ------------------------------------------------------------ a full turn
+
+
+def _tool_names(info: AgentInfo) -> set[str]:
+    return {t.name for t in info.function_tools}
+
+
+async def test_a_turn_with_every_capability_runs(rig: Rig) -> None:
+    """The default definition: each capability on."""
+    seen: list[AgentInfo] = []
+
+    def reply(_messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen.append(info)
+        return _text("done")
+
+    rig.script.reply = reply
+    agent = await rig.agent(tools__ha=CONTROL_KITCHEN, capabilities=ALL_ON)
+    outcome = await rig.turn(agent)
+    assert outcome.ok, outcome.error
+    assert outcome.reply == "done"
+    first = _tool_names(seen[0])
+    assert {
+        "run_code",
+        "delegate_task",
+        "run_workflow",
+        "write_plan",
+        "advisor",
+    } <= first
+    # Code mode folds the hagent tools into run_code.
+    assert CALL_SERVICE not in first
+    # The tool search hides the rarely used tools.
+    assert not any(n.startswith("logs__") for n in first)
+    native = {t.kind for t in seen[0].model_request_parameters.native_tools}
+    assert {"web_search", "web_fetch"} <= native
+    instructions = rig.script.instructions
+    assert caps.GOAL in instructions
+    assert "The working directory is `/repo`" in instructions
+    # RefineOutput: one more request to review the reply.
+    assert len(seen) == 2
+
+
+async def test_a_false_flag_in_the_definition_reaches_the_turn(rig: Rig) -> None:
+    seen: list[AgentInfo] = []
+
+    def reply(_messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen.append(info)
+        return _text("done")
+
+    rig.script.reply = reply
+    flags = {**ALL_ON, "code_mode": False, "refine_output": False}
+    agent = await rig.agent(tools__ha=CONTROL_KITCHEN, capabilities=flags)
+    outcome = await rig.turn(agent)
+    assert outcome.ok, outcome.error
+    names = _tool_names(seen[0])
+    assert "run_code" not in names
+    assert CALL_SERVICE in names
+    assert len(seen) == 1
+
+
+# ------------------------------------------------------------ AC3: the paths
+
+
+async def _shadow(rig: Rig, flags: dict[str, bool]) -> Any:
+    agent = await rig.agent(
+        tools__ha=CONTROL_KITCHEN,
+        mode="shadow",
+        capabilities={**PLAIN_CAPABILITIES, **flags},
+    )
+    rig.h.reset()
+    return agent
+
+
+async def _recorded_not_sent(rig: Rig, agent: Any) -> None:
+    outcome = await rig.turn(agent)
+    assert outcome.ok, outcome.error
+    assert rig.h.ha.commands_of("call_service") == []
+    rows = await _rows(rig.h, agent)
+    assert rows
+    assert rows[0]["tool"] == "ha.call_service"
+
+
+def _code_reply(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    if _tool_returns(messages[-1:]):
+        return _text("done")
+    code = (
+        "await ha__call_service(domain='light', service='turn_on', "
+        "target={'entity_id': 'light.kitchen'})"
+    )
+    return ModelResponse(parts=[ToolCallPart("run_code", {"code": code})])
+
+
+async def test_code_mode_reaches_ha_only_through_the_executor(rig: Rig) -> None:
+    agent = await _shadow(rig, {"code_mode": True})
+    rig.script.reply = _code_reply
+    await _recorded_not_sent(rig, agent)
+
+
+def _helper_or(main: Callable[[list[ModelMessage], AgentInfo], ModelResponse]) -> Any:
+    """The helper agent calls the HA tool once; the main agent runs
+    ``main``."""
+    helper = _call_then_done(CALL_SERVICE, TURN_ON)
+
+    def reply(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        names = _tool_names(info)
+        if "delegate_task" in names or "run_workflow" in names:
+            return main(messages, info)
+        return helper(messages, info)
+
+    return reply
+
+
+async def test_a_sub_agent_reaches_ha_only_through_the_executor(rig: Rig) -> None:
+    agent = await _shadow(rig, {"sub_agents": True})
+    rig.script.reply = _helper_or(
+        _call_then_done(
+            "delegate_task", {"agent_name": "helper", "task": "Turn on the light."}
+        )
+    )
+    await _recorded_not_sent(rig, agent)
+
+
+async def test_a_workflow_reaches_ha_only_through_the_executor(rig: Rig) -> None:
+    agent = await _shadow(rig, {"dynamic_workflow": True})
+    rig.script.reply = _helper_or(
+        _call_then_done(
+            "run_workflow", {"code": "await helper(task='Turn on the light.')"}
+        )
+    )
+    await _recorded_not_sent(rig, agent)
+
+
+def _extra(capability: AbstractCapability[None]) -> Any:
+    return lambda _agent: [capability]
+
+
+async def test_a_background_tool_reaches_ha_only_through_the_executor(
+    rig: Rig,
+) -> None:
+    """The background path: the HA tool itself runs in the background."""
+    agent = await _shadow(rig, {})
+    rig.runner.parts.extras.append(_extra(BackgroundTools(tools=[CALL_SERVICE])))
+
+    def reply(messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        if any(_tool_returns([m]) for m in messages[1:]):
+            return _text("done")
+        return ModelResponse(parts=[ToolCallPart(CALL_SERVICE, TURN_ON)])
+
+    rig.script.reply = reply
+    await _recorded_not_sent(rig, agent)
+
+
+async def test_a_searched_tool_reaches_ha_only_through_the_executor(
+    rig: Rig,
+) -> None:
+    """The tool search path: the HA tool is deferred until the search."""
+    agent = await _shadow(rig, {})
+    search = ToolSearch(
+        tools=lambda _ctx, td: td.name == CALL_SERVICE, strategy="keywords"
+    )
+    rig.runner.parts.extras.append(_extra(search))
+    seen: list[set[str]] = []
+
+    def reply(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen.append(_tool_names(info))
+        done = [p.tool_name for p in _tool_returns(messages)]
+        if CALL_SERVICE in done:
+            return _text("done")
+        if "search_tools" in done:
+            return ModelResponse(parts=[ToolCallPart(CALL_SERVICE, TURN_ON)])
+        return ModelResponse(
+            parts=[ToolCallPart("search_tools", {"queries": ["service"]})]
+        )
+
+    rig.script.reply = reply
+    await _recorded_not_sent(rig, agent)
+    assert CALL_SERVICE not in seen[0]
+    assert CALL_SERVICE in seen[-1]
+
+
+def _needs_approval(_ctx: Any, defs: list[Any]) -> list[Any]:
+    return [
+        replace(d, kind="unapproved") if d.name == CALL_SERVICE else d for d in defs
+    ]
+
+
+async def test_a_deferred_call_is_refused_and_never_reaches_ha(rig: Rig) -> None:
+    agent = await _shadow(rig, {"handle_deferred_tool_calls": True})
+    rig.runner.parts.extras.append(_extra(PrepareTools(_needs_approval)))
+    returns: list[ToolReturnPart] = []
+
+    def reply(messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        found = _tool_returns(messages[-1:])
+        if found:
+            returns.extend(found)
+            return _text("done")
+        return ModelResponse(parts=[ToolCallPart(CALL_SERVICE, TURN_ON)])
+
+    rig.script.reply = reply
+    outcome = await rig.turn(agent)
+    assert outcome.ok, outcome.error
+    assert rig.h.ha.commands_of("call_service") == []
+    assert await _rows(rig.h, agent) == []
+    assert DEFERRED_REFUSAL in str(returns[0].content)
+
+
+# ------------------------------------------------------------ AC4: thinking
+
+
+async def test_thinking_sends_the_effort_and_the_meter_records_it(
+    providers_env: Any,
+) -> None:
+    """The capability, not the factory settings, sends the effort. The
+    meter records the effort and that the request carries it."""
+    env = await providers_env(unknown_price_reserve_usd=0.01)
+    env.fake.reply(route("openai", "/responses"), Reply("chat-openai"))
+    model = env.component.chat_model("openai", "gpt-6-luna", agent_id="a1")
+    assert model.settings is None or "thinking" not in model.settings
+    model.reasoning_effort = "high"
+    model.reasoning_effort_sent = effort_applies(model.wrapped)
+    agent = Agent(model, capabilities=[Thinking(effort="high")])
+    await agent.run("Name a primary colour.")
+    body = env.fake.seen[-1].body
+    assert body["reasoning"]["effort"] == "high"
+    [row] = await env.calls()
+    assert (row["reasoning_effort"], row["reasoning_effort_sent"]) == ("high", 1)
+
+
+async def test_the_turn_model_has_no_effort_setting_with_thinking_on(
+    rig: Rig,
+) -> None:
+    refs: list[Any] = []
+    inner = FunctionModel(
+        lambda _m, _i: _text("ok"), profile={"supports_thinking": True}
+    )
+
+    def model_for(ref: Any, agent_id: str, /, *, cache_lifetime: Any = None) -> Any:
+        refs.append(ref)
+        meter: Any = None
+        return MeteredModel(
+            inner, meter, provider="openai", agent_id=agent_id, max_output_tokens=100
+        )
+
+    rig.runner.parts.model_for = model_for
+    on = await rig.agent(models__chat__reasoning_effort="high", capabilities=ALL_ON)
+    model = rig.runner._chat_model(on)
+    assert refs[-1].reasoning_effort is None
+    assert isinstance(model, MeteredModel)
+    assert (model.reasoning_effort, model.reasoning_effort_sent) == ("high", True)
+    off = await rig.agent(
+        models__chat__reasoning_effort="high",
+        capabilities={**ALL_ON, "thinking": False},
+    )
+    rig.runner._chat_model(off)
+    assert refs[-1].reasoning_effort == "high"

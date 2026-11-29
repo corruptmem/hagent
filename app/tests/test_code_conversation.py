@@ -61,6 +61,7 @@ from hagent_app.providers.errors import BudgetExceededError
 from hagent_app.repos.git import APP
 from hagent_app.repos.service import RepoService
 from hagent_app.tools.executor import CODE_TOOL_NAMES
+from helpers.code import PLAIN_CAPABILITIES
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
 from pydantic_ai.messages import (
@@ -211,6 +212,7 @@ class Rig:
 
     async def agent(self, **changes: Any) -> Agent:
         changes.setdefault("operator_instructions", OPERATOR)
+        changes.setdefault("capabilities", PLAIN_CAPABILITIES)
         agent = await self.h.agent(kind="code", **changes)
         await self.repos.sync(agent.id)
         self.write(agent, "AGENTS.md", f"# Agent\n\n{AGENTS_MARK}\n")
