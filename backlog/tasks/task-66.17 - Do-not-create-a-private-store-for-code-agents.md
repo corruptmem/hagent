@@ -1,10 +1,11 @@
 ---
 id: TASK-66.17
 title: Retire the private store and analysis workspace for code agents
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-11-29 13:14'
-updated_date: '2026-11-29 13:16'
+updated_date: '2026-11-29 13:19'
 labels:
   - code-first
 dependencies: []
@@ -25,6 +26,16 @@ Design-code-first section 18 replaces the private knowledge store of a code agen
 - [ ] #2 Pipeline agents keep their private store, and a test proves it
 - [ ] #3 In a code turn, a data tool with output_file writes into the working tree through the tree checks, or refuses with a message that names the tree tools; a test proves no write reaches the analysis workspace
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. create_agent: no private store for kind code; _check_stores takes an optional private store ID and runs on every update.
+2. copy_agent: a code copy drops the attachment to the private store of the source.
+3. check_output refuses output_file for kind code (output_file_retired), and workspace_of refuses kind code as a backstop.
+4. Tests: no store for a code agent, pipeline unchanged, copy, output_file refusal (live and shadow), no memory/workspace tools for code.
+5. Docs: design-code-first 11.4, 16, 18; api.md; CHANGELOG.
+<!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 

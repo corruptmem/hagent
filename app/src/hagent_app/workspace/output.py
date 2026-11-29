@@ -15,6 +15,11 @@ Formats:
 
 The extension of ``output_file`` selects the format. A tool refuses a
 format that does not fit its data in ``authorize``, before it reads data.
+
+A code agent has no analysis workspace: ``workspace/`` in its tree replaces
+it (design-code-first section 18). So each tool refuses ``output_file`` for
+a code agent in ``authorize`` (``output_file_retired``), before it reads
+data. ``workspace_of`` refuses a code agent too, as a second guard.
 """
 
 from __future__ import annotations
@@ -43,6 +48,14 @@ OUTPUT_FILE_HELP = (
     "Optional workspace path (for example 'data/kitchen.csv'). With it, the "
     "tool writes its full result to that file and returns only a summary. "
     "The extension selects the format: .csv or .json."
+)
+# The refusal of an output file for a code agent (design-code-first 18).
+OUTPUT_FILE_RETIRED = "output_file_retired"
+OUTPUT_FILE_RETIRED_MESSAGE = (
+    "a code agent has no analysis workspace, so output_file is not "
+    "available; call the tool without output_file. To keep data in the "
+    "working tree, write it with the file tools (write_file, edit_file) in "
+    "the conversation, or with hagent.files.write_atomic in code"
 )
 # The most rows that one CSV or JSON output can hold.
 MAX_ROWS = 1_000_000
@@ -98,11 +111,14 @@ async def check_output(
 ) -> None:
     """Check an output file in ``authorize``, after the scope check.
 
-    The order: the format, the workspace group, then the path on disk.
-    An empty ``formats`` permits every extension (a raw copy).
+    The order: the kind of the agent, the format, the workspace group,
+    then the path on disk. An empty ``formats`` permits every extension (a
+    raw copy).
     """
     if path is None:
         return
+    if ctx.definition.kind == "code":
+        raise ScopeDeniedError(OUTPUT_FILE_RETIRED, OUTPUT_FILE_RETIRED_MESSAGE)
     if formats:
         output_format(path, formats)
     require_workspace(ctx, env)
@@ -110,7 +126,12 @@ async def check_output(
 
 
 def workspace_of(ctx: ToolContext, env: ToolEnv) -> AgentWorkspace:
-    """The workspace of the invocation agent. The ID comes from ``ctx`` only."""
+    """The workspace of the invocation agent. The ID comes from ``ctx`` only.
+
+    A code agent has no analysis workspace (design-code-first section 18).
+    """
+    if ctx.definition.kind == "code":
+        raise ToolUnavailableError(OUTPUT_FILE_RETIRED_MESSAGE)
     if env.workspaces is None:
         msg = "the workspace is not available yet"
         raise ToolUnavailableError(msg)

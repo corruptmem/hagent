@@ -291,9 +291,16 @@ def _store_name(conn: sqlite3.Connection, agent_name: str) -> str:
 
 
 def _check_stores(
-    conn: sqlite3.Connection, definition: AgentDefinition, private_store_id: str
+    conn: sqlite3.Connection,
+    definition: AgentDefinition,
+    private_store_id: str | None,
 ) -> None:
-    """Check the knowledge attachments against the store table."""
+    """Check the knowledge attachments against the store table.
+
+    ``private_store_id`` is ``None`` for an agent with no private store (a
+    code agent, design-code-first section 18): the private-store rules
+    then do not apply.
+    """
     errors: list[dict[str, Any]] = []
     for i, attachment in enumerate(definition.knowledge):
         row = conn.execute(
@@ -316,7 +323,7 @@ def _check_stores(
                     "type": "builtin_store_access",
                 }
             )
-        elif attachment.store_id == private_store_id and (
+        elif private_store_id is not None and attachment.store_id == private_store_id and (
             attachment.access != "read_write"
         ):
             errors.append(
@@ -326,7 +333,9 @@ def _check_stores(
                     "type": "private_store_access",
                 }
             )
-    if not any(a.store_id == private_store_id for a in definition.knowledge):
+    if private_store_id is not None and not any(
+        a.store_id == private_store_id for a in definition.knowledge
+    ):
         errors.append(
             {
                 "loc": ["knowledge"],
@@ -408,8 +417,9 @@ def check_draft(
     # A test invocation of a draft must not run a code agent as a pipeline
     # agent (task-66.2).
     _check_kind(current, definition)
-    if current.private_store is not None:
-        _check_stores(conn, definition, current.private_store.id)
+    _check_stores(
+        conn, definition, current.private_store.id if current.private_store else None
+    )
     _check_peers(conn, agent_id, definition)
     if current.parent_agent_id is not None:
         _check_bounds(
@@ -440,6 +450,17 @@ def _with_private_store(
     # Validate again, so that the cross-field rules see the new list.
     data = definition.to_data()
     data["knowledge"] = [a.model_dump(mode="json") for a in attachments]
+    return AgentDefinition.model_validate(data, strict=False, by_alias=True)
+
+
+def _without_store(definition: AgentDefinition, store_id: str) -> AgentDefinition:
+    """The definition without its attachment of ``store_id``."""
+    data = definition.to_data()
+    data["knowledge"] = [
+        a.model_dump(mode="json")
+        for a in definition.knowledge
+        if a.store_id != store_id
+    ]
     return AgentDefinition.model_validate(data, strict=False, by_alias=True)
 
 
@@ -505,6 +526,11 @@ def create_agent(  # noqa: PLR0913 - keyword-only options
 ) -> Agent:
     """Create an agent, its private store and version 1.
 
+    A code agent gets no private store: ``knowledge/`` in its tree replaces
+    it (design-code-first section 18). ``replace_store`` (the private store
+    of a copied agent) then goes from its attachments, so that the copy does
+    not attach the private store of the source.
+
     ``parent_agent_id`` makes a sub-agent of that live agent (task-51.5).
     The core must stay inside the core of each ancestor
     (``agents/bounds.py``), else ``DefinitionInvalidError``.
@@ -515,7 +541,8 @@ def create_agent(  # noqa: PLR0913 - keyword-only options
     (for example ``admin``). A live agent with the same key raises
     ``BuiltinExistsError``.
     """
-    agent_id, store_id, now = _new_id(), _new_id(), _now()
+    agent_id, now = _new_id(), _now()
+    store_id: str | None = None if definition.kind == "code" else _new_id()
     _check_result_schema(definition)
     if parent_agent_id is not None and definition.kind == "code":
         # Design-code-first section 18: no sub-agents for code agents.
@@ -546,18 +573,21 @@ def create_agent(  # noqa: PLR0913 - keyword-only options
                 msg = f"a live agent has the built-in key {builtin_key!r}"
                 raise BuiltinExistsError(msg) from err
             raise _name_conflict(definition.name) from err
-        conn.execute(
-            "INSERT INTO knowledge_stores (id, name, description, owner_agent_id, "
-            "private, created_at) VALUES (?, ?, ?, ?, 1, ?)",
-            (
-                store_id,
-                _store_name(conn, definition.name),
-                f"Private notes of the agent {definition.name}.",
-                agent_id,
-                now,
-            ),
-        )
-        definition = _with_private_store(definition, store_id, replace_store)
+        if store_id is not None:
+            conn.execute(
+                "INSERT INTO knowledge_stores (id, name, description, "
+                "owner_agent_id, private, created_at) VALUES (?, ?, ?, ?, 1, ?)",
+                (
+                    store_id,
+                    _store_name(conn, definition.name),
+                    f"Private notes of the agent {definition.name}.",
+                    agent_id,
+                    now,
+                ),
+            )
+            definition = _with_private_store(definition, store_id, replace_store)
+        elif replace_store is not None:
+            definition = _without_store(definition, replace_store)
         _check_stores(conn, definition, store_id)
         _check_peers(conn, agent_id, definition)
         if parent_agent_id is not None:
@@ -591,8 +621,11 @@ def update_agent(  # noqa: PLR0913
         # and reset.
         _check_kind(current, definition)
         _check_result_schema(definition)
-        if current.private_store is not None:
-            _check_stores(conn, definition, current.private_store.id)
+        _check_stores(
+            conn,
+            definition,
+            current.private_store.id if current.private_store else None,
+        )
         _check_peers(conn, agent_id, definition)
         if current.parent_agent_id is not None:
             # Every write path of a sub-agent core passes here: the API, the
@@ -756,7 +789,8 @@ def copy_agent(
 ) -> Agent:
     """Create a new agent from the current definition of another agent.
 
-    The copy gets its own private store. Shared attachments stay. With
+    The copy of a pipeline agent gets its own private store. The copy of a
+    code agent gets none. Shared attachments stay. With
     ``base_version``, the source must be at that version: the copy then
     holds exactly that definition. The copy of a sub-agent is a sub-agent
     of the same parent, so it stays under the same guardrails.

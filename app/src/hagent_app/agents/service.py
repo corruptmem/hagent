@@ -195,7 +195,7 @@ class AgentService:
     async def create(
         self, definition: AgentDefinition, *, parent_agent_id: str | None = None
     ) -> Agent:
-        """Create an agent with its private store.
+        """Create an agent. A pipeline agent gets its private store.
 
         ``parent_agent_id`` creates a sub-agent of that agent (task-51.5).
         """
@@ -255,7 +255,7 @@ class AgentService:
     async def copy(
         self, agent_id: str, name: str | None = None, base_version: int | None = None
     ) -> Agent:
-        """Copy an agent. The copy gets its own private store."""
+        """Copy an agent. A pipeline copy gets its own private store."""
         self._require_kind((await self.get(agent_id)).definition)
         agent = await self._db.run(
             lambda c: store.copy_agent(c, agent_id, name, base_version=base_version)
