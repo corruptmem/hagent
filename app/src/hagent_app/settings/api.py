@@ -21,6 +21,7 @@ from hagent_app.providers.decisions import DEFAULT_DECISION_MODELS
 from hagent_app.settings.keys import KeyFormatError, check_key, hint
 from hagent_app.settings.model import (
     DEFAULT_MAX_WORKERS,
+    DEFAULT_REPO_GIT_WARNING_MB,
     DEFAULT_RULE_BACKTEST_CASES,
     DEFAULT_RULE_BACKTEST_SECONDS,
     DEFAULT_SANDBOX_LIMITS,
@@ -128,6 +129,7 @@ def settings_view(component: SettingsComponent) -> dict[str, Any]:
             "rule_backtest_seconds": DEFAULT_RULE_BACKTEST_SECONDS,
             "code_agents": False,
             "max_workers": DEFAULT_MAX_WORKERS,
+            "repo_git_warning_mb": DEFAULT_REPO_GIT_WARNING_MB,
             "default_cache_lifetime": base.default_cache_lifetime,
             "cache_lifetime_overrides": dict(base.cache_lifetime_overrides),
         },

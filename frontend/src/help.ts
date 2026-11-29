@@ -818,6 +818,10 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     label: "Most resident workers",
     help: "The most warm workers of code agents at the same time, 1 to 32. Each worker keeps its imports in memory. At the limit, the least recently used worker stops first. The default is 4.",
   },
+  repo_git_warning_mb: {
+    label: "Git size warning (MiB)",
+    help: "The Code tab of a code agent shows a warning when the git directory of its repository holds more than this many MiB, 1 to 1000000. The git directory holds the full history, and each HA backup holds it. The app repacks it once a day, but it never deletes history. The default is 512.",
+  },
   genai_prices_auto_update: {
     label: "Update the genai-prices data from GitHub once an hour",
     help: "On: the app downloads the newest price data of the genai-prices project from GitHub each hour. Off: the app uses the genai-prices data that came with it. In both cases, the daily OpenRouter price list and your overrides also apply.",
@@ -1439,6 +1443,8 @@ export const NOTES = {
   codeDiffCut:
     "The diff is larger than 512 KiB. The view shows its start only.",
   codeClean: "The working tree has no uncommitted changes.",
+  codeGitWarning: (limit: string) =>
+    `The git directory is above the warning limit of ${limit}. The app never deletes history. Remove large files from the brain or the code of the agent, or set a higher limit in Settings (Git size warning).`,
   codeTooManyFiles: (count: number | string) =>
     `The working tree has ${count} changed files. Above 200 changed files, the view lists the names only (at most 2000) and shows no diff.`,
   codeRefused:

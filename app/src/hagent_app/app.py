@@ -135,7 +135,11 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     http.add_routes(agents.routes())
     # The agent repositories of code agents (task-66.2). It does nothing
     # while no code agent exists.
-    repos = ReposComponent(http.events, code_agents=settings.code_agents)
+    repos = ReposComponent(
+        http.events,
+        code_agents=settings.code_agents,
+        git_warning_mb=settings.repo_git_warning_mb,
+    )
     http.add_routes(repos.routes())
     approvals = ApprovalsComponent(http.events, settings=settings)
     http.add_routes(approvals.routes())

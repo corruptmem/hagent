@@ -195,6 +195,7 @@ function settings(): SettingsResponse {
     rule_backtest_seconds: null,
     code_agents: null,
     max_workers: null,
+    repo_git_warning_mb: null,
   };
   return {
     keys: {
@@ -251,6 +252,7 @@ function settings(): SettingsResponse {
       rule_backtest_seconds: 120,
       code_agents: false,
       max_workers: 4,
+      repo_git_warning_mb: 512,
     },
     built_in_decision_models: [{ provider: "openai", model: "gpt-6-luna" }],
   };

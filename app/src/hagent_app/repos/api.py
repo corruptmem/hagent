@@ -9,6 +9,8 @@
 - ``GET api/agents/{id}/code/commits/{sha}`` shows one commit with its
   diff.
 - ``GET api/agents/{id}/code/changes`` shows the uncommitted changes.
+- ``GET api/agents/{id}/code/storage`` shows the git size, the warning
+  and the last repack (TASK-66.20).
 
 With the setting ``code_agents`` off, each route gives 409
 ``code_agents_off`` and reads nothing. A pipeline agent gives 409
@@ -28,6 +30,7 @@ from hagent_app.agents.store import find_agent
 from hagent_app.http.errors import ApiError
 from hagent_app.repos import viewer
 from hagent_app.repos.git import GitError
+from hagent_app.settings.model import DEFAULT_REPO_GIT_WARNING_MB
 
 if TYPE_CHECKING:
     from hagent_app.repos.service import RepoService
@@ -39,6 +42,7 @@ FILE = f"{_BASE}/file"
 COMMITS = f"{_BASE}/commits"
 COMMIT = f"{_BASE}/commits/{{sha:(?:[0-9a-f]{{40}}|[0-9a-f]{{64}})}}"
 CHANGES = f"{_BASE}/changes"
+STORAGE = f"{_BASE}/storage"
 
 
 def _int(request: web.Request, name: str, low: int, high: int, default: int) -> int:
@@ -60,15 +64,20 @@ def _api_error(err: viewer.ViewerError) -> ApiError:
 
 class RepoApi:
     """The routes. ``service`` gives the repo service after the app start,
-    and ``code_agents`` the installation setting ``code_agents``."""
+    ``code_agents`` the installation setting ``code_agents``, and
+    ``warning_bytes`` the git size warning in bytes."""
 
     def __init__(
         self,
         service: Callable[[], RepoService | None],
         code_agents: Callable[[], bool],
+        warning_bytes: Callable[[], int] | None = None,
     ) -> None:
         self._service = service
         self._code_agents = code_agents
+        self._warning_bytes = warning_bytes or (
+            lambda: DEFAULT_REPO_GIT_WARNING_MB * 1024 * 1024
+        )
 
     def routes(self) -> list[web.RouteDef]:
         """The management routes."""
@@ -78,6 +87,7 @@ class RepoApi:
             web.get(COMMITS, self.commits),
             web.get(COMMIT, self.commit),
             web.get(CHANGES, self.changes),
+            web.get(STORAGE, self.storage),
         ]
 
     async def _repo(self, request: web.Request) -> tuple[RepoService, str]:
@@ -174,3 +184,18 @@ class RepoApi:
                 return await viewer.changes(git, tree)
 
         return web.json_response(await self._call(run))
+
+    async def storage(self, request: web.Request) -> web.Response:
+        """The git size, the warning and the last repack. No git runs."""
+        service, agent_id = await self._repo(request)
+        size = await service.git_size(agent_id)
+        record = await service.repack_record(agent_id)
+        limit = self._warning_bytes()
+        return web.json_response(
+            {
+                "git_bytes": size,
+                "warning_bytes": limit,
+                "warning": size > limit,
+                "repack": None if record is None else record.to_json(),
+            }
+        )

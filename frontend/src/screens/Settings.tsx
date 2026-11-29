@@ -179,6 +179,7 @@ const SETTING_NAMES: readonly SettingName[] = [
   "rule_backtest_seconds",
   "code_agents",
   "max_workers",
+  "repo_git_warning_mb",
 ];
 
 /**
@@ -1449,10 +1450,13 @@ function CodeAgents({ data }: { data: SettingsResponse }) {
   const patch = usePatch();
   const on = data.settings.code_agents ?? data.defaults.code_agents ?? false;
   const [workers, setWorkers] = useState(numberText(data.settings.max_workers));
+  const [gitWarning, setGitWarning] = useState(
+    numberText(data.settings.repo_git_warning_mb),
+  );
   return (
     <FormSection
       legend={SECTION.codeAgents.title}
-      paths={["code_agents", "max_workers"]}
+      paths={["code_agents", "max_workers", "repo_git_warning_mb"]}
     >
       <p className="help">{SECTION.codeAgents.intro}</p>
       <Checkbox
@@ -1480,12 +1484,31 @@ function CodeAgents({ data }: { data: SettingsResponse }) {
           }}
         />
       </Field>
+      <Field
+        path="repo_git_warning_mb"
+        {...fieldProps(text("repo_git_warning_mb"))}
+      >
+        <input
+          id="repo_git_warning_mb"
+          aria-describedby={helpId("repo_git_warning_mb")}
+          type="number"
+          min={1}
+          max={1000000}
+          step="1"
+          placeholder={String(data.defaults.repo_git_warning_mb ?? "")}
+          value={gitWarning}
+          onChange={(e) => {
+            setGitWarning(e.target.value);
+          }}
+        />
+      </Field>
       <button
         type="button"
         disabled={patch.isPending}
         onClick={() => {
           patch.mutate({
             max_workers: workers.trim() ? Number(workers) : null,
+            repo_git_warning_mb: gitWarning.trim() ? Number(gitWarning) : null,
           });
         }}
       >

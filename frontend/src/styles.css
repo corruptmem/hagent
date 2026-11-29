@@ -3166,6 +3166,13 @@ td.token-cell .formula {
   margin-bottom: var(--hg-space-3);
 }
 
+/* The git size of the repository (TASK-66.20). */
+.code-footer {
+  margin-top: var(--hg-space-4);
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+}
+
 .code-sections button.active {
   border-color: var(--hg-color-primary);
   background: var(--hg-color-primary-tint);

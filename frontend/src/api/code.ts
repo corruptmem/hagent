@@ -92,6 +92,23 @@ export interface CodeChanges {
   too_many_files?: boolean;
 }
 
+/** The last repack of the git directory (`GET .../code/storage`). */
+export interface CodeRepack {
+  time: string;
+  head: string | null;
+  before_bytes: number;
+  after_bytes: number | null;
+  error: string | null;
+}
+
+/** The git size of the repository and its warning (TASK-66.20). */
+export interface CodeStorage {
+  git_bytes: number;
+  warning_bytes: number;
+  warning: boolean;
+  repack: CodeRepack | null;
+}
+
 const base = (id: string) => `api/agents/${encodeURIComponent(id)}/code`;
 
 export const codeApi = {
@@ -113,6 +130,7 @@ export const codeApi = {
       `${base(id)}/commits/${encodeURIComponent(sha)}`,
     ),
   changes: (id: string) => request<CodeChanges>("GET", `${base(id)}/changes`),
+  storage: (id: string) => request<CodeStorage>("GET", `${base(id)}/storage`),
 };
 
 export const codeKeys = {
@@ -122,6 +140,7 @@ export const codeKeys = {
   commits: (id: string) => ["code", id, "commits"] as const,
   commit: (id: string, sha: string) => ["code", id, "commit", sha] as const,
   changes: (id: string) => ["code", id, "changes"] as const,
+  storage: (id: string) => ["code", id, "storage"] as const,
 };
 
 /** The pages of one folder of the working tree. */
@@ -154,6 +173,12 @@ export const codeCommitQuery = (id: string, sha: string) =>
     queryKey: codeKeys.commit(id, sha),
     queryFn: () => codeApi.commit(id, sha),
     staleTime: Infinity,
+  });
+
+export const codeStorageQuery = (id: string) =>
+  queryOptions({
+    queryKey: codeKeys.storage(id),
+    queryFn: () => codeApi.storage(id),
   });
 
 export const codeChangesQuery = (id: string) =>

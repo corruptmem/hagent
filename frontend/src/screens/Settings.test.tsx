@@ -40,6 +40,7 @@ function makeSettings(
     rule_backtest_seconds: null,
     code_agents: null,
     max_workers: null,
+    repo_git_warning_mb: null,
   };
   return {
     keys: {
