@@ -346,11 +346,15 @@ file during the commit cannot change what the commit holds.
     it waits for the next day. The check goes on with the next agent. The
     Code tab footer shows the error text of the last repack.
   - A repository can be too large for the time limit. Then each repack
-    fails with `git_timeout`, and the loose objects grow each day. When
-    the footer shows this error on two days or more, the operator stops
-    the app and runs the same repack command on the git directory of the
-    agent with no time limit. The repack is safe to run by hand, because
-    it removes no object. Then the operator starts the app again.
+    fails with the error code `git_timeout`, and the loose objects grow
+    each day. The footer then shows "git repack took longer than 120
+    seconds". When it shows this text on two days or more, the operator
+    can stop the app and run the same repack command on the git directory
+    of the agent, with no time limit. This needs a shell with access to
+    the data folder of the app. The operator runs git as the user that
+    owns the git directory, not as root. Git can refuse a directory of
+    another user, and root can leave files that the app cannot write. The repack is safe to run by hand,
+    because it removes no object. Then the operator starts the app again.
   - The **git size** is the sum of the sizes of the regular files of the
     git directory. `GET api/agents/{id}/code/storage` shows it, and the
     Code tab shows it in its footer. Above the installation setting
