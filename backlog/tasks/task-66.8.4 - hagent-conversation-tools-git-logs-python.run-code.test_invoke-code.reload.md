@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28 19:37'
-updated_date: '2026-11-29 00:11'
+updated_date: '2026-11-29 01:03'
 labels:
   - code-first
 dependencies:
@@ -87,4 +87,28 @@ Follow-ups (not done):
 - A changed symlink of main is not committed (it stays as in main), and the executable bit is not kept (100644).
 - The staleness of N4 (TASK-66.8.2) also applies to the approved files of the one-off copy and to the scope of python.run calls.
 - The approval rules cannot name the groups git, logs, code and python yet, as for tree and shell. TASK-66.8.5 should cover them too.
+
+Review round (findings of the independent review: accept with fixes, 1 blocking). Commits 1af8e6f and fcd61dc.
+
+- B1: code.test_invoke has no result_schema argument. A call with it gives invalid_arguments. A synthetic call is checked against the result type of the definition, as a live call is. A recorded call is checked against the schema of its stored request.
+- B1: new module app/src/hagent_app/json_schema.py (safe_validator, schema_errors). contract._check_response, pipeline/models.py and turns/runner.py use it. Limits: check_schema first; a referencing.Registry with no retrieval; each $ref and $dynamicRef must start with #; pattern, patternProperties and additionalProperties use the Rust regex engine of pydantic_core (linear time); $schema only at the root, and only draft 2020-12; no format checker; at most 64000 characters and 32 levels. Each failure is SchemaRefusedError (code invalid_schema), also an unresolved local ref and a ref loop. The checks walk every value, also const, enum, default and examples, because a local $ref can point into them.
+- B1: contract.check_result_async runs the result check in a thread with a 10 s limit. runtime.py and oneoff.py use it.
+- S1: git.commit and git.restore outputs are in a hagent_data frame. Each error of a turn tool has a fixed sentence of the app and then its details in a frame (framed_error): AgentGitError, GitError, OneOffError, OSError (os_error) and each other exception (tool_error).
+- N1: ToolContext.record_own. The default python.run sets it, so a write to the own private store is recorded, not run. live true does not set it. State files are in the copy of the tree.
+- N2: git.restore takes expected_hashes. An existing file below state/ that the restore would change needs its current hash (the 12-character hash of the file tools). A missing hash gives expected_hash_required, a different hash gives conflict. A file that already holds the commit content needs no hash (the template has state/.gitkeep). All state checks pass before the first write.
+- N3: restore decodes names with surrogateescape. The output shows U+FFFD for a byte that is not UTF-8.
+- N4: a failed one-off copy removes its scratch folder.
+- N5: the option guard finds -O in a short-option bundle. It skips the value of -m.
+- N6: the git runner refuses a .gitignore that is not a regular file (invalid_tree) before ls-files --others, status and add. This also fails the one-off copy, the reload copy and the sync listing at once.
+- Docs: design-code-first 5.3 and 11.4, the preamble and the tool texts.
+
+Decisions for the review:
+- A pattern with look-around or a back-reference is now refused, also in a schema from HA or the operator. The pipeline drops a refused schema (no validator, as before for an invalid schema). The turn runner raises UnexpectedModelBehavior.
+- A schema with both unevaluatedProperties and patternProperties is refused, because jsonschema matches that pair with re.
+- Python cannot stop the thread of a result check after the time limit. The size limits of the schema and of the result bound its work.
+
+Tests: app/tests/test_json_schema.py (30): a remote ref makes no request to a local listener (also through the registry alone), a backtracking pattern takes under 1 s, a ref into a data value is refused at once, invalid schemas give clear refusals, the check runs off the loop. app/tests/test_code_turn_tools.py (+12): no result_schema argument, a forged closing tag and an instruction in a file name stay in the frame (restore output, refused_files, git.show not_found, a TreeError), state hash rules, a non-UTF-8 name, bundled options, a FIFO .gitignore, own-store writes in both python.run modes, no scratch folder after a failed copy.
+- mise run check passes (TMPDIR=/dev/shm/hagent-66-8-4b): app 3525 passed and 11 skipped, integration 57 and 10, frontend 397, lint and mypy clean.
+- One full run failed once on test_code_conversation.py::test_with_the_flag_off_no_turn_runs_and_no_store_opens (2 turns, expected 1). It passed 12 of 12 times alone and in the next full run. The cause is probably a timing race: the earlier failure wake can start a second turn after the flag goes on. This round did not change the waker. Not fixed.
+- No root image run in this round.
 <!-- SECTION:NOTES:END -->
