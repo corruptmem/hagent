@@ -128,6 +128,7 @@ from pydantic_ai_harness.repair_tool_arguments import RepairToolArguments
 from pydantic_ai_harness.repo_context import RepoContext
 from pydantic_ai_harness.skills import Skills
 from pydantic_ai_harness.step_persistence import (
+    RunRecord,
     StepPersistence,
     StepStore,
     continue_run,
@@ -920,8 +921,12 @@ class ConversationRunner:
         try:
             if reply is not None and entries:
                 await asyncio.to_thread(brain.append_chat, tree, entries)
+            # The run that the next turn continues from always stays, also
+            # behind many failed turns that left no complete snapshot.
+            found = await self._newest_complete(agent_id)
+            keep = frozenset() if found is None else frozenset({found[0].run_id})
             await asyncio.to_thread(
-                brain.prune_runs, brain.history_root(tree), brain.MAX_TREE_RUNS
+                brain.prune_runs, brain.history_root(tree), brain.MAX_TREE_RUNS, keep
             )
             await repos.commit_brain(agent_id, f"Conversation turn {turn_id}")
         except Exception:
@@ -1212,6 +1217,21 @@ class ConversationRunner:
     async def history(self, agent_id: str) -> _History:
         """The messages of the newest complete snapshot of the conversation of
         the agent, and the event cursor of its run."""
+        found = await self._newest_complete(agent_id)
+        if found is None:
+            return _History([], 0)
+        record, messages = found
+        try:
+            cursor = int(record.metadata.get(META_CURSOR, "0"))
+        except ValueError:
+            cursor = 0
+        return _History(messages, cursor)
+
+    async def _newest_complete(
+        self, agent_id: str
+    ) -> tuple[RunRecord, list[ModelMessage]] | None:
+        """The newest run of the conversation of the agent with a complete
+        snapshot, and the messages of that snapshot."""
         store = self.store(agent_id)
         runs = await store.list_runs(conversation_id=conversation_id(agent_id))
         for record in reversed(runs):
@@ -1219,12 +1239,8 @@ class ConversationRunner:
                 messages = await continue_run(store, run_id=record.run_id)
             except LookupError:
                 continue
-            try:
-                cursor = int(record.metadata.get(META_CURSOR, "0"))
-            except ValueError:
-                cursor = 0
-            return _History(list(messages), cursor)
-        return _History([], 0)
+            return record, list(messages)
+        return None
 
     async def _updates(self, agent_id: str, cursor: int) -> Updates:
         """The update events after ``cursor``: the newest ``MAX_UPDATES``,

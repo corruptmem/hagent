@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import stat
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -42,10 +43,11 @@ from hagent_app.repos import agent_git, brain
 from hagent_app.repos.git import BRANCH_REF
 from hagent_app.sandbox import service as sandbox_service
 from hagent_app.sandbox.launcher import Runtime
+from pydantic_ai.exceptions import ModelAPIError
 from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
 from pydantic_ai.workspaces import WorkspaceReadOnlyError
 from pydantic_ai_harness.step_persistence import ContinuableSnapshot, RunRecord
-from test_code_conversation import _chat
+from test_code_conversation import _chat, _text
 from test_code_files import Rig, _direct, _entries
 
 # The fixture of the file tool tests, by another name: pytest finds it.
@@ -531,3 +533,105 @@ async def test_the_brain_holds_no_operational_record(rig: Rig) -> None:
     assert snapshots
     assert names - snapshots <= allowed
     assert await _entries(rig, agent, "tree.write_file")
+
+
+# ------------------------------------------------------------ review
+
+
+async def test_pruning_keeps_the_run_that_the_next_turn_continues_from(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Failed turns that leave no complete snapshot never push the last good
+    run out of the tree: the next turn still continues from it."""
+    monkeypatch.setattr(brain, "MAX_TREE_RUNS", 1)
+    agent = await rig.agent()
+    outcome = await rig.runner(agent, _chat("GOOD_TURN"), 1)
+    assert outcome.ok, outcome.error
+
+    def fail(_m: Any, _i: Any) -> Any:
+        raise ModelAPIError("test-model", "provider down")
+
+    rig.script.reply = fail
+    for turn in (2, 3):
+        outcome = await rig.runner(agent, _chat("FAILED_TURN"), turn)
+        assert not outcome.ok
+    history = rig.tree(agent) / HISTORY
+    # The bound holds: the newest run, and the run to continue from.
+    assert 1 <= len(list(history.iterdir())) <= 2
+    rig.script.reply = lambda _m, _i: _text("done")
+    outcome = await rig.runner(agent, _chat("NEXT_TURN"), 4)
+    assert outcome.ok, outcome.error
+    assert "GOOD_TURN" in _texts(rig)
+
+
+def test_prune_runs_keeps_a_protected_run(tmp_path: Path) -> None:
+    """A run that ``protect`` names stays, also when it is the oldest."""
+    for index in range(4):
+        folder = tmp_path / f"run-{index}"
+        folder.mkdir()
+        (folder / "run.json").write_text(
+            f'{{"started_at": "2026-11-29T0{index}:00:00+00:00"}}'
+        )
+    removed = brain.prune_runs(tmp_path, 1, frozenset({"run-0"}))
+    assert sorted(removed) == ["run-1", "run-2"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["run-0", "run-3"]
+
+
+async def test_a_brain_file_that_the_app_cannot_read_stays_in_main(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a path that the tree no longer has leaves main. A refused read
+    (here: above the size limit) keeps the committed bytes."""
+    agent = await rig.agent()
+    await rig.turn(agent)
+    chat = f"{brain.CHAT_FILE}"
+    committed = await _git(rig, agent.id, "show", f"{BRANCH_REF}:{chat}")
+    monkeypatch.setattr(brain, "MAX_FILE_BYTES", 10)
+    (rig.tree(agent) / chat).write_text("x" * 100)
+    await rig.repos.commit_brain(agent.id, "test")
+    assert await _git(rig, agent.id, "show", f"{BRANCH_REF}:{chat}") == committed
+
+
+async def test_a_bad_brain_folder_commits_nothing(rig: Rig) -> None:
+    """A brain folder with too many files, or one that is not a folder,
+    makes no commit: no file leaves main that the app did not read."""
+    agent = await rig.agent()
+    await rig.turn(agent)
+    head = await _git(rig, agent.id, "rev-parse", BRANCH_REF)
+    tree = rig.tree(agent)
+    folder = tree / ".hagent"
+    folder.rename(tree / "elsewhere")
+    folder.write_text("not a folder")
+    with pytest.raises(brain.BrainError):
+        await rig.repos.commit_brain(agent.id, "test")
+    assert await _git(rig, agent.id, "rev-parse", BRANCH_REF) == head
+
+
+def test_as_root_a_brain_folder_must_belong_to_root(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The root checks that the tests without root do not reach."""
+    monkeypatch.setattr(brain, "_as_root", lambda: True)
+    mode = stat.S_IFDIR | 0o755
+    of_agent = os.stat_result((mode, 0, 0, 1, 1000, 1000, 0, 0, 0, 0))
+    of_root = os.stat_result((mode, 0, 0, 1, 0, 0, 0, 0, 0, 0))
+    assert not brain._good_folder(of_agent)
+    assert brain._good_folder(of_root)
+
+
+def test_as_root_a_brain_folder_of_the_agent_counts_toward_the_quota(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As root, the quota walk skips only a folder of root: a folder that
+    the agent made at that name counts."""
+    tree = tmp_path / "tree"
+    (tree / ".hagent").mkdir(parents=True)
+    (tree / ".hagent/big").write_bytes(b"x" * 50_000)
+    mine = os.getuid()
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    used, count = sandbox_service.usage(tree, 100, skip=(".hagent",))
+    if mine == 0:
+        assert count == 0
+    else:
+        assert count == 2
+        assert used > 50_000

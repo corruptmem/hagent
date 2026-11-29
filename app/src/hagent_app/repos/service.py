@@ -228,7 +228,9 @@ class RepoService:
     async def commit_brain(self, agent_id: str, message: str) -> str | None:
         """Commit the brain folder of ``agent_id`` with the author ``app``
         (design-code-first 5.3, TASK-66.18). Return the new commit SHA, or
-        ``None`` when ``main`` already holds the brain files.
+        ``None`` when ``main`` already holds the brain files. Raise
+        ``brain.BrainError`` when the folder is not a folder of the app or
+        holds too many files: the app then commits nothing.
 
         The commit holds the brain paths only: the bytes that the app reads
         from the tree with the rules of design-code-first 5.4, and the
@@ -258,7 +260,14 @@ class RepoService:
             tracked = {
                 n.decode("utf-8", "surrogateescape") for n in out.split(b"\0") if n
             }
-            removed = sorted(tracked - set(found))
+            # A path that the read refused stays in main: only a path that
+            # the tree no longer has leaves it.
+            gone = tracked - set(found)
+            removed = sorted(
+                await asyncio.to_thread(
+                    lambda: [p for p in gone if brain.missing(paths.tree, p)]
+                )
+            )
             return await git.commit_files(APP, message, found, removed=removed)
 
     async def sync(self, agent_id: str) -> SyncReport | None:

@@ -142,7 +142,9 @@ def history_root(tree: Path) -> Path:
 def files(tree: Path) -> dict[str, bytes]:
     """The brain files of ``tree``: tree path to bytes. It reads with the
     rules of design-code-first 5.4 and skips each refused entry. It runs in
-    a thread."""
+    a thread. Raise ``BrainError`` when the folder is not a folder of the
+    app or holds more than ``MAX_FILES`` files: the caller then commits
+    nothing, so no file leaves ``main`` that the app did not read."""
     found: dict[str, bytes] = {}
     root = tree / BRAIN_DIR
     try:
@@ -150,14 +152,15 @@ def files(tree: Path) -> dict[str, bytes]:
     except FileNotFoundError:
         return found
     if not _good_folder(info):
-        return found
+        msg = f"{root} is not a brain folder of the app"
+        raise BrainError(msg)
     for folder, names, entries in os.walk(root, followlinks=False):
         names.sort()
         for name in sorted(entries):
             path = Path(folder, name).relative_to(tree).as_posix()
             if len(found) >= MAX_FILES:
-                _LOG.warning("the brain folder of %s holds too many files", tree)
-                return found
+                msg = f"the brain folder of {tree} holds more than {MAX_FILES} files"
+                raise BrainError(msg)
             data = read_file(tree, path, MAX_FILE_BYTES, any_mode=True)
             if isinstance(data, Refusal):
                 _LOG.warning("skipped the brain file %s: %s", path, data.reason)
@@ -166,10 +169,24 @@ def files(tree: Path) -> dict[str, bytes]:
     return found
 
 
-def prune_runs(history: Path, keep: int = MAX_TREE_RUNS) -> list[str]:
+def missing(tree: Path, path: str) -> bool:
+    """True if the tree has no entry at ``path`` (no symlink followed)."""
+    try:
+        os.lstat(tree / path)
+    except FileNotFoundError:
+        return True
+    except NotADirectoryError:
+        return True
+    return False
+
+
+def prune_runs(
+    history: Path, keep: int = MAX_TREE_RUNS, protect: frozenset[str] = frozenset()
+) -> list[str]:
     """Remove the oldest run folders of ``history`` past the newest ``keep``.
-    The age is the start time in ``run.json``. Return the removed names.
-    git keeps the removed runs. It runs in a thread."""
+    The age is the start time in ``run.json``. A run that ``protect`` names
+    stays (the run that the next turn continues from). Return the removed
+    names. git keeps the removed runs. It runs in a thread."""
     runs: list[tuple[str, str]] = []
     try:
         entries = list(os.scandir(history))
@@ -186,7 +203,9 @@ def prune_runs(history: Path, keep: int = MAX_TREE_RUNS) -> list[str]:
             continue
         runs.append((started, entry.name))
     runs.sort()
-    removed = [name for _, name in runs[: max(0, len(runs) - keep)]]
+    removed = [
+        name for _, name in runs[: max(0, len(runs) - keep)] if name not in protect
+    ]
     for name in removed:
         shutil.rmtree(history / name)
     return removed
@@ -252,6 +271,7 @@ __all__ = [
     "history_root",
     "is_brain_parts",
     "is_brain_path",
+    "missing",
     "prune_runs",
     "read_chat",
 ]

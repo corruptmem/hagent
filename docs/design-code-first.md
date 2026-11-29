@@ -289,6 +289,9 @@ file during the commit cannot change what the commit holds.
   folder with the rules of section 5.4 and stores the bytes with
   `hash-object --no-filters`. Each brain path of `main` that the tree no
   longer has (an old run, section 11.3) leaves the commit and the index.
+  A file that the read refuses (for example above 16 MiB) keeps the bytes
+  of `main`. A brain folder that is not a folder of the app, or that holds
+  more than 2,000 files, makes no commit.
   The commit holds no other path. So the dirty files of the agent stay
   dirty, and their index entries do not change. Each commit then holds
   the code and the brain of the same moment. The commit runs on the ok
@@ -1343,7 +1346,8 @@ holds the runner. The app binds it to the wake service at start.
   database holds no step store table.
 - **Bound.** `max_snapshots_per_run=1` keeps one snapshot for each turn.
   After each turn the app removes the oldest run folders past the newest
-  50 (`MAX_TREE_RUNS`). git keeps the removed runs and the older
+  50 (`MAX_TREE_RUNS`). The run that the next turn continues from always
+  stays, also behind many failed turns. git keeps the removed runs and the older
   snapshots in earlier commits. The trade-off: `ConversationSearch` reads
   only the runs and snapshots in the tree. A message that compaction
   dropped inside one turn is not in the newest snapshot of that turn, so
@@ -2072,6 +2076,13 @@ as DRAFT-2.
 - **Disk.** Each environment and each repository uses the HA host disk.
   The shared uv cache limits the cost of the environments. The tree
   quota of the current workspace applies to the working tree.
+- **Git growth of the history** (TASK-66.18). The bound of section 11.3
+  limits the history in the tree, not in the git directory. Each brain
+  commit adds about one full snapshot as a loose object. Git compresses
+  each loose object, but makes no delta between two of them, and
+  `gc.auto` is off. So the git directory and each HA backup grow by about
+  one compressed snapshot for each turn. A later task adds a repack of
+  the git directory.
 - **Image size.** CPython 3.14.8 adds 134 MB on disk and 43.8 MB
   compressed to the image (section 8.1). The base libraries are not in
   the image.
