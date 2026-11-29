@@ -1,14 +1,15 @@
 ---
 id: TASK-66.17
-title: Do not create a private store for code agents
+title: Retire the private store and analysis workspace for code agents
 status: To Do
 assignee: []
 created_date: '2026-11-29 13:14'
+updated_date: '2026-11-29 13:16'
 labels:
   - code-first
 dependencies: []
 parent_task_id: TASK-66
-priority: low
+priority: medium
 ordinal: 102000
 ---
 
@@ -22,4 +23,11 @@ Design-code-first section 18 replaces the private knowledge store of a code agen
 <!-- AC:BEGIN -->
 - [ ] #1 Creating a code agent creates no private store, and a test proves it
 - [ ] #2 Pipeline agents keep their private store, and a test proves it
+- [ ] #3 In a code turn, a data tool with output_file writes into the working tree through the tree checks, or refuses with a message that names the tree tools; a test proves no write reaches the analysis workspace
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Seen live 2026-11-29 11:10: in a code turn, knowledge.read with output_file wrote knowledge/heating-model.md, knowledge/thermal-model.md and state/params.json into the old analysis workspace (<data>/workspaces/<id>), not the repository. The Workspace screen shows these files, and the agent may believe they are in its tree. For code agents, an output_file of a data tool must write into the working tree (for example below workspace/ or the given tree path, through the tree write checks), or the parameter must be refused with a clear message. The Workspace screen for a code agent should show the tree (TASK-66.13.1) or say that the tree replaces it.
+<!-- SECTION:NOTES:END -->
