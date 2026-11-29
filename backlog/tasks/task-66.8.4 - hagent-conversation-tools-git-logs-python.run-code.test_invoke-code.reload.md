@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28 19:37'
-updated_date: '2026-11-29 01:03'
+updated_date: '2026-11-29 01:57'
 labels:
   - code-first
 dependencies:
@@ -111,4 +111,21 @@ Tests: app/tests/test_json_schema.py (30): a remote ref makes no request to a lo
 - mise run check passes (TMPDIR=/dev/shm/hagent-66-8-4b): app 3525 passed and 11 skipped, integration 57 and 10, frontend 397, lint and mypy clean.
 - One full run failed once on test_code_conversation.py::test_with_the_flag_off_no_turn_runs_and_no_store_opens (2 turns, expected 1). It passed 12 of 12 times alone and in the next full run. The cause is probably a timing race: the earlier failure wake can start a second turn after the flag goes on. This round did not change the waker. Not fixed.
 - No root image run in this round.
+
+Second review round (re-review: accept with fixes, 1 blocking). Commit 9937807.
+
+- B1: json_schema.py has a step budget for each schema_errors call: at most 200,000 keyword calls (MAX_CHECK_STEPS). A $ref or $dynamicRef costs 6 steps (REF_STEPS). uniqueItems costs one step for each item. Each keyword function of the safe validator takes its steps from a budget in a context variable. schema_errors sets a new budget for each call, so each validator that descend and evolve make shares it, and a retry of a turn gets a full budget. A keyword call outside schema_errors is refused. Past the budget: CheckTooLargeError (code check_too_large).
+- B1: the budget is 200,000 steps, not the 1,000,000 of the re-review. Measured on the development host: one step takes 2 to 7 µs. 1,000,000 steps of the 30-level oneOf chain took 7.1 s. 200,000 steps stop the chain in 0.4 to 0.6 s. With unevaluatedProperties the chain stops in about 0.8 s, because the jsonschema helpers of that keyword do work outside the keyword calls. A result near 1 MiB with 14,000 objects of 5 properties needs about 126,000 steps and passes.
+- B1: uniqueItems is linear. The canonical JSON of each item (each whole float as an int, sort_keys) goes in a set. 1 and 1.0 are equal. true and 1 are not. 20,000 distinct objects take 0.06 s. They pass: they are unique, so the test asserts the time and the verdict, and a variant with a duplicate at the end.
+- B1: contract.check_result_async uses a pool of 2 threads of its own (_CHECK_POOL), not the default pool. The 10 s limit is a backstop. The docstring and design-code-first 11.4 now say this.
+- B1, turn path: Pydantic AI refuses the 30-level chain itself (InlinedSchemaTooLargeError: its $ref values expand past 250,000 values), so the turn fails in under 1 s with stop_reason error. A 14-level chain passes Pydantic AI and reaches the step budget (invalid_result). The test covers both.
+- S1: pipeline _result_validator raises ModelCallError (invalid_schema) for a refused schema. run_handler calls it before the turn row starts, so the model does not run. A refusal at check time (also check_too_large) fails the call with no retry. agents/store.py create_agent and update_agent run the safe validator on result.schema: the API gives definition_invalid with loc [result, schema], type invalid_schema and the reason. The check is not in ResultType._check, so a stored schema that a later rule refuses still loads. docs/api.md says this.
+- Turn runner: Pydantic AI wraps the UnexpectedModelBehavior of an output validator in 'Exceeded maximum output retries (1)'. The turn keeps the refusal text in _TurnState.result_refusal and records it as the error.
+- S2: the flag-off control asserts at least one turn and that the first turn row has the reasons [chat] and the chat text. 40 of 40 runs passed.
+- N1: hardened_options has log.mailmap=false, mailmap.file=/dev/null and mailmap.blob=. Git runs with its home folder as the working folder, not the tree, so a .mailmap in the tree is not read today. The test puts a FIFO .mailmap in the tree and in the home folder. Without the options, git.log stalls and the test fails at its 10 s limit.
+- N2: design-code-first 11.4 and docs/link.md (AI Task GENERATE_DATA) name the pattern limits: ECMA-262 syntax with no look-around, no back-references and no \Z, and $ matches only at the end of the text.
+- N3: a string with a lone surrogate gives an error that names it. A RecursionError says that the value is nested too deep or that the references make a loop. refused_option takes the subcommand: it skips the value of -m only in git commit (VALUE_COMMANDS). The odd_ignore_file race stays. The 30 s git limit bounds it.
+
+Tests: test_json_schema.py (51): the budget on oneOf, anyOf and allOf chains, also with unevaluatedProperties, each under 1 s; a new budget for each call; a check outside schema_errors is refused; a 1 MiB plain result passes; linear uniqueItems and its equality rules; the code path; the default pool stays free with 20 stuck checks; the pipeline fails closed; the deep value and lone surrogate messages. test_turns.py, test_handlers.py and test_agents_api.py: the turn, pipeline and API paths. test_code_turn_tools.py: the FIFO .mailmap and the -m rule.
+- mise run check passes (TMPDIR=/dev/shm/hagent-66-8-4c): app 3551 passed and 11 skipped, integration 57 and 10, frontend 397, lint and mypy clean.
 <!-- SECTION:NOTES:END -->
