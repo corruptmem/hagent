@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder-69'
 created_date: '2026-11-29 13:40'
-updated_date: '2026-11-29 14:05'
+updated_date: '2026-11-29 18:31'
 labels: []
 dependencies: []
 priority: medium
@@ -51,6 +51,8 @@ Implementation (builder-69):
 - Frontend: removed AskAdmin, findAdmin/ADMIN_KEY, createAdminAgent, the create/ask buttons in AgentsList, the built-in chip on agents (AgentsList, Shell), AskAdmin in Trace and Rules, the built-in branch in AgentReset, AdminAgent.test.tsx. help ADMIN split into BUILTIN (store mark/text) and ABOUT (chat about text). The chat 'about' search parameter stays (generic, and it keeps the Chat.tsx diff to one comment line for TASK-68).
 - Docs: design.md 7.3 is now 'Built-in reference store' with the removal; manage group text generic. api.md: route, builtin fields and builtin_exists removed. CHANGELOG Unreleased entry. Comments in Dockerfile, package-app.sh; spikes/task-21/smoke.sh now expects zero agents.
 - Grep 'admin agent|admin_definition|ADMIN_KEY|builtin/admin|ensure_admin|AskAdmin|findAdmin|createAdminAgent|admin_approval_tools' outside backlog/CHANGELOG: only the removal docs (design.md 7.3, api.md migration 1300 note), old migration 0102 comments, migration test fixtures, and test_builtin.py (the removal tests). No code path creates or serves the admin agent; the only code that names it is REMOVED_KEY in builtin/component.py.
+
+Checks: mise run check with TMPDIR=/dev/shm/hagent-69. Lint, format, mypy (app and integration), integration tests (57 + 10) and frontend (389) passed. The app pytest run failed with sqlite 'disk I/O error' and 'OSError: [Errno 122] Disk quota exceeded' on /dev/shm, which the parallel builders share; a rerun of all 40 affected test files passed (864 passed, 6 skipped). One frontend timing test (Markdown 'renders many urls quickly') failed once under load and passed alone. Commit c7ee1d0.
 <!-- SECTION:NOTES:END -->
 
 ## Comments

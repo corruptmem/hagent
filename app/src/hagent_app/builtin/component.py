@@ -10,7 +10,9 @@ On each start the component:
 The removal uses the normal agent delete: the private store goes, and the
 link tells the integration that the agent is gone, so that the integration
 removes its HA device and entities. The removal also deletes the history
-of the agent, which holds its chat. The deleted agent row keeps its key, so
+entries of the agent. The invocation records, which hold the chat requests
+and responses, stay for the audit trail, as for each deleted agent. The
+deleted agent row keeps its key, so
 the next start finds no live agent and does nothing.
 """
 

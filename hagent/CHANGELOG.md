@@ -5,8 +5,9 @@
 - The app no longer has a built-in admin agent (TASK-69). A new
   installation creates no agent.
   - On start, the app deletes the admin agent of an earlier version once,
-    with the normal agent delete: its private store, its history and chat,
-    and its managed outputs go, and the integration removes its HA device
+    with the normal agent delete: its private store, its history entries
+    and its managed outputs go (the invocation records stay for the audit
+    trail), and the integration removes its HA device
     and entities. The app logs the removal. If another agent attaches the
     private store, the store stays as a normal store.
   - The reference store `hagent-reference` stays as a built-in, read-only

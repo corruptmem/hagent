@@ -367,7 +367,10 @@ agent delete (section 7.1):
 
 - The private store goes. If another agent attaches it, the store stays
   as a normal store.
-- The history of the agent goes, and with it the chat.
+- The history entries of the agent go: the agent history that its turns
+  read. The invocation records stay for the audit trail, as for each
+  deleted agent. They hold the chat requests and responses. No route
+  serves the chat of a deleted agent.
 - The managed outputs go. The link tells the integration that the agent
   is gone. The integration then removes the HA device of the agent and its
   entities.
