@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- Code agents: the app repacks the git directory of each agent repository
+  once a day at 03:00 local time, and after 100 new commits. The repack
+  holds the repository lock, has a time limit of 120 seconds and removes
+  no object. Before, the git directory kept each object loose and grew by
+  about one compressed snapshot for each turn.
+- Code agents: the new route `GET api/agents/{id}/code/storage` shows the
+  git size and the last repack. The Code tab shows them in its footer,
+  with the error text of a failed repack.
+- The new setting `repo_git_warning_mb` (default 512) sets the git size
+  warning of an agent repository. Above it, the Code tab shows a warning,
+  and the app logs a warning.
+
 ## 0.5.4
 
 - Code agents: pydantic-ai-slim 2.77 and pydantic-ai-harness 0.77.

@@ -8,6 +8,7 @@ import type {
   CodeFile,
   CodeFolder,
   CodeLog,
+  CodeStorage,
 } from "../api/code";
 import { AGENT_ID, fakeApi, makeAgent } from "../test/fakeApi";
 import type { Call } from "../test/fakeApi";
@@ -106,8 +107,26 @@ const CHANGES: CodeChanges = {
   truncated: false,
 };
 
+const STORAGE: CodeStorage = {
+  git_bytes: 2_500_000,
+  warning_bytes: 512 * 1024 * 1024,
+  warning: false,
+  repack: {
+    time: "2026-11-28T03:00:00+00:00",
+    head: SHA,
+    before_bytes: 9_000_000,
+    after_bytes: 2_500_000,
+    error: null,
+  },
+};
+
 function withRepo(
-  options: { agent?: unknown; changes?: CodeChanges; error?: boolean } = {},
+  options: {
+    agent?: unknown;
+    changes?: CodeChanges;
+    storage?: CodeStorage;
+    error?: boolean;
+  } = {},
 ) {
   return fakeApi((call: Call) => {
     if (call.path === `/api/agents/${AGENT_ID}`) {
@@ -142,6 +161,9 @@ function withRepo(
     }
     if (rest === "/commits") return { status: 200, body: LOG };
     if (rest === `/commits/${SHA}`) return { status: 200, body: COMMIT };
+    if (rest === "/storage") {
+      return { status: 200, body: options.storage ?? STORAGE };
+    }
     if (rest === "/changes") {
       return { status: 200, body: options.changes ?? CHANGES };
     }
@@ -293,5 +315,65 @@ describe("code view: history", () => {
     expect(
       await screen.findByText("The working tree has no uncommitted changes."),
     ).toBeInTheDocument();
+  });
+});
+
+describe("code view: footer", () => {
+  it("shows the git size and the last repack", async () => {
+    withRepo();
+    renderApp(`/agents/${AGENT_ID}/code`);
+    const footer = await screen.findByRole("contentinfo", {
+      name: "Repository size",
+    });
+    await waitFor(() => {
+      expect(footer).toHaveTextContent("Git directory: 2.5 MB");
+    });
+    expect(footer).toHaveTextContent("last repack");
+    expect(within(footer).queryByRole("note")).toBeNull();
+  });
+
+  it("shows the error of a failed repack", async () => {
+    withRepo({
+      storage: {
+        ...STORAGE,
+        repack: {
+          time: "2026-11-28T03:00:00+00:00",
+          head: SHA,
+          before_bytes: 9_000_000,
+          after_bytes: null,
+          error: "git repack took longer than 120 seconds",
+        },
+      },
+    });
+    renderApp(`/agents/${AGENT_ID}/code`);
+    const footer = await screen.findByRole("contentinfo", {
+      name: "Repository size",
+    });
+    await waitFor(() => {
+      expect(footer).toHaveTextContent("last repack failed");
+    });
+    expect(footer).toHaveTextContent("git repack took longer than 120 seconds");
+  });
+
+  it("warns above the git size limit", async () => {
+    withRepo({
+      storage: {
+        ...STORAGE,
+        git_bytes: 600_000_000,
+        warning: true,
+        repack: null,
+      },
+    });
+    renderApp(`/agents/${AGENT_ID}/code`);
+    const footer = await screen.findByRole("contentinfo", {
+      name: "Repository size",
+    });
+    expect(footer).toHaveTextContent("no repack yet");
+    expect(within(footer).getByRole("note")).toHaveTextContent(
+      "above the warning limit of 512 MiB",
+    );
+    expect(within(footer).getByRole("note")).toHaveTextContent(
+      "it does not get smaller",
+    );
   });
 });

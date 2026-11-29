@@ -27,8 +27,11 @@ Terms:
   command (``BRANCH_COMMANDS``), and it refuses each subcommand that is not
   in ``ALLOWED_COMMANDS``.
 - **Internal step**: a subcommand of ``INTERNAL_COMMANDS``. Only
-  ``Git.commit_files``, ``Git.repair_index`` and ``Git.code_identity`` run
-  these. ``Git.run`` refuses them.
+  ``Git.commit_files``, ``Git.repair_index``, ``Git.code_identity`` and
+  ``Git.repack`` run these. ``Git.run`` refuses them.
+- **Repack**: ``Git.repack`` puts each object of the git directory into one
+  new pack (TASK-66.20, design-code-first 5.3). It removes no object:
+  ``--keep-unreachable`` keeps also each object that no ref names.
 """
 
 from __future__ import annotations
@@ -39,6 +42,7 @@ import logging
 import os
 import secrets
 import shutil
+import signal
 import stat
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -54,6 +58,30 @@ BRANCH_REF = f"refs/heads/{BRANCH}"
 # The object ID of the empty tree. Git knows it in each repository.
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 GIT_SECONDS = 30.0
+# The time limit of one repack (``Git.repack``). A turn and a worker start
+# wait for the repository lock while the repack runs.
+REPACK_SECONDS = 120.0
+# The options of ``git repack``. ``-a -d`` writes one pack with each object
+# and deletes the old packs and the packed loose objects. ``-k`` adds each
+# object that no ref names, so the repack drops nothing. ``-n`` writes no
+# server information. One thread and 64 MiB of delta window keep the load
+# small on a small HA host.
+REPACK_ARGS = (
+    "repack",
+    "-a",
+    "-d",
+    "--keep-unreachable",
+    "-q",
+    "-n",
+    "--no-write-bitmap-index",
+    "--threads=1",
+    "--window-memory=64m",
+)
+# The configuration of the repack only. A delta cache of 32 MiB (git uses
+# 256 MiB) keeps the memory small on a small HA host.
+REPACK_CONFIG = ("pack.deltaCacheSize=32m",)
+# The names of the temporary files of a stopped repack in ``objects/pack``.
+REPACK_TEMP = ("tmp_pack_*", "tmp_idx_*", "tmp_rev_*", ".tmp-*")
 # The most bytes of git output that the runner keeps for an error text.
 _ERROR_MAX = 2000
 
@@ -134,6 +162,7 @@ INTERNAL_COMMANDS = frozenset(
         "write-tree",
         "commit-tree",
         "update-ref",
+        "repack",
     }
 )
 
@@ -286,9 +315,15 @@ def odd_ignore_file(tree: Path) -> str | None:
     return None
 
 
-def _kill(process: asyncio.subprocess.Process) -> None:
+def _kill(process: asyncio.subprocess.Process, *, group: bool = False) -> None:
+    """Kill ``process``. With ``group``, kill its whole process group: the
+    process started a session of its own (``git repack`` starts
+    ``git pack-objects`` as a child)."""
     with contextlib.suppress(ProcessLookupError):
-        process.kill()
+        if group:
+            os.killpg(process.pid, signal.SIGKILL)
+        else:
+            process.kill()
 
 
 # The size of one read of a capped output.
@@ -384,7 +419,7 @@ class Git:
             }
         return env
 
-    def argv(self, *args: str) -> list[str]:
+    def argv(self, *args: str, config: Sequence[str] = ()) -> list[str]:
         """The full command line of ``git <args>``, with no check.
 
         ``run`` checks the subcommand. Tests use this to prove the options.
@@ -400,7 +435,7 @@ class Git:
             # change the bytes that git stores (S1 of the task-66.2 review).
             f"--attr-source={EMPTY_TREE}",
         ]
-        for option in hardened_options(self.tree):
+        for option in (*hardened_options(self.tree), *config):
             command += ["-c", option]
         return [*command, *args]
 
@@ -437,11 +472,17 @@ class Git:
         index: Path | None = None,
         internal: bool = False,
         max_output: int | None = None,
+        seconds: float | None = None,
+        group: bool = False,
+        config: Sequence[str] = (),
     ) -> tuple[int, bytes, bytes]:
         """Run one command. ``data`` goes to stdin. ``index`` is the index
         file. ``internal`` allows a subcommand of ``INTERNAL_COMMANDS``
         only: the steps of ``commit_files`` and ``repair_index``.
-        ``max_output`` caps stdout: see ``run``."""
+        ``max_output`` caps stdout: see ``run``. ``seconds`` replaces the
+        time limit of the runner. With ``group``, git starts in a session of
+        its own, and a stop kills its whole process group. ``config`` adds
+        ``-c`` options after the hardened options."""
         if internal:
             if not args or args[0] not in INTERNAL_COMMANDS:
                 msg = f"git {args[0] if args else ''} is not an internal step"
@@ -463,7 +504,7 @@ class Git:
         if index is not None:
             env["GIT_INDEX_FILE"] = str(index)
         process = await asyncio.create_subprocess_exec(
-            *self.argv(*args),
+            *self.argv(*args, config=config),
             env=env,
             cwd=self.home,
             stdin=asyncio.subprocess.DEVNULL
@@ -471,9 +512,11 @@ class Git:
             else asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            start_new_session=group,
         )
+        limit = self._timeout if seconds is None else seconds
         try:
-            async with asyncio.timeout(self._timeout):
+            async with asyncio.timeout(limit):
                 if max_output is None:
                     out, err = await process.communicate(data)
                 else:
@@ -485,12 +528,12 @@ class Git:
                         # The kill ends git: its exit code is no failure.
                         return 0, out, err
         except TimeoutError as exc:
-            _kill(process)
+            _kill(process, group=group)
             await process.wait()
-            msg = f"git {args[0]} took longer than {self._timeout:.0f} seconds"
+            msg = f"git {args[0]} took longer than {limit:.0f} seconds"
             raise GitError(msg, "git_timeout") from exc
         except BaseException:
-            _kill(process)
+            _kill(process, group=group)
             raise
         return process.returncode or 0, out, err
 
@@ -704,6 +747,39 @@ class Git:
         finally:
             index.unlink(missing_ok=True)
         return tree, cacheinfo
+
+    async def repack(self, seconds: float = REPACK_SECONDS) -> None:
+        """Pack each object of the git directory into one pack
+        (``REPACK_ARGS``), with the hardened options and the time limit
+        ``seconds`` and the configuration ``REPACK_CONFIG``. Raise
+        ``GitError``.
+
+        The caller holds the repository lock. The repack removes no object,
+        also no object that no ref names. First it removes the temporary
+        files of a repack that the time limit stopped. Git renames a new
+        pack into place only when it is complete, and it deletes the old
+        packs after that. So a stopped repack loses no object.
+        """
+        await asyncio.to_thread(self._remove_repack_temp)
+        code, out, err = await self._exec(
+            REPACK_ARGS,
+            None,
+            internal=True,
+            seconds=seconds,
+            group=True,
+            config=REPACK_CONFIG,
+        )
+        self._checked(REPACK_ARGS, code, out, err)
+
+    def _remove_repack_temp(self) -> None:
+        pack = self.git_dir / "objects" / "pack"
+        if not pack.is_dir():
+            return
+        for pattern in REPACK_TEMP:
+            for path in pack.glob(pattern):
+                with contextlib.suppress(OSError):
+                    if path.is_file() and not path.is_symlink():
+                        path.unlink()
 
     async def tree_with(
         self, files: Mapping[str, bytes], removed: Sequence[str] = ()

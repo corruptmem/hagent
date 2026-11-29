@@ -33,6 +33,7 @@ from hagent_app.settings.api import SettingsApi
 from hagent_app.settings.keys import SettingsKeySource
 from hagent_app.settings.model import (
     DEFAULT_MAX_WORKERS,
+    DEFAULT_REPO_GIT_WARNING_MB,
     DEFAULT_RULE_BACKTEST_CASES,
     DEFAULT_RULE_BACKTEST_SECONDS,
     Approvals,
@@ -224,6 +225,14 @@ class SettingsComponent:
             return DEFAULT_MAX_WORKERS
         value = self._service.stored("max_workers")
         return value if isinstance(value, int) else DEFAULT_MAX_WORKERS
+
+    def repo_git_warning_mb(self) -> int:
+        """The ``repo_git_warning_mb`` setting, else the default (also before
+        start)."""
+        if self._service is None:
+            return DEFAULT_REPO_GIT_WARNING_MB
+        value = self._service.stored("repo_git_warning_mb")
+        return value if isinstance(value, int) else DEFAULT_REPO_GIT_WARNING_MB
 
     def code_agents(self) -> bool:
         """The ``code_agents`` setting: False unless the user turned it on.

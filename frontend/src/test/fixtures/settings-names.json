@@ -9,6 +9,7 @@
   "installation_daily_budget_usd",
   "max_workers",
   "price_overrides",
+  "repo_git_warning_mb",
   "review_prompt",
   "rule_backtest_cases",
   "rule_backtest_seconds",

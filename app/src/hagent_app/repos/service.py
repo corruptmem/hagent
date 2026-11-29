@@ -39,6 +39,13 @@ and records nothing.
 
 The app never reads a setting from the tree. The tree holds renderings
 only. The database holds the definition.
+
+**Repack** (TASK-66.20): ``RepoService.repack`` runs ``Git.repack`` under
+the repository lock and records the result in ``REPACK_FILE`` in the git
+directory: the time, the commit of ``main``, the size of the git directory
+before and after, and the error of a failed repack. ``repack_due`` reads
+that record. The **git size** is the sum of the sizes of the regular files
+of the git directory (``git_size``).
 """
 
 from __future__ import annotations
@@ -47,9 +54,11 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
+import stat
 from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -87,6 +96,12 @@ BRAIN_SKIPPED = "brain_file_skipped"
 # The record of the content that the sync last wrote for each protected
 # file: path to SHA-256, JSON. It is in the git directory (app-owned).
 WRITTEN_FILE = "hagent-written.json"
+# The record of the last repack: JSON in the git directory (app-owned).
+REPACK_FILE = "hagent-repack.json"
+# A repository gets a repack after this many new commits of ``main``, and
+# once a day at the quiet hour (``repack_due``).
+REPACK_COMMITS = 100
+REPACK_DAY = timedelta(hours=20)
 
 # The outer UID of an agent (``SandboxUids.uid_for``), or None: the files
 # then keep the UID of the app (tests and development).
@@ -160,6 +175,110 @@ def store_written(git_dir: Path, written: dict[str, str]) -> None:
     temp.write_text(json.dumps(written, sort_keys=True), encoding="utf-8")
     temp.chmod(0o600)
     temp.replace(target)
+
+
+@dataclass(frozen=True, slots=True)
+class RepackRecord:
+    """The result of the last repack of one repository (``REPACK_FILE``).
+
+    ``time`` is an ISO 8601 UTC time. ``head`` is the commit of ``main`` at
+    the repack. ``error`` is ``None`` after a repack that worked.
+    """
+
+    time: str
+    head: str | None
+    before_bytes: int
+    after_bytes: int | None
+    error: str | None = None
+
+    def to_json(self) -> dict[str, Any]:
+        """The record as JSON data."""
+        return {
+            "time": self.time,
+            "head": self.head,
+            "before_bytes": self.before_bytes,
+            "after_bytes": self.after_bytes,
+            "error": self.error,
+        }
+
+
+def read_repack(git_dir: Path) -> RepackRecord | None:
+    """The record of the last repack, or ``None``."""
+    try:
+        data = json.loads((git_dir / REPACK_FILE).read_text(encoding="utf-8"))
+    except OSError, ValueError:
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("time"), str):
+        return None
+    head = data.get("head")
+    before = data.get("before_bytes")
+    after = data.get("after_bytes")
+    error = data.get("error")
+    return RepackRecord(
+        time=data["time"],
+        head=head if isinstance(head, str) else None,
+        before_bytes=before if isinstance(before, int) else 0,
+        after_bytes=after if isinstance(after, int) else None,
+        error=error if isinstance(error, str) else None,
+    )
+
+
+def store_repack(git_dir: Path, record: RepackRecord) -> None:
+    """Store the record of the last repack atomically (mode 0600)."""
+    target = git_dir / REPACK_FILE
+    temp = git_dir / f"{REPACK_FILE}.tmp"
+    temp.write_text(json.dumps(record.to_json(), sort_keys=True), encoding="utf-8")
+    temp.chmod(0o600)
+    temp.replace(target)
+
+
+def git_size(git_dir: Path) -> int:
+    """The sum of the sizes of the regular files of ``git_dir``, in bytes.
+
+    The walk uses ``lstat`` and follows no symlink. A file that goes away
+    during the walk counts as zero.
+    """
+    total = 0
+    stack = [git_dir]
+    while stack:
+        folder = stack.pop()
+        try:
+            entries = list(os.scandir(folder))
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if stat.S_ISDIR(info.st_mode):
+                stack.append(Path(entry.path))
+            elif stat.S_ISREG(info.st_mode):
+                total += info.st_size
+    return total
+
+
+def _older_than(time: str, now: datetime, age: timedelta) -> bool:
+    """True when the ISO 8601 ``time`` is at least ``age`` before ``now``,
+    or is not a valid time."""
+    try:
+        return now - datetime.fromisoformat(time) >= age
+    except ValueError, TypeError:
+        return True
+
+
+async def _new_commits(git: Git, old: str | None, head: str) -> int:
+    """The count of the commits of ``main`` after ``old``. All commits of
+    ``main`` count when ``old`` is ``None`` or is not in ``main``."""
+    if old == head:
+        return 0
+    if old is None:
+        return int((await git.text("rev-list", "--count", BRANCH_REF)).strip() or 0)
+    try:
+        count = await git.text("rev-list", "--count", f"{old}..{BRANCH_REF}")
+    except GitError:
+        count = await git.text("rev-list", "--count", BRANCH_REF)
+    return int(count.strip() or 0)
 
 
 def _mkdir_app(path: Path) -> None:
@@ -502,6 +621,67 @@ class RepoService:
             )
 
         await self._db.run(insert)
+
+    async def git_size(self, agent_id: str) -> int:
+        """The git size of the repository of ``agent_id`` in bytes."""
+        return await asyncio.to_thread(git_size, self.paths(agent_id).git_dir)
+
+    async def repack_record(self, agent_id: str) -> RepackRecord | None:
+        """The record of the last repack of ``agent_id``, or ``None``."""
+        return await asyncio.to_thread(read_repack, self.paths(agent_id).git_dir)
+
+    async def repack_due(self, agent_id: str, now: datetime, *, quiet: bool) -> bool:
+        """True when the repository of ``agent_id`` needs a repack.
+
+        A repository needs one when ``main`` has at least
+        ``REPACK_COMMITS`` commits that the last repack did not see (all
+        commits of ``main`` before the first repack). At the
+        quiet hour (``quiet``), it also needs one when the last repack is
+        older than ``REPACK_DAY``, or when it had none. A repository with
+        no commit needs none.
+        """
+        paths = self.paths(agent_id)
+        if not paths.git_dir.is_dir():
+            return False
+        git = self._git(paths)
+        head = await git.head()
+        if head is None:
+            return False
+        record = await asyncio.to_thread(read_repack, paths.git_dir)
+        if record is None:
+            return quiet or await _new_commits(git, None, head) >= REPACK_COMMITS
+        if await _new_commits(git, record.head, head) >= REPACK_COMMITS:
+            return True
+        return quiet and _older_than(record.time, now, REPACK_DAY)
+
+    async def repack(self, agent_id: str) -> RepackRecord | None:
+        """Repack the git directory of ``agent_id`` under the repository
+        lock (``Git.repack``). Return the new record, or ``None`` for an
+        agent with no repository. A failed repack stores a record with its
+        error and raises ``GitError``."""
+        paths = self.paths(agent_id)
+        if not paths.git_dir.is_dir():
+            return None
+        git = self._git(paths)
+        async with self._lock(agent_id):
+            before = await asyncio.to_thread(git_size, paths.git_dir)
+            head = await git.head()
+            try:
+                await git.repack()
+            except GitError as err:
+                record = RepackRecord(_now(), head, before, None, str(err)[:500])
+                await asyncio.to_thread(store_repack, paths.git_dir, record)
+                raise
+            after = await asyncio.to_thread(git_size, paths.git_dir)
+            record = RepackRecord(_now(), head, before, after)
+            await asyncio.to_thread(store_repack, paths.git_dir, record)
+        _LOG.info(
+            "code agent %s: repacked the git directory, %d to %d bytes",
+            agent_id,
+            before,
+            after,
+        )
+        return record
 
     async def events(self, agent_id: str) -> list[dict[str, Any]]:
         """The repository events of ``agent_id``, oldest first."""

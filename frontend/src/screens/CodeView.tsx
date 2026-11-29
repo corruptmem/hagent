@@ -6,6 +6,7 @@ import {
   codeCommitsQuery,
   codeFileQuery,
   codeFolderQuery,
+  codeStorageQuery,
   type CodeEntry,
   type CodeFileChange,
 } from "../api/code";
@@ -84,7 +85,43 @@ export function CodeView({
         />
       ) : null}
       {place.view === "changes" ? <Changes agentId={agentId} /> : null}
+      <Storage agentId={agentId} />
     </section>
+  );
+}
+
+/**
+ * The footer: the git size of the repository, the last repack, and the
+ * warning above the setting `repo_git_warning_mb` (TASK-66.20).
+ */
+function Storage({ agentId }: { agentId: string }) {
+  const storage = useQuery(codeStorageQuery(agentId));
+  const data = storage.data;
+  if (!data) return null;
+  const repack = data.repack;
+  return (
+    <footer className="code-footer" aria-label="Repository size">
+      <p>
+        Git directory: {formatBytes(data.git_bytes)}
+        {repack ? (
+          <>
+            {" · "}
+            {repack.error
+              ? `last repack failed ${readableTime(repack.time)}: ${repack.error}`
+              : `last repack ${readableTime(repack.time)}`}
+          </>
+        ) : (
+          " · no repack yet"
+        )}
+      </p>
+      {data.warning ? (
+        <p className="warning-box" role="note">
+          {NOTES.codeGitWarning(
+            `${String(Math.round(data.warning_bytes / (1024 * 1024)))} MiB`,
+          )}
+        </p>
+      ) : null}
+    </footer>
   );
 }
 

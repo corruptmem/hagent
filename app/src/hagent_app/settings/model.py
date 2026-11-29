@@ -62,6 +62,9 @@ DEFAULT_SANDBOX_MIN_FREE_DISK_MB = 1024
 # The most resident workers of code agents (design-code-first 23). The
 # least recently used worker stops first.
 DEFAULT_MAX_WORKERS = 4
+# The git size of an agent repository (MiB) above which the app warns
+# (design-code-first 5.3, TASK-66.20).
+DEFAULT_REPO_GIT_WARNING_MB = 512
 # The default limits of a backtest of a python rule (design section 10.8):
 # the most matched cases, and the most clock time of the whole backtest.
 DEFAULT_RULE_BACKTEST_CASES = 50
@@ -89,6 +92,7 @@ SETTING_NAMES = (
     "rule_backtest_seconds",
     "code_agents",
     "max_workers",
+    "repo_git_warning_mb",
 )
 # The settings that only a person changes (design-code-first section 17).
 # An agent cannot change them, also with the manage group and approval.
@@ -232,6 +236,8 @@ class SettingsPatch(_Strict):
     code_agents: bool | None = None
     # The most resident workers of code agents (design-code-first 23).
     max_workers: Annotated[int, Field(ge=1, le=32)] | None = None
+    # The git size warning of an agent repository (design-code-first 5.3).
+    repo_git_warning_mb: Annotated[int, Field(ge=1, le=1_000_000)] | None = None
 
     @model_validator(mode="after")
     def _check(self) -> SettingsPatch:

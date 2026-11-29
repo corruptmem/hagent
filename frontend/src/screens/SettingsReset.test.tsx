@@ -33,6 +33,7 @@ const EMPTY: SettingValues = {
   rule_backtest_seconds: null,
   code_agents: null,
   max_workers: null,
+  repo_git_warning_mb: null,
 };
 
 const DEFAULTS: SettingValues = {
@@ -64,6 +65,7 @@ const DEFAULTS: SettingValues = {
   rule_backtest_seconds: 120,
   code_agents: false,
   max_workers: 4,
+  repo_git_warning_mb: 512,
 };
 
 function makeSettings(

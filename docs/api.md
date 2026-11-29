@@ -1129,6 +1129,7 @@ tree, with `/` between its parts.
 | `GET api/agents/{id}/code/commits?skip=<n>&limit=<n>` | One page of the commits of `main`, newest first. |
 | `GET api/agents/{id}/code/commits/{sha}` | One commit with its diff. `sha` is the full commit SHA (40 or 64 hexadecimal characters). |
 | `GET api/agents/{id}/code/changes` | The changes that no commit holds, with the diff against HEAD. |
+| `GET api/agents/{id}/code/storage` | The git size of the repository, its warning and the last repack. |
 
 The folder and file routes show the brain folder `.hagent/` (see "Code
 agents") as other files of the tree. The changes route leaves out the
@@ -1270,12 +1271,44 @@ The diff uses the **vetted snapshot** of `git.commit` and `git.diff`
 git compares the stored bytes only. Git never reads a file of the working
 tree for this diff. The snapshot leaves out the protected files: the app
 restores them at each sync. The snapshot stores its blobs and its tree in
-the git directory. No ref names them, and `gc.auto` is off, so they stay
-until a later cleanup.
+the git directory. No ref names them, and `gc.auto` is off. The repack
+(see "Show the git size") keeps them too: the app never removes an object
+from the git directory.
 
 Git runs only with the hardened options of the repository (see "Code
 agents"), never with a pager. Each diff and show has `--no-ext-diff`,
 `--no-textconv` and `--no-color`, and git reads no attribute from the tree.
+
+#### Show the git size
+
+TASK-66.20. The **git size** is the sum of the sizes of the regular files
+of the git directory, in bytes. The route runs no git.
+
+```json
+{
+  "git_bytes": 2500000,
+  "warning_bytes": 536870912,
+  "warning": false,
+  "repack": {"time": "2026-11-29T03:00:12+00:00", "head": "<sha>",
+             "before_bytes": 9000000, "after_bytes": 2500000, "error": null}
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `git_bytes` | The git size now. |
+| `warning_bytes` | The setting `repo_git_warning_mb` in bytes. |
+| `warning` | `true` when `git_bytes` is above `warning_bytes`. The Code tab then shows a warning. |
+| `repack` | The last repack, or `null` before the first one. `time` is when it ran, `head` the commit of `main` then, `before_bytes` and `after_bytes` the git size before and after. A failed repack has `after_bytes` `null` and the error text in `error`. |
+
+A **repack** puts each object of the git directory into one new pack, with
+the delta compression of git, and deletes the old packs and the loose
+objects. It removes no object. Each object that no ref names stays in the
+pack. The app runs it under the repository lock, at most once a day at
+03:00 local time, and also after 100 new commits of `main`. Each repack
+has a time limit of 120 seconds. A failed repack waits for the next day.
+The Code tab footer shows the error text of a failed repack.
+With the setting `code_agents` off, the app runs no repack.
 
 ## Agent object
 
@@ -3675,7 +3708,8 @@ The app never writes a key to the log.
     "rule_backtest_cases": null,
     "rule_backtest_seconds": null,
     "code_agents": null,
-    "max_workers": null
+    "max_workers": null,
+    "repo_git_warning_mb": null
   },
   "defaults": {
     "installation_daily_budget_usd": 5.0,
@@ -3698,6 +3732,7 @@ The app never writes a key to the log.
     "rule_backtest_seconds": 120,
     "code_agents": false,
     "max_workers": 4,
+    "repo_git_warning_mb": 512,
     "sandbox_limits": {"cpu_seconds": 30, "wall_seconds": 60,
                        "memory_mb": 1024, "processes": 8,
                        "run_memory_mb": 4096,
@@ -3741,6 +3776,7 @@ The settings:
 | `rule_backtest_seconds` | The time budget of one backtest of a python rule in seconds, 10 to 3600. At the budget the backtest stops the running case and ends with the status `time_limit`. The default is 120. |
 | `code_agents` | `true` lets the app make agents with the kind `code` (see "Code agents"). The default is `false`. |
 | `max_workers` | The most warm workers of code agents at the same time, 1 to 32. At the limit, the least recently used idle worker stops first (see "Code agent invocations"). The default is 4. |
+| `repo_git_warning_mb` | The git size warning of an agent repository in MiB, 1 to 1,000,000. Above it, `GET api/agents/{id}/code/storage` gives `warning: true`, and the maintenance pass at 03:00 local time logs a warning once a day (see "Repository of a code agent"). The default is 512. |
 
 A change takes effect for the next call. It needs no restart.
 

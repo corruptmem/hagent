@@ -745,6 +745,8 @@ export interface SettingValues {
   code_agents: boolean | null;
   /** The most resident workers of code agents (task-66.4). */
   max_workers: number | null;
+  /** The git size warning of an agent repository in MiB (task-66.20). */
+  repo_git_warning_mb: number | null;
 }
 
 /** One entry of an agent workspace (docs/api.md, "Workspaces"). */
