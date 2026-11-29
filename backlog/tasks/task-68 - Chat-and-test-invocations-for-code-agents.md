@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-29 11:04'
-updated_date: '2026-11-29 18:29'
+updated_date: '2026-11-29 19:09'
 labels:
   - code-first
 dependencies: []
@@ -70,4 +70,20 @@ Check results:
 - test_the_step_budget_bounds_the_handler_result_check is a timing test. It fails on the unchanged base too.
 
 Known limit: when several chat messages merge into one turn, each message gets the same reply.
+
+Review fixes, round 2 (commits 83eb6f8, cba6354):
+- B1: wake_text puts each chat message in its own registered tag hagent_chat through framing wrap. The text stays operator text. Framing tags in it are escaped, and a heading in it cannot start a new wake reason. The preamble says this.
+- S1: migration 1470_code_turn_reply.sql adds code_turns.reply. _end stores the final text of each ok turn. send_chat finds an ended ok turn that holds the invocation ID (wake_store.answered_chat) and ends the ticket at once with that reply. No second turn runs after a stop or a crash after the turn.
+- N0: a router cancel with a reason other than app_stopped calls CodeRunner.drop_chat. The waker removes the message from the pending wake. A running turn that holds it does not put it back (_kept, under the turn lock).
+- N1: Waker.check_chats ends a waiting chat ticket with agent_off (agent off or deleted) or code_runtime_missing (code_agents off). The message leaves the pending wake. tick and the agents and settings change events run it. ChatReply has a code, and the router uses it as error_code.
+- N5: CodeComponent.test runs at most MAX_PARALLEL_TESTS (2) test invocations per agent. A third ends with the error code test_busy.
+- N7: frontend/src/screens/chat/CodeChat.test.tsx renders a pending entry with code_turn.reason.
+- N8: design-code-first 11.5, api.md (chat, wake reasons, test invocation) and the CHANGELOG describe the new rules.
+- Tests: 9 new tests in app/tests/test_code_chat.py.
+
+Check results:
+- test_code_chat, test_code_conversation, test_code_runtime, test_code_shadow, test_code_wakes, test_code_component: 425 passed, 2 skipped (root and template env). After the lock fix, test_code_chat and test_code_wakes: 65 passed.
+- test_router*, test_chat*, test_migrations, test_migration_1450: 124 passed.
+- ruff check, ruff format --check, mypy strict: pass. npm run check: pass (401 vitest tests).
+- I did not run the full pytest suite or the integration checks in this round.
 <!-- SECTION:NOTES:END -->
