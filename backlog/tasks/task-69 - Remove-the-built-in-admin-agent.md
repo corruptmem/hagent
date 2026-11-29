@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder-69'
 created_date: '2026-11-29 13:40'
-updated_date: '2026-11-29 18:31'
+updated_date: '2026-11-29 18:33'
 labels: []
 dependencies: []
 priority: medium
@@ -53,6 +53,8 @@ Implementation (builder-69):
 - Grep 'admin agent|admin_definition|ADMIN_KEY|builtin/admin|ensure_admin|AskAdmin|findAdmin|createAdminAgent|admin_approval_tools' outside backlog/CHANGELOG: only the removal docs (design.md 7.3, api.md migration 1300 note), old migration 0102 comments, migration test fixtures, and test_builtin.py (the removal tests). No code path creates or serves the admin agent; the only code that names it is REMOVED_KEY in builtin/component.py.
 
 Checks: mise run check with TMPDIR=/dev/shm/hagent-69. Lint, format, mypy (app and integration), integration tests (57 + 10) and frontend (389) passed. The app pytest run failed with sqlite 'disk I/O error' and 'OSError: [Errno 122] Disk quota exceeded' on /dev/shm, which the parallel builders share; a rerun of all 40 affected test files passed (864 passed, 6 skipped). One frontend timing test (Markdown 'renders many urls quickly') failed once under load and passed alone. Commit c7ee1d0.
+
+Correction: the chat timeline reads the invocations table, not history_entries. The removal deletes history_entries (the agent history that turns read), but the invocation records, which hold the chat requests and responses, stay for the audit trail as for every deleted agent. No route serves the chat of a deleted agent. Docs, CHANGELOG and the component docstring say so (commit 37598a3). If the lead wants the invocation rows gone too, that needs a delete across the tables that reference invocations; not done here.
 <!-- SECTION:NOTES:END -->
 
 ## Comments
