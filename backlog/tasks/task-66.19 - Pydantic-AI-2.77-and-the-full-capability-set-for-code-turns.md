@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-29 13:38'
-updated_date: '2026-11-29 21:35'
+updated_date: '2026-11-29 21:47'
 labels:
   - code-first
 dependencies:
@@ -64,4 +64,10 @@ Safety: capabilities that only change the prompt or the model call (Thinking, Pl
 - Safety tests (test_code_capabilities.py): shadow HA write recorded, not sent, for code mode, sub-agent, workflow, background tool, searched tool; a deferred call is refused and never reaches HA. Opt-out: parametrized builder test for each flag, core.toml render test, definition opt-out reaching the turn. Memory: test_code_memory.py (audit row, prompt injection, path escape, other tree out of scope, stale version).
 - Existing feature tests now use PLAIN_CAPABILITIES (helpers/code.py) so their request shapes stay; the capability tests cover the defaults.
 - Observed, not changed: the conversation ToolOutputLimits (Truncate band only) registers the harness read_tool_result and grep_tool_result tools. They read only spills, and the Truncate band makes none, so they return nothing. A follow-up can drop them.
+
+- Review follow-up: test_code_compaction.py now runs the 3 long turns with every capability on (default definition), on the TieredCompaction path and on the provider path (a model with supports_compaction_on_demand). Both stay at the target. The provider path found a gap: the trigger used only the reported usage, which a stream that stops early under-reports; CompactAtTarget now takes the larger of the usage and an estimate of the history, the instructions and the tool definitions. The compaction call has the purpose code_compaction.
+- Out-of-scope tests: a live agent's out-of-scope HA call from run_code, delegate_task and run_workflow is denied with out_of_scope, and HA gets no call.
+- Smoke turn with the file tools and every capability on (test_code_memory.py): write_memory, smart_search, run_command and run_code are offered; the file write works.
+- core.toml of existing trees: the new [capabilities] table reaches them by the existing sync (worker start, git.commit, definition change), which writes and commits the new rendering as operator. No migration needed.
+- Thinking with no effort set: Thinking(True) asks for the provider default; the meter records no effort (documented in design 19.1).
 <!-- SECTION:NOTES:END -->

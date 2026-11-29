@@ -287,10 +287,13 @@ async def test_code_mode_reaches_ha_only_through_the_executor(rig: Rig) -> None:
     await _recorded_not_sent(rig, agent)
 
 
-def _helper_or(main: Callable[[list[ModelMessage], AgentInfo], ModelResponse]) -> Any:
-    """The helper agent calls the HA tool once; the main agent runs
-    ``main``."""
-    helper = _call_then_done(CALL_SERVICE, TURN_ON)
+def _helper_or(
+    main: Callable[[list[ModelMessage], AgentInfo], ModelResponse],
+    arguments: dict[str, Any] = TURN_ON,
+) -> Any:
+    """The helper agent calls the HA tool once with ``arguments``; the main
+    agent runs ``main``."""
+    helper = _call_then_done(CALL_SERVICE, arguments)
 
     def reply(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         names = _tool_names(info)
@@ -444,3 +447,68 @@ async def test_the_turn_model_has_no_effort_setting_with_thinking_on(
     )
     rig.runner._chat_model(off)
     assert refs[-1].reasoning_effort == "high"
+
+
+# ------------------------------------------------------------ out of scope
+
+BEDROOM = {
+    "domain": "light",
+    "service": "turn_on",
+    "target": {"entity_id": "light.bedroom"},
+}
+
+
+def _bedroom_code(messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+    if _tool_returns(messages[-1:]):
+        return _text("done")
+    code = (
+        "await ha__call_service(domain='light', service='turn_on', "
+        "target={'entity_id': 'light.bedroom'})"
+    )
+    return ModelResponse(parts=[ToolCallPart("run_code", {"code": code})])
+
+
+def _bedroom_helper(main: Any) -> Any:
+    return _helper_or(main, BEDROOM)
+
+
+PATHS: dict[str, tuple[str, Any]] = {
+    "code_mode": ("code_mode", _bedroom_code),
+    "sub_agents": (
+        "sub_agents",
+        _bedroom_helper(
+            _call_then_done(
+                "delegate_task", {"agent_name": "helper", "task": "Turn on."}
+            )
+        ),
+    ),
+    "dynamic_workflow": (
+        "dynamic_workflow",
+        _bedroom_helper(
+            _call_then_done("run_workflow", {"code": "await helper(task='Turn on.')"})
+        ),
+    ),
+}
+
+
+@pytest.mark.parametrize("path", sorted(PATHS))
+async def test_an_out_of_scope_call_from_each_path_never_reaches_ha(
+    rig: Rig, path: str
+) -> None:
+    """A live agent: a call outside the scope of the agent is refused on
+    each path, and HA gets no call."""
+    flag, reply = PATHS[path]
+    agent = await rig.agent(
+        tools__ha=CONTROL_KITCHEN,
+        capabilities={**PLAIN_CAPABILITIES, flag: True},
+    )
+    rig.h.reset()
+    rig.script.reply = reply
+    outcome = await rig.turn(agent)
+    assert outcome.ok, outcome.error
+    assert rig.h.ha.commands_of("call_service") == []
+    rows = [
+        e for e in await rig.h.audit.entries(agent.id) if e.tool == "ha.call_service"
+    ]
+    assert rows
+    assert {(r.decision, r.reason_code) for r in rows} == {("denied", "out_of_scope")}

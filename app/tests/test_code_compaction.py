@@ -18,17 +18,20 @@ import logging
 from typing import Any
 
 import pytest
+from hagent_app.code.capabilities import PURPOSE_COMPACTION
 from hagent_app.code.conversation import compaction_target
+from hagent_app.providers.meter import current_purpose
 from pydantic_ai import Tool
 from pydantic_ai.capabilities import Toolset
 from pydantic_ai.messages import (
+    CompactionPart,
     ModelMessage,
     ModelRequest,
     ModelResponse,
     ToolCallPart,
 )
 from pydantic_ai.models import function as function_model
-from pydantic_ai.models.function import AgentInfo
+from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.toolsets import FunctionToolset
 from pydantic_ai.usage import RequestUsage
 from test_code_conversation import CONTROL_KITCHEN, Rig, _chat, _text, rig
@@ -56,8 +59,8 @@ def _chars(messages: list[ModelMessage]) -> int:
     return total + (len(last.instructions or "") if last else 0)
 
 
-def _usage(messages: list[ModelMessage], *_args: Any, **_kwargs: Any) -> RequestUsage:
-    return RequestUsage(input_tokens=_chars(messages) // 4, output_tokens=50)
+def _usage(messages: Any, *_args: Any, **_kwargs: Any) -> RequestUsage:
+    return RequestUsage(input_tokens=_chars(list(messages)) // 4, output_tokens=50)
 
 
 def read_source(path: str) -> str:
@@ -80,7 +83,11 @@ def _work(calls: int) -> Any:
 
     def reply(_messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         nonlocal made
-        if not info.function_tools:
+        if info.output_tools:
+            # The trajectory judge: the run is on track.
+            good = next(t for t in info.output_tools if "AllGood" in t.name)
+            return ModelResponse(parts=[ToolCallPart(good.name, {})])
+        if "read_source" not in {t.name for t in info.function_tools}:
             return _text("summary of the work")
         if made >= calls:
             return _text("done")
@@ -101,12 +108,17 @@ def _work(calls: int) -> Any:
     return reply
 
 
-async def test_a_long_turn_keeps_its_context_near_the_target(
+async def _long_turns(
     rig: Rig, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
+) -> tuple[Any, int]:
+    """Three long turns with each capability on (the default definition).
+    Return the agent and the compaction target."""
     monkeypatch.setattr(function_model, "_estimate_usage", _usage)
     rig.runner.parts.extras.append(_files)
-    agent = await rig.agent(tools__ha=CONTROL_KITCHEN, budget__max_tool_calls=500)
+    agent = await rig.agent(
+        tools__ha=CONTROL_KITCHEN, budget__max_tool_calls=500, capabilities={}
+    )
+    assert all(agent.definition.capabilities.model_dump().values())
     # A large AGENTS.md (30,000 characters) and a large prompt.
     rig.write(agent, "AGENTS.md", "# Agent\n\n" + "a rule of the agent " * 1500)
     target = compaction_target(agent.definition.turns.max_tokens)
@@ -117,11 +129,67 @@ async def test_a_long_turn_keeps_its_context_near_the_target(
         outcome = await rig.turn(agent, _chat("please do the work " * 1000))
         assert outcome.ok, outcome.error
         requests = [
-            m for m, info in rig.script.requests[before:] if info.function_tools
+            (m, info)
+            for m, info in rig.script.requests[before:]
+            if "read_source" in {t.name for t in info.function_tools}
         ]
-        assert len(requests) == CALLS + 1
-        sizes = [_chars(m) // 4 for m in requests]
+        # The tool calls, the reply, and the review round of RefineOutput.
+        assert len(requests) == CALLS + 2
+        sizes = [_chars(m) // 4 + _tool_chars(info) // 4 for m, info in requests]
         # Each request stays at the target, with a margin for the
         # instructions and the request that is about to be compacted.
         assert max(sizes) <= target * 1.1, sizes
+    return agent, target
+
+
+def _tool_chars(info: AgentInfo) -> int:
+    """The characters of the tool definitions of a request: the
+    description of run_code lists each tool that it holds."""
+    return sum(
+        len(t.name) + len(t.description or "") + len(str(t.parameters_json_schema))
+        for t in info.function_tools
+    )
+
+
+async def test_a_long_turn_keeps_its_context_near_the_target(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    await _long_turns(rig, monkeypatch, caplog)
     assert "ran every tier" not in caplog.text
+
+
+async def test_a_long_turn_with_provider_compaction_keeps_its_target(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A model that compacts on demand: the provider compacts, through the
+    meter purpose ``code_compaction``, and no local tier runs."""
+    compactions: list[str | None] = []
+    script = rig.script
+
+    async def compact(
+        self: Any, request_context: Any, *, instructions: str | None = None
+    ) -> ModelResponse:
+        compactions.append(current_purpose.get())
+        return ModelResponse(
+            parts=[CompactionPart(content="the work so far", provider_name="test")],
+            usage=RequestUsage(input_tokens=1000, output_tokens=100),
+        )
+
+    def model_for(ref: Any, agent_id: str, /, *, cache_lifetime: Any = None) -> Any:
+        script.refs.append((ref.model, agent_id))
+        return _CompactingModel(
+            script._answer,
+            stream_function=script._stream,
+            profile={"supports_compaction_on_demand": True},
+        )
+
+    monkeypatch.setattr(_CompactingModel, "compact_messages", compact)
+    rig.runner.parts.model_for = model_for
+    await _long_turns(rig, monkeypatch, caplog)
+    assert compactions
+    assert set(compactions) == {PURPOSE_COMPACTION}
+    assert "TieredCompaction" not in caplog.text
+
+
+class _CompactingModel(FunctionModel):
+    """A function model whose provider compacts on demand."""

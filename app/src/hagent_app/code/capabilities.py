@@ -54,6 +54,7 @@ from pydantic_ai.capabilities import (
     WebFetch,
     WebSearch,
 )
+from pydantic_ai.messages import ToolCallPart
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.native_tools import WebFetchTool, WebSearchTool
 from pydantic_ai.tools import DeferredToolResults, ToolDenied
@@ -117,6 +118,8 @@ DEFERRED_PREFIXES = ("logs__", "git__show", "git__restore")
 # The memory folder in the working tree (below ``knowledge/``, the memory
 # of a code agent, design-code-first 11.3).
 MEMORY_FOLDER = "knowledge/memory"
+# The characters of one token in the estimate of the context.
+CHARS_PER_TOKEN = 4
 # The threads of the synchronous tool functions of all turns.
 THREADS = 4
 
@@ -222,14 +225,32 @@ def supports_native_compaction(model: Model) -> bool:
     return bool(model.profile.get("supports_compaction_on_demand", False))
 
 
-def _context_tokens(messages: Sequence[ModelMessage]) -> int:
-    """The tokens of the context of the newest response: its input and its
-    output, as the provider reported them."""
+def _context_tokens(request_context: ModelRequestContext) -> int:
+    """The tokens of the context of a request: the input and the output of
+    the newest response as the provider reported them, or an estimate (4
+    characters for each token) of the history, the instructions and the
+    tool definitions when that is larger. A stream that stopped early can
+    report less."""
+    messages = request_context.messages
+    reported = 0
     for message in reversed(messages):
         usage = getattr(message, "usage", None)
         if message.kind == "response" and usage is not None:
-            return int(usage.input_tokens) + int(usage.output_tokens)
-    return 0
+            reported = int(usage.input_tokens) + int(usage.output_tokens)
+            break
+    chars = 0
+    for message in messages:
+        for part in message.parts:
+            if isinstance(part, ToolCallPart):
+                chars += len(part.args_as_json_str())
+            else:
+                chars += len(str(getattr(part, "content", "")))
+    last = next((m for m in reversed(messages) if m.kind == "request"), None)
+    chars += len(getattr(last, "instructions", None) or "")
+    for tool in request_context.model_request_parameters.function_tools:
+        chars += len(tool.name) + len(tool.description or "")
+        chars += len(str(tool.parameters_json_schema))
+    return max(reported, chars // CHARS_PER_TOKEN)
 
 
 @dataclass
@@ -243,7 +264,7 @@ class CompactAtTarget(AbstractCapability[None]):
     async def before_model_request(
         self, ctx: RunContext[None], request_context: ModelRequestContext
     ) -> ModelRequestContext:
-        if _context_tokens(ctx.messages) > self.target_tokens:
+        if _context_tokens(request_context) > self.target_tokens:
             ctx.request_compaction(reason="threshold")
         return request_context
 

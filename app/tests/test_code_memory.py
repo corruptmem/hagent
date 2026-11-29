@@ -95,3 +95,22 @@ async def test_a_stale_version_does_not_overwrite(files_rig: Rig) -> None:
     assert found is not None
     assert found.content == "two"
     assert await store.list_paths("main/", limit=10) == ["main/notes.md"]
+
+
+async def test_a_turn_with_the_file_tools_and_every_capability_runs(
+    files_rig: Rig,
+) -> None:
+    """The production shape: the file tools and the shell, with each
+    capability on (the default definition)."""
+    rig = files_rig
+    agent = await rig.agent(capabilities={})
+    assert all(agent.definition.capabilities.model_dump().values())
+    await rig.turn(
+        agent,
+        ("write_file", {"path": "src/note.py", "content": "VALUE = 1\n"}),
+        ("read_file", {"path": "src/note.py"}),
+    )
+    assert (rig.tree(agent) / "src" / "note.py").read_text() == "VALUE = 1\n"
+    _messages, info = rig.script.requests[0]
+    names = {t.name for t in info.function_tools}
+    assert {"write_memory", "smart_search", "run_command", "run_code"} <= names
