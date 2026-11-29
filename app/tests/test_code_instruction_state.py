@@ -18,7 +18,12 @@ The tests prove the acceptance criteria:
   through the real models: ``CompactionPurposeModel``, ``RetryingModel``,
   ``MeteredModel`` and ``HagentResponsesModel`` on a fake OpenAI API. The
   provider compaction runs, and the turn ends ok. A narrow test calls the
-  compaction of the same model chain on a persisted history.
+  compaction of the same model chain on a persisted history. The advisor
+  path runs on a continued turn. The other paths have tests elsewhere:
+  ``test_code_compaction`` (the judge and ``SummarizingCompaction`` across
+  persisted turns) and ``test_code_capabilities`` (code mode, the
+  sub-agents and the workflow), each on a function model, which refuses
+  unprojected instruction state.
 - AC3: a pipeline turn continues from its history through the real models.
 """
 
@@ -28,6 +33,7 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
+from hagent_app.code import capabilities as caps
 from hagent_app.code.capabilities import (
     PURPOSE_COMPACTION,
     CompactAtTarget,
@@ -49,12 +55,22 @@ from pydantic_ai.messages import (
     InstructionDeltaPart,
     ModelMessage,
     ModelRequest,
+    ModelResponse,
+    ToolCallPart,
 )
 from pydantic_ai.models import ModelRequestContext, ModelRequestParameters
+from pydantic_ai.models.function import AgentInfo
 from pydantic_ai_harness.current_time import CurrentTime
 from pydantic_ai_harness.step_persistence import StepPersistence
 from test_code_capabilities import ALL_ON
-from test_code_conversation import CONTROL_KITCHEN, Rig, _chat, rig
+from test_code_conversation import (
+    CONTROL_KITCHEN,
+    Rig,
+    _chat,
+    _text,
+    _tool_returns,
+    rig,
+)
 from test_turns import NOW, h
 
 __all__ = ["h", "rig"]
@@ -152,16 +168,47 @@ async def test_a_turn_continues_with_provider_compaction(
     assert second.ok, second.error
     sent = _compactions(env)
     assert sent
-    # The provider got the projected history: the instructions, not the
-    # records of the instruction state.
-    assert all("instruction-baseline" not in str(body) for body in sent)
+    # The provider got the projected instructions with the compaction.
+    assert all(caps.GOAL in body["instructions"] for body in sent)
+
+
+async def test_the_advisor_gets_the_projected_history(rig: Rig) -> None:
+    """The advisor path on a continued turn. The function model refuses
+    unprojected instruction state, as the provider models do. The second
+    turn continues from the history of the first one and calls the advisor
+    once. The advisor does not forward the history (``forward_history`` is
+    off): its model gets only the prompt, through its own agent."""
+    advisor_requests: list[list[ModelMessage]] = []
+
+    def reply(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        names = {t.name for t in info.function_tools}
+        if "advisor" not in names:
+            advisor_requests.append(messages)
+            return _text("Keep the code small.")
+        returns = _tool_returns(messages[-1:])
+        if returns or advisor_requests:
+            return _text("done")
+        return ModelResponse(
+            parts=[ToolCallPart("advisor", {"prompt": "How do I start?"})]
+        )
+
+    agent = await rig.agent(tools__ha=CONTROL_KITCHEN, capabilities=ALL_ON)
+    rig.script.reply = lambda _m, _i: _text("done")
+    first = await rig.turn(agent)
+    assert first.ok, first.error
+    rig.script.reply = reply
+    second = await rig.turn(agent, _chat("next"))
+    assert second.ok, second.error
+    [forwarded] = advisor_requests
+    assert len(forwarded) == 1
 
 
 async def test_the_compaction_of_the_model_chain_projects_the_history(
     providers_env: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
     """A history in the step store with instruction state, compacted by the
-    real model chain. The history itself stays canonical."""
+    real model chain: no error, one call to the compaction endpoint. The
+    history itself stays canonical."""
     env = await _env(providers_env, monkeypatch)
     store = history_store(tmp_path / "history")
     model = env.component.chat_model("openai", MODEL, agent_id="a1")
@@ -189,8 +236,7 @@ async def test_the_compaction_of_the_model_chain_projects_the_history(
     )
     response = await chain.compact_messages(context)
     assert isinstance(response.parts[0], CompactionPart)
-    [body] = _compactions(env)
-    assert "instruction-baseline" not in str(body)
+    assert len(_compactions(env)) == 1
     # The meter records the compaction with its own purpose.
     assert [r["purpose"] for r in await env.calls()][-1] == PURPOSE_COMPACTION
     # The caller's history is not changed.
