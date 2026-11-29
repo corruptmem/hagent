@@ -3,10 +3,11 @@ id: TASK-66.8.4
 title: >-
   hagent conversation tools: git, logs, python.run, code.test_invoke,
   code.reload
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-11-28 19:37'
-updated_date: '2026-11-28 22:47'
+updated_date: '2026-11-29 00:11'
 labels:
   - code-first
 dependencies:
@@ -33,8 +34,57 @@ Add the hagent tools of design-code-first 11.4 to the conversation of a code age
 - [ ] #4 For each new tool (python.run with and without live, code.test_invoke, logs.*, git.*), a test proves that an out-of-scope call never reaches HA, a store or another agent's data. The search tool and its scope test come with the index of TASK-66.10.
 <!-- AC:END -->
 
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Git layer (repos/git.py, repos/agent_git.py): runner-level option guard (refuse --output, --no-index, -O/--orderfile, --ext-diff, --textconv, --exec-path before --); show and ls-tree allowed; typed refs resolved to full SHAs with rev-parse --end-of-options; literal pathspecs. Vetted snapshot tree: files read with repos/tree.read_file (5.4 rules), stored with hash-object --no-filters, temporary index, no git add on the tree; protected paths keep main; no gitlink. git.commit = protected check (sync outside the lock on a difference, refuse protected_file), snapshot, commit-tree, update-ref, index = main, reload point commit. git.diff of the working tree = diff of main against the snapshot tree. git.restore = ls-tree + cat-file, written as the outer UID with tree.write_file, protected paths refused, room check.
+2. N2 crash note: the sync records the SHA-256 of each protected file that it writes in an app file in the git directory; a tree that holds that content is no agent change. Test of the exact sequence.
+3. logs.invocations, logs.read, logs.errors: agent ID from the context in each query; another agent's ID is not_found; agent-controlled text in hagent_data frames; sizes under the tool output band.
+4. code.reload: CodeRuntime.reload(agent, code_reload, start_if_idle=True).
+5. One-off worker (code/oneoff.py): Worker in a one-off mode (idle priority, seccomp without the worker rule), outer UID <agent>/test, a scratch copy of the tree at /repo and a run tree at /code, counted toward runs_per_turn before any await. No record, no wake report, no invocations row.
+6. code.test_invoke: synthetic or recorded (own agent only) invocation with mode test; CodeCalls dry_run; would-be writes collected in memory; check_result; outputs never set.
+7. python.run: snippet in a wrapper module of the copy; default force_shadow with an in-memory recorder; live true keeps the shadow of the turn and the current mode; origin code (approval_required).
+8. Wiring: executor tools through with_tools (not ALL_TOOLS, not CODE_TOOL_NAMES), available for kind code, each call through ConversationTools.run_on, agent ID check, preamble text.
+9. Tests: flag off, AC2 refusals, shadow mode for each write tool of a turn (enumerated), out-of-scope cases for each tool. Docs: design-code-first 11.4 as-built, api.md only if a route or field changes. mise run check.
+<!-- SECTION:PLAN:END -->
+
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Handoff from TASK-66.8.3: code.test_invoke must run on TestRunner (code/test_runs.py) as the outer UID <agent ID>/test. TestRunner.run takes the bash code, stdin and extra variables, and counts toward runs_per_turn. The runner has no channel in test mode yet: a test invocation needs one, with the dry-run behaviour of section 16. The code.test_invoke parts of TASK-66.8 AC7 and AC13 close in TASK-66.8.4; TASK-66.8.3 proved them for run_command.
+
+Built (commits 01efc31, efd9c3b, bae9337, 1062317):
+
+- repos/git.py: the runner refuses --output, --no-index, -O and --orderfile, --ext-diff, --textconv, --exec-path, --upload-pack and --receive-pack before -- (also a prefix that git accepts, such as --out). show and ls-tree are allowed. commit_files takes removed paths and reset_index; Git.tree_with builds a tree from bytes with no commit.
+- repos/agent_git.py: typed refs (hex, main, HEAD with ~N and ^) resolved to full SHAs with rev-parse --end-of-options; literal pathspecs after --. Vetted snapshot: the files of main and the untracked, not ignored files, read with repos/tree.read_file (5.4 rules, 4 MiB); no git add on the tree. git.commit: sync first with the current definition, refuse on a restore (protected_file), refuse a symlink, a hard link, a file that is not regular or a file above 4 MiB (refused_files); blobs only, so no gitlink; a FIFO is not listed by git and stays out; index = main after the commit; author <agent ID> <agent ID>@hagent.invalid. git.diff of the working tree = diff of main against the snapshot tree. git.restore: ls-tree and cat-file, written with tree.write_file as the outer UID, protected paths refused, symlinks and gitlinks of the commit skipped, quota check.
+- N2 (TASK-66.2 review): repos/service.py records the SHA-256 of each protected file that the sync writes in git/hagent-written.json before the write. A tree with that content is no agent change. Test of the exact sequence (write v2, crash, save v3, start: no restore; an agent change after it still counts). No migration.
+- code/oneoff.py: OneOffRunner. A Worker in a one-off mode (WorkerConfig.one_off: nice 19 and SCHED_IDLE) with the channel of a worker, as the outer UID <agent>/test (Sandbox.uid_of), /repo = copy_tree_for_test of the tree (given to the test UID), /code = a new run tree (src and agent.toml), in one scratch folder that goes away. Counted toward runs_per_turn directly after the limit check. No record, no wake report, no invocations row. Entry from agent.toml of the copy (declarations.entry_of, a pure parse; nothing applied or recorded).
+- tools/conversation_tools.py: git.status, git.diff, git.log, git.show, git.commit, git.restore, logs.invocations, logs.read, logs.errors, code.reload, code.test_invoke, python.run. Executor tools for kind code only, not in ALL_TOOLS or CODE_TOOL_NAMES, through their own executor (with_tools) and ConversationTools.run_on with the TurnServices of the turn (ContextVar SERVICES, as tree_tools CURRENT). authorize refuses services of another agent (out_of_scope). Agent-controlled output in a hagent_data frame, cut so that the encoded result stays under 7000 characters. Writes (commit, restore, reload, test_invoke, python.run) audited, shadow_action run.
+- code.test_invoke: synthetic (kind event, schedule, call or peer, with text, data, caller, result_schema) or recorded (invocations.request of the own agent only; another ID is not_found). Mode test, kind kept. CodeCalls dry_run; would-be writes and calls in the result; check_result with the output specs in force; outputs never set.
+- python.run: the snippet runs in the entry function of a module _hagent_python_run in the run tree. Default shadow (force_shadow); live true keeps ctx.shadow and the current mode (shadow_now). origin code, so approval_required. No result check.
+- ToolExecutor.with_shadow: the one-off runs use a recorder that stores nothing; the would-be writes go back to the conversation.
+- code/conversation.py: the turn tools in the model tools, ConversationParts.oneoff, preamble lines for the new tools. code/component.py binds the OneOffRunner. waker.TURN_RELOADS has commit.
+- docs/design-code-first.md: 5.3 and 11.4 as-built notes, 9.5 wording. No route or field changed, so docs/api.md is the same.
+- Pydantic AI Harness has no capability for local git (GitHub uses the API; Coder runs git through Shell in a workspace without a git directory), so the hardened runner stays.
+
+Tests: app/tests/test_code_turn_tools.py (56). AC1: the names are in no other executor and not in the client library; a pipeline agent gets tool_off for each tool; with code_agents off the component binds the one-off runner but no turn and no git runs. AC2: runner refusals (--output, --out, --no-index, -O, --orderfile, --ext-diff, --textconv, --exec-path), tool refusals (extra argument invalid_arguments, --output as a ref invalid_ref, as a path out_of_scope), each protected path refuses the commit, restores it and records the event; an operator change during the turn does not refuse. AC3: each write tool that a turn can reach (core write tools, file and shell tools, hagent tools) has a shadow case (enumeration test with fixed names); the core record cases of test_code_shadow through ConversationTools in a shadow turn record a would-be write and leave nothing outside the app; git.commit, git.restore and code.reload of a shadow agent stay in the own repository; test_invoke and python.run (also live true) of a shadow agent reach nothing. AC4: services of another agent refused for each tool; logs of another agent not_found and absent from lists; restore of protected, traversal, absolute and symlinked paths; commit of a symlink to another tree and a hard link refused with no byte of the target in git; python.run in both modes: out-of-scope service call, unattached store and non-peer never reach HA, the store or the agent (live: the in-scope call reaches HA; default: only recorded); test_invoke: out-of-scope HA call, unattached store read and non-peer send refused; recorded invocation of another agent not_found. One-off: test mode, dry run, no record, no live worker, the UID key <agent>/test (spy), runs_per_turn, traceback; as root the launch chain drops to the UID of <agent>/test and the copy belongs to it.
+- mise run check passes (TMPDIR=/dev/shm/hagent-66-8-3): app 3483 passed and 11 skipped, integration 57 and 10, frontend 397, lint and mypy clean.
+- Root run in local/hagent:task-66.5 (docker run --init, seccomp and AppArmor unconfined, git archive of HEAD, uv sync --frozen --group dev, UID 0): test_code_turn_tools, test_code_files, test_code_repos and test_code_runtime, 201 passed and 1 skipped (HAGENT_TEMPLATE_ENV). No sudo, no AppArmor profile.
+
+Decisions for the review:
+- code.test_invoke and python.run run on a one-off Worker, not on TestRunner as the 66.8.3 handoff said: they need the channel of a worker (calls through the executor, the frame limits of 10.1), and TestRunner has none. They keep its outer UID, copy, limits and priority.
+- One-off runs keep the worker seccomp rule (no child process), so the process CPU clock counts all CPU time. Design 9.5 now names the two differences.
+- commit is in TURN_RELOADS: a commit during a turn is a reload that the turn makes, so it starts the fix attempts of the turn.
+- The would-be writes of test_invoke and python.run go back to the conversation, not into code_shadow_writes (a conversation run is no invocation; rows would change the comparison of section 16). Each call still has its audit row (dry_run).
+- python.run live fails a call that needs approval with approval_required (origin code), as each call from code. Its scope is the snapshot of the turn (N4 of TASK-66.8.2 applies).
+- git.commit runs the sync first and refuses only on a real restore. The refusal does not start an error turn: the turn already sees the refusal. A restore at the next reload point records the event as before.
+- The test invocation keeps its kind (event, schedule, call, peer) with mode test, so code that matches on kind runs its real branch. TestInvocation of the client (kind test) is not used.
+
+Follow-ups (not done):
+- git.diff and the commit snapshot write objects for changed files; with gc.auto=0, unreferenced blobs of diffs stay in the git directory. A gc or prune step can come with the retention of TASK-66.16.
+- One hash-object process for each changed file, and one quota walk for each restored file.
+- test_invoke checks the result against the output specs in force, not against the outputs of the agent.toml in the tree.
+- A changed symlink of main is not committed (it stays as in main), and the executable bit is not kept (100644).
+- The staleness of N4 (TASK-66.8.2) also applies to the approved files of the one-off copy and to the scope of python.run calls.
+- The approval rules cannot name the groups git, logs, code and python yet, as for tree and shell. TASK-66.8.5 should cover them too.
 <!-- SECTION:NOTES:END -->
