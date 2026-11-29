@@ -829,7 +829,7 @@ class Waker:
         ended = self._iso()
         state = self._state(agent.id)
         reloaded = outcome.reloaded or state.reloaded
-        kept_wake = self._kept(started.wake)
+        kept_wake = started.wake
 
         def end(conn: sqlite3.Connection) -> bool:
             kept = True
@@ -858,6 +858,9 @@ class Waker:
             return kept
 
         async with state.lock:
+            # Under the lock: a drop that runs first marks its message here,
+            # and a drop that runs later finds it in the pending wake.
+            kept_wake = self._kept(started.wake)
             kept = await self.parts.db.run(end)
             state.turn = None
             state.reloaded = False
