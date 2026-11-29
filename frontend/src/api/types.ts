@@ -500,12 +500,37 @@ export interface PlannedCall {
 }
 
 export interface TestResponse {
+  invocation_id?: string;
+  status?: string;
+  path?: string | null;
   result: unknown;
   planned_calls: PlannedCall[];
   denied_calls: PlannedCall[];
   tool_calls: number;
   tokens: number;
   cost_usd: number;
+  fallback_reason?: string;
+  error?: { code: string | null; message: string | null };
+  /** The run of a code agent on a one-off worker (TASK-68). */
+  code?: CodeTestRun;
+}
+
+/** The test run of a code agent: its status, result and output. */
+export interface CodeTestRun {
+  status: string;
+  wall_ms?: number;
+  cpu_ms?: number | null;
+  stdout?: string;
+  stderr?: string;
+  output_cut?: boolean;
+  exception?: string;
+  traceback?: string;
+  limit?: string | null;
+  error?: string;
+  validation_errors?: unknown[];
+  notes?: string[];
+  result?: unknown;
+  calls: { tool: string; ok: boolean; error: string | null }[];
 }
 
 export type DeleteChoice = "keep" | "delete";
@@ -1352,6 +1377,7 @@ export interface ApprovalRequest {
 
 export type ChatStatus =
   | "queued"
+  | "pending"
   | "running"
   | "waiting_approval"
   | "ok"
@@ -1455,6 +1481,19 @@ export interface ChatMessage {
    * instructions_changed, manual or schedule. Null for other invocations.
    */
   review?: string | null;
+  /**
+   * The turn of a chat message of a code agent that has not ended
+   * (TASK-68): "pending" waits for a turn (with the reason), "running" is
+   * in the running turn.
+   */
+  code_turn?: CodeTurnState | null;
+}
+
+/** The state of the conversation turn of a chat message of a code agent. */
+export interface CodeTurnState {
+  state: "pending" | "running" | "queued" | "ended";
+  reason: string | null;
+  turn_id: number | null;
 }
 
 /** The start of a history epoch in the chat timeline. */

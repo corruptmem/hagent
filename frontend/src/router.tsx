@@ -1,5 +1,6 @@
-import type { QueryClient } from "@tanstack/react-query";
+import { useQuery, type QueryClient } from "@tanstack/react-query";
 import {
+  Navigate,
   createRootRouteWithContext,
   createRoute,
   createRouter,
@@ -13,7 +14,10 @@ import { EditAgent, NewAgent } from "./screens/AgentEditor";
 import { TestPanel } from "./screens/TestPanel";
 import { Chat } from "./screens/Chat";
 import { Workspace } from "./screens/Workspace";
-import { parseAbout } from "./components/about";
+import { CodeView, type CodeSection } from "./screens/CodeView";
+import { PipelineOnly } from "./screens/PipelineOnly";
+import { agentQuery } from "./api/queries";
+import { Loading } from "./components/ui";
 import { Versions } from "./screens/Versions";
 import { Pipeline } from "./screens/Pipeline";
 import { Settings } from "./screens/Settings";
@@ -86,7 +90,11 @@ const agentVersionsRoute = createRoute({
   path: "/versions",
   component: function AgentVersionsPage() {
     const { agentId } = agentVersionsRoute.useParams();
-    return <Versions agentId={agentId} />;
+    return (
+      <PipelineOnly>
+        <Versions agentId={agentId} />
+      </PipelineOnly>
+    );
   },
 });
 
@@ -97,7 +105,11 @@ const agentPipelineRoute = createRoute({
   path: "/pipeline",
   component: function AgentPipelinePage() {
     const { agentId } = agentPipelineRoute.useParams();
-    return <Pipeline agentId={agentId} />;
+    return (
+      <PipelineOnly>
+        <Pipeline agentId={agentId} />
+      </PipelineOnly>
+    );
   },
 });
 
@@ -110,22 +122,13 @@ const agentTestRoute = createRoute({
   },
 });
 
-// The chat with the agent. Each agent has one chat. `about` names an
-// item for the message box (task-31.3).
+// The chat with the agent. Each agent has one chat.
 const agentChatRoute = createRoute({
   getParentRoute: () => agentRoute,
   path: "/chat",
-  validateSearch: (search: Record<string, unknown>): { about?: string } => {
-    const result: { about?: string } = {};
-    const about = parseAbout(search.about);
-    if (about) result.about = about;
-    return result;
-  },
   component: function AgentChatPage() {
     const { agentId } = agentChatRoute.useParams();
-    const { about } = agentChatRoute.useSearch();
-    // The root route passes unknown search values through, so check again.
-    return <Chat agentId={agentId} about={parseAbout(about)} />;
+    return <Chat agentId={agentId} />;
   },
 });
 
@@ -145,6 +148,15 @@ const agentWorkspaceRoute = createRoute({
     const { agentId } = agentWorkspaceRoute.useParams();
     const search = agentWorkspaceRoute.useSearch();
     const navigate = agentWorkspaceRoute.useNavigate();
+    const agent = useQuery(agentQuery(agentId));
+    // A code agent has no analysis workspace: its repository replaces it
+    // (TASK-66.13.1). Wait for the kind, so that no workspace request runs.
+    if (agent.isPending) return <Loading />;
+    if (agent.data?.definition.kind === "code") {
+      return (
+        <Navigate to="/agents/$agentId/code" params={{ agentId }} replace />
+      );
+    }
     return (
       <Workspace
         agentId={agentId}
@@ -154,6 +166,66 @@ const agentWorkspaceRoute = createRoute({
           const next: { path?: string; file?: string } = {};
           if (place.path) next.path = place.path;
           if (place.file) next.file = place.file;
+          void navigate({ search: next });
+        }}
+      />
+    );
+  },
+});
+
+/** The search of the Code view: the part, the folder, the file and the
+ * commit. */
+function codeSearch(search: Record<string, unknown>): {
+  view?: CodeSection;
+  path?: string;
+  file?: string;
+  commit?: string;
+} {
+  const result: {
+    view?: CodeSection;
+    path?: string;
+    file?: string;
+    commit?: string;
+  } = {};
+  const view = search.view;
+  if (view === "commits" || view === "changes") result.view = view;
+  const place = placeSearch(search);
+  if (place.path) result.path = place.path;
+  if (place.file) result.file = place.file;
+  const commit = search.commit;
+  if (
+    typeof commit === "string" &&
+    /^([0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)
+  )
+    result.commit = commit;
+  return result;
+}
+
+// The repository of a code agent, read-only (TASK-66.13.1). It replaces
+// the workspace tab for a code agent.
+const agentCodeRoute = createRoute({
+  getParentRoute: () => agentRoute,
+  path: "/code",
+  validateSearch: codeSearch,
+  component: function AgentCodePage() {
+    const { agentId } = agentCodeRoute.useParams();
+    const search = agentCodeRoute.useSearch();
+    const navigate = agentCodeRoute.useNavigate();
+    return (
+      <CodeView
+        agentId={agentId}
+        place={{
+          view: search.view ?? "files",
+          path: search.path ?? "",
+          file: search.file ?? null,
+          commit: search.commit ?? null,
+        }}
+        onOpen={(place) => {
+          const next: ReturnType<typeof codeSearch> = {};
+          if (place.view !== "files") next.view = place.view;
+          if (place.path) next.path = place.path;
+          if (place.file) next.file = place.file;
+          if (place.commit) next.commit = place.commit;
           void navigate({ search: next });
         }}
       />
@@ -200,7 +272,13 @@ const agentTraceRoute = createRoute({
 const agentRulesRoute = createRoute({
   getParentRoute: () => agentRoute,
   path: "/rules",
-  component: Rules,
+  component: function AgentRulesPage() {
+    return (
+      <PipelineOnly>
+        <Rules />
+      </PipelineOnly>
+    );
+  },
 });
 
 const agentRuleRoute = createRoute({
@@ -208,7 +286,11 @@ const agentRuleRoute = createRoute({
   path: "/rules/$ruleId",
   component: function AgentRulePage() {
     const { agentId, ruleId } = agentRuleRoute.useParams();
-    return <RuleView key={ruleId} agentId={agentId} ruleId={ruleId} />;
+    return (
+      <PipelineOnly>
+        <RuleView key={ruleId} agentId={agentId} ruleId={ruleId} />
+      </PipelineOnly>
+    );
   },
 });
 
@@ -421,6 +503,7 @@ export const routeTree = rootRoute.addChildren([
     agentTestRoute,
     agentChatRoute,
     agentWorkspaceRoute,
+    agentCodeRoute,
     agentInvocationsRoute,
     agentTraceRoute,
     agentRulesRoute,

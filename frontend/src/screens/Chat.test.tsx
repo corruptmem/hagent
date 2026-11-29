@@ -437,21 +437,6 @@ describe("Chat", () => {
     expect(router.state.location.search).toEqual({});
   });
 
-  it("clears the about item from the address after a send", async () => {
-    const { calls } = chatApi();
-    const about = `invocation:${"9".repeat(32)}`;
-    const { router } = renderApp(
-      `/agents/${AGENT_ID}/chat?about=${encodeURIComponent(about)}`,
-    );
-    const box = await screen.findByLabelText("Message");
-    expect((box as HTMLTextAreaElement).value).toContain("9".repeat(32));
-    await userEvent.click(screen.getByRole("button", { name: "Send" }));
-    await waitFor(() => {
-      expect(router.state.location.search).toEqual({});
-    });
-    expect(calls.filter((c) => c.path === `${CHAT}/messages`)).toHaveLength(1);
-  });
-
   it.each([
     ["waiting_approval", "Waiting for approval"],
     ["failed", "Failed"],

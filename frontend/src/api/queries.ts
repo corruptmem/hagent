@@ -477,7 +477,7 @@ export const approvalQuery = (id: string) =>
   });
 
 /** Statuses of a chat timeline entry that can still change. */
-const OPEN_CHAT = new Set(["queued", "running", "waiting_approval"]);
+const OPEN_CHAT = new Set(["queued", "pending", "running", "waiting_approval"]);
 
 /**
  * The newest page of the chat timeline, newest first. The change events

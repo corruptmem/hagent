@@ -522,10 +522,12 @@ class SchedulerComponent:
         """The trigger of the wake-up job, or ``None`` for no job.
 
         The job is due at the last fallback invocation plus the interval,
-        and never in the past: an overdue wake-up fires at once.
+        and never in the past: an overdue wake-up fires at once. A code
+        agent has no job: the router refuses the source ``review`` for it,
+        so each fire would only store a refused invocation.
         """
         interval = agent.definition.wake_up.min_interval_seconds
-        if interval is None:
+        if interval is None or agent.definition.kind == "code":
             return None
         base = self._last_fallback.get(agent.id) or _parse(agent.created_at)
         due = max(base + timedelta(seconds=interval), self._clock())
@@ -962,7 +964,8 @@ class SchedulerComponent:
         interval = (
             None if agent is None else agent.definition.wake_up.min_interval_seconds
         )
-        if agent is None or interval is None:
+        if agent is None or interval is None or agent.definition.kind == "code":
+            # A stored job of a code agent (an older version made it) goes.
             self._drop_job(f"wake:{agent_id}")
             return
         self._agents[agent_id] = agent

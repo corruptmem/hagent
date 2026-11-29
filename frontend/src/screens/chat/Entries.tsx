@@ -419,6 +419,14 @@ function Reply({ message }: { message: ChatMessage }) {
       <p className="error">The turn failed{detail ? `: ${detail}` : "."}</p>
     );
   }
+  if (message.status === "pending") {
+    // A chat message of a code agent that waits for its turn (TASK-68).
+    return (
+      <p className="muted">
+        {message.code_turn?.reason ?? "The message waits for a turn."}
+      </p>
+    );
+  }
   if (message.reply == null) {
     return message.status === "ok" ? (
       <p className="muted">The agent gave no reply.</p>

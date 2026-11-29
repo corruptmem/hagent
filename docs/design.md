@@ -358,7 +358,7 @@ that the new version does not have. People and agents can read and search
 the store. Nobody can change it. Any definition can attach it with `read`
 access only. The store has a fixed ID on each installation.
 
-**Removal of the admin agent.** App versions up to 0.5.1 created a
+**Removal of the admin agent.** App versions up to 0.5.2 created a
 built-in **admin agent** with the **built-in key** `admin`. The built-in
 key is a column of the agent row that names an agent that the app created.
 TASK-69 removes the admin agent. On each start, the app looks for a live
@@ -367,8 +367,8 @@ agent delete (section 7.1):
 
 - The private store goes. If another agent attaches it, the store stays
   as a normal store.
-- The history entries of the agent go: the agent history that its turns
-  read. The invocation records stay for the audit trail, as for each
+- The history entries of the agent and of its sub-agents go: the agent
+  history that their turns read. The invocation records stay for the audit trail, as for each
   deleted agent. They hold the chat requests and responses. No route
   serves the chat of a deleted agent.
 - The managed outputs go. The link tells the integration that the agent
@@ -376,7 +376,8 @@ agent delete (section 7.1):
   entities.
 
 The app logs the removal. The deleted agent row keeps its key, so the next
-start finds no live agent and does nothing. Other agents keep their
+start finds no live agent and does nothing. If the removal fails, the app
+logs the error and the start goes on. The next start tries again. Other agents keep their
 attachment of the reference store.
 
 ### 7.4 Pipeline

@@ -22,7 +22,7 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from hagent_app.agents.models import AgentError, StoreInUseError
+from hagent_app.agents.models import StoreInUseError
 from hagent_app.builtin.reference import (
     DOCS_DIR,
     REFERENCE_STORE_DESCRIPTION,
@@ -76,8 +76,10 @@ class BuiltinComponent:
             _LOG.exception("cannot write the reference store")
         try:
             await self.remove_old_builtin()
-        except AgentError:
-            # A start must not fail because of the removal.
+        except Exception:
+            # A start must not fail because of the removal. Any error
+            # (an agent error, a database error) is logged, and the next
+            # start tries again.
             _LOG.exception("cannot remove the built-in agent %r", REMOVED_KEY)
 
     async def stop(self) -> None:
@@ -128,17 +130,19 @@ class BuiltinComponent:
             return None
         service = self._agents.service()
         try:
-            await service.delete(agent_id, "delete")
+            deleted = await service.delete(agent_id, "delete")
             kept = False
         except StoreInUseError:
             # Another agent attaches the private store: keep the store.
-            await service.delete(agent_id, "keep")
+            deleted = await service.delete(agent_id, "keep")
             kept = True
 
         def forget(conn: sqlite3.Connection) -> None:
+            # The agent and each of its sub-agents.
             with transaction(conn):
-                conn.execute(
-                    "DELETE FROM history_entries WHERE agent_id = ?", (agent_id,)
+                conn.executemany(
+                    "DELETE FROM history_entries WHERE agent_id = ?",
+                    [(one,) for one in deleted],
                 )
 
         await db.run(forget)

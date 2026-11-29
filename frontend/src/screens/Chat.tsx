@@ -17,21 +17,19 @@ import { InvocationLink } from "./inspect/common";
  * one-line rows. Each message runs a real agent turn. The screen also
  * starts a review and a compaction.
  */
-export function Chat({
-  agentId,
-  about,
-}: {
-  agentId: string;
-  /** An item for the message box (task-31.3). */
-  about?: string | undefined;
-}) {
+export function Chat({ agentId }: { agentId: string }) {
   const agent = useQuery(agentQuery(agentId));
   const off = agent.data ? !agent.data.enabled : false;
   return (
     <div className="chat">
       <div className="chat-head">
         <Intro id="chat" />
-        <ChatActions agentId={agentId} disabled={off} />
+        {/* A code agent has no review and no own compaction (TASK-66.13.2,
+            design-code-first 18): its [wake] schedule and the harness
+            replace them. */}
+        {agent.data?.definition.kind === "code" ? null : (
+          <ChatActions agentId={agentId} disabled={off} />
+        )}
       </div>
       {off ? (
         <p className="warning-box" role="status">
@@ -39,12 +37,7 @@ export function Chat({
           its history.
         </p>
       ) : null}
-      <Thread
-        key={`${agentId}:${about ?? ""}`}
-        agentId={agentId}
-        about={about}
-        disabled={off}
-      />
+      <Thread key={agentId} agentId={agentId} disabled={off} />
     </div>
   );
 }

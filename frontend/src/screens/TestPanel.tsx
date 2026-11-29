@@ -4,7 +4,7 @@ import { helpId } from "../components/helpProps";
 import { TEST_FIELDS } from "../help";
 import { useState } from "react";
 import { ApiError, api } from "../api/client";
-import type { TestRequest } from "../api/types";
+import type { CodeTestRun, TestRequest, TestResponse } from "../api/types";
 import { ErrorMessage } from "../components/ErrorMessage";
 import { CodeBlock } from "../components/ui";
 
@@ -135,6 +135,7 @@ export function TestPanel({ agentId }: { agentId: string }) {
       )}
       {run.data ? (
         <div className="panel" aria-label="Test result">
+          <TestStatus data={run.data} />
           <h3>Result</h3>
           <CodeBlock>{JSON.stringify(run.data.result, null, 2)}</CodeBlock>
           <h3>Planned service calls</h3>
@@ -149,6 +150,7 @@ export function TestPanel({ agentId }: { agentId: string }) {
               </CodeBlock>
             </>
           ) : null}
+          {run.data.code ? <CodeRun run={run.data.code} /> : null}
           <p className="muted">
             {run.data.tool_calls} tool calls · {run.data.tokens} tokens · USD{" "}
             {run.data.cost_usd.toFixed(4)}
@@ -156,5 +158,72 @@ export function TestPanel({ agentId }: { agentId: string }) {
         </div>
       ) : null}
     </form>
+  );
+}
+
+/** The status of a test that did not end ok, with its error. */
+function TestStatus({ data }: { data: TestResponse }) {
+  if (!data.status || data.status === "ok") return null;
+  const reason = data.fallback_reason ? ` (${data.fallback_reason})` : "";
+  return (
+    <p className="error-box" role="status">
+      The test ended with status {data.status}
+      {reason}
+      {data.error?.message ? `: ${data.error.message}` : "."}
+    </p>
+  );
+}
+
+/**
+ * The run of a code agent on a one-off worker (TASK-68): its status, the
+ * output and the calls of the code. Each write was a dry run. The test of a
+ * code agent reads the sample states in place of the live states.
+ */
+function CodeRun({ run }: { run: CodeTestRun }) {
+  const time = run.wall_ms != null ? ` · ${run.wall_ms.toFixed(0)} ms` : "";
+  return (
+    <>
+      <h3>Code run</h3>
+      <p className="muted">
+        Status {run.status}
+        {time}. The code ran once on a one-off worker; each write was a dry run.
+      </p>
+      {run.exception ? <p className="error">{run.exception}</p> : null}
+      {run.traceback ? (
+        <>
+          <h4>Traceback</h4>
+          <CodeBlock>{run.traceback}</CodeBlock>
+        </>
+      ) : null}
+      {run.validation_errors?.length ? (
+        <>
+          <h4>Validation errors</h4>
+          <CodeBlock>
+            {JSON.stringify(run.validation_errors, null, 2)}
+          </CodeBlock>
+        </>
+      ) : null}
+      {run.stdout ? (
+        <>
+          <h4>Output (stdout)</h4>
+          <CodeBlock>{run.stdout}</CodeBlock>
+        </>
+      ) : null}
+      {run.stderr ? (
+        <>
+          <h4>Log (stderr)</h4>
+          <CodeBlock>{run.stderr}</CodeBlock>
+        </>
+      ) : null}
+      {run.output_cut ? (
+        <p className="muted">The app cut the output: it shows the end.</p>
+      ) : null}
+      {run.calls.length ? (
+        <>
+          <h4>Calls of the code</h4>
+          <CodeBlock>{JSON.stringify(run.calls, null, 2)}</CodeBlock>
+        </>
+      ) : null}
+    </>
   );
 }

@@ -10,6 +10,7 @@ documents. People and agents cannot change it.
 from __future__ import annotations
 
 import json
+import sqlite3
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -257,6 +258,65 @@ async def test_the_removal_keeps_a_private_store_that_another_agent_attaches(
         )
         == 1
     )
+
+
+async def test_the_removal_forgets_the_history_of_the_sub_agents(
+    install: Install,
+) -> None:
+    old = await _seed_old_builtin(install)
+    child = await install.agents.create(
+        AgentDefinition.from_json(json.dumps(definition(name="Child")))
+    )
+    db = install.app.ctx.db  # type: ignore[union-attr]
+    now = "2026-11-01T00:00:00+00:00"
+
+    def seed(conn: Any) -> None:
+        conn.execute(
+            "UPDATE agents SET parent_agent_id = ? WHERE id = ?", (old.id, child.id)
+        )
+        conn.execute(
+            "INSERT INTO history_epochs (agent_id, epoch, created_at, reasons, "
+            "agent_version, instructions_sha256, fingerprint, parts, base, state) "
+            "VALUES (?, 1, ?, '[]', 1, 'x', 'x', '{}', 'x', '{}')",
+            (child.id, now),
+        )
+        conn.execute(
+            "INSERT INTO history_entries (agent_id, seq, epoch, created_at, kind, "
+            "source, conversation_id, text) "
+            "VALUES (?, 1, 1, ?, 'message', 'chat', 'chat', 'Hello.')",
+            (child.id, now),
+        )
+        conn.commit()
+
+    await db.run(seed)
+    await install.restart()
+    assert await install.agents.list_agents() == []
+    count = "SELECT COUNT(*) FROM history_entries WHERE agent_id = ?"
+    assert await _rows(install, count, old.id) == 0
+    assert await _rows(install, count, child.id) == 0
+
+
+async def test_a_failed_removal_does_not_stop_the_start(
+    fake_ha: FakeHA,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def broken(_self: BuiltinComponent) -> str | None:
+        msg = "database is locked"
+        raise sqlite3.OperationalError(msg)
+
+    monkeypatch.setattr(BuiltinComponent, "remove_old_builtin", broken)
+    populate(fake_ha)
+    inst = Install(fake_ha, tmp_path / "data")
+    await inst.start()
+    try:
+        assert "cannot remove the built-in agent 'admin'" in caplog.text
+        assert "database is locked" in caplog.text
+        status, _ = await inst.call("GET", "/api/agents")
+        assert status == 200
+    finally:
+        await inst.stop()
 
 
 async def test_agents_that_attach_the_reference_store_keep_working(

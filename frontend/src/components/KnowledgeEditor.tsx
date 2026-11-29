@@ -15,6 +15,9 @@ interface KnowledgeEditorProps {
    * Without a list (the request failed), the editor asks for a store ID.
    */
   stores?: StoreRef[];
+  /** Show the main-turn injection column. A code agent has no main turn
+   * prompt, so its editor leaves the column out (TASK-66.13.2). */
+  injectMain?: boolean;
 }
 
 const ACCESS: readonly StoreAccess[] = ["read", "read_write"];
@@ -26,6 +29,7 @@ export function KnowledgeEditor({
   onChange,
   privateStore,
   stores,
+  injectMain = true,
 }: KnowledgeEditorProps) {
   const names = new Map((stores ?? []).map((s) => [s.id, s.name]));
   if (privateStore)
@@ -45,16 +49,18 @@ export function KnowledgeEditor({
               <th>
                 {TEXT.access} <Explain term="knowledge.access" />
               </th>
-              <th>
-                {TEXT.injectMain} <Explain term="knowledge.inject_main" />
-              </th>
+              {injectMain ? (
+                <th>
+                  {TEXT.injectMain} <Explain term="knowledge.inject_main" />
+                </th>
+              ) : null}
               <th />
             </tr>
           </thead>
           <tbody>
             {value.length === 0 ? (
               <tr>
-                <td colSpan={4} className="muted">
+                <td colSpan={injectMain ? 4 : 3} className="muted">
                   {TEXT.empty}
                 </td>
               </tr>
@@ -100,17 +106,19 @@ export function KnowledgeEditor({
                       ))}
                     </select>
                   </td>
-                  <td>
-                    <input
-                      type="checkbox"
-                      aria-label={`${TEXT.injectMain} ${index + 1}`}
-                      aria-describedby={helpId(path)}
-                      checked={attachment.inject_main}
-                      onChange={(e) => {
-                        update(index, { inject_main: e.target.checked });
-                      }}
-                    />
-                  </td>
+                  {injectMain ? (
+                    <td>
+                      <input
+                        type="checkbox"
+                        aria-label={`${TEXT.injectMain} ${index + 1}`}
+                        aria-describedby={helpId(path)}
+                        checked={attachment.inject_main}
+                        onChange={(e) => {
+                          update(index, { inject_main: e.target.checked });
+                        }}
+                      />
+                    </td>
+                  ) : null}
                   <td>
                     <button
                       type="button"

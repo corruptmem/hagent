@@ -14,6 +14,7 @@ import type {
   AgentResetPreview,
   ApprovalRequest,
   ChatTimelinePage,
+  CodeTurnState,
   CompactResult,
   EpochTrace,
   AuditEntry,
@@ -106,7 +107,7 @@ interface ErrorBody {
   error?: { code?: string; message?: string; details?: unknown };
 }
 
-async function request<T>(
+export async function request<T>(
   method: string,
   path: string,
   body?: unknown,
@@ -637,7 +638,7 @@ export const api = {
       }`,
     ),
   sendChatMessage: (agentId: string, text: string) =>
-    request<{ invocation_id: string }>(
+    request<{ invocation_id: string; turn?: CodeTurnState }>(
       "POST",
       `${agentPath(agentId)}/chat/messages`,
       { text },

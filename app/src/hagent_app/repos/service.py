@@ -185,6 +185,11 @@ class RepoService:
         self._locks: dict[str, asyncio.Lock] = {}
 
     @property
+    def database(self) -> Database:
+        """The app database."""
+        return self._db
+
+    @property
     def root(self) -> Path:
         """The repository root."""
         return self._root

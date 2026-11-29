@@ -8,6 +8,7 @@ export type AgentTabPath =
   | ""
   | "chat"
   | "workspace"
+  | "code"
   | "invocations"
   | "approvals"
   | "changes"
@@ -58,6 +59,33 @@ export const AGENT_TAB_GROUPS: {
   },
 ];
 
+/**
+ * The tabs that a code agent does not have (TASK-66.13.2, design-code-first
+ * section 18): the pipeline, the rules and the definition versions.
+ */
+export const PIPELINE_ONLY_TABS: ReadonlySet<AgentTabPath> = new Set([
+  "pipeline",
+  "rules",
+  "versions",
+]);
+
+/**
+ * The tab groups of an agent of the kind `kind`. A code agent has the Code
+ * tab (its repository, TASK-66.13.1) in place of the analysis workspace,
+ * and none of `PIPELINE_ONLY_TABS`. A group with no tab left goes away.
+ */
+export function agentTabGroups(kind: string | undefined) {
+  if (kind !== "code") return AGENT_TAB_GROUPS;
+  return AGENT_TAB_GROUPS.map((group) => ({
+    ...group,
+    tabs: group.tabs
+      .filter(([path]) => !PIPELINE_ONLY_TABS.has(path))
+      .map(([path, label]): [AgentTabPath, string] =>
+        path === "workspace" ? ["code", "Code"] : [path, label],
+      ),
+  })).filter((group) => group.tabs.length > 0);
+}
+
 /** The group and the label of the agent tab that `pathname` shows. */
 export function agentTabOf(
   pathname: string,
@@ -68,6 +96,7 @@ export function agentTabOf(
   if (at < 0) return null;
   const rest = pathname.slice(at + base.length).replace(/^\/+/, "");
   const first = rest.split("/", 1)[0] ?? "";
+  if (first === "code") return { group: "Talk", label: "Code" };
   for (const group of AGENT_TAB_GROUPS) {
     for (const [path, label] of group.tabs) {
       if (path === first) return { group: group.label, label };

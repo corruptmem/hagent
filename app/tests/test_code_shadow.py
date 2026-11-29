@@ -40,6 +40,7 @@ from hagent_app.tools.shadow import (
 )
 from helpers.agents import definition
 from helpers.code import Rig, make_rig
+from helpers.legacy import with_legacy_private_store
 from helpers.tools import Harness, harness
 from pydantic import ValidationError
 from test_code_calls import CODE_CASES, TURN_ON
@@ -209,7 +210,9 @@ async def _peer_send(h: Harness) -> tuple[Agent, dict[str, Any]]:
 
 
 async def _own_store(h: Harness) -> Agent:
-    agent = await h.agent(kind="code", mode="shadow")
+    agent = await with_legacy_private_store(
+        h.db, await h.agent(kind="code", mode="shadow")
+    )
     assert agent.private_store is not None
     h.knowledge.owners[agent.private_store.id] = agent.id
     return agent
@@ -220,7 +223,9 @@ async def _shared_store(h: Harness) -> Agent:
     other = await h.agent(name="Other")
     assert other.private_store is not None
     h.knowledge.owners[other.private_store.id] = other.id
-    agent = await h.agent(kind="code", mode="shadow")
+    agent = await with_legacy_private_store(
+        h.db, await h.agent(kind="code", mode="shadow")
+    )
     assert agent.private_store is not None
     return await _set_definition(
         h,
@@ -981,7 +986,7 @@ async def test_with_code_agents_off_a_shadow_agent_does_not_run(
     rig.flag[0] = False
     config = Config(ha_url="http://127.0.0.1:1", ha_token="t", data_dir=rig.base)  # noqa: S106
     router = RouterComponent(turns=None)  # type: ignore[arg-type]
-    router.code = rig.runtime
+    router.code = rig.runtime  # type: ignore[assignment]  # no chat or test here
     await router.start(AppContext(config, rig.db, None, None, "test"))  # type: ignore[arg-type]
     try:
         result = await router.invoke(InvocationRequest(agent.id, "event"))

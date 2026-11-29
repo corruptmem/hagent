@@ -5,19 +5,73 @@
 - The app no longer has a built-in admin agent (TASK-69). A new
   installation creates no agent.
   - On start, the app deletes the admin agent of an earlier version once,
-    with the normal agent delete: its private store, its history entries
-    and its managed outputs go (the invocation records stay for the audit
-    trail), and the integration removes its HA device
+    with the normal agent delete. Its private store, its managed outputs
+    and the history entries of it and its sub-agents go. The invocation
+    records stay for the audit trail. The integration removes its HA device
     and entities. The app logs the removal. If another agent attaches the
-    private store, the store stays as a normal store.
+    private store, the store stays as a normal store. If the removal
+    fails, the app logs the error, starts, and tries again on the next
+    start.
   - The reference store `hagent-reference` stays as a built-in, read-only
     store. Agents that attach it keep it.
   - Removed: `POST api/agents/builtin/admin`, the `builtin` and
     `builtin_key` fields of an agent, the `builtin` field of the reset
     defaults and preview, and the reset to a built-in definition. The UI
     has no "Create the admin agent" or "Ask the admin agent" actions.
+  - Removed: the `about` search parameter of the chat route. Only "Ask
+    the admin agent" used it.
   - The `manage` tool group and the HA level `admin` stay: any definition
     can use them.
+
+## 0.5.2
+
+- A new code agent gets no private store. `knowledge/` in its tree
+  replaces the store. Pipeline agents keep their private store. The copy
+  of a code agent does not attach the private store of the source.
+- At start, with `code_agents` on, the app removes the private store of
+  each code agent from an earlier version. An empty store goes. A store
+  with data stays as a shared store, attached with read access. The app
+  logs each store.
+- A data tool refuses `output_file` for a code agent
+  (`output_file_retired`), so no data goes into the analysis workspace.
+  The message names the tree tools.
+- `DELETE api/agents/{id}/workspace` removes the workspace folder of a
+  code agent.
+- Code agents: the Code tab shows the repository of a code agent,
+  read-only. It lists the files of the working tree, shows a file, the
+  commits of `main` with their diffs, and the uncommitted changes. For a
+  code agent it replaces the Workspace tab. The new routes are below
+  `api/agents/{id}/code/`. They refuse absolute paths, `..` parts, `.git`
+  paths, symlinks out of the tree and hard links, and never read through
+  a symlink.
+- Code agents: the agent screen of a code agent leaves out the retired
+  pipeline features (design-code-first section 18): the Pipeline, Rules
+  and Versions tabs, the review and compaction actions of the chat, and
+  the definition fields that the code runtime does not read (rollback,
+  pipeline change limit, sub-agent depth, the memory, manage, skill,
+  workspace and sandbox tool groups, tool results, history, retrieval,
+  skills, the main-turn injection, the token budget of a pipeline turn,
+  the minimum wake-up and the summary instructions). A save keeps their
+  values. Pipeline agents keep the full screen. The editor keeps
+  `sandbox.runs_per_turn` for a code agent: each test run and one-off run
+  counts toward it.
+- Code agents: the scheduler makes no minimum wake-up job for a code
+  agent. Before, each interval stored a refused invocation.
+- Code agents: the repository view reads at most 512 KiB of a diff and
+  4 MiB of a log page from git, then stops git. Above 200 uncommitted
+  files, the view lists the names only and makes no diff.
+- Code agents: the repository view refuses a FIFO, socket or device file
+  before it opens the file.
+- Code agents: the chat of the management UI talks to the conversation of
+  a code agent. Each message is a `chat` wake reason; the final text of
+  the turn is the reply in the chat. A message that waits for a turn shows
+  as pending with the reason. A spent daily budget holds the message, and
+  a restart keeps it. A message runs at most once, also after a stop or a
+  crash. A message of an agent that goes off ends with an error.
+- Code agents: the test panel runs the code once on a one-off worker as a
+  dry run. It shows the result, the planned and denied calls, and the
+  output and traceback of the code. At most 2 tests of one agent run at
+  the same time.
 
 ## 0.5.1
 

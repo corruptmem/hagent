@@ -61,6 +61,8 @@ from test_tool_executor import (
     _resolve_args,
 )
 
+# The refusals of an output file that come after the kind check.
+WORKSPACE_CODES = {"workspace_off", "output_format", "workspace_path"}
 # The self tools whose code form is an llm tool.
 _LLM = {"self.ask_model": "llm.ask", "self.decide": "llm.decide"}
 
@@ -75,6 +77,10 @@ def _code_case(case: Case) -> Case | None:
         return None
     # Code cannot wait for a person: approval_required, not the gate.
     expected = "approval_required" if case.code == "approval_unavailable" else case.code
+    if "output_file" in case.args and expected in WORKSPACE_CODES:
+        # A code agent has no analysis workspace (TASK-66.17): each
+        # output_file is refused before the checks of the workspace.
+        expected = "output_file_retired"
     definition = {**case.definition, "kind": "code"}
     return Case(tool, case.args, expected, definition, case.setup)
 

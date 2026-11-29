@@ -377,6 +377,14 @@ class WorkspacesComponent:
         return web.json_response(result)
 
     async def _clear(self, request: web.Request) -> web.Response:
-        workspace = await self._workspace(request)
+        agent = await self._agent(request)
+        workspace = self.workspaces.for_agent(agent)
         count = await workspace.clear()
-        return web.json_response({"cleared": True, "entries": count})
+        if agent.definition.kind != "code":
+            return web.json_response({"cleared": True, "entries": count})
+        # A code agent has no analysis workspace (design-code-first 18), so
+        # the folder itself goes too.
+        removed = await self.workspaces.remove_folder(agent.id)
+        return web.json_response(
+            {"cleared": True, "entries": count, "folder_removed": removed}
+        )

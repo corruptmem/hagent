@@ -76,6 +76,7 @@ from hagent_app.router.models import (
     ASSIST_OFF,
     BUSY,
     CANCELLED,
+    CHAT_SOURCE,
     CODE_RUNTIME_MISSING,
     CODE_SOURCE_UNSUPPORTED,
     EXCEEDS_PARENT,
@@ -234,6 +235,62 @@ class CodeRunner(Protocol):
         self, agent: Agent, invocation_id: str, request: InvocationRequest
     ) -> CodeOutcomeLike: ...
 
+    async def chat(
+        self, agent: Agent, invocation_id: str, request: InvocationRequest
+    ) -> CodeChatLike: ...
+
+    async def drop_chat(self, agent_id: str, invocation_id: str) -> None: ...
+
+    async def test(
+        self,
+        agent: Agent,
+        invocation_id: str,
+        request: InvocationRequest,
+        states: StateView | None = None,
+    ) -> CodeTestLike: ...
+
+
+class CodeChatLike(Protocol):
+    """The reply of a conversation turn to one chat message
+    (``hagent_app.code.waker.ChatReply``, TASK-68)."""
+
+    @property
+    def ok(self) -> bool: ...
+
+    @property
+    def text(self) -> str | None: ...
+
+    @property
+    def error(self) -> str | None: ...
+
+    @property
+    def code(self) -> str | None: ...
+
+
+class CodeTestLike(Protocol):
+    """The outcome of a test run of a code agent
+    (``hagent_app.code.test_invocation.CodeTestRun``, TASK-68)."""
+
+    @property
+    def ok(self) -> bool: ...
+
+    @property
+    def response(self) -> Any: ...
+
+    @property
+    def outcome(self) -> dict[str, Any]: ...
+
+    @property
+    def planned(self) -> list[dict[str, Any]]: ...
+
+    @property
+    def denied(self) -> list[dict[str, Any]]: ...
+
+    @property
+    def calls(self) -> list[dict[str, Any]]: ...
+
+    def error(self) -> str: ...
+
 
 class CodeOutcomeLike(Protocol):
     """The outcome of one code invocation (``hagent_app.code.CodeOutcome``)."""
@@ -301,6 +358,8 @@ class _Job:
     # handler fork; ``None`` runs an agent turn from the main history.
     fork: bool = False
     fork_body: ForkBody | None = None
+    # The test run of a code agent (TASK-68).
+    code_test: CodeTestLike | None = None
 
 
 @dataclass(eq=False, slots=True)
@@ -376,6 +435,8 @@ class TestOutcome:
     result: InvocationResult
     turn: TurnResult | None
     record: TurnRecord | None
+    # The test run of a code agent (TASK-68), or ``None``.
+    code: CodeTestLike | None = None
 
 
 class RetryingChatModels:
@@ -1072,7 +1133,7 @@ class RouterComponent:
         record = None
         if job.turn is not None:
             record = await self._turns.history.get(job.turn.turn_id)
-        return TestOutcome(result, job.turn, record)
+        return TestOutcome(result, job.turn, record, job.code_test)
 
     # ------------------------------------------------------------ lanes
 
@@ -1205,9 +1266,24 @@ class RouterComponent:
             self._cancel_children(job.id)
             if job.request.source == "parent":
                 self._cancel_forks_of(job.id)
+            if job.cancel_reason == "app_stopped" and _code_chat(job):
+                # The message waits in the pending wake of the code agent
+                # (TASK-68). The row stays running, so the next start
+                # resumes it (``_recover``) and the reply reaches it.
+                if not job.future.done():
+                    job.future.set_result(
+                        self._refusal(job, NOT_RUNNING, "the app stops; it runs later")
+                    )
+                return
             if job.cancel_reason == "app_stopped":
                 result = await asyncio.shield(self._fallback(job, "app_stopped"))
             else:
+                if _code_chat(job) and self.code is not None:
+                    # The operator stops waiting: no later turn acts on the
+                    # message (TASK-68).
+                    await asyncio.shield(
+                        self.code.drop_chat(job.request.agent_id, job.id)
+                    )
                 result = await asyncio.shield(self._cancelled(job))
         except Exception as err:
             _LOG.exception("invocation %s failed", job.id)
@@ -1258,9 +1334,12 @@ class RouterComponent:
             msg = "code agents do not run: the setting code_agents is off"
             return CODE_RUNTIME_MISSING, msg
         source = job.request.source
-        if job.dry_run or invocation_kind(source) is None:
-            what = "test" if job.dry_run else source
-            msg = f"code agents do not run {what} invocations in this version"
+        if job.dry_run or source == CHAT_SOURCE:
+            # A test runs on a one-off worker, and a chat message goes to
+            # the conversation of the agent (TASK-68).
+            return None
+        if invocation_kind(source) is None:
+            msg = f"code agents do not run {source} invocations in this version"
             return CODE_SOURCE_UNSUPPORTED, msg
         return None
 
@@ -1273,9 +1352,15 @@ class RouterComponent:
         return await self._run_code(job, agent)
 
     async def _run_code(self, job: _Job, agent: Agent) -> InvocationResult:
-        """Run the invocation on the worker of the code agent."""
+        """Run the invocation on the worker of the code agent. A test runs
+        on a one-off worker and a chat message in a conversation turn: they
+        never reach the warm worker."""
         code = self.code
         assert code is not None  # noqa: S101 - checked in _admit
+        if job.dry_run:
+            return await self._test_code(job, agent, code)
+        if job.request.source == CHAT_SOURCE:
+            return await self._chat_code(job, agent, code)
         try:
             outcome = await code.invoke(agent, job.id, job.request)
         except asyncio.CancelledError:
@@ -1291,6 +1376,66 @@ class RouterComponent:
             )
         return await self._fallback(
             job, outcome.reason or "code_failed", error=outcome.error
+        )
+
+    async def _test_code(
+        self, job: _Job, agent: Agent, code: CodeRunner
+    ) -> InvocationResult:
+        """Run a test invocation of a code agent as a dry run (TASK-68)."""
+        from hagent_app.code.oneoff import OneOffError  # noqa: PLC0415 - cycle
+
+        try:
+            run = await code.test(agent, job.id, job.request, job.states)
+        except asyncio.CancelledError:
+            raise
+        except OneOffError as err:
+            return await self._finish(
+                self._result(
+                    job, "error", path="code", error_code=err.code, error=err.message
+                )
+            )
+        except Exception as err:
+            _LOG.exception("the test run of invocation %s failed", job.id)
+            return await self._fallback(
+                job, "runtime_unavailable", error=f"{type(err).__name__}: {err}"
+            )
+        job.code_test = run
+        if run.ok:
+            return await self._finish(
+                self._result(job, "ok", path="code", result=run.response)
+            )
+        reason: FallbackReason = (
+            "invalid_result"
+            if run.outcome.get("status") == "invalid"
+            else "code_failed"
+        )
+        return await self._fallback(job, reason, error=run.error())
+
+    async def _chat_code(
+        self, job: _Job, agent: Agent, code: CodeRunner
+    ) -> InvocationResult:
+        """Send a chat message to the conversation of a code agent and wait
+        for the reply of its turn (TASK-68)."""
+        from hagent_app.code.waker import ChatRefusedError  # noqa: PLC0415 - cycle
+
+        try:
+            reply = await code.chat(agent, job.id, job.request)
+        except asyncio.CancelledError:
+            raise
+        except ChatRefusedError as err:
+            return await self._finish(self._refusal(job, err.code, err.message))
+        if reply.ok:
+            return await self._finish(
+                self._result(job, "ok", path="code", result=reply.text)
+            )
+        return await self._finish(
+            self._result(
+                job,
+                "error",
+                path="code",
+                error_code=reply.code or "turn_failed",
+                error=reply.error or "the conversation turn failed",
+            )
         )
 
     async def _execute(self, job: _Job) -> InvocationResult:
@@ -1745,7 +1890,16 @@ class RouterComponent:
             # A fork never resumes in a lane (task-58): it records the
             # fallback with ``app_restart``, as a running invocation does.
             fork = row.request.source == FORK_SOURCE
-            if row.status == "running" or row.dry_run or fork:
+            # A chat message of a code agent waits in the pending wake of
+            # its agent through a restart (TASK-68): it runs again, and its
+            # wait finds the same message.
+            resume = (
+                row.status == "running"
+                and not row.dry_run
+                and row.request.source == CHAT_SOURCE
+                and await self._is_code_agent(reader, row.request.agent_id)
+            )
+            if (row.status == "running" and not resume) or row.dry_run or fork:
                 version = (
                     None
                     if row.agent_version is None
@@ -1805,6 +1959,11 @@ class RouterComponent:
 
     # ------------------------------------------------------------ helpers
 
+    @staticmethod
+    async def _is_code_agent(reader: AgentReader, agent_id: str) -> bool:
+        agent = await reader.get(agent_id)
+        return agent is not None and agent.definition.kind == "code"
+
     def _db(self) -> Database:
         if self._ctx is None:
             msg = "the router is not running"
@@ -1816,6 +1975,18 @@ class RouterComponent:
             msg = "the router is not running"
             raise RouterNotRunningError(msg)
         return self._reader
+
+
+def _code_chat(job: _Job) -> bool:
+    """True for a chat message of a code agent (TASK-68)."""
+    agent = job.agent
+    return (
+        agent is not None
+        and agent.definition.kind == "code"
+        and job.request.source == CHAT_SOURCE
+        and not job.dry_run
+        and not job.fork
+    )
 
 
 async def fallback_result(

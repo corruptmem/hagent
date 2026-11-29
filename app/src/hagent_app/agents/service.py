@@ -12,6 +12,7 @@ write publishes a change event on the ``agents`` topic.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from typing import Any
 
@@ -35,6 +36,8 @@ TOPIC = "agents"
 # lifetime table. Returns errors in the API format (``loc``, ``msg``,
 # ``type``), or an empty list.
 type DefinitionCheck = Callable[[AgentDefinition], list[dict[str, Any]]]
+_LOG = logging.getLogger(__name__)
+
 # The installation setting ``code_agents``: True when the app may make code
 # agents (design-code-first section 17).
 type CodeAgentsFlag = Callable[[], bool]
@@ -183,6 +186,28 @@ class AgentService:
             {"version": agent.version, "enabled": agent.enabled},
         )
 
+    async def retire_code_private_stores(self) -> list[store.RetiredStore]:
+        """Remove the private store of each live code agent (TASK-66.17).
+
+        With the setting ``code_agents`` off, it does nothing. It logs each
+        store and publishes each changed agent.
+        """
+        if not (self._code_agents is not None and self._code_agents()):
+            return []
+        done = await self._db.run(store.retire_code_private_stores)
+        for item in done:
+            _LOG.warning(
+                "the private store %s (%s) of the code agent %s: %s",
+                item.store_name,
+                item.store_id,
+                item.agent_id,
+                "deleted, it was empty"
+                if item.action == "deleted"
+                else "kept as a shared store with read access, it holds data",
+            )
+            self._publish("updated", await self.get(item.agent_id))
+        return done
+
     async def list_agents(self) -> list[Agent]:
         """Every live agent."""
         return await self._db.run(store.list_agents)
@@ -194,7 +219,7 @@ class AgentService:
     async def create(
         self, definition: AgentDefinition, *, parent_agent_id: str | None = None
     ) -> Agent:
-        """Create an agent with its private store.
+        """Create an agent. A pipeline agent gets its private store.
 
         ``parent_agent_id`` creates a sub-agent of that agent (task-51.5).
         """
@@ -226,7 +251,7 @@ class AgentService:
     async def copy(
         self, agent_id: str, name: str | None = None, base_version: int | None = None
     ) -> Agent:
-        """Copy an agent. The copy gets its own private store."""
+        """Copy an agent. A pipeline copy gets its own private store."""
         self._require_kind((await self.get(agent_id)).definition)
         agent = await self._db.run(
             lambda c: store.copy_agent(c, agent_id, name, base_version=base_version)
