@@ -13,6 +13,9 @@ Terms:
 - **Protected part**: the first part of a tree path that names a protected
   file or folder: ``core.toml``, ``OPERATOR.md`` or ``env``
   (``PROTECTED_TOPS``). The operator owns these (design-code-first 7.1).
+- **Brain part**: the first part ``.hagent`` of a brain path
+  (``repos/brain.py``). Only the app writes it (TASK-66.18). The backend
+  refuses it as it refuses a protected part, with its own message.
 
 Reads follow the rules of design-code-first 5.4 in any file mode
 (``TreeBackend``): the code of the agent sets the modes of its own files, so
@@ -59,6 +62,7 @@ from pydantic_ai.workspaces import (
 
 from hagent_app.code.tree_workspace import MAX_READ_BYTES, ROOT, TreeBackend, tree_path
 from hagent_app.repos import tree as tree_files
+from hagent_app.repos.brain import BRAIN_DIR, BRAIN_TOPS, is_brain_parts
 from hagent_app.repos.render import PROTECTED_PATHS
 from hagent_app.sandbox.service import usage
 
@@ -89,6 +93,16 @@ type CommandRunner = Callable[
 ]
 
 
+# The first parts that no tool of the agent writes: the protected parts and
+# the brain part.
+READ_ONLY_TOPS: frozenset[str] = PROTECTED_TOPS | BRAIN_TOPS
+# The message of a refused write of a brain path.
+BRAIN_REFUSAL = (
+    "{path} is a file of the conversation history, and only the app writes "
+    "it. Read and search it; keep your own notes in knowledge/."
+)
+
+
 def protected_part(parts: Sequence[str]) -> bool:
     """True if the tree path ``parts`` starts with a protected part."""
     return bool(parts) and parts[0].lower() in _PROTECTED_LOWER
@@ -111,6 +125,14 @@ def new_entries(tree: Path, parts: Sequence[str]) -> int:
     return 0
 
 
+def tree_usage(tree: Path, limit: int) -> tuple[int, int]:
+    """The quota size and the count of entries of the files of the agent in
+    ``tree``: ``usage`` without the brain folder (TASK-66.18). Only the app
+    writes the brain folder, and ``brain.MAX_TREE_RUNS`` bounds it, so it
+    does not use up the quota of the agent. It runs in a thread."""
+    return usage(tree, limit, skip=(BRAIN_DIR,))
+
+
 def room_error(
     tree: Path,
     parts: Sequence[str],
@@ -126,7 +148,7 @@ def room_error(
     in a thread: the walk reads the whole tree.
     """
     quota_bytes, max_entries = quota
-    used, count = usage(tree, max_entries)
+    used, count = tree_usage(tree, max_entries)
     added = new_entries(tree, parts)
     if count + added > max_entries:
         return (
@@ -158,6 +180,8 @@ def writable_parts(path: str) -> list[str]:
     if len(parts) > MAX_PATH_PARTS:
         msg = f"the path has {len(parts)} parts; the most is {MAX_PATH_PARTS}"
         raise PermissionError(msg)
+    if is_brain_parts(parts):
+        raise WorkspaceReadOnlyError(BRAIN_REFUSAL.format(path=path))
     if protected_part(parts):
         msg = (
             f"{path} is a protected file of the operator. Write a change "
@@ -353,9 +377,11 @@ class RepoWorkspace(AbstractCapability[None]):
 
 
 __all__ = [
+    "BRAIN_REFUSAL",
     "MAX_PATH_PARTS",
     "MAX_WRITE_BYTES",
     "PROTECTED_TOPS",
+    "READ_ONLY_TOPS",
     "ROOT",
     "RepoCommands",
     "RepoFiles",
@@ -363,5 +389,6 @@ __all__ = [
     "new_entries",
     "protected_part",
     "room_error",
+    "tree_usage",
     "writable_parts",
 ]

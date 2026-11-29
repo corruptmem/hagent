@@ -44,6 +44,7 @@ import os
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, tzinfo
 from decimal import Decimal
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -384,6 +385,7 @@ class CodeComponent:
         self._track(self._after_connect(ctx))
         waker = self._waker
         waker.starter = self._make_runner(ctx)
+        await self._prepare_histories(ctx, waker.starter)
         tick, schedule, dirty = self._wake_seconds
         self._track(self._every(tick, waker.tick, "the wake check"))
         self._track(self._every(schedule, waker.check_schedules, "the wake schedules"))
@@ -419,7 +421,12 @@ class CodeComponent:
         from hagent_app.code.conversation import (  # noqa: PLC0415
             ConversationParts,
             ConversationRunner,
-            step_store,
+        )
+        from hagent_app.code.history import (  # noqa: PLC0415
+            has_legacy_tables,
+            history_store,
+            legacy_store,
+            migrate,
         )
 
         tools = self._tools
@@ -433,11 +440,23 @@ class CodeComponent:
                 return None
 
         path = ctx.config.database_path
+        legacy: list[Any] = []
+
+        async def migrate_history(agent_id: str, store: Any, root: Path) -> None:
+            if not legacy:
+                # Open the legacy store only when its tables exist: it makes
+                # them when it opens.
+                found = str(path) != ":memory:" and await ctx.db.run(has_legacy_tables)
+                legacy.append(legacy_store(path) if found else None)
+            # The runner prunes and commits after the copy (``prepare``).
+            await migrate(ctx.db, agent_id, legacy=legacy[0], target=store, root=root)
+
         return ConversationRunner(
             ConversationParts(
                 db=ctx.db,
                 model_for=models,
-                store=lambda: step_store(path),
+                store=lambda _agent_id, root: history_store(root),
+                migrate=migrate_history,
                 executor=executor,
                 repos=lambda: self._repos.service if self._repos is not None else None,
                 runtime=lambda: self._runtime,
@@ -550,6 +569,26 @@ class CodeComponent:
         task = asyncio.get_running_loop().create_task(coro)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+
+    async def _prepare_histories(self, ctx: AppContext, runner: Any) -> None:
+        """Prepare the history of each code agent in its tree: the brain
+        folder, and the migration of the legacy history once (TASK-66.18).
+        The app logs each failure and starts. The first turn of the agent
+        tries again, and fails while the migration fails."""
+        repos = self._repos.service if self._repos is not None else None
+        if runner is None or repos is None or not self._code_agents():
+            return
+        for agent in await AgentReader(ctx.db).list_agents():
+            if agent.definition.kind != "code":
+                continue
+            if not repos.paths(agent.id).git_dir.exists():
+                continue
+            try:
+                await runner.prepare(agent.id)
+            except Exception:
+                _LOG.exception(
+                    "code agent %s: the history in the tree is not ready", agent.id
+                )
 
     async def _clear_run_folders(self, ctx: AppContext) -> None:
         """Remove the run folders of the last app run: no worker uses them."""

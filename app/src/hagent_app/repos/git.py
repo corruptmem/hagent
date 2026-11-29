@@ -44,6 +44,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from hagent_app.repos.brain import BRAIN_DIR
+from hagent_app.repos.render import PROTECTED_PATHS
+
 _LOG = logging.getLogger(__name__)
 
 BRANCH = "main"
@@ -176,6 +179,27 @@ class Identity:
 CODE_PATHS = ("src", "agent.toml", "env")
 # The author of the first commit, and of each change of the app.
 APP = Identity("app", "app@hagent.invalid")
+# The pathspec of the whole tree without the brain folder (``repos/brain.py``):
+# the app writes and commits it, so it is never a dirty file of the agent.
+# The exclude ignores case, as ``brain.is_brain_path`` and the agent commit
+# (``agent_git.is_protected``) do. So a path such as ``.HAGENT/x`` that the
+# agent commit skips is not a dirty file either.
+NOT_BRAIN = ("--", ":(top)", f":(top,exclude,icase){BRAIN_DIR}")
+# The first parts of the protected paths, as the sync writes them.
+_PROTECTED_TOPS = frozenset(p.split("/", 1)[0] for p in PROTECTED_PATHS)
+_PROTECTED_LOWER = frozenset(top.lower() for top in _PROTECTED_TOPS)
+
+
+def _other_case_protected(path: str) -> bool:
+    """True for a path whose first part is a protected top in another case
+    (for example ``CORE.TOML`` or ``Env/x``). The agent commit skips it, as
+    ``agent_git.is_protected`` ignores case, and the sync does not restore
+    it. So it is never a dirty file of the agent. The exact protected paths
+    stay dirty files: the sync repairs them."""
+    top = path.split("/", 1)[0]
+    return top.lower() in _PROTECTED_LOWER and top not in _PROTECTED_TOPS
+
+
 # The author of each commit of a protected file (design-code-first 7.2).
 OPERATOR = Identity("operator", "operator@hagent.invalid")
 
@@ -603,8 +627,8 @@ class Git:
         3. ``write-tree`` and ``commit-tree`` make the commit.
         4. ``update-ref`` moves ``main`` only if it still names the old
            commit.
-        5. The index of the repository gets the new blobs of these paths.
-           Other staged changes stay.
+        5. The index of the repository gets the new blobs of these paths,
+           and loses the removed paths. Other staged changes stay.
 
         ``removed`` names paths that the commit removes. With
         ``reset_index``, step 5 makes the whole index of the repository name
@@ -631,8 +655,14 @@ class Git:
         try:
             if reset_index:
                 await self._internal("read-tree", BRANCH_REF)
-            elif cacheinfo:
-                await self._internal("update-index", "--add", *cacheinfo)
+            else:
+                if cacheinfo:
+                    await self._internal("update-index", "--add", *cacheinfo)
+                if removed:
+                    await self._internal(
+                        "update-index",
+                        *(a for path in removed for a in ("--force-remove", path)),
+                    )
         except GitError as err:
             _LOG.warning(
                 "main holds the commit %s, but the index update failed: %s",
@@ -763,14 +793,18 @@ class Git:
         return tuple(path for path, _ in stale)
 
     async def dirty(self) -> bool:
-        """True if the tree holds changes that no commit holds."""
-        out = await self.run("status", "--porcelain=v1", "-z", "--untracked-files=all")
-        return bool(out)
+        """True if the tree holds changes that no commit holds (``changes``)."""
+        return bool(await self.changes())
 
     async def changes(self) -> list[tuple[str, str]]:
         """The changes that no commit holds: the two status letters and the
-        path of each changed file (``git status --porcelain``)."""
-        out = await self.run("status", "--porcelain=v1", "-z", "--untracked-files=all")
+        path of each changed file (``git status --porcelain``). The brain
+        paths do not count: only the app writes and commits them
+        (``NOT_BRAIN``). A protected top in another case does not count
+        either (``_other_case_protected``)."""
+        out = await self.run(
+            "status", "--porcelain=v1", "-z", "--untracked-files=all", *NOT_BRAIN
+        )
         items = out.decode("utf-8", errors="replace").split("\0")
         found: list[tuple[str, str]] = []
         index = 0
@@ -780,7 +814,8 @@ class Git:
             if len(item) < 4:  # noqa: PLR2004 - two letters, a space, a path
                 continue
             status = item[:2]
-            found.append((status, item[3:]))
+            if not _other_case_protected(item[3:]):
+                found.append((status, item[3:]))
             if status[0] in {"R", "C"}:
                 # A rename or a copy: the next item is the old path.
                 index += 1

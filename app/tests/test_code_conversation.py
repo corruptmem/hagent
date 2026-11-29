@@ -24,7 +24,6 @@ import asyncio
 import json
 import os
 import shutil
-import sqlite3
 import warnings
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
@@ -38,7 +37,6 @@ from hagent_app.code.conversation import (
     AGENTS_MAX_BYTES,
     COMMIT_REMINDER,
     COMPACTION_TARGET_TOKENS,
-    MAX_SNAPSHOTS_PER_RUN,
     MAX_UPDATE_CHARS,
     PREAMBLE,
     ConversationParts,
@@ -46,12 +44,15 @@ from hagent_app.code.conversation import (
     ConversationTools,
     allowed_tools,
     compaction_target,
-    conversation_id,
     model_tool_name,
     run_id,
-    step_store,
 )
 from hagent_app.code.declarations import APPLIED, _put_last_valid
+from hagent_app.code.history import (
+    MAX_SNAPSHOTS_PER_RUN,
+    conversation_id,
+    history_store,
+)
 from hagent_app.code.tree_workspace import ROOT, TreeBackend, TreeWorkspace
 from hagent_app.code.wake_store import FingerprintRow
 from hagent_app.code.waker import TurnOutcome, WakeParts, Waker
@@ -250,7 +251,7 @@ async def rig(tmp_path: Path) -> AsyncIterator[Rig]:
             ConversationParts(
                 db=h.db,
                 model_for=script.model_for,
-                store=lambda: step_store(db_path),
+                store=lambda _agent_id, root: history_store(root),
                 executor=lambda: h.executor,
                 repos=lambda: repos,
                 runtime=lambda: runtime,  # type: ignore[arg-type, return-value]
@@ -355,7 +356,9 @@ async def test_the_history_continues_across_turns(rig: Rig) -> None:
     text = json.dumps([str(m) for m in messages])
     assert "FIRST_MESSAGE" in text
     assert "SECOND_MESSAGE" in text
-    runs = await rig.runner.store().list_runs(conversation_id=conversation_id(agent.id))
+    runs = await rig.runner.store(agent.id).list_runs(
+        conversation_id=conversation_id(agent.id)
+    )
     assert [r.run_id for r in runs] == [run_id(agent.id, 1), run_id(agent.id, 2)]
 
 
@@ -364,7 +367,7 @@ async def test_a_run_with_no_complete_snapshot_is_skipped(rig: Rig) -> None:
     continues from the newest complete one, with its event cursor."""
     agent = await rig.agent()
     await rig.turn(agent, _chat("BEFORE_CRASH"))
-    store = rig.runner.store()
+    store = rig.runner.store(agent.id)
     await store.register_run(
         RunRecord(
             run_id="crashed",
@@ -377,9 +380,9 @@ async def test_a_run_with_no_complete_snapshot_is_skipped(rig: Rig) -> None:
     assert "BEFORE_CRASH" in json.dumps([str(m) for m in history.messages])
 
 
-async def test_the_step_store_tables_do_not_collide_with_app_tables(
-    rig: Rig,
-) -> None:
+async def test_a_turn_writes_no_step_store_table(rig: Rig) -> None:
+    """TASK-66.18 AC1: the history is in the tree, not in the app database."""
+
     def tables(conn: Any) -> set[str]:
         rows = conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         return {str(r[0]) for r in rows}
@@ -387,10 +390,10 @@ async def test_the_step_store_tables_do_not_collide_with_app_tables(
     before = await rig.h.db.run(tables)
     agent = await rig.agent()
     await rig.turn(agent)
-    after = await rig.h.db.run(tables)
-    added = after - before
-    assert {"runs", "events", "snapshots", "tool_effects"} <= added
-    assert not added & before
+    assert await rig.h.db.run(tables) == before
+    assert not {"runs", "events", "snapshots"} & before
+    history = rig.tree(agent) / ".hagent/history" / run_id(agent.id, 1)
+    assert (history / "run.json").is_file()
 
 
 # ------------------------------------------------------------ AC4
@@ -413,7 +416,7 @@ async def test_agent_toml_changes_reach_the_history_as_update_entries(
     await rig.turn(agent)
     assert "### Update |" in rig.script.prompt
     assert "schedule morning: created" in rig.script.prompt
-    store = rig.runner.store()
+    store = rig.runner.store(agent.id)
     stored = await continue_run(store, run_id=run_id(agent.id, 1))
     assert "schedule morning: created" in json.dumps([str(m) for m in stored])
     # The next turn does not show the same change again.
@@ -938,7 +941,7 @@ async def test_with_the_flag_off_no_turn_runs_and_no_store_opens(
             return str(row[0]), str(row[1])
 
         assert not {"runs", "events", "snapshots"} & await db.run(tables)
-        assert waker.starter._store is None
+        assert waker.starter._stores == {}
         assert await db.run(turns) == 0
         assert (await waker.state(agent.id))["runner"] is False
         # The control: with the flag on, the same chat message starts a turn
@@ -1233,12 +1236,12 @@ async def test_the_step_store_keeps_few_snapshots_of_a_turn(rig: Rig) -> None:
     rig.script.reply = lambda _m, _i: _text("done")
     outcome = await rig.turn(agent, _chat("SECOND_PROMPT"))
     assert outcome.ok, outcome.error
-    with sqlite3.connect(rig.db_path) as conn:
-        counts = conn.execute(
-            "SELECT run_id, count(*) FROM snapshots GROUP BY run_id"
-        ).fetchall()
-    assert counts
-    assert all(n <= MAX_SNAPSHOTS_PER_RUN for _run, n in counts)
+    history = rig.tree(agent) / ".hagent/history"
+    counts = [
+        len(list((run / "snapshots").glob("*.json"))) for run in history.iterdir()
+    ]
+    assert len(counts) == 2
+    assert all(0 < n <= MAX_SNAPSHOTS_PER_RUN for n in counts)
     messages, _info = rig.script.requests[-1]
     text = json.dumps([str(m) for m in messages])
     assert "FIRST_PROMPT" in text

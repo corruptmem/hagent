@@ -565,6 +565,34 @@ environment of the agent, and runs each invocation in a warm worker (see
   and a reason: `changed`, `missing`, `symlink`, `hard_link`,
   `not_a_file`, `too_large`, `other_device` or `mode`. The event never
   holds the content of the file in the tree.
+- The **brain folder** `.hagent/` of the tree holds the conversation
+  history of the agent (`.hagent/history/`, one folder for each turn) and
+  the chat transcript (`.hagent/chat.jsonl`). Only the app writes it. At
+  the end of each conversation turn, the app commits the folder with the
+  author `app`. The commit holds no other file, so the uncommitted changes
+  of the agent stay uncommitted. The tree keeps the newest 50 turns, and
+  git keeps the older ones. The agent reads the folder, but its tools
+  cannot write it (`protected_file`). The tree quota does not count it.
+  Operational records (audit rows, shadow writes, invocation records,
+  cost, error fingerprints, fix attempts and blocks) stay in the app
+  database.
+- An earlier version kept the conversation history in the app database.
+  At each start with `code_agents` on, and before the first turn of an
+  agent, the app copies the history of each code agent into the tree once.
+  It then records the event `history_migrated` with the count of copied
+  turns (`detail.runs`). Then it commits the old runs to git in batches,
+  oldest first, removes the oldest runs past the newest 50, and commits
+  the brain folder. Each copied run reaches the git history. A failed copy records no event: the app
+  logs it and starts, and each turn of that agent fails with an error that
+  starts with `history:` until a copy works. A failed commit is only
+  logged: the next turn commits again.
+- When the brain commit skips a file of `.hagent/` (for example a file
+  above 16 MiB), the app records the event `brain_file_skipped` with the
+  path and `detail.reason`. `main` keeps the old bytes of that path.
+- Each turn fails with an error that holds `diverged` when the history in
+  the tree holds a run of that turn or of a later turn. The app database
+  and the tree then diverged, for example after a restore of only one of
+  them.
 - `core.toml` holds no `null`: a field with the value `null` is not in the
   file. `result.schema` and `on_failure.value` hold JSON text.
 - The **environment files** are `env/pyproject.toml` and `env/uv.lock`.
@@ -981,7 +1009,9 @@ A **chat message** of a code agent (TASK-68) is a `chat` wake reason with
 the invocation ID and the text. The prompt shows the text as the message
 of the operator in the chat, not in a data frame. Each message is in its
 own `<hagent_chat>` element, with framing tags in the text escaped. The
-final text of the turn is the reply, and `code_turns.reply` keeps it. A turn that fails puts the message back into the
+final text of the turn is the reply, and `code_turns.reply` keeps it.
+The app also appends the message and its reply to the chat transcript
+`.hagent/chat.jsonl` in the tree (see "Code agents"). A turn that fails puts the message back into the
 pending wake. After 4 failed turns in a row, the app drops the message, and
 the chat message ends with the error `turn_failed`.
 
@@ -1072,6 +1102,10 @@ tree, with `/` between its parts.
 | `GET api/agents/{id}/code/commits?skip=<n>&limit=<n>` | One page of the commits of `main`, newest first. |
 | `GET api/agents/{id}/code/commits/{sha}` | One commit with its diff. `sha` is the full commit SHA (40 or 64 hexadecimal characters). |
 | `GET api/agents/{id}/code/changes` | The changes that no commit holds, with the diff against HEAD. |
+
+The folder and file routes show the brain folder `.hagent/` (see "Code
+agents") as other files of the tree. The changes route leaves out the
+brain paths and the protected files: the app writes and commits them.
 
 Common errors:
 

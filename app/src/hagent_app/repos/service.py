@@ -47,7 +47,7 @@ import asyncio
 import hashlib
 import json
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -56,7 +56,8 @@ from typing import TYPE_CHECKING, Any
 from hagent_app.agents.service import AgentReader
 from hagent_app.envs.files import EnvFiles
 from hagent_app.envs.store import EnvStore
-from hagent_app.repos.git import APP, OPERATOR, Git, GitError
+from hagent_app.repos import brain
+from hagent_app.repos.git import APP, BRANCH_REF, OPERATOR, Git, GitError
 from hagent_app.repos.render import (
     GIT_EXCLUDES,
     LOCK,
@@ -80,6 +81,9 @@ GIT_DIR = "git"
 # is refused, and the app writes the approved content back.
 READ_LIMIT = 4 * 1024 * 1024
 RESTORED = "protected_file_restored"
+# The repository event of a brain file that the brain commit skipped
+# (TASK-66.18). ``main`` keeps the old bytes of that path.
+BRAIN_SKIPPED = "brain_file_skipped"
 # The record of the content that the sync last wrote for each protected
 # file: path to SHA-256, JSON. It is in the git directory (app-owned).
 WRITTEN_FILE = "hagent-written.json"
@@ -217,6 +221,121 @@ class RepoService:
         if lock is None:
             lock = self._locks[agent_id] = asyncio.Lock()
         return lock
+
+    async def ensure_brain(self, agent_id: str) -> Path:
+        """Make or check the brain folder of the tree of ``agent_id``
+        (``repos/brain.py``). Return the history folder. Raise
+        ``brain.BrainError``."""
+        return await asyncio.to_thread(brain.ensure, self.paths(agent_id).tree)
+
+    async def brain_runs(self, agent_id: str) -> set[str]:
+        """The names of the run folders of the history that ``main`` holds
+        (with their ``run.json``)."""
+        paths = self.paths(agent_id)
+        if not paths.git_dir.exists():
+            return set()
+        git = self._git(paths)
+        async with self._lock(agent_id):
+            if await git.head() is None:
+                return set()
+            out = await git.run(
+                "ls-tree",
+                "-r",
+                "-z",
+                "--name-only",
+                "--full-tree",
+                BRANCH_REF,
+                "--",
+                f":(literal){brain.HISTORY_DIR}",
+            )
+        prefix = f"{brain.HISTORY_DIR}/"
+        found: set[str] = set()
+        for item in out.split(b"\0"):
+            name = item.decode("utf-8", "surrogateescape")
+            rest = name.removeprefix(prefix)
+            if rest != name and rest.count("/") == 1 and rest.endswith("/run.json"):
+                found.add(rest.split("/", 1)[0])
+        return found
+
+    async def commit_brain(
+        self, agent_id: str, message: str, runs: Collection[str] | None = None
+    ) -> str | None:
+        """Commit the brain folder of ``agent_id`` with the author ``app``
+        (design-code-first 5.3, TASK-66.18). Return the new commit SHA, or
+        ``None`` when ``main`` already holds the brain files. Raise
+        ``brain.BrainError`` when the folder is not a folder of the app or
+        holds too many files or bytes: the app then commits nothing. Each
+        brain file that the read skips gets the repository event
+        ``brain_file_skipped``, and keeps the bytes of ``main``.
+
+        The commit holds the brain paths only: the bytes that the app reads
+        from the tree with the rules of design-code-first 5.4, and the
+        removal of each brain path of ``main`` that the tree no longer has.
+        Each other path keeps the content of ``main``, so the dirty files of
+        the agent stay dirty, and its index entries do not change. Raise
+        ``GitError``.
+
+        With ``runs``, the commit holds only the files of those run folders
+        of the history, and removes no path. The batches of old runs use it
+        (``ConversationRunner._commit_brain``).
+        """
+        paths = self.paths(agent_id)
+        if not paths.git_dir.exists():
+            return None
+        git = self._git(paths)
+        async with self._lock(agent_id):
+            if await git.head() is None:
+                return None
+            read = await asyncio.to_thread(brain.files, paths.tree, runs)
+            found = read.found
+            if runs is not None:
+                sha = await git.commit_files(APP, message, found, removed=[])
+                if read.skipped:
+                    await self._record_skipped(agent_id, read.skipped)
+                return sha
+            out = await git.run(
+                "ls-tree",
+                "-r",
+                "-z",
+                "--name-only",
+                "--full-tree",
+                BRANCH_REF,
+                "--",
+                f":(literal){brain.BRAIN_DIR}",
+            )
+            tracked = {
+                n.decode("utf-8", "surrogateescape") for n in out.split(b"\0") if n
+            }
+            # A path that the read refused stays in main: only a path that
+            # the tree no longer has leaves it.
+            gone = tracked - set(found)
+            removed = sorted(
+                await asyncio.to_thread(
+                    lambda: [p for p in gone if brain.missing(paths.tree, p)]
+                )
+            )
+            sha = await git.commit_files(APP, message, found, removed=removed)
+        if read.skipped:
+            await self._record_skipped(agent_id, read.skipped)
+        return sha
+
+    async def _record_skipped(
+        self, agent_id: str, skipped: list[tuple[str, str]]
+    ) -> None:
+        now = _now()
+        rows = [
+            (agent_id, BRAIN_SKIPPED, path, json.dumps({"reason": reason}), now)
+            for path, reason in skipped
+        ]
+
+        def insert(conn: Any) -> None:
+            conn.executemany(
+                "INSERT INTO code_repo_events (agent_id, kind, path, detail, "
+                "created_at) VALUES (?, ?, ?, ?, ?)",
+                rows,
+            )
+
+        await self._db.run(insert)
 
     async def sync(self, agent_id: str) -> SyncReport | None:
         """Make the repository if needed, then sync the protected files.

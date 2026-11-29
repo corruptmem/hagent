@@ -49,6 +49,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic_ai.workspaces import CommandResult, WorkspaceTimeoutError
 
 from hagent_app.code.runtree import MAX_FILES
+from hagent_app.repos.brain import is_brain_path
 from hagent_app.repos.render import PROTECTED_PATHS
 from hagent_app.repos.tree import Refusal, read_file
 from hagent_app.sandbox.launcher import (
@@ -170,6 +171,10 @@ def copy_tree_for_test(  # noqa: PLR0913 - one argument for each part of the cop
             result.refused.append((raw.decode("utf-8", "replace")[:200], "path"))
             continue
         if path in protected or path.split("/", 1)[0] == "env":
+            continue
+        if is_brain_path(path):
+            # The history stays out of the copy (TASK-66.18): it would use
+            # up the size and file limits of the copy before src/.
             continue
         if result.files >= max_files:
             result.refused.append((path, "too_many_files"))
