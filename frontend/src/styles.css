@@ -3155,3 +3155,78 @@ td.token-cell .formula {
   margin-left: var(--hg-space-4);
   color: var(--hg-color-text-muted);
 }
+
+/* ------------------------------------------------------------ Code view */
+
+/* The repository of a code agent (TASK-66.13.1). */
+.code-sections {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hg-space-2);
+  margin-bottom: var(--hg-space-3);
+}
+
+.code-sections button.active {
+  border-color: var(--hg-color-primary);
+  background: var(--hg-color-primary-tint);
+}
+
+/* The gutter and the text scroll together in one box. */
+.code-source {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  max-height: 70vh;
+  overflow: auto;
+  border-radius: var(--hg-radius-m);
+  background: var(--hg-color-surface-sunken);
+}
+
+.code-source pre {
+  margin: 0;
+  max-height: none;
+  overflow: visible;
+}
+
+.code-gutter {
+  padding-right: var(--hg-space-2);
+  color: var(--hg-color-text-muted);
+  text-align: right;
+  user-select: none;
+  border-right: 1px solid var(--hg-color-divider);
+}
+
+.code-source .code-text {
+  white-space: pre;
+  overflow-wrap: normal;
+  border: 0;
+}
+
+.code-diff pre {
+  max-height: 70vh;
+  white-space: pre;
+  overflow: auto;
+  overflow-wrap: normal;
+}
+
+.code-diff .hunk {
+  color: var(--hg-color-primary);
+}
+
+.code-diff .meta {
+  color: var(--hg-color-text-muted);
+  font-weight: 600;
+}
+
+.code-commits {
+  display: grid;
+  gap: var(--hg-space-4);
+}
+
+.code-files {
+  list-style: none;
+  padding-left: 0;
+}
+
+.code-message {
+  white-space: pre-wrap;
+}

@@ -1,0 +1,176 @@
+"""The read-only repository routes of code agents (TASK-66.13.1).
+
+``docs/api.md`` ("Repository of a code agent") is the contract:
+
+- ``GET api/agents/{id}/code/folder?path=`` lists one folder of the
+  working tree.
+- ``GET api/agents/{id}/code/file?path=`` reads one file of it.
+- ``GET api/agents/{id}/code/commits`` lists the commits of ``main``.
+- ``GET api/agents/{id}/code/commits/{sha}`` shows one commit with its
+  diff.
+- ``GET api/agents/{id}/code/changes`` shows the uncommitted changes.
+
+With the setting ``code_agents`` off, each route gives 409
+``code_agents_off`` and reads nothing. A pipeline agent gives 409
+``not_code_agent``. No route makes the repository: a code agent without one
+gives 404 ``no_repository``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
+
+from aiohttp import web
+
+from hagent_app.agents.store import find_agent
+from hagent_app.http.errors import ApiError
+from hagent_app.repos import viewer
+from hagent_app.repos.git import GitError
+
+if TYPE_CHECKING:
+    from hagent_app.repos.service import RepoService
+
+_ID = "{agent_id:[a-f0-9]{32}}"
+_BASE = f"/api/agents/{_ID}/code"
+FOLDER = f"{_BASE}/folder"
+FILE = f"{_BASE}/file"
+COMMITS = f"{_BASE}/commits"
+COMMIT = f"{_BASE}/commits/{{sha:(?:[0-9a-f]{{40}}|[0-9a-f]{{64}})}}"
+CHANGES = f"{_BASE}/changes"
+
+
+def _int(request: web.Request, name: str, low: int, high: int, default: int) -> int:
+    text = request.query.get(name)
+    if text is None:
+        return default
+    try:
+        value = int(text)
+    except ValueError:
+        value = low - 1
+    if not low <= value <= high:
+        raise ApiError(400, "invalid_query", f"{name} must be {low} to {high}")
+    return value
+
+
+def _api_error(err: viewer.ViewerError) -> ApiError:
+    return ApiError(err.status, err.code, str(err), err.details)
+
+
+class RepoApi:
+    """The routes. ``service`` gives the repo service after the app start,
+    and ``code_agents`` the installation setting ``code_agents``."""
+
+    def __init__(
+        self,
+        service: Callable[[], RepoService | None],
+        code_agents: Callable[[], bool],
+    ) -> None:
+        self._service = service
+        self._code_agents = code_agents
+
+    def routes(self) -> list[web.RouteDef]:
+        """The management routes."""
+        return [
+            web.get(FOLDER, self.folder),
+            web.get(FILE, self.file),
+            web.get(COMMITS, self.commits),
+            web.get(COMMIT, self.commit),
+            web.get(CHANGES, self.changes),
+        ]
+
+    async def _repo(self, request: web.Request) -> tuple[RepoService, str]:
+        """The service and the ID of a code agent with a repository."""
+        if not self._code_agents():
+            raise ApiError(
+                409,
+                "code_agents_off",
+                "the setting code_agents is off, so the app shows no repository",
+            )
+        service = self._service()
+        if service is None:
+            raise ApiError(503, "not_ready", "the app is starting")
+        agent_id = request.match_info["agent_id"]
+        db = service.database
+        found = await db.run(lambda c: find_agent(c, agent_id))
+        if found is None:
+            raise ApiError(404, "agent_not_found", f"no agent with ID {agent_id!r}")
+        if found.definition.kind != "code":
+            raise ApiError(409, "not_code_agent", "the agent is not a code agent")
+        paths = service.paths(agent_id)
+        exists = await asyncio.to_thread(
+            lambda: paths.git_dir.is_dir() and paths.tree.is_dir()
+        )
+        if not exists:
+            raise ApiError(404, "no_repository", "the agent has no repository yet")
+        return service, agent_id
+
+    async def _call(self, func: Callable[[], Any]) -> Any:
+        try:
+            return await func()
+        except viewer.ViewerError as err:
+            raise _api_error(err) from err
+        except GitError as err:
+            raise _api_error(viewer.git_error(err)) from err
+
+    async def folder(self, request: web.Request) -> web.Response:
+        """One folder of the working tree."""
+        service, agent_id = await self._repo(request)
+        path = request.query.get("path", "")
+        offset = _int(request, "offset", 0, viewer.MAX_FOLDER_ENTRIES, 0)
+        limit = _int(request, "limit", 1, viewer.MAX_PAGE, viewer.DEFAULT_PAGE)
+        tree = service.paths(agent_id).tree
+
+        async def run() -> dict[str, Any]:
+            return await asyncio.to_thread(
+                viewer.list_folder, tree, path, offset=offset, limit=limit
+            )
+
+        return web.json_response(await self._call(run))
+
+    async def file(self, request: web.Request) -> web.Response:
+        """One file of the working tree."""
+        service, agent_id = await self._repo(request)
+        path = request.query.get("path", "")
+        tree = service.paths(agent_id).tree
+
+        async def run() -> dict[str, Any]:
+            return await asyncio.to_thread(viewer.read_file, tree, path)
+
+        return web.json_response(await self._call(run))
+
+    async def commits(self, request: web.Request) -> web.Response:
+        """One page of the commit log, newest first."""
+        service, agent_id = await self._repo(request)
+        skip = _int(request, "skip", 0, 10**9, 0)
+        limit = _int(request, "limit", 1, viewer.MAX_LOG, viewer.DEFAULT_LOG)
+        git = service.git(agent_id)
+
+        async def run() -> dict[str, Any]:
+            return await viewer.log(git, skip=skip, limit=limit)
+
+        return web.json_response(await self._call(run))
+
+    async def commit(self, request: web.Request) -> web.Response:
+        """One commit with its diff."""
+        service, agent_id = await self._repo(request)
+        git = service.git(agent_id)
+        sha = request.match_info["sha"]
+
+        async def run() -> dict[str, Any]:
+            return await viewer.commit(git, sha)
+
+        return web.json_response(await self._call(run))
+
+    async def changes(self, request: web.Request) -> web.Response:
+        """The uncommitted changes, with the diff against HEAD."""
+        service, agent_id = await self._repo(request)
+        git = service.git(agent_id)
+        tree = service.paths(agent_id).tree
+
+        async def run() -> dict[str, Any]:
+            async with service.lock(agent_id):
+                return await viewer.changes(git, tree)
+
+        return web.json_response(await self._call(run))

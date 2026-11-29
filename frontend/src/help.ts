@@ -1080,6 +1080,9 @@ export const INTROS = {
   workspace: {
     all: "The private folder of this agent for data files. Tools write CSV and JSON files here when the agent gives an output file, and the agent can copy, read and delete them. Open a folder in the tree or the table. Select a file to see a preview. Download, copy the path or delete a file, or clear the whole workspace. The app asks HA backups to leave the workspace out, so save a file that you must keep to a knowledge store.",
   },
+  code: {
+    all: "The git repository of this code agent, read-only. Files shows the working tree: open a folder in the tree or the table, and select a file to read it. Commits shows the history of the branch main, newest first, and the diff of one commit. Uncommitted changes shows the files that no commit holds, with the diff against the last commit. The repository replaces the analysis workspace of a pipeline agent.",
+  },
   settings: {
     all: "The settings of the whole installation. A changed setting shows the Modified mark and a reset action. The settings history records each change, and Undo returns to an earlier state.",
   },
@@ -1322,6 +1325,26 @@ export const NOTES = {
   workspaceDelete: (path: string) =>
     `Delete ${path} from the workspace? A folder goes with all its content. This cannot be undone.`,
   explorerEmptyFolder: "This folder is empty.",
+  codeListingCapped: (count: string) =>
+    `The folder has more entries than the app lists. The table shows ${count} entries only.`,
+  codeNameNotUtf8:
+    "The name is not UTF-8 text, so the viewer cannot open this entry.",
+  codeLinkOutside:
+    "The symlink points out of the working tree. The viewer does not follow it.",
+  codeSymlink:
+    "This entry is a symlink. The viewer does not follow it. Its target in the tree is",
+  codeBinary: "The file is binary, so the viewer does not show it.",
+  codeTooLarge:
+    "The file is larger than 1 MiB, so the viewer does not show it.",
+  codeNoDiff: "The diff is empty.",
+  codeNoCommits: "The repository has no commits.",
+  codeNoSubject: "(no message)",
+  codeFirstCommit: "first commit",
+  codeDiffCut:
+    "The diff is larger than 512 KiB. The view shows its start only.",
+  codeClean: "The working tree has no uncommitted changes.",
+  codeRefused:
+    "The app does not read these entries (a symlink, a hard link, a special file, a file above 4 MiB or an embedded repository). A commit refuses them, and the diff leaves them out:",
   explorerShown: (shown: string) =>
     `The table shows ${shown} entries. Load more shows the next entries.`,
   explorerNoFile: "Select a file to see a preview.",

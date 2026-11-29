@@ -431,13 +431,35 @@ The agent view (`AgentShell`) has a location line ("Agents › <agent> ›
 
 | Group      | Tabs                                        |
 | ---------- | ------------------------------------------- |
-| Talk       | Chat, Workspace                             |
+| Talk       | Chat, Workspace (Code for a code agent)     |
 | Activity   | Invocations, Approvals, Changes to HA, Cost |
 | Automation | Pipeline, Rules, Schedules                  |
 | Setup      | Definition, Versions, Permissions, Test     |
 
 Every screen of an agent is therefore two steps from the agent list: the
 agent, then the tab. The agent name in the list opens the chat.
+
+A code agent has the Code tab in place of Workspace
+(`agentTabGroups`). The `workspace` route of a code agent goes to the
+`code` route and makes no workspace request.
+
+### Code view
+
+The Code view (`src/screens/CodeView.tsx`, TASK-66.13.1) shows the
+repository of a code agent, read-only. `src/api/code.ts` holds its routes
+and queries (`docs/api.md`, "Repository of a code agent").
+
+- It has three parts: Files, Commits and Uncommitted changes. The route
+  keeps the part, the folder, the file and the commit in the URL search
+  (`view`, `path`, `file`, `commit`).
+- Files uses the file explorer parts (`Breadcrumbs`, `FolderTree`,
+  `ExplorerLayout`). The tree loads one folder page for each open node.
+- A file shows as plain text with line numbers. The UI has no syntax
+  highlighter, and the view adds none.
+- A symlink shows its target. The view never reads through it: a click
+  opens the target path.
+- A diff shows each added, removed, hunk and header line with its own
+  class (`DiffText`). A commit query never goes stale.
 
 ### Inspect tabs of an agent
 

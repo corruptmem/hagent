@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Code agents: the Code tab shows the repository of a code agent,
+  read-only. It lists the files of the working tree, shows a file, the
+  commits of `main` with their diffs, and the uncommitted changes. For a
+  code agent it replaces the Workspace tab. The new routes are below
+  `api/agents/{id}/code/`. They refuse absolute paths, `..` parts, `.git`
+  paths, symlinks out of the tree and hard links, and never read through
+  a symlink.
+
 ## 0.5.1
 
 - Code agent workers start on kernels without CONFIG_PROC_CHILDREN, such

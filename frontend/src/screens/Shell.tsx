@@ -5,7 +5,7 @@ import { AskAdmin } from "../components/AskAdmin";
 import { PageHeader, StatusChip, TabGroup, Tabs } from "../components/ui";
 import { ADMIN, NOTES } from "../help";
 import { useChangeEvents } from "../events";
-import { AGENT_TAB_GROUPS, agentTabOf } from "./agentTabs";
+import { agentTabGroups, agentTabOf } from "./agentTabs";
 import { InspectAgentScope } from "./inspect/common";
 
 /** The page frame: navigation and the change-event status. */
@@ -113,7 +113,7 @@ export function AgentShell() {
         <AskAdmin about={{ kind: "agent", agentId }} />
       </PageHeader>
       <Tabs label="Agent">
-        {AGENT_TAB_GROUPS.map((group) => (
+        {agentTabGroups(agent.data?.definition.kind).map((group) => (
           <TabGroup key={group.label} label={group.label}>
             {group.tabs.map(([path, label]) => (
               <Link

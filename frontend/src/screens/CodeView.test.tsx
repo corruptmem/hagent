@@ -1,0 +1,277 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import type {
+  CodeChanges,
+  CodeCommit,
+  CodeCommitSummary,
+  CodeFile,
+  CodeFolder,
+  CodeLog,
+} from "../api/code";
+import { AGENT_ID, fakeApi, makeAgent } from "../test/fakeApi";
+import type { Call } from "../test/fakeApi";
+import { renderApp } from "../test/render";
+
+// The read-only repository view of a code agent (TASK-66.13.1).
+
+const BASE = `/api/agents/${AGENT_ID}/code`;
+const SHA = "c".repeat(40);
+const PARENT = "d".repeat(40);
+
+function codeAgent() {
+  const agent = makeAgent();
+  return { ...agent, definition: { ...agent.definition, kind: "code" } };
+}
+
+function folder(path: string, entries: CodeFolder["entries"]): CodeFolder {
+  return {
+    path,
+    entries,
+    count: entries.length,
+    offset: 0,
+    limit: 200,
+    truncated: false,
+    next_offset: null,
+    listing_truncated: false,
+  };
+}
+
+const ROOT = folder("", [
+  { name: "src", path: "src", kind: "dir", size: 0, entries: 1 },
+  { name: "AGENTS.md", path: "AGENTS.md", kind: "file", size: 12 },
+  { name: "logo.png", path: "logo.png", kind: "file", size: 3 },
+  {
+    name: "out",
+    path: "out",
+    kind: "symlink",
+    size: 0,
+    target: null,
+    outside: true,
+  },
+]);
+const SRC = folder("src", [
+  { name: "main.py", path: "src/main.py", kind: "file", size: 20 },
+]);
+const FILES: Record<string, CodeFile> = {
+  "AGENTS.md": {
+    path: "AGENTS.md",
+    kind: "file",
+    size: 12,
+    content: "# Rules\nBe kind\n",
+  },
+  "logo.png": { path: "logo.png", kind: "file", size: 3, binary: true },
+  "src/main.py": {
+    path: "src/main.py",
+    kind: "file",
+    size: 20,
+    content: "def handle():\n    pass\n",
+  },
+};
+const NEWEST: CodeCommitSummary = {
+  id: SHA,
+  time: "2026-11-28T10:00:00+00:00",
+  author: { name: "agent", email: "agent@hagent.invalid" },
+  subject: "Fix the handler",
+  message: "Fix the handler\n\nMore text.",
+};
+const LOG: CodeLog = {
+  commits: [
+    NEWEST,
+    {
+      id: PARENT,
+      time: "2026-11-27T10:00:00+00:00",
+      author: { name: "app", email: "app@hagent.invalid" },
+      subject: "Create the repository",
+      message: "Create the repository",
+    },
+  ],
+  skip: 0,
+  limit: 50,
+  next_skip: null,
+};
+const COMMIT: CodeCommit = {
+  ...NEWEST,
+  parents: [PARENT],
+  files: [{ status: "M", path: "src/main.py" }],
+  diff: "diff --git a/src/main.py b/src/main.py\n--- a/src/main.py\n+++ b/src/main.py\n@@ -1,2 +1,2 @@\n def handle():\n-    pass\n+    return 1\n",
+  truncated: false,
+};
+const CHANGES: CodeChanges = {
+  head: SHA,
+  dirty: true,
+  files: [{ status: "A", path: "src/extra.py" }],
+  refused: [{ path: "src/link", reason: "symlink" }],
+  diff: "+X = 1\n",
+  truncated: false,
+};
+
+function withRepo(
+  options: { agent?: unknown; changes?: CodeChanges; error?: boolean } = {},
+) {
+  return fakeApi((call: Call) => {
+    if (call.path === `/api/agents/${AGENT_ID}`) {
+      return { status: 200, body: options.agent ?? codeAgent() };
+    }
+    if (!call.path.startsWith(BASE)) return undefined;
+    if (options.error) {
+      return {
+        status: 409,
+        body: {
+          error: {
+            code: "code_agents_off",
+            message: "the setting code_agents is off",
+          },
+        },
+      };
+    }
+    const url = new URL(`http://x${call.path}`);
+    const rest = url.pathname.slice(BASE.length);
+    const path = url.searchParams.get("path") ?? "";
+    if (rest === "/folder") {
+      return { status: 200, body: path === "src" ? SRC : ROOT };
+    }
+    if (rest === "/file") {
+      const file = FILES[path];
+      return file
+        ? { status: 200, body: file }
+        : {
+            status: 404,
+            body: { error: { code: "not_found", message: "no" } },
+          };
+    }
+    if (rest === "/commits") return { status: 200, body: LOG };
+    if (rest === `/commits/${SHA}`) return { status: 200, body: COMMIT };
+    if (rest === "/changes") {
+      return { status: 200, body: options.changes ?? CHANGES };
+    }
+    return undefined;
+  });
+}
+
+/** The class of the diff line with the text `text`. */
+function lineClass(diff: HTMLElement, text: string): string | undefined {
+  const spans = [...diff.querySelectorAll("span")];
+  return spans.find((s) => s.textContent === `${text}\n`)?.className;
+}
+
+describe("code view: tabs", () => {
+  it("shows Workspace and no Code tab for a pipeline agent", async () => {
+    withRepo({ agent: makeAgent() });
+    renderApp(`/agents/${AGENT_ID}/workspace`);
+    expect(
+      await screen.findByRole("link", { name: "Workspace" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Code" })).toBeNull();
+  });
+
+  it("replaces the workspace with the Code tab for a code agent", async () => {
+    const { calls } = withRepo();
+    const { router } = renderApp(`/agents/${AGENT_ID}/workspace`);
+    expect(await screen.findByRole("link", { name: "Code" })).toHaveClass(
+      "active",
+    );
+    expect(screen.queryByRole("link", { name: "Workspace" })).toBeNull();
+    await screen.findByRole("table", { name: "Folder contents" });
+    expect(router.state.location.pathname).toBe(`/agents/${AGENT_ID}/code`);
+    // No request for the analysis workspace.
+    expect(calls.some((c) => c.path.includes("/workspace"))).toBe(false);
+  });
+});
+
+describe("code view: files", () => {
+  it("lists the tree and shows a file with line numbers", async () => {
+    withRepo();
+    const user = userEvent.setup();
+    renderApp(`/agents/${AGENT_ID}/code`);
+    const table = await screen.findByRole("table", { name: "Folder contents" });
+    const rows = within(table).getAllByRole("row");
+    expect(rows[1]).toHaveTextContent("src/");
+    expect(rows[1]).toHaveTextContent("1 entry");
+    expect(
+      within(table).getByText(/points out of the working tree/),
+    ).toBeInTheDocument();
+    await user.click(within(table).getByRole("button", { name: "Open src" }));
+    await user.click(
+      await screen.findByRole("button", { name: "View src/main.py" }),
+    );
+    const content = await screen.findByLabelText("Content of src/main.py");
+    expect(content.textContent).toBe("def handle():\n    pass");
+    const gutter = content.parentElement?.querySelector(".code-gutter");
+    expect(gutter?.textContent).toBe("1\n2");
+  });
+
+  it("marks a binary file", async () => {
+    withRepo();
+    renderApp(`/agents/${AGENT_ID}/code?file=logo.png`);
+    expect(await screen.findByText(/The file is binary/)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Content of logo.png")).toBeNull();
+  });
+
+  it("shows the error when the app refuses the view", async () => {
+    withRepo({ error: true });
+    renderApp(`/agents/${AGENT_ID}/code`);
+    expect(
+      await screen.findByText(
+        /the setting code_agents is off \(code_agents_off\)/,
+      ),
+    ).toBeInTheDocument();
+  });
+});
+
+describe("code view: history", () => {
+  it("lists the commits and shows the diff of one", async () => {
+    withRepo();
+    const user = userEvent.setup();
+    const { router } = renderApp(`/agents/${AGENT_ID}/code?view=commits`);
+    const table = await screen.findByRole("table", { name: "Commits" });
+    const rows = within(table).getAllByRole("row");
+    expect(rows[1]).toHaveTextContent("Fix the handler");
+    expect(rows[2]).toHaveTextContent("Create the repository");
+    await user.click(
+      within(table).getByRole("button", { name: "Fix the handler" }),
+    );
+    const diff = await screen.findByLabelText(`Diff of commit ${SHA}`);
+    expect(lineClass(diff, "+    return 1")).toBe("new");
+    expect(lineClass(diff, "-    pass")).toBe("old");
+    expect(lineClass(diff, "+++ b/src/main.py")).toBe("meta");
+    expect(lineClass(diff, "@@ -1,2 +1,2 @@")).toBe("hunk");
+    expect(
+      within(screen.getByRole("list", { name: "Changed files" })).getByText(
+        "src/main.py",
+      ),
+    ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(router.state.location.search).toEqual({
+        view: "commits",
+        commit: SHA,
+      });
+    });
+  });
+
+  it("shows the uncommitted changes and the refused files", async () => {
+    withRepo();
+    renderApp(`/agents/${AGENT_ID}/code?view=changes`);
+    const files = await screen.findByRole("list", {
+      name: "Uncommitted files",
+    });
+    expect(files).toHaveTextContent("added");
+    expect(files).toHaveTextContent("src/extra.py");
+    expect(
+      screen.getByRole("list", { name: "Refused files" }),
+    ).toHaveTextContent("src/link (symlink)");
+    expect(
+      lineClass(screen.getByLabelText("Diff against HEAD"), "+X = 1"),
+    ).toBe("new");
+  });
+
+  it("says when the tree is clean", async () => {
+    withRepo({
+      changes: { head: SHA, dirty: false, files: [], refused: [], diff: "" },
+    });
+    renderApp(`/agents/${AGENT_ID}/code?view=changes`);
+    expect(
+      await screen.findByText("The working tree has no uncommitted changes."),
+    ).toBeInTheDocument();
+  });
+});
