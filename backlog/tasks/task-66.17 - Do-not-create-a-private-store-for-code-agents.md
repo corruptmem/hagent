@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-29 13:14'
-updated_date: '2026-11-29 13:22'
+updated_date: '2026-11-29 13:45'
 labels:
   - code-first
 dependencies: []
@@ -43,4 +43,15 @@ Design-code-first section 18 replaces the private knowledge store of a code agen
 Seen live 2026-11-29 11:10: in a code turn, knowledge.read with output_file wrote knowledge/heating-model.md, knowledge/thermal-model.md and state/params.json into the old analysis workspace (<data>/workspaces/<id>), not the repository. The Workspace screen shows these files, and the agent may believe they are in its tree. For code agents, an output_file of a data tool must write into the working tree (for example below workspace/ or the given tree path, through the tree write checks), or the parameter must be refused with a clear message. The Workspace screen for a code agent should show the tree (TASK-66.13.1) or say that the tree replaces it.
 
 Lead, 2026-11-29: the operator wants the private store of existing code agents removed too. Add a start-up migration (or an operator action): for each code agent, delete its private store when it is empty; when it is not empty, keep the store, attach it read only, stop calling it private, and log it. Also allow DELETE of the analysis workspace folder of a code agent to remove the folder itself.
+
+Built (TASK-66.17):
+- create_agent makes no private store for kind code. The copy of a code agent gets none and drops the attachment to the private store of the source. _check_stores takes an optional private store ID and now runs on every edit and draft check, also for an agent with no private store.
+- output_file: refused, not written into the tree. check_output (workspace/output.py) refuses output_file for kind code with output_file_retired, after the scope check and before any read. So one check covers the conversation, code, shadow calls, python.run and code.test_invoke. The message names write_file, edit_file and hagent.files.write_atomic. workspace_of refuses kind code too (ToolUnavailableError), as a second guard for the workspace and sandbox tools. Reason: a tree write needs a second write path with the protected files, path rules, quota and the expected_hash rule of state/; from code it also puts uncommitted files into the tree. The refusal needs none of this.
+- The memory, workspace and sandbox tools were already outside CODE_TOOL_NAMES, so the conversation and the client library did not offer them. A test now proves it.
+- Lead scope (impl2 notes): start-up migration retire_code_private_stores (agents/store.py), called from AgentsComponent.start through AgentService, only with code_agents on. Empty store that no other live agent attaches: delete store and attachment. Else: private=0, no owner, attachment access read. New definition version with change edit (the agent_versions CHECK allows no other value; no schema change). Each store is logged with a warning. Idempotent.
+- Lead scope: DELETE api/agents/{id}/workspace for a code agent clears it, then removes the folder (Workspaces.remove_folder, not marked as removed, so a later read gives an empty listing). Reply adds folder_removed.
+- Tests: app/tests/test_code_no_private_store.py (19 tests). helpers/legacy.py gives a code agent a private store as from an earlier version, for the shadow and scope tests that need one. The code and conversation case tables map workspace_off, output_format and workspace_path to output_file_retired for output_file cases.
+- Docs: api.md (Code agents, Create, Copy, Delete, Clear the workspace, Output files), design-code-first 11.4, 16, 18 (as-built note), CHANGELOG Unreleased.
+- Not changed: the frontend (Workspace screen is TASK-66.13.1); OUTPUT_FILE_HELP texts, so the generated client modules stay the same.
+- Check env: integration/.venv had a half-installed homeassistant (83 component folders) after the first parallel sync in this new worktree; uv sync --reinstall-package homeassistant fixed it.
 <!-- SECTION:NOTES:END -->

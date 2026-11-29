@@ -107,6 +107,8 @@ class AgentsComponent:
         self._service = AgentService(
             ctx.db, self._events, self.definition_check, self._code_agents
         )
+        # Design-code-first 18: a code agent has no private store.
+        await self._service.retire_code_private_stores()
 
     def check_definition(self, definition: AgentDefinition) -> list[dict[str, Any]]:
         """The errors of the checks against outside data (the cache lifetime

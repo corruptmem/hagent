@@ -40,6 +40,7 @@ from hagent_app.tools.shadow import (
 )
 from helpers.agents import definition
 from helpers.code import Rig, make_rig
+from helpers.legacy import with_legacy_private_store
 from helpers.tools import Harness, harness
 from pydantic import ValidationError
 from test_code_calls import CODE_CASES, TURN_ON
@@ -209,7 +210,9 @@ async def _peer_send(h: Harness) -> tuple[Agent, dict[str, Any]]:
 
 
 async def _own_store(h: Harness) -> Agent:
-    agent = await h.agent(kind="code", mode="shadow")
+    agent = await with_legacy_private_store(
+        h.db, await h.agent(kind="code", mode="shadow")
+    )
     assert agent.private_store is not None
     h.knowledge.owners[agent.private_store.id] = agent.id
     return agent
@@ -220,7 +223,9 @@ async def _shared_store(h: Harness) -> Agent:
     other = await h.agent(name="Other")
     assert other.private_store is not None
     h.knowledge.owners[other.private_store.id] = other.id
-    agent = await h.agent(kind="code", mode="shadow")
+    agent = await with_legacy_private_store(
+        h.db, await h.agent(kind="code", mode="shadow")
+    )
     assert agent.private_store is not None
     return await _set_definition(
         h,

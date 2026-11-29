@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 from helpers.knowledge import KnowledgeEnv, knowledge_env
+from helpers.legacy import with_legacy_private_store
 from helpers.pdf import make_pdf
 
 
@@ -561,6 +562,8 @@ async def test_a_shadow_code_agent_writes_only_its_own_private_store(
         kind="code",
         mode="shadow",
     )
+    # TASK-66.17: only a code agent from an old version has a private store.
+    agent = await with_legacy_private_store(k.h.db, agent)
     assert agent.private_store is not None
     service = k.service
     assert await service.private_owner(agent.private_store.id) == agent.id

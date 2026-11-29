@@ -22,6 +22,7 @@ from hagent_app.tools import ALL_TOOLS
 from hagent_app.tools.manage import MANAGE_TOOLS
 from hagent_app.tools.manage_change import MANAGE_CHANGE_TOOLS
 from helpers.fake_ha import FakeHA
+from helpers.legacy import with_legacy_private_store
 from helpers.tools import Harness, RecordingGate, harness
 from helpers.wait import wait_until
 
@@ -1674,7 +1675,22 @@ async def _peer_agent_for(h: Harness, case: Case) -> Agent:
     return probe
 
 
+async def _with_own_store(h: Harness, agent: Agent) -> Agent:
+    """The agent with a private store. A code agent has none (TASK-66.17):
+    it gets one as from an earlier version."""
+    if agent.private_store is None:
+        return await with_legacy_private_store(h.db, agent)
+    return agent
+
+
 async def _agent_for(h: Harness, case: Case) -> Agent:
+    agent = await _case_agent(h, case)
+    if case.args.get("store_id") == "<own>":
+        agent = await _with_own_store(h, agent)
+    return agent
+
+
+async def _case_agent(h: Harness, case: Case) -> Agent:
     # "forks_full": the agent runs the most forks (task-58).
     h.forks.running = h.forks.limit if case.setup == "forks_full" else 0
     if case.setup in {"peer_unlisted", "peer_one_way"}:
@@ -1687,7 +1703,7 @@ async def _agent_for(h: Harness, case: Case) -> Agent:
     if case.setup == "other_store":
         other = await h.agent(name="Other")
         assert other.private_store is not None
-        own = await h.agent(name="Probe", **changes)
+        own = await _with_own_store(h, await h.agent(name="Probe", **changes))
         assert own.private_store is not None
         knowledge = [
             {"store_id": own.private_store.id, "access": "read_write"},

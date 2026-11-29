@@ -63,6 +63,7 @@ from hagent_app.tools.executor import ALL_TOOLS, CODE_TOOL_NAMES
 from hagent_app.tools.tree_tools import TREE_TOOLS
 from helpers.code import Rig as CodeRig
 from helpers.code import make_rig
+from helpers.legacy import with_legacy_private_store
 from helpers.tools import Harness, harness
 from test_code_calls import TURN_ON
 from test_code_conversation import OPERATOR, FakeRuntime, Script, _chat
@@ -1053,7 +1054,9 @@ def handle(invocation):
 async def test_test_invoke_never_reaches_another_store_or_agent(real: Real) -> None:
     """AC4: in a test invocation, a read of a store that the agent cannot
     reach and a message to an agent that is no peer are refused."""
-    other = await _code_agent(real, name="Other")
+    other = await with_legacy_private_store(
+        real.h.db, await _code_agent(real, name="Other")
+    )
     assert other.private_store is not None
     real.h.knowledge.owners[other.private_store.id] = other.id
     agent = await _code_agent(real, tools__peer=True)
@@ -1124,7 +1127,9 @@ async def test_python_run_scope_in_both_modes(real: Real, live: bool) -> None:
     agent cannot reach and a peer that is not a peer never reach HA, the
     store or the other agent. AC3: by default the in-scope write is only
     recorded; with live it reaches HA."""
-    other = await _code_agent(real, name="Other")
+    other = await with_legacy_private_store(
+        real.h.db, await _code_agent(real, name="Other")
+    )
     assert other.private_store is not None
     real.h.knowledge.owners[other.private_store.id] = other.id
     agent = await _code_agent(real, tools__ha=CONTROL_KITCHEN, tools__peer=True)
@@ -1395,7 +1400,7 @@ async def test_python_run_records_own_store_writes_by_default(
 ) -> None:
     """N1: the default python.run changes no data: a write to the agent's
     own private store is only recorded. With live, it runs."""
-    agent = await _code_agent(real)
+    agent = await with_legacy_private_store(real.h.db, await _code_agent(real))
     assert agent.private_store is not None
     real.h.knowledge.owners[agent.private_store.id] = agent.id
     real.h.reset()

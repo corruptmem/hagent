@@ -525,6 +525,21 @@ environment of the agent, and runs each invocation in a warm worker (see
   `code_agents_off`, and no behaviour changes. A code agent that exists
   stays, and the app keeps its protected files.
 - A code agent cannot be a sub-agent.
+- A code agent has no private store and no analysis workspace
+  (`docs/design-code-first.md` section 18). `knowledge/` and `workspace/`
+  in its working tree replace them. The memory, workspace and sandbox
+  tools are not in the tool set of a code agent. A data tool refuses
+  `output_file` (see "Output files of the data tools").
+- An earlier version made a private store for each code agent. At each
+  start with the setting `code_agents` on, the app removes the private
+  store of each live code agent:
+  - The store is empty and no other live agent attaches it: the app
+    deletes the store and its attachment.
+  - Else the app keeps the data. The store becomes a shared store with no
+    owner, and the agent attaches it with `read` access.
+
+  Each changed definition gets a new version with the change `edit`. The
+  app logs each store with a warning. A second start finds nothing to do.
 - With the flag off, an invocation of a code agent, also a test
   invocation, ends with the status `error` and the router code
   `code_runtime_missing`. A code agent never runs as a pipeline agent.
@@ -1109,11 +1124,16 @@ Returns `{"agents": [<agent without definition>, ...]}`, sorted by name.
 
 Body: `{"definition": <definition>}`.
 
-The app creates the agent, its private store and version 1. It returns the
-agent with status 201. A code agent needs the setting `code_agents` (409
-`code_agents_off`). The private store gets the name
-`<agent name as identifier>_private`, with a number suffix if the name is
-in use.
+The app creates the agent and version 1. It returns the agent with status
+201. A code agent needs the setting `code_agents` (409 `code_agents_off`).
+
+- A pipeline agent also gets a private store. The store gets the name
+  `<agent name as identifier>_private`, with a number suffix if the name
+  is in use. The app attaches it first, with `read_write` access.
+- A code agent gets no private store: `private_store` is `null`.
+  `knowledge/` in its working tree replaces the store
+  (`docs/design-code-first.md` section 18). A code agent can attach
+  shared stores, under the same store checks.
 
 ### Read an agent
 
@@ -1150,15 +1170,19 @@ Body: `{"name": "<name>"}`, or no body. Without a name, the app uses
 code agent needs the setting `code_agents` (409 `code_agents_off`).
 
 The copy starts at version 1, with the current definition of the source.
-The copy gets its own new private store. Its private-store attachment points
-to the new store, with the same `inject_main` value. The other attachments
-stay. The app returns the copy with status 201.
+The copy of a pipeline agent gets its own new private store. Its
+private-store attachment points to the new store, with the same
+`inject_main` value. The copy of a code agent gets no private store. If the
+source has a private store from an earlier version, the copy does not
+attach it. The other attachments stay. The app returns the copy with
+status 201.
 
 ### Delete an agent
 
 `DELETE api/agents/{id}?private_store=keep|delete`
 
-The `private_store` parameter is needed. Without it, the app returns
+The `private_store` parameter is needed, also for an agent with no private
+store (a code agent). Then the choice has no effect. Without it, the app returns
 `private_store_choice_required` and deletes nothing. The UI asks the user,
 then sends the request again.
 
@@ -2386,6 +2410,13 @@ permitted, and `404` with `not_found` for a missing entry.
 `DELETE api/agents/{id}/workspace` deletes every entry of the workspace.
 It returns `{"cleared": true, "entries": <count of top-level entries>}`.
 
+A code agent has no analysis workspace (TASK-66.17). An older code agent
+can still have a folder with files. For a code agent, the route also
+removes the folder itself. It then returns
+`{"cleared": true, "entries": <count>, "folder_removed": true | false}`.
+`folder_removed` is `false` when the folder did not exist. A later read
+of the workspace finds no files.
+
 ### HA state reads
 
 `ha.get_state` reads the state cache. It does not send a command to HA.
@@ -2494,8 +2525,15 @@ holds `output_file`, `format`, `bytes`, `rows`, `columns` or `keys`,
 `evicted` and `evicted_count`.
 
 Each tool keeps its scope check. The tool checks `output_file` only after
-the scope check: the format, then the `workspace` tool group
-(`workspace_off`), then the path on disk (`workspace_path`). A denied call
+the scope check: the kind of the agent, the format, then the `workspace`
+tool group (`workspace_off`), then the path on disk (`workspace_path`).
+
+A code agent has no analysis workspace. So each tool refuses
+`output_file` for a code agent with `output_file_retired`, also when
+`tools.workspace` is on. The refusal reads no data. Its message names the
+tree tools: `write_file` and `edit_file` in the conversation, and
+`hagent.files.write_atomic` in code. The workspace tools refuse a code
+agent with `unavailable`. A denied call
 writes no file and never reaches HA or the store. A test invocation (dry
 run) writes no file: the summary then has `written: false`.
 

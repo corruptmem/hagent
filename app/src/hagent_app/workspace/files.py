@@ -1689,13 +1689,27 @@ class Workspaces:
         The agent is marked as removed under its lock, so a write that
         waits for the lock finds the mark and creates nothing.
         """
+        return await self._drop(agent_id, mark=True)
+
+    async def remove_folder(self, agent_id: str) -> bool:
+        """Remove the folder of a live agent. Return True if it existed.
+
+        For a code agent (design-code-first 18): it has no analysis
+        workspace, so its old folder can go. The agent is not marked as
+        removed, so a read then finds an empty workspace, not ``not_found``.
+        """
+        return await self._drop(agent_id, mark=False)
+
+    async def _drop(self, agent_id: str, *, mark: bool) -> bool:
         if not _AGENT_ID.fullmatch(agent_id):
             return False
         lock = self._locks.setdefault(agent_id, asyncio.Lock())
         async with lock:
-            self._removed.add(agent_id)
+            if mark:
+                self._removed.add(agent_id)
             removed = await asyncio.to_thread(self._remove_sync, agent_id)
             self._indexes.pop(agent_id, None)
+            self._caches.pop(agent_id, None)
             # The file goes without a read: it may be large or broken.
             await asyncio.to_thread(
                 UseIndex.remove_file_sync, self.index_dir / f"{agent_id}.json"

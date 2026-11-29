@@ -1447,8 +1447,8 @@ sandbox refuses.
   run tree. By default it changes no data. The calls are shadow calls with
   `record_own` (`ToolContext.record_own`): reads and LLM calls run, and
   the executor records each write and does not carry it out. This includes
-  a write to the agent's own private store, which a shadow agent makes for
-  real (section 16). State files are in the copy of the tree, which goes
+  a write to a private store of the agent from an earlier version, which a
+  shadow agent makes for real (section 16). State files are in the copy of the tree, which goes
   away after the run. With `live`, the writes are real, under the normal
   checks. A call
   that needs approval fails with `approval_required`, as each call from
@@ -1664,7 +1664,9 @@ applies to the outputs of the result.
   a dry run (a test invocation skips them for their cost), but they run in
   shadow mode.
 - **Knowledge writes and state files** run for real, in the agent's own
-  repository and its own private store only. The agent needs them to keep
+  repository only. A code agent has no private store (section 18). A
+  private store from an earlier version, until the start-up migration of
+  section 18 removes it, is the one store that a shadow write reaches. The agent needs them to keep
   its model. Shared stores with write access are read-only in shadow mode
   (`shadow_read_only`).
 - **Peer messages** are recorded with their text and not sent.
@@ -1745,6 +1747,7 @@ to the conversation, so that the new agent can study the difference.
 | Automatic pipeline rollback | Retired for code agents. A commit rollback comes later (C13). |
 | Private knowledge store | Replaced by `knowledge/` in the tree. Shared stores stay attachable, through the `knowledge` tools. |
 | Analysis workspace | Replaced by `workspace/` in the tree. |
+| Memory, workspace and sandbox tools | Not offered to code agents. `logs.*` and `search` replace the memory tools. The file tools and `run_command` replace the workspace and sandbox tools. |
 | Forks | Not offered to code agents in the first version. A turn is rare, so no off-thread work is needed. |
 | Reviews as a convention | Replaced by the `[wake]` schedule. |
 | Sub-agents | Not offered to code agents in the first version. |
@@ -1752,6 +1755,39 @@ to the conversation, so that the new agent can study the difference.
 | Epochs, own compaction, history entries, carried reasoning | Replaced by the harness parts of section 19. Carried reasoning comes from the provider layer and stays where the provider supports it. |
 | Skill library | Moves to the shared skill repository (section 15). |
 | Assist | A code agent answers Assist with its conversation, off by default as today. Code answers through `call` invocations are an option. |
+
+**As built (TASK-66.17).** The private store and the analysis workspace:
+
+- `create_agent` (`app/src/hagent_app/agents/store.py`) makes a private
+  store for a pipeline agent only. A code agent gets none. The copy of a
+  code agent gets none, and it does not attach the private store of the
+  source. The store checks (`_check_stores`) run on each edit, also for
+  an agent with no private store.
+- An earlier version made a private store for each code agent. At start,
+  with the setting `code_agents` on, `retire_code_private_stores` looks
+  at each live code agent with a private store. An empty store that no
+  other live agent attaches goes, with its attachment. A store with data
+  stays: it becomes a shared store with no owner, and the agent attaches
+  it with `read` access. So no data goes. Each changed definition gets a
+  new version. The app logs each store.
+- A data tool with `output_file` (`knowledge.read`, `knowledge.list`,
+  `ha.get_history`, `ha.get_statistics`) refuses the argument for a code
+  agent with `output_file_retired` (`workspace/output.py`). The check is
+  in `authorize`, after the scope check and before each read. So it
+  applies to the conversation, to code, to shadow calls, to
+  `python.run` and to `code.test_invoke`. The message names the tree
+  tools (`write_file`, `edit_file`) and `hagent.files.write_atomic`.
+  `workspace_of` refuses a code agent too, as a second guard.
+- A write into the tree from a data tool is not the choice. It needs a
+  second write path into the tree, with the protected files, the path
+  rules, the quota and the `expected_hash` rule of `state/`. From code,
+  it also puts files into the tree that no commit plan holds. A refusal
+  has no such path. The conversation reads the data, then writes it with
+  the file tools. Code writes its own files (section 9.6).
+- `DELETE api/agents/{id}/workspace` removes the folder of a code agent
+  too, not only its entries. A later read finds no files.
+- The memory, workspace and sandbox tools are not in `CODE_TOOL_NAMES`,
+  so the conversation and the client library do not offer them.
 
 ## 19. Pydantic AI and harness features
 
