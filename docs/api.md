@@ -4805,7 +4805,9 @@ that is too long.
   model accepts (for example `minimal` as `low`). The UI labels it
   "Requested effort". It is `null` when the definition set
   none, for decision and embedding calls, and for calls from before this
-  field. `reasoning_effort_sent` is `true` when the request carried the
+  field. For a conversation turn of a code agent with
+  `capabilities.thinking` on, it is the effort that the capability sent:
+  `medium` when the definition set none. `reasoning_effort_sent` is `true` when the request carried the
   effort. It is `false` when the model has no reasoning, so the request
   left the effort out.
 - The `cache_write` rate is the rate for the cache lifetime of the call:

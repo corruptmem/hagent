@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-29 13:38'
-updated_date: '2026-11-29 21:47'
+updated_date: '2026-11-29 22:22'
 labels:
   - code-first
 dependencies:
@@ -70,4 +70,14 @@ Safety: capabilities that only change the prompt or the model call (Thinking, Pl
 - Smoke turn with the file tools and every capability on (test_code_memory.py): write_memory, smart_search, run_command and run_code are offered; the file write works.
 - core.toml of existing trees: the new [capabilities] table reaches them by the existing sync (worker start, git.commit, definition change), which writes and commits the new rendering as operator. No migration needed.
 - Thinking with no effort set: Thinking(True) asks for the provider default; the meter records no effort (documented in design 19.1).
+
+Review fix round (commit 40ecf7d):
+- S1: new field turns.max_tool_calls (default 400, 1 to 5000) is the tool call limit of a code turn. The tool calls of the capabilities (plan, memory, tool search, advisor, run_code, delegate_task, run_workflow, background wait tools, helper calls) count. budget.max_tool_calls (default 20) stays the limit of pipeline turns. turns.max_tokens and turns.max_minutes stay the main limits. Test: the default definition runs 120 calls of a plan/advisor/helper/code/file pattern and ends ok; turns.max_tool_calls=10 stops a turn with limit:.
+- S2: every capability stays on. With no reasoning effort, Thinking sends medium (thinking_effort, DEFAULT_EFFORT). This is the request of Thinking(True) on OpenAI and OpenRouter. The meter records medium and whether the request carries it. Pipeline agents keep: null sends nothing. Docs: api.md, providers/reasoning.py, design 19.1, help text.
+- S3: a PrepareTools filter (output_limits) hides read_tool_result and grep_tool_result while every band only truncates. ToolOutputLimits stays.
+- Notes: comment at SubAgents (keep agent_folders unset). The helper agent of SubAgents and DynamicWorkflow gets the same ToolOutputLimits (ToolResultLimits is the pipeline reducer, not used in code turns). Test: each name in BACKGROUND_TOOLS and each prefix in DEFERRED_PREFIXES is a real tool of a code turn, and the deferred ones are hidden.
+- IPython code mode is rejected for safety: the kernel runs model code in the app process. The review confirmed that 0.77 has no sandboxed full-CPython code mode. python.run stays (design 19.1 updated).
+- Checks: 922 related app tests passed (4 skipped: root or template env), ruff, ruff format, mypy strict, npm run check (421 tests).
+
+Correction to the S1 note above: the default-limit test is now test_a_long_turn_fits_in_the_default_tool_call_limit (test_code_memory.py, the file tools, each capability on, the default 400). It makes 320 calls of the plan, memory, search (search_memory, search_files, search_conversation_history) and file tools and run_code, the advisor 3 times and delegate_task 5 times, and each helper run makes 3 tool calls: 343 calls in all. A manual run with turns.max_tool_calls=330 stopped with limit: at tool_calls=332, so the helper calls count. search_tools is not offered on the function test model, so the tool search call is not in the pattern. The meter column docs (api.md, design.md 16, help text) now say that a code turn records the effort that Thinking sent.
 <!-- SECTION:NOTES:END -->

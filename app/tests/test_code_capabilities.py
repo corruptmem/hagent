@@ -71,12 +71,10 @@ from pydantic_ai_harness.tool_output_limits import (
     Truncate,
 )
 from test_code_calls import TURN_ON
-from test_code_compaction import _files
 from test_code_conversation import (
     CONTROL_KITCHEN,
     Rig,
     _call_then_done,
-    _chat,
     _text,
     _tool_returns,
     rig,
@@ -532,65 +530,21 @@ async def test_an_out_of_scope_call_from_each_path_never_reaches_ha(
 
 # ------------------------------------------------------------ review fixes
 
-# A realistic step of a turn with each capability on: the plan, the
-# advisor, a helper, code mode, and the work on the files.
-STEP: tuple[tuple[str, dict[str, Any]], ...] = (
-    ("read_plan", {}),
-    ("update_task_status", {"task_id": "t1", "status": "in_progress"}),
-    ("delegate_task", {"agent_name": "helper", "task": "Check the kitchen."}),
-    ("run_code", {"code": "1 + 1"}),
-    ("read_source", {"path": "src/a.py"}),
-    ("write_source", {"path": "src/a.py", "content": "VALUE = 1\n"}),
-    ("advisor", {"prompt": "Is the plan sound?"}),
-    ("read_plan", {}),
-)
-# The steps of the turn: 15 steps of 8 calls, 6 times the old limit of 20.
-STEPS = 15
-
-
-def _steps(steps: int) -> tuple[Any, list[str]]:
-    """A reply that makes ``steps`` steps of ``STEP``, then ends. The side
-    model (advisor, helper, judge) answers at once."""
-    calls = [step for _ in range(steps) for step in STEP]
-    made: list[str] = []
-
-    def reply(_messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        if info.output_tools:
-            good = next(t for t in info.output_tools if "AllGood" in t.name)
-            return ModelResponse(parts=[ToolCallPart(good.name, {})])
-        if "read_source" not in _tool_names(info):
-            return _text("a short report")
-        if len(made) >= len(calls):
-            return _text("done")
-        name, args = calls[len(made)]
-        made.append(name)
-        return ModelResponse(parts=[ToolCallPart(name, args)])
-
-    return reply, made
-
-
-async def test_the_capability_tools_fit_in_the_default_tool_call_limit(
-    rig: Rig,
-) -> None:
-    """S1: with the default definition, a turn makes 120 calls of the plan,
-    the advisor, a helper, code mode and the files, and ends ok."""
-    rig.runner.parts.extras.append(_files)
-    agent = await rig.agent(tools__ha=CONTROL_KITCHEN, capabilities={})
-    assert agent.definition.turns.max_tool_calls == 400
-    assert agent.definition.budget.max_tool_calls == 20
-    rig.script.reply, made = _steps(STEPS)
-    outcome = await rig.turn(agent, _chat("work"))
-    assert outcome.ok, outcome.error
-    assert len(made) == STEPS * len(STEP)
-
 
 async def test_the_tool_call_limit_of_a_turn_stops_it(rig: Rig) -> None:
-    rig.runner.parts.extras.append(_files)
+    """``turns.max_tool_calls`` limits the run of a code turn. The default
+    with a realistic pattern: ``test_code_memory.py``."""
+
+    def reply(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        return ModelResponse(parts=[ToolCallPart(CALL_SERVICE, TURN_ON)])
+
+    rig.script.reply = reply
     agent = await rig.agent(
-        tools__ha=CONTROL_KITCHEN, capabilities={}, turns__max_tool_calls=10
+        tools__ha=CONTROL_KITCHEN,
+        capabilities=PLAIN_CAPABILITIES,
+        turns__max_tool_calls=10,
     )
-    rig.script.reply, _made = _steps(STEPS)
-    outcome = await rig.turn(agent, _chat("work"))
+    outcome = await rig.turn(agent)
     assert not outcome.ok
     assert outcome.error is not None
     assert outcome.error.startswith("limit:")

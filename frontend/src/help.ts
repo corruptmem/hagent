@@ -1262,7 +1262,7 @@ export const TERMS = {
   },
   "cost.reasoning_effort": {
     name: "Requested effort",
-    text: "The reasoning effort that the definition set for the model of the call. The request can carry the nearest level that the model accepts instead: for example, OpenRouter gets minimal as low. (not sent): the model has no reasoning, so the request had no effort. –: the definition set no effort, so the provider default applied.",
+    text: "The reasoning effort that the definition set for the model of the call. The request can carry the nearest level that the model accepts instead: for example, OpenRouter gets minimal as low. (not sent): the model has no reasoning, so the request had no effort. –: the definition set no effort, so the provider default applied. A code agent turn with the Thinking capability shows the effort that the capability sent: medium when the definition set none.",
   },
   "trace.scope_decision": {
     name: "Scope decision",
