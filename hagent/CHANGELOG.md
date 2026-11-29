@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.5.0
+
+- Code agents (preview, behind the installation setting `code_agents`,
+  off by default; only a person can turn it on). A code agent is a git
+  repository with a Python entry function that runs in a warm, sandboxed
+  worker for each invocation. Its LLM conversation runs only for wake
+  reasons (failures, attention, change-request decisions, commit
+  reminders, its own schedule) and writes, tests and commits the code.
+  - Repository: hardened git, protected `core.toml`, `OPERATOR.md` and
+    `env/`, rendered from the definition and restored when changed.
+  - Environment: one uv environment per agent, wheels only, built from the
+    operator-approved lock; CPython 3.14 in the sandbox.
+  - Worker: limits for wall time, CPU, memory, threads, disk and quota from
+    the start of the worker; no child processes; SysV IPC denied.
+  - Client library `hagent`: the same tools as the LLM, through the tool
+    executor with scope checks, budgets and audit.
+  - `agent.toml` declares subscriptions, schedules, outputs and the entry.
+  - Shadow mode: every write is recorded, not carried out.
+  - Wake intake with rate limits, fix attempts and blocked fingerprints
+    (an HA repair issue with integration 0.4.0).
+  - Migrations 1390 to 1460.
+- Safe JSON schema checks for every schema in the app: no remote
+  references, a non-backtracking pattern engine (no look-around,
+  back-references or `\Z`), size, depth and step limits. A schema that
+  uses these features is now refused when the definition is saved.
+- Integration 0.4.0: shows the repair issue for blocked fingerprints of a
+  code agent. Optional: the app works with integration 0.3.0. Copy it to
+  `custom_components` and restart Home Assistant to get it.
+
 ## 0.4.9
 
 - Agent-defined output entities. An agent creates, changes and deletes its
