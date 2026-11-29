@@ -976,11 +976,10 @@ class PythonRun(_TurnTool):
         "Run a short Python snippet with the client library hagent (for "
         "example a tool that agent.toml hides from you) in a new sandbox "
         "process on a copy of the tree. By default it changes no data: reads "
-        "and LLM calls run, and each write (also to your own private store) "
-        "is only recorded. State files are in the copy, which goes away. live "
-        "true makes the writes real, under the normal checks (a shadow agent "
-        "stays in shadow mode); a call that needs approval fails. print() "
-        "goes to stdout."
+        "and LLM calls run, and each write is only recorded. State files are "
+        "in the copy, which goes away. live true makes the writes real, under "
+        "the normal checks (a shadow agent stays in shadow mode); a call that "
+        "needs approval fails. print() goes to stdout."
     )
     args_model = PythonRunArgs
     writes = True

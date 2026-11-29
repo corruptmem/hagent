@@ -81,7 +81,7 @@ from pydantic_ai.models.function import (
 )
 from pydantic_ai.workspaces import WorkspaceReadOnlyError
 from pydantic_ai_harness.step_persistence import RunRecord, continue_run
-from test_code_calls import TURN_ON
+from test_code_calls import TURN_ON, WORKSPACE_CODES
 from test_code_shadow import (
     NO_EFFECTS,
     RECORD_CASES,
@@ -583,9 +583,11 @@ def _conversation_case(case: Case) -> Case | None:
         return None
     if tool.startswith("llm.") and case.code == "tool_off":
         return None
-    return Case(
-        tool, case.args, case.code, {**case.definition, "kind": "code"}, case.setup
-    )
+    code = case.code
+    if "output_file" in case.args and code in WORKSPACE_CODES:
+        # A code agent has no analysis workspace (TASK-66.17).
+        code = "output_file_retired"
+    return Case(tool, case.args, code, {**case.definition, "kind": "code"}, case.setup)
 
 
 CONVERSATION_CASES = [c for c in map(_conversation_case, CASES) if c is not None]

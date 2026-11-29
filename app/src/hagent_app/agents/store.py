@@ -12,8 +12,9 @@ import re
 import sqlite3
 import uuid
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import ValidationError
 
@@ -279,8 +280,10 @@ def _slug(name: str) -> str:
     return slug[:40] or "agent"
 
 
-def _store_name(conn: sqlite3.Connection, agent_name: str) -> str:
-    base = f"{_slug(agent_name)}_private"
+def _store_name(
+    conn: sqlite3.Connection, agent_name: str, suffix: str = "private"
+) -> str:
+    base = f"{_slug(agent_name)}_{suffix}"
     name, n = base, 1
     while conn.execute(
         "SELECT 1 FROM knowledge_stores WHERE name = ? COLLATE NOCASE", (name,)
@@ -291,9 +294,16 @@ def _store_name(conn: sqlite3.Connection, agent_name: str) -> str:
 
 
 def _check_stores(
-    conn: sqlite3.Connection, definition: AgentDefinition, private_store_id: str
+    conn: sqlite3.Connection,
+    definition: AgentDefinition,
+    private_store_id: str | None,
 ) -> None:
-    """Check the knowledge attachments against the store table."""
+    """Check the knowledge attachments against the store table.
+
+    ``private_store_id`` is ``None`` for an agent with no private store (a
+    code agent, design-code-first section 18): the private-store rules
+    then do not apply.
+    """
     errors: list[dict[str, Any]] = []
     for i, attachment in enumerate(definition.knowledge):
         row = conn.execute(
@@ -316,8 +326,10 @@ def _check_stores(
                     "type": "builtin_store_access",
                 }
             )
-        elif attachment.store_id == private_store_id and (
-            attachment.access != "read_write"
+        elif (
+            private_store_id is not None
+            and attachment.store_id == private_store_id
+            and (attachment.access != "read_write")
         ):
             errors.append(
                 {
@@ -326,7 +338,9 @@ def _check_stores(
                     "type": "private_store_access",
                 }
             )
-    if not any(a.store_id == private_store_id for a in definition.knowledge):
+    if private_store_id is not None and not any(
+        a.store_id == private_store_id for a in definition.knowledge
+    ):
         errors.append(
             {
                 "loc": ["knowledge"],
@@ -408,8 +422,9 @@ def check_draft(
     # A test invocation of a draft must not run a code agent as a pipeline
     # agent (task-66.2).
     _check_kind(current, definition)
-    if current.private_store is not None:
-        _check_stores(conn, definition, current.private_store.id)
+    _check_stores(
+        conn, definition, current.private_store.id if current.private_store else None
+    )
     _check_peers(conn, agent_id, definition)
     if current.parent_agent_id is not None:
         _check_bounds(
@@ -440,6 +455,17 @@ def _with_private_store(
     # Validate again, so that the cross-field rules see the new list.
     data = definition.to_data()
     data["knowledge"] = [a.model_dump(mode="json") for a in attachments]
+    return AgentDefinition.model_validate(data, strict=False, by_alias=True)
+
+
+def _without_store(definition: AgentDefinition, store_id: str) -> AgentDefinition:
+    """The definition without its attachment of ``store_id``."""
+    data = definition.to_data()
+    data["knowledge"] = [
+        a.model_dump(mode="json")
+        for a in definition.knowledge
+        if a.store_id != store_id
+    ]
     return AgentDefinition.model_validate(data, strict=False, by_alias=True)
 
 
@@ -505,6 +531,11 @@ def create_agent(  # noqa: PLR0913 - keyword-only options
 ) -> Agent:
     """Create an agent, its private store and version 1.
 
+    A code agent gets no private store: ``knowledge/`` in its tree replaces
+    it (design-code-first section 18). ``replace_store`` (the private store
+    of a copied agent) then goes from its attachments, so that the copy does
+    not attach the private store of the source.
+
     ``parent_agent_id`` makes a sub-agent of that live agent (task-51.5).
     The core must stay inside the core of each ancestor
     (``agents/bounds.py``), else ``DefinitionInvalidError``.
@@ -515,7 +546,8 @@ def create_agent(  # noqa: PLR0913 - keyword-only options
     (for example ``admin``). A live agent with the same key raises
     ``BuiltinExistsError``.
     """
-    agent_id, store_id, now = _new_id(), _new_id(), _now()
+    agent_id, now = _new_id(), _now()
+    store_id: str | None = None if definition.kind == "code" else _new_id()
     _check_result_schema(definition)
     if parent_agent_id is not None and definition.kind == "code":
         # Design-code-first section 18: no sub-agents for code agents.
@@ -546,18 +578,21 @@ def create_agent(  # noqa: PLR0913 - keyword-only options
                 msg = f"a live agent has the built-in key {builtin_key!r}"
                 raise BuiltinExistsError(msg) from err
             raise _name_conflict(definition.name) from err
-        conn.execute(
-            "INSERT INTO knowledge_stores (id, name, description, owner_agent_id, "
-            "private, created_at) VALUES (?, ?, ?, ?, 1, ?)",
-            (
-                store_id,
-                _store_name(conn, definition.name),
-                f"Private notes of the agent {definition.name}.",
-                agent_id,
-                now,
-            ),
-        )
-        definition = _with_private_store(definition, store_id, replace_store)
+        if store_id is not None:
+            conn.execute(
+                "INSERT INTO knowledge_stores (id, name, description, "
+                "owner_agent_id, private, created_at) VALUES (?, ?, ?, ?, 1, ?)",
+                (
+                    store_id,
+                    _store_name(conn, definition.name),
+                    f"Private notes of the agent {definition.name}.",
+                    agent_id,
+                    now,
+                ),
+            )
+            definition = _with_private_store(definition, store_id, replace_store)
+        elif replace_store is not None:
+            definition = _without_store(definition, replace_store)
         _check_stores(conn, definition, store_id)
         _check_peers(conn, agent_id, definition)
         if parent_agent_id is not None:
@@ -591,8 +626,11 @@ def update_agent(  # noqa: PLR0913
         # and reset.
         _check_kind(current, definition)
         _check_result_schema(definition)
-        if current.private_store is not None:
-            _check_stores(conn, definition, current.private_store.id)
+        _check_stores(
+            conn,
+            definition,
+            current.private_store.id if current.private_store else None,
+        )
         _check_peers(conn, agent_id, definition)
         if current.parent_agent_id is not None:
             # Every write path of a sub-agent core passes here: the API, the
@@ -756,7 +794,8 @@ def copy_agent(
 ) -> Agent:
     """Create a new agent from the current definition of another agent.
 
-    The copy gets its own private store. Shared attachments stay. With
+    The copy of a pipeline agent gets its own private store. The copy of a
+    code agent gets none. Shared attachments stay. With
     ``base_version``, the source must be at that version: the copy then
     holds exactly that definition. The copy of a sub-agent is a sub-agent
     of the same parent, so it stays under the same guardrails.
@@ -907,3 +946,105 @@ def diff_definitions(old: AgentDefinition, new: AgentDefinition) -> list[FieldCh
         for path in sorted(a.keys() | b.keys())
         if a.get(path) != b.get(path)
     ]
+
+
+# ------------------------------------------- private stores of code agents
+
+
+@dataclass(frozen=True, slots=True)
+class RetiredStore:
+    """What ``retire_code_private_stores`` did with one private store.
+
+    ``action`` is ``deleted`` (the store was empty) or ``kept`` (the store
+    holds data: it is now a shared store, attached with read access).
+    """
+
+    agent_id: str
+    store_id: str
+    store_name: str
+    action: Literal["deleted", "kept"]
+
+
+def _store_is_empty(conn: sqlite3.Connection, store_id: str) -> bool:
+    """True if the store has no item and no item history."""
+    for table in ("knowledge_items", "knowledge_item_versions"):
+        row = conn.execute(
+            f"SELECT 1 FROM {table} WHERE store_id = ? LIMIT 1",  # noqa: S608 - fixed names
+            (store_id,),
+        ).fetchone()
+        if row is not None:
+            return False
+    return True
+
+
+def _with_read_access(definition: AgentDefinition, store_id: str) -> AgentDefinition:
+    """The definition with read access to ``store_id``."""
+    data = definition.to_data()
+    data["knowledge"] = [
+        a.model_dump(mode="json")
+        | ({"access": "read"} if a.store_id == store_id else {})
+        for a in definition.knowledge
+    ]
+    return AgentDefinition.model_validate(data, strict=False, by_alias=True)
+
+
+def retire_code_private_stores(conn: sqlite3.Connection) -> list[RetiredStore]:
+    """Remove the private store of each live code agent (design-code-first 18).
+
+    Before TASK-66.17, the app made a private store for a code agent too.
+    ``knowledge/`` in the tree replaces it. For each live code agent with a
+    private store:
+
+    - The store is empty and no other live agent attaches it: delete the
+      store, and remove its attachment.
+    - Else: keep the data. The store becomes a shared store with no owner,
+      the name ``<agent>_notes`` and a new description. The agent attaches
+      it with read access.
+
+    Each change of a definition is a new version (``edit``). A second run
+    finds nothing to do. Return what changed.
+    """
+    done: list[RetiredStore] = []
+    with transaction(conn):
+        agents = list_agents(conn)
+        for agent in agents:
+            store = agent.private_store
+            if agent.definition.kind != "code" or store is None:
+                continue
+            others = any(
+                a.id != agent.id
+                and any(k.store_id == store.id for k in a.definition.knowledge)
+                for a in agents
+            )
+            if _store_is_empty(conn, store.id) and not others:
+                definition = _without_store(agent.definition, store.id)
+                action: Literal["deleted", "kept"] = "deleted"
+            else:
+                definition = _with_read_access(agent.definition, store.id)
+                action = "kept"
+            if action == "deleted":
+                conn.execute("DELETE FROM knowledge_stores WHERE id = ?", (store.id,))
+            else:
+                # The store is shared now: it gets a name and a description
+                # with no "private" in them.
+                conn.execute(
+                    "UPDATE knowledge_stores SET private = 0, "
+                    "owner_agent_id = NULL, name = ?, description = ? "
+                    "WHERE id = ?",
+                    (
+                        _store_name(conn, agent.definition.name, "notes"),
+                        f"Notes of the code agent {agent.definition.name} "
+                        "from before TASK-66.17.",
+                        store.id,
+                    ),
+                )
+            if definition.to_json() != agent.definition.to_json():
+                version, now = agent.version + 1, _now()
+                _insert_version(conn, agent.id, version, definition, "edit", now)
+                conn.execute(
+                    "UPDATE agents SET current_version = ?, updated_at = ? "
+                    "WHERE id = ?",
+                    (version, now, agent.id),
+                )
+            done.append(RetiredStore(agent.id, store.id, store.name, action))
+    return done

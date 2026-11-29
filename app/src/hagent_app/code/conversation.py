@@ -292,8 +292,8 @@ not run, and the result lists the would-be writes. A call result is \
 checked against the result type of the agent. `code__reload` makes a \
 reload point now. `python__run` runs a short snippet with the client \
 library on a copy of the tree. By default it changes no data: reads and \
-LLM calls run, and each write (also to your own private store) is only \
-recorded. `live: true` makes the writes real.\
+LLM calls run, and each write is only recorded. `live: true` makes the \
+writes real.\
 """
 
 COMMIT_REMINDER = (

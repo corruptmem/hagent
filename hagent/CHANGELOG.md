@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- A new code agent gets no private store. `knowledge/` in its tree
+  replaces the store. Pipeline agents keep their private store. The copy
+  of a code agent does not attach the private store of the source.
+- At start, with `code_agents` on, the app removes the private store of
+  each code agent from an earlier version. An empty store goes. A store
+  with data stays as a shared store, attached with read access. The app
+  logs each store.
+- A data tool refuses `output_file` for a code agent
+  (`output_file_retired`), so no data goes into the analysis workspace.
+  The message names the tree tools.
+- `DELETE api/agents/{id}/workspace` removes the workspace folder of a
+  code agent.
+
 ## 0.5.1
 
 - Code agent workers start on kernels without CONFIG_PROC_CHILDREN, such
