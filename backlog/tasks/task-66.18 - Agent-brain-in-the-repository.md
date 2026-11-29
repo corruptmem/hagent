@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-29 13:27'
-updated_date: '2026-11-29 20:07'
+updated_date: '2026-11-29 20:29'
 labels:
   - code-first
 dependencies:
@@ -61,4 +61,15 @@ Implementation (commits fd5faa4, 1be451a, 3a33eb6):
 - Tests: app/tests/test_code_brain.py (30 tests, one or more for each AC). Three test rigs now use the tree store.
 - Follow-up: git growth. Each brain commit adds one loose snapshot object, and gc.auto is off. A repack task is needed (design-code-first 23).
 - mise run check passes.
+
+Review fix round (commit 4c4f22a):
+- S1: ConversationRunner.prepare prunes to MAX_TREE_RUNS and commits after the first migration try (moved out of CodeComponent.migrate_history). A commit failure there is logged; the turn still runs. The prune means legacy runs past the newest 50 never reach git; only the legacy rows keep them. Tests: more than MAX_FILES/4 legacy runs (bounds monkeypatched), and a failing migration commit.
+- S2: _save_brain gets the reply only for an ok turn (empty reply -> ""); _append_chat skips an invocation ID that chat.jsonl already holds, so the transcript keeps the first reply. TurnOutcome.reply is again the cut text also for a failed turn (as before). Rule stated in 11.5. The dedupe reads the transcript with read_chat, so it stops above 16 MiB (stated).
+- S3: brain.files returns BrainFiles (found, skipped) and raises BrainError above MAX_TOTAL_BYTES = 256 MiB. commit_brain records brain_file_skipped (not an update kind, so the prompt does not show it).
+- N1: history() logs a warning for each skipped run with no continuable snapshot (not _save_brain, where a failed turn has none). 11.3 states this and the fail-closed bad run.json.
+- N2: NOT_BRAIN uses :(top,exclude,icase).hagent; test with .HAGENT/x, .Hagent/sub/y and .hagentx. The protected tops keep their exact-case dirty check (not changed).
+- N3: copy_runs docstring and 11.3 state that tool_effects do not migrate.
+- N4: prepare(agent_id, turn_id) fails the turn with a 'diverged' BrainError when the tree holds a run of that turn or later (turn ID from metadata, else the run ID). Only during a turn: the start check has no turn ID, and tests use turn IDs without code_turns rows.
+- N5: 11.3 step store sentence, 5.3 commit moment sentence, preamble points to the tree tools and search_conversation_history instead of run_command.
+Checks: related tests (brain, conversation, files, turn_tools, repos, runtime, sandbox, wakes) pass; ruff, ruff format --check and mypy pass.
 <!-- SECTION:NOTES:END -->
