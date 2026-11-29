@@ -1057,7 +1057,9 @@ async def test_the_step_budget_bounds_the_turn_result_check(h: Harness) -> None:
         result = await runner(h, Models(chat)).run_turn(
             agent, TurnInput("ai_task", result_schema=_chain(levels))
         )
-        assert time.perf_counter() - start < 1, levels
+        # The whole turn runs here, not only the check. Without the step
+        # budget the chain runs for hours; 5 s leaves room for a loaded host.
+        assert time.perf_counter() - start < 5, levels
         assert result.status == "failed", levels
         if reason is not None:
             assert result.stop_reason == reason
