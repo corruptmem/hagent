@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-29 13:27'
-updated_date: '2026-11-29 20:29'
+updated_date: '2026-11-29 20:51'
 labels:
   - code-first
 dependencies:
@@ -72,4 +72,10 @@ Review fix round (commit 4c4f22a):
 - N4: prepare(agent_id, turn_id) fails the turn with a 'diverged' BrainError when the tree holds a run of that turn or later (turn ID from metadata, else the run ID). Only during a turn: the start check has no turn ID, and tests use turn IDs without code_turns rows.
 - N5: 11.3 step store sentence, 5.3 commit moment sentence, preamble points to the tree tools and search_conversation_history instead of run_command.
 Checks: related tests (brain, conversation, files, turn_tools, repos, runtime, sandbox, wakes) pass; ruff, ruff format --check and mypy pass.
+
+Lead follow-up (commit fa1164e):
+- S1 without history loss: ConversationRunner._commit_brain (prepare and each turn end) first commits the runs past the newest MAX_TREE_RUNS that main lacks (RepoService.brain_runs: run.json in main), in batches from brain.batches (each within MAX_FILES and MAX_TOTAL_BYTES, oldest first), with RepoService.commit_brain(runs=...), which reads only those run folders and removes no path. The prune then protects every run not in main. A failed batch is logged; its runs stay in the tree and the next commit tries again. Supersedes the earlier note that legacy runs past 50 never reach git. Tests: MAX_FILES+1 legacy runs (bounds monkeypatched): every run.json is in the git log, the first batch holds run 1, each commit reads at most MAX_FILES files, the tree holds MAX_TREE_RUNS; and a failed batch keeps its runs until a later commit.
+- Protected case: git.changes() and dirty() leave out a protected top in another case (CORE.TOML, operator.md, Env/x). An icase exclude of the exact protected paths broke test_failed_index_update_keeps_the_commit_and_next_sync_repairs (dirty() must report a stale core.toml index entry), so the exact paths stay dirty files. Test: test_a_protected_path_in_another_case_is_not_a_dirty_file.
+- Docs: 5.3 dirty rule, 11.3 Bound and Migration, api.md migration text.
+Checks: 569 related tests pass; ruff, ruff format --check and mypy pass.
 <!-- SECTION:NOTES:END -->
