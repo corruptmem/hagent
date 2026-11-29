@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-29 11:04'
-updated_date: '2026-11-29 13:46'
+updated_date: '2026-11-29 18:29'
 labels:
   - code-first
 dependencies: []
@@ -55,4 +55,19 @@ Implemented:
 - Tests: app/tests/test_code_chat.py (14 tests); the flag-off test in test_code_runtime.py now also covers chat and test.
 - Docs: api.md (Code agent invocations, Wake reasons, Test invocation of a code agent, Chat), design-code-first 11.5, CHANGELOG Unreleased.
 - Known limit: when several chat messages merge into one turn, each gets the same reply.
+
+Review fixes (commit b0ca379):
+- The router resumes a code chat after a graceful app stop, as after a crash (_recover).
+- A turn that the budget stops is held: its error has the prefix 'budget: ', failed_streak skips it, and the waker waits BUDGET_WAIT (10 minutes) before the next turn. The chat message stays pending.
+- send_chat is idempotent by invocation ID.
+- A chat with code_agents off returns 202 again (the timeline shows failed, code_runtime_missing).
+- A test covers the pending state in the POST response.
+
+Check results:
+- lint, mypy, integration checks and frontend (398 tests) pass.
+- The full pytest run on the shared host had 49 failed and 722 errors. The cause: the per-user quota on /dev/shm (Errno 122, sqlite disk I/O errors) and host load. After I cleared the scratch folder, a rerun of the 17 affected files passed (669 passed, then the last 202 failures passed).
+- Markdown timing tests fail under load and pass alone.
+- test_the_step_budget_bounds_the_handler_result_check is a timing test. It fails on the unchanged base too.
+
+Known limit: when several chat messages merge into one turn, each message gets the same reply.
 <!-- SECTION:NOTES:END -->
