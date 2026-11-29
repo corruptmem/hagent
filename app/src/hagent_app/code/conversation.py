@@ -49,8 +49,11 @@ merged wake reasons. The runner runs one Pydantic AI agent run:
   only runs that ``main`` holds. Old runs that ``main`` lacks go first into
   batch commits within the bounds of ``brain.files``. The commit holds
   no other path, so the dirty files of the agent stay dirty.
-  ``TieredCompaction`` keeps the context small: first ``ClearToolResults``,
-  then ``SummarizingCompaction`` with the summary model of the definition.
+  ``TieredCompaction`` keeps the context small: first ``ClearToolResults``
+  (also the arguments of the old tool calls, for example the content of a
+  file write), then ``SummarizingCompaction`` with the summary model of the
+  definition. The summary tier keeps a recent tail of a quarter of the
+  target in tokens, not a count of messages.
 - **Update entries.** The change lines of each ``agent_toml_applied`` and
   ``agent_toml_apply_failed`` event (``code/declarations.py``) go into the
   next turn prompt as update entries, in the form of the history of
@@ -224,6 +227,10 @@ COMPACTION_SHARE = 10
 COMPACTION_KEEP_PAIRS = 2
 COMPACTION_MIN_CLEAR_TOKENS = 4_000
 SUMMARY_KEEP_MESSAGES = 20
+# The summary tier keeps a recent tail of at most this share of the target
+# (``keep_tokens``), not a count of messages: a few large tool calls (file
+# writes) in a count of messages can be larger than the target.
+SUMMARY_KEEP_SHARE = 4
 # The seconds of one minute of ``turns.max_minutes`` (tests make it short).
 MINUTE_SECONDS = 60.0
 # Model requests before the first commit reminder, and between two.
@@ -1119,6 +1126,7 @@ class ConversationRunner:
         summary = self.parts.model_for(
             definition.models.summary_model, agent.id, cache_lifetime=lifetime
         )
+        target = compaction_target(definition.turns.max_tokens)
         edits: list[AbstractCapability[None]] = []
         workspace: AbstractCapability[None]
         if self.parts.workspace is not None:
@@ -1157,14 +1165,16 @@ class ConversationRunner:
                         max_tokens=1,
                         keep_pairs=COMPACTION_KEEP_PAIRS,
                         min_clear_tokens=COMPACTION_MIN_CLEAR_TOKENS,
+                        clear_tool_inputs=True,
                     ),
                     SummarizingCompaction(
                         model=summary,
                         max_messages=1,
                         keep_messages=SUMMARY_KEEP_MESSAGES,
+                        keep_tokens=target // SUMMARY_KEEP_SHARE,
                     ),
                 ],
-                target_tokens=compaction_target(definition.turns.max_tokens),
+                target_tokens=target,
             ),
             ToolOutputLimits(
                 bands=[

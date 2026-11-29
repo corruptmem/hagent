@@ -1,0 +1,127 @@
+"""The context of a long code turn stays near its compaction target.
+
+On a live code agent, ``TieredCompaction`` ran every tier and left the
+history at about 140,000 tokens, above its target of 60,000. Two turns then
+reached the turn limit of 2,000,000 tokens. The cause: the summary tier kept
+the last 20 messages unchanged, and ``ClearToolResults`` cleared only the
+tool results. The tool call arguments stayed, and the arguments of a file
+write hold the whole file. A few such calls were larger than the target.
+
+The test model reports one input token for each 4 characters, as a provider
+does. The function model of Pydantic AI counts words, so a file of code
+would look small and no compaction would start.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+import pytest
+from hagent_app.code.conversation import compaction_target
+from pydantic_ai import Tool
+from pydantic_ai.capabilities import Toolset
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    ToolCallPart,
+)
+from pydantic_ai.models import function as function_model
+from pydantic_ai.models.function import AgentInfo
+from pydantic_ai.toolsets import FunctionToolset
+from pydantic_ai.usage import RequestUsage
+from test_code_conversation import CONTROL_KITCHEN, Rig, _chat, _text, rig
+
+__all__ = ["rig"]
+
+# The characters of one file that the model reads or writes.
+FILE_CHARS = 24_000
+# The tool calls of one turn: 40 calls of 24,000 characters each hold
+# 960,000 characters, about 4 times the target.
+CALLS = 40
+
+
+def _chars(messages: list[ModelMessage]) -> int:
+    """The characters that a request sends: each part, and the instructions
+    of the last request once."""
+    total = 0
+    for message in messages:
+        for part in message.parts:
+            if isinstance(part, ToolCallPart):
+                total += len(part.args_as_json_str())
+            elif hasattr(part, "content"):
+                total += len(str(part.content))
+    last = next((m for m in reversed(messages) if isinstance(m, ModelRequest)), None)
+    return total + (len(last.instructions or "") if last else 0)
+
+
+def _usage(messages: list[ModelMessage], *_args: Any, **_kwargs: Any) -> RequestUsage:
+    return RequestUsage(input_tokens=_chars(messages) // 4, output_tokens=50)
+
+
+def read_source(path: str) -> str:
+    """Read a source file."""
+    return ("source line of the file " * FILE_CHARS)[:FILE_CHARS]
+
+
+def write_source(path: str, content: str) -> str:
+    """Write a source file."""
+    return "ok"
+
+
+def _files(_agent: Any) -> list[Any]:
+    return [Toolset(FunctionToolset([Tool(read_source), Tool(write_source)]))]
+
+
+def _work(calls: int) -> Any:
+    """Reads and writes of large files, ``calls`` tool calls in the turn."""
+    made = 0
+
+    def reply(_messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal made
+        if not info.function_tools:
+            return _text("summary of the work")
+        if made >= calls:
+            return _text("done")
+        made += 1
+        if made % 2:
+            return ModelResponse(
+                parts=[ToolCallPart("read_source", {"path": f"src/m{made}.py"})]
+            )
+        content = "value = 1\n" * (FILE_CHARS // 10)
+        return ModelResponse(
+            parts=[
+                ToolCallPart(
+                    "write_source", {"path": f"src/m{made}.py", "content": content}
+                )
+            ]
+        )
+
+    return reply
+
+
+async def test_a_long_turn_keeps_its_context_near_the_target(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(function_model, "_estimate_usage", _usage)
+    rig.runner.parts.extras.append(_files)
+    agent = await rig.agent(tools__ha=CONTROL_KITCHEN, budget__max_tool_calls=500)
+    # A large AGENTS.md (30,000 characters) and a large prompt.
+    rig.write(agent, "AGENTS.md", "# Agent\n\n" + "a rule of the agent " * 1500)
+    target = compaction_target(agent.definition.turns.max_tokens)
+    caplog.set_level(logging.WARNING)
+    for _turn in range(3):
+        rig.script.reply = _work(CALLS)
+        before = len(rig.script.requests)
+        outcome = await rig.turn(agent, _chat("please do the work " * 1000))
+        assert outcome.ok, outcome.error
+        requests = [
+            m for m, info in rig.script.requests[before:] if info.function_tools
+        ]
+        assert len(requests) == CALLS + 1
+        sizes = [_chars(m) // 4 for m in requests]
+        # Each request stays at the target, with a margin for the
+        # instructions and the request that is about to be compacted.
+        assert max(sizes) <= target * 1.1, sizes
+    assert "ran every tier" not in caplog.text
