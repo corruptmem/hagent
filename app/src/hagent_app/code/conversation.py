@@ -45,7 +45,9 @@ merged wake reasons. The runner runs one Pydantic AI agent run:
   transcript already holds, so the transcript keeps the first reply of each
   invocation. At the end of each turn the runner removes the
   oldest runs past ``brain.MAX_TREE_RUNS``, and commits the brain folder
-  with the author ``app`` (``RepoService.commit_brain``). The commit holds
+  with the author ``app`` (``RepoService.commit_brain``). The prune removes
+  only runs that ``main`` holds. Old runs that ``main`` lacks go first into
+  batch commits within the bounds of ``brain.files``. The commit holds
   no other path, so the dirty files of the agent stay dirty.
   ``TieredCompaction`` keeps the context small: first ``ClearToolResults``,
   then ``SummarizingCompaction`` with the summary model of the definition.
@@ -782,8 +784,9 @@ class ConversationRunner:
         then fails, and never starts a new conversation over a history that
         did not migrate.
 
-        After the first migration try, it removes the oldest runs past
-        ``brain.MAX_TREE_RUNS`` and commits the brain folder. A failure of
+        After the first migration try, it commits the brain folder
+        (``_commit_brain``): first the old runs that ``main`` lacks, in
+        batches, then the prune and the full commit. A failure of
         that commit is logged and does not raise: the tree holds the data,
         and the end of each turn commits again.
 
@@ -832,17 +835,44 @@ class ConversationRunner:
     async def _commit_brain(
         self, agent_id: str, repos: RepoService, message: str
     ) -> None:
-        """Remove the oldest runs past ``brain.MAX_TREE_RUNS`` and commit the
-        brain folder. A failure is logged: the history stays in the tree, and
-        the next commit tries again."""
+        """Commit the old runs that ``main`` lacks, remove the oldest runs
+        past ``brain.MAX_TREE_RUNS``, and commit the brain folder. A failure
+        is logged: the history stays in the tree, and the next commit tries
+        again.
+
+        The prune removes only runs that ``main`` holds, so each run reaches
+        git before it leaves the tree. The old runs that ``main`` lacks (for
+        example after the migration of a large legacy history) go first into
+        commits of their own, oldest first. Each of these commits stays
+        within the bounds of ``brain.files``."""
         tree = repos.paths(agent_id).tree
+        history = brain.history_root(tree)
         try:
+            sizes = await asyncio.to_thread(brain.run_sizes, history)
+            in_main = await repos.brain_runs(agent_id)
+            old = sizes[: max(0, len(sizes) - brain.MAX_TREE_RUNS)]
+            pending = [r for r in old if r.name not in in_main]
+            groups = brain.batches(pending)
+            for index, group in enumerate(groups, 1):
+                try:
+                    await repos.commit_brain(
+                        agent_id, f"{message} ({index}/{len(groups)})", runs=group
+                    )
+                except Exception:
+                    _LOG.exception(
+                        "code agent %s: the commit of %d old runs failed",
+                        agent_id,
+                        len(group),
+                    )
+            in_main = await repos.brain_runs(agent_id)
             # The run that the next turn continues from always stays, also
             # behind many failed turns that left no complete snapshot.
             found = await self._newest_complete(agent_id)
-            keep = frozenset() if found is None else frozenset({found[0].run_id})
+            keep = {r.name for r in sizes if r.name not in in_main}
+            if found is not None:
+                keep.add(found[0].run_id)
             await asyncio.to_thread(
-                brain.prune_runs, brain.history_root(tree), brain.MAX_TREE_RUNS, keep
+                brain.prune_runs, history, brain.MAX_TREE_RUNS, frozenset(keep)
             )
             await repos.commit_brain(agent_id, message)
         except Exception:

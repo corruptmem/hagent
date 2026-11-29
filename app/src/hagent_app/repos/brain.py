@@ -43,7 +43,7 @@ import os
 import secrets
 import shutil
 import stat
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -151,13 +151,16 @@ class BrainFiles:
     skipped: list[tuple[str, str]] = field(default_factory=list)
 
 
-def files(tree: Path) -> BrainFiles:
+def files(tree: Path, runs: Collection[str] | None = None) -> BrainFiles:
     """The brain files of ``tree``: tree path to bytes. It reads with the
     rules of design-code-first 5.4 and skips each refused entry. It runs in
     a thread. Raise ``BrainError`` when the folder is not a folder of the
     app, holds more than ``MAX_FILES`` files, or holds more than
     ``MAX_TOTAL_BYTES`` bytes: the caller then commits nothing, so no file
-    leaves ``main`` that the app did not read."""
+    leaves ``main`` that the app did not read.
+
+    With ``runs``, it reads only the run folders of the history with these
+    names. A name that is not a real folder is skipped."""
     result = BrainFiles()
     found = result.found
     total = 0
@@ -169,7 +172,7 @@ def files(tree: Path) -> BrainFiles:
     if not _good_folder(info):
         msg = f"{root} is not a brain folder of the app"
         raise BrainError(msg)
-    for folder, names, entries in os.walk(root, followlinks=False):
+    for folder, names, entries in _walk(tree, runs):
         names.sort()
         for name in sorted(entries):
             path = Path(folder, name).relative_to(tree).as_posix()
@@ -190,6 +193,91 @@ def files(tree: Path) -> BrainFiles:
                 raise BrainError(msg)
             found[path] = data
     return result
+
+
+def _walk(
+    tree: Path, runs: Collection[str] | None
+) -> Iterable[tuple[str, list[str], list[str]]]:
+    """``os.walk`` of the brain folder, or of the run folders ``runs``."""
+    if runs is None:
+        yield from os.walk(tree / BRAIN_DIR, followlinks=False)
+        return
+    history = history_root(tree)
+    for name in sorted(runs):
+        folder = history / name
+        if "/" in name or name in {"", ".", ".."}:
+            continue
+        try:
+            info = os.lstat(folder)
+        except OSError:
+            continue
+        if stat.S_ISDIR(info.st_mode):
+            yield from os.walk(folder, followlinks=False)
+
+
+@dataclass(frozen=True, slots=True)
+class RunSize:
+    """One run folder of the history: its start time, name, file count and
+    byte count."""
+
+    started: str
+    name: str
+    files: int
+    size: int
+
+
+def run_sizes(history: Path) -> list[RunSize]:
+    """The run folders of ``history`` with a readable ``run.json``, oldest
+    first. It runs in a thread."""
+    found: list[RunSize] = []
+    try:
+        entries = list(os.scandir(history))
+    except FileNotFoundError:
+        return []
+    for entry in entries:
+        if not entry.is_dir(follow_symlinks=False):
+            continue
+        started = _started(Path(entry.path))
+        if started is None:
+            continue
+        count = size = 0
+        for folder, _names, names in os.walk(entry.path, followlinks=False):
+            for name in names:
+                with contextlib.suppress(OSError):
+                    size += os.lstat(Path(folder, name)).st_size
+                    count += 1
+        found.append(RunSize(started, entry.name, count, size))
+    found.sort(key=lambda r: (r.started, r.name))
+    return found
+
+
+def batches(runs: Iterable[RunSize]) -> list[list[str]]:
+    """Split ``runs`` into groups, in order, so that each group stays within
+    ``MAX_FILES`` files and ``MAX_TOTAL_BYTES`` bytes. A run above a bound
+    is a group of its own (its commit then fails)."""
+    groups: list[list[str]] = []
+    group: list[str] = []
+    count = size = 0
+    for run in runs:
+        if group and (
+            count + run.files > MAX_FILES or size + run.size > MAX_TOTAL_BYTES
+        ):
+            groups.append(group)
+            group, count, size = [], 0, 0
+        group.append(run.name)
+        count += run.files
+        size += run.size
+    if group:
+        groups.append(group)
+    return groups
+
+
+def _started(folder: Path) -> str | None:
+    try:
+        data = json.loads((folder / "run.json").read_text(encoding="utf-8"))
+        return str(data.get("started_at", ""))
+    except OSError, ValueError, AttributeError:
+        return None
 
 
 def missing(tree: Path, path: str) -> bool:
@@ -218,11 +306,8 @@ def prune_runs(
     for entry in entries:
         if not entry.is_dir(follow_symlinks=False):
             continue
-        record = Path(entry.path, "run.json")
-        try:
-            data = json.loads(record.read_text(encoding="utf-8"))
-            started = str(data.get("started_at", ""))
-        except OSError, ValueError, AttributeError:
+        started = _started(Path(entry.path))
+        if started is None:
             continue
         runs.append((started, entry.name))
     runs.sort()
@@ -290,7 +375,9 @@ __all__ = [
     "MAX_TREE_RUNS",
     "BrainError",
     "BrainFiles",
+    "RunSize",
     "append_chat",
+    "batches",
     "ensure",
     "files",
     "history_root",
@@ -299,4 +386,5 @@ __all__ = [
     "missing",
     "prune_runs",
     "read_chat",
+    "run_sizes",
 ]

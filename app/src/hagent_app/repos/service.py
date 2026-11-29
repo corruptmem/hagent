@@ -47,7 +47,7 @@ import asyncio
 import hashlib
 import json
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -228,7 +228,38 @@ class RepoService:
         ``brain.BrainError``."""
         return await asyncio.to_thread(brain.ensure, self.paths(agent_id).tree)
 
-    async def commit_brain(self, agent_id: str, message: str) -> str | None:
+    async def brain_runs(self, agent_id: str) -> set[str]:
+        """The names of the run folders of the history that ``main`` holds
+        (with their ``run.json``)."""
+        paths = self.paths(agent_id)
+        if not paths.git_dir.exists():
+            return set()
+        git = self._git(paths)
+        async with self._lock(agent_id):
+            if await git.head() is None:
+                return set()
+            out = await git.run(
+                "ls-tree",
+                "-r",
+                "-z",
+                "--name-only",
+                "--full-tree",
+                BRANCH_REF,
+                "--",
+                f":(literal){brain.HISTORY_DIR}",
+            )
+        prefix = f"{brain.HISTORY_DIR}/"
+        found: set[str] = set()
+        for item in out.split(b"\0"):
+            name = item.decode("utf-8", "surrogateescape")
+            rest = name.removeprefix(prefix)
+            if rest != name and rest.count("/") == 1 and rest.endswith("/run.json"):
+                found.add(rest.split("/", 1)[0])
+        return found
+
+    async def commit_brain(
+        self, agent_id: str, message: str, runs: Collection[str] | None = None
+    ) -> str | None:
         """Commit the brain folder of ``agent_id`` with the author ``app``
         (design-code-first 5.3, TASK-66.18). Return the new commit SHA, or
         ``None`` when ``main`` already holds the brain files. Raise
@@ -243,6 +274,10 @@ class RepoService:
         Each other path keeps the content of ``main``, so the dirty files of
         the agent stay dirty, and its index entries do not change. Raise
         ``GitError``.
+
+        With ``runs``, the commit holds only the files of those run folders
+        of the history, and removes no path. The batches of old runs use it
+        (``ConversationRunner._commit_brain``).
         """
         paths = self.paths(agent_id)
         if not paths.git_dir.exists():
@@ -251,8 +286,13 @@ class RepoService:
         async with self._lock(agent_id):
             if await git.head() is None:
                 return None
-            read = await asyncio.to_thread(brain.files, paths.tree)
+            read = await asyncio.to_thread(brain.files, paths.tree, runs)
             found = read.found
+            if runs is not None:
+                sha = await git.commit_files(APP, message, found, removed=[])
+                if read.skipped:
+                    await self._record_skipped(agent_id, read.skipped)
+                return sha
             out = await git.run(
                 "ls-tree",
                 "-r",

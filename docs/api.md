@@ -580,8 +580,9 @@ environment of the agent, and runs each invocation in a warm worker (see
   At each start with `code_agents` on, and before the first turn of an
   agent, the app copies the history of each code agent into the tree once.
   It then records the event `history_migrated` with the count of copied
-  turns (`detail.runs`). Then it removes the oldest runs past the newest
-  50 and commits the brain folder. A failed copy records no event: the app
+  turns (`detail.runs`). Then it commits the old runs to git in batches,
+  oldest first, removes the oldest runs past the newest 50, and commits
+  the brain folder. Each copied run reaches the git history. A failed copy records no event: the app
   logs it and starts, and each turn of that agent fails with an error that
   starts with `history:` until a copy works. A failed commit is only
   logged: the next turn commits again.

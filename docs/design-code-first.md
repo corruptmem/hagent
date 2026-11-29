@@ -302,7 +302,11 @@ file during the commit cannot change what the commit holds.
   commit is logged, and the next turn commits the folder. `git status`
   of the app (the dirty state, the commit reminders and the state part of
   the prompt) leaves out the brain folder. That check ignores case, as the
-  agent commit does. So `.HAGENT/x` is not a dirty file either.
+  agent commit does. So `.HAGENT/x` is not a dirty file either. The check
+  also leaves out a protected top in another case (for example
+  `CORE.TOML` or `Env/x`): the agent commit skips it, and the sync does
+  not restore it. The exact protected paths (`core.toml`, `OPERATOR.md`
+  and `env/`) stay dirty files, because the sync repairs them.
 - **Written content** (TASK-66.2 review N2). Before the sync writes a
   protected file, it records the SHA-256 of the bytes in
   `hagent-written.json` in the git directory. A tree file with that content
@@ -1358,8 +1362,15 @@ holds the runner. The app binds it to the wake service at start.
 - **Bound.** `max_snapshots_per_run=1` keeps one snapshot for each turn.
   After each turn the app removes the oldest run folders past the newest
   50 (`MAX_TREE_RUNS`). The run that the next turn continues from always
-  stays, also behind many failed turns. git keeps the removed runs and the older
-  snapshots in earlier commits. The trade-off: `ConversationSearch` reads
+  stays, also behind many failed turns. The prune removes only a run whose
+  `run.json` is in `main`. So each run reaches git before it leaves the
+  tree. When old runs past the newest 50 are not in `main` (for example
+  after the migration of a large legacy history), the app first commits
+  them in batches, oldest first (`brain.batches`). Each batch stays within
+  2,000 files and 256 MiB. The message of a batch is the message of the
+  commit with `(<n>/<count>)`. A run whose batch fails stays in the tree,
+  and the next commit tries again. git keeps the removed runs and the
+  older snapshots in earlier commits. The trade-off: `ConversationSearch` reads
   only the runs and snapshots in the tree. A message that compaction
   dropped inside one turn is not in the newest snapshot of that turn, so
   the search does not find it. The operator can still find it with git.
@@ -1390,11 +1401,9 @@ holds the runner. The app binds it to the wake service at start.
   ledger: a completed run does not need it, and a legacy run that a crash
   stopped continues from its newest complete snapshot. After the copy, the
   app records the repository event `history_migrated` with the count of
-  runs. Then the preparation removes the oldest runs and commits the
-  brain folder. So a legacy conversation of more runs than the file bound
-  still commits. The runs
-  that the prune removes never reach git: only the legacy rows keep
-  them. The event is the durable marker: an agent with it never
+  runs. Then the preparation commits the brain folder with the rule of
+  **Bound** below. So each legacy run reaches git, also when the legacy
+  conversation holds more runs than one commit can hold. The event is the durable marker: an agent with it never
   migrates again, also after the operator removed runs from the tree. A
   failure records no event. The app opens the legacy store only when the
   database has its tables, so a new installation gets none. The legacy

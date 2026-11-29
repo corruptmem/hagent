@@ -45,6 +45,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from hagent_app.repos.brain import BRAIN_DIR
+from hagent_app.repos.render import PROTECTED_PATHS
 
 _LOG = logging.getLogger(__name__)
 
@@ -184,6 +185,21 @@ APP = Identity("app", "app@hagent.invalid")
 # (``agent_git.is_protected``) do. So a path such as ``.HAGENT/x`` that the
 # agent commit skips is not a dirty file either.
 NOT_BRAIN = ("--", ":(top)", f":(top,exclude,icase){BRAIN_DIR}")
+# The first parts of the protected paths, as the sync writes them.
+_PROTECTED_TOPS = frozenset(p.split("/", 1)[0] for p in PROTECTED_PATHS)
+_PROTECTED_LOWER = frozenset(top.lower() for top in _PROTECTED_TOPS)
+
+
+def _other_case_protected(path: str) -> bool:
+    """True for a path whose first part is a protected top in another case
+    (for example ``CORE.TOML`` or ``Env/x``). The agent commit skips it, as
+    ``agent_git.is_protected`` ignores case, and the sync does not restore
+    it. So it is never a dirty file of the agent. The exact protected paths
+    stay dirty files: the sync repairs them."""
+    top = path.split("/", 1)[0]
+    return top.lower() in _PROTECTED_LOWER and top not in _PROTECTED_TOPS
+
+
 # The author of each commit of a protected file (design-code-first 7.2).
 OPERATOR = Identity("operator", "operator@hagent.invalid")
 
@@ -777,17 +793,15 @@ class Git:
         return tuple(path for path, _ in stale)
 
     async def dirty(self) -> bool:
-        """True if the tree holds changes that no commit holds. The brain
-        paths do not count (``NOT_BRAIN``)."""
-        out = await self.run(
-            "status", "--porcelain=v1", "-z", "--untracked-files=all", *NOT_BRAIN
-        )
-        return bool(out)
+        """True if the tree holds changes that no commit holds (``changes``)."""
+        return bool(await self.changes())
 
     async def changes(self) -> list[tuple[str, str]]:
         """The changes that no commit holds: the two status letters and the
         path of each changed file (``git status --porcelain``). The brain
-        paths do not count: only the app writes and commits them."""
+        paths do not count: only the app writes and commits them
+        (``NOT_BRAIN``). A protected top in another case does not count
+        either (``_other_case_protected``)."""
         out = await self.run(
             "status", "--porcelain=v1", "-z", "--untracked-files=all", *NOT_BRAIN
         )
@@ -800,7 +814,8 @@ class Git:
             if len(item) < 4:  # noqa: PLR2004 - two letters, a space, a path
                 continue
             status = item[:2]
-            found.append((status, item[3:]))
+            if not _other_case_protected(item[3:]):
+                found.append((status, item[3:]))
             if status[0] in {"R", "C"}:
                 # A rename or a copy: the next item is the old path.
                 index += 1

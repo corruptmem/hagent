@@ -675,30 +675,86 @@ def _migrating(rig: Rig, legacy: Any) -> Any:
     return migrate_one
 
 
-async def test_a_large_legacy_history_prunes_before_the_commit(
+async def test_a_large_legacy_history_reaches_git_in_batches(
     rig: Rig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """S1: a legacy conversation with more than ``MAX_FILES / 4`` runs
-    migrates. The runner prunes to ``MAX_TREE_RUNS`` before the commit, so
-    the commit stays below the file bound and the turn runs."""
+    """S1: a legacy conversation with more runs than one commit can hold
+    migrates. Each legacy run reaches the git history in commits within
+    the file bound, oldest first. Then the tree keeps the newest
+    ``MAX_TREE_RUNS`` runs, and the turn runs."""
     monkeypatch.setattr(brain, "MAX_FILES", 40)
     monkeypatch.setattr(brain, "MAX_TREE_RUNS", 5)
     # Each copied run has at least 2 files (run.json and a snapshot), so
-    # this many runs is above the file bound without the prune.
-    runs = brain.MAX_FILES // 2 + 1
+    # the old runs need at least 2 commits, and the newest runs one more.
+    runs = brain.MAX_FILES + 1
+    assert runs > brain.MAX_FILES // 4
     agent = await rig.agent()
     legacy = legacy_store(tmp_path / "legacy.db")
     await _fill_many(legacy, agent.id, runs)
     rig.runner.parts.migrate = _migrating(rig, legacy)
+    head = (await _git(rig, agent.id, "rev-parse", BRANCH_REF)).strip()
     await rig.runner.prepare(agent.id)
     root = rig.tree(agent) / HISTORY
     assert len(list(root.iterdir())) == brain.MAX_TREE_RUNS
+    history = await _git(
+        rig, agent.id, "log", "--name-only", "--format=", BRANCH_REF, "--", HISTORY
+    )
+    for turn in range(1, runs + 1):
+        assert f"{HISTORY}/{run_id(agent.id, turn)}/run.json" in history.split()
+    commits = (
+        await _git(rig, agent.id, "rev-list", "--reverse", f"{head}..{BRANCH_REF}")
+    ).split()
+    assert len(commits) >= 3
+    first = await _git(rig, agent.id, "show", "--name-only", "--format=", commits[0])
+    assert f"{HISTORY}/{run_id(agent.id, 1)}/run.json" in first.split()
+    # The bound is on the files that a commit reads: the added and the
+    # changed ones. The last commit also removes the pruned runs.
+    for sha in commits:
+        names = await _git(
+            rig, agent.id, "show", "--name-only", "--diff-filter=AM", "--format=", sha
+        )
+        assert len(names.split()) <= brain.MAX_FILES
     paths = await _main_paths(rig, agent.id)
     assert f"{HISTORY}/{run_id(agent.id, runs)}/run.json" in paths
     assert not any(run_id(agent.id, 1) + "/" in p for p in paths)
     outcome = await rig.runner(agent, _chat("NEW_MESSAGE"), runs + 1)
     assert outcome.ok, outcome.error
     assert f"OLD_{runs}" in _texts(rig)
+
+
+async def test_the_prune_keeps_a_run_that_main_lacks(
+    rig: Rig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S1: when the commit of an old run fails, that run stays in the tree.
+    A later commit puts it in git, and then the prune removes it."""
+    monkeypatch.setattr(brain, "MAX_TREE_RUNS", 2)
+    agent = await rig.agent()
+    legacy = legacy_store(tmp_path / "legacy.db")
+    await _fill_many(legacy, agent.id, 4)
+    rig.runner.parts.migrate = _migrating(rig, legacy)
+    real = rig.repos.commit_brain
+
+    async def broken(agent_id: str, message: str, runs: Any = None) -> str | None:
+        if runs is not None:
+            msg = "disk full"
+            raise brain.BrainError(msg)
+        return await real(agent_id, message, runs)
+
+    monkeypatch.setattr(rig.repos, "commit_brain", broken)
+    await rig.runner.prepare(agent.id)
+    root = rig.tree(agent) / HISTORY
+    assert len(list(root.iterdir())) == 4
+    monkeypatch.setattr(rig.repos, "commit_brain", real)
+    assert (await rig.runner(agent, _chat("NEW"), 5)).ok
+    assert sorted(p.name for p in root.iterdir()) == [
+        run_id(agent.id, 4),
+        run_id(agent.id, 5),
+    ]
+    history = await _git(
+        rig, agent.id, "log", "--name-only", "--format=", BRANCH_REF, "--", HISTORY
+    )
+    for turn in range(1, 6):
+        assert f"{HISTORY}/{run_id(agent.id, turn)}/run.json" in history.split()
 
 
 async def test_a_failed_migration_commit_does_not_hold_the_turns(
@@ -713,12 +769,12 @@ async def test_a_failed_migration_commit_does_not_hold_the_turns(
     real = rig.repos.commit_brain
     calls: list[str] = []
 
-    async def broken(agent_id: str, message: str) -> str | None:
+    async def broken(agent_id: str, message: str, runs: Any = None) -> str | None:
         calls.append(message)
         if len(calls) == 1:
             msg = "too many files"
             raise brain.BrainError(msg)
-        return await real(agent_id, message)
+        return await real(agent_id, message, runs)
 
     monkeypatch.setattr(rig.repos, "commit_brain", broken)
     await rig.runner.prepare(agent.id)
@@ -814,6 +870,31 @@ async def test_an_upper_case_brain_path_is_not_a_dirty_file(rig: Rig) -> None:
     rig.write(agent, ".hagentx", "kept\n")
     paths = {p for _s, p in await rig.repos.git(agent.id).changes()}
     assert paths == {".hagentx"}
+
+
+async def test_a_protected_path_in_another_case_is_not_a_dirty_file(
+    rig: Rig,
+) -> None:
+    """A protected top in another case is not a dirty file: the agent commit
+    skips it, as ``is_protected`` ignores case. The exact protected path
+    stays a dirty file, because the sync repairs it."""
+    agent = await rig.agent()
+    await rig.turn(agent)
+    git = rig.repos.git(agent.id)
+    variants = ("CORE.TOML", "operator.md", "Env/x.txt", "ENV/uv.lock")
+    for path in variants:
+        rig.write(agent, path, "x\n")
+        assert agent_git.is_protected(path)
+    rig.write(agent, "core.toml.bak", "kept\n")
+    rig.write(agent, "envs/x.txt", "kept\n")
+    paths = {p for _s, p in await git.changes()}
+    assert paths == {"core.toml.bak", "envs/x.txt"}
+    (rig.tree(agent) / "core.toml.bak").unlink()
+    (rig.tree(agent) / "envs/x.txt").unlink()
+    assert not await git.dirty()
+    rig.write(agent, "core.toml", "changed\n")
+    assert {p for _s, p in await git.changes()} == {"core.toml"}
+    assert await git.dirty()
 
 
 @pytest.mark.parametrize("newest", [0, 1])
