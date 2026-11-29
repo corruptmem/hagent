@@ -580,10 +580,18 @@ environment of the agent, and runs each invocation in a warm worker (see
   At each start with `code_agents` on, and before the first turn of an
   agent, the app copies the history of each code agent into the tree once.
   It then records the event `history_migrated` with the count of copied
-  turns (`detail.runs`), and commits the brain folder. A failed copy
-  records no event: the app logs it and starts, and each turn of that
-  agent fails with an error that starts with `history:` until a copy
-  works.
+  turns (`detail.runs`). Then it removes the oldest runs past the newest
+  50 and commits the brain folder. A failed copy records no event: the app
+  logs it and starts, and each turn of that agent fails with an error that
+  starts with `history:` until a copy works. A failed commit is only
+  logged: the next turn commits again.
+- When the brain commit skips a file of `.hagent/` (for example a file
+  above 16 MiB), the app records the event `brain_file_skipped` with the
+  path and `detail.reason`. `main` keeps the old bytes of that path.
+- Each turn fails with an error that holds `diverged` when the history in
+  the tree holds a run of that turn or of a later turn. The app database
+  and the tree then diverged, for example after a restore of only one of
+  them.
 - `core.toml` holds no `null`: a field with the value `null` is not in the
   file. `result.schema` and `on_failure.value` hold JSON text.
 - The **environment files** are `env/pyproject.toml` and `env/uv.lock`.

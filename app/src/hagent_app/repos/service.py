@@ -81,6 +81,9 @@ GIT_DIR = "git"
 # is refused, and the app writes the approved content back.
 READ_LIMIT = 4 * 1024 * 1024
 RESTORED = "protected_file_restored"
+# The repository event of a brain file that the brain commit skipped
+# (TASK-66.18). ``main`` keeps the old bytes of that path.
+BRAIN_SKIPPED = "brain_file_skipped"
 # The record of the content that the sync last wrote for each protected
 # file: path to SHA-256, JSON. It is in the git directory (app-owned).
 WRITTEN_FILE = "hagent-written.json"
@@ -230,7 +233,9 @@ class RepoService:
         (design-code-first 5.3, TASK-66.18). Return the new commit SHA, or
         ``None`` when ``main`` already holds the brain files. Raise
         ``brain.BrainError`` when the folder is not a folder of the app or
-        holds too many files: the app then commits nothing.
+        holds too many files or bytes: the app then commits nothing. Each
+        brain file that the read skips gets the repository event
+        ``brain_file_skipped``, and keeps the bytes of ``main``.
 
         The commit holds the brain paths only: the bytes that the app reads
         from the tree with the rules of design-code-first 5.4, and the
@@ -246,7 +251,8 @@ class RepoService:
         async with self._lock(agent_id):
             if await git.head() is None:
                 return None
-            found = await asyncio.to_thread(brain.files, paths.tree)
+            read = await asyncio.to_thread(brain.files, paths.tree)
+            found = read.found
             out = await git.run(
                 "ls-tree",
                 "-r",
@@ -268,7 +274,28 @@ class RepoService:
                     lambda: [p for p in gone if brain.missing(paths.tree, p)]
                 )
             )
-            return await git.commit_files(APP, message, found, removed=removed)
+            sha = await git.commit_files(APP, message, found, removed=removed)
+        if read.skipped:
+            await self._record_skipped(agent_id, read.skipped)
+        return sha
+
+    async def _record_skipped(
+        self, agent_id: str, skipped: list[tuple[str, str]]
+    ) -> None:
+        now = _now()
+        rows = [
+            (agent_id, BRAIN_SKIPPED, path, json.dumps({"reason": reason}), now)
+            for path, reason in skipped
+        ]
+
+        def insert(conn: Any) -> None:
+            conn.executemany(
+                "INSERT INTO code_repo_events (agent_id, kind, path, detail, "
+                "created_at) VALUES (?, ?, ?, ?, ?)",
+                rows,
+            )
+
+        await self._db.run(insert)
 
     async def sync(self, agent_id: str) -> SyncReport | None:
         """Make the repository if needed, then sync the protected files.

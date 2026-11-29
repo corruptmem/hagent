@@ -120,6 +120,11 @@ async def copy_runs(
     record, so a run that a failure cut is not in the history. A run that
     ``target`` already lists stays. A run folder with no record is removed
     first, so a second try writes no event twice.
+
+    It does not copy the tool effect ledger (``tool_effects``). A completed
+    run does not need it. A legacy run that a crash stopped cannot replay
+    its tool effects after the migration: its next turn continues from the
+    newest complete snapshot instead.
     """
     count = 0
     runs = await legacy.list_runs(conversation_id=conversation_id(agent_id))

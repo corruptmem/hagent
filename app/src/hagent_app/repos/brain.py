@@ -44,6 +44,7 @@ import secrets
 import shutil
 import stat
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -66,6 +67,8 @@ MAX_TREE_RUNS = 50
 MAX_FILE_BYTES = 16 * 1024 * 1024
 # The most files of the brain folder that the commit reads.
 MAX_FILES = 2_000
+# The most bytes of all brain files that the commit reads.
+MAX_TOTAL_BYTES = 256 * 1024 * 1024
 # The prefix of an entry that ``ensure`` moved aside.
 MOVED_PREFIX = ".hagent-moved-"
 
@@ -139,18 +142,30 @@ def history_root(tree: Path) -> Path:
     return tree / HISTORY_DIR
 
 
-def files(tree: Path) -> dict[str, bytes]:
+@dataclass(frozen=True, slots=True)
+class BrainFiles:
+    """The result of ``files``: the brain files that the app read, and the
+    brain files that it skipped, with the reason."""
+
+    found: dict[str, bytes] = field(default_factory=dict)
+    skipped: list[tuple[str, str]] = field(default_factory=list)
+
+
+def files(tree: Path) -> BrainFiles:
     """The brain files of ``tree``: tree path to bytes. It reads with the
     rules of design-code-first 5.4 and skips each refused entry. It runs in
     a thread. Raise ``BrainError`` when the folder is not a folder of the
-    app or holds more than ``MAX_FILES`` files: the caller then commits
-    nothing, so no file leaves ``main`` that the app did not read."""
-    found: dict[str, bytes] = {}
+    app, holds more than ``MAX_FILES`` files, or holds more than
+    ``MAX_TOTAL_BYTES`` bytes: the caller then commits nothing, so no file
+    leaves ``main`` that the app did not read."""
+    result = BrainFiles()
+    found = result.found
+    total = 0
     root = tree / BRAIN_DIR
     try:
         info = os.lstat(root)
     except FileNotFoundError:
-        return found
+        return result
     if not _good_folder(info):
         msg = f"{root} is not a brain folder of the app"
         raise BrainError(msg)
@@ -164,9 +179,17 @@ def files(tree: Path) -> dict[str, bytes]:
             data = read_file(tree, path, MAX_FILE_BYTES, any_mode=True)
             if isinstance(data, Refusal):
                 _LOG.warning("skipped the brain file %s: %s", path, data.reason)
+                result.skipped.append((path, data.reason))
                 continue
+            total += len(data)
+            if total > MAX_TOTAL_BYTES:
+                msg = (
+                    f"the brain folder of {tree} holds more than "
+                    f"{MAX_TOTAL_BYTES} bytes"
+                )
+                raise BrainError(msg)
             found[path] = data
-    return found
+    return result
 
 
 def missing(tree: Path, path: str) -> bool:
@@ -263,8 +286,10 @@ __all__ = [
     "BRAIN_TOPS",
     "CHAT_FILE",
     "HISTORY_DIR",
+    "MAX_TOTAL_BYTES",
     "MAX_TREE_RUNS",
     "BrainError",
+    "BrainFiles",
     "append_chat",
     "ensure",
     "files",

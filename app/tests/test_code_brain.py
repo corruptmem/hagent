@@ -16,9 +16,11 @@ The tests prove the acceptance criteria:
 
 from __future__ import annotations
 
+import logging
 import os
 import sqlite3
 import stat
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -41,6 +43,7 @@ from hagent_app.code.test_runs import copy_tree_for_test
 from hagent_app.code.worker import Worker
 from hagent_app.repos import agent_git, brain
 from hagent_app.repos.git import BRANCH_REF
+from hagent_app.repos.service import BRAIN_SKIPPED
 from hagent_app.sandbox import service as sandbox_service
 from hagent_app.sandbox.launcher import Runtime
 from pydantic_ai.exceptions import ModelAPIError
@@ -635,3 +638,194 @@ def test_as_root_a_brain_folder_of_the_agent_counts_toward_the_quota(
     else:
         assert count == 2
         assert used > 50_000
+
+
+# ------------------------------------------------------------ review 2
+
+
+async def _fill_many(store: Any, agent_id: str, count: int) -> None:
+    for turn in range(1, count + 1):
+        rid = run_id(agent_id, turn)
+        await store.register_run(
+            RunRecord(
+                run_id=rid,
+                conversation_id=conversation_id(agent_id),
+                agent_name="code",
+                started_at=datetime(2026, 1, 1, tzinfo=UTC) + timedelta(minutes=turn),
+                metadata={"hagent_turn_id": str(turn), "hagent_event_cursor": "0"},
+            )
+        )
+        await store.save_snapshot(
+            ContinuableSnapshot(
+                run_id=rid,
+                step_index=1,
+                conversation_id=conversation_id(agent_id),
+                messages=[
+                    ModelRequest(parts=[UserPromptPart(f"OLD_{turn}")]),
+                    ModelResponse(parts=[TextPart("ok")]),
+                ],
+            )
+        )
+
+
+def _migrating(rig: Rig, legacy: Any) -> Any:
+    async def migrate_one(agent_id: str, store: Any, root: Path) -> None:
+        await migrate(rig.h.db, agent_id, legacy=legacy, target=store, root=root)
+
+    return migrate_one
+
+
+async def test_a_large_legacy_history_prunes_before_the_commit(
+    rig: Rig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S1: a legacy conversation with more than ``MAX_FILES / 4`` runs
+    migrates. The runner prunes to ``MAX_TREE_RUNS`` before the commit, so
+    the commit stays below the file bound and the turn runs."""
+    monkeypatch.setattr(brain, "MAX_FILES", 40)
+    monkeypatch.setattr(brain, "MAX_TREE_RUNS", 5)
+    runs = brain.MAX_FILES // 4 + 5
+    agent = await rig.agent()
+    legacy = legacy_store(tmp_path / "legacy.db")
+    await _fill_many(legacy, agent.id, runs)
+    rig.runner.parts.migrate = _migrating(rig, legacy)
+    await rig.runner.prepare(agent.id)
+    root = rig.tree(agent) / HISTORY
+    assert len(list(root.iterdir())) == brain.MAX_TREE_RUNS
+    paths = await _main_paths(rig, agent.id)
+    assert f"{HISTORY}/{run_id(agent.id, runs)}/run.json" in paths
+    assert not any(run_id(agent.id, 1) + "/" in p for p in paths)
+    outcome = await rig.runner(agent, _chat("NEW_MESSAGE"), runs + 1)
+    assert outcome.ok, outcome.error
+    assert f"OLD_{runs}" in _texts(rig)
+
+
+async def test_a_failed_migration_commit_does_not_hold_the_turns(
+    rig: Rig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S1: a commit failure after the copy is logged. ``prepare`` returns,
+    and the turn runs and commits."""
+    agent = await rig.agent()
+    legacy = legacy_store(tmp_path / "legacy.db")
+    await _fill_legacy(legacy, agent.id, "d" * 32)
+    rig.runner.parts.migrate = _migrating(rig, legacy)
+    real = rig.repos.commit_brain
+    calls: list[str] = []
+
+    async def broken(agent_id: str, message: str) -> str | None:
+        calls.append(message)
+        if len(calls) == 1:
+            msg = "too many files"
+            raise brain.BrainError(msg)
+        return await real(agent_id, message)
+
+    monkeypatch.setattr(rig.repos, "commit_brain", broken)
+    await rig.runner.prepare(agent.id)
+    assert calls == ["Move the conversation history"]
+    outcome = await rig.runner(agent, _chat("NEW_MESSAGE"), 2)
+    assert outcome.ok, outcome.error
+    assert "OLD_MESSAGE" in _texts(rig)
+    paths = await _main_paths(rig, agent.id)
+    assert f"{HISTORY}/{run_id(agent.id, 1)}/run.json" in paths
+
+
+async def test_the_transcript_writes_each_invocation_once(rig: Rig) -> None:
+    """S2: a message that runs again (after an app stop) keeps its first
+    transcript line. An ok turn with an empty reply still writes a line. A
+    failed turn writes none."""
+    agent = await rig.agent()
+    first = _chat("QUESTION")
+    first.chat[0]["invocation_id"] = "inv-1"
+    assert (await rig.runner(agent, first, 1)).ok
+    again = _chat("QUESTION")
+    again.chat[0]["invocation_id"] = "inv-1"
+    rig.script.reply = lambda _m, _i: _text("second reply")
+    assert (await rig.runner(agent, again, 2)).ok
+    empty = _chat("SILENT")
+    empty.chat[0]["invocation_id"] = "inv-2"
+    # The model never gives an empty text (the harness retries it), so the
+    # end of the turn gets the empty reply of an ok turn directly.
+    await rig.runner._save_brain(agent.id, rig.repos, empty, 3, "")
+
+    def fail(_m: Any, _i: Any) -> Any:
+        raise ModelAPIError("test-model", "provider down")
+
+    failed = _chat("LOST")
+    failed.chat[0]["invocation_id"] = "inv-3"
+    rig.script.reply = fail
+    assert not (await rig.runner(agent, failed, 4)).ok
+    entries = brain.read_chat(rig.tree(agent))
+    assert [(e["invocation_id"], e["reply"]) for e in entries] == [
+        ("inv-1", "done"),
+        ("inv-2", ""),
+    ]
+
+
+async def test_the_brain_commit_has_a_total_byte_bound(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S3: a brain folder above ``MAX_TOTAL_BYTES`` makes no commit."""
+    agent = await rig.agent()
+    await rig.turn(agent)
+    head = await _git(rig, agent.id, "rev-parse", BRANCH_REF)
+    monkeypatch.setattr(brain, "MAX_TOTAL_BYTES", 100)
+    (rig.tree(agent) / brain.CHAT_FILE).write_text("x" * 101)
+    with pytest.raises(brain.BrainError):
+        await rig.repos.commit_brain(agent.id, "test")
+    assert await _git(rig, agent.id, "rev-parse", BRANCH_REF) == head
+
+
+async def test_a_skipped_brain_file_gets_a_repository_event(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S3: the operator sees each brain file that the commit skipped."""
+    agent = await rig.agent()
+    await rig.turn(agent)
+    monkeypatch.setattr(brain, "MAX_FILE_BYTES", 10)
+    (rig.tree(agent) / brain.CHAT_FILE).write_text("x" * 100)
+    await rig.repos.commit_brain(agent.id, "test")
+    events = [e for e in await rig.repos.events(agent.id) if e["kind"] == BRAIN_SKIPPED]
+    assert brain.CHAT_FILE in [e["path"] for e in events]
+
+
+async def test_a_lost_snapshot_logs_a_warning(
+    rig: Rig, caplog: pytest.LogCaptureFixture
+) -> None:
+    """N1: a turn that continues from an older run logs it."""
+    agent = await rig.agent()
+    assert (await rig.runner(agent, _chat("FIRST"), 1)).ok
+    assert (await rig.runner(agent, _chat("SECOND"), 2)).ok
+    run = rig.tree(agent) / HISTORY / run_id(agent.id, 2)
+    for snapshot in (run / "snapshots").glob("*.json"):
+        snapshot.unlink()
+    with caplog.at_level(logging.WARNING):
+        history = await rig.runner.history(agent.id)
+    assert "FIRST" in " ".join(str(m) for m in history.messages)
+    assert "no continuable snapshot" in caplog.text
+
+
+async def test_an_upper_case_brain_path_is_not_a_dirty_file(rig: Rig) -> None:
+    """N2: the dirty check ignores case, as the agent commit does."""
+    agent = await rig.agent()
+    await rig.turn(agent)
+    rig.write(agent, ".HAGENT/x.txt", "x\n")
+    rig.write(agent, ".Hagent/sub/y.txt", "y\n")
+    rig.write(agent, ".hagentx", "kept\n")
+    paths = {p for _s, p in await rig.repos.git(agent.id).changes()}
+    assert paths == {".hagentx"}
+
+
+@pytest.mark.parametrize("newest", [0, 1])
+async def test_a_tree_turn_at_or_above_the_next_turn_fails(
+    rig: Rig, newest: int
+) -> None:
+    """N4: when the tree holds a run of the next turn or of a later turn,
+    the turn fails before the model runs, with a clear error."""
+    agent = await rig.agent()
+    assert (await rig.runner(agent, _chat("FIRST"), 5)).ok
+    requests = len(rig.script.requests)
+    outcome = await rig.runner(agent, _chat("SECOND"), 5 - newest)
+    assert not outcome.ok
+    assert outcome.error is not None
+    assert "diverged" in outcome.error
+    assert len(rig.script.requests) == requests
+    assert (await rig.runner(agent, _chat("THIRD"), 6)).ok

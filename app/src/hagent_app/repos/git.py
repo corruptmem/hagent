@@ -180,7 +180,10 @@ CODE_PATHS = ("src", "agent.toml", "env")
 APP = Identity("app", "app@hagent.invalid")
 # The pathspec of the whole tree without the brain folder (``repos/brain.py``):
 # the app writes and commits it, so it is never a dirty file of the agent.
-NOT_BRAIN = ("--", ":(top)", f":(top,exclude){BRAIN_DIR}")
+# The exclude ignores case, as ``brain.is_brain_path`` and the agent commit
+# (``agent_git.is_protected``) do. So a path such as ``.HAGENT/x`` that the
+# agent commit skips is not a dirty file either.
+NOT_BRAIN = ("--", ":(top)", f":(top,exclude,icase){BRAIN_DIR}")
 # The author of each commit of a protected file (design-code-first 7.2).
 OPERATOR = Identity("operator", "operator@hagent.invalid")
 

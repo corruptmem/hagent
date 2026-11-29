@@ -290,15 +290,19 @@ file during the commit cannot change what the commit holds.
   `hash-object --no-filters`. Each brain path of `main` that the tree no
   longer has (an old run, section 11.3) leaves the commit and the index.
   A file that the read refuses (for example above 16 MiB) keeps the bytes
-  of `main`. A brain folder that is not a folder of the app, or that holds
-  more than 2,000 files, makes no commit.
+  of `main`, and the app records the repository event
+  `brain_file_skipped` with the path and the reason. A brain folder that
+  is not a folder of the app, or that holds more than 2,000 files or more
+  than 256 MiB in all, makes no commit.
   The commit holds no other path. So the dirty files of the agent stay
   dirty, and their index entries do not change. Each commit then holds
-  the code and the brain of the same moment. The commit runs on the ok
+  the brain at the end of the turn and the code that the agent committed
+  to `main` before it. The dirty code of the agent is not in the commit. The commit runs on the ok
   path and on the error path of a turn, before the reload point. A failed
   commit is logged, and the next turn commits the folder. `git status`
   of the app (the dirty state, the commit reminders and the state part of
-  the prompt) leaves out the brain folder.
+  the prompt) leaves out the brain folder. That check ignores case, as the
+  agent commit does. So `.HAGENT/x` is not a dirty file either.
 - **Written content** (TASK-66.2 review N2). Before the sync writes a
   protected file, it records the SHA-256 of the bytes in
   `hagent-written.json` in the git directory. A tree file with that content
@@ -1342,8 +1346,15 @@ holds the runner. The app binds it to the wake service at start.
   store, so each snapshot is one JSON file that the agent can read and
   grep.
 - A turn reads and writes its history only in the tree. A restart
-  continues from the newest complete snapshot in the tree. The app
-  database holds no step store table.
+  continues from the newest complete snapshot in the tree. The app no
+  longer reads or writes a step store table, except for the migration.
+- **Bad files.** A run with no continuable snapshot (a failed turn, or a
+  missing or bad snapshot file) is skipped. The turn then continues from
+  an older run, or from an empty history, and the app logs a warning: the
+  agent loses context, but keeps working, and git keeps the older states.
+  A bad `run.json` is different: the store cannot list the runs, so each
+  turn fails before the model runs until the operator fixes the file
+  (fail closed). Only the app and the operator write that file.
 - **Bound.** `max_snapshots_per_run=1` keeps one snapshot for each turn.
   After each turn the app removes the oldest run folders past the newest
   50 (`MAX_TREE_RUNS`). The run that the next turn continues from always
@@ -1355,19 +1366,34 @@ holds the runner. The app binds it to the wake service at start.
 - **Preparation.** Before the first turn of an agent, and at each app
   start with `code_agents` on, the runner prepares the history
   (`ConversationRunner.prepare`): it makes or checks the brain folder,
-  opens the store and migrates the legacy history once. A failure fails
-  the turn before the model runs (the error starts with `history:`). So
-  no turn starts a new conversation over a history that did not migrate.
-  At start, the app logs each failure and starts.
+  opens the store and migrates the legacy history once. Then it removes
+  the oldest run folders past the newest 50 and commits the brain folder.
+  A failure of the migration fails the turn before the model runs (the
+  error starts with `history:`). So no turn starts a new conversation over
+  a history that did not migrate. A failure of the commit is only logged:
+  the tree holds the data, and the end of each turn commits again. At
+  start, the app logs each failure and starts.
+- **Turn check.** The turn IDs come from the app database, and the run
+  ID holds the turn ID. Before each turn, the runner checks that the tree
+  holds no run of that turn or of a later turn. Such a run means that the
+  database and the tree diverged, for example after a restore of only one
+  of them. The new turn would then write into an old run folder. So the
+  turn fails with an error that says `diverged`. The operator restores
+  the two together, or moves the newer runs out of `.hagent/history/`.
 - **Migration.** An earlier version kept the history in the harness
   `SqliteStepStore` on the app database file (the **legacy store**). The
   migration copies each run of the conversation `code:<agent ID>`: the
   step events, the newest complete snapshot and then the run record. The
   store lists a run only with its record, so a run that a failure cut is
   not in the history, and the next try copies it again. A run that the
-  tree already has stays. After the copy, the app records the repository
-  event `history_migrated` with the count of runs, and commits the brain
-  folder. The event is the durable marker: an agent with it never
+  tree already has stays. The migration does not copy the tool effect
+  ledger: a completed run does not need it, and a legacy run that a crash
+  stopped continues from its newest complete snapshot. After the copy, the
+  app records the repository event `history_migrated` with the count of
+  runs. Then the prune and the commit of the preparation run. So a legacy
+  conversation of more runs than the file bound still commits. The runs
+  that the prune removes never reach git: only the legacy rows keep
+  them. The event is the durable marker: an agent with it never
   migrates again, also after the operator removed runs from the tree. A
   failure records no event. The app opens the legacy store only when the
   database has its tables, so a new installation gets none. The legacy
@@ -1612,7 +1638,16 @@ chat: compaction can drop a message, and the tree keeps one snapshot for
 each turn. So at the end of each ok turn with chat messages, the app
 appends one JSON line for each message to `.hagent/chat.jsonl`:
 `turn_id`, `invocation_id`, `at` (the time of the message), `message`,
-`reply` and `replied_at`. The brain commit of the turn holds it.
+`reply` and `replied_at`. An ok turn with an empty final text writes
+`reply: ""`. A failed turn writes no line, because the message runs again.
+The brain commit of the turn holds the file.
+
+The transcript holds one line for each invocation, with the first reply.
+The app appends the line before the waker records the turn as ok. So an
+app stop between the two runs the message again ("nowhere" above), and the
+second turn gives a new reply. The app then skips the line, because the
+transcript already holds that `invocation_id`. The check reads the whole
+transcript, so above 16 MiB it finds no ID and stops working.
 `code_turns.reply` stays in the app database for the restart rule above.
 
 A test invocation of a code agent runs on a one-off worker as a dry run,

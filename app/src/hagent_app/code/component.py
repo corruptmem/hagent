@@ -448,10 +448,8 @@ class CodeComponent:
                 # them when it opens.
                 found = str(path) != ":memory:" and await ctx.db.run(has_legacy_tables)
                 legacy.append(legacy_store(path) if found else None)
+            # The runner prunes and commits after the copy (``prepare``).
             await migrate(ctx.db, agent_id, legacy=legacy[0], target=store, root=root)
-            repos = self._repos.service if self._repos is not None else None
-            if repos is not None:
-                await repos.commit_brain(agent_id, "Move the conversation history")
 
         return ConversationRunner(
             ConversationParts(
