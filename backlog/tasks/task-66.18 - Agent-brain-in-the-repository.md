@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-29 13:27'
-updated_date: '2026-11-29 19:32'
+updated_date: '2026-11-29 20:07'
 labels:
   - code-first
 dependencies:
@@ -43,3 +43,22 @@ Operator decision 2026-11-29: the repository of a code agent is a full copy of i
 7. Memory: knowledge/ (agent-owned, agent commits). Explain in the design.
 8. Tests for each AC; docs (design-code-first 5, 7, 11.3, 11.5, 18, 19), api.md, CHANGELOG.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Implementation (commits fd5faa4, 1be451a, 3a33eb6):
+
+- Brain folder: .hagent/ at the top of the tree (repos/brain.py). It holds history/ (harness FileStepStore) and chat.jsonl (chat transcript). The app makes both folders as root, mode 0755. Before each turn and each worker start, the app checks the folder. An entry of the agent at that path moves aside to .hagent-moved-<hex>.
+- History: one FileStepStore for each agent (code/history.py). Settings: max_snapshots_per_run=1, media_store=None. ConversationSearch reads the same store. The tree keeps the newest 50 runs (MAX_TREE_RUNS) and always the run that the next turn continues from. git keeps the older runs.
+- Brain commit: RepoService.commit_brain makes a plumbing commit (commit_files) with the author app at the end of each turn, before the reload point. It commits .hagent/ only. A path leaves main only when the tree no longer has it. A bad folder or more than 2000 files makes no commit. commit_files now also removes the removed paths from the index. git status of the app (dirty state, commit reminders, turn state) leaves out .hagent/.
+- Protection: a separate set, not PROTECTED_PATHS (no approved content, no sync). The harness read-only patterns, the executor authorize, the RepoFiles backend, git.restore and the agent commit snapshot refuse or keep .hagent. The resident worker binds tree/.hagent read-only over /repo/.hagent (WorkerConfig.app_folders). Test and one-off copies leave .hagent out.
+- Quota: the tree quota (room_error) and the worker quota guard skip a .hagent folder of root (sandbox usage skip=). The plan did not state this. Without it, the history used up the quota of the agent.
+- Migration: ConversationRunner.prepare runs at each app start (failures logged; the start goes on) and before the first turn of each agent. A failed migration fails the turn with an error that starts with history:. The durable marker is the repository event history_migrated with detail.runs. The app opens the legacy SqliteStepStore only when its tables exist. The legacy rows stay in the database.
+- Memory: knowledge/ (agent-owned; the agent commits it). The harness Memory capability is not used. The reasons are in design-code-first 11.3. The preamble names knowledge/ as memory and names .hagent/.
+- Transcript: mirrored, not moved. code_turns.reply stays for the TASK-68 restart rule.
+- Search for other readers of the old store: none. Agent reset changes the definition only. No delete path cleared the old conversation. The give_to chowns act on sandbox scratch folders only, not on the code tree.
+- Tests: app/tests/test_code_brain.py (30 tests, one or more for each AC). Three test rigs now use the tree store.
+- Follow-up: git growth. Each brain commit adds one loose snapshot object, and gc.auto is off. A repack task is needed (design-code-first 23).
+- mise run check passes.
+<!-- SECTION:NOTES:END -->
