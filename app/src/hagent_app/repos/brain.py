@@ -1,0 +1,257 @@
+"""The brain folder of a code agent (design-code-first 5.2 and 11.3, TASK-66.18).
+
+The repository of a code agent is a full copy of its brain. The app keeps
+the parts that only the app writes in one folder at the top of the tree,
+``.hagent/``:
+
+- ``.hagent/history/``: the conversation history. The harness
+  ``FileStepStore`` writes it: one folder for each turn (run), with the run
+  record, the step events, the tool effects and the newest complete
+  snapshot.
+- ``.hagent/chat.jsonl``: the chat transcript. One JSON line for each chat
+  message that a turn answered, with the reply.
+
+Terms:
+
+- **Brain path**: a tree path whose first part is ``.hagent``
+  (``is_brain_path``). Only the app writes brain paths. The agent reads and
+  searches them with its tree tools.
+
+Rules:
+
+- The app makes the folder and its subfolders as root with mode 0755. The
+  outer UID of the agent then cannot make entries in them. The worker binds
+  the folder read-only over ``/repo/.hagent``, so code in the sandbox cannot
+  rename it away (design-code-first 7.2 point 1).
+- ``ensure`` checks the folder before each turn and before each worker
+  start. An entry that is not a real folder of the app (a symlink, a file,
+  or a folder of the agent) moves aside to a new name. The app never
+  writes through it.
+- Reads go through ``repos/tree.read_file`` (design-code-first 5.4).
+
+Operational records (the audit log, shadow writes, invocations, the cost
+meter, error fingerprints, fix attempts and blocks) stay in the app
+database. Nothing in this module writes them to the tree.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import logging
+import os
+import secrets
+import shutil
+import stat
+from collections.abc import Iterable, Mapping
+from pathlib import Path
+from typing import Any
+
+from hagent_app.repos.tree import Refusal, TreeError, read_file
+
+_LOG = logging.getLogger(__name__)
+
+BRAIN_DIR = ".hagent"
+HISTORY_DIR = f"{BRAIN_DIR}/history"
+CHAT_FILE = f"{BRAIN_DIR}/chat.jsonl"
+# The first parts of the brain paths, in lower case. The compare ignores
+# case, as the protected parts do.
+BRAIN_TOPS: frozenset[str] = frozenset({BRAIN_DIR})
+# The mode of the brain folders: the app writes, every user reads.
+FOLDER_MODE = 0o755
+# The most runs (turns) that the history in the tree keeps. git keeps the
+# older ones.
+MAX_TREE_RUNS = 50
+# The largest brain file that the commit reads.
+MAX_FILE_BYTES = 16 * 1024 * 1024
+# The most files of the brain folder that the commit reads.
+MAX_FILES = 2_000
+# The prefix of an entry that ``ensure`` moved aside.
+MOVED_PREFIX = ".hagent-moved-"
+
+
+class BrainError(RuntimeError):
+    """The brain folder of an agent is not usable."""
+
+
+def is_brain_path(path: str) -> bool:
+    """True for a tree path whose first part is the brain folder."""
+    text = path.strip().removeprefix("/repo/").lstrip("/")
+    return text.split("/", 1)[0].lower() in BRAIN_TOPS
+
+
+def is_brain_parts(parts: Iterable[str]) -> bool:
+    """True if the tree path ``parts`` starts with the brain folder."""
+    for part in parts:
+        return part.lower() in BRAIN_TOPS
+    return False
+
+
+def _as_root() -> bool:
+    return hasattr(os, "geteuid") and os.geteuid() == 0
+
+
+def _good_folder(info: os.stat_result) -> bool:
+    if not stat.S_ISDIR(info.st_mode):
+        return False
+    return not _as_root() or info.st_uid == 0
+
+
+def _ensure_folder(parent: Path, name: str) -> Path:
+    """The folder ``name`` in ``parent``, as a real folder of the app."""
+    path = parent / name
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        info = None
+    if info is not None and not _good_folder(info):
+        # rename never follows a symlink, so this is safe in a folder of the
+        # agent.
+        moved = parent / f"{MOVED_PREFIX}{secrets.token_hex(4)}"
+        path.rename(moved)
+        _LOG.warning("moved the entry %s that is not a brain folder to %s", path, moved)
+        info = None
+    if info is None:
+        with contextlib.suppress(FileExistsError):
+            path.mkdir(mode=FOLDER_MODE)
+        info = os.lstat(path)
+        if not _good_folder(info):
+            msg = f"cannot make the brain folder {path}"
+            raise BrainError(msg)
+    if stat.S_IMODE(info.st_mode) != FOLDER_MODE:
+        os.chmod(path, FOLDER_MODE)  # noqa: PTH101 - lstat checked it is a folder
+    return path
+
+
+def ensure(tree: Path) -> Path:
+    """Make or check the brain folder and the history folder of ``tree``.
+    Return the history folder. Raise ``BrainError``."""
+    try:
+        brain = _ensure_folder(tree, BRAIN_DIR)
+        return _ensure_folder(brain, HISTORY_DIR.rsplit("/", 1)[1])
+    except OSError as err:
+        msg = f"cannot prepare the brain folder: {err.strerror or err}"
+        raise BrainError(msg) from err
+
+
+def history_root(tree: Path) -> Path:
+    """The folder of the history in ``tree`` (not checked)."""
+    return tree / HISTORY_DIR
+
+
+def files(tree: Path) -> dict[str, bytes]:
+    """The brain files of ``tree``: tree path to bytes. It reads with the
+    rules of design-code-first 5.4 and skips each refused entry. It runs in
+    a thread."""
+    found: dict[str, bytes] = {}
+    root = tree / BRAIN_DIR
+    try:
+        info = os.lstat(root)
+    except FileNotFoundError:
+        return found
+    if not _good_folder(info):
+        return found
+    for folder, names, entries in os.walk(root, followlinks=False):
+        names.sort()
+        for name in sorted(entries):
+            path = Path(folder, name).relative_to(tree).as_posix()
+            if len(found) >= MAX_FILES:
+                _LOG.warning("the brain folder of %s holds too many files", tree)
+                return found
+            data = read_file(tree, path, MAX_FILE_BYTES, any_mode=True)
+            if isinstance(data, Refusal):
+                _LOG.warning("skipped the brain file %s: %s", path, data.reason)
+                continue
+            found[path] = data
+    return found
+
+
+def prune_runs(history: Path, keep: int = MAX_TREE_RUNS) -> list[str]:
+    """Remove the oldest run folders of ``history`` past the newest ``keep``.
+    The age is the start time in ``run.json``. Return the removed names.
+    git keeps the removed runs. It runs in a thread."""
+    runs: list[tuple[str, str]] = []
+    try:
+        entries = list(os.scandir(history))
+    except FileNotFoundError:
+        return []
+    for entry in entries:
+        if not entry.is_dir(follow_symlinks=False):
+            continue
+        record = Path(entry.path, "run.json")
+        try:
+            data = json.loads(record.read_text(encoding="utf-8"))
+            started = str(data.get("started_at", ""))
+        except OSError, ValueError, AttributeError:
+            continue
+        runs.append((started, entry.name))
+    runs.sort()
+    removed = [name for _, name in runs[: max(0, len(runs) - keep)]]
+    for name in removed:
+        shutil.rmtree(history / name)
+    return removed
+
+
+def append_chat(tree: Path, entries: Iterable[Mapping[str, Any]]) -> int:
+    """Append ``entries`` to the chat transcript of ``tree``. Return the count
+    of the new lines. It runs in a thread. Raise ``TreeError``."""
+    lines = [json.dumps(dict(e), ensure_ascii=False, sort_keys=True) for e in entries]
+    if not lines:
+        return 0
+    path = tree / CHAT_FILE
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        info = None
+    if info is not None and not stat.S_ISREG(info.st_mode):
+        msg = f"{CHAT_FILE} is not a regular file"
+        raise TreeError(msg)
+    text = "\n".join(lines) + "\n"
+    # The folder belongs to the app (``ensure``), so a plain append is safe.
+    fd = os.open(
+        path,
+        os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
+        0o644,
+    )
+    try:
+        view = memoryview(text.encode("utf-8"))
+        while view:
+            view = view[os.write(fd, view) :]
+    finally:
+        os.close(fd)
+    return len(lines)
+
+
+def read_chat(tree: Path) -> list[dict[str, Any]]:
+    """The entries of the chat transcript of ``tree``, oldest first. A line
+    that is not a JSON object is skipped."""
+    data = read_file(tree, CHAT_FILE, MAX_FILE_BYTES, any_mode=True)
+    if isinstance(data, Refusal):
+        return []
+    found: list[dict[str, Any]] = []
+    for line in data.decode("utf-8", "replace").splitlines():
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(item, dict):
+            found.append(item)
+    return found
+
+
+__all__ = [
+    "BRAIN_DIR",
+    "BRAIN_TOPS",
+    "CHAT_FILE",
+    "HISTORY_DIR",
+    "MAX_TREE_RUNS",
+    "BrainError",
+    "append_chat",
+    "ensure",
+    "files",
+    "history_root",
+    "is_brain_parts",
+    "is_brain_path",
+    "prune_runs",
+    "read_chat",
+]

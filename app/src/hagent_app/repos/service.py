@@ -56,7 +56,8 @@ from typing import TYPE_CHECKING, Any
 from hagent_app.agents.service import AgentReader
 from hagent_app.envs.files import EnvFiles
 from hagent_app.envs.store import EnvStore
-from hagent_app.repos.git import APP, OPERATOR, Git, GitError
+from hagent_app.repos import brain
+from hagent_app.repos.git import APP, BRANCH_REF, OPERATOR, Git, GitError
 from hagent_app.repos.render import (
     GIT_EXCLUDES,
     LOCK,
@@ -217,6 +218,48 @@ class RepoService:
         if lock is None:
             lock = self._locks[agent_id] = asyncio.Lock()
         return lock
+
+    async def ensure_brain(self, agent_id: str) -> Path:
+        """Make or check the brain folder of the tree of ``agent_id``
+        (``repos/brain.py``). Return the history folder. Raise
+        ``brain.BrainError``."""
+        return await asyncio.to_thread(brain.ensure, self.paths(agent_id).tree)
+
+    async def commit_brain(self, agent_id: str, message: str) -> str | None:
+        """Commit the brain folder of ``agent_id`` with the author ``app``
+        (design-code-first 5.3, TASK-66.18). Return the new commit SHA, or
+        ``None`` when ``main`` already holds the brain files.
+
+        The commit holds the brain paths only: the bytes that the app reads
+        from the tree with the rules of design-code-first 5.4, and the
+        removal of each brain path of ``main`` that the tree no longer has.
+        Each other path keeps the content of ``main``, so the dirty files of
+        the agent stay dirty, and its index entries do not change. Raise
+        ``GitError``.
+        """
+        paths = self.paths(agent_id)
+        if not paths.git_dir.exists():
+            return None
+        git = self._git(paths)
+        async with self._lock(agent_id):
+            if await git.head() is None:
+                return None
+            found = await asyncio.to_thread(brain.files, paths.tree)
+            out = await git.run(
+                "ls-tree",
+                "-r",
+                "-z",
+                "--name-only",
+                "--full-tree",
+                BRANCH_REF,
+                "--",
+                f":(literal){brain.BRAIN_DIR}",
+            )
+            tracked = {
+                n.decode("utf-8", "surrogateescape") for n in out.split(b"\0") if n
+            }
+            removed = sorted(tracked - set(found))
+            return await git.commit_files(APP, message, found, removed=removed)
 
     async def sync(self, agent_id: str) -> SyncReport | None:
         """Make the repository if needed, then sync the protected files.

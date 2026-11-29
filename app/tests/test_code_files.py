@@ -42,15 +42,20 @@ from hagent_app.code.conversation import (
     ConversationTools,
     FileToolParts,
     run_id,
-    step_store,
 )
+from hagent_app.code.history import history_store
 from hagent_app.code.repo_tools import (
     MAX_OUTPUT_CHARS,
     MAX_READ_CHARS,
     READ_ONLY_PATTERNS,
     Gate,
 )
-from hagent_app.code.repo_workspace import RepoCommands, RepoFiles, RepoWorkspace
+from hagent_app.code.repo_workspace import (
+    RepoCommands,
+    RepoFiles,
+    RepoWorkspace,
+    tree_usage,
+)
 from hagent_app.code.test_runs import (
     TestRunError,
     TestRunner,
@@ -223,12 +228,11 @@ async def rig(tmp_path: Path) -> AsyncIterator[Rig]:
         script = Script()
         runtime = FakeRuntime()
         tests = FakeTests()
-        db_path = tmp_path / "hagent.db"
         runner = ConversationRunner(
             ConversationParts(
                 db=h.db,
                 model_for=script.model_for,
-                store=lambda: step_store(db_path),
+                store=lambda _agent_id, root: history_store(root),
                 executor=lambda: h.executor,
                 repos=lambda: repos,
                 runtime=lambda: runtime,  # type: ignore[arg-type, return-value]
@@ -331,7 +335,7 @@ async def test_without_file_parts_the_tree_stays_read_only(tmp_path: Path) -> No
             ConversationParts(
                 db=h.db,
                 model_for=script.model_for,
-                store=lambda: step_store(tmp_path / "hagent.db"),
+                store=lambda _agent_id, root: history_store(root),
                 executor=lambda: h.executor,
                 repos=lambda: repos,
             )
@@ -1245,7 +1249,8 @@ async def test_the_backend_refuses_a_deep_path(rig: Rig) -> None:
 
 
 def _usage(rig: Rig, agent: Agent) -> tuple[int, int]:
-    return sandbox_service.usage(rig.tree(agent), 1_000_000)
+    # The quota leaves out the brain folder of the app (TASK-66.18).
+    return tree_usage(rig.tree(agent), 1_000_000)
 
 
 async def test_a_change_past_the_entry_limit_is_refused(rig: Rig) -> None:

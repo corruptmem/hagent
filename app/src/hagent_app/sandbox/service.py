@@ -289,15 +289,32 @@ def snapshot(root: Path, limit: int) -> tuple[dict[str, _Entry], bool]:
     return entries, True
 
 
-def usage(root: Path, limit: int) -> tuple[int, int]:
+def usage(root: Path, limit: int, skip: tuple[str, ...] = ()) -> tuple[int, int]:
     """The quota size of the workspace and the count of entries.
 
     The size counts every entry and the workspace folder itself
     (``disk_size``). The walk stops after ``limit`` + 1 entries.
+
+    ``skip`` names top-level folders of the app that do not count, with
+    each entry below them: the brain folder of a code agent (TASK-66.18).
+    Such a folder counts as usual when it is not a folder of root (as
+    root): only the app can make it.
     """
     size = root_size(root)
     count = 0
-    for *_, info in _walk(root):
+    skipped: list[str] = []
+    as_root = os.geteuid() == 0
+    for path, _, _, info in _walk(root):
+        if skip:
+            if (
+                path in skip
+                and stat.S_ISDIR(info.st_mode)
+                and (not as_root or info.st_uid == 0)
+            ):
+                skipped.append(path + "/")
+                continue
+            if skipped and path.startswith(tuple(skipped)):
+                continue
         count += 1
         size += disk_size(info)
         if count > limit:

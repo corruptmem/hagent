@@ -26,12 +26,20 @@ merged wake reasons. The runner runs one Pydantic AI agent run:
   that the agent code controls (tracebacks, attention texts, results, paths
   and change lines) goes in a data frame (``hagent_data``).
 - **History.** One message history for each agent, across turns. The
-  harness ``StepPersistence`` stores it in a ``StepStore`` (in the app, the
-  harness ``SqliteStepStore`` on the app database file). Each turn is one
-  run with the run ID ``code-<agent ID>-<turn ID>``, in the conversation
-  ``code:<agent ID>``. The next turn continues from the newest complete
-  snapshot of the conversation. ``ConversationSearch`` with the scope
-  ``conversation`` lets the model find older turns of the same agent only.
+  harness ``StepPersistence`` stores it in a ``StepStore`` of the agent (in
+  the app, the harness ``FileStepStore`` on ``.hagent/history/`` in the
+  tree, ``code/history.py``). Each turn is one run with the run ID
+  ``code-<agent ID>-<turn ID>``, in the conversation ``code:<agent ID>``.
+  The next turn continues from the newest complete snapshot of the
+  conversation, so a restart continues from the tree. ``ConversationSearch``
+  with the scope ``conversation`` lets the model find older turns of the
+  same agent only. Before the first turn of an agent, the runner makes the
+  brain folder and migrates the legacy history once (``prepare``).
+- **Brain commit.** At the end of each turn the runner appends the chat
+  messages of the turn and the reply to ``.hagent/chat.jsonl``, removes the
+  oldest runs past ``brain.MAX_TREE_RUNS``, and commits the brain folder
+  with the author ``app`` (``RepoService.commit_brain``). The commit holds
+  no other path, so the dirty files of the agent stay dirty.
   ``TieredCompaction`` keeps the context small: first ``ClearToolResults``,
   then ``SummarizingCompaction`` with the summary model of the definition.
 - **Update entries.** The change lines of each ``agent_toml_applied`` and
@@ -120,8 +128,6 @@ from pydantic_ai_harness.repair_tool_arguments import RepairToolArguments
 from pydantic_ai_harness.repo_context import RepoContext
 from pydantic_ai_harness.skills import Skills
 from pydantic_ai_harness.step_persistence import (
-    InMemoryStepStore,
-    SqliteStepStore,
     StepPersistence,
     StepStore,
     continue_run,
@@ -133,6 +139,7 @@ from pydantic_ai_harness.warn_on_cache_busts import WarnOnCacheBusts
 from hagent_app.agents.service import AgentReader
 from hagent_app.code import wake_store
 from hagent_app.code.declarations import APPLIED, APPLY_FAILED, get_last_valid
+from hagent_app.code.history import conversation_id
 from hagent_app.code.repo_tools import Gate, file_system, remove_tool, shell
 from hagent_app.code.repo_workspace import RepoWorkspace
 from hagent_app.code.tree_workspace import (
@@ -145,6 +152,7 @@ from hagent_app.code.waker import TurnOutcome
 from hagent_app.guardrails.runtime import clear_context, start_invocation
 from hagent_app.providers.errors import BudgetExceededError, ProviderError
 from hagent_app.providers.meter import current_invocation, current_purpose
+from hagent_app.repos import brain
 from hagent_app.tools.base import ToolContext, ToolResult
 from hagent_app.tools.conversation_tools import SERVICES, TURN_TOOLS, TurnServices
 from hagent_app.tools.executor import CODE_TOOL_NAMES
@@ -203,9 +211,6 @@ TOOL_RESULT_CHARS = 8_000
 # at most a tenth of the token limit of a turn (``compaction_target``).
 COMPACTION_TARGET_TOKENS = 60_000
 COMPACTION_SHARE = 10
-# The most snapshots that the step store keeps for one run (one turn). The
-# store always keeps the newest complete one, which the next turn needs.
-MAX_SNAPSHOTS_PER_RUN = 3
 COMPACTION_KEEP_PAIRS = 2
 COMPACTION_MIN_CLEAR_TOKENS = 4_000
 SUMMARY_KEEP_MESSAGES = 20
@@ -246,11 +251,16 @@ reload point.
 mode). Protected.
 - `env/pyproject.toml` and `env/uv.lock`: the Python environment. Protected.
 - `src/`: the code. `tests/`: the tests.
-- `knowledge/`: notes and data that you keep.
+- `knowledge/`: notes and data that you keep. It is your memory across \
+turns: write there what a later turn must know, and commit it.
 - `state/`: the state of the entry function between invocations.
 - `workspace/`: analysis files.
 - `.agents/skills/`: your private skills.
 - `requests/`: change requests to the operator.
+- `.hagent/`: your conversation history (`history/`, one folder for each \
+turn) and the chat transcript (`chat.jsonl`). Only the app writes and \
+commits it. Read and search it; `search_conversation_history` searches it \
+too.
 
 Protected files: you cannot change `core.toml`, `OPERATOR.md` or `env/`. \
 The app writes the approved content back if they change. To ask for a \
@@ -312,23 +322,6 @@ COMMIT_REMINDER = (
     "When the work is done, commit it. Commit the durable files in `state/`, "
     "and add high-churn files to `.gitignore`."
 )
-
-
-def step_store(path: Path | str) -> ConversationStore:
-    """The step store of the conversations: the harness ``SqliteStepStore``
-    on the app database file. The store opens its own short-lived
-    connections, so it never uses the connection of ``Database`` and its
-    worker thread. Its tables (``runs``, ``events``, ``snapshots``,
-    ``snapshot_*``, ``tool_effects`` and ``media``) have no name of an app
-    table. An in-memory database (tests) gets an in-memory store."""
-    if str(path) == ":memory:":
-        return InMemoryStepStore(max_snapshots_per_run=MAX_SNAPSHOTS_PER_RUN)
-    return SqliteStepStore(database=path, max_snapshots_per_run=MAX_SNAPSHOTS_PER_RUN)
-
-
-def conversation_id(agent_id: str) -> str:
-    """The conversation of one agent in the step store."""
-    return f"code:{agent_id}"
 
 
 def run_id(agent_id: str, turn_id: int) -> str:
@@ -700,8 +693,12 @@ class ConversationStore(StepStore, SnapshotStore, Protocol):
 class ConversationParts:
     """The parts of the app that the runner uses.
 
-    - ``store``: the step store of all conversations. The runner calls it at
-      the first turn, so with no turn the app opens no store.
+    - ``store``: the step store of the conversation of one agent (agent ID,
+      history folder). The runner calls it at the first turn of the agent,
+      after ``brain.ensure``.
+    - ``migrate``: the migration of the legacy history of one agent into its
+      store (agent ID, store, history folder), or ``None``. The runner runs
+      it once before the first turn of the agent. A failure fails the turn.
     - ``executor``: the tool executor, or ``None`` before the tools start.
     - ``runtime``: the code runtime, for the reload at the end of a turn.
     - ``cost``: the cost of the agent today in USD, or ``None``.
@@ -718,7 +715,7 @@ class ConversationParts:
 
     db: Database
     model_for: ModelFactory
-    store: Callable[[], ConversationStore]
+    store: Callable[[str, Path], ConversationStore]
     executor: Callable[[], ToolExecutor | None]
     repos: Callable[[], RepoService | None]
     runtime: Callable[[], CodeRuntime | None] = lambda: None
@@ -729,6 +726,7 @@ class ConversationParts:
     )
     files: FileToolParts | None = None
     oneoff: Callable[[], OneOffRunner | None] = lambda: None
+    migrate: Callable[[str, ConversationStore, Path], Awaitable[Any]] | None = None
     now: Callable[[], datetime] = lambda: datetime.now(UTC)
 
 
@@ -744,13 +742,39 @@ class ConversationRunner:
 
     def __init__(self, parts: ConversationParts) -> None:
         self.parts = parts
-        self._store: ConversationStore | None = None
+        self._stores: dict[str, ConversationStore] = {}
+        self._ready: set[str] = set()
+        self._locks: dict[str, asyncio.Lock] = {}
 
-    def store(self) -> ConversationStore:
-        """The step store. The first call opens it."""
-        if self._store is None:
-            self._store = self.parts.store()
-        return self._store
+    def store(self, agent_id: str) -> ConversationStore:
+        """The step store of ``agent_id``. Call ``prepare`` first."""
+        found = self._stores.get(agent_id)
+        if found is None:
+            msg = f"the history of code agent {agent_id} is not prepared"
+            raise LookupError(msg)
+        return found
+
+    async def prepare(self, agent_id: str) -> ConversationStore:
+        """Make or check the brain folder of ``agent_id``, open its step store
+        and migrate its legacy history once. Raise on a failure: the turn
+        then fails, and never starts a new conversation over a history that
+        did not migrate."""
+        repos = self.parts.repos()
+        if repos is None:
+            msg = "the repositories do not run yet"
+            raise RuntimeError(msg)
+        lock = self._locks.setdefault(agent_id, asyncio.Lock())
+        async with lock:
+            # Each turn checks the folder: the worker binds it read-only.
+            root = await repos.ensure_brain(agent_id)
+            store = self._stores.get(agent_id)
+            if store is None:
+                store = self._stores[agent_id] = self.parts.store(agent_id, root)
+            if agent_id not in self._ready:
+                if self.parts.migrate is not None:
+                    await self.parts.migrate(agent_id, store, root)
+                self._ready.add(agent_id)
+            return store
 
     async def __call__(self, agent: Agent, wake: Wake, turn_id: int) -> TurnOutcome:
         """Run the turn ``turn_id`` of ``agent`` for ``wake``."""
@@ -765,7 +789,7 @@ class ConversationRunner:
             current_invocation.reset(invocation)
             current_purpose.reset(purpose)
 
-    async def _turn(
+    async def _turn(  # noqa: PLR0915 - one step for each part of a turn
         self, agent: Agent, wake: Wake, turn_id: int, rid: str
     ) -> TurnOutcome:
         executor = self.parts.executor()
@@ -774,7 +798,9 @@ class ConversationRunner:
         repos = self.parts.repos()
         if repos is None:
             return TurnOutcome(ok=False, error="the repositories do not run yet")
-        store = self.store()
+        store = await self._prepared(agent.id)
+        if isinstance(store, TurnOutcome):
+            return store
         history = await self.history(agent.id)
         updates = await self._updates(agent.id, history.cursor)
         cursor = max(history.cursor, updates.cursor)
@@ -841,6 +867,8 @@ class ConversationRunner:
             _LOG.exception("the turn %s of code agent %s failed", turn_id, agent.id)
             error = f"{type(err).__name__}: {err}"
         ok = error is None
+        reply = cut_utf8(reply, MAX_REPLY_BYTES) if ok and reply else None
+        await self._save_brain(agent.id, repos, wake, turn_id, reply)
         reloaded = False
         if (ok or tools.calls) and await self._needs_reload(
             agent.id, repos, wake, code_before
@@ -850,9 +878,56 @@ class ConversationRunner:
             ok=ok,
             reloaded=reloaded,
             error=error and error[:2000],
-            reply=cut_utf8(reply, MAX_REPLY_BYTES) if reply else None,
+            reply=reply,
             held=held,
         )
+
+    async def _prepared(self, agent_id: str) -> ConversationStore | TurnOutcome:
+        """The prepared step store of ``agent_id``, or the failed outcome of
+        the turn."""
+        try:
+            return await self.prepare(agent_id)
+        except Exception as err:
+            _LOG.exception("code agent %s: the history is not ready", agent_id)
+            return TurnOutcome(
+                ok=False, error=f"history: {type(err).__name__}: {err}"[:2000]
+            )
+
+    async def _save_brain(
+        self,
+        agent_id: str,
+        repos: RepoService,
+        wake: Wake,
+        turn_id: int,
+        reply: str | None,
+    ) -> None:
+        """Write the chat transcript of the turn, keep the history in the tree
+        small, and commit the brain folder (TASK-66.18). A failure is logged:
+        the history stays in the tree, and the next turn commits it."""
+        tree = repos.paths(agent_id).tree
+        at = self.parts.now().isoformat()
+        entries = [
+            {
+                "turn_id": turn_id,
+                "invocation_id": str(m.get("invocation_id", "")),
+                "at": str(m.get("at", "")),
+                "message": str(m.get("text", "")),
+                "reply": reply,
+                "replied_at": at,
+            }
+            for m in wake.chat
+        ]
+        try:
+            if reply is not None and entries:
+                await asyncio.to_thread(brain.append_chat, tree, entries)
+            await asyncio.to_thread(
+                brain.prune_runs, brain.history_root(tree), brain.MAX_TREE_RUNS
+            )
+            await repos.commit_brain(agent_id, f"Conversation turn {turn_id}")
+        except Exception:
+            _LOG.exception(
+                "code agent %s: the brain commit of turn %s failed", agent_id, turn_id
+            )
 
     async def _needs_reload(
         self, agent_id: str, repos: RepoService, wake: Wake, before: str | None
@@ -1137,7 +1212,7 @@ class ConversationRunner:
     async def history(self, agent_id: str) -> _History:
         """The messages of the newest complete snapshot of the conversation of
         the agent, and the event cursor of its run."""
-        store = self.store()
+        store = self.store(agent_id)
         runs = await store.list_runs(conversation_id=conversation_id(agent_id))
         for record in reversed(runs):
             try:

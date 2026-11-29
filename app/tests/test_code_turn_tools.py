@@ -38,8 +38,8 @@ from hagent_app.code.conversation import (
     ConversationParts,
     ConversationRunner,
     ConversationTools,
-    step_store,
 )
+from hagent_app.code.history import history_store
 from hagent_app.code.oneoff import OneOffParts, OneOffRunner
 from hagent_app.code.records import CodeRecord
 from hagent_app.code.test_runs import uid_key_of_test_runs
@@ -833,12 +833,11 @@ async def test_a_turn_commits_through_the_model_tool(tmp_path: Path) -> None:
         repos = RepoService(h.db, tmp_path / "agents")
         script = Script()
         runtime = FakeRuntime()
-        db_path = tmp_path / "hagent.db"
         runner = ConversationRunner(
             ConversationParts(
                 db=h.db,
                 model_for=script.model_for,
-                store=lambda: step_store(db_path),
+                store=lambda _agent_id, root: history_store(root),
                 executor=lambda: h.executor,
                 repos=lambda: repos,
                 runtime=lambda: runtime,  # type: ignore[arg-type, return-value]
@@ -862,9 +861,13 @@ async def test_a_turn_commits_through_the_model_tool(tmp_path: Path) -> None:
             "code__test_invoke",
         } <= names
         log = await repos.git(agent.id).text(
-            "log", "-1", "--format=%s", "refs/heads/main"
+            "log", "-2", "--format=%an %s", "refs/heads/main"
         )
-        assert log.strip() == "From the turn"
+        # The app commits the brain folder after the turn (TASK-66.18).
+        assert log.splitlines() == [
+            "app Conversation turn 1",
+            f"{agent.id} From the turn",
+        ]
         assert (agent.id, "commit", False) in runtime.calls
         assert "git__commit" in PREAMBLE and "python__run" in PREAMBLE
 

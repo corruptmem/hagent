@@ -58,12 +58,14 @@ from pydantic import ConfigDict, Field
 from pydantic_ai.exceptions import ModelRetry
 
 from hagent_app.code.repo_workspace import (
+    BRAIN_REFUSAL,
     MAX_PATH_PARTS,
     protected_part,
     room_error,
 )
 from hagent_app.code.test_runs import TestRunError
 from hagent_app.code.tree_workspace import ROOT, check_file, tree_path
+from hagent_app.repos.brain import is_brain_parts
 from hagent_app.tools.base import (
     Args,
     Prepared,
@@ -274,6 +276,8 @@ class _TreeTool(_HarnessTool):
     def _check_write(
         self, call: HarnessCall, path: str, parts: list[str], args: TreeArgs
     ) -> None:
+        if parts and is_brain_parts(parts):
+            raise ScopeDeniedError("protected_file", BRAIN_REFUSAL.format(path=path))
         if not parts or protected_part(parts):
             raise ScopeDeniedError(
                 "protected_file",

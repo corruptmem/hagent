@@ -194,6 +194,12 @@ class WorkerConfig:
     # The argument of the entry function: ``dict`` or ``typed`` (agent.toml).
     invocation: str = "dict"
     start_seconds: float = START_SECONDS
+    # The folders of the working tree that only the app writes (the brain
+    # folder, TASK-66.18). Each one gets a read-only bind of itself over
+    # ``/repo``: a mount point, so the worker cannot change, remove or
+    # rename it. The folder must exist. A one-off worker runs on a copy of
+    # the tree without them, so it has none.
+    app_folders: tuple[str, ...] = ()
     # A one-off worker of ``code.test_invoke`` or ``python.run``
     # (``code/oneoff.py``): it runs one invocation, with the priority of a
     # one-off run (nice 19 and SCHED_IDLE, design-code-first 9.2). It keeps
@@ -463,6 +469,7 @@ class Worker:
             if "/" not in path
         ]
         binds += [(protected / name, f"{REPO_MOUNT}/{name}") for name in folders]
+        binds += [(cfg.tree / name, f"{REPO_MOUNT}/{name}") for name in cfg.app_folders]
         return launch_argv(
             self.runtime,
             limits,
@@ -933,7 +940,9 @@ class Worker:
                     return
             if ticks % WALK_EVERY:
                 continue
-            total, count = await asyncio.to_thread(usage, cfg.tree, cfg.max_entries)
+            total, count = await asyncio.to_thread(
+                usage, cfg.tree, cfg.max_entries, cfg.app_folders
+            )
             if count > cfg.max_entries:
                 self._stop_soon("workspace_entries")
                 return

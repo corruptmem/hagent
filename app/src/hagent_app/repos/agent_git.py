@@ -44,6 +44,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from hagent_app.repos.brain import BRAIN_TOPS, is_brain_path
 from hagent_app.repos.git import BRANCH_REF, Git, GitError, Identity
 from hagent_app.repos.render import PROTECTED_PATHS
 from hagent_app.repos.tree import Refusal, read_file, write_file
@@ -61,7 +62,11 @@ MAX_LOG = 50
 MAX_MESSAGE_CHARS = 4_000
 MAX_PATHS = 100
 # The top parts of the protected paths, in lower case.
-PROTECTED_TOPS = frozenset(p.split("/", 1)[0].lower() for p in PROTECTED_PATHS)
+# The brain folder counts too (TASK-66.18): only the app commits it, so the
+# commit of the agent keeps the content of main, and a restore refuses it.
+PROTECTED_TOPS = (
+    frozenset(p.split("/", 1)[0].lower() for p in PROTECTED_PATHS) | BRAIN_TOPS
+)
 _GITLINK = "160000"
 _SYMLINK = "120000"
 # The folder of the state files (design-code-first 9.6). A restore of an
@@ -517,6 +522,11 @@ async def restore(  # noqa: PLR0913 - one argument for each part of the restore
         msg = "name the files or folders to restore"
         raise AgentGitError(msg, "invalid_path")
     for path in paths:
+        if is_brain_path(path):
+            msg = (
+                f"{path} is a file of the conversation history; only the app writes it"
+            )
+            raise AgentGitError(msg, "protected_file")
         if is_protected(path):
             msg = (
                 f"{path} is a protected file of the operator; the app keeps "

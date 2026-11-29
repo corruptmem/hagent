@@ -83,6 +83,7 @@ from hagent_app.code.worker import (
     WorkerConfig,
     WorkerStartError,
 )
+from hagent_app.repos.brain import BRAIN_DIR, BrainError
 from hagent_app.repos.git import GitError
 from hagent_app.repos.render import PROTECTED_PATHS
 from hagent_app.repos.service import RepoService
@@ -634,8 +635,11 @@ class CodeRuntime:
             try:
                 # The sync writes back each changed protected file.
                 report = await repos.sync(agent.id)
+                # The worker binds the brain folder read-only, so it must be a
+                # real folder of the app first (TASK-66.18).
+                await repos.ensure_brain(agent.id)
                 run_tree = await self._make_run_tree(repos, agent, group)
-            except (GitError, OSError) as err:
+            except (GitError, OSError, BrainError) as err:
                 raise _StartFailedError(
                     "repository",
                     f"the run tree cannot be made: {err}",
@@ -763,6 +767,7 @@ class CodeRuntime:
             run_tree=run_tree,
             build=build,
             protected=PROTECTED_PATHS,
+            app_folders=(BRAIN_DIR,),
             wall_seconds=float(limits.wall_seconds),
             cpu_seconds=float(limits.cpu_seconds),
             # One process: the memory per run is the address space limit.

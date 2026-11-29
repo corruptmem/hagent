@@ -44,6 +44,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from hagent_app.repos.brain import BRAIN_DIR
+
 _LOG = logging.getLogger(__name__)
 
 BRANCH = "main"
@@ -176,6 +178,9 @@ class Identity:
 CODE_PATHS = ("src", "agent.toml", "env")
 # The author of the first commit, and of each change of the app.
 APP = Identity("app", "app@hagent.invalid")
+# The pathspec of the whole tree without the brain folder (``repos/brain.py``):
+# the app writes and commits it, so it is never a dirty file of the agent.
+NOT_BRAIN = ("--", ":(top)", f":(top,exclude){BRAIN_DIR}")
 # The author of each commit of a protected file (design-code-first 7.2).
 OPERATOR = Identity("operator", "operator@hagent.invalid")
 
@@ -603,8 +608,8 @@ class Git:
         3. ``write-tree`` and ``commit-tree`` make the commit.
         4. ``update-ref`` moves ``main`` only if it still names the old
            commit.
-        5. The index of the repository gets the new blobs of these paths.
-           Other staged changes stay.
+        5. The index of the repository gets the new blobs of these paths,
+           and loses the removed paths. Other staged changes stay.
 
         ``removed`` names paths that the commit removes. With
         ``reset_index``, step 5 makes the whole index of the repository name
@@ -631,8 +636,14 @@ class Git:
         try:
             if reset_index:
                 await self._internal("read-tree", BRANCH_REF)
-            elif cacheinfo:
-                await self._internal("update-index", "--add", *cacheinfo)
+            else:
+                if cacheinfo:
+                    await self._internal("update-index", "--add", *cacheinfo)
+                if removed:
+                    await self._internal(
+                        "update-index",
+                        *(a for path in removed for a in ("--force-remove", path)),
+                    )
         except GitError as err:
             _LOG.warning(
                 "main holds the commit %s, but the index update failed: %s",
@@ -763,14 +774,20 @@ class Git:
         return tuple(path for path, _ in stale)
 
     async def dirty(self) -> bool:
-        """True if the tree holds changes that no commit holds."""
-        out = await self.run("status", "--porcelain=v1", "-z", "--untracked-files=all")
+        """True if the tree holds changes that no commit holds. The brain
+        paths do not count (``NOT_BRAIN``)."""
+        out = await self.run(
+            "status", "--porcelain=v1", "-z", "--untracked-files=all", *NOT_BRAIN
+        )
         return bool(out)
 
     async def changes(self) -> list[tuple[str, str]]:
         """The changes that no commit holds: the two status letters and the
-        path of each changed file (``git status --porcelain``)."""
-        out = await self.run("status", "--porcelain=v1", "-z", "--untracked-files=all")
+        path of each changed file (``git status --porcelain``). The brain
+        paths do not count: only the app writes and commits them."""
+        out = await self.run(
+            "status", "--porcelain=v1", "-z", "--untracked-files=all", *NOT_BRAIN
+        )
         items = out.decode("utf-8", errors="replace").split("\0")
         found: list[tuple[str, str]] = []
         index = 0

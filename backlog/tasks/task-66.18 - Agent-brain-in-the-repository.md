@@ -1,9 +1,11 @@
 ---
 id: TASK-66.18
 title: Agent brain in the repository
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-11-29 13:27'
+updated_date: '2026-11-29 19:32'
 labels:
   - code-first
 dependencies:
@@ -28,3 +30,16 @@ Operator decision 2026-11-29: the repository of a code agent is a full copy of i
 - [ ] #4 An existing SqliteStepStore conversation migrates into the tree once, and a test proves it
 - [ ] #5 Operational records stay in the app database and are not written to the tree
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Brain folder .hagent/ at the top of the tree (repos/brain.py): history/ (FileStepStore, 1 snapshot per run, no media store, newest 50 runs in the tree) and chat.jsonl (chat transcript mirror). The app makes it root-owned 0755; an agent-made entry moves aside.
+2. Protection: a separate app-written set (not PROTECTED_PATHS). File tools, the remove tool, the tree tool authorize, git.restore and the agent commit refuse or keep it. The resident worker binds tree/.hagent read-only over /repo/.hagent. Test and one-off copies leave it out.
+3. Conversation: a per-agent FileStepStore in the tree; ConversationSearch on the same store. Restart continues from the tree.
+4. End of each turn: append the chat entries, prune old runs, then one app plumbing commit of .hagent/ only (commit_files; the index loses removed paths). Before the reload.
+5. Dirty checks (state, commit reminders) leave out .hagent/.
+6. Migration of each SqliteStepStore conversation into the tree once, marker event history_migrated in code_repo_events; at start (logged, failures do not stop the start) and before the first turn of an agent.
+7. Memory: knowledge/ (agent-owned, agent commits). Explain in the design.
+8. Tests for each AC; docs (design-code-first 5, 7, 11.3, 11.5, 18, 19), api.md, CHANGELOG.
+<!-- SECTION:PLAN:END -->
