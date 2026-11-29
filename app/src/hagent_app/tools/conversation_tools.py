@@ -54,6 +54,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import secrets
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextvars import ContextVar
@@ -93,6 +94,8 @@ if TYPE_CHECKING:
     from hagent_app.storage import Database
     from hagent_app.tools.base import ShadowAction
     from hagent_app.tools.executor import ToolExecutor
+
+_LOG = logging.getLogger(__name__)
 
 # The data frame of text that the agent code controls (the same tag as in
 # ``code/conversation.py``; a second registration returns the same tag).
@@ -259,6 +262,13 @@ class _TurnTool(Tool):
             # The text of an OSError names the file, and the agent code
             # chooses the file names.
             raise framed_error(self.name, "os_error", str(err)) from err
+        except StoreError, ScopeDeniedError, ToolUnavailableError:
+            raise
+        except Exception as err:
+            # Any other failure (for example a TreeError of a write, which
+            # names the path) gets the frame too.
+            _LOG.exception("the turn tool %s failed", self.name)
+            raise framed_error(self.name, "tool_error", str(err)) from err
         if self.frame_output:
             return framed(self.name, data)
         return fit(data)

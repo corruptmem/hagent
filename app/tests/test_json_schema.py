@@ -257,3 +257,30 @@ def test_the_turn_runner_refuses_a_remote_result_schema() -> None:
     assert state.invalid_result is True
     assert _schema_validator(None, state) is None
     assert _schema_validator({"type": "object"}, state) is not None
+
+
+@pytest.mark.parametrize("where", ["const", "enum", "default", "examples", "x-data"])
+def test_a_ref_into_a_data_value_cannot_reach_re(where: str) -> None:
+    """A local $ref can point into a data value. The checks look there too,
+    so the plain validator class (with ``re``) never runs, and the refusal
+    comes at once."""
+    inner_class: dict[str, Any] = {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "string",
+        "pattern": EVIL,
+    }
+    inner_pair: dict[str, Any] = {"patternProperties": {EVIL: {}}}
+    wrap_list = where in {"enum", "examples"}
+    pointer = f"#/{where}/0" if wrap_list else f"#/{where}"
+    for inner, extra, instance in (
+        (inner_class, {}, "a" * 40 + "!"),
+        (inner_pair, {"unevaluatedProperties": False}, {"a" * 40 + "!": 1}),
+    ):
+        schema = {
+            where: [inner] if wrap_list else inner,
+            "allOf": [{"$ref": pointer}],
+            **extra,
+        }
+        start = time.monotonic()
+        _refused(schema, instance)
+        assert time.monotonic() - start < 1.0

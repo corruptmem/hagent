@@ -29,6 +29,8 @@ never takes a schema from a model. Each schema still goes through
 - a schema that ``jsonschema`` cannot read, which gives an internal error.
   Each failure is a ``SchemaRefusedError`` with a clear message.
 
+The checks look at each value of the schema, also at data values such as
+``const``, ``enum`` and ``default``: a local ``$ref`` can point into them.
 Formats are annotations only: no format checker runs.
 """
 
@@ -61,8 +63,6 @@ DIALECTS = frozenset(
         "https://json-schema.org/draft/2020-12/schema#",
     }
 )
-# Keywords whose values are data, not schemas: their content is not checked.
-DATA_KEYS = frozenset({"const", "enum", "default", "examples"})
 
 
 class SchemaRefusedError(ValueError):
@@ -167,7 +167,7 @@ _SafeValidator: Any = validators.extend(  # type: ignore[no-untyped-call]
 
 
 def _walk(schema: Any) -> Iterator[tuple[Mapping[str, Any], int]]:
-    """Each object of ``schema`` with its depth, without data values.
+    """Each object of ``schema`` with its depth, also in data values.
 
     Raise ``SchemaRefusedError`` for a schema deeper than the limit.
     """
@@ -179,7 +179,9 @@ def _walk(schema: Any) -> Iterator[tuple[Mapping[str, Any], int]]:
             raise SchemaRefusedError(msg)
         if isinstance(item, Mapping):
             yield item, depth
-            stack.extend((v, depth + 1) for k, v in item.items() if k not in DATA_KEYS)
+            # Also the data values (const, enum, default, examples and
+            # unknown keywords): a local $ref can point into them.
+            stack.extend((v, depth + 1) for v in item.values())
         elif isinstance(item, list):
             stack.extend((v, depth + 1) for v in item)
 

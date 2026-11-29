@@ -1414,3 +1414,22 @@ async def test_a_failed_copy_leaves_no_one_off_folder(
     # make() creates scratch_root before the copy.
     assert root.is_dir()
     assert not list(root.glob(f"{agent.id}-o-*"))
+
+
+async def test_any_other_error_of_a_turn_tool_is_framed(
+    turn: Turn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S1: an error outside the known kinds (here a TreeError of the write,
+    which names the path) has its details in a frame too."""
+    from hagent_app.repos.tree import TreeError  # noqa: PLC0415
+
+    def fail(_tree: Path, path: str, _data: bytes, _owner: int | None) -> None:
+        msg = f"cannot write {FORGED}: denied"
+        raise TreeError(msg)
+
+    monkeypatch.setattr(agent_git, "write_file", fail)
+    agent = await turn.agent()
+    result = await turn.call(agent, "git.restore", {"ref": "main", "paths": ["src"]})
+    assert result.error_code == "tool_error", result
+    assert result.error is not None
+    _one_frame(result.error)

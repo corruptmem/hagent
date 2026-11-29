@@ -1370,7 +1370,8 @@ sandbox refuses.
   of `ToolOutputLimits`. An error of these tools has a fixed sentence of
   the app and then its details in a `<hagent_data>` frame: the details can
   name files of the tree (`refused_files`), hold git stderr or hold a
-  traceback.
+  traceback. Each other failure of these tools (for example a write error
+  that names the path) is `tool_error`, with its details in the frame too.
 - `code.reload` makes the reload point `code_reload`.
 - A **one-off worker** (`app/src/hagent_app/code/oneoff.py`) runs
   `code.test_invoke` and `python.run`. It is a worker that runs one
@@ -1407,7 +1408,9 @@ sandbox refuses.
     `unevaluatedProperties` and `patternProperties` is refused, because
     jsonschema matches the patterns of that pair with `re`. Only the root
     can name `$schema`, because a subschema with `$schema` changes the
-    validator class. No format checker runs;
+    validator class. These checks also look at data values (`const`,
+    `enum`, `default`, `examples` and unknown keywords), because a local
+    `$ref` can point into them. No format checker runs;
   - at most 64000 characters and 32 levels;
   - `check_schema` first. Each failure, also a local reference that does
     not resolve or a loop of references, is a clear refusal
