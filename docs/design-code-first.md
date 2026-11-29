@@ -1448,11 +1448,10 @@ sandbox refuses.
   `record_own` (`ToolContext.record_own`): reads and LLM calls run, and
   the executor records each write and does not carry it out. This includes
   a write to a private store of the agent from an earlier version, which a
-  shadow agent makes for real (section 16). State files are in the copy of the tree, which goes
-  away after the run. With `live`, the writes are real, under the normal
-  checks. A call
-  that needs approval fails with `approval_required`, as each call from
-  code. A shadow agent stays in shadow mode: the context of the turn says
+  shadow agent makes for real (section 16). State files are in the copy of
+  the tree, which goes away after the run. With `live`, the writes are
+  real, under the normal checks. A call that needs approval fails with
+  `approval_required`, as each call from code. A shadow agent stays in shadow mode: the context of the turn says
   `shadow`, and the current mode is read before each call.
 - The would-be writes of both tools go back to the conversation, not into
   `code_shadow_writes`: a run of the conversation is no invocation, and
@@ -1666,8 +1665,8 @@ applies to the outputs of the result.
 - **Knowledge writes and state files** run for real, in the agent's own
   repository only. A code agent has no private store (section 18). A
   private store from an earlier version, until the start-up migration of
-  section 18 removes it, is the one store that a shadow write reaches. The agent needs them to keep
-  its model. Shared stores with write access are read-only in shadow mode
+  section 18 removes it, is the one store that a shadow write reaches. The
+  agent needs them to keep its model. Shared stores with write access are read-only in shadow mode
   (`shadow_read_only`).
 - **Peer messages** are recorded with their text and not sent.
 - **Other write tools** are recorded and do not run. Each tool says what a
@@ -1768,8 +1767,14 @@ to the conversation, so that the new agent can study the difference.
   at each live code agent with a private store. An empty store that no
   other live agent attaches goes, with its attachment. A store with data
   stays: it becomes a shared store with no owner, and the agent attaches
-  it with `read` access. So no data goes. Each changed definition gets a
-  new version. The app logs each store.
+  it with `read` access, the name `<agent>_notes` (or the next free name)
+  and a description with no "private". So no data goes. Each changed
+  definition gets a new version. The app logs each store. The migration
+  is a clean-up, not a safety check: if it fails, its transaction rolls
+  back, the app logs the error and starts, and the next start tries
+  again.
+- After the migration deletes a store, a restore of an earlier version
+  that attaches the store fails with `store_not_found`. No data goes.
 - A data tool with `output_file` (`knowledge.read`, `knowledge.list`,
   `ha.get_history`, `ha.get_statistics`) refuses the argument for a code
   agent with `output_file_retired` (`workspace/output.py`). The check is
@@ -1785,7 +1790,8 @@ to the conversation, so that the new agent can study the difference.
   has no such path. The conversation reads the data, then writes it with
   the file tools. Code writes its own files (section 9.6).
 - `DELETE api/agents/{id}/workspace` removes the folder of a code agent
-  too, not only its entries. A later read finds no files.
+  too, not only its entries. This also removes the pinned files. A later
+  read finds no files.
 - The memory, workspace and sandbox tools are not in `CODE_TOOL_NAMES`,
   so the conversation and the client library do not offer them.
 

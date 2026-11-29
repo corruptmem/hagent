@@ -1246,7 +1246,10 @@ Body: `{"base_version": <integer>}`, or no body.
 
 The app adds a new version with the definition of the earlier version. It
 does not remove the versions after it. The app validates the old definition
-again, because a store can be gone. If the old definition is equal to the
+again, because a store can be gone. For example, the start-up migration
+of TASK-66.17 deletes the empty private store of a code agent. A restore of
+a version that attaches that store then fails with `definition_invalid`
+and the type `store_not_found`. If the old definition is equal to the
 current definition, the app adds no version. `base_version` works as in
 "Edit an agent". Returns the agent.
 
@@ -2414,8 +2417,9 @@ A code agent has no analysis workspace (TASK-66.17). An older code agent
 can still have a folder with files. For a code agent, the route also
 removes the folder itself. It then returns
 `{"cleared": true, "entries": <count>, "folder_removed": true | false}`.
-`folder_removed` is `false` when the folder did not exist. A later read
-of the workspace finds no files.
+`folder_removed` is `false` when the folder did not exist. The folder
+delete also removes the pinned files and the files under `keep/`. A later
+read of the workspace finds no files.
 
 ### HA state reads
 

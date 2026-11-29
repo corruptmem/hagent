@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -18,6 +19,8 @@ from hagent_app.providers.cache import CacheTable, cache_lifetime_errors
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
+
+_LOG = logging.getLogger(__name__)
 
 
 class DefinitionChecker:
@@ -107,8 +110,13 @@ class AgentsComponent:
         self._service = AgentService(
             ctx.db, self._events, self.definition_check, self._code_agents
         )
-        # Design-code-first 18: a code agent has no private store.
-        await self._service.retire_code_private_stores()
+        # Design-code-first 18: a code agent has no private store. The
+        # migration is a clean-up, not a safety check: a failure rolls back,
+        # logs and lets the app start. The next start tries again.
+        try:
+            await self._service.retire_code_private_stores()
+        except Exception:
+            _LOG.exception("the migration of the private stores of code agents failed")
 
     def check_definition(self, definition: AgentDefinition) -> list[dict[str, Any]]:
         """The errors of the checks against outside data (the cache lifetime

@@ -280,8 +280,10 @@ def _slug(name: str) -> str:
     return slug[:40] or "agent"
 
 
-def _store_name(conn: sqlite3.Connection, agent_name: str) -> str:
-    base = f"{_slug(agent_name)}_private"
+def _store_name(
+    conn: sqlite3.Connection, agent_name: str, suffix: str = "private"
+) -> str:
+    base = f"{_slug(agent_name)}_{suffix}"
     name, n = base, 1
     while conn.execute(
         "SELECT 1 FROM knowledge_stores WHERE name = ? COLLATE NOCASE", (name,)
@@ -996,7 +998,8 @@ def retire_code_private_stores(conn: sqlite3.Connection) -> list[RetiredStore]:
     - The store is empty and no other live agent attaches it: delete the
       store, and remove its attachment.
     - Else: keep the data. The store becomes a shared store with no owner,
-      and the agent attaches it with read access.
+      the name ``<agent>_notes`` and a new description. The agent attaches
+      it with read access.
 
     Each change of a definition is a new version (``edit``). A second run
     finds nothing to do. Return what changed.
@@ -1019,13 +1022,22 @@ def retire_code_private_stores(conn: sqlite3.Connection) -> list[RetiredStore]:
             else:
                 definition = _with_read_access(agent.definition, store.id)
                 action = "kept"
-            conn.execute(
-                "UPDATE knowledge_stores SET private = 0, owner_agent_id = NULL "
-                "WHERE id = ?",
-                (store.id,),
-            )
             if action == "deleted":
                 conn.execute("DELETE FROM knowledge_stores WHERE id = ?", (store.id,))
+            else:
+                # The store is shared now: it gets a name and a description
+                # with no "private" in them.
+                conn.execute(
+                    "UPDATE knowledge_stores SET private = 0, "
+                    "owner_agent_id = NULL, name = ?, description = ? "
+                    "WHERE id = ?",
+                    (
+                        _store_name(conn, agent.definition.name, "notes"),
+                        f"Notes of the code agent {agent.definition.name} "
+                        "from before TASK-66.17.",
+                        store.id,
+                    ),
+                )
             if definition.to_json() != agent.definition.to_json():
                 version, now = agent.version + 1, _now()
                 _insert_version(conn, agent.id, version, definition, "edit", now)
