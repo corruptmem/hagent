@@ -683,7 +683,9 @@ async def test_a_large_legacy_history_prunes_before_the_commit(
     the commit stays below the file bound and the turn runs."""
     monkeypatch.setattr(brain, "MAX_FILES", 40)
     monkeypatch.setattr(brain, "MAX_TREE_RUNS", 5)
-    runs = brain.MAX_FILES // 4 + 5
+    # Each copied run has at least 2 files (run.json and a snapshot), so
+    # this many runs is above the file bound without the prune.
+    runs = brain.MAX_FILES // 2 + 1
     agent = await rig.agent()
     legacy = legacy_store(tmp_path / "legacy.db")
     await _fill_many(legacy, agent.id, runs)

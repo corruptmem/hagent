@@ -1390,8 +1390,9 @@ holds the runner. The app binds it to the wake service at start.
   ledger: a completed run does not need it, and a legacy run that a crash
   stopped continues from its newest complete snapshot. After the copy, the
   app records the repository event `history_migrated` with the count of
-  runs. Then the prune and the commit of the preparation run. So a legacy
-  conversation of more runs than the file bound still commits. The runs
+  runs. Then the preparation removes the oldest runs and commits the
+  brain folder. So a legacy conversation of more runs than the file bound
+  still commits. The runs
   that the prune removes never reach git: only the legacy rows keep
   them. The event is the durable marker: an agent with it never
   migrates again, also after the operator removed runs from the tree. A
