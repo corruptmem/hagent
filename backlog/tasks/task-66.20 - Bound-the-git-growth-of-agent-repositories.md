@@ -1,11 +1,11 @@
 ---
 id: TASK-66.20
 title: Bound the git growth of agent repositories
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-29 20:09'
-updated_date: '2026-11-29 23:20'
+updated_date: '2026-11-29 23:28'
 labels:
   - code-first
 dependencies: []
@@ -22,9 +22,9 @@ TASK-66.18 commits the agent brain (.hagent/) at the end of each turn. Each comm
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The app repacks each agent repository on a schedule under the repository lock with the hardened git options, and a test proves it
-- [ ] #2 The agent API shows the git directory size, and a warning appears above a configured limit
-- [ ] #3 No reachable object is lost, and a test proves it
+- [x] #1 The app repacks each agent repository on a schedule under the repository lock with the hardened git options, and a test proves it
+- [x] #2 The agent API shows the git directory size, and a warning appears above a configured limit
+- [x] #3 No reachable object is lost, and a test proves it
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -64,4 +64,12 @@ Review fix round (commit 386575c), from review66.20 findings:
 Checks: pytest test_code_repack, test_code_repos, test_settings, test_settings_reset (83 passed, 1 skipped: needs root); ruff check, ruff format --check, mypy (403 files); npm run check (415 tests).
 
 Design 5.3 names the footer text of a timeout, says that the manual repack needs a shell on the data folder, and that the operator runs git as the owner of the git directory, not as root.
+
+Verified: mise run check on impl2 after the merge (3750 passed, 11 skipped; integration 57 + 10; frontend 415), plus an independent hc review and a fix round.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+A daily repack (03:00, and after 100 commits) of each agent repository under the repository lock, with the hardened git options, -a -d --keep-unreachable and no prune, so no object is lost; a stopped repack is safe; GET api/agents/{id}/code/storage gives the git size, the warning and the last repack, and the Code tab footer shows them; setting repo_git_warning_mb (512). Verified: mise run check on impl2 after the merge (3750 passed, 11 skipped; integration 57 + 10; frontend 415), plus an independent hc review and a fix round.
+<!-- SECTION:FINAL_SUMMARY:END -->

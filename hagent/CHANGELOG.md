@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.5
 
 - Code agents: the app repacks the git directory of each agent repository
   once a day at 03:00 local time, and after 100 new commits. The repack
