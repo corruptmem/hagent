@@ -44,11 +44,11 @@ from pydantic_ai import Tool as FunctionTool
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import ModelRetry
 from pydantic_ai.toolsets import FunctionToolset, WrapperToolset
-from pydantic_ai_harness.filesystem import FileSystem
+from pydantic_ai_harness.file_system import FileSystem
 
 # The pattern match of the harness ``FileSystem``. It is not exported; the
 # remove tool must refuse the same paths as the harness write tools.
-from pydantic_ai_harness.filesystem._access import first_matching_pattern
+from pydantic_ai_harness.file_system._access import first_matching_pattern
 from pydantic_ai_harness.shell import Shell
 
 from hagent_app.code.repo_workspace import READ_ONLY_TOPS, RepoFiles

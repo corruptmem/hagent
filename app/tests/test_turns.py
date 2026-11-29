@@ -1736,7 +1736,7 @@ async def test_each_turn_kind_sends_the_effort_of_its_model(
         "summary": {
             "provider": "openai",
             "model": "gpt-5.4",
-            "reasoning_effort": "minimal",
+            "reasoning_effort": "high",
         },
     }
     agent = await make_agent(h, models=models)
@@ -1745,10 +1745,10 @@ async def test_each_turn_kind_sends_the_effort_of_its_model(
     await run.start_epoch(agent)
     rows = await env.calls()
     efforts = [(r["purpose"], r["reasoning_effort"]) for r in rows]
-    assert efforts == [("turn", "low"), ("review", "low"), ("summary", "minimal")]
+    assert efforts == [("turn", "low"), ("review", "low"), ("summary", "high")]
     assert all(r["reasoning_effort_sent"] == 1 for r in rows)
     sent = [s.body["reasoning"]["effort"] for s in env.fake.seen]
-    assert sent == ["low", "low", "minimal"]
+    assert sent == ["low", "low", "high"]
 
     # A summary model that is not set is the chat model with its effort.
     plain = await make_agent(h, name="Plain", models={"chat": models["chat"]})

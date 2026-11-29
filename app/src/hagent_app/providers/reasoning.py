@@ -12,7 +12,7 @@ Pydantic AI writes it in the form of each provider:
 - OpenAI (Responses API): ``reasoning.effort``. A model that has no
   reasoning (for example ``gpt-4.1``) gets no ``reasoning`` field. A level
   that the model does not accept goes out as the nearest level that it
-  accepts (for example ``minimal`` as ``low`` on GPT-5.6).
+  accepts (for example ``minimal`` as ``low`` on GPT-5.1 to GPT-5.6).
 - OpenRouter: ``reasoning: {"effort": ..., "enabled": true}``. Pydantic AI
   sends ``minimal`` as ``low``. hagent sends the field for every model.
   OpenRouter and the routed model decide what to do with it.

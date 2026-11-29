@@ -86,9 +86,11 @@ def test_settings_use_the_unified_thinking_field() -> None:
 
 async def test_openai_sends_reasoning_effort(providers_env: StartEnv) -> None:
     env = await providers_env(unknown_price_reserve_usd=0.01)
+    # OpenAI refuses minimal on GPT-5.1 to GPT-5.5: Pydantic AI sends low.
+    sent = {"minimal": "low", "low": "low", "medium": "medium", "high": "high"}
     for effort in EFFORTS:
         body = await _send(env, "openai", "gpt-5.4", effort)
-        assert body["reasoning"]["effort"] == effort
+        assert body["reasoning"]["effort"] == sent[effort]
 
 
 async def test_openrouter_sends_the_reasoning_object(providers_env: StartEnv) -> None:
@@ -137,7 +139,9 @@ async def test_effort_and_cache_lifetime_go_together(providers_env: StartEnv) ->
 @pytest.mark.parametrize(
     ("provider", "model", "effort", "expected"),
     [
-        ("openai", "gpt-5.4", "minimal", "minimal"),
+        # OpenAI refuses minimal on GPT-5.1 to GPT-5.5, and GPT-5.6 has no
+        # minimal level: Pydantic AI sends the nearest one.
+        ("openai", "gpt-5.4", "minimal", "low"),
         # GPT-5.6 has no minimal level: Pydantic AI sends the nearest one.
         ("openai", "gpt-6-luna", "minimal", "low"),
         # A model without reasoning gets no effort.
