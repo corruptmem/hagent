@@ -3775,7 +3775,7 @@ The settings:
 | `rule_backtest_seconds` | The time budget of one backtest of a python rule in seconds, 10 to 3600. At the budget the backtest stops the running case and ends with the status `time_limit`. The default is 120. |
 | `code_agents` | `true` lets the app make agents with the kind `code` (see "Code agents"). The default is `false`. |
 | `max_workers` | The most warm workers of code agents at the same time, 1 to 32. At the limit, the least recently used idle worker stops first (see "Code agent invocations"). The default is 4. |
-| `repo_git_warning_mb` | The git size warning of an agent repository in MiB, 1 to 1,000,000. Above it, `GET api/agents/{id}/code/storage` gives `warning: true`, and the daily maintenance pass logs a warning (see "Repository of a code agent"). The default is 512. |
+| `repo_git_warning_mb` | The git size warning of an agent repository in MiB, 1 to 1,000,000. Above it, `GET api/agents/{id}/code/storage` gives `warning: true`, and the maintenance pass at 03:00 local time logs a warning once a day (see "Repository of a code agent"). The default is 512. |
 
 A change takes effect for the next call. It needs no restart.
 

@@ -269,9 +269,11 @@ def _older_than(time: str, now: datetime, age: timedelta) -> bool:
 
 async def _new_commits(git: Git, old: str | None, head: str) -> int:
     """The count of the commits of ``main`` after ``old``. All commits of
-    ``main`` count when ``old`` is not in it."""
-    if old is None or old == head:
+    ``main`` count when ``old`` is ``None`` or is not in ``main``."""
+    if old == head:
         return 0
+    if old is None:
+        return int((await git.text("rev-list", "--count", BRANCH_REF)).strip() or 0)
     try:
         count = await git.text("rev-list", "--count", f"{old}..{BRANCH_REF}")
     except GitError:
@@ -632,7 +634,8 @@ class RepoService:
         """True when the repository of ``agent_id`` needs a repack.
 
         A repository needs one when ``main`` has at least
-        ``REPACK_COMMITS`` commits that the last repack did not see. At the
+        ``REPACK_COMMITS`` commits that the last repack did not see (all
+        commits of ``main`` before the first repack). At the
         quiet hour (``quiet``), it also needs one when the last repack is
         older than ``REPACK_DAY``, or when it had none. A repository with
         no commit needs none.
@@ -646,7 +649,7 @@ class RepoService:
             return False
         record = await asyncio.to_thread(read_repack, paths.git_dir)
         if record is None:
-            return quiet
+            return quiet or await _new_commits(git, None, head) >= REPACK_COMMITS
         if await _new_commits(git, record.head, head) >= REPACK_COMMITS:
             return True
         return quiet and _older_than(record.time, now, REPACK_DAY)

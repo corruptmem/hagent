@@ -302,12 +302,15 @@ async def test_due_once_a_day_at_the_quiet_hour(rig: Rig) -> None:
 async def test_due_after_the_commit_count(rig: Rig) -> None:
     agent_id = await rig.create()
     service = rig.service
-    await service.repack(agent_id)
     now = datetime.now(UTC)
     git = rig.git(agent_id)
-    await _commits(git, repo_service.REPACK_COMMITS - 1)
+    # Before the first repack, each commit of main counts.
+    await _commits(git, repo_service.REPACK_COMMITS)
+    assert await service.repack_due(agent_id, now, quiet=False)
+    await service.repack(agent_id)
+    await _commits(git, repo_service.REPACK_COMMITS - 1, start=1000)
     assert not await service.repack_due(agent_id, now, quiet=False)
-    await _commits(git, 1, start=repo_service.REPACK_COMMITS)
+    await _commits(git, 1, start=2000)
     assert await service.repack_due(agent_id, now, quiet=False)
 
 

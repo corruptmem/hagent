@@ -116,7 +116,9 @@ function Storage({ agentId }: { agentId: string }) {
       </p>
       {data.warning ? (
         <p className="warning-box" role="note">
-          {NOTES.codeGitWarning(formatBytes(data.warning_bytes))}
+          {NOTES.codeGitWarning(
+            `${String(Math.round(data.warning_bytes / (1024 * 1024)))} MiB`,
+          )}
         </p>
       ) : null}
     </footer>

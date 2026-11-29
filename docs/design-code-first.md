@@ -314,7 +314,10 @@ file during the commit cannot change what the commit holds.
   the repos component (`ReposComponent.maintain`) checks each code agent
   once an hour. A repository is due once a day at the quiet hour (03:00
   local time), and also after 100 new commits of `main` since the last
-  repack. The app then runs
+  repack (or in all, before the first repack). The timer ticks one hour
+  after the end of each pass, so on some days no tick falls in the quiet
+  hour; the next day or the commit count then starts the repack. The app
+  then runs
   `git repack -a -d --keep-unreachable -q -n --no-write-bitmap-index
   --threads=1 --window-memory=64m` with the hardened options
   (`Git.repack`). `repack` is an internal step: no tool of an agent can
@@ -344,8 +347,8 @@ file during the commit cannot change what the commit holds.
     git directory. `GET api/agents/{id}/code/storage` shows it, and the
     Code tab shows it in its footer. Above the installation setting
     `repo_git_warning_mb` (default 512 MiB), the route gives
-    `warning: true`, the Code tab shows a warning, and the check logs a
-    warning. The app does not delete history to stay below the limit: the
+    `warning: true`, the Code tab shows a warning, and the check at the
+    quiet hour logs a warning once a day. The app does not delete history to stay below the limit: the
     operator decides.
   - With the setting `code_agents` off, the check does nothing.
 - **Written content** (TASK-66.2 review N2). Before the sync writes a

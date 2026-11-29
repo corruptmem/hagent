@@ -347,7 +347,7 @@ describe("code view: footer", () => {
     });
     expect(footer).toHaveTextContent("no repack yet");
     expect(within(footer).getByRole("note")).toHaveTextContent(
-      "above the warning limit of 536.9 MB",
+      "above the warning limit of 512 MiB",
     );
   });
 });

@@ -1443,7 +1443,7 @@ export const NOTES = {
   codeDiffCut:
     "The diff is larger than 512 KiB. The view shows its start only.",
   codeClean: "The working tree has no uncommitted changes.",
-  codeGitWarning: (limit: string) =>
+  codeGitWarning: (limit: number | string) =>
     `The git directory is above the warning limit of ${limit}. The app never deletes history. Remove large files from the brain or the code of the agent, or set a higher limit in Settings (Git size warning).`,
   codeTooManyFiles: (count: number | string) =>
     `The working tree has ${count} changed files. Above 200 changed files, the view lists the names only (at most 2000) and shows no diff.`,

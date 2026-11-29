@@ -18,8 +18,8 @@ gets a repack, one repository at a time. The quiet hour is the local hour
 ``REPACK_HOUR``. An agent whose repository lock is held (a turn runs) waits
 for the next tick. A failed repack is logged, and the pass goes on with the
 next agent. Above the git size warning (setting ``repo_git_warning_mb``),
-the pass logs a warning. With the setting ``code_agents`` off, the pass
-does nothing.
+the pass at the quiet hour logs a warning, once a day. With the setting
+``code_agents`` off, the pass does nothing.
 """
 
 from __future__ import annotations
@@ -186,6 +186,8 @@ class ReposComponent:
                 _LOG.exception(
                     "code agent %s: the repack of the git directory failed", agent.id
                 )
+            if not quiet:
+                continue
             size = await service.git_size(agent.id)
             if size > limit:
                 _LOG.warning(
