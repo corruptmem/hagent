@@ -1,11 +1,11 @@
 ---
 id: TASK-66.19
 title: Pydantic AI 2.77 and the full capability set for code turns
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-29 13:38'
-updated_date: '2026-11-29 22:22'
+updated_date: '2026-11-29 22:31'
 labels:
   - code-first
 dependencies:
@@ -29,10 +29,10 @@ Safety: capabilities that only change the prompt or the model call (Thinking, Pl
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 pydantic-ai-slim and pydantic-ai-harness are at 2.77 / 0.77 and mise run check passes
-- [ ] #2 Each listed capability is on by default, the operator can turn each off in core.toml, and a test proves the opt-out
-- [ ] #3 Each capability that calls the agent's tools on another path reaches HA only through the tool executor, and a test per path proves that a shadow agent's HA write from it is recorded and not sent
-- [ ] #4 Where a built-in capability covers own code (python.run, the own reasoning settings, TASK-66.10), the built-in replaces it
+- [x] #1 pydantic-ai-slim and pydantic-ai-harness are at 2.77 / 0.77 and mise run check passes
+- [x] #2 Each listed capability is on by default, the operator can turn each off in core.toml, and a test proves the opt-out
+- [x] #3 Each capability that calls the agent's tools on another path reaches HA only through the tool executor, and a test per path proves that a shadow agent's HA write from it is recorded and not sent
+- [x] #4 Where a built-in capability covers own code (python.run, the own reasoning settings, TASK-66.10), the built-in replaces it
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -80,4 +80,12 @@ Review fix round (commit 40ecf7d):
 - Checks: 922 related app tests passed (4 skipped: root or template env), ruff, ruff format, mypy strict, npm run check (421 tests).
 
 Correction to the S1 note above: the default-limit test is now test_a_long_turn_fits_in_the_default_tool_call_limit (test_code_memory.py, the file tools, each capability on, the default 400). It makes 320 calls of the plan, memory, search (search_memory, search_files, search_conversation_history) and file tools and run_code, the advisor 3 times and delegate_task 5 times, and each helper run makes 3 tool calls: 343 calls in all. A manual run with turns.max_tool_calls=330 stopped with limit: at tool_calls=332, so the helper calls count. search_tools is not offered on the function test model, so the tool search call is not in the pattern. The meter column docs (api.md, design.md 16, help text) now say that a code turn records the effort that Thinking sent.
+
+Verified: mise run check on impl2 after the merge (3734 passed, 11 skipped; integration 57 + 10; frontend 412), plus an independent hc review and a fix round. AC4: Thinking replaces the own reasoning settings for code turns; SmartSearch covers code search (the search of invocations and turns stays in TASK-66.10); IPython code mode is rejected for safety (its kernel runs in the app process; the review confirmed it), so Monty CodeMode is on and python.run stays on the sandbox.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+pydantic-ai-slim 2.77 and pydantic-ai-harness 0.77. Code turns get 23 capabilities, all on by default with a [capabilities] opt-out in core.toml; capability tools that call existing tools go through the executor (shadow and scope tests per path); every capability model call is metered with its own purpose; compaction now keeps the turn near target (tool inputs cleared, token-based tail); code turns have their own tool-call limit (turns.max_tool_calls, 400); Thinking records the effort it sends. Verified: mise run check on impl2 after the merge (3734 passed, 11 skipped; integration 57 + 10; frontend 412), plus an independent hc review and a fix round.
+<!-- SECTION:FINAL_SUMMARY:END -->

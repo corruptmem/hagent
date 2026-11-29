@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.4
 
 - Code agents: pydantic-ai-slim 2.77 and pydantic-ai-harness 0.77.
 - Code agents: the conversation turns get the Pydantic AI and harness
