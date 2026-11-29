@@ -187,7 +187,7 @@ every default value.
 | `sandbox.processes` | integer or `null` | `null` | 1 to 64. The processes (and threads) of the code at one time. The app adds 2 for bwrap itself. |
 | `sandbox.run_memory_mb` | integer or `null` | `null` | 256 to 32,768. The memory of all processes of one run in MiB. The app lowers the process limit until `memory_mb` times processes fits. |
 | `sandbox.output_kb` | integer or `null` | `null` | 1 to 1024. The output of stdout and of stderr that the app reads, in KiB. |
-| `sandbox.runs_per_turn` | integer or `null` | `null` | 1 to 20. The sandbox runs in one agent turn. The `sandbox_limits` setting, or else the built-in default, is a ceiling for each `sandbox` value: a definition value can only lower it. `null` uses the ceiling (see "Code sandbox"). |
+| `sandbox.runs_per_turn` | integer or `null` | `null` | 1 to 20. The sandbox runs in one agent turn. For a code agent, each test run and each one-off run of a turn counts too. The `sandbox_limits` setting, or else the built-in default, is a ceiling for each `sandbox` value: a definition value can only lower it. `null` uses the ceiling (see "Code sandbox"). |
 | `worker.processes` | integer | `32` | 1 to 64. Code agents only. The most threads of the worker. The app adds 2 for bwrap itself. |
 | `worker.idle_cpu_seconds` | integer | `10` | 1 to 600. Code agents only. The most CPU time of the worker while no invocation runs, for each idle period. |
 | `worker.idle_minutes` | integer | `30` | 1 to 1440. Code agents only. A worker with no invocation for this time stops. |
@@ -1040,6 +1040,165 @@ clears the block and the fix attempts of one fingerprint. It returns
 `{"fingerprint": "<text>", "blocked": false}`. A fingerprint that is not
 blocked gives 404 `not_blocked`. A body without a text `fingerprint` gives
 400 `invalid_body`.
+
+### Repository of a code agent
+
+TASK-66.13.1. These routes show the repository of a code agent to the
+operator. They are read-only: no route writes to the working tree, moves a
+ref or makes the repository. The **working tree** and **git directory**
+are as in "Code agents". A **tree path** is a path relative to the working
+tree, with `/` between its parts.
+
+| Route | Result |
+|---|---|
+| `GET api/agents/{id}/code/folder?path=<tree path>` | One folder of the working tree. An empty `path` is the tree root. |
+| `GET api/agents/{id}/code/file?path=<tree path>` | One file of the working tree. |
+| `GET api/agents/{id}/code/commits?skip=<n>&limit=<n>` | One page of the commits of `main`, newest first. |
+| `GET api/agents/{id}/code/commits/{sha}` | One commit with its diff. `sha` is the full commit SHA (40 or 64 hexadecimal characters). |
+| `GET api/agents/{id}/code/changes` | The changes that no commit holds, with the diff against HEAD. |
+
+Common errors:
+
+- With the setting `code_agents` off, each route gives 409
+  `code_agents_off`. The app then reads no file and runs no git.
+- An unknown agent gives 404 `agent_not_found`. A pipeline agent gives
+  409 `not_code_agent`.
+- A code agent without a repository gives 404 `no_repository`.
+- A failed git command gives 500 with its stable code, 504
+  `git_timeout`, or 409 `invalid_tree` (a `.gitignore` that is not a
+  regular file).
+
+**Path rules.** The code of the agent controls the working tree, and the
+app reads it as root. So:
+
+- A path that is absolute, has an empty, `.` or `..` part, holds a NUL
+  byte, has more than 4096 characters, or has a `.git` part (in any case)
+  gives 400 `invalid_path`.
+- The app opens each folder from the tree root with `O_NOFOLLOW`. It never
+  reads through a symlink.
+- A symlink whose target leaves the tree, or points into `.git`, gives
+  403 `outside_tree`. The app resolves the target as text against the
+  folder of the link. It never looks at a path outside the tree.
+- A path through a symlink in the tree gives 409 `symlink`, with
+  `details.target`: the tree path of the target. Ask for that path
+  instead.
+- A file with more than one hard link, a file on another file system, and
+  an entry that is not a regular file give 409 `refused_file`, with
+  `details.reason` (`hard_link`, `other_device` or `not_a_file`). A folder
+  gives 409 `not_a_file`, and a missing entry 404 `not_found`.
+
+#### List one folder
+
+The listing has the entries of the folder only, folders first, then by
+name (no case). It leaves out each `.git` entry and the temporary files of
+a write.
+
+```json
+{
+  "path": "src",
+  "entries": [
+    {"name": "agent", "path": "src/agent", "kind": "dir", "size": 0, "entries": 2},
+    {"name": "main.py", "path": "src/main.py", "kind": "file", "size": 120, "links": 1},
+    {"name": "out", "path": "src/out", "kind": "symlink", "size": 0, "target": null, "outside": true}
+  ],
+  "count": 3,
+  "offset": 0,
+  "limit": 200,
+  "truncated": false,
+  "next_offset": null,
+  "listing_truncated": false
+}
+```
+
+- `kind` is `file`, `dir`, `symlink` or `other`.
+- `entries` of a folder counts the entries in it, up to 1000.
+- `target` of a symlink is the tree path of its target, or `null` when the
+  target is out of the tree. `outside` is then `true`.
+- `path` is `null` for a name that is not UTF-8. No route can name such an
+  entry.
+- `offset` (0 to 10000) and `limit` (1 to 1000, default 200) page the
+  listing. `next_offset` is the `offset` of the next page, or `null`.
+- `listing_truncated` is `true` when the folder has more than 10000
+  entries. The listing then holds the first 10000 entries only.
+
+#### Read one file
+
+A text file gives `{"path", "kind": "file", "size", "content"}`. The app
+reads at most 1 MiB:
+
+- A file that holds a NUL byte in its first 8000 bytes, or that is not
+  UTF-8, gives `"binary": true` and no `content`.
+- A file above 1 MiB gives `"too_large": true` and no `content`.
+- A symlink in the tree gives `{"path", "kind": "symlink", "target"}`
+  with no content.
+
+#### List the commits
+
+```json
+{
+  "commits": [
+    {"id": "<sha>", "time": "2026-11-28T10:00:00+00:00",
+     "author": {"name": "<agent ID>", "email": "<agent ID>@hagent.invalid"},
+     "subject": "Fix the handler", "message": "Fix the handler\n\nMore text."}
+  ],
+  "skip": 0,
+  "limit": 50,
+  "next_skip": null
+}
+```
+
+`skip` (default 0) and `limit` (1 to 200, default 50) page the log.
+`next_skip` is the `skip` of the next page, or `null`. `subject` is the
+first line of the message, at most 200 characters. `message` has at most
+10000 characters.
+
+The app reads at most 4 MiB of git output for one page. Then it stops git.
+`truncated` is then `true`, and the page holds fewer than `limit` commits.
+`next_skip` continues after the last commit of the page.
+
+#### Show one commit
+
+The fields of a commit in the log, and:
+
+| Field | Meaning |
+|---|---|
+| `parents` | The SHAs of the parent commits. The first commit has none. |
+| `files` | One object for each changed file: `status` (`A`, `M`, `D` or `T`) and `path`. |
+| `diff` | The unified diff against the parent. |
+| `truncated` | `true` when the diff is above 512 KiB. `diff` then holds its start, cut at a line end. |
+
+The app reads at most 512 KiB of the diff from git. Then it stops git.
+
+An unknown commit gives 404 `commit_not_found`.
+
+#### Show the uncommitted changes
+
+| Field | Meaning |
+|---|---|
+| `head` | The SHA of `main`, or `null` before the first commit. |
+| `dirty` | `true` when `files` or `refused` is not empty. |
+| `files` | Each changed file, as in a commit. |
+| `refused` | Each entry that the app does not read: `path` and `reason` (as in the reasons of `protected_file_restored`, or `embedded_repository`). A commit of the agent refuses them too. |
+| `diff` | The unified diff of HEAD against the vetted snapshot, at most 512 KiB. |
+| `truncated` | `true` when the diff is cut. |
+| `file_count` | The number of changed files. |
+| `too_many_files` | `true` above 200 changed files. `files` then holds the first 2000 names by path, with the status `A`, `M` or `D`. `diff` is empty. |
+
+Above 200 changed files, the app makes no diff. It stores no blob and runs
+no git process for each file. It holds the repository lock while it
+reads, and the turn of the agent waits for that lock.
+
+The diff uses the **vetted snapshot** of `git.commit` and `git.diff`
+(design-code-first 5.4): the app reads each file with the path rules, and
+git compares the stored bytes only. Git never reads a file of the working
+tree for this diff. The snapshot leaves out the protected files: the app
+restores them at each sync. The snapshot stores its blobs and its tree in
+the git directory. No ref names them, and `gc.auto` is off, so they stay
+until a later cleanup.
+
+Git runs only with the hardened options of the repository (see "Code
+agents"), never with a pager. Each diff and show has `--no-ext-diff`,
+`--no-textconv` and `--no-color`, and git reads no attribute from the tree.
 
 ## Agent object
 

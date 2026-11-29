@@ -8,6 +8,9 @@ interrupted completes.
 
 A pipeline agent never reaches git or the repository root. With no code
 agent, the component does nothing.
+
+``routes`` serves the read-only repository viewer (``repos/api.py``). With
+the setting ``code_agents`` off, the routes read nothing.
 """
 
 from __future__ import annotations
@@ -18,11 +21,14 @@ import os
 from typing import TYPE_CHECKING
 
 from hagent_app.agents.service import AgentReader
+from hagent_app.repos.api import RepoApi
 from hagent_app.repos.service import ROOT_DIR, RepoService
 from hagent_app.sandbox.service import SandboxUids
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+    from aiohttp import web
 
     from hagent_app.app import AppContext
     from hagent_app.http.events import ChangeEvent, ChangeEvents
@@ -36,11 +42,21 @@ class ReposComponent:
 
     name = "repos"
 
-    def __init__(self, events: ChangeEvents | None) -> None:
+    def __init__(
+        self,
+        events: ChangeEvents | None,
+        *,
+        code_agents: Callable[[], bool] | None = None,
+    ) -> None:
         self._events = events
+        self._code_agents = code_agents or (lambda: False)
         self._service: RepoService | None = None
         self._unsubscribe: Callable[[], None] | None = None
         self._tasks: set[asyncio.Task[None]] = set()
+
+    def routes(self) -> list[web.RouteDef]:
+        """The read-only repository routes of code agents."""
+        return RepoApi(lambda: self._service, self._code_agents).routes()
 
     @property
     def service(self) -> RepoService | None:

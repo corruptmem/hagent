@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { REASONING_EFFORTS } from "../api/types";
 import type {
   AgentDefinition,
@@ -31,6 +32,7 @@ import {
   TextInput,
 } from "./fields";
 import { FormSection } from "./defaults";
+import { retiredForCode } from "../definitionKinds";
 import {
   lastFallback,
   nextWakeUp,
@@ -413,6 +415,13 @@ export function DefinitionForm({
       </Field>
     );
   };
+  // A code agent does not use the retired fields (TASK-66.13.2). The form
+  // hides them and keeps their values in the definition.
+  const code = d.kind === "code";
+  const keep = (path: string, node: ReactNode) =>
+    code && retiredForCode(path) ? null : node;
+  const sectionPaths = (paths: string[]) =>
+    code ? paths.filter((p) => !retiredForCode(p)) : paths;
   const scopeOff = d.tools.ha.level === "none" || d.tools.ha.level === "admin";
   const scopeAll = d.tools.ha.scope.all;
 
@@ -420,13 +429,13 @@ export function DefinitionForm({
     <div className="definition-form">
       <FormSection
         legend={SECTION.general}
-        paths={[
+        paths={sectionPaths([
           "name",
           "kind",
           "mode",
           "instructions",
           "operator_instructions",
-        ]}
+        ])}
       >
         <Field path="name" {...t("name")} issues={is("name")}>
           <TextInput path="name" value={d.name} onChange={set("name")} />
@@ -481,7 +490,7 @@ export function DefinitionForm({
         </Field>
       </FormSection>
 
-      <FormSection legend={SECTION.models} paths={["models"]}>
+      <FormSection legend={SECTION.models} paths={sectionPaths(["models"])}>
         <Field
           path="models.chat"
           {...t("models.chat")}
@@ -524,7 +533,10 @@ export function DefinitionForm({
         </Field>
       </FormSection>
 
-      <FormSection legend={SECTION.guardrails} paths={["guardrails"]}>
+      <FormSection
+        legend={SECTION.guardrails}
+        paths={sectionPaths(["guardrails"])}
+      >
         <Field
           path="guardrails.models"
           {...t("guardrails.models")}
@@ -562,17 +574,19 @@ export function DefinitionForm({
           />
         </Field>
         <div className="row">
-          {LIMITS.map(({ path, min, max }) => (
-            <Field key={path} path={path} {...t(path)} issues={is(path)}>
-              <NumberInput
-                path={path}
-                value={getPath(d, path) as number}
-                min={min}
-                max={max}
-                onChange={set(path)}
-              />
-            </Field>
-          ))}
+          {LIMITS.filter(({ path }) => !(code && retiredForCode(path))).map(
+            ({ path, min, max }) => (
+              <Field key={path} path={path} {...t(path)} issues={is(path)}>
+                <NumberInput
+                  path={path}
+                  value={getPath(d, path) as number}
+                  min={min}
+                  max={max}
+                  onChange={set(path)}
+                />
+              </Field>
+            ),
+          )}
           <Field
             path="guardrails.max_model_calls"
             {...t("guardrails.max_model_calls")}
@@ -588,30 +602,38 @@ export function DefinitionForm({
             />
           </Field>
         </div>
-        <Checkbox
-          path="guardrails.rollback.enabled"
-          {...c("guardrails.rollback.enabled")}
-          value={d.guardrails.rollback.enabled}
-          onChange={set("guardrails.rollback.enabled")}
-        />
-        <div className="row">
-          {ROLLBACK_LIMITS.map(({ path, min, max, step }) => (
-            <Field key={path} path={path} {...t(path)} issues={is(path)}>
-              <NumberInput
-                path={path}
-                value={getPath(d, path) as number}
-                min={min}
-                max={max}
-                step={step}
-                disabled={!d.guardrails.rollback.enabled}
-                onChange={set(path)}
-              />
-            </Field>
-          ))}
-        </div>
+        {keep(
+          "guardrails.rollback.enabled",
+          <Checkbox
+            path="guardrails.rollback.enabled"
+            {...c("guardrails.rollback.enabled")}
+            value={d.guardrails.rollback.enabled}
+            onChange={set("guardrails.rollback.enabled")}
+          />,
+        )}
+        {code ? null : (
+          <div className="row">
+            {ROLLBACK_LIMITS.map(({ path, min, max, step }) => (
+              <Field key={path} path={path} {...t(path)} issues={is(path)}>
+                <NumberInput
+                  path={path}
+                  value={getPath(d, path) as number}
+                  min={min}
+                  max={max}
+                  step={step}
+                  disabled={!d.guardrails.rollback.enabled}
+                  onChange={set(path)}
+                />
+              </Field>
+            ))}
+          </div>
+        )}
       </FormSection>
 
-      <FormSection legend={SECTION.io} paths={["inputs", "outputs", "result"]}>
+      <FormSection
+        legend={SECTION.io}
+        paths={sectionPaths(["inputs", "outputs", "result"])}
+      >
         {picker("inputs.entities", options.entities)}
         {picker("inputs.devices", options.devices)}
         {picker("outputs", options.entities)}
@@ -654,7 +676,7 @@ export function DefinitionForm({
 
       <FormSection
         legend={SECTION.tools}
-        paths={[
+        paths={sectionPaths([
           "tools",
           "workspace",
           "tool_results",
@@ -662,7 +684,7 @@ export function DefinitionForm({
           "sandbox",
           "worker",
           "turns",
-        ]}
+        ])}
       >
         <div className="row">
           <Checkbox
@@ -677,25 +699,34 @@ export function DefinitionForm({
             value={d.tools.knowledge}
             onChange={set("tools.knowledge")}
           />
-          <Checkbox
-            path="tools.memory"
-            {...c("tools.memory")}
-            value={d.tools.memory}
-            onChange={set("tools.memory")}
-          />
+          {keep(
+            "tools.memory",
+            <Checkbox
+              path="tools.memory"
+              {...c("tools.memory")}
+              value={d.tools.memory}
+              onChange={set("tools.memory")}
+            />,
+          )}
         </div>
-        <Checkbox
-          path="tools.manage"
-          {...c("tools.manage")}
-          value={d.tools.manage}
-          onChange={set("tools.manage")}
-        />
-        <Checkbox
-          path="tools.skill"
-          {...c("tools.skill")}
-          value={d.tools.skill}
-          onChange={set("tools.skill")}
-        />
+        {keep(
+          "tools.manage",
+          <Checkbox
+            path="tools.manage"
+            {...c("tools.manage")}
+            value={d.tools.manage}
+            onChange={set("tools.manage")}
+          />,
+        )}
+        {keep(
+          "tools.skill",
+          <Checkbox
+            path="tools.skill"
+            {...c("tools.skill")}
+            value={d.tools.skill}
+            onChange={set("tools.skill")}
+          />,
+        )}
         <Checkbox
           path="tools.peer"
           {...c("tools.peer")}
@@ -703,12 +734,15 @@ export function DefinitionForm({
           onChange={set("tools.peer")}
         />
         <div className="row">
-          <Checkbox
-            path="tools.workspace"
-            {...c("tools.workspace")}
-            value={d.tools.workspace}
-            onChange={set("tools.workspace")}
-          />
+          {keep(
+            "tools.workspace",
+            <Checkbox
+              path="tools.workspace"
+              {...c("tools.workspace")}
+              value={d.tools.workspace}
+              onChange={set("tools.workspace")}
+            />,
+          )}
           <Field
             path="workspace.quota_mb"
             {...t("workspace.quota_mb")}
@@ -724,119 +758,134 @@ export function DefinitionForm({
               onChange={set("workspace.quota_mb")}
             />
           </Field>
-          <Field
-            path="workspace.eviction"
-            {...t("workspace.eviction")}
-            issues={is("workspace.eviction")}
-          >
-            <Select
+          {keep(
+            "workspace.eviction",
+            <Field
               path="workspace.eviction"
-              labels={DEFINITION_OPTIONS["workspace.eviction"]}
-              value={d.workspace.eviction}
-              options={EVICTION}
-              onChange={set("workspace.eviction")}
-            />
-          </Field>
+              {...t("workspace.eviction")}
+              issues={is("workspace.eviction")}
+            >
+              <Select
+                path="workspace.eviction"
+                labels={DEFINITION_OPTIONS["workspace.eviction"]}
+                value={d.workspace.eviction}
+                options={EVICTION}
+                onChange={set("workspace.eviction")}
+              />
+            </Field>,
+          )}
         </div>
-        <div className="row">
-          <Checkbox
-            path="tool_results.summaries"
-            {...c("tool_results.summaries")}
-            value={d.tool_results.summaries}
-            onChange={set("tool_results.summaries")}
-          />
-          <Field
-            path="tool_results.threshold_chars"
-            {...t("tool_results.threshold_chars")}
-            issues={is("tool_results.threshold_chars")}
-          >
-            <OptionalNumberInput
+        {keep(
+          "tool_results.summaries",
+          <div className="row">
+            <Checkbox
+              path="tool_results.summaries"
+              {...c("tool_results.summaries")}
+              value={d.tool_results.summaries}
+              onChange={set("tool_results.summaries")}
+            />
+            <Field
               path="tool_results.threshold_chars"
-              value={d.tool_results.threshold_chars}
-              step={100}
-              min={500}
-              max={1000000}
-              placeholder="Settings default"
-              onChange={set("tool_results.threshold_chars")}
-            />
-          </Field>
-          <Field
-            path="tool_results.retention_days"
-            {...t("tool_results.retention_days")}
-            issues={is("tool_results.retention_days")}
-          >
-            <OptionalNumberInput
+              {...t("tool_results.threshold_chars")}
+              issues={is("tool_results.threshold_chars")}
+            >
+              <OptionalNumberInput
+                path="tool_results.threshold_chars"
+                value={d.tool_results.threshold_chars}
+                step={100}
+                min={500}
+                max={1000000}
+                placeholder="Settings default"
+                onChange={set("tool_results.threshold_chars")}
+              />
+            </Field>
+            <Field
               path="tool_results.retention_days"
-              value={d.tool_results.retention_days}
-              step={1}
-              min={1}
-              max={365}
-              placeholder="Settings default"
-              onChange={set("tool_results.retention_days")}
+              {...t("tool_results.retention_days")}
+              issues={is("tool_results.retention_days")}
+            >
+              <OptionalNumberInput
+                path="tool_results.retention_days"
+                value={d.tool_results.retention_days}
+                step={1}
+                min={1}
+                max={365}
+                placeholder="Settings default"
+                onChange={set("tool_results.retention_days")}
+              />
+            </Field>
+          </div>,
+        )}
+        {keep(
+          "tool_results.collapse",
+          <div className="row">
+            <Checkbox
+              path="tool_results.collapse"
+              {...c("tool_results.collapse")}
+              value={d.tool_results.collapse}
+              onChange={set("tool_results.collapse")}
             />
-          </Field>
-        </div>
-        <div className="row">
-          <Checkbox
-            path="tool_results.collapse"
-            {...c("tool_results.collapse")}
-            value={d.tool_results.collapse}
-            onChange={set("tool_results.collapse")}
-          />
-          <Field
-            path="tool_results.keep_full"
-            {...t("tool_results.keep_full")}
-            issues={is("tool_results.keep_full")}
-          >
-            <NumberInput
+            <Field
               path="tool_results.keep_full"
-              value={d.tool_results.keep_full}
-              min={1}
-              max={5}
-              onChange={set("tool_results.keep_full")}
+              {...t("tool_results.keep_full")}
+              issues={is("tool_results.keep_full")}
+            >
+              <NumberInput
+                path="tool_results.keep_full"
+                value={d.tool_results.keep_full}
+                min={1}
+                max={5}
+                onChange={set("tool_results.keep_full")}
+              />
+            </Field>
+            <Checkbox
+              path="tool_results.collapse_unverified_providers"
+              {...c("tool_results.collapse_unverified_providers")}
+              value={d.tool_results.collapse_unverified_providers}
+              onChange={set("tool_results.collapse_unverified_providers")}
             />
-          </Field>
-          <Checkbox
-            path="tool_results.collapse_unverified_providers"
-            {...c("tool_results.collapse_unverified_providers")}
-            value={d.tool_results.collapse_unverified_providers}
-            onChange={set("tool_results.collapse_unverified_providers")}
-          />
-        </div>
-        <div className="row">
-          <Field
-            path="history.reasoning_turn_max_chars"
-            {...t("history.reasoning_turn_max_chars")}
-            issues={is("history.reasoning_turn_max_chars")}
-          >
-            <NumberInput
+          </div>,
+        )}
+        {keep(
+          "history.reasoning_turn_max_chars",
+          <div className="row">
+            <Field
               path="history.reasoning_turn_max_chars"
-              value={d.history.reasoning_turn_max_chars}
-              min={0}
-              max={1_000_000}
-              onChange={set("history.reasoning_turn_max_chars")}
-            />
-          </Field>
-          <Field
-            path="history.reasoning_epoch_max_chars"
-            {...t("history.reasoning_epoch_max_chars")}
-            issues={is("history.reasoning_epoch_max_chars")}
-          >
-            <NumberInput
+              {...t("history.reasoning_turn_max_chars")}
+              issues={is("history.reasoning_turn_max_chars")}
+            >
+              <NumberInput
+                path="history.reasoning_turn_max_chars"
+                value={d.history.reasoning_turn_max_chars}
+                min={0}
+                max={1_000_000}
+                onChange={set("history.reasoning_turn_max_chars")}
+              />
+            </Field>
+            <Field
               path="history.reasoning_epoch_max_chars"
-              value={d.history.reasoning_epoch_max_chars}
-              min={0}
-              max={10_000_000}
-              onChange={set("history.reasoning_epoch_max_chars")}
-            />
-          </Field>
-        </div>
-        <Checkbox
-          path="tools.sandbox"
-          {...c("tools.sandbox")}
-          value={d.tools.sandbox}
-          onChange={set("tools.sandbox")}
-        />
+              {...t("history.reasoning_epoch_max_chars")}
+              issues={is("history.reasoning_epoch_max_chars")}
+            >
+              <NumberInput
+                path="history.reasoning_epoch_max_chars"
+                value={d.history.reasoning_epoch_max_chars}
+                min={0}
+                max={10_000_000}
+                onChange={set("history.reasoning_epoch_max_chars")}
+              />
+            </Field>
+          </div>,
+        )}
+        {keep(
+          "tools.sandbox",
+          <Checkbox
+            path="tools.sandbox"
+            {...c("tools.sandbox")}
+            value={d.tools.sandbox}
+            onChange={set("tools.sandbox")}
+          />,
+        )}
         <div className="row">
           <Field
             path="sandbox.cpu_seconds"
@@ -928,21 +977,24 @@ export function DefinitionForm({
               onChange={set("sandbox.output_kb")}
             />
           </Field>
-          <Field
-            path="sandbox.runs_per_turn"
-            {...t("sandbox.runs_per_turn")}
-            issues={is("sandbox.runs_per_turn")}
-          >
-            <OptionalNumberInput
+          {keep(
+            "sandbox.runs_per_turn",
+            <Field
               path="sandbox.runs_per_turn"
-              value={d.sandbox.runs_per_turn}
-              step={1}
-              min={1}
-              max={20}
-              placeholder="Settings default"
-              onChange={set("sandbox.runs_per_turn")}
-            />
-          </Field>
+              {...t("sandbox.runs_per_turn")}
+              issues={is("sandbox.runs_per_turn")}
+            >
+              <OptionalNumberInput
+                path="sandbox.runs_per_turn"
+                value={d.sandbox.runs_per_turn}
+                step={1}
+                min={1}
+                max={20}
+                placeholder="Settings default"
+                onChange={set("sandbox.runs_per_turn")}
+              />
+            </Field>,
+          )}
         </div>
         <div className="row">
           {WORKER_LIMITS.map(({ path, min, max }) => (
@@ -1020,68 +1072,78 @@ export function DefinitionForm({
 
       <FormSection
         legend={SECTION.knowledge}
-        paths={["knowledge", "retrieval", "skills"]}
+        paths={sectionPaths(["knowledge", "retrieval", "skills"])}
       >
-        <Field path="skills" {...t("skills")} issues={is("skills")}>
-          <SkillsEditor
-            path="skills"
-            value={d.skills}
-            onChange={set("skills")}
-          />
-        </Field>
+        {keep(
+          "skills",
+          <Field path="skills" {...t("skills")} issues={is("skills")}>
+            <SkillsEditor
+              path="skills"
+              value={d.skills}
+              onChange={set("skills")}
+            />
+          </Field>,
+        )}
         <Field path="knowledge" {...t("knowledge")} issues={is("knowledge")}>
           <KnowledgeEditor
             path="knowledge"
             value={d.knowledge}
             onChange={set("knowledge")}
             privateStore={privateStore}
+            injectMain={!code}
             {...(stores ? { stores } : {})}
           />
         </Field>
-        <Field
-          path="retrieval.mode"
-          {...t("retrieval.mode")}
-          issues={is("retrieval.mode")}
-        >
-          <Select
+        {keep(
+          "retrieval.mode",
+          <Field
             path="retrieval.mode"
-            labels={DEFINITION_OPTIONS["retrieval.mode"]}
-            value={d.retrieval.mode}
-            options={RETRIEVAL}
-            onChange={set("retrieval.mode")}
-          />
-        </Field>
-        <div className="row">
-          <Field
-            path="retrieval.result_count"
-            {...t("retrieval.result_count")}
-            issues={is("retrieval.result_count")}
+            {...t("retrieval.mode")}
+            issues={is("retrieval.mode")}
           >
-            <NumberInput
+            <Select
+              path="retrieval.mode"
+              labels={DEFINITION_OPTIONS["retrieval.mode"]}
+              value={d.retrieval.mode}
+              options={RETRIEVAL}
+              onChange={set("retrieval.mode")}
+            />
+          </Field>,
+        )}
+        {keep(
+          "retrieval.result_count",
+          <div className="row">
+            <Field
               path="retrieval.result_count"
-              value={d.retrieval.result_count}
-              min={1}
-              max={50}
-              onChange={set("retrieval.result_count")}
-            />
-          </Field>
-          <Field
-            path="retrieval.token_limit"
-            {...t("retrieval.token_limit")}
-            issues={is("retrieval.token_limit")}
-          >
-            <NumberInput
+              {...t("retrieval.result_count")}
+              issues={is("retrieval.result_count")}
+            >
+              <NumberInput
+                path="retrieval.result_count"
+                value={d.retrieval.result_count}
+                min={1}
+                max={50}
+                onChange={set("retrieval.result_count")}
+              />
+            </Field>
+            <Field
               path="retrieval.token_limit"
-              value={d.retrieval.token_limit}
-              min={100}
-              max={20000}
-              onChange={set("retrieval.token_limit")}
-            />
-          </Field>
-        </div>
+              {...t("retrieval.token_limit")}
+              issues={is("retrieval.token_limit")}
+            >
+              <NumberInput
+                path="retrieval.token_limit"
+                value={d.retrieval.token_limit}
+                min={100}
+                max={20000}
+                onChange={set("retrieval.token_limit")}
+              />
+            </Field>
+          </div>,
+        )}
       </FormSection>
 
-      <FormSection legend={SECTION.approval} paths={["approval"]}>
+      <FormSection legend={SECTION.approval} paths={sectionPaths(["approval"])}>
         {picker("approval.tools", TOOL_REFS)}
         {picker("approval.services", options.services)}
         {picker("approval.entities", options.entities)}
@@ -1089,7 +1151,7 @@ export function DefinitionForm({
 
       <FormSection
         legend={SECTION.limits}
-        paths={["assist", "budget", "concurrency", "on_failure"]}
+        paths={sectionPaths(["assist", "budget", "concurrency", "on_failure"])}
       >
         <Checkbox
           path="assist.enabled"
@@ -1126,18 +1188,21 @@ export function DefinitionForm({
               onChange={set("budget.max_tool_calls")}
             />
           </Field>
-          <Field
-            path="budget.max_tokens"
-            {...t("budget.max_tokens")}
-            issues={is("budget.max_tokens")}
-          >
-            <NumberInput
+          {keep(
+            "budget.max_tokens",
+            <Field
               path="budget.max_tokens"
-              value={d.budget.max_tokens}
-              min={1000}
-              onChange={set("budget.max_tokens")}
-            />
-          </Field>
+              {...t("budget.max_tokens")}
+              issues={is("budget.max_tokens")}
+            >
+              <NumberInput
+                path="budget.max_tokens"
+                value={d.budget.max_tokens}
+                min={1000}
+                onChange={set("budget.max_tokens")}
+              />
+            </Field>,
+          )}
         </div>
         <div className="row">
           <Field
@@ -1234,7 +1299,7 @@ export function DefinitionForm({
 
       <FormSection
         legend={SECTION.scheduling}
-        paths={["scheduling", "wake_up.min_interval_seconds"]}
+        paths={sectionPaths(["scheduling", "wake_up.min_interval_seconds"])}
       >
         <div className="row">
           <Field
@@ -1278,21 +1343,24 @@ export function DefinitionForm({
             />
           </Field>
         </div>
-        <Field
-          path="wake_up.min_interval_seconds"
-          {...t("wake_up.min_interval_seconds")}
-          issues={is("wake_up.min_interval_seconds")}
-        >
-          <OptionalNumberInput
+        {keep(
+          "wake_up.min_interval_seconds",
+          <Field
             path="wake_up.min_interval_seconds"
-            value={d.wake_up.min_interval_seconds}
-            min={300}
-            max={2592000}
-            placeholder="No wake-up"
-            onChange={set("wake_up.min_interval_seconds")}
-          />
-        </Field>
-        {saved ? (
+            {...t("wake_up.min_interval_seconds")}
+            issues={is("wake_up.min_interval_seconds")}
+          >
+            <OptionalNumberInput
+              path="wake_up.min_interval_seconds"
+              value={d.wake_up.min_interval_seconds}
+              min={300}
+              max={2592000}
+              placeholder="No wake-up"
+              onChange={set("wake_up.min_interval_seconds")}
+            />
+          </Field>,
+        )}
+        {saved && !code ? (
           <dl className="review-status" aria-label="Saved minimum wake-up">
             <dt>Saved wake-up</dt>
             <dd>{wakeUpText(saved)}</dd>
@@ -1304,35 +1372,37 @@ export function DefinitionForm({
         ) : null}
       </FormSection>
 
-      <FormSection
-        legend={SECTION.prompts}
-        paths={["wake_up.note", "summary.instructions"]}
-      >
-        <Field
-          path="wake_up.note"
-          {...t("wake_up.note")}
-          issues={is("wake_up.note")}
+      {code ? null : (
+        <FormSection
+          legend={SECTION.prompts}
+          paths={sectionPaths(["wake_up.note", "summary.instructions"])}
         >
-          <PromptField
+          <Field
             path="wake_up.note"
-            value={d.wake_up.note}
-            inherited={inheritedPrompts?.review_prompt}
-            onChange={set("wake_up.note")}
-          />
-        </Field>
-        <Field
-          path="summary.instructions"
-          {...t("summary.instructions")}
-          issues={is("summary.instructions")}
-        >
-          <PromptField
+            {...t("wake_up.note")}
+            issues={is("wake_up.note")}
+          >
+            <PromptField
+              path="wake_up.note"
+              value={d.wake_up.note}
+              inherited={inheritedPrompts?.review_prompt}
+              onChange={set("wake_up.note")}
+            />
+          </Field>
+          <Field
             path="summary.instructions"
-            value={d.summary.instructions}
-            inherited={inheritedPrompts?.summary_instructions}
-            onChange={set("summary.instructions")}
-          />
-        </Field>
-      </FormSection>
+            {...t("summary.instructions")}
+            issues={is("summary.instructions")}
+          >
+            <PromptField
+              path="summary.instructions"
+              value={d.summary.instructions}
+              inherited={inheritedPrompts?.summary_instructions}
+              onChange={set("summary.instructions")}
+            />
+          </Field>
+        </FormSection>
+      )}
     </div>
   );
 }

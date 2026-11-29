@@ -14,6 +14,31 @@
   The message names the tree tools.
 - `DELETE api/agents/{id}/workspace` removes the workspace folder of a
   code agent.
+- Code agents: the Code tab shows the repository of a code agent,
+  read-only. It lists the files of the working tree, shows a file, the
+  commits of `main` with their diffs, and the uncommitted changes. For a
+  code agent it replaces the Workspace tab. The new routes are below
+  `api/agents/{id}/code/`. They refuse absolute paths, `..` parts, `.git`
+  paths, symlinks out of the tree and hard links, and never read through
+  a symlink.
+- Code agents: the agent screen of a code agent leaves out the retired
+  pipeline features (design-code-first section 18): the Pipeline, Rules
+  and Versions tabs, the review and compaction actions of the chat, and
+  the definition fields that the code runtime does not read (rollback,
+  pipeline change limit, sub-agent depth, the memory, manage, skill,
+  workspace and sandbox tool groups, tool results, history, retrieval,
+  skills, the main-turn injection, the token budget of a pipeline turn,
+  the minimum wake-up and the summary instructions). A save keeps their
+  values. Pipeline agents keep the full screen. The editor keeps
+  `sandbox.runs_per_turn` for a code agent: each test run and one-off run
+  counts toward it.
+- Code agents: the scheduler makes no minimum wake-up job for a code
+  agent. Before, each interval stored a refused invocation.
+- Code agents: the repository view reads at most 512 KiB of a diff and
+  4 MiB of a log page from git, then stops git. Above 200 uncommitted
+  files, the view lists the names only and makes no diff.
+- Code agents: the repository view refuses a FIFO, socket or device file
+  before it opens the file.
 
 ## 0.5.1
 
