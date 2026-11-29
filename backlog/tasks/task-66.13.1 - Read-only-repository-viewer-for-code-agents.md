@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-29 13:13'
-updated_date: '2026-11-29 13:35'
+updated_date: '2026-11-29 19:07'
 labels:
   - code-first
 dependencies: []
@@ -50,4 +50,12 @@ Flag off: every route gives 409 code_agents_off before any lookup; a test patche
 Front end: src/api/code.ts (request is now exported from client.ts), src/screens/CodeView.tsx (Files with the explorer parts, Commits with diff, Uncommitted changes). Plain text with line numbers: no highlighter dependency exists. Lead request: for kind code the Workspace tab is replaced by Code (agentTabGroups), and the workspace route redirects to code without a workspace request. Pipeline agents unchanged (test).
 Tests: app/tests/test_code_viewer.py (29), frontend/src/screens/CodeView.test.tsx (8). mise run check passes: 3584 Python, 57+10 integration, 405 vitest.
 Docs: docs/api.md 'Repository of a code agent', frontend/README.md, hagent/CHANGELOG.md Unreleased.
+
+Fix round (review66.13, commit 410dc1b):
+- S2: read_file refuses each lstat result that is not S_ISREG (FIFO, socket, device) before os.open. The fstat check in _read_fd stays, against a swap between the two calls. Tests: test_an_entry_that_is_not_a_regular_file_is_never_opened (spies os.open), test_the_check_after_the_open_still_refuses_a_swapped_entry.
+- N1: Git.run takes max_output. _exec reads stdout in 64 KiB chunks, keeps at most max_output + 1 bytes, kills git above that and drains stderr (first 64 KiB kept). A cut run is no failure. The viewer uses it for the commit diff and the changes diff (MAX_DIFF_BYTES) and for the log (MAX_LOG_BYTES 4 MiB). A cut log page drops its last, possibly incomplete commit, keeps a single commit above the cap, gives truncated true and next_skip after the last commit.
+- N2: changes caps at MAX_CHANGED_FILES 200 (files + removed of the snapshot). Above it: no tree_with (no blob writes, no git process for each file) and no diff; files holds the first 2000 names by path with A/M/D from one ls-tree of HEAD; file_count and too_many_files true. The UI shows a note in place of the diff. Each changes result now has file_count and too_many_files.
+- N3 and N4 left as they are (brief).
+- Docs: docs/api.md (log, commit and changes fields), frontend/README.md, hagent/CHANGELOG.md.
+Tests: test_code_viewer.py now 34 (was 29), CodeView.test.tsx 9. Related Python files (code_*, scheduler) pass; ruff, ruff format, mypy and npm run check pass.
 <!-- SECTION:NOTES:END -->
