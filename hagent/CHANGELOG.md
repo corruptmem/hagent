@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.8
 
 - Providers: each chat request is a streamed request (TASK-76). A
   reasoning model that thinks for more than 60 s before its first output
