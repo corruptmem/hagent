@@ -139,6 +139,7 @@ def test_the_turns_get_rows_and_the_chat_gets_the_conversation_path(
         "ok",
     )
     assert first["queue_key"] == f"{a}/wake"
+    assert first["agent_version"] == agent.version
     assert first["cost_pusd"] == int(0.005 * PUSD)
     assert json.loads(first["result"]) == "hi"
     request = json.loads(first["request"])

@@ -97,8 +97,9 @@ def insert(  # noqa: PLR0913 - one argument for each column
     reasons: Sequence[str],
     chat: Sequence[Mapping[str, Any]],
 ) -> None:
-    """Write the running row of a new turn. Skip it for an agent that the
-    database does not hold (the foreign key)."""
+    """Write the running row of a new turn, with the current definition
+    version of the agent. Skip it for an agent that the database does not
+    hold (the foreign key)."""
     source = turn_source(reasons)
     request = {
         "agent_id": agent_id,
@@ -109,9 +110,10 @@ def insert(  # noqa: PLR0913 - one argument for each column
     }
     conn.execute(
         "INSERT OR IGNORE INTO invocations (id, agent_id, queue_key, source,"
-        " source_key, dry_run, request, created_at, started_at, status, path)"
-        " SELECT ?, ?, ?, ?, ?, 0, ?, ?, ?, 'running', ?"
-        " WHERE EXISTS (SELECT 1 FROM agents WHERE id = ?)",
+        " source_key, dry_run, request, created_at, started_at, status, path,"
+        " agent_version)"
+        " SELECT ?, ?, ?, ?, ?, 0, ?, ?, ?, 'running', ?, current_version"
+        " FROM agents WHERE id = ?",
         (
             invocation_id(agent_id, turn_id),
             agent_id,

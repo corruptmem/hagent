@@ -7,6 +7,7 @@ import { AGENT_ID, fakeApi } from "../../test/fakeApi";
 import {
   INV_ID,
   RULE_ID,
+  makeAudit,
   makeInvocation,
   makeProviderCall,
   makeTrace,
@@ -572,5 +573,77 @@ describe("conversation turns of code agents (TASK-71)", () => {
       `invocation ${INV_ID.slice(0, 8)}`,
     );
     expect(screen.getByText("conversation turn")).toBeInTheDocument();
+  });
+
+  it("shows the tool calls of a turn in the shape that the app sends", async () => {
+    const audit = makeAudit({
+      invocation_id: TURN_ID,
+      tool: "ha.call_service",
+      decision: "denied",
+      reason_code: "out_of_scope",
+      reason: "light.hall is outside the control scope",
+    });
+    const trace = makeTrace({
+      invocation: {
+        ...makeTrace().invocation,
+        id: TURN_ID,
+        source: "wake:chat",
+        path: "conversation",
+        result: "done",
+      },
+      audit: [audit],
+      turns: [
+        {
+          id: TURN_ID,
+          agent_version: 2,
+          source: "wake:chat",
+          dry_run: false,
+          started_at: "2026-11-29T10:00:00+00:00",
+          finished_at: "2026-11-29T10:00:05+00:00",
+          status: "ok",
+          stop_reason: null,
+          error: null,
+          input: { chat: [{ invocation_id: INV_ID, text: "hall light" }] },
+          prompt: "",
+          result: "done",
+          messages: null,
+          usage: {
+            requests: 2,
+            tool_calls: 1,
+            input_tokens: 900,
+            cache_read_tokens: 300,
+            cache_write_tokens: 0,
+            output_tokens: 40,
+          },
+          tool_calls: [
+            {
+              seq: 1,
+              created_at: "2026-11-29T10:00:02+00:00",
+              tool: "ha__call_service",
+              arguments: { domain: "light", service: "turn_on" },
+              ok: false,
+              error_code: "out_of_scope",
+              result: '{"ok": false, "error": {"code": "out_of_scope"}}',
+              result_chars: 48,
+              cut: false,
+              scope_decision: "denied",
+              audit,
+            },
+          ],
+          compactions: [],
+        },
+      ],
+    });
+    fakeApi((call) =>
+      call.path === `/api/inspect/invocations/${TURN_ID}`
+        ? { status: 200, body: trace }
+        : undefined,
+    );
+    renderApp(`/inspect/invocations/${TURN_ID}`);
+    const calls = await screen.findByRole("table", { name: "Tool calls" });
+    const [row] = within(calls).getAllByRole("row").slice(1);
+    expect(row).toHaveTextContent("ha__call_service");
+    expect(row).toHaveTextContent("denied");
+    expect(screen.getByLabelText("Result")).toHaveTextContent("done");
   });
 });

@@ -11,7 +11,8 @@
 --    the wake reasons of the turn, joined with '+'. Its queue_key is
 --    '<agent ID>/wake' and its source_key is 'wake'. The router never runs
 --    these rows. This migration writes the rows of the earlier turns from
---    code_turns and from the meter. The wake service writes the rows of new
+--    code_turns and from the meter, with the current definition version of
+--    the agent (code_turns does not keep the version of a turn). The wake service writes the rows of new
 --    turns.
 -- 3. The chat invocations of code agents (source 'chat', path 'code') get
 --    the path 'conversation'. The test invocations keep the path 'code'.
@@ -85,7 +86,7 @@ CREATE INDEX invocations_coalesced ON invocations (coalesced_into)
 
 INSERT INTO invocations (id, agent_id, queue_key, source, source_key,
     dry_run, request, created_at, started_at, finished_at, status, path,
-    error_code, error, result, cost_pusd)
+    error_code, error, result, cost_pusd, agent_version)
 SELECT
     'code-' || t.agent_id || '-' || t.id,
     t.agent_id,
@@ -130,7 +131,8 @@ SELECT
     (
         SELECT COALESCE(SUM(p.cost_pusd), 0) FROM provider_calls p
         WHERE p.invocation_id = 'code-' || t.agent_id || '-' || t.id
-    )
+    ),
+    (SELECT a.current_version FROM agents a WHERE a.id = t.agent_id)
 FROM code_turns t
 WHERE t.agent_id IN (SELECT id FROM agents)
     AND NOT EXISTS (

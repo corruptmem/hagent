@@ -204,6 +204,7 @@ async def test_each_turn_of_any_reason_is_an_invocation_row(wenv: Env) -> None:
         "ok",
     )
     assert first["turn"]["reasons"] == ["attention"]
+    assert first["agent_version"] == agent.version
     cost, tokens_in, tokens_out = await _sum(wenv.db, [run_id(agent.id, 1)])
     assert first["cost_usd"] == cost / PUSD
     assert (first["input_tokens"], first["output_tokens"]) == (tokens_in, tokens_out)

@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-29 23:52'
-updated_date: '2026-11-29 23:58'
+updated_date: '2026-11-30 00:23'
 labels:
   - code-first
   - bug
@@ -37,3 +37,27 @@ Operator report 2026-11-29: the Invocations trace of a chat message to a code ag
 5. UI: path conversation in the filters and summary; links between chat invocations and turns; summed cost.
 6. Tests for AC 1-3; docs api.md, design-code-first.md, CHANGELOG.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Built the turn rows. Each conversation turn has an invocation row: ID code-<agent>-<turn> (the meter ID), source wake:<reasons joined with +>, path conversation, queue <agent>/wake, source key wake, agent_version from agents.current_version. wake_store.start_turn, end_turn and interrupt_running write the row in the same transaction as code_turns (code/turn_rows.py). Status: ok, error (turn_failed or budget), cancelled (interrupted). cost_pusd is the sum of provider_calls at the end.
+
+Kept the turn rows out of router work. router store.pending skips source 'wake:%'. The link last result, the chat timeline (_SHOWN) and the invocation export skip them too. These readers hold the SQL text as a literal: an import of hagent_app.code from there makes an import cycle. InvocationRequest refuses the wake: source, so code.test_invoke on a turn row gives unsupported_invocation.
+
+Linked chat to turns on read. Chat invocations of code agents have the path conversation (router _chat_code). The list and the trace add answered_by: the code_turns rows whose wake.chat holds the invocation ID, in any status, with the summed cost, model calls and tokens of their provider calls. The chat row keeps cost 0, so the invocation summary counts each provider call once. Turn rows get turn: turn_id, reasons, status, reloaded, chat_invocation_ids.
+
+Stored the tool calls. ConversationRunner._turn wraps the run in pydantic_ai capture_run_messages. _save_tool_calls takes the messages with the run_id of the last message and writes code_turn_tool_calls. Executor results with ok false give their error code; outcome retried and no return give retried and no_result. The trace builds one turns-shaped entry from the row, the wake and the stored calls. A failed call takes the first unused denied audit row of the same tool and error code.
+
+Migration 1480: rebuilt invocations with the path conversation (same rowids and indexes), moved old chat rows of code agents from code to conversation, wrote rows for old turns of existing agents with the cost from provider_calls, and created code_turn_tool_calls.
+
+UI: path conversation in the filters, the summary and the Cost words. List rows of chat messages show the turn cost and tokens. Turn rows show 'turn: <reasons>'. The trace links chat to turns and turns to chat. events.ts loads the inspect queries again on code_wakes turn_started and turn_ended.
+
+Tests: app/tests/test_code_turn_cost.py (AC1 sum equals the meter, AC2 rows of any reason plus a real-runner trace with a denied tool call, AC3 cost totals and meter _totals equal before and after the rows exist, router recovery skip, interrupt), test_migration_1480.py, and vitest cases in Invocations.test.tsx and Trace.test.tsx.
+
+Notes for review:
+- The edit in _turn wraps model_agent.run in a with block. This re-indents lines that TASK-70 can also change. Expect a merge conflict there.
+- code_turn_tool_calls has no prune. Each result holds at most 20,000 characters, and each turn holds at most 2,000 calls. turns.max_tool_calls (default 400) limits the calls of one turn. So one turn holds at most about 8 MB, and the table grows with each turn.
+- chat_turns and _turn_infos use json_each on code_turns for each list page and trace. No index covers them. An index or a stored link fixes this if the table becomes large.
+- by_path of the Cost view moves the turn cost from none to conversation. The totals and the budget do not change. The invocation summary total now includes the turn cost, which it did not show before.
+<!-- SECTION:NOTES:END -->
