@@ -339,6 +339,7 @@ ring).
 | `Loading`      | The loading state (`role="status"`). `inline` puts it in a line, for example "Uploading…".                                  |
 | `EmptyState`   | The text for an empty list.                                                                                                 |
 | `ErrorMessage` | The error state (`role="alert"`).                                                                                           |
+| `Toast`        | A short result message at the bottom of the window. Success and info close after 5 s. An error stays until it is closed.    |
 
 Classes for the other patterns:
 
@@ -358,6 +359,9 @@ Classes for the other patterns:
 - Empty: show `EmptyState`.
 - Saving: disable the button and set `aria-busy` while the mutation runs.
   The button then shows a spinner.
+- Result: a screen can show a `Toast` for the result of its own action.
+  The toast is never the only copy of an error. No screen shows a toast
+  yet, because no screen shows a result message today.
 
 ### Layout rules
 

@@ -1137,6 +1137,58 @@ fieldset .empty-state,
   }
 }
 
+/* A toast: a short result message at the bottom of the window. */
+.toast-region {
+  position: fixed;
+  z-index: 50;
+  right: var(--hg-space-4);
+  bottom: var(--hg-space-4);
+  left: var(--hg-space-4);
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.toast {
+  display: flex;
+  align-items: center;
+  gap: var(--hg-space-2);
+  max-width: 480px;
+  padding: var(--hg-space-2) var(--hg-space-3);
+  border: var(--hg-card-border);
+  border-radius: var(--hg-radius-card);
+  background: var(--hg-color-surface-raised);
+  box-shadow: var(--hg-elevation-menu);
+  color: var(--hg-color-text);
+  pointer-events: auto;
+  animation: hg-toast-in var(--hg-duration) var(--hg-easing);
+}
+
+.toast.success > .icon:first-child {
+  color: var(--hg-color-success-text);
+}
+
+.toast.error > .icon:first-child {
+  color: var(--hg-color-error-text);
+}
+
+.toast.info > .icon:first-child {
+  color: var(--hg-color-info-text);
+}
+
+.toast > button.link {
+  display: inline-flex;
+  margin-left: var(--hg-space-1);
+  color: var(--hg-color-text-muted);
+}
+
+@keyframes hg-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .spinner,
   button[aria-busy="true"]::before {
