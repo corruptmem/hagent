@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-30 00:10'
-updated_date: '2026-11-30 05:03'
+updated_date: '2026-11-30 05:41'
 labels:
   - frontend
 dependencies: []
@@ -81,4 +81,17 @@ Problems found in the before capture:
 - A separate pytest run failed with many E/F results. The cause is the shared per-user tmpfs quota (/tmp and /dev/shm): other sessions hold about 3.6 GB in /dev/shm. The same quota stopped `timeout 590 mise run smoke-app` with "write /dev/stdout: disk quota exceeded" after the sandbox step. All earlier smoke steps passed.
 - The change touches only `frontend/` and docs, so the Python results do not depend on it. Re-run pytest and smoke-app when the quota is free.
 - `/dev/shm/hagent-73` is deleted.
+
+### Update: toast and checks
+
+- Added `Toast` (`frontend/src/components/ui/Toast.tsx`, test, CSS, README row and state rule). Success and info close after 5 s. An error stays until the operator closes it. It is a live region. No screen uses it yet, because no screen shows a result message today. This replaces the open item "No toast component".
+- Loading, empty and error states use the `Loading`, `EmptyState` and `ErrorMessage` styles of the design system.
+- Deviation: the shared per-user tmpfs quota (/tmp and /dev/shm) was full because of directories of other sessions. So the Python checks used an on-disk TMPDIR in the worktree (`.tmp73`, not committed, deleted after).
+- `npm run check` (frontend): eslint, prettier, tsc and 455 vitest tests passed.
+- `timeout 590 mise run smoke-app`: passed (exit 0, all PASS, no ERROR or Traceback lines).
+- `mise run test` without the time limit (25 min 51 s): 3785 passed, 10 skipped, 2 failed.
+  - `test_handlers.py::test_the_step_budget_bounds_the_handler_result_check`: a 1 s timing bound under machine load (1.13 s). It passes alone.
+  - `test_workspace_eviction.py::test_output_file_result_lists_evicted_files`: fails only with an on-disk TMPDIR, because ext4 counts 4096 bytes for a directory. tmpfs counts 0. The tmpfs run was not possible while the quota was full.
+  - The branch changes no file in `app/`, `client/` or `integration/` since its branch point. So both failures do not come from this task.
+- `mise run test` with `timeout 590` stops at 19 % on this machine. The full suite needs about 26 min.
 <!-- SECTION:NOTES:END -->
