@@ -1,11 +1,11 @@
 ---
 id: TASK-76
 title: Stream model responses so long reasoning requests do not time out
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-11-30 15:30'
-updated_date: '2026-11-30 16:25'
+updated_date: '2026-11-30 16:37'
 labels:
   - providers
   - code-first
@@ -23,12 +23,12 @@ Every chat request goes through one shared httpx client with a 60 s read timeout
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Agent turns, code turns and side-model calls (summary, tool summary, capability models) use streamed requests on OpenAI Responses and OpenRouter
-- [ ] #2 A fake provider that sends its first chunk after more than 60 s but keeps the stream alive completes the turn; a stream that stalls longer than the chunk timeout fails with a clear timeout error
-- [ ] #3 Metered cost, tokens, cache and reasoning fields of a streamed call equal those of the same call unstreamed, and a test proves it
-- [ ] #4 Budget reservations, retries (RetryingModel), fallback and cancellation behave as before, and the existing tests pass
-- [ ] #5 The read and overall timeouts are app options in the providers section (providers.chat_read_timeout_seconds, providers.chat_request_timeout_seconds), documented in docs/api.md and the app docs
-- [ ] #6 mise run check and the smoke test pass
+- [x] #1 Agent turns, code turns and side-model calls (summary, tool summary, capability models) use streamed requests on OpenAI Responses and OpenRouter
+- [x] #2 A fake provider that sends its first chunk after more than 60 s but keeps the stream alive completes the turn; a stream that stalls longer than the chunk timeout fails with a clear timeout error
+- [x] #3 Metered cost, tokens, cache and reasoning fields of a streamed call equal those of the same call unstreamed, and a test proves it
+- [x] #4 Budget reservations, retries (RetryingModel), fallback and cancellation behave as before, and the existing tests pass
+- [x] #5 The read and overall timeouts are app options in the providers section (providers.chat_read_timeout_seconds, providers.chat_request_timeout_seconds), documented in docs/api.md and the app docs
+- [x] #6 mise run check and the smoke test pass
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -75,4 +75,12 @@ Review fix round (commit 23b538b), after review76/findings.md:
 - N8: a read timeout above the request limit is cut to the limit, and the app logs a warning at start (tested).
 - Checks: mise run check passed (3806 passed, 11 skipped, plus the integration and frontend tests). test_providers_streaming.py (20 tests, about 25 s) passed 5 runs in a row. The smoke test still did not run (it uses shared Docker names).
 - Still open: N1, the private Pydantic AI imports. A follow-up task could move to RetryOnModelErrors.
+
+Merged into impl2 and released as 0.5.8 on 2026-11-30 16:36 UTC. mise run check on impl2: 3806 passed. smoke-app passed. Live check of OpenAI reasoning-time keep-alive on gpt-6.1-terra pending at the next code turns.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Chat requests now stream through MeteredModel, so the 120 s read timeout applies between chunks and a 900 s request limit covers the whole request with retries; native compaction gets the request limit; connect stays 10 s; failed streams before output cost nothing. Verified by 20 streaming tests (slow first chunk, stall, keep-alive-only, metering equality, retry and cancel costs), mise run check, smoke-app, and an independent review. Released in 0.5.8.
+<!-- SECTION:FINAL_SUMMARY:END -->
