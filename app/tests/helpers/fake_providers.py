@@ -8,6 +8,12 @@ The fixtures are real responses, recorded on 2026-11-14 with redacted IDs:
 
 - ``chat-*.json`` and ``embeddings-*.json``: ``spikes/task-9/record_fixtures.py``.
 - ``decision-*.json``: copied from ``spikes/task-5/samples/``.
+
+The chat models send streamed requests (TASK-76). When a request has
+``"stream": true`` and its reply is a JSON body with status 200, the fake
+sends the same response as server-sent events (``sse_from_json``): the
+events that the provider sends for that response, with the usage in the
+last event.
 """
 
 from __future__ import annotations
@@ -86,18 +92,175 @@ class FakeProviders:
         reply = replies.pop(0) if len(replies) > 1 else replies[0]
         if reply.gate is not None:
             await reply.gate.wait()
+        streamed = isinstance(body, dict) and body.get("stream") is True
         if reply.fixture is not None:
             data = fixture(reply.fixture)
             if "response" in data:
-                return httpx2.Response(reply.status, json=data["response"])
-            return httpx2.Response(
-                reply.status,
-                content=data["response_text"].encode(),
-                headers={"content-type": "text/event-stream"},
-            )
+                return _json_reply(reply.status, data["response"], streamed=streamed)
+            return sse_reply(data["response_text"], reply.status)
         if reply.text is not None:
             return httpx2.Response(reply.status, text=reply.text)
-        return httpx2.Response(reply.status, json=reply.json_body)
+        return _json_reply(reply.status, reply.json_body, streamed=streamed)
+
+
+def sse_reply(text: str, status: int = 200) -> httpx2.Response:
+    """A ``text/event-stream`` response with ``text`` as its body."""
+    return httpx2.Response(
+        status, content=text.encode(), headers={"content-type": "text/event-stream"}
+    )
+
+
+def _json_reply(status: int, body: Any, *, streamed: bool) -> httpx2.Response:
+    if streamed and status == 200 and isinstance(body, dict):
+        converted = sse_from_json(body)
+        if converted is not None:
+            return sse_reply(converted)
+    return httpx2.Response(status, json=body)
+
+
+def _sse(data: Any, event: str | None = None) -> str:
+    head = f"event: {event}\n" if event else ""
+    return f"{head}data: {json.dumps(data)}\n\n"
+
+
+def sse_from_json(body: dict[str, Any]) -> str | None:
+    """The server-sent events of a chat response, or ``None`` for another body.
+
+    A Responses API body (``"object": "response"``) gives the event sequence
+    of OpenAI. A chat completion gives the chunks of OpenRouter, with the
+    usage (and the OpenRouter cost) in the last chunk.
+    """
+    if body.get("object") == "response":
+        return _responses_sse(body)
+    if body.get("object") == "chat.completion":
+        return _chat_sse(body)
+    return None
+
+
+def _responses_sse(body: dict[str, Any]) -> str:
+    events: list[dict[str, Any]] = []
+
+    def add(kind: str, **fields: Any) -> None:
+        events.append({"type": kind, **fields, "sequence_number": len(events)})
+
+    start = {**body, "status": "in_progress", "output": [], "usage": None}
+    add("response.created", response=start)
+    add("response.in_progress", response=start)
+    for index, item in enumerate(body.get("output", [])):
+        _responses_item(add, index, item)
+    add("response.completed", response=body)
+    return "".join(_sse(event, event["type"]) for event in events)
+
+
+def _responses_item(add: Any, index: int, item: dict[str, Any]) -> None:
+    kind = item.get("type")
+    item_id = item.get("id")
+    if kind == "message":
+        add(
+            "response.output_item.added",
+            item={**item, "status": "in_progress", "content": []},
+            output_index=index,
+        )
+        for part_index, part in enumerate(item.get("content", [])):
+            if part.get("type") != "output_text":
+                continue
+            text = part.get("text", "")
+            add(
+                "response.output_text.delta",
+                item_id=item_id,
+                output_index=index,
+                content_index=part_index,
+                delta=text,
+                logprobs=[],
+            )
+            add(
+                "response.output_text.done",
+                item_id=item_id,
+                output_index=index,
+                content_index=part_index,
+                text=text,
+                logprobs=[],
+            )
+    elif kind == "reasoning":
+        add(
+            "response.output_item.added",
+            item={**item, "summary": [], "encrypted_content": None},
+            output_index=index,
+        )
+        for summary_index, summary in enumerate(item.get("summary") or []):
+            add(
+                "response.reasoning_summary_part.added",
+                item_id=item_id,
+                output_index=index,
+                summary_index=summary_index,
+                part={"type": "summary_text", "text": ""},
+            )
+            add(
+                "response.reasoning_summary_text.delta",
+                item_id=item_id,
+                output_index=index,
+                summary_index=summary_index,
+                delta=summary.get("text", ""),
+            )
+    elif kind == "function_call":
+        add(
+            "response.output_item.added",
+            item={**item, "arguments": "", "status": "in_progress"},
+            output_index=index,
+        )
+        add(
+            "response.function_call_arguments.delta",
+            item_id=item_id,
+            output_index=index,
+            delta=item.get("arguments", ""),
+        )
+        add(
+            "response.function_call_arguments.done",
+            item_id=item_id,
+            output_index=index,
+            arguments=item.get("arguments", ""),
+        )
+    else:
+        add("response.output_item.added", item=item, output_index=index)
+    add("response.output_item.done", item=item, output_index=index)
+
+
+_CHUNK_KEYS = ("id", "created", "model", "provider", "system_fingerprint")
+
+
+def _chat_sse(body: dict[str, Any]) -> str:
+    head = {key: body[key] for key in _CHUNK_KEYS if key in body}
+    head["object"] = "chat.completion.chunk"
+    chunks: list[dict[str, Any]] = []
+    finals: list[dict[str, Any]] = []
+    for choice in body.get("choices", []):
+        message = dict(choice.get("message") or {})
+        calls = message.pop("tool_calls", None)
+        delta = {key: value for key, value in message.items() if value is not None}
+        if calls:
+            delta["tool_calls"] = [{**call, "index": n} for n, call in enumerate(calls)]
+        index = choice.get("index", 0)
+        chunks.append(
+            {
+                **head,
+                "choices": [{"index": index, "delta": delta, "finish_reason": None}],
+            }
+        )
+        finals.append(
+            {
+                "index": index,
+                "delta": {},
+                "finish_reason": choice.get("finish_reason"),
+                "native_finish_reason": choice.get("native_finish_reason"),
+            }
+        )
+    last: dict[str, Any] = {**head, "choices": finals}
+    if "service_tier" in body:
+        last["service_tier"] = body["service_tier"]
+    if body.get("usage") is not None:
+        last["usage"] = body["usage"]
+    chunks.append(last)
+    return "".join(_sse(chunk) for chunk in chunks) + "data: [DONE]\n\n"
 
 
 def route(provider: str, path: str) -> str:

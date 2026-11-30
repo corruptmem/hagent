@@ -18,6 +18,16 @@ The SDK clients do not retry (``max_retries=0``). The runtime retries a
 failed request around ``MeteredModel`` (``router/retry.py``), so that the
 meter records each attempt.
 
+``stream`` (TASK-76) makes ``request`` send a streamed request and read it
+to the end. The read timeout of the HTTP client (model setting
+``timeout``) then applies to the wait for each chunk, not to the whole
+reply. A reasoning model can think for minutes before its first output.
+OpenRouter sends keep-alive comments in that time. The read timeout limits
+each silent gap. The caller still gets one ``ModelResponse``, so the agent graph,
+its hooks and the output validators stay on the request path. The meter
+records the streamed call as ``request_stream`` does. The model setting
+``request_timeout`` (enforced by Pydantic AI) limits the whole request.
+
 The reservation assumes an uncached prompt and the full output limit:
 ``max_tokens`` from the model settings, or ``chat_max_output_tokens``.
 
@@ -49,7 +59,7 @@ from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 
 import httpx2
 from openai import AsyncOpenAI
@@ -226,8 +236,11 @@ class MeteredModel(WrapperModel):
         reasoning_effort: str | None = None,
         reasoning_effort_sent: bool = False,
         cache_form: str | None = None,
+        stream: bool = False,
     ) -> None:
         super().__init__(wrapped)
+        # Send each request as a streamed request (module docstring).
+        self.stream = stream
         # The request form of the cache table entry (``cache.py``), or None.
         self.cache_form = cache_form
         self.reasoning_effort = reasoning_effort
@@ -282,6 +295,10 @@ class MeteredModel(WrapperModel):
         model_settings: ModelSettings | None,
         model_request_parameters: ModelRequestParameters,
     ) -> ModelResponse:
+        if self.stream:
+            return await self._request_streamed(
+                messages, model_settings, model_request_parameters
+            )
         estimate = self._estimate(messages, model_settings, model_request_parameters)
         async with self._meter.call(
             self._spec(messages, model_settings), estimate
@@ -291,6 +308,20 @@ class MeteredModel(WrapperModel):
             )
             call.complete(token_usage(response.usage), reported_cost(response))
         return response
+
+    async def _request_streamed(
+        self,
+        messages: list[ModelMessage],
+        model_settings: ModelSettings | None,
+        model_request_parameters: ModelRequestParameters,
+    ) -> ModelResponse:
+        """One metered streamed request, read to the end."""
+        async with self.request_stream(
+            messages, model_settings, model_request_parameters
+        ) as stream:
+            async for _event in stream:
+                pass
+            return stream.get()
 
     @asynccontextmanager
     async def request_stream(
@@ -325,13 +356,18 @@ class MeteredModel(WrapperModel):
         """Provider-side compaction (Pydantic AI ``NativeCompaction``): one
         metered call, as a request. The meter reserves its cost first and
         records its usage. The purpose is ``current_purpose``. The provider
-        gets the projected history, as with a request (module docstring)."""
+        gets the projected history, as with a request (module docstring).
+
+        The compaction endpoint does not stream. Its read timeout is the
+        ``request_timeout`` setting, so that the per-chunk ``timeout`` of
+        the streamed requests does not cut a long compaction."""
         request_context = replace(
             request_context,
             messages=self.wrapped.prepare_messages(
                 list(request_context.messages),
                 request_context.model_request_parameters,
             ),
+            model_settings=self._compaction_settings(request_context.model_settings),
         )
         messages = request_context.messages
         settings = request_context.model_settings
@@ -344,6 +380,15 @@ class MeteredModel(WrapperModel):
             )
             call.complete(token_usage(response.usage), reported_cost(response))
         return response
+
+    def _compaction_settings(
+        self, model_settings: ModelSettings | None
+    ) -> ModelSettings | None:
+        merged: dict[str, Any] = {**(self.settings or {}), **(model_settings or {})}
+        limit = merged.get("request_timeout")
+        if limit is None:
+            return model_settings
+        return cast("ModelSettings", {**(model_settings or {}), "timeout": limit})
 
     async def batch_create(self, requests: Sequence[Any]) -> Any:
         """Batch requests bypass the meter, so ``MeteredModel`` refuses them."""

@@ -7,6 +7,10 @@ so ``provider_calls`` records each attempt with its cost.
 
 The SDK clients do not retry (``providers/chat.py``), so this is the only
 retry layer.
+
+The model setting ``request_timeout`` limits one request with all its
+attempts. This model enforces it (TASK-76), and a spent deadline is not
+retried. A streamed request is retried only before its first event.
 """
 
 from __future__ import annotations
@@ -14,10 +18,11 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
+from pydantic_ai._fallback import request_stream_until_first_event
 from pydantic_ai.exceptions import (
     ModelAPIError,
     ModelConnectionError,
@@ -31,6 +36,11 @@ from pydantic_ai.exceptions import (
 )
 from pydantic_ai.messages import ModelMessage, ModelResponse
 from pydantic_ai.models import Model, ModelRequestParameters, StreamedResponse
+from pydantic_ai.models._request_timeout import (
+    RequestDeadline,
+    enforce_request_deadline,
+    start_request_deadline,
+)
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.tools import RunContext
@@ -103,24 +113,50 @@ class RetryingModel(WrapperModel):
         self.policy = policy or RetryPolicy()
         self._sleep = sleep
 
+    def _start_request_deadline(
+        self, model_settings: ModelSettings | None, *, stream: bool
+    ) -> RequestDeadline | None:
+        """The agent graph starts no deadline for this model.
+
+        This model enforces the ``request_timeout`` deadline itself, around
+        all attempts, as ``FallbackModel`` does. The deadline must be on a
+        stream before its first event, and this model reads that event.
+        """
+        return None
+
+    def _deadline(
+        self, model_settings: ModelSettings | None, *, stream: bool
+    ) -> RequestDeadline | None:
+        return start_request_deadline(self.wrapped, model_settings, stream=stream)
+
+    def _may_retry(self, err: Exception, attempt: int) -> bool:
+        """A spent request deadline ends all attempts, so it is not retried."""
+        if isinstance(err, ModelRequestTimeout):
+            return False
+        return attempt < self.policy.attempts and retryable(err)
+
     async def _retry[T](self, attempt_fn: Callable[[], Awaitable[T]]) -> T:
         attempt = 1
         while True:
             try:
                 return await attempt_fn()
             except Exception as err:
-                if attempt >= self.policy.attempts or not retryable(err):
+                if not self._may_retry(err, attempt):
                     raise
-                delay = self.policy.delay(attempt)
-                _LOG.warning(
-                    "model request failed (attempt %d of %d), retry in %.1f s: %s",
-                    attempt,
-                    self.policy.attempts,
-                    delay,
-                    type(err).__name__,
-                )
-                await self._sleep(delay)
+                await self._wait(attempt, err, "model request failed")
                 attempt += 1
+
+    async def _wait(self, attempt: int, err: Exception, what: str) -> None:
+        delay = self.policy.delay(attempt)
+        _LOG.warning(
+            "%s (attempt %d of %d), retry in %.1f s: %s",
+            what,
+            attempt,
+            self.policy.attempts,
+            delay,
+            type(err).__name__,
+        )
+        await self._sleep(delay)
 
     async def request(
         self,
@@ -128,11 +164,13 @@ class RetryingModel(WrapperModel):
         model_settings: ModelSettings | None,
         model_request_parameters: ModelRequestParameters,
     ) -> ModelResponse:
-        return await self._retry(
-            lambda: self.wrapped.request(
-                messages, model_settings, model_request_parameters
+        deadline = self._deadline(model_settings, stream=False)
+        with enforce_request_deadline(deadline):
+            return await self._retry(
+                lambda: self.wrapped.request(
+                    messages, model_settings, model_request_parameters
+                )
             )
-        )
 
     @asynccontextmanager
     async def request_stream(
@@ -142,8 +180,37 @@ class RetryingModel(WrapperModel):
         model_request_parameters: ModelRequestParameters,
         run_context: RunContext[Any] | None = None,
     ) -> AsyncIterator[StreamedResponse]:
-        """A stream is not retried: the caller may have read part of it."""
-        async with self.wrapped.request_stream(
-            messages, model_settings, model_request_parameters, run_context
-        ) as stream:
-            yield stream
+        """Retry a stream that fails before its first event.
+
+        ``request_stream_until_first_event`` (Pydantic AI) opens the stream
+        under the request deadline and waits for its first event, which it
+        gives to the caller again. An error up to that point is retried
+        like a failed request. After the first event, the caller may have
+        read part of the stream, so an error is not retried.
+        """
+        deadline = self._deadline(model_settings, stream=True)
+        attempt = 1
+        while True:
+            stack = AsyncExitStack()
+            try:
+                stream = await stack.enter_async_context(
+                    request_stream_until_first_event(
+                        self.wrapped,
+                        deadline,
+                        messages,
+                        model_settings,
+                        model_request_parameters,
+                        run_context,
+                    )
+                )
+            except Exception as err:
+                if not self._may_retry(err, attempt):
+                    raise
+                await self._wait(
+                    attempt, err, "model stream failed before its first event"
+                )
+                attempt += 1
+                continue
+            async with stack:
+                yield stream
+            return

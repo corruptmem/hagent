@@ -3156,6 +3156,21 @@ OpenAI-compatible interface. Each adapter reports token use, cache-read and
 cache-write tokens, and cost for each call. Pydantic AI reports a cost for
 each run on both providers, also where the provider response has no cost.
 
+Streamed requests (TASK-76). Each chat request of the app is a streamed
+request, also when the caller wants one complete response. The metered
+model reads the stream to the end and gives back the response. A reasoning
+model can think for minutes before its first output. A read timeout on the
+whole reply then ended the request. With a stream, the read timeout applies
+to the wait for each chunk. OpenRouter sends keep-alive comments while the
+model thinks. Two settings in the `providers` options limit a request:
+`chat_read_timeout_seconds` (the longest silent gap, default 120 s) and
+`chat_request_timeout_seconds` (the whole request with its retries, default
+900 s). Pydantic AI enforces the second one (`request_timeout`). The
+runtime retries a streamed request only before its first event. The meter
+records a streamed request with the same fields as an unstreamed one.
+Decision, embedding and compaction requests do not stream. A compaction
+request has the request limit as its read timeout.
+
 Pydantic AI also has decision model classes. `OpenAIDecisionsModel` calls
 the OpenAI Decisions API. `SystemOneModel` calls Jev through a second
 OpenRouter route, `POST /api/v1/systemone`. A probe ran both. These classes
@@ -3329,6 +3344,7 @@ keys to HA and never writes them to logs.
 | The internet connection is down. | Template rules continue. Decision rules decline. Agent turns return the fallback (section 9.7). |
 | A decision call fails. | The runtime retries with backoff. If it still fails, the rule declines, and the router starts an agent turn. |
 | A chat model call fails. | The runtime retries with backoff. If it still fails, the router returns the fallback. |
+| A chat model stream stops. | No chunk for `chat_read_timeout_seconds`: the call fails with a timeout and the runtime retries it. A request that runs longer than `chat_request_timeout_seconds` fails with `ModelRequestTimeout`, with no retry (section 16). |
 | The embedding provider fails. | Search falls back to keyword search. The runtime embeds the queued texts later. |
 | A rule fails. | The runtime records the error against the rule, and starts an agent turn. |
 | A service call fails. | The tool returns the error to the model. |

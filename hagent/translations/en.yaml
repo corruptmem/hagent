@@ -20,6 +20,12 @@ configuration:
       installation_daily_budget_usd:
         name: Installation daily budget (USD)
         description: The daily cost limit of all agents together.
+      chat_read_timeout_seconds:
+        name: Chat read timeout (seconds)
+        description: The longest wait for the next chunk of a streamed chat request. The default is 120.
+      chat_request_timeout_seconds:
+        name: Chat request timeout (seconds)
+        description: The longest time for one chat request, retries included. The default is 900.
       genai_prices_auto_update:
         name: Update the genai-prices table
         description: Fetch new model prices from GitHub each day.

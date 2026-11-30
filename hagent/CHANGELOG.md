@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Providers: each chat request is a streamed request (TASK-76). A
+  reasoning model that thinks for more than 60 s before its first output
+  no longer fails the turn. The read timeout now limits the wait for each
+  chunk (`providers.chat_read_timeout_seconds`, default 120 s). A new
+  limit ends a request that takes too long in total
+  (`providers.chat_request_timeout_seconds`, default 900 s), with its
+  retries included. The runtime retries a stream that fails before its
+  first event. The cost records stay the same.
+
 ## 0.5.7
 
 - Management UI: a new look of its own (TASK-73). The UI no longer copies

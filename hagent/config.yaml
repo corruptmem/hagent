@@ -52,6 +52,8 @@ schema:
     openrouter_api_key: password?
     agent_daily_budget_usd: float(0,)?
     installation_daily_budget_usd: float(0,)?
+    chat_read_timeout_seconds: float(1,)?
+    chat_request_timeout_seconds: float(1,)?
     genai_prices_auto_update: bool
   link:
     discovery: bool

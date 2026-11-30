@@ -75,6 +75,13 @@ class ProvidersConfig:
       price is known. ``None`` refuses such calls.
     - ``chat_max_output_tokens``: the output token limit that the chat
       reservation uses when the model settings set no ``max_tokens``.
+    - ``chat_read_timeout_seconds``: the longest wait for the next chunk of
+      a streamed chat request (TASK-76), and the read timeout of a chat
+      request that does not stream. The default is 120 s.
+    - ``chat_request_timeout_seconds``: the longest time for one chat
+      request, all retries and the read of the whole reply included. The
+      default is 900 s (15 minutes). It is also the read timeout of a
+      compaction request, which does not stream.
     - ``drift_warn_ratio``: log a warning when the reported cost and the
       computed cost differ by more than this ratio.
     - ``refresh_openrouter_prices``: fetch the OpenRouter price lists once a
@@ -102,6 +109,8 @@ class ProvidersConfig:
     installation_daily_budget_usd: float = 5.00
     unknown_price_reserve_usd: float | None = None
     chat_max_output_tokens: int = 4096
+    chat_read_timeout_seconds: float = 120.0
+    chat_request_timeout_seconds: float = 900.0
     drift_warn_ratio: float = 0.05
     refresh_openrouter_prices: bool = True
     genai_prices_auto_update: bool = False

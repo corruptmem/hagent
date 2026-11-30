@@ -10,6 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import httpx2
 from hagent_app.app import AppContext
 from hagent_app.config import Config
 from hagent_app.ha import HAClient, StateCache
@@ -33,6 +34,8 @@ class ProvidersEnv:
         data_dir: Path,
         clock: Callable[[], datetime] | None,
         options: dict[str, Any],
+        *,
+        http_client: httpx2.AsyncClient | None = None,
     ) -> ProvidersEnv:
         await asyncio.to_thread(data_dir.mkdir, parents=True)
         db = await Database.open(data_dir / "hagent.db")
@@ -45,7 +48,7 @@ class ProvidersEnv:
         )
         ha = HAClient(config.ha_url, config.ha_token)  # never started
         ctx = AppContext(config, db, ha, StateCache(ha), "test-installation")
-        kwargs: dict[str, Any] = {"http_client": fake.client()}
+        kwargs: dict[str, Any] = {"http_client": http_client or fake.client()}
         if clock is not None:
             kwargs["clock"] = clock
         component = ProvidersComponent(**kwargs)

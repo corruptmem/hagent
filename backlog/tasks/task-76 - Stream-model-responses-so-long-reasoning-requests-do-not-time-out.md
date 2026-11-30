@@ -1,9 +1,11 @@
 ---
 id: TASK-76
 title: Stream model responses so long reasoning requests do not time out
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@builder'
 created_date: '2026-11-30 15:30'
+updated_date: '2026-11-30 15:31'
 labels:
   - providers
   - code-first

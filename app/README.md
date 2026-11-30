@@ -1601,6 +1601,15 @@ Rules:
   instead.
 - The adapters do not retry. They raise `ProviderHTTPError` with a
   `retryable` flag. The runtime decides on retries.
+- Chat requests stream (TASK-76). `MeteredModel` with `stream=True` sends
+  a streamed request and reads it to the end, also for a caller that wants
+  one response. The model setting `timeout` is the read timeout, so it
+  limits each gap between chunks (`chat_read_timeout_seconds`, default
+  120 s). Pydantic AI enforces `request_timeout` around the whole request
+  (`chat_request_timeout_seconds`, default 900 s). `RetryingModel`
+  enforces it around all its attempts and does not retry it. It retries a
+  stream only before the first event. Decisions and embeddings do not
+  stream and keep a 60 s read timeout.
 - Code reads the keys through a `KeySource`. In the app it is the
   `SettingsKeySource` of the settings area: the key from the UI, then
   `HAGENT_OPENAI_API_KEY` and `HAGENT_OPENROUTER_API_KEY`, then the

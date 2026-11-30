@@ -4,7 +4,9 @@
 start. Other components use it for model calls:
 
 - ``chat_model(provider, model, agent_id=..., cache_lifetime=...,
-  reasoning_effort=...)`` returns a metered Pydantic AI chat model.
+  reasoning_effort=...)`` returns a metered Pydantic AI chat model. It
+  sends streamed requests, with the read and request timeouts of the
+  config (TASK-76).
 - ``cache_table`` is the prompt cache lifetime table (``cache.py``).
 - ``decisions.decide(request, agent_id=...)`` sends a decision request.
 - ``embeddings.embed(provider, model, texts, agent_id=...)`` creates
@@ -253,6 +255,11 @@ class ProvidersComponent:
         settings = {
             **self.cache_table.settings_for(provider, model, use),
             **reasoning_settings(reasoning_effort),
+            # Streamed requests (TASK-76): ``timeout`` is the read timeout,
+            # so it limits the wait for each chunk. Pydantic AI enforces
+            # ``request_timeout`` around the whole request.
+            "timeout": self._config.chat_read_timeout_seconds,
+            "request_timeout": self._config.chat_request_timeout_seconds,
         }
         inner = build_chat_model(
             provider,
@@ -275,6 +282,7 @@ class ProvidersComponent:
             reasoning_effort=reasoning_effort,
             reasoning_effort_sent=reasoning_effort is not None
             and effort_applies(inner),
+            stream=True,
         )
 
 
