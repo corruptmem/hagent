@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-30 00:10'
-updated_date: '2026-11-30 05:41'
+updated_date: '2026-11-30 06:12'
 labels:
   - frontend
 dependencies: []
@@ -94,4 +94,19 @@ Problems found in the before capture:
   - `test_workspace_eviction.py::test_output_file_result_lists_evicted_files`: fails only with an on-disk TMPDIR, because ext4 counts 4096 bytes for a directory. tmpfs counts 0. The tmpfs run was not possible while the quota was full.
   - The branch changes no file in `app/`, `client/` or `integration/` since its branch point. So both failures do not come from this task.
 - `mise run test` with `timeout 590` stops at 19 % on this machine. The full suite needs about 26 min.
+
+### Fix round after the review (TASK-73)
+
+- S1 agents list: fixed. The Enabled switch is now the first column, beside the name. Below the name, chips show the kind (Code or Pipeline), the mode (Live or Shadow) and Disabled for an agent that is off. Copy and Delete are icon buttons in a neutral colour with `aria-label` and `title`. The danger colour shows only in the delete dialog.
+  - API addition: each agent of `GET api/agents` now has `kind` and `mode` from its definition. `docs/api.md` and `test_agents_api.py` cover it. So this branch now changes `app/` (`agents/api.py`) and `docs/api.md`. The earlier line "the branch changes no file in app/" is no longer true.
+- S2: `haTheme.ts` copies no HA theme variable. It only selects the scheme from the HA background or from `prefers-color-scheme`. The comments in `haTheme.ts`, `main.tsx`, `tokens.css` and `frontend/README.md` match. The `haTheme` tests that checked the copied variables now check that no variable is copied. The scheme tests stay.
+- S3 and review note 4: `plainLine` is now its own module (`src/screens/chat/plainLine.ts`) with tests. It keeps `__` in an identifier (`__init__`, `light.__x__`) and removes `__` only around text that is not a bare identifier.
+- S4 phone navigation: at phone width the main nav is a tab bar of five items of equal width, with the icon above a short label. At 390 px no item is cut. `shots.mjs` now also measures the sideways overflow of the nav row (`navOverflow` in `report.json`): 0 px on all captures.
+- Review note 1: one shared formatter, `src/components/dateTime.ts` (`formatDate`). Every date and clock time of the UI uses it. The browser locale selects the clock: a 24-hour locale shows "14:05". The harness runs with locale en-GB and zone Europe/London.
+- Review note 2: `Toast` keeps the latest `onClose` in a ref. A new callback does not start the timer again (test added).
+- S6: on tmpfs (`TMPDIR=/dev/shm/hagent-73b`, deleted after), both tests pass: `test_the_step_budget_bounds_the_handler_result_check` and `test_output_file_result_lists_evicted_files` (2 passed in 1.53 s). The earlier failures came from machine load and from the ext4 directory size of an on-disk TMPDIR.
+- Checks: `npm run check` passed (eslint, prettier, tsc, 462 vitest tests). ruff, ruff format and mypy passed on the changed Python file. `test_agents_api.py` and `test_frontend_fixture.py`: 32 passed.
+- Screenshots: a new capture of all 41 screens (164 PNG files plus `report.json`, 0 px page and nav overflow). The shared tmpfs quota was full, so the capture is in the worktree folder `.ux-after73` (not committed). It is not yet copied over lead scratchpad `ux/after`. A copy into a full quota can leave cut files.
+- Not in this round: review item 5 (screenshots only in the scratchpad, not attached to the task).
+- Open: the agent tab row still scrolls sideways at 390 px. It shows the active tab.
 <!-- SECTION:NOTES:END -->
