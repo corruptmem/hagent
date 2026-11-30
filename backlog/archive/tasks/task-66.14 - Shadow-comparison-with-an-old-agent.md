@@ -4,7 +4,7 @@ title: Shadow comparison with an old agent
 status: To Do
 assignee: []
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 10:45'
+updated_date: '2026-11-30 15:23'
 labels:
   - code-first
 dependencies:
@@ -32,3 +32,9 @@ Let the operator pair entities or outputs of an old agent with outputs or would-
 - [ ] #4 The comparison is generic: no code names a use case
 - [ ] #5 The comparison report includes the shadow output values and would-be writes of the shadow agent
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Operator decision 2026-11-30: shadow comparison is not part of the hagent product. A local operator script outside the repository compares live audit writes with shadow writes through the existing API (audit and shadow/writes routes).
+<!-- SECTION:NOTES:END -->

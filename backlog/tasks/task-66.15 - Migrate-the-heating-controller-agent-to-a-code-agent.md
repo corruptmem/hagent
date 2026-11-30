@@ -4,11 +4,10 @@ title: Migrate the heating controller agent to a code agent
 status: To Do
 assignee: []
 created_date: '2026-11-28 04:40'
-updated_date: '2026-11-28 04:43'
+updated_date: '2026-11-30 15:23'
 labels:
   - code-first
 dependencies:
-  - TASK-66.14
   - TASK-66.12
   - TASK-66.11
 documentation:
