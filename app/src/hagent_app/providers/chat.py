@@ -18,6 +18,35 @@ The SDK clients do not retry (``max_retries=0``). The runtime retries a
 failed request around ``MeteredModel`` (``router/retry.py``), so that the
 meter records each attempt.
 
+``stream`` (TASK-76) makes ``request`` send a streamed request and read it
+to the end. The read timeout of the HTTP client (model setting
+``timeout``) then applies to the wait for each chunk, not to the whole
+reply. A reasoning model can think for minutes before its first output.
+OpenRouter sends keep-alive comments in that time. The read timeout limits
+each silent gap. The caller still gets one ``ModelResponse``, so the agent graph,
+its hooks and the output validators stay on the request path. The meter
+records the streamed call as ``request_stream`` does. The model setting
+``request_timeout`` (enforced by Pydantic AI) limits the whole request.
+
+The read timeout is the timeout of the SDK client of the chat model
+(``build_chat_model``), with a 10 s connect timeout. The native compaction
+(``compact_messages``) does not stream. It uses a copy of the SDK client
+with the request limit as its read timeout, and it runs under the
+``request_timeout`` deadline.
+
+Cost of a stream that fails (``request_stream``):
+
+- The stream has usage (for example in an OpenAI ``response.failed``
+  event): the meter records that usage.
+- The stream fails before the first chunk of the provider (Pydantic AI
+  opens the stream when that chunk arrives): no cost, as for an
+  unstreamed request that fails.
+- The provider reports an error before any output, with no usage: no
+  cost, as for an unstreamed request that fails with an HTTP error.
+- Any other end without usage (a read timeout, a cancel, the request
+  limit, an error after output): the meter charges the reservation,
+  because the provider can bill tokens that it made.
+
 The reservation assumes an uncached prompt and the full output limit:
 ``max_tokens`` from the model settings, or ``chat_max_output_tokens``.
 
@@ -47,6 +76,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import replace
 from decimal import Decimal
 from typing import Any
@@ -54,6 +84,11 @@ from typing import Any
 import httpx2
 from openai import AsyncOpenAI
 from openai.types import responses
+from pydantic_ai.exceptions import (
+    ModelAPIError,
+    ModelConnectionError,
+    ModelRequestTimeout,
+)
 from pydantic_ai.messages import (
     CachePoint,
     ModelMessage,
@@ -68,6 +103,10 @@ from pydantic_ai.models import (
     ModelRequestParameters,
     StreamedResponse,
 )
+from pydantic_ai.models._request_timeout import (
+    enforce_request_deadline,
+    start_request_deadline,
+)
 from pydantic_ai.models.openai import OpenAIResponsesModel
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.providers.openai import OpenAIProvider
@@ -81,11 +120,17 @@ from hagent_app.providers.breakpoints import OpenRouterChatModel
 from hagent_app.providers.cache import CacheUse
 from hagent_app.providers.config import KeySource, Provider, ProvidersConfig
 from hagent_app.providers.errors import MissingKeyError
-from hagent_app.providers.meter import CallSpec, Meter
+from hagent_app.providers.meter import CallSpec, Meter, MeteredCall
 from hagent_app.providers.prices import TokenUsage
 
 # A conservative estimate of characters per token, for the reservation.
 CHARS_PER_TOKEN = 3
+
+
+# The SDK client of a running compaction (``HagentResponsesModel``).
+_compaction_client: ContextVar[AsyncOpenAI | None] = ContextVar(
+    "hagent_compaction_client", default=None
+)
 
 
 class HagentResponsesModel(OpenAIResponsesModel):
@@ -112,6 +157,52 @@ class HagentResponsesModel(OpenAIResponsesModel):
             ]
         return details or None
 
+    def __init__(
+        self,
+        model_name: str,
+        *,
+        provider: OpenAIProvider,
+        settings: ModelSettings | None = None,
+        compaction_timeout: httpx2.Timeout | None = None,
+    ) -> None:
+        super().__init__(model_name, provider=provider, settings=settings)
+        # The timeout of a native compaction request, or None for the
+        # client timeout.
+        self.compaction_timeout = compaction_timeout
+
+    @property
+    def client(self) -> AsyncOpenAI:
+        """The SDK client: the compaction copy while a compaction runs."""
+        return _compaction_client.get() or super().client
+
+    async def compact_messages(
+        self, request_context: ModelRequestContext, *, instructions: str | None = None
+    ) -> ModelResponse:
+        """Compaction with ``compaction_timeout``.
+
+        Pydantic AI sends the compaction with the timeout of the SDK client
+        (no per-request timeout). This method gives the call a copy of the
+        client with ``compaction_timeout``. The copy shares the HTTP
+        client. A context variable holds it, so a concurrent request of
+        this model keeps the normal client.
+        """
+        if self.compaction_timeout is None:
+            return await super().compact_messages(
+                request_context, instructions=instructions
+            )
+        copy = super().client.with_options(timeout=self.compaction_timeout)
+        token = _compaction_client.set(copy)
+        try:
+            return await super().compact_messages(
+                request_context, instructions=instructions
+            )
+        finally:
+            _compaction_client.reset(token)
+
+
+# The connect timeout of the chat requests.
+CONNECT_TIMEOUT = 10.0
+
 
 def build_chat_model(  # noqa: PLR0913
     provider: Provider,
@@ -121,32 +212,43 @@ def build_chat_model(  # noqa: PLR0913
     http_client: httpx2.AsyncClient | None = None,
     *,
     settings: ModelSettings | None = None,
+    read_timeout: float | None = None,
+    compaction_timeout: float | None = None,
 ) -> Model:
     """Create the Pydantic AI chat model for ``provider`` and ``model``.
 
     ``settings`` become the default model settings of the model.
+    ``read_timeout`` is the read timeout of the SDK client, with a connect
+    timeout of ``CONNECT_TIMEOUT``. ``None`` keeps the timeout of
+    ``http_client``. ``compaction_timeout`` is the read timeout of a native
+    compaction request (OpenAI only).
     """
     key = keys.key(provider)
     if not key:
         msg = f"no API key for {provider}"
         raise MissingKeyError(msg)
     base_url = config.base_url(provider)
+    timeout: dict[str, Any] = (
+        {}
+        if read_timeout is None
+        else {"timeout": httpx2.Timeout(read_timeout, connect=CONNECT_TIMEOUT)}
+    )
+    client = AsyncOpenAI(
+        base_url=base_url,
+        api_key=key.reveal(),
+        http_client=http_client,
+        max_retries=0,
+        **timeout,
+    )
     if provider == "openai":
         return HagentResponsesModel(
             model,
-            provider=OpenAIProvider(
-                openai_client=AsyncOpenAI(
-                    base_url=base_url,
-                    api_key=key.reveal(),
-                    http_client=http_client,
-                    max_retries=0,
-                )
-            ),
+            provider=OpenAIProvider(openai_client=client),
             settings=settings,
+            compaction_timeout=None
+            if compaction_timeout is None
+            else httpx2.Timeout(compaction_timeout, connect=CONNECT_TIMEOUT),
         )
-    client = AsyncOpenAI(
-        base_url=base_url, api_key=key.reveal(), http_client=http_client, max_retries=0
-    )
     return OpenRouterChatModel(
         model, provider=OpenRouterProvider(openai_client=client), settings=settings
     )
@@ -226,8 +328,11 @@ class MeteredModel(WrapperModel):
         reasoning_effort: str | None = None,
         reasoning_effort_sent: bool = False,
         cache_form: str | None = None,
+        stream: bool = False,
     ) -> None:
         super().__init__(wrapped)
+        # Send each request as a streamed request (module docstring).
+        self.stream = stream
         # The request form of the cache table entry (``cache.py``), or None.
         self.cache_form = cache_form
         self.reasoning_effort = reasoning_effort
@@ -282,6 +387,10 @@ class MeteredModel(WrapperModel):
         model_settings: ModelSettings | None,
         model_request_parameters: ModelRequestParameters,
     ) -> ModelResponse:
+        if self.stream:
+            return await self._request_streamed(
+                messages, model_settings, model_request_parameters
+            )
         estimate = self._estimate(messages, model_settings, model_request_parameters)
         async with self._meter.call(
             self._spec(messages, model_settings), estimate
@@ -291,6 +400,20 @@ class MeteredModel(WrapperModel):
             )
             call.complete(token_usage(response.usage), reported_cost(response))
         return response
+
+    async def _request_streamed(
+        self,
+        messages: list[ModelMessage],
+        model_settings: ModelSettings | None,
+        model_request_parameters: ModelRequestParameters,
+    ) -> ModelResponse:
+        """One metered streamed request, read to the end."""
+        async with self.request_stream(
+            messages, model_settings, model_request_parameters
+        ) as stream:
+            async for _event in stream:
+                pass
+            return stream.get()
 
     @asynccontextmanager
     async def request_stream(
@@ -309,15 +432,17 @@ class MeteredModel(WrapperModel):
         ):
             try:
                 yield stream
-            finally:
-                # Record what the stream used, also when the caller stops
-                # early: the provider bills the tokens that it sent.
-                response = stream.get()
-                if response.usage.input_tokens == 0:
-                    # The stream stopped before its usage event.
-                    call.usage_unknown()
-                else:
-                    call.complete(token_usage(response.usage), reported_cost(response))
+            except BaseException as err:
+                _record_failed_stream(call, stream.get(), err)
+                raise
+            # Record what the stream used, also when the caller stops
+            # early: the provider bills the tokens that it sent.
+            response = stream.get()
+            if response.usage.input_tokens == 0:
+                # The stream stopped before its usage event.
+                call.usage_unknown()
+            else:
+                call.complete(token_usage(response.usage), reported_cost(response))
 
     async def compact_messages(
         self, request_context: ModelRequestContext, *, instructions: str | None = None
@@ -325,7 +450,12 @@ class MeteredModel(WrapperModel):
         """Provider-side compaction (Pydantic AI ``NativeCompaction``): one
         metered call, as a request. The meter reserves its cost first and
         records its usage. The purpose is ``current_purpose``. The provider
-        gets the projected history, as with a request (module docstring)."""
+        gets the projected history, as with a request (module docstring).
+
+        The compaction endpoint does not stream. The ``request_timeout``
+        deadline limits the call, as Pydantic AI does for a request
+        (``NativeCompaction`` calls this method directly). The read
+        timeout is the ``compaction_timeout`` of ``HagentResponsesModel``."""
         request_context = replace(
             request_context,
             messages=self.wrapped.prepare_messages(
@@ -338,14 +468,35 @@ class MeteredModel(WrapperModel):
         estimate = self._estimate(
             messages, settings, request_context.model_request_parameters
         )
-        async with self._meter.call(self._spec(messages, settings), estimate) as call:
-            response = await self.wrapped.compact_messages(
-                request_context, instructions=instructions
-            )
-            call.complete(token_usage(response.usage), reported_cost(response))
+        deadline = start_request_deadline(self.wrapped, settings, stream=False)
+        with enforce_request_deadline(deadline):
+            async with self._meter.call(
+                self._spec(messages, settings), estimate
+            ) as call:
+                response = await self.wrapped.compact_messages(
+                    request_context, instructions=instructions
+                )
+                call.complete(token_usage(response.usage), reported_cost(response))
         return response
 
     async def batch_create(self, requests: Sequence[Any]) -> Any:
         """Batch requests bypass the meter, so ``MeteredModel`` refuses them."""
         msg = "batch requests are not metered"
         raise NotImplementedError(msg)
+
+
+def _record_failed_stream(
+    call: MeteredCall, response: ModelResponse, err: BaseException
+) -> None:
+    """Record a stream that ended with ``err`` (module docstring)."""
+    if response.usage.input_tokens:
+        call.complete(token_usage(response.usage), reported_cost(response))
+    elif (
+        isinstance(err, ModelAPIError)
+        and not isinstance(err, ModelConnectionError | ModelRequestTimeout)
+        and not response.parts
+    ):
+        # The provider refused the request before any output: no cost.
+        return
+    else:
+        call.usage_unknown()

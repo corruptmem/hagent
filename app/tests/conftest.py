@@ -7,6 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import httpx2
 import pytest
 from helpers.fake_ha import FakeHA
 from helpers.providers_env import ProvidersEnv
@@ -26,13 +27,19 @@ async def providers_env(
     """Start a ``ProvidersComponent`` on a temporary database.
 
     Call the fixture value with optional ``providers`` options and a clock.
+    ``http_client`` replaces the client of the fake provider API.
     """
     envs: list[ProvidersEnv] = []
 
     async def start(
-        clock: Callable[[], datetime] | None = None, **options: Any
+        clock: Callable[[], datetime] | None = None,
+        *,
+        http_client: httpx2.AsyncClient | None = None,
+        **options: Any,
     ) -> ProvidersEnv:
-        env = await ProvidersEnv.start(tmp_path / f"env{len(envs)}", clock, options)
+        env = await ProvidersEnv.start(
+            tmp_path / f"env{len(envs)}", clock, options, http_client=http_client
+        )
         envs.append(env)
         return env
 

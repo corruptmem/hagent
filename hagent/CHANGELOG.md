@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- Providers: each chat request is a streamed request (TASK-76). A
+  reasoning model that thinks for more than 60 s before its first output
+  no longer fails the turn. The read timeout now limits the wait for each
+  chunk (`providers.chat_read_timeout_seconds`, default 120 s). A new
+  limit ends a request that takes too long in total
+  (`providers.chat_request_timeout_seconds`, default 900 s), with its
+  retries included. The connect timeout stays 10 s. The runtime retries a
+  stream that fails before its first event. A native compaction request
+  now has the request limit as its read timeout (it was 60 s).
+- Providers: the cost record of a successful chat request stays the same.
+  A stream that fails after the first chunk with no usage (a read timeout,
+  a cancel, the request limit) now costs the reservation, because the
+  provider can bill the tokens that it made. A stream that fails earlier,
+  or with a provider error before any output, costs nothing, as before.
+
 ## 0.5.7
 
 - Management UI: a new look of its own (TASK-73). The UI no longer copies

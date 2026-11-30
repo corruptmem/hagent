@@ -4053,6 +4053,24 @@ The `ingress` section of the app options has these keys:
 | `allowed_addresses` | `["172.30.32.2"]` | The addresses and CIDR networks that can connect. Change it only for local development, for example to `["127.0.0.1"]`. |
 | `ui_dir` | `""` | The directory of the UI build. An empty value selects `frontend/dist` in the source checkout. |
 
+### Provider timeout options
+
+The `providers` section of the app options has these keys for the chat
+requests (TASK-76). Each chat request is a **streamed request**: the
+provider sends the reply in chunks as it makes them.
+
+| Key | Default | Content |
+|---|---|---|
+| `chat_read_timeout_seconds` | `120` | The longest wait for the next chunk of a chat request, in seconds. A stream with no chunk for this time fails with a timeout, and the runtime retries the request. The connect timeout is 10 s. A value above `chat_request_timeout_seconds` is cut to that limit, and the app logs a warning at start. |
+| `chat_request_timeout_seconds` | `900` | The longest time for one chat request, in seconds. It includes all retries and the read of the whole reply. A request past this limit fails with `ModelRequestTimeout` and is not retried. A native compaction request (`/responses/compact`) does not stream: this value is its read timeout and its deadline. |
+
+A failed stream costs the reservation when it fails after the first chunk
+of the provider and has no usage (a read timeout, a cancel, the request
+limit). A stream that fails earlier, or with a provider error before any
+output, costs nothing. A failed stream with usage costs that usage.
+
+The other keys are in `ProvidersConfig` (`app/src/hagent_app/providers/config.py`).
+
 ## Approvals
 
 An **approval request** holds one tool call that the definition marks for
