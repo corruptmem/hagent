@@ -56,7 +56,7 @@ import { useScopedAgent } from "./scope";
 import { Trace } from "./Trace";
 import { VirtualList } from "./VirtualList";
 
-const PATHS = ["rule", "agent_turn", "fallback", "code"];
+const PATHS = ["rule", "agent_turn", "fallback", "code", "conversation"];
 const STATUSES = [
   "queued",
   "running",
@@ -275,6 +275,7 @@ const PATH_WORDS: Record<string, string> = {
   fallback: "Fallback",
   rule: "Rule",
   code: "Code",
+  conversation: "Conversation",
 };
 
 function pathText(inv: InvocationListItem, ruleName: string | null): string {
@@ -284,7 +285,25 @@ function pathText(inv: InvocationListItem, ruleName: string | null): string {
 }
 
 function tokenText(inv: InvocationListItem): string {
-  return `${formatTokens(inv.uncached_input_tokens)} in · ${formatTokens(inv.cache_read_tokens)} cached · ${formatTokens(inv.output_tokens)} out`;
+  // A chat message of a code agent: the tokens of the turns that answered.
+  const t = inv.answered_by ?? inv;
+  return `${formatTokens(t.uncached_input_tokens)} in · ${formatTokens(t.cache_read_tokens)} cached · ${formatTokens(t.output_tokens)} out`;
+}
+
+/** The cost of a row, and its title. A chat message of a code agent shows
+ * the cost of the turns that answered it (TASK-71). */
+function costOf(inv: InvocationListItem): [number, string] {
+  if (!inv.answered_by) return [inv.cost_usd, "Cost"];
+  const n = inv.answered_by.turns.length;
+  return [
+    inv.answered_by.cost_usd,
+    `Cost of the ${String(n)} conversation turn${n === 1 ? "" : "s"} that answered it`,
+  ];
+}
+
+/** The source of a row: a conversation turn shows its wake reasons. */
+function sourceText(inv: InvocationListItem): string {
+  return inv.turn ? `turn: ${inv.turn.reasons.join(", ")}` : inv.source;
 }
 
 /**
@@ -682,7 +701,7 @@ export function Invocations({
                         <AgentLink agentId={inv.agent_id} tab="invocations" />
                       </span>
                     )}
-                    <span className="activity-source">{inv.source}</span>
+                    <span className="activity-source">{sourceText(inv)}</span>
                     <span
                       className={`badge path-badge path-${inv.path ?? "none"}`}
                     >
@@ -706,8 +725,8 @@ export function Invocations({
                     <span className="activity-num duration" title="Duration">
                       {formatDuration(inv.started_at, inv.finished_at)}
                     </span>
-                    <span className="activity-num cost" title="Cost">
-                      {formatUsd(inv.cost_usd)}
+                    <span className="activity-num cost" title={costOf(inv)[1]}>
+                      {formatUsd(costOf(inv)[0])}
                     </span>
                     {showTokens ? (
                       <span className="activity-num tokens" title="Tokens">

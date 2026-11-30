@@ -1780,7 +1780,11 @@ A chat message to a **code agent** (TASK-68, with `code_agents` on) does
 not run an agent turn. It goes to the conversation of the code agent as a
 `chat` wake reason (see "Wake reasons of a code agent"). The invocation
 stays `running` until a conversation turn that holds the message ends. The
-final text of that turn is the `reply`, with the path `code`. A message
+final text of that turn is the `reply`, with the path `conversation`
+(TASK-71; earlier versions wrote `code`, and migration 1480 changes those
+rows). The trace of the invocation names the turns that held the message
+and the sum of their cost (see "Conversation turns in the inspect
+routes"). A message
 that waits for a turn has the timeline status `pending`, and `code_turn`
 says why. A message that waits when the app stops runs again after the
 restart, and its turn answers it once. When a turn answered the message
@@ -4589,7 +4593,7 @@ uses `now` as `since`, so that the client clock never counts:
 | Parameter | Content |
 |---|---|
 | `source` | The source of the invocation, for example `invoke`, `schedule` or `assist`. |
-| `path` | `rule`, `agent_turn`, `fallback` or `code`. |
+| `path` | `rule`, `agent_turn`, `fallback`, `code` or `conversation`. |
 | `status` | `queued`, `running`, `ok`, `fallback`, `error`, `cancelled` or `coalesced`. |
 | `q` | The history search. A text match that ignores case, on the request, the result and the error of the invocation, and on the input and the result of its agent turns. At most 200 characters. |
 | `since` | An ISO time with a time zone, in the years 1970 to 9000. Only invocations created at or after it. With `before`, it gives a date range. |
@@ -4622,6 +4626,56 @@ The token fields are the sums of the provider calls of the invocation:
   as output.
 - An invocation without provider calls has 0 in each token field.
 
+#### Conversation turns in the inspect routes
+
+A **conversation turn** is one model run of a code agent (see "Wake
+reasons of a code agent"). Since TASK-71, each conversation turn has an
+invocation row, so that the list, the trace, the summary and the Cost
+view show it:
+
+- `id` is `code-<agent ID>-<turn ID>`. The provider calls and the audit
+  rows of the turn have this invocation ID.
+- `source` is `wake:` and the wake reasons of the turn, joined with `+`,
+  for example `wake:chat+schedule`. No caller can send this source.
+- `path` is `conversation`. `source_key` is `wake`.
+- `status` is `running`, `ok`, `error` (the turn failed: `error_code`
+  `turn_failed`, or `budget` when the daily budget stopped it) or
+  `cancelled` (the app stopped during the turn: `error_code`
+  `interrupted`).
+- `cost_usd` is the sum of the provider calls of the turn when it ended.
+- The list item and the trace have `turn`: `{"turn_id", "reasons",
+  "status", "reloaded", "chat_invocation_ids"}`. `status` is the status of
+  the turn (`running`, `ok`, `failed` or `interrupted`).
+  `chat_invocation_ids` names the chat invocations whose message the turn
+  held.
+
+A chat invocation of a code agent has the path `conversation` too, and
+the list item and the trace have `answered_by`:
+
+```json
+{"turns": [{"invocation_id": "code-<agent ID>-6", "turn_id": 6,
+            "status": "failed"},
+           {"invocation_id": "code-<agent ID>-7", "turn_id": 7,
+            "status": "ok"}],
+ "cost_usd": 0.0042, "model_calls": 3, "input_tokens": 900,
+ "uncached_input_tokens": 600, "cache_read_tokens": 300,
+ "cache_write_tokens": 0, "output_tokens": 80, "reasoning_tokens": 0}
+```
+
+- `turns` lists each turn that held the message, oldest first. A failed
+  turn counts, because its provider calls cost money too.
+- `cost_usd`, `model_calls` and the token fields are the sums of the
+  provider calls of these turns. A turn that held two messages counts in
+  full for each of them.
+- The `cost_usd` and the token fields of the chat invocation itself stay
+  0: the turn rows hold the cost, so that the summary counts each provider
+  call once.
+
+The turn rows of earlier turns come from migration 1480: it writes a row
+for each turn in `code_turns` of an agent that the database holds, with
+the cost from the provider calls. Earlier turns have no tool calls in the
+trace.
+
 ### Invocation summary
 
 `GET api/inspect/invocations/summary?agent_id=&since=&until=&bucket=&dry_run=`
@@ -4634,7 +4688,7 @@ bucket. A **bucket** is one hour or one local day of the range.
  "bucket": "hour",
  "total": {"count": 40, "cost_usd": 0.42,
            "by_path": {"rule": 30, "agent_turn": 8, "fallback": 1,
-                       "code": 0, "none": 1},
+                       "code": 0, "conversation": 0, "none": 1},
            "by_source": {"invoke": 12, "schedule": 28},
            "by_status": {"ok": 38, "fallback": 1, "running": 1},
            "input_tokens": 50000, "uncached_input_tokens": 20000,
@@ -4677,6 +4731,9 @@ that is too long.
 ### Read an invocation trace
 
 `GET api/inspect/invocations/{invocation_id}`
+
+The example shows the trace of a pipeline agent. The trace of a
+conversation turn of a code agent has the differences in the list below.
 
 ```json
 {"invocation": {"...": "the list fields", "request": {}, "result": 21.5,
@@ -4758,7 +4815,31 @@ that is too long.
   error has a generic text; the app log has the detail. For example:
   `python: the script exited with code 1: ...`.
 - `tool_calls[].audit` is the audit row of the call, or `null`.
-- `tool_calls[].result` is the full result. `cut` is `true` when the model
+- The trace of a conversation turn (TASK-71) has one entry in `turns`. Its
+  `id` is the invocation ID, `input` is the wake of the turn, `result` is
+  its final text, `prompt` is empty and `messages` is `null`: the tree of
+  the agent holds the messages (`.hagent/history/`). `usage.requests` is
+  the count of provider calls. `tool_calls` lists each tool call of the
+  run, from the Pydantic AI messages, also the calls of the harness tools
+  that do not go through the tool executor. Each entry is a preview:
+  `arguments` and `result` hold at most 2,000 characters each (`cut` is
+  then `true`; `result_chars` is the full length of the result).
+  `tool_call_id` is the ID of the call in the run. `history` locates the
+  full calls in the tree of the agent: `run_id` (the run in the step
+  store, equal to the invocation ID), `path` (the folder of the run,
+  `.hagent/history/<run ID>`) and `commit` (the brain commit of the turn
+  that holds the run, or `null` when the commit failed or the turn is
+  older than TASK-71). For example: `"history": {"run_id":
+  "code-<agent ID>-7", "path": ".hagent/history/code-<agent ID>-7",
+  "commit": "<commit SHA>"}`. The trace of an invocation that is not a
+  conversation turn has no `history`.
+  `error_code` is the error code of an executor tool, `retried` for a
+  call that the model must send again, `no_result` for a call that got no
+  result before the run stopped, or `null`. A failed call takes the first
+  unused denied audit row of the same tool and error code: its
+  `scope_decision` is then `denied`.
+- In the trace of a pipeline agent, `tool_calls[].result` is the full
+  result. `cut` is `true` when the model
   received less: a summary, a result file or a cut result.
 - A compaction of kind `in_turn` records a compaction inside the turn.
   `detail.strategy` is `clear` or `collapse`. `clear`: the compaction
@@ -4967,8 +5048,12 @@ by local day of HA, with today included:
 - `by_agent` has `agent_id` `null` for cost that belongs to no agent, for
   example a document embedding.
 - `path` is the path of the linked invocation: `rule`, `agent_turn`,
-  `fallback` or `code`. A call without an invocation has `embedding` or `other`. An
-  invocation that did not finish has `none`.
+  `fallback`, `code` or `conversation`. A call without an invocation has
+  `embedding` or `other`. An invocation that did not finish has `none`.
+  Before TASK-71, the calls of a conversation turn had no invocation row
+  and showed as `none`. They now show as `conversation`. The totals, the
+  groups by agent, day, type and purpose, and the budget do not change:
+  the budget reads the provider calls, not the invocation rows.
 - `call_type` is `chat`, `decision` or `embedding`.
 - `purpose` has the values of `purpose` in the trace. `null` groups the
   calls from before that field.
@@ -5009,7 +5094,7 @@ Each later message has this form:
 | `invocations` | `finished` | `agent_id`, `status`, `path`. The app sends it when an invocation ends. `id` is the invocation ID. |
 | `workspaces` | `changed` | none. The app sends it after a file of the agent workspace changes through a tool or the API, and after the app removes the workspace. `id` is the agent ID. |
 | `outputs` | `created`, `updated`, `deleted`, `value` | `key`. The app sends it after each change of a managed output: its spec, or its value (`value`). A confirmation sends none. `id` is the agent ID. |
-| `code_wakes` | `blocked`, `unblocked`, `turn_started`, `turn_ended` | none. The app sends it when a fingerprint of a code agent is blocked or cleared, and when a conversation turn starts or ends (TASK-66.8.1). `id` is the agent ID. |
+| `code_wakes` | `blocked`, `unblocked`, `turn_started`, `turn_ended` | none. The app sends it when a fingerprint of a code agent is blocked or cleared, and when a conversation turn starts or ends (TASK-66.8.1). `id` is the agent ID. The UI loads the inspect lists again on `turn_started` and `turn_ended`: the turn row changed (TASK-71). |
 | `tools` | `scope_grown` | `version`, `added_read`, `added_control`: lists of entity IDs. The app sends it when an HA registry change makes the scope of an agent grow. `id` is the agent ID. |
 
 Rules for the UI:

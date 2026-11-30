@@ -15,6 +15,7 @@ const WORDS: Record<string, string> = {
   agent_turn: "Agent turn",
   rule: "Rule",
   code: "Code",
+  conversation: "Conversation turn",
   fallback: "Fallback",
   embedding: "Embedding",
   other: "Other",

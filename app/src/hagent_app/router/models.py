@@ -22,7 +22,7 @@ from hagent_app.turns.models import (
 type InvocationStatus = Literal[
     "queued", "running", "ok", "fallback", "error", "cancelled", "coalesced"
 ]
-type Path = Literal["rule", "agent_turn", "fallback", "code"]
+type Path = Literal["rule", "agent_turn", "fallback", "code", "conversation"]
 
 # Sources of design section 9.1. ``parent`` is a message of a parent agent
 # to its sub-agent (task-51.5): a message tool or a sub-agent handler. Only
@@ -277,7 +277,9 @@ class InvocationResult:
     - ``status``: ``ok`` (a rule or an agent turn answered), ``fallback``
       (the fallback answered), ``error``, ``cancelled`` or ``coalesced``
       (another invocation answered it, task-57).
-    - ``path``: ``rule``, ``agent_turn`` or ``fallback``. ``None`` if the
+    - ``path``: ``rule``, ``agent_turn``, ``fallback``, ``code`` (the entry
+      function of a code agent) or ``conversation`` (a conversation turn of
+      a code agent answered a chat message, TASK-71). ``None`` if the
       invocation did not run.
     - ``fallback_reason``: why the router used the fallback.
     - ``error_code``: a stable code for ``error`` and ``cancelled``.

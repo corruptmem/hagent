@@ -1424,15 +1424,17 @@ class RouterComponent:
             raise
         except ChatRefusedError as err:
             return await self._finish(self._refusal(job, err.code, err.message))
+        # The path ``conversation`` (TASK-71): a conversation turn answered
+        # the message. The turn rows hold the cost (``code/turn_rows.py``).
         if reply.ok:
             return await self._finish(
-                self._result(job, "ok", path="code", result=reply.text)
+                self._result(job, "ok", path="conversation", result=reply.text)
             )
         return await self._finish(
             self._result(
                 job,
                 "error",
-                path="code",
+                path="conversation",
                 error_code=reply.code or "turn_failed",
                 error=reply.error or "the conversation turn failed",
             )

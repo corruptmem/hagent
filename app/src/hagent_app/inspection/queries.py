@@ -17,7 +17,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta, tzinfo
 from typing import Any
 
+from hagent_app.code import turn_rows
 from hagent_app.providers.prices import MILLION, from_pusd, uncached_input
+from hagent_app.repos.brain import HISTORY_DIR
 from hagent_app.scheduler.redact import redact
 
 # An invocation row without its large text columns.
@@ -166,6 +168,7 @@ def list_invocations(
     args.append(filters.limit)
     items = [_invocation_brief(r) for r in conn.execute(sql, args)]
     _add_token_sums(conn, items)
+    _add_conversation(conn, items)
     return items
 
 
@@ -186,6 +189,200 @@ def _add_token_sums(conn: sqlite3.Connection, items: list[dict[str, Any]]) -> No
     )
     for row in conn.execute(sql, ids):
         by_id[row["invocation_id"]].update({k: int(row[k] or 0) for k in _ALL_TOKENS})
+
+
+# ---------------------------------------------------- conversation turns
+
+
+def _is_chat_answer(item: dict[str, Any]) -> bool:
+    return item.get("path") == turn_rows.CONVERSATION_PATH and not (
+        turn_rows.is_turn_source(item.get("source"))
+    )
+
+
+def _answers(conn: sqlite3.Connection, chat_ids: list[str]) -> dict[str, Any]:
+    """For each chat invocation of a code agent: the turns that held its
+    message, and the sums of their provider calls (TASK-71). A turn that
+    held two messages counts in full for each of them."""
+    links = turn_rows.chat_turns(conn, chat_ids)
+    turn_ids = sorted({t.invocation_id for ts in links.values() for t in ts})
+    sums: dict[str, sqlite3.Row] = {}
+    if turn_ids:
+        marks = ", ".join("?" * len(turn_ids))
+        sql = (
+            "SELECT invocation_id, COUNT(*) AS calls, SUM(cost_pusd) AS cost,"  # noqa: S608 - fixed clauses
+            f" {_TOKEN_SUMS} FROM provider_calls"
+            f" WHERE invocation_id IN ({marks}) GROUP BY invocation_id"
+        )
+        sums = {r["invocation_id"]: r for r in conn.execute(sql, turn_ids)}
+    found: dict[str, Any] = {}
+    for chat_id, turns in links.items():
+        cost = 0
+        calls = 0
+        tokens = dict.fromkeys(_ALL_TOKENS, 0)
+        for turn in turns:
+            row = sums.get(turn.invocation_id)
+            if row is None:
+                continue
+            cost += int(row["cost"] or 0)
+            calls += int(row["calls"] or 0)
+            for k in _ALL_TOKENS:
+                tokens[k] += int(row[k] or 0)
+        found[chat_id] = {
+            "turns": [
+                {
+                    "invocation_id": t.invocation_id,
+                    "turn_id": t.turn_id,
+                    "status": t.status,
+                }
+                for t in turns
+            ],
+            "cost_usd": _usd(cost),
+            "model_calls": calls,
+            **tokens,
+        }
+    return found
+
+
+def _turn_number(ident: str) -> int | None:
+    """The turn ID in the ID ``code-<agent ID>-<turn ID>`` of a turn row."""
+    _, _, tail = ident.rpartition("-")
+    return int(tail) if tail.isdigit() else None
+
+
+def _turn_infos(conn: sqlite3.Connection, ids: list[str]) -> dict[str, Any]:
+    """For each turn row: the turn ID, the wake reasons, the chat
+    invocations that the turn held and the place of its run in the tree.
+    It reads ``code_turns`` by its primary key, then checks the agent."""
+    wanted = set(ids)
+    numbers = sorted({n for n in map(_turn_number, ids) if n is not None})
+    if not numbers:
+        return {}
+    rows = conn.execute(
+        "SELECT t.id, t.agent_id, t.reasons, t.status, t.reloaded,"
+        " t.history_commit,"
+        " (SELECT json_group_array(json_extract(c.value, '$.invocation_id'))"
+        " FROM json_each(t.wake, '$.chat') c) AS chat"
+        " FROM code_turns t WHERE t.id IN (SELECT value FROM json_each(?))",
+        (json.dumps(numbers),),
+    ).fetchall()
+    found: dict[str, Any] = {}
+    for r in rows:
+        ident = turn_rows.invocation_id(r["agent_id"], r["id"])
+        if ident not in wanted:
+            continue
+        found[ident] = {
+            "turn_id": r["id"],
+            "reasons": json.loads(r["reasons"]),
+            "status": r["status"],
+            "reloaded": bool(r["reloaded"]),
+            "chat_invocation_ids": [i for i in json.loads(r["chat"]) if i],
+            "history": {
+                "run_id": ident,
+                "path": f"{HISTORY_DIR}/{ident}",
+                "commit": r["history_commit"],
+            },
+        }
+    return found
+
+
+def _add_conversation(conn: sqlite3.Connection, items: list[dict[str, Any]]) -> None:
+    """Add ``answered_by`` to each chat invocation of a code agent and
+    ``turn`` to each turn row (TASK-71)."""
+    answers = _answers(conn, [i["id"] for i in items if _is_chat_answer(i)])
+    infos = _turn_infos(
+        conn, [i["id"] for i in items if turn_rows.is_turn_source(i.get("source"))]
+    )
+    for item in items:
+        if item["id"] in answers:
+            item["answered_by"] = answers[item["id"]]
+        if item["id"] in infos:
+            item["turn"] = infos[item["id"]]
+
+
+def _code_turn_calls(
+    conn: sqlite3.Connection, ident: str, audit_rows: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The tool calls of a conversation turn in the form of ``_turn``. A
+    failed call takes the first unused denied audit row of the same tool
+    and error code."""
+    denied = [a for a in audit_rows if a["decision"] == "denied"]
+    calls = []
+    for c in turn_rows.tool_calls(conn, ident):
+        entry = None
+        if not c["ok"]:
+            for a in denied:
+                tool = str(a["tool"]).replace(".", "__")
+                if tool == c["tool"] and a["reason_code"] == c["error_code"]:
+                    entry = a
+                    denied.remove(a)
+                    break
+        calls.append(
+            {
+                "seq": c["seq"],
+                "created_at": c["created_at"],
+                "tool": c["tool"],
+                "tool_call_id": c["tool_call_id"],
+                "arguments": redact(_load(c["arguments"])),
+                "ok": bool(c["ok"]),
+                "error_code": c["error_code"],
+                "result": redact(c["result"]),
+                "result_chars": c["result_chars"],
+                "cut": bool(c["cut"]),
+                "scope_decision": "denied" if entry else "allowed",
+                "audit": entry,
+            }
+        )
+    return calls
+
+
+# The status of a row of ``code_turns`` -> the status of a trace turn.
+_TURN_STATUS = {"interrupted": "cancelled"}
+
+
+def _code_turn(
+    conn: sqlite3.Connection,
+    row: sqlite3.Row,
+    info: dict[str, Any] | None,
+    calls: list[dict[str, Any]],
+    audit_rows: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """The trace turn of a turn row (TASK-71): the wake of the turn as its
+    input, its reply as its result, and the trace index of its tool calls.
+    The tree of the agent holds the messages and the full tool calls
+    (``history``: the run in ``.hagent/history/`` and the commit)."""
+    wake = None
+    if info is not None:
+        found = conn.execute(
+            "SELECT wake FROM code_turns WHERE id = ?", (info["turn_id"],)
+        ).fetchone()
+        wake = None if found is None else _load(found[0])
+    tool_calls = _code_turn_calls(conn, row["id"], audit_rows)
+    status = info["status"] if info else row["status"]
+    return {
+        "id": row["id"],
+        "agent_version": row["agent_version"],
+        "source": row["source"],
+        "source_key": row["source_key"],
+        "dry_run": bool(row["dry_run"]),
+        "started_at": row["started_at"] or row["created_at"],
+        "finished_at": row["finished_at"],
+        "status": _TURN_STATUS.get(status, status),
+        "stop_reason": None,
+        "error": row["error"],
+        "input": redact(wake),
+        "prompt": "",
+        "result": redact(_load(row["result"])),
+        "messages": None,
+        "usage": {
+            "requests": len(calls),
+            "tool_calls": len(tool_calls),
+            **{k: sum(int(c[k]) for c in calls) for k in _TOKENS},
+        },
+        "tool_calls": tool_calls,
+        "compactions": [],
+        "history": info["history"] if info else None,
+    }
 
 
 def _audit(row: sqlite3.Row) -> dict[str, Any]:
@@ -284,6 +481,7 @@ def _turn(
                 "seq": c["seq"],
                 "created_at": c["created_at"],
                 "tool": c["tool"],
+                "tool_call_id": c["tool_call_id"],
                 "arguments": redact(_load(c["arguments"])),
                 "ok": bool(c["ok"]),
                 "error_code": c["error_code"],
@@ -367,6 +565,10 @@ def invocation_trace(
             (invocation_id,),
         )
     ]
+    # The conversation turns of code agents (TASK-71).
+    _add_conversation(conn, [invocation])
+    if turn_rows.is_turn_source(row["source"]):
+        turns.append(_code_turn(conn, row, invocation.get("turn"), calls, audit_rows))
     trials = [
         {
             "id": r["id"],
@@ -439,7 +641,7 @@ def _trace_cost(calls: list[dict[str, Any]]) -> dict[str, Any]:
 
 # ------------------------------------------------------------ invocation summary
 
-SUMMARY_PATHS = ("rule", "agent_turn", "fallback", "code", "none")
+SUMMARY_PATHS = ("rule", "agent_turn", "fallback", "code", "conversation", "none")
 
 
 @dataclass(frozen=True, slots=True)

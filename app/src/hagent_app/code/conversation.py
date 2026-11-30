@@ -116,6 +116,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from pydantic_ai import Agent as ModelAgent
 from pydantic_ai import Tool as ModelTool
+from pydantic_ai import capture_run_messages
 from pydantic_ai.capabilities import AbstractCapability, Caching
 from pydantic_ai.exceptions import (
     AgentRunError,
@@ -150,7 +151,7 @@ from pydantic_ai_harness.system_reminders import Reminder, SystemReminders
 from pydantic_ai_harness.warn_on_cache_busts import WarnOnCacheBusts
 
 from hagent_app.agents.service import AgentReader
-from hagent_app.code import wake_store
+from hagent_app.code import turn_rows, wake_store
 from hagent_app.code.capabilities import (
     PURPOSE_COMPACTION,
     TOOL_RESULT_CHARS,
@@ -357,8 +358,9 @@ COMMIT_REMINDER = (
 
 
 def run_id(agent_id: str, turn_id: int) -> str:
-    """The run of one turn in the step store."""
-    return f"code-{agent_id}-{turn_id}"
+    """The run of one turn in the step store. It is also the meter ID and
+    the invocation ID of the turn (``turn_rows.invocation_id``)."""
+    return turn_rows.invocation_id(agent_id, turn_id)
 
 
 def _turn_of(record: RunRecord) -> int:
@@ -865,11 +867,12 @@ class ConversationRunner:
 
     async def _commit_brain(
         self, agent_id: str, repos: RepoService, message: str
-    ) -> None:
+    ) -> str | None:
         """Commit the old runs that ``main`` lacks, remove the oldest runs
-        past ``brain.MAX_TREE_RUNS``, and commit the brain folder. A failure
-        is logged: the history stays in the tree, and the next commit tries
-        again.
+        past ``brain.MAX_TREE_RUNS``, and commit the brain folder. Return
+        the commit of ``main`` that holds the brain folder, or ``None``. A
+        failure is logged and returns ``None``: the history stays in the
+        tree, and the next commit tries again.
 
         The prune removes only runs that ``main`` holds, so each run reaches
         git before it leaves the tree. The old runs that ``main`` lacks (for
@@ -905,11 +908,17 @@ class ConversationRunner:
             await asyncio.to_thread(
                 brain.prune_runs, history, brain.MAX_TREE_RUNS, frozenset(keep)
             )
-            await repos.commit_brain(agent_id, message)
+            sha = await repos.commit_brain(agent_id, message)
+            if sha is None and repos.paths(agent_id).git_dir.exists():
+                # ``main`` already holds the brain files.
+                async with repos.lock(agent_id):
+                    sha = await repos.git(agent_id).head()
         except Exception:
             _LOG.exception(
                 "code agent %s: the brain commit failed (%s)", agent_id, message
             )
+            return None
+        return sha
 
     async def __call__(self, agent: Agent, wake: Wake, turn_id: int) -> TurnOutcome:
         """Run the turn ``turn_id`` of ``agent`` for ``wake``."""
@@ -969,18 +978,22 @@ class ConversationRunner:
         reply: str | None = None
         held = False
         limit = asyncio.timeout(minutes * MINUTE_SECONDS)
+        # The messages of the run, also of a run that fails, for the tool
+        # calls of the trace (TASK-71).
+        captured: list[ModelMessage] = []
         try:
-            async with limit:
-                run = await model_agent.run(
-                    turn_prompt(state, updates, wake, files),
-                    message_history=history.messages or None,
-                    conversation_id=conversation_id(agent.id),
-                    usage_limits=UsageLimits(
-                        request_limit=None,
-                        tool_calls_limit=definition.turns.max_tool_calls,
-                        total_tokens_limit=definition.turns.max_tokens,
-                    ),
-                )
+            with capture_run_messages() as captured:
+                async with limit:
+                    run = await model_agent.run(
+                        turn_prompt(state, updates, wake, files),
+                        message_history=history.messages or None,
+                        conversation_id=conversation_id(agent.id),
+                        usage_limits=UsageLimits(
+                            request_limit=None,
+                            tool_calls_limit=definition.turns.max_tool_calls,
+                            total_tokens_limit=definition.turns.max_tokens,
+                        ),
+                    )
             reply = run.output if isinstance(run.output, str) else None
         except asyncio.CancelledError:
             raise
@@ -1003,9 +1016,11 @@ class ConversationRunner:
             error = f"{type(err).__name__}: {err}"
         ok = error is None
         reply = cut_utf8(reply, MAX_REPLY_BYTES) if reply else None
-        await self._save_brain(
+        await self._save_tool_calls(rid, captured)
+        commit = await self._save_brain(
             agent.id, repos, wake, turn_id, (reply or "") if ok else None
         )
+        await self._save_history_commit(turn_id, commit)
         reloaded = False
         if (ok or tools.calls) and await self._needs_reload(
             agent.id, repos, wake, code_before
@@ -1018,6 +1033,30 @@ class ConversationRunner:
             reply=reply,
             held=held,
         )
+
+    async def _save_tool_calls(self, rid: str, messages: list[ModelMessage]) -> None:
+        """Store the trace index of the tool calls of the turn ``rid``
+        (TASK-71). It runs before the brain commit, so that a stop of the
+        app during the commit keeps the index. A failure is logged: the
+        turn goes on."""
+        try:
+            calls = turn_rows.tool_call_records(messages)
+            now = self.parts.now().isoformat()
+            await self.parts.db.run(
+                lambda c: turn_rows.add_tool_calls(c, rid, calls, now)
+            )
+        except Exception:
+            _LOG.exception("the tool calls of turn %s were not stored", rid)
+
+    async def _save_history_commit(self, turn_id: int, commit: str | None) -> None:
+        """Store the brain commit that holds the run of the turn ``turn_id``
+        with its full tool calls (TASK-71). A failure is logged."""
+        try:
+            await self.parts.db.run(
+                lambda c: turn_rows.set_history_commit(c, turn_id, commit)
+            )
+        except Exception:
+            _LOG.exception("the history commit of turn %s was not stored", turn_id)
 
     async def _prepared(
         self, agent_id: str, turn_id: int
@@ -1039,12 +1078,13 @@ class ConversationRunner:
         wake: Wake,
         turn_id: int,
         reply: str | None,
-    ) -> None:
+    ) -> str | None:
         """Write the chat transcript of the turn, keep the history in the tree
         small, and commit the brain folder (TASK-66.18). ``reply`` is
         ``None`` for a failed turn: it writes no transcript line, because the
         message runs again. A failure is logged: the history stays in the
-        tree, and the next turn commits it."""
+        tree, and the next turn commits it. Return the commit that holds the
+        brain folder, or ``None``."""
         tree = repos.paths(agent_id).tree
         try:
             if reply is not None and wake.chat:
@@ -1055,7 +1095,7 @@ class ConversationRunner:
                 agent_id,
                 turn_id,
             )
-        await self._commit_brain(agent_id, repos, f"Conversation turn {turn_id}")
+        return await self._commit_brain(agent_id, repos, f"Conversation turn {turn_id}")
 
     def _append_chat(self, tree: Path, wake: Wake, turn_id: int, reply: str) -> None:
         """Append one transcript line for each chat message of ``wake``. A
