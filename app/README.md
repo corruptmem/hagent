@@ -1603,13 +1603,17 @@ Rules:
   `retryable` flag. The runtime decides on retries.
 - Chat requests stream (TASK-76). `MeteredModel` with `stream=True` sends
   a streamed request and reads it to the end, also for a caller that wants
-  one response. The model setting `timeout` is the read timeout, so it
-  limits each gap between chunks (`chat_read_timeout_seconds`, default
-  120 s). Pydantic AI enforces `request_timeout` around the whole request
-  (`chat_request_timeout_seconds`, default 900 s). `RetryingModel`
-  enforces it around all its attempts and does not retry it. It retries a
-  stream only before the first event. Decisions and embeddings do not
-  stream and keep a 60 s read timeout.
+  one response. The SDK client of each chat model has the read timeout
+  (`chat_read_timeout_seconds`, default 120 s, connect 10 s), so it limits
+  each gap between chunks. Pydantic AI enforces `request_timeout` around
+  the whole request (`chat_request_timeout_seconds`, default 900 s).
+  `RetryingModel` enforces it around all its attempts and their waits and
+  does not retry it. It retries a stream only before the first event.
+  Native compaction (`HagentResponsesModel.compact_messages`) uses a copy
+  of the SDK client with the request limit as read timeout, under the same
+  deadline. Decisions and embeddings do not stream and keep a 60 s read
+  timeout. For the cost of a failed stream, see the docstring of
+  `providers/chat.py`.
 - Code reads the keys through a `KeySource`. In the app it is the
   `SettingsKeySource` of the settings area: the key from the UI, then
   `HAGENT_OPENAI_API_KEY` and `HAGENT_OPENROUTER_API_KEY`, then the

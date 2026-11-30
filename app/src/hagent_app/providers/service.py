@@ -6,7 +6,8 @@ start. Other components use it for model calls:
 - ``chat_model(provider, model, agent_id=..., cache_lifetime=...,
   reasoning_effort=...)`` returns a metered Pydantic AI chat model. It
   sends streamed requests, with the read and request timeouts of the
-  config (TASK-76).
+  config (TASK-76). A read timeout above the request limit is cut to the
+  limit, with a warning at start.
 - ``cache_table`` is the prompt cache lifetime table (``cache.py``).
 - ``decisions.decide(request, agent_id=...)`` sends a decision request.
 - ``embeddings.embed(provider, model, texts, agent_id=...)`` creates
@@ -118,6 +119,14 @@ class ProvidersComponent:
         self._config = config
         self.decision_models = decision_models(config)
         self._set_cache(config)
+        if config.chat_read_timeout_seconds > config.chat_request_timeout_seconds:
+            _LOG.warning(
+                "chat_read_timeout_seconds (%s) is above "
+                "chat_request_timeout_seconds (%s); the app uses %s",
+                config.chat_read_timeout_seconds,
+                config.chat_request_timeout_seconds,
+                config.chat_request_timeout_seconds,
+            )
         if self._keys_override is not None:
             self._keys = self._keys_override
         elif settings is not None:
@@ -255,10 +264,8 @@ class ProvidersComponent:
         settings = {
             **self.cache_table.settings_for(provider, model, use),
             **reasoning_settings(reasoning_effort),
-            # Streamed requests (TASK-76): ``timeout`` is the read timeout,
-            # so it limits the wait for each chunk. Pydantic AI enforces
-            # ``request_timeout`` around the whole request.
-            "timeout": self._config.chat_read_timeout_seconds,
+            # Pydantic AI enforces ``request_timeout`` around the whole
+            # request (TASK-76). The read timeout is on the SDK client.
             "request_timeout": self._config.chat_request_timeout_seconds,
         }
         inner = build_chat_model(
@@ -268,6 +275,8 @@ class ProvidersComponent:
             self._config,
             self._client,
             settings=cast("ModelSettings", settings) if settings else None,
+            read_timeout=chat_read_timeout(self._config),
+            compaction_timeout=self._config.chat_request_timeout_seconds,
         )
         return MeteredModel(
             inner,
@@ -284,6 +293,11 @@ class ProvidersComponent:
             and effort_applies(inner),
             stream=True,
         )
+
+
+def chat_read_timeout(config: ProvidersConfig) -> float:
+    """The read timeout of the chat requests, at most the request limit."""
+    return min(config.chat_read_timeout_seconds, config.chat_request_timeout_seconds)
 
 
 def _definition_budgets(ctx: AppContext) -> BudgetLookup:

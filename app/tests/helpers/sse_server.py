@@ -80,9 +80,15 @@ class SSEServer:
 
 
 def keep_alive(
-    comment: str, *, every: float, for_seconds: float | None, then: str = ""
+    comment: str,
+    *,
+    every: float,
+    for_seconds: float | None,
+    then: str = "",
+    first: str = "",
 ) -> Script:
-    """Send the SSE comment ``comment`` each ``every`` seconds, then ``then``.
+    """Send ``first``, then the SSE comment ``comment`` each ``every``
+    seconds, then ``then``.
 
     With ``for_seconds=None``, the comments go on until the client closes
     the connection.
@@ -91,6 +97,8 @@ def keep_alive(
     async def script(
         _reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
+        writer.write(first.encode())
+        await writer.drain()
         loop = asyncio.get_running_loop()
         end = None if for_seconds is None else loop.time() + for_seconds
         while end is None or loop.time() < end:
@@ -103,12 +111,14 @@ def keep_alive(
     return script
 
 
-def stall() -> Script:
-    """Send nothing until the client closes the connection."""
+def stall(first: str = "") -> Script:
+    """Send ``first``, then nothing until the client closes the connection."""
 
     async def script(
-        reader: asyncio.StreamReader, _writer: asyncio.StreamWriter
+        reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
+        writer.write(first.encode())
+        await writer.drain()
         await reader.read()
         raise ConnectionResetError
 

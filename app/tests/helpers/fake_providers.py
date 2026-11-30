@@ -48,6 +48,8 @@ class Seen:
     url: str
     headers: dict[str, str]
     body: Any
+    # The ``timeout`` extension of the request (connect, read, write, pool).
+    timeout: dict[str, Any] | None = None
 
 
 @dataclass
@@ -83,7 +85,13 @@ class FakeProviders:
         if request.content:
             body = json.loads(request.content)
         self.seen.append(
-            Seen(request.method, str(request.url), dict(request.headers), body)
+            Seen(
+                request.method,
+                str(request.url),
+                dict(request.headers),
+                body,
+                request.extensions.get("timeout"),
+            )
         )
         key = f"{request.url.host}{request.url.path}"
         replies = self.routes.get(key)

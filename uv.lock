@@ -475,6 +475,7 @@ version = "0.0.0"
 source = { editable = "app" }
 dependencies = [
     { name = "aiohttp" },
+    { name = "anyio" },
     { name = "apscheduler" },
     { name = "genai-prices" },
     { name = "httpx2" },
@@ -494,6 +495,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "aiohttp", specifier = ">=3.13" },
+    { name = "anyio", specifier = ">=4.16" },
     { name = "apscheduler", specifier = "==3.11.3" },
     { name = "genai-prices", specifier = ">=0.2.3" },
     { name = "httpx2", specifier = ">=2.16" },

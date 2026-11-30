@@ -206,9 +206,11 @@ class RetryingModel(WrapperModel):
             except Exception as err:
                 if not self._may_retry(err, attempt):
                     raise
-                await self._wait(
-                    attempt, err, "model stream failed before its first event"
-                )
+                # The wait counts towards the request deadline.
+                with enforce_request_deadline(deadline):
+                    await self._wait(
+                        attempt, err, "model stream failed before its first event"
+                    )
                 attempt += 1
                 continue
             async with stack:

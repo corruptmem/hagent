@@ -76,12 +76,15 @@ class ProvidersConfig:
     - ``chat_max_output_tokens``: the output token limit that the chat
       reservation uses when the model settings set no ``max_tokens``.
     - ``chat_read_timeout_seconds``: the longest wait for the next chunk of
-      a streamed chat request (TASK-76), and the read timeout of a chat
-      request that does not stream. The default is 120 s.
+      a streamed chat request (TASK-76). It is the read timeout of the SDK
+      client of each chat model; the connect timeout is 10 s. The default
+      is 120 s. A value above ``chat_request_timeout_seconds`` is cut to
+      that limit, with a warning at start.
     - ``chat_request_timeout_seconds``: the longest time for one chat
       request, all retries and the read of the whole reply included. The
-      default is 900 s (15 minutes). It is also the read timeout of a
-      compaction request, which does not stream.
+      default is 900 s (15 minutes). It also limits a native compaction
+      request (``/responses/compact``), which does not stream: it is its
+      read timeout and its deadline.
     - ``drift_warn_ratio``: log a warning when the reported cost and the
       computed cost differ by more than this ratio.
     - ``refresh_openrouter_prices``: fetch the OpenRouter price lists once a

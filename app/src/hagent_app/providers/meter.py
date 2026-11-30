@@ -30,7 +30,6 @@ The next reservation then sees the higher spend.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import sqlite3
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
@@ -39,6 +38,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
+
+import anyio
 
 # A module import, not a name import: guardrails.runtime imports the
 # providers package, which imports this module (an import cycle).
@@ -329,8 +330,12 @@ class Meter:
             yield call
         except BaseException as err:
             error = redact(f"{type(err).__name__}: {err}", self._keys)
-            # Shield the record, so a cancelled call still frees its reservation.
-            await asyncio.shield(self._finish(call, error=error))
+            # Shield the record, so a cancelled call still frees its
+            # reservation. An anyio scope, because an anyio deadline
+            # (``request_timeout``) cancels each await again until its scope
+            # ends, and ``asyncio.shield`` would then detach the record.
+            with anyio.CancelScope(shield=True):
+                await self._finish(call, error=error)
             raise
         if call.usage is None:
             await self._finish(call, error="the provider did not report usage")

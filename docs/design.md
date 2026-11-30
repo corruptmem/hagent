@@ -3165,11 +3165,27 @@ to the wait for each chunk. OpenRouter sends keep-alive comments while the
 model thinks. Two settings in the `providers` options limit a request:
 `chat_read_timeout_seconds` (the longest silent gap, default 120 s) and
 `chat_request_timeout_seconds` (the whole request with its retries, default
-900 s). Pydantic AI enforces the second one (`request_timeout`). The
-runtime retries a streamed request only before its first event. The meter
-records a streamed request with the same fields as an unstreamed one.
-Decision, embedding and compaction requests do not stream. A compaction
-request has the request limit as its read timeout.
+900 s). The read timeout is on the SDK client of each chat model, with a
+10 s connect timeout. Pydantic AI enforces the request limit
+(`request_timeout`). The runtime retries a streamed request only before
+its first event.
+
+The meter records a successful streamed request with the same fields as an
+unstreamed one. A failed stream is recorded as follows:
+
+- The stream has usage (for example in an OpenAI `response.failed` event):
+  the meter records it.
+- The stream fails before the first chunk of the provider, or the provider
+  reports an error before any output: no cost, as for an unstreamed request
+  that fails.
+- A read timeout, a cancel, the request limit or an error after the first
+  chunk, with no usage: the meter charges the reservation, because the
+  provider can bill the tokens that it made.
+
+Decision and embedding requests do not stream. They keep the 60 s read
+timeout of the shared HTTP client. A native compaction request
+(`/responses/compact`) does not stream either. Its read timeout is the
+request limit, and the request limit is also its deadline.
 
 Pydantic AI also has decision model classes. `OpenAIDecisionsModel` calls
 the OpenAI Decisions API. `SystemOneModel` calls Jev through a second
@@ -3344,7 +3360,7 @@ keys to HA and never writes them to logs.
 | The internet connection is down. | Template rules continue. Decision rules decline. Agent turns return the fallback (section 9.7). |
 | A decision call fails. | The runtime retries with backoff. If it still fails, the rule declines, and the router starts an agent turn. |
 | A chat model call fails. | The runtime retries with backoff. If it still fails, the router returns the fallback. |
-| A chat model stream stops. | No chunk for `chat_read_timeout_seconds`: the call fails with a timeout and the runtime retries it. A request that runs longer than `chat_request_timeout_seconds` fails with `ModelRequestTimeout`, with no retry (section 16). |
+| A chat model stream stops. | No chunk for `chat_read_timeout_seconds`: the call fails with a timeout and the runtime retries it. A request that runs longer than `chat_request_timeout_seconds` fails with `ModelRequestTimeout`, with no retry. After the first chunk, a stopped stream with no usage costs the reservation (section 16). |
 | The embedding provider fails. | Search falls back to keyword search. The runtime embeds the queued texts later. |
 | A rule fails. | The runtime records the error against the rule, and starts an agent turn. |
 | A service call fails. | The tool returns the error to the model. |

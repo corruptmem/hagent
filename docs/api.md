@@ -4061,8 +4061,13 @@ provider sends the reply in chunks as it makes them.
 
 | Key | Default | Content |
 |---|---|---|
-| `chat_read_timeout_seconds` | `120` | The longest wait for the next chunk of a chat request, in seconds. A stream with no chunk for this time fails with a timeout, and the runtime retries the request. |
-| `chat_request_timeout_seconds` | `900` | The longest time for one chat request, in seconds. It includes all retries and the read of the whole reply. A request past this limit fails with `ModelRequestTimeout` and is not retried. It is also the read timeout of a compaction request, which does not stream. |
+| `chat_read_timeout_seconds` | `120` | The longest wait for the next chunk of a chat request, in seconds. A stream with no chunk for this time fails with a timeout, and the runtime retries the request. The connect timeout is 10 s. A value above `chat_request_timeout_seconds` is cut to that limit, and the app logs a warning at start. |
+| `chat_request_timeout_seconds` | `900` | The longest time for one chat request, in seconds. It includes all retries and the read of the whole reply. A request past this limit fails with `ModelRequestTimeout` and is not retried. A native compaction request (`/responses/compact`) does not stream: this value is its read timeout and its deadline. |
+
+A failed stream costs the reservation when it fails after the first chunk
+of the provider and has no usage (a read timeout, a cancel, the request
+limit). A stream that fails earlier, or with a provider error before any
+output, costs nothing. A failed stream with usage costs that usage.
 
 The other keys are in `ProvidersConfig` (`app/src/hagent_app/providers/config.py`).
 

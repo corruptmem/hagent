@@ -4,8 +4,9 @@
 request as a streamed request. The read timeout of the HTTP client then
 limits the wait for each chunk, and ``request_timeout`` limits the whole
 request. The tests with ``SSEServer`` use a real socket, because
-``httpx2.MockTransport`` does not apply the read timeout. Their timeouts are
-short (1 to 2 s); no test checks a duration.
+``httpx2.MockTransport`` does not apply the read timeout. A timeout that
+must fire is short (1 s). A timeout that must not fire is 5 s or more, so
+that a slow test machine does not fail the test. No test checks a duration.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from helpers.sse_server import SSEServer, keep_alive, stall
 from pydantic_ai import Agent
 from pydantic_ai.exceptions import ModelAPIError, ModelRequestTimeout
 from pydantic_ai.messages import ModelRequest, ModelResponse, ThinkingPart
-from pydantic_ai.models import ModelRequestParameters
+from pydantic_ai.models import ModelRequestContext, ModelRequestParameters
 
 StartEnv = Callable[..., Awaitable[ProvidersEnv]]
 
@@ -98,12 +99,94 @@ async def test_chat_model_streams_with_the_configured_timeouts(
         metered = env.component.chat_model(provider, model, agent_id="a1")  # type: ignore[arg-type]
         assert metered.stream
         assert metered.settings is not None
-        assert metered.settings.get("timeout") == 30
+        # The read timeout is on the SDK client, not in the settings.
+        assert "timeout" not in metered.settings
         assert metered.settings.get("request_timeout") == 600
         run = await Agent(metered, instructions="Answer in one word.").run("Colour?")
         assert run.output.startswith("Blue")
     assert [seen.body["stream"] for seen in env.fake.seen] == [True, True]
+    for seen in env.fake.seen:
+        assert seen.timeout is not None
+        assert (seen.timeout["read"], seen.timeout["connect"]) == (30, 10)
     assert all(row["status"] == "ok" for row in await env.calls())
+    assert await env.reservations() == 0
+
+
+async def test_read_timeout_above_the_request_limit_is_cut(
+    providers_env: StartEnv, caplog: pytest.LogCaptureFixture
+) -> None:
+    env = await providers_env(
+        chat_read_timeout_seconds=1000, chat_request_timeout_seconds=600
+    )
+    assert "chat_read_timeout_seconds (1000) is above" in caplog.text
+    env.fake.reply(route("openai", "/responses"), Reply("chat-openai"))
+    metered = env.component.chat_model("openai", "gpt-4o-mini", agent_id="a1")
+    await Agent(metered).run("Colour?")
+    [seen] = env.fake.seen
+    assert seen.timeout is not None
+    assert seen.timeout["read"] == 600
+
+
+COMPACTED: dict[str, Any] = {
+    "id": "resp_compact_1",
+    "object": "response.compaction",
+    "created_at": 1_764_000_000,
+    "output": [{"type": "compaction", "id": "cmp_1", "encrypted_content": "X"}],
+    "usage": {
+        "input_tokens": 900,
+        "input_tokens_details": {"cached_tokens": 0},
+        "output_tokens": 50,
+        "output_tokens_details": {"reasoning_tokens": 0},
+        "total_tokens": 950,
+    },
+}
+
+
+def _compaction_context(model: Any) -> ModelRequestContext:
+    return ModelRequestContext(
+        model=model,
+        messages=[ModelRequest.user_text_prompt("Name a primary colour.")],
+        model_settings=None,
+        model_request_parameters=ModelRequestParameters(),
+    )
+
+
+async def test_compaction_uses_the_request_limit_as_read_timeout(
+    providers_env: StartEnv,
+) -> None:
+    env = await providers_env(
+        chat_read_timeout_seconds=30, chat_request_timeout_seconds=600
+    )
+    env.fake.reply(route("openai", "/responses/compact"), Reply(json_body=COMPACTED))
+    env.fake.reply(route("openai", "/responses"), Reply("chat-openai"))
+    metered = env.component.chat_model("openai", "gpt-4o-mini", agent_id="a1")
+    model = RetryingModel(metered, RetryPolicy(attempts=1), sleep=_no_sleep)
+    response = await model.compact_messages(_compaction_context(model))
+    assert response.parts
+    # A normal request of the same model keeps the chat read timeout.
+    await _ask(model)
+    compact, chat = env.fake.seen
+    assert compact.url.endswith("/responses/compact")
+    assert compact.timeout is not None
+    assert (compact.timeout["read"], compact.timeout["connect"]) == (600, 10)
+    assert chat.timeout is not None
+    assert (chat.timeout["read"], chat.timeout["connect"]) == (30, 10)
+    assert [row["status"] for row in await env.calls()] == ["ok", "ok"]
+
+
+async def test_compaction_runs_under_the_request_deadline(
+    providers_env: StartEnv,
+) -> None:
+    env = await providers_env(chat_request_timeout_seconds=1)
+    never = asyncio.Event()
+    env.fake.reply(
+        route("openai", "/responses/compact"), Reply(json_body=COMPACTED, gate=never)
+    )
+    metered = env.component.chat_model("openai", "gpt-4o-mini", agent_id="a1")
+    with pytest.raises(ModelRequestTimeout):
+        await metered.compact_messages(_compaction_context(metered))
+    [row] = await env.calls()
+    assert row["status"] == "error"
     assert await env.reservations() == 0
 
 
@@ -185,12 +268,12 @@ async def test_first_chunk_after_the_read_timeout_completes(
     stream alive, so the turn completes. (With the old 60 s read timeout on
     an unstreamed request, it failed.)"""
     provider, model, _path = case
-    script = keep_alive(comment, every=0.05, for_seconds=2.0, then=reply())
+    script = keep_alive(comment, every=0.05, for_seconds=6.0, then=reply())
     async with SSEServer([script]) as server, httpx2.AsyncClient() as client:
         env = await providers_env(
             http_client=client,
             base_urls={provider: server.base_url},
-            chat_read_timeout_seconds=1.0,
+            chat_read_timeout_seconds=5.0,
         )
         metered = env.component.chat_model(provider, model, agent_id="a1")  # type: ignore[arg-type]
         run = await Agent(metered, instructions="Answer in one word.").run("Colour?")
@@ -202,12 +285,27 @@ async def test_first_chunk_after_the_read_timeout_completes(
         assert await env.reservations() == 0
 
 
+def _first_chunk(provider: str) -> str:
+    """The events of a real stream up to its first output."""
+    if provider == "openrouter":
+        text: str = fixture("chat-openrouter-stream")["response_text"]
+        return text.split("\n\n", maxsplit=1)[0] + "\n\n"
+    events = fixture("chat-openai-stream")["response_text"].split("\n\n")
+    first = next(i for i, e in enumerate(events) if "output_text.delta" in e)
+    return "\n\n".join(events[: first + 1]) + "\n\n"
+
+
+@pytest.mark.parametrize("opened", [False, True])
 @pytest.mark.parametrize("case", [OPENAI, OPENROUTER])
 async def test_stalled_stream_fails_with_a_timeout(
-    providers_env: StartEnv, case: tuple[str, str, str]
+    providers_env: StartEnv, case: tuple[str, str, str], opened: bool
 ) -> None:
+    """The stream stalls before or after its first chunk. Before it, the
+    stream is not open and the call costs nothing, as an unstreamed call
+    that times out. After it, the reservation counts."""
     provider, model, _path = case
-    async with SSEServer([stall()]) as server, httpx2.AsyncClient() as client:
+    first = _first_chunk(provider) if opened else ""
+    async with SSEServer([stall(first)]) as server, httpx2.AsyncClient() as client:
         env = await providers_env(
             http_client=client,
             base_urls={provider: server.base_url},
@@ -220,21 +318,32 @@ async def test_stalled_stream_fails_with_a_timeout(
         [row] = await env.calls()
         assert row["status"] == "error"
         assert "Timeout" in row["error"] or "timed out" in row["error"]
+        if opened:
+            assert row["cost_source"] == "reserved"
+            assert row["cost_pusd"] == row["reserved_pusd"] > 0
+        else:
+            assert (row["cost_source"], row["cost_pusd"]) == ("none", 0)
         assert await env.reservations() == 0
 
 
 async def test_request_timeout_ends_a_stream_that_never_answers(
     providers_env: StartEnv,
 ) -> None:
-    """Keep-alive comments without end: the read timeout never fires, the
-    overall request limit does. It is not retried."""
-    script = keep_alive("OPENROUTER PROCESSING", every=0.05, for_seconds=None)
+    """A first chunk, then keep-alive comments without end: the read timeout
+    never fires, the overall request limit does. It is not retried, and the
+    reservation counts."""
+    script = keep_alive(
+        "OPENROUTER PROCESSING",
+        every=0.05,
+        for_seconds=None,
+        first=_first_chunk("openrouter"),
+    )
     async with SSEServer([script]) as server, httpx2.AsyncClient() as client:
         env = await providers_env(
             http_client=client,
             base_urls={"openrouter": server.base_url},
-            chat_read_timeout_seconds=1.0,
-            chat_request_timeout_seconds=2.0,
+            chat_read_timeout_seconds=5.0,
+            chat_request_timeout_seconds=6.0,
         )
         metered = env.component.chat_model(
             "openrouter", "openai/gpt-4o-mini", agent_id="a1"
@@ -245,10 +354,12 @@ async def test_request_timeout_ends_a_stream_that_never_answers(
         assert len(server.requests) == 1
         [row] = await env.calls()
         assert row["status"] == "error"
+        assert row["cost_source"] == "reserved"
+        assert row["cost_pusd"] == row["reserved_pusd"] > 0
         assert await env.reservations() == 0
 
 
-async def test_cancel_closes_the_stream_and_frees_the_reservation(
+async def test_cancel_before_the_first_chunk_costs_nothing(
     providers_env: StartEnv,
 ) -> None:
     script = keep_alive("OPENROUTER PROCESSING", every=0.05, for_seconds=None)
@@ -268,11 +379,56 @@ async def test_cancel_closes_the_stream_and_frees_the_reservation(
         [row] = await env.calls()
         assert row["status"] == "error"
         assert "CancelledError" in row["error"]
+        # The stream did not open: no cost, as for an unstreamed call.
+        assert (row["cost_source"], row["cost_pusd"]) == ("none", 0)
         assert await env.reservations() == 0
 
 
-def _failed_openai_stream() -> str:
-    """A Responses stream that fails before its first event."""
+async def test_cancel_after_the_first_event_closes_the_stream(
+    providers_env: StartEnv,
+) -> None:
+    script = keep_alive(
+        "OPENROUTER PROCESSING",
+        every=0.05,
+        for_seconds=None,
+        first=_first_chunk("openrouter"),
+    )
+    async with SSEServer([script]) as server, httpx2.AsyncClient() as client:
+        env = await providers_env(
+            http_client=client, base_urls={"openrouter": server.base_url}
+        )
+        metered = env.component.chat_model(
+            "openrouter", "openai/gpt-4o-mini", agent_id="a1"
+        )
+        got_event = asyncio.Event()
+
+        async def read() -> None:
+            async with metered.request_stream(
+                [ModelRequest.user_text_prompt("Colour?")],
+                None,
+                ModelRequestParameters(),
+            ) as stream:
+                async for _event in stream:
+                    got_event.set()
+
+        task = asyncio.create_task(read())
+        await asyncio.wait_for(got_event.wait(), 30)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await asyncio.wait_for(server.client_closed.wait(), 30)
+        [row] = await env.calls()
+        assert row["status"] == "error"
+        assert "CancelledError" in row["error"]
+        # The provider can bill the tokens that it made: the reservation counts.
+        assert row["cost_source"] == "reserved"
+        assert row["cost_pusd"] == row["reserved_pusd"] > 0
+        assert await env.reservations() == 0
+
+
+def _failed_openai_stream(usage: dict[str, Any] | None = None) -> str:
+    """A Responses stream that fails before its first event. The failed
+    event carries ``usage``."""
     start: dict[str, Any] = {
         **fixture("chat-openai")["response"],
         "status": "in_progress",
@@ -286,6 +442,7 @@ def _failed_openai_stream() -> str:
         "response": {
             **start,
             "status": "failed",
+            "usage": usage,
             "error": {"code": "server_error", "message": "The server had an error."},
         },
     }
@@ -309,8 +466,32 @@ async def test_stream_is_retried_before_its_first_event(
         assert await run.get_output() == "Blue."
     failed, ok = await env.calls()
     assert failed["status"] == "error"
+    # A provider error before any output, with no usage: no cost, as for an
+    # unstreamed request that fails with HTTP 500.
+    assert (failed["cost_source"], failed["cost_pusd"]) == ("none", 0)
     assert ok["status"] == "ok"
+    assert ok["cost_source"] == "price_table"
     assert await env.reservations() == 0
+
+
+async def test_failed_event_with_usage_records_that_usage(
+    providers_env: StartEnv,
+) -> None:
+    usage = copy.deepcopy(fixture("chat-openai")["response"]["usage"])
+    usage["input_tokens"], usage["output_tokens"] = 500, 7
+    env = await providers_env()
+    env.fake.reply(
+        route("openai", "/responses"), Reply(text=_failed_openai_stream(usage))
+    )
+    metered = env.component.chat_model("openai", "gpt-4o-mini", agent_id="a1")
+    with pytest.raises(ModelAPIError):
+        await _ask(metered)
+    [row] = await env.calls()
+    assert row["status"] == "error"
+    assert (row["input_tokens"], row["output_tokens"]) == (500, 7)
+    assert row["cost_source"] == "price_table"
+    # gpt-4o-mini: USD 0.15 per million input, 0.60 per million output.
+    assert row["cost_pusd"] == 500 * 150_000 + 7 * 600_000
 
 
 async def test_request_is_retried_when_the_stream_fails(
@@ -328,7 +509,10 @@ async def test_request_is_retried_when_the_stream_fails(
     model = RetryingModel(metered, RetryPolicy(attempts=3), sleep=_no_sleep)
     run = await Agent(model, instructions="One word.").run("Colour?")
     assert run.output == "Blue."
-    assert [row["status"] for row in await env.calls()] == ["error", "ok"]
+    rows = await env.calls()
+    assert [row["status"] for row in rows] == ["error", "ok"]
+    assert [row["cost_source"] for row in rows] == ["none", "price_table"]
+    assert rows[0]["cost_pusd"] == 0
 
 
 async def test_stream_is_not_retried_after_its_first_event(
@@ -355,6 +539,8 @@ async def test_stream_is_not_retried_after_its_first_event(
     assert len(env.fake.seen) == 1
     [row] = await env.calls()
     assert row["status"] == "error"
+    # An error after output, with no usage: the reservation counts.
+    assert row["cost_source"] == "reserved"
     assert await env.reservations() == 0
 
 
