@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-30 00:10'
-updated_date: '2026-11-30 01:36'
+updated_date: '2026-11-30 05:03'
 labels:
   - frontend
 dependencies: []
@@ -47,4 +47,38 @@ Problems found in the before capture:
 - Knowledge store (390 px): upload, new file and open-by-path controls with long help text come before the files.
 - Settings (1440 px): one 7,200 px column of forms with long help paragraphs. No section navigation. Fields stretch to the full width.
 - Definition form: the same, one very long column.
+
+## Implementation (TASK-73)
+
+### Design system
+- Tokens in `frontend/src/theme/tokens.css`: own light and dark values (indigo primary), type scale xs to 2xl, 4 px spacing grid, radius s/m/card/dialog, elevation, motion, control heights, form width limit. No token reads the HA variables.
+- `contrast.test.ts` checks the old pairs and new pairs (nav, primary fill and hover, focus on card, code surface, diff lines, path badges) to WCAG AA in both schemes.
+- New components: `Icon` (inline SVG line icons) and `SectionIndex` (index of the form sections at a window of 1200 px or more).
+- `styles.css`: shell with sidebar and icons, a two-row phone bar, underline tabs, cards, buttons, inputs with a focus ring, dot badges, tables with sticky headers and truncation, code and diff blocks, collapsibles with chevrons, dialogs, transcript rail. `prefers-reduced-motion` sets the durations to 0.
+- No new dependency. The icons are inline SVG paths. The harness uses playwright-core outside the repo (lead scratchpad `pw/`) with system Chrome.
+
+### Screens
+- Shell: icon nav, status before refresh, page header shows the agent kind and a shadow-mode chip. Each agent screen is one or two steps from the agent list. The nav and tabs show the current place.
+- Chat and transcript: operator bubbles, event rows with icons, a check icon for ok steps, thinking in a muted block, plain-text row titles (Markdown removed).
+- Invocations, trace, cost: "–" for no tokens, a status chip on the turn heading, provider-call table class.
+- Code view: one-column commits, a commit card, diff line tints, segmented section control. The 282 px overflow at 390 px is gone.
+- Agents list, approvals (tool plus summary), definition form and settings (width limit plus section index).
+
+### Open items
+- The definition form and settings are still long.
+- The cost tables are still wide at 390 px (they scroll in their wrapper).
+- The knowledge store explorer order is unchanged. Only its toolbar help is compact at phone width.
+- The audit rows keep their bullet list.
+- No toast component: the UI has no toast today.
+- The harness uses a fake API, not the app, because the app needs HA. See `frontend/harness/README.md`.
+
+### Screenshots
+- Before: lead scratchpad `ux/before`. After: lead scratchpad `ux/after`.
+- After: 41 screens x 390 px and 1440 px x light and dark = 164 PNG files plus `report.json`. Name pattern `<screen>-<width>[-dark].png`, for example `code-chat-390-dark.png`. `report.json` shows 0 px sideways overflow on all screens.
+
+### Checks
+- `mise run check` with `TMPDIR=/dev/shm/hagent-73`: ruff, mypy (409 files), integration (57 + 10 tests, typecheck) and frontend (eslint, prettier, tsc, 452 vitest tests) passed. The run then hit `timeout 590` in pytest.
+- A separate pytest run failed with many E/F results. The cause is the shared per-user tmpfs quota (/tmp and /dev/shm): other sessions hold about 3.6 GB in /dev/shm. The same quota stopped `timeout 590 mise run smoke-app` with "write /dev/stdout: disk quota exceeded" after the sandbox step. All earlier smoke steps passed.
+- The change touches only `frontend/` and docs, so the Python results do not depend on it. Re-run pytest and smoke-app when the quota is free.
+- `/dev/shm/hagent-73` is deleted.
 <!-- SECTION:NOTES:END -->
