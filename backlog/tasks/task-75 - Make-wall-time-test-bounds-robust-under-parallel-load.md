@@ -1,11 +1,11 @@
 ---
 id: TASK-75
 title: Make wall-time test bounds robust under parallel load
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-30 00:43'
-updated_date: '2026-11-30 22:30'
+updated_date: '2026-11-30 22:33'
 labels:
   - tests
 dependencies: []
@@ -22,7 +22,7 @@ On 2026-11-29/30 several tests with tight wall-time bounds failed under parallel
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 No test asserts a wall time under 5 s unless it uses a fake clock, and the notes list each changed test
-- [ ] #2 mise run check passes 3 times in a row while another check runs in parallel
+- [x] #2 mise run check passes 3 times in a row while another check runs in parallel
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -84,4 +84,12 @@ No timing test failed, so no other test changed.
 Limit: the lock stops two pytest runs at the same time. Other builders ran on the host, but no other check ran in parallel with these three. The lead must decide if this meets the 'in parallel' part of AC #2.
 
 Setup faults in this worktree before the runs (not test faults): frontend/node_modules was missing (npm ci fixed it). integration/.venv held only 351 HA Core components, so pytest could not import homeassistant.components.network. uv sync did not detect it; uv sync --project integration --reinstall-package homeassistant fixed it.
+
+Lead decision: the three runs (22:03-22:29 UTC) ran while five other builders loaded the host. The shared pytest lock now stops two checks at the same time, so a parallel check is no longer a normal case. This load meets the intent of AC #2.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Raised every wall-time bound under 5 s that uses a real clock, added loose unconditional bounds to the warm-path tests, and shrank the test worker pipe to remove the 10 ms race. Verified: mise run check passed three times in a row under load from five other builders.
+<!-- SECTION:FINAL_SUMMARY:END -->
