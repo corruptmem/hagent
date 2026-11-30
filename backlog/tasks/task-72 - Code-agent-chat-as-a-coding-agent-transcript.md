@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-29 23:56'
-updated_date: '2026-11-30 01:06'
+updated_date: '2026-11-30 01:16'
 labels:
   - code-first
   - frontend
@@ -55,4 +55,11 @@ Review fix round (commit 2ef135a). Source: review findings S1 to S3 and N1 to N1
 - N3: reply_size and reply_cut are new turn fields. The UI shows a note when the reply is cut. The text of a chat source is capped at 16,000 characters. validation_errors stays uncapped.
 - N4: The redaction replaces the raw value and both JSON escape forms.
 - Not applied: N2 (no size cap of a snapshot file; it needs a new history state), N5 to N10 (no change asked, low impact), N11 (the lead resolves the CHANGELOG conflict at the merge). impl2 is not merged yet: the lead merges TASK-71 first.
+
+Merge of impl2 with TASK-71 (commit fc985c5).
+
+- Conflict: hagent/CHANGELOG.md Unreleased. Kept the TASK-72 entries and the TASK-71 entries. The 0.5.6 section of impl2 follows.
+- Auto-merge defect: frontend/src/events.ts got a second code_wakes branch after the tools branch. eslint no-dupe-else-if found it, and the branch could never run. One code_wakes branch now refetches the transcript page. For turn_started and turn_ended, it also refetches the inspect queries.
+- Turn cost: each transcript turn has the new field cost (cost_usd, model_calls, input_tokens, output_tokens). It is the sum of the provider_calls rows of the meter ID of the turn (code-<agent ID>-<turn ID>). The value is null when the turn made no provider call. The value is not cached, so a running turn shows the calls so far. The turn line shows the cost and the model calls, with the tokens in the tooltip, and a Trace link to the invocation of the turn. Tests: test_each_turn_shows_its_cost and an assertion in the first vitest. docs/api.md documents run_id as the invocation ID, and documents cost.
+- Checks: pytest test_code_transcript, test_code_turn_cost, test_code_conversation, test_code_chat, test_migration_1480, test_inspect and test_app (252 passed). ruff, ruff format --check and mypy strict (409 files) pass. npm run check passes (430 tests).
 <!-- SECTION:NOTES:END -->
