@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-24 15:50'
-updated_date: '2026-11-24 17:39'
+updated_date: '2026-11-30 00:10'
 labels:
   - feature
   - frontend
@@ -109,6 +109,8 @@ Open:
 Decisions: the agent name in the list opens the chat (the main use); the definition stays at agents/<id>. Day lines are own virtual rows, so older pages never move the rows in view. No API change: the agent list reads today's cost from the existing cost route.
 
 Lead: merged into impl2 (1cc048d). On impl2 with TMPDIR on tmpfs, mise run check passes in full (2432 Python incl. the eviction test, 387 frontend), and mise run smoke-app passes, so AC #6 holds. Released as app 0.4.5 on 2026-11-24. AC #3 stays open: the definition form and settings screen need their own redesign, and the look still needs a check inside HA through Ingress.
+
+AC #3 (match the HA look) superseded 2026-11-30 by TASK-73; the other criteria are done. The rest of the UI work continues in TASK-73.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

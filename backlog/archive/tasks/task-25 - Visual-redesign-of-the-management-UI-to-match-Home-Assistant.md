@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-21 21:01'
-updated_date: '2026-11-21 22:40'
+updated_date: '2026-11-30 00:10'
 labels:
   - frontend
 dependencies: []
@@ -85,6 +85,8 @@ Fix request from review (sidebar, phone tab bar):
 - Tab bars that scroll sideways (.scroll-x) show a shadow at each edge where more items exist. The shadow goes away at the start and at the end. At 390 px, the inspect tab bar has scrollWidth 682 and clientWidth 366, overflow-x auto, and no page overflow. Keyboard focus on the last tab (Approvals) scrolls it into view (left 284, right 378). The phone top navigation fits and shows no shadow.
 - Fixed on the way: the default --hg-scroll-bg in .scroll-x replaced the value that .nav-links set, so the cover had the page colour, not the navigation colour. The default is now a var() fallback.
 - Rerun after the merge of impl2: 80 screenshots with 0 overflow and 0 axe findings, keyboard check unchanged (only the native radio groups), mise run check passed.
+
+Superseded 2026-11-30 by TASK-73: the operator dropped the goal to match the HA look.
 <!-- SECTION:NOTES:END -->
 
 ## Comments
