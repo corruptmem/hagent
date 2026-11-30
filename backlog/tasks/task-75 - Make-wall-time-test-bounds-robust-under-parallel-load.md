@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-30 00:43'
-updated_date: '2026-11-30 08:57'
+updated_date: '2026-11-30 09:13'
 labels:
   - tests
 dependencies: []
@@ -21,7 +21,7 @@ On 2026-11-29/30 several tests with tight wall-time bounds failed under parallel
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 No test asserts a wall time under 5 s unless it uses a fake clock, and the notes list each changed test
+- [x] #1 No test asserts a wall time under 5 s unless it uses a fake clock, and the notes list each changed test
 - [ ] #2 mise run check passes 3 times in a row while another check runs in parallel
 <!-- AC:END -->
 
@@ -70,4 +70,6 @@ Review fixes (commit 53ded47):
 - S2. test_code_runtime.py: both warm-latency tests now also assert a loose bound by default, a mean of 500 ms (5x the 100 ms target): 30 calls under 15 s, 20 router calls under 10 s. A reload or a git operation per call takes seconds per call. The 100 ms median still needs HAGENT_PERF=1.
 - S3. test_code_calls.py test_replies_that_the_worker_does_not_read_stop_it: the worker code sets the app-to-worker pipe to one page (fcntl F_SETPIPE_SZ 4096). The frames now come 0.1 s apart, not 0.01 s. The test takes 4.9 s (about 30 frames). This replaces the earlier note about the 10 ms race; no follow-up task is needed.
 - Ran test_sandbox.py, test_code_runtime.py and test_code_calls.py: 231 passed, 8 skipped (root, ext4 and template env).
+
+Merged into impl2 and released in 0.5.7. mise run check passed on impl2 after the merge. AC #2 (3 passes in a row under a parallel check) is not yet run.
 <!-- SECTION:NOTES:END -->

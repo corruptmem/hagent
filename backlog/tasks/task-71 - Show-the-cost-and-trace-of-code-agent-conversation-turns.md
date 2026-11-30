@@ -1,11 +1,11 @@
 ---
 id: TASK-71
 title: Show the cost and trace of code agent conversation turns
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-29 23:52'
-updated_date: '2026-11-30 01:06'
+updated_date: '2026-11-30 09:13'
 labels:
   - code-first
   - bug
@@ -22,9 +22,9 @@ Operator report 2026-11-29: the Invocations trace of a chat message to a code ag
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A chat invocation of a code agent shows the path conversation, the turn IDs that answered it, and their summed cost and tokens; a test proves the sum matches the meter
-- [ ] #2 Each code turn (any wake reason) appears in the Invocations screen with its cost, tokens, status and a trace of its model and tool calls
-- [ ] #3 The Cost view totals and the budget checks do not change, and a test proves it
+- [x] #1 A chat invocation of a code agent shows the path conversation, the turn IDs that answered it, and their summed cost and tokens; a test proves the sum matches the meter
+- [x] #2 Each code turn (any wake reason) appears in the Invocations screen with its cost, tokens, status and a trace of its model and tool calls
+- [x] #3 The Cost view totals and the budget checks do not change, and a test proves it
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -71,3 +71,9 @@ Review fix round (82366e0, merge dfbc5c9):
 
 Follow-up commit: the runner stores the trace index before the brain commit again (an app stop during the commit keeps it), and stores code_turns.history_commit in its own write after the commit. The S2 test checks the query plan of the statement that _turn_infos sends (sqlite3 trace callback). docs/api.md: the trace example is marked as a pipeline trace, a history example, and 'the full result' is limited to pipeline traces. Reran: 195 pytest passed (turn cost, migration 1480, code chat, code conversation), ruff, ruff format --check, mypy.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Code turns now appear in Invocations with cost, tokens, status and a trace; chat invocations link the answering turns and their summed cost. Verified by the review-71 tests (meter sum, turn rows, unchanged cost totals) and mise run check on impl2 (3786 passed). Released in 0.5.7.
+<!-- SECTION:FINAL_SUMMARY:END -->

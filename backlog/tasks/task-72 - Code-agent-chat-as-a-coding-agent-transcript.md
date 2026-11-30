@@ -1,11 +1,11 @@
 ---
 id: TASK-72
 title: Code agent chat as a coding-agent transcript
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-29 23:56'
-updated_date: '2026-11-30 01:16'
+updated_date: '2026-11-30 09:13'
 labels:
   - code-first
   - frontend
@@ -22,10 +22,10 @@ Operator request 2026-11-29: the chat of a code agent should work like the chat 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The chat of a code agent shows only conversation turns, each with a labelled wake source, and no schedule or event invocations of the code
-- [ ] #2 Each turn shows thinking, tool calls with arguments and results, background tasks, compaction and the reply, collapsed by default where long, and expandable
-- [ ] #3 A running turn updates in the chat while it runs
-- [ ] #4 Pipeline agents keep their current chat, and a test proves it
+- [x] #1 The chat of a code agent shows only conversation turns, each with a labelled wake source, and no schedule or event invocations of the code
+- [x] #2 Each turn shows thinking, tool calls with arguments and results, background tasks, compaction and the reply, collapsed by default where long, and expandable
+- [x] #3 A running turn updates in the chat while it runs
+- [x] #4 Pipeline agents keep their current chat, and a test proves it
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -63,3 +63,9 @@ Merge of impl2 with TASK-71 (commit fc985c5).
 - Turn cost: each transcript turn has the new field cost (cost_usd, model_calls, input_tokens, output_tokens). It is the sum of the provider_calls rows of the meter ID of the turn (code-<agent ID>-<turn ID>). The value is null when the turn made no provider call. The value is not cached, so a running turn shows the calls so far. The turn line shows the cost and the model calls, with the tokens in the tooltip, and a Trace link to the invocation of the turn. Tests: test_each_turn_shows_its_cost and an assertion in the first vitest. docs/api.md documents run_id as the invocation ID, and documents cost.
 - Checks: pytest test_code_transcript, test_code_turn_cost, test_code_conversation, test_code_chat, test_migration_1480, test_inspect and test_app (252 passed). ruff, ruff format --check and mypy strict (409 files) pass. npm run check passes (430 tests).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The code agent chat shows only conversation turns with labelled wake sources, and each turn shows thinking, tool calls, background tasks, compaction and the reply, collapsible and live. Verified by review-72, backend and vitest tests, and mise run check on impl2. Released in 0.5.7.
+<!-- SECTION:FINAL_SUMMARY:END -->
