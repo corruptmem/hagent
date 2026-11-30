@@ -7,6 +7,7 @@ import {
   requestsApi,
   type ChangeRequest,
   type ChangeRequestWithPreview,
+  type LockDiff,
   type RequestStatus,
 } from "../api/requests";
 import { Intro } from "../components/helpText";
@@ -23,6 +24,7 @@ import { when } from "./inspect/format";
 
 const TONES: Record<RequestStatus, Tone> = {
   pending: "info",
+  applying: "info",
   approved: "success",
   rejected: "error",
   invalid: "warning",
@@ -163,9 +165,13 @@ function RequestDetail({
         </>
       ) : null}
       {request.status === "pending" ? <Preview request={request} /> : null}
+      {request.status === "applying" ? (
+        <p role="status">{REQUEST_TEXT.applying}</p>
+      ) : null}
+      <LockChange request={request} />
       {request.status === "pending" ? (
         <Decide agentId={agentId} request={request} />
-      ) : (
+      ) : request.status === "applying" ? null : (
         <Decided request={request} />
       )}
     </section>
@@ -334,12 +340,12 @@ function Decide({
           {REQUEST_TEXT.noteHelp}
         </small>
       </div>
-      {packages ? <p className="muted">{REQUEST_TEXT.packagesLater}</p> : null}
+      {packages ? <p className="muted">{REQUEST_TEXT.packagesNote}</p> : null}
       <div className="actions">
         <button
           type="button"
           className="primary"
-          disabled={busy || changed || packages || !!request.preview?.error}
+          disabled={busy || changed || !!request.preview?.error}
           onClick={() => {
             approve.mutate();
           }}
@@ -358,6 +364,58 @@ function Decide({
         </button>
       </div>
       <ErrorMessage error={approve.error ?? reject.error} />
+    </>
+  );
+}
+
+function isLockDiff(value: unknown): value is LockDiff {
+  if (typeof value !== "object" || value === null) return false;
+  const v = value as Record<string, unknown>;
+  return (
+    Array.isArray(v.added) &&
+    Array.isArray(v.removed) &&
+    Array.isArray(v.changed)
+  );
+}
+
+/** The change of uv.lock of a package request (TASK-66.9.2). */
+function LockChange({ request }: { request: ChangeRequest }) {
+  const diff = request.detail.lock_diff;
+  if (!isLockDiff(diff)) return null;
+  const rows = [
+    ...diff.added.map((p) => ({ name: p.name, old: "", new: p.version })),
+    ...diff.removed.map((p) => ({ name: p.name, old: p.version, new: "" })),
+    ...diff.changed,
+  ].sort((a, b) => a.name.localeCompare(b.name));
+  return (
+    <>
+      <h4>{REQUEST_TEXT.lockChange}</h4>
+      {rows.length === 0 ? (
+        <p className="muted">{REQUEST_TEXT.noLockChange}</p>
+      ) : (
+        <TableWrap>
+          <table className="data diff" aria-label={REQUEST_TEXT.lockChange}>
+            <thead>
+              <tr>
+                <th>Package</th>
+                <th>Current</th>
+                <th>New</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => (
+                <tr key={row.name}>
+                  <td>
+                    <code>{row.name}</code>
+                  </td>
+                  <td className="old">{row.old || "(none)"}</td>
+                  <td className="new">{row.new || "(removed)"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </TableWrap>
+      )}
     </>
   );
 }

@@ -5,7 +5,8 @@ intake to each agent commit (``RepoService.after_commit``) and runs one
 intake on ``main`` of each code agent, so a request of a commit before an
 app stop is not lost. The notices go to the approvers through the approval
 notifier, with no action buttons: the operator decides in the management
-UI. The decisions go to the wake service of the code component.
+UI. The decisions go to the wake service of the code component. The
+environment service applies an approved package request (TASK-66.9.2).
 
 With the setting ``code_agents`` off, the intake reads nothing and the
 routes refuse.
@@ -28,6 +29,7 @@ if TYPE_CHECKING:
     from hagent_app.app import AppContext
     from hagent_app.approvals.component import ApprovalsComponent
     from hagent_app.code.component import CodeComponent
+    from hagent_app.envs.component import EnvsComponent
     from hagent_app.http.events import ChangeEvents
     from hagent_app.repos.component import ReposComponent
 
@@ -48,6 +50,7 @@ class RequestsComponent:
         repos: ReposComponent,
         approvals: ApprovalsComponent | None = None,
         code: CodeComponent | None = None,
+        envs: EnvsComponent | None = None,
     ) -> None:
         self._events = events
         self._code_agents = code_agents
@@ -55,6 +58,7 @@ class RequestsComponent:
         self._repos = repos
         self._approvals = approvals
         self._code = code
+        self._envs = envs
         self._service: ChangeRequestService | None = None
         self._scan: asyncio.Task[Any] | None = None
 
@@ -90,6 +94,8 @@ class RequestsComponent:
             events=self._events,
         )
         repos.after_commit = self._service.intake
+        if self._envs is not None:
+            self._service.envs = self._envs.service
         self._scan = asyncio.create_task(self._first_scan())
 
     async def _first_scan(self) -> None:
@@ -115,4 +121,6 @@ class RequestsComponent:
         repos = self._repos.service
         if repos is not None and self._service is not None:
             repos.after_commit = None
+        if self._service is not None:
+            await self._service.close()
         self._service = None

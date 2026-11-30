@@ -12,10 +12,18 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
-from typing import TYPE_CHECKING, Literal
+from collections.abc import Awaitable, Callable, Sequence
+from typing import TYPE_CHECKING, Any, Literal
 
 from hagent_app.agents.service import AgentReader
+from hagent_app.envs.builder import BuildError
+from hagent_app.envs.files import EnvFiles
+from hagent_app.envs.packages import (
+    MergeError,
+    Requirement,
+    lock_diff,
+    merge_requirements,
+)
 from hagent_app.envs.store import EnvStore
 
 if TYPE_CHECKING:
@@ -48,6 +56,53 @@ class EnvService:
         # Called with the agent ID after each good build (task-66.4: the code
         # runtime reloads the worker). A listener must not block.
         self.on_built: list[Callable[[str], None]] = []
+
+    async def apply_packages(
+        self,
+        agent_id: str,
+        packages: Sequence[Requirement],
+        on_locked: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+    ) -> dict[str, Any]:
+        """Add ``packages`` to the approved files of ``agent_id``
+        (design-code-first 8.3). Return the lock diff.
+
+        The steps run under the build lock: merge the requirements into the
+        stored ``pyproject.toml``, ``uv lock``, report the lock diff
+        (``on_locked``), build and check a new environment, then store the
+        new files as approved. The approved files change only after the
+        build and its import check passed, so a failure keeps the old files
+        and the old environment. Raise ``BuildError`` with the step and the
+        error text.
+        """
+        if not self._enabled():
+            raise BuildError("off", "the setting code_agents is off")
+        async with self._one:
+            agent = await self._reader.get(agent_id)
+            if agent is None or agent.definition.kind != "code":
+                raise BuildError("files", "the agent is not a code agent")
+            files = await self.store.ensure(agent_id)
+            try:
+                pyproject = merge_requirements(files.pyproject, packages)
+            except MergeError as err:
+                raise BuildError("files", str(err)) from err
+            lock = await self.builder.lock(agent_id, EnvFiles(pyproject, files.lock))
+            new = EnvFiles(pyproject, lock)
+            diff = lock_diff(files.lock, lock)
+            if on_locked is not None:
+                await on_locked(diff)
+            _LOG.info("building the requested environment of code agent %s", agent_id)
+            result = await self.builder.build(agent_id, new)
+            self.last = result
+            if result.build is None:
+                raise BuildError(result.stage or "build", result.error or "")
+            await self.store.approve(agent_id, new, result.build)
+            _LOG.info("code agent %s: environment %s in force", agent_id, result.build)
+            for listener in list(self.on_built):
+                try:
+                    listener(agent_id)
+                except Exception:
+                    _LOG.exception("a build listener failed")
+            return diff
 
     async def cleanup(self) -> int:
         """Remove half-built folders, under the build lock. No build runs

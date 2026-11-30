@@ -201,6 +201,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         repos=repos,
         approvals=approvals,
         code=code,
+        envs=envs,
     )
     http.add_routes(change_requests.routes())
     knowledge = KnowledgeComponent(

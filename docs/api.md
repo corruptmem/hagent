@@ -1145,8 +1145,26 @@ changed file becomes a request:
 No request changes a setting before the operator approves it. An approved
 core or `OPERATOR.md` request makes a new definition version, as "Edit an
 agent" does. The app then renders `core.toml` or `OPERATOR.md` and commits
-it with the author `operator`. The app approves no package request yet
-(409 `not_supported`, TASK-66.9.2). The operator can reject it.
+it with the author `operator`.
+
+An approved package request (TASK-66.9.2, design-code-first 8.3) gets the
+status `applying`, and the app goes on in the background:
+
+1. It adds each package to its stored copy of `pyproject.toml` (a new line
+   in `project.dependencies`, or the new specifier in the line of the
+   package). No other line changes.
+2. It runs `uv lock` on a scratch copy with the flags of a build:
+   `--no-build`, `--no-config`, `--no-python-downloads`, the sandbox
+   interpreter, the shared uv cache and a clean environment. It stores the
+   lock diff in `detail.lock_diff` before the build starts.
+3. It builds the new environment and runs the import check in the sandbox.
+4. Only then it stores the new files as approved, renders `env/` with an
+   operator commit, and reloads the worker. The request is `approved`.
+
+A failed step makes the request `rejected`, with `error` (`<step>:
+<text>`) and `detail.stage`. The approved files and the environment in
+force stay. A request that is `applying` at an app stop is `rejected` at
+the next start.
 
 Each decision writes `requests/decisions/<request ID>.toml` (the fields
 `id`, `kind`, `path`, `status`, `request_commit`, `decided_at`, `reason`,
@@ -1162,7 +1180,8 @@ route gives 409 `code_agents_off`. An unknown agent gives 404
 `agent_not_found`. A pipeline agent gives 409 `not_code_agent`. The change
 events have the topic `code_requests`, the action `created`, `edited`,
 `superseded`, `withdrawn` or `decided`, the request ID, and the data
-`agent_id`, `kind` and `status`.
+`agent_id`, `kind` and `status`. A package request also has the actions
+`applying` and `locked` (the lock diff is ready).
 
 #### Request object
 
@@ -1172,7 +1191,7 @@ events have the topic `code_requests`, the action `created`, `edited`,
 | `agent_id` | The agent. |
 | `kind` | `core`, `operator` or `packages`. |
 | `path` | The request file. |
-| `status` | `pending`, `approved`, `rejected`, `superseded`, `withdrawn` or `invalid`. |
+| `status` | `pending`, `applying` (a package request after its approval, while the app builds), `approved`, `rejected`, `superseded`, `withdrawn` or `invalid`. |
 | `commit` | The agent commit that held the file. |
 | `text` | The text of the file. |
 | `edited` | The text after an edit of the operator, or `null`. An approval applies this text. |
@@ -1181,7 +1200,7 @@ events have the topic `code_requests`, the action `created`, `edited`,
 | `result_version` | The new definition version of an approved core or `OPERATOR.md` request, or `null`. |
 | `note` | The text of the operator for the agent, or `null`. |
 | `error` | The problems of an invalid request, or the error of a failed change, or `null`. |
-| `detail` | Data of the kind. Empty for now. |
+| `detail` | Data of the kind. A package request has `lock_diff` (`added` and `removed`: `[{"name", "version"}]`, `changed`: `[{"name", "old", "new"}]`) after its lock, and `stage` after a failed step. |
 | `created_at`, `updated_at`, `decided_at` | ISO 8601 times in UTC. |
 | `decision_commit` | The operator commit of the decision file, or `null` while the app did not make it. |
 
@@ -1223,7 +1242,9 @@ pending gives 409 `not_pending`. A text above 256 KiB gives 400
 
 `POST api/agents/{id}/requests/{request_id}/approve` with
 `{"base_version": <n>, "note": "<text>"}` applies a pending request and
-returns the decided request. Both fields are optional. `note` has at most
+returns the decided request (200). A package request returns 202 with the
+status `applying`: the change goes on in the background. Both fields are
+optional. A package request ignores `base_version`. `note` has at most
 4000 characters. A `base_version` that is not the current definition
 version gives 409 `version_conflict`. The checks of the edit apply too.
 

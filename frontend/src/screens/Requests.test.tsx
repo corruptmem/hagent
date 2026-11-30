@@ -111,7 +111,47 @@ function withRequests(options: { agent?: unknown } = {}) {
   });
 }
 
+const PACKAGES_ID = "d".repeat(32);
+const PACKAGES: ChangeRequestWithPreview = {
+  ...request(PACKAGES_ID, {
+    kind: "packages",
+    path: "requests/packages.toml",
+    status: "applying",
+    text: '[[package]]\nname = "rich"\nreason = "tables"\n',
+    reason: "tables",
+    detail: {
+      lock_diff: {
+        added: [{ name: "rich", version: "13.9.0" }],
+        removed: [],
+        changed: [{ name: "numpy", old: "2.0.0", new: "2.1.3" }],
+      },
+    },
+  }),
+  preview: null,
+};
+
 describe("requests tab", () => {
+  it("shows the lock change of a package request that applies", async () => {
+    fakeApi((call: Call) => {
+      if (call.path === `/api/agents/${AGENT_ID}`) {
+        return { status: 200, body: codeAgent() };
+      }
+      if (call.path === BASE) {
+        return { status: 200, body: { requests: [PACKAGES], pending: 0 } };
+      }
+      if (call.path === `${BASE}/${PACKAGES_ID}`) {
+        return { status: 200, body: PACKAGES };
+      }
+      return undefined;
+    });
+    renderApp(`/agents/${AGENT_ID}/requests?request=${PACKAGES_ID}`);
+    const table = await screen.findByRole("table", { name: "Lock change" });
+    expect(within(table).getByText("13.9.0")).toBeInTheDocument();
+    expect(within(table).getByText("2.1.3")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+  });
+
   it("shows the tab only for a code agent", async () => {
     withRequests({ agent: makeAgent() });
     renderApp(`/agents/${AGENT_ID}/invocations`);

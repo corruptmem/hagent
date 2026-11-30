@@ -669,8 +669,6 @@ a code agent.
   tries it again.
 - With the setting `code_agents` off, the intake reads nothing, and the
   routes refuse with `code_agents_off`.
-- TASK-66.9.2 adds the approval of package requests (section 8.3). Until
-  then, an approval of a package request gives `not_supported`.
 
 ## 8. Python environment
 
@@ -793,6 +791,35 @@ this stored copy. The two files in the tree are a rendering, the same as
 A failed lock or a failed check rejects the request with the error text.
 The old environment stays. The operator can also change the environment
 directly in the management UI, with the same steps from step 3.
+
+**As built (TASK-66.9.2).** `EnvService.apply_packages` runs the steps
+under the build lock of the environment service, so no other build runs
+at the same time.
+
+- The approval sets the request to `applying` and returns. The steps run
+  in the background, because a build can take minutes.
+- The merge edits only the `project.dependencies` array of the stored
+  `pyproject.toml` (`envs/packages.py`). The `[tool.uv]` tables of the
+  stored copy stay. The request parser accepts `[[package]]` tables with
+  a name, a version specifier and a reason only, so no `[tool.uv]` table,
+  URL, marker or extra comes from a request.
+- `uv lock` runs on a scratch project with the old lock, so each pin that
+  the change does not touch stays. It has the flags and the environment
+  of the build (`EnvBuilder.lock_argv`, `uv_env`), and the same uv cache.
+  So no built wheel can enter the cache (TASK-66.3 review N5).
+- The app stores the lock diff (added, removed and changed packages with
+  their versions) in the request before the build starts. The UI shows
+  it.
+- The build is the normal build of section 8.2, with the import check in
+  the sandbox. It switches `current` only after the check passes. Then the
+  app stores the new files as approved, with the build in force, in one
+  step (`EnvStore.approve`). A failed build therefore leaves the approved
+  files and the environment as they were.
+- The repository sync then commits `env/` as `operator`, and the code
+  runtime reloads the worker (`EnvService.on_built`).
+- An app stop cancels the steps. The next start rejects each request that
+  is still `applying`.
+- The UI to change the environment directly is not built.
 
 ## 9. Invocation and worker
 

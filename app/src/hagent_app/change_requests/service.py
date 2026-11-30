@@ -31,6 +31,11 @@ Rules:
   through the agents service, as a change in the management UI does. The
   repository sync then renders ``core.toml`` or ``OPERATOR.md`` and commits
   it with the author ``operator``.
+- An approved package request becomes ``applying``. The environment
+  service merges, locks, builds and checks it in the background
+  (``EnvService.apply_packages``). The lock diff goes into ``detail`` before
+  the build. The approved files change only after the check passes; a
+  failed step rejects the request with the error.
 - The operator can edit a pending request. The edit gets the same
   validation, and the decision file holds the edited text.
 - With the setting ``code_agents`` off, the intake reads nothing, and each
@@ -53,6 +58,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from hagent_app.agents.models import (
+    AgentError,
     AgentNotFoundError,
     DefinitionInvalidError,
     VersionConflictError,
@@ -73,6 +79,7 @@ from hagent_app.change_requests.parse import (
     parse_packages,
     problems_of,
 )
+from hagent_app.envs.builder import BuildError
 from hagent_app.repos.agent_git import blob_id
 from hagent_app.repos.git import BRANCH_REF, OPERATOR, GitError
 from hagent_app.repos.render import toml_document
@@ -83,6 +90,7 @@ if TYPE_CHECKING:
     from hagent_app.agents.models import Agent
     from hagent_app.agents.service import AgentService
     from hagent_app.code.waker import Waker
+    from hagent_app.envs.service import EnvService
     from hagent_app.http.events import ChangeEvents
     from hagent_app.repos.git import Git
     from hagent_app.repos.service import RepoService
@@ -93,7 +101,18 @@ _LOG = logging.getLogger(__name__)
 TOPIC = "code_requests"
 PENDING = "pending"
 DECIDED = frozenset({"approved", "rejected"})
-STATUSES = (PENDING, "approved", "rejected", "superseded", "withdrawn", "invalid")
+APPLYING = "applying"
+STATUSES = (
+    PENDING,
+    APPLYING,
+    "approved",
+    "rejected",
+    "superseded",
+    "withdrawn",
+    "invalid",
+)
+# The error of a package request that an app stop interrupted.
+INTERRUPTED = "the app stopped before the package change ended; ask again"
 # The git modes of a regular file. A symlink has 120000, a submodule 160000.
 FILE_MODES = frozenset({"100644", "100755"})
 MAX_NOTE_CHARS = 4000
@@ -110,10 +129,6 @@ _COLUMNS = (
 # Send one notice to the approvers: a tag (the request ID), the title and
 # the text. It must not raise.
 type Notify = Callable[[str, str, str], Awaitable[Any]]
-# Apply an approved package request (TASK-66.9.2): agent ID, request ID and
-# the parsed request. Return the detail of the change (the lock diff).
-# Raise ``RequestError`` when the change fails: the request is rejected.
-type ApplyPackages = Callable[[str, str, PackagesRequest], Awaitable[dict[str, Any]]]
 
 
 class RequestError(Exception):
@@ -276,8 +291,10 @@ class ChangeRequestService:
         self.notify = notify
         self._events = events
         self._locks: dict[str, asyncio.Lock] = {}
-        # Set by TASK-66.9.2: the change of an approved package request.
-        self.apply_packages: ApplyPackages | None = None
+        # The environment service: it applies an approved package request
+        # (TASK-66.9.2). Without it, the app approves no package request.
+        self.envs: EnvService | None = None
+        self._tasks: set[asyncio.Task[None]] = set()
 
     @property
     def database(self) -> Database:
@@ -628,7 +645,6 @@ class ChangeRequestService:
                     {"current_version": agent.version},
                 )
             parsed = self._checked(agent, row.kind, row.current_text)
-            detail: dict[str, Any] = {}
             version: int | None = None
             if parsed.definition is not None:
                 try:
@@ -639,32 +655,133 @@ class ChangeRequestService:
                     raise RequestError(
                         409, "version_conflict", err.message, err.details
                     ) from err
+                except DefinitionInvalidError as err:
+                    raise RequestError(
+                        422, "request_invalid", err.message, problems_of(err)
+                    ) from err
+                except AgentError as err:
+                    # For example another agent has the requested name.
+                    raise RequestError(409, err.code, err.message, err.details) from err
                 version = updated.version
                 # Render core.toml and OPERATOR.md now. The sync of the
                 # change event does the same again and finds no change.
                 await self._repos.sync(agent_id)
             else:
                 assert parsed.packages is not None  # noqa: S101 - packages kind
-                if self.apply_packages is None:
-                    raise RequestError(
-                        409,
-                        "not_supported",
-                        "the app cannot apply package requests yet",
-                    )
-                try:
-                    detail = await self.apply_packages(
-                        agent_id, row.id, parsed.packages
-                    )
-                except RequestError as err:
-                    # A failed lock or build rejects the request.
-                    failed = await self._decide(
-                        row, "rejected", note, error=err.message, detail=err.details
-                    )
-                    return failed.to_json()
-            decided = await self._decide(
-                row, "approved", note, version=version, detail=detail
-            )
+                return await self._start_packages(row, parsed.packages, note)
+            decided = await self._decide(row, "approved", note, version=version)
         return decided.to_json()
+
+    async def _start_packages(
+        self, row: RequestRow, packages: PackagesRequest, note: str
+    ) -> dict[str, Any]:
+        """Mark an approved package request ``applying`` and start the
+        change in the background: lock, lock diff, build, check, render.
+        The caller holds the agent lock."""
+        envs = self.envs
+        if envs is None:
+            raise RequestError(
+                409, "not_supported", "the app cannot apply package requests now"
+            )
+        now = _now()
+        await self._db.run(
+            lambda c: c.execute(
+                "UPDATE code_requests SET status = 'applying', note = ?, "
+                "updated_at = ? WHERE id = ? AND status = 'pending'",
+                (note or None, now, row.id),
+            )
+        )
+        started = await self._row(row.id)
+        self._publish("applying", started)
+        task = asyncio.get_running_loop().create_task(
+            self._apply_packages(envs, started, packages)
+        )
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return started.to_json()
+
+    async def _apply_packages(
+        self, envs: EnvService, row: RequestRow, packages: PackagesRequest
+    ) -> None:
+        """The change of an approved package request (design-code-first
+        8.3). A failed lock or build rejects the request with the error."""
+
+        async def locked(diff: dict[str, Any]) -> None:
+            # The lock diff shows before the build starts.
+            await self._set_detail(row.id, {"lock_diff": diff})
+
+        try:
+            diff = await envs.apply_packages(row.agent_id, packages.packages, locked)
+        except BuildError as err:
+            text = f"{err.stage}: {err.text}"[-4000:]
+            async with self._lock(row.agent_id):
+                await self._decide(
+                    await self._row(row.id),
+                    "rejected",
+                    row.note or "",
+                    error=text,
+                    detail={"stage": err.stage},
+                )
+            return
+        except Exception as err:
+            _LOG.exception("code agent %s: the package change failed", row.agent_id)
+            async with self._lock(row.agent_id):
+                await self._decide(
+                    await self._row(row.id),
+                    "rejected",
+                    row.note or "",
+                    error=f"the package change failed: {type(err).__name__}",
+                )
+            return
+        # Render env/pyproject.toml and env/uv.lock as operator.
+        await self._repos.sync(row.agent_id)
+        async with self._lock(row.agent_id):
+            await self._decide(
+                await self._row(row.id),
+                "approved",
+                row.note or "",
+                detail={"lock_diff": diff},
+            )
+
+    async def _set_detail(self, request_id: str, detail: dict[str, Any]) -> None:
+        row = await self._row(request_id)
+        merged = {**row.detail, **detail}
+        now = _now()
+        await self._db.run(
+            lambda c: c.execute(
+                "UPDATE code_requests SET detail = ?, updated_at = ? WHERE id = ?",
+                (json.dumps(merged), now, request_id),
+            )
+        )
+        self._publish("locked", await self._row(request_id))
+
+    async def idle(self) -> None:
+        """Wait until no package change runs. For tests."""
+        while self._tasks:
+            await asyncio.gather(*list(self._tasks), return_exceptions=True)
+            await asyncio.sleep(0)
+
+    async def close(self) -> None:
+        """Stop each running package change. Its request stays
+        ``applying``; the next start rejects it (``INTERRUPTED``)."""
+        for task in list(self._tasks):
+            task.cancel()
+        await asyncio.gather(*list(self._tasks), return_exceptions=True)
+
+    async def _interrupted(self) -> None:
+        """Reject each package request that an app stop left ``applying``."""
+        rows = await self._db.run(
+            lambda c: [
+                RequestRow.from_row(r)
+                for r in c.execute(
+                    f"SELECT {_COLUMNS} FROM code_requests "  # noqa: S608 - fixed columns
+                    "WHERE status = 'applying'"
+                ).fetchall()
+            ]
+        )
+        for row in rows:
+            async with self._lock(row.agent_id):
+                await self._decide(row, "rejected", row.note or "", error=INTERRUPTED)
 
     async def reject(
         self, agent_id: str, request_id: str, *, note: str
@@ -694,7 +811,7 @@ class ChangeRequestService:
             conn.execute(
                 "UPDATE code_requests SET status = ?, note = ?, error = ?, "
                 "result_version = ?, detail = ?, decided_at = ?, updated_at = ? "
-                "WHERE id = ? AND status = 'pending'",
+                "WHERE id = ? AND status IN ('pending', 'applying')",
                 (
                     status,
                     note or None,
@@ -793,6 +910,7 @@ class ChangeRequestService:
         the count of new entries."""
         if not self._enabled():
             return 0
+        await self._interrupted()
         count = 0
         for agent in await self._agents.list_agents():
             if agent.definition.kind != "code":

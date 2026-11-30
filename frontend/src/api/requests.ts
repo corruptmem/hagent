@@ -6,7 +6,20 @@ import { request } from "./client";
 
 export type RequestKind = "core" | "operator" | "packages";
 export type RequestStatus =
-  "pending" | "approved" | "rejected" | "superseded" | "withdrawn" | "invalid";
+  | "pending"
+  | "applying"
+  | "approved"
+  | "rejected"
+  | "superseded"
+  | "withdrawn"
+  | "invalid";
+
+/** The change of uv.lock of a package request (TASK-66.9.2). */
+export interface LockDiff {
+  added: { name: string; version: string }[];
+  removed: { name: string; version: string }[];
+  changed: { name: string; old: string; new: string }[];
+}
 
 /** One change request. */
 export interface ChangeRequest {

@@ -152,7 +152,10 @@ class RequestsApi:
         data = await self._call(
             lambda: service.approve(agent_id, request_id, base_version=base, note=note)
         )
-        return web.json_response(data)
+        # A package request goes on in the background (status applying).
+        return web.json_response(
+            data, status=202 if data["status"] == "applying" else 200
+        )
 
     async def reject(self, request: web.Request) -> web.Response:
         """Reject a pending request."""

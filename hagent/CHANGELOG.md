@@ -10,8 +10,13 @@
   fields, or a text diff for `OPERATOR.md`. You can edit the request text,
   then approve or reject it. An approval makes a new definition version.
   Each decision goes to `requests/decisions/` in the repository and starts
-  a turn of the agent. Package requests (`requests/packages.toml`) show in
-  the tab, but the app cannot apply them yet: you can only reject them.
+  a turn of the agent.
+- Code agents: package requests (TASK-66.9.2). An agent asks for Python
+  packages with `requests/packages.toml`. When you approve it, the app adds
+  the packages, runs `uv lock`, shows the lock change in the Requests tab,
+  builds the new environment and checks the imports. The agent keeps its
+  old environment until the check passes. A failed step rejects the
+  request with the error.
 - Code agents: the default of `turns.turns_per_day` is now 288 (was 24), and the maximum is 1440. The hourly schedule plus chat and failed turns used up 24 turns, and the agent then skipped its schedule. The budget limits the cost; this limit only stops a runaway wake loop.
 
 ## 0.5.8
