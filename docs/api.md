@@ -1148,7 +1148,7 @@ The page:
       "run_id": "code-<agent ID>-13",
       "started_at": "...", "ended_at": "...",
       "reasons": ["chat"], "status": "ok", "reloaded": false,
-      "error": null, "reply": "...",
+      "error": null, "reply": "...", "reply_size": 120, "reply_cut": false,
       "history": "ok", "start_lost": false,
       "sources": [{"kind": "chat", "text": "...", "at": "...",
                    "invocation_id": "<32 hex>"}],
@@ -1171,7 +1171,8 @@ The page:
 - `next_before` is the `before` value of the next (older) page, or null
   on the oldest page.
 - `reply` is the final text of a turn that ended ok, at most 16,000
-  characters.
+  characters. `reply_size` is the length of the full reply (null with no
+  reply). `reply_cut` is true when `reply` holds only its start.
 - `history`: `ok`, `empty` (the run of the turn has no saved step yet),
   `missing` (the tree holds no run of the turn: the turn ended before its
   model run, or the tree removed its run, see "Code agents") or
@@ -1182,7 +1183,7 @@ A **source** is one wake reason of the turn. `kind` is one of:
 
 | `kind` | Fields |
 |---|---|
-| `chat` | `text`, `at`, `invocation_id`: a message of the operator. |
+| `chat` | `text` (at most 16,000 characters), `at`, `invocation_id`: a message of the operator. |
 | `error`, `invalid_result` | `fingerprint`, `count`, `first_at`, `last_at`, `source`, `case` (at most 4000 characters), `validation_errors`, `invocation_ids`. |
 | `attention` | `text` (at most 4000 characters), `count`, `last_at`, `invocation_ids`. |
 | `schedule`, `commit_reminder`, `request_decision` | `data`: the reason as in "Show the wake state". |
@@ -1210,10 +1211,19 @@ text at 16,000. Each cut field `<field>` has `<field>_cut` and
 `<field>_size`.
 
 A running turn shows the steps that the step store saved. The store saves
-after each step, so a poll every few seconds shows the turn as it runs.
-The `code_wakes` change events (`turn_started`, `turn_ended`) mark the
-start and the end of a turn. The app replaces each API key and the link
-secret with `[redacted]`.
+after each step, so a poll of `GET .../turns/{turn_id}` every few seconds
+shows the turn as it runs. The `code_wakes` change events (`turn_started`,
+`turn_ended`) mark the start and the end of a turn: a client refetches the
+page on these events, and does not poll the page while a turn runs.
+
+The app replaces each API key and the link secret with `[redacted]`. It
+does this in each text before it cuts the text, so a cut text never holds
+the start of a secret.
+
+The app parses the history in a worker thread. It keeps the parts of an
+ended turn in a cache (at most 64 turns and 8,000,000 characters). The
+key is the run of the turn and the sequence, change time and size of its
+newest snapshot file. The app reads no history folder that is a symlink.
 
 Errors: 400 `invalid_query`; 404 `agent_not_found`, `turn_not_found` (also
 for a turn of another agent) or `part_not_found`; 409 `code_agents_off`

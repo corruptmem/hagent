@@ -3,9 +3,15 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Agent } from "../../api/types";
+import type { Query } from "@tanstack/react-query";
 import {
   live,
+  partVersion,
+  samePart,
+  transcriptHeadQuery,
+  transcriptTurnQuery,
   type Conversation,
+  type TranscriptPart,
   type TranscriptTurn,
 } from "../../api/transcript";
 import { AGENT_ID, fakeApi, makeAgent, type Call } from "../../test/fakeApi";
@@ -266,6 +272,80 @@ describe("chat of a code agent", () => {
         page({ pending_chat: [{ invocation_id: null, text: "", at: null }] }),
       ),
     ).toBe(true);
+  });
+});
+
+describe("polls and caches of a running turn", () => {
+  const interval = (fn: unknown, data: unknown): number | false =>
+    (fn as (q: Query) => number | false)({
+      state: { data },
+    } as Query);
+
+  it("polls the running turn only, not the page", () => {
+    const head = transcriptHeadQuery(AGENT_ID).refetchInterval;
+    const running = page({ turns: [turn({ status: "running" })] });
+    expect(interval(head, running)).toBe(false);
+    // A message waits and no turn runs: the page polls.
+    const waiting = page({
+      turns: [turn()],
+      pending_chat: [{ invocation_id: null, text: "", at: null }],
+    });
+    expect(interval(head, waiting)).toBe(2500);
+    const one = transcriptTurnQuery(AGENT_ID, 7).refetchInterval;
+    expect(interval(one, turn({ status: "running" }))).toBe(2500);
+    expect(interval(one, turn())).toBe(false);
+  });
+
+  it("shows the polled running turn and refetches the page at its end", async () => {
+    const running = turn({ status: "running", ended_at: null, reply: null });
+    let polls = 0;
+    const { calls } = transcriptApi(
+      codeAgent(),
+      page({ running: true, turns: [running] }),
+      (call) => {
+        if (call.path !== `${BASE}/conversation/turns/7`) return undefined;
+        polls += 1;
+        return {
+          status: 200,
+          body: turn({ reply: "POLLED_REPLY", parts: [] }),
+        };
+      },
+    );
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    expect(await screen.findByText("POLLED_REPLY")).toBeInTheDocument();
+    expect(polls).toBeGreaterThan(0);
+    // The turn ended, so the page loads again.
+    await waitFor(() => {
+      expect(
+        paths(calls).filter((p) => p === `${BASE}/conversation`).length,
+      ).toBeGreaterThan(1);
+    });
+  });
+
+  it("keys a part of a running turn on its identity and sizes", () => {
+    const call = turn().parts[2] as TranscriptPart;
+    const running = turn({ status: "running", ended_at: null });
+    const before = partVersion(running, { ...call, result_size: 10 });
+    // A result came: a new key.
+    expect(partVersion(running, { ...call, result_size: 9000 })).not.toBe(
+      before,
+    );
+    // An ended turn keeps one key.
+    expect(partVersion(turn(), call)).toBe(partVersion(turn(), call));
+    // A compaction moved another call to the index: never the same part.
+    const other = { ...call, tool_call_id: "c9" } as TranscriptPart;
+    expect(samePart(other, call)).toBe(false);
+    expect(samePart(call, call)).toBe(true);
+    const note = { kind: "note", index: 1, name: "n", text: "a", text_size: 5 };
+    expect(
+      samePart(
+        note as TranscriptPart,
+        {
+          ...note,
+          text_size: 6,
+        } as TranscriptPart,
+      ),
+    ).toBe(false);
   });
 });
 

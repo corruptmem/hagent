@@ -110,6 +110,9 @@ export interface TranscriptTurn {
   reloaded: boolean;
   error: string | null;
   reply: string | null;
+  /** The length of the full reply, and true when `reply` is cut. */
+  reply_size?: number | null;
+  reply_cut?: boolean;
   sources: TranscriptSource[];
   history: TurnHistory;
   start_lost: boolean;
@@ -140,6 +143,8 @@ export const transcriptApi = {
       "GET",
       before == null ? base(id) : `${base(id)}?before=${String(before)}`,
     ),
+  turn: (id: string, turn: number) =>
+    request<TranscriptTurn>("GET", `${base(id)}/turns/${String(turn)}`),
   part: (id: string, turn: number, index: number) =>
     request<{ turn_id: number; part: TranscriptPart }>(
       "GET",
@@ -152,10 +157,12 @@ export const transcriptApi = {
 export const transcriptKeys = {
   all: ["conversation"] as const,
   head: (id: string) => ["conversation", id, "head"] as const,
+  turn: (id: string, turn: number) =>
+    ["conversation", id, "turn", turn] as const,
   older: (id: string, start: number) =>
     ["conversation-older", id, start] as const,
-  part: (id: string, turn: number, index: number) =>
-    ["conversation-part", id, turn, index] as const,
+  part: (id: string, turn: number, index: number, version: string) =>
+    ["conversation-part", id, turn, index, version] as const,
 };
 
 /** The poll interval while a turn runs or a message waits (ms). */
@@ -171,17 +178,41 @@ export function live(data: Conversation | undefined): boolean {
   );
 }
 
+/** The ID of the running turn of the page, or null. */
+export function runningTurn(data: Conversation | undefined): number | null {
+  return data?.turns.find((t) => t.status === "running")?.id ?? null;
+}
+
 /**
  * The newest page of turns. The change events of the wake service
- * refetch it. A poll every 2.5 s while a turn runs shows
- * each step as the step store saves it.
+ * (`code_wakes`: a turn started or ended) refetch it. While a turn runs,
+ * the page does not poll: `transcriptTurnQuery` polls that turn only, so
+ * that the app does not read the history of each turn of the page every
+ * 2.5 s. The page polls while a message waits and no turn runs.
  */
 export const transcriptHeadQuery = (id: string, extraPoll = false) =>
   queryOptions({
     queryKey: transcriptKeys.head(id),
     queryFn: () => transcriptApi.page(id),
     refetchInterval: (query: Query<Conversation>) =>
-      extraPoll || live(query.state.data) ? POLL_MS : false,
+      extraPoll ||
+      (live(query.state.data) && runningTurn(query.state.data) == null)
+        ? POLL_MS
+        : false,
+  });
+
+/**
+ * The running turn. A poll every 2.5 s shows each step as the step store
+ * saves it. The poll stops when the turn ends.
+ */
+export const transcriptTurnQuery = (id: string, turn: number) =>
+  queryOptions({
+    queryKey: transcriptKeys.turn(id, turn),
+    queryFn: () => transcriptApi.turn(id, turn),
+    refetchInterval: (query: Query<TranscriptTurn>) =>
+      query.state.data == null || query.state.data.status === "running"
+        ? POLL_MS
+        : false,
   });
 
 /** The older pages, from the turn `start` back. They load once. */
@@ -194,10 +225,59 @@ export const transcriptOlderQuery = (id: string, start: number) =>
     staleTime: Infinity,
   });
 
-/** One part in full. A part of an ended turn never changes. */
-export const transcriptPartQuery = (id: string, turn: number, index: number) =>
+/**
+ * The version of a part in the key of its full form. A part of an ended
+ * turn never changes, so its version is the end time. A part of a running
+ * turn can change (a result comes) or a compaction can move another part
+ * to its index: its version is its identity and the sizes of its texts,
+ * so that each change gives a new key.
+ */
+export function partVersion(
+  turn: TranscriptTurn,
+  part: TranscriptPart,
+): string {
+  if (turn.status !== "running" && turn.ended_at)
+    return `ended:${turn.ended_at}`;
+  return JSON.stringify([
+    "running",
+    part.kind,
+    "tool_call_id" in part ? part.tool_call_id : null,
+    "status" in part ? part.status : null,
+    part.text_size ?? null,
+    part.arguments_size ?? null,
+    part.result_size ?? null,
+  ]);
+}
+
+/**
+ * True when `loaded` is the same part as `part`: the same kind, the same
+ * call, and the same full length of its text.
+ */
+export function samePart(loaded: TranscriptPart, part: TranscriptPart) {
+  if (loaded.kind !== part.kind) return false;
+  if (
+    loaded.text_size != null &&
+    part.text_size != null &&
+    loaded.text_size !== part.text_size
+  )
+    return false;
+  const id = (p: TranscriptPart) => ("tool_call_id" in p ? p.tool_call_id : "");
+  return id(loaded) === id(part);
+}
+
+/** One part in full. Only a part of an ended turn stays fresh. */
+export const transcriptPartQuery = (
+  id: string,
+  turn: TranscriptTurn,
+  part: TranscriptPart,
+) =>
   queryOptions({
-    queryKey: transcriptKeys.part(id, turn, index),
-    queryFn: () => transcriptApi.part(id, turn, index),
-    staleTime: Infinity,
+    queryKey: transcriptKeys.part(
+      id,
+      turn.id,
+      part.index,
+      partVersion(turn, part),
+    ),
+    queryFn: () => transcriptApi.part(id, turn.id, part.index),
+    staleTime: turn.status === "running" ? 0 : Infinity,
   });

@@ -26,7 +26,7 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents.models import Agent
 from hagent_app.code import wake_store
-from hagent_app.code.history import conversation_id
+from hagent_app.code.history import conversation_id, history_store
 from hagent_app.code.transcript import (
     MAX_PART_CHARS,
     SUMMARY_TIME,
@@ -39,6 +39,7 @@ from hagent_app.code.transcript import (
 )
 from hagent_app.code.wakes import Failure, Wake
 from hagent_app.http import HttpServer
+from hagent_app.repos import brain
 from pydantic_ai import Tool
 from pydantic_ai.capabilities import Toolset
 from pydantic_ai.messages import (
@@ -567,3 +568,202 @@ def test_a_provider_compaction_of_the_turn_shows_as_a_marker() -> None:
     assert parts[0]["source"] == "provider"
     assert parts[0]["text"] == "the work so far"
     assert lost is True
+
+
+# ------------------------------------------------------------ review fixes
+
+
+async def _stored_turn(  # noqa: PLR0913 - test helper
+    api: Api,
+    agent: Agent,
+    messages: list[ModelMessage],
+    *,
+    wake: Wake | None = None,
+    reply: str | None = None,
+    end: bool = True,
+) -> int:
+    """A turn row with a run and one snapshot that the test writes."""
+    rig = api.rig
+    turn_id = await api.turn(agent, wake, run=False)
+    store = history_store(brain.ensure(rig.tree(agent)))
+    rid = f"code-{agent.id}-{turn_id}"
+    await store.register_run(
+        RunRecord(
+            run_id=rid,
+            conversation_id=conversation_id(agent.id),
+            started_at=datetime.now(UTC) - timedelta(seconds=5),
+        )
+    )
+    await store.save_snapshot(
+        ContinuableSnapshot(run_id=rid, step_index=1, messages=messages)
+    )
+    if end:
+        await rig.h.db.run(
+            lambda c: wake_store.end_turn(
+                c, turn_id, datetime.now(UTC).isoformat(), "ok",
+                reloaded=False, reply=reply,
+            )
+        )  # fmt: skip
+    return turn_id
+
+
+def _no_part_of_secret(text: str) -> None:
+    assert SECRET not in text
+    # Any start of the secret of 6 characters or more is a leak.
+    for n in range(6, len(SECRET) + 1):
+        assert SECRET[:n] not in text, SECRET[:n]
+
+
+async def test_a_secret_across_a_cut_never_shows_its_start(api: Api) -> None:
+    """Each text is redacted before the cut, so a cut never keeps the start
+    of a secret (review S1)."""
+    from hagent_app.code.transcript import (  # noqa: PLC0415
+        MAX_REPLY_CHARS,
+        MAX_WAKE_CHARS,
+    )
+
+    agent = await api.rig.agent()
+    result = "r" * (MAX_PART_CHARS - 10) + SECRET + "r" * 100
+    final = "f" * (MAX_REPLY_CHARS - 10) + SECRET
+    wake = Wake()
+    wake.add_failure(
+        Failure(
+            kind="error",
+            fingerprint="exception:E:src/a.py:f",
+            at="2026-11-29T06:00:00+00:00",
+            invocation_id="a" * 32,
+            case="c" * (MAX_WAKE_CHARS - 10) + SECRET,
+        )
+    )
+    turn_id = await _stored_turn(
+        api,
+        agent,
+        [
+            ModelRequest(parts=[UserPromptPart("go")], run_id="m1"),
+            ModelResponse(
+                parts=[ToolCallPart("read", {"p": 1}, tool_call_id="c1")], run_id="m1"
+            ),
+            ModelRequest(
+                parts=[ToolReturnPart("read", result, tool_call_id="c1")], run_id="m1"
+            ),
+            ModelResponse(parts=[TextPart(final)], run_id="m1"),
+        ],
+        wake=wake,
+        reply=final,
+    )
+    for path in (_path(agent), _path(agent, f"/turns/{turn_id}")):
+        resp = await api.client.get(path)
+        text = await resp.text()
+        _no_part_of_secret(text)
+    data = await api.get(_path(agent, f"/turns/{turn_id}"))
+    call = next(p for p in data["parts"] if p["kind"] == "tool_call")
+    assert call["result_cut"] is True
+    assert data["reply_cut"] is False
+    full = await api.client.get(_path(agent, f"/turns/{turn_id}/parts/{call['index']}"))
+    text = await full.text()
+    _no_part_of_secret(text)
+    assert "[redacted]" in text
+
+
+async def test_a_poll_parses_only_the_running_turn(
+    api: Api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The parts of an ended turn come from the cache. The parse runs in a
+    worker thread, not on the event loop (review S2)."""
+    import threading  # noqa: PLC0415
+
+    from pydantic_ai_harness.step_persistence import FileStepStore  # noqa: PLC0415
+
+    calls: list[tuple[str, int]] = []
+    real = FileStepStore.latest_snapshot
+
+    async def counted(self: FileStepStore, **kwargs: Any) -> Any:
+        calls.append((kwargs["run_id"], threading.get_ident()))
+        return await real(self, **kwargs)
+
+    monkeypatch.setattr(FileStepStore, "latest_snapshot", counted)
+    agent = await api.rig.agent()
+    step: list[ModelMessage] = [
+        ModelRequest(parts=[UserPromptPart("ENDED")], run_id="m1"),
+        ModelResponse(parts=[TextPart("done")], run_id="m1"),
+    ]
+    ended = await _stored_turn(api, agent, step)
+    # A failed turn: its snapshot holds only older messages, so it has no
+    # step.
+    old = datetime.now(UTC) - timedelta(hours=1)
+    failed = await _stored_turn(
+        api,
+        agent,
+        [ModelRequest(parts=[UserPromptPart("OLD")], run_id="m0", timestamp=old)],
+    )
+    running = await _stored_turn(
+        api,
+        agent,
+        [
+            ModelRequest(parts=[UserPromptPart("RUNNING")], run_id="m2"),
+            ModelResponse(parts=[TextPart("working")], run_id="m2"),
+        ],
+        end=False,
+    )
+    first = await api.get(_path(agent))
+    assert [t["history"] for t in first["turns"]] == ["ok", "empty", "ok"]
+    assert first["turns"][1]["id"] == failed
+    assert len(calls) == 3
+    assert all(ident != threading.get_ident() for _, ident in calls)
+    calls.clear()
+    again = await api.get(_path(agent))
+    assert again["turns"] == first["turns"]
+    assert [rid.rsplit("-", 1)[1] for rid, _ in calls] == [str(running)]
+    # One turn: an ended turn is in the cache too.
+    calls.clear()
+    await api.get(_path(agent, f"/turns/{ended}"))
+    assert calls == []
+    # A new snapshot of an ended turn changes its mark: the reader reads it.
+    store = history_store(brain.ensure(api.rig.tree(agent)))
+    await store.save_snapshot(
+        ContinuableSnapshot(
+            run_id=f"code-{agent.id}-{ended}",
+            step_index=2,
+            messages=[*step, ModelResponse(parts=[TextPart("NEW")], run_id="m1")],
+        )
+    )
+    data = await api.get(_path(agent, f"/turns/{ended}"))
+    assert data["parts"][-1]["text"] == "NEW"
+
+
+def test_the_cache_keeps_its_limits() -> None:
+    from hagent_app.code.transcript import PartCache, _Read  # noqa: PLC0415
+
+    cache = PartCache(turns=2, chars=10)
+
+    def key(n: int) -> Any:
+        return ("a", f"r{n}", (n, 0, 0), ())
+
+    def read(text: str) -> _Read:
+        return _Read("ok", [{"kind": "text", "text": text}])
+
+    cache.put(key(1), read("aaaa"))
+    cache.put(key(2), read("bbbb"))
+    assert cache.get(key(1)) is not None
+    cache.put(key(3), read("cccc"))
+    # Two turns at most: the least recently used turn (2) goes.
+    assert cache.get(key(2)) is None
+    assert len(cache) == 2
+    # Ten characters at most.
+    cache.put(key(4), read("dddddddd"))
+    assert cache.get(key(4)) is not None
+    assert len(cache) == 1
+    # A turn with more text than the cache holds stays out of it.
+    cache.put(key(5), read("e" * 11))
+    assert cache.get(key(5)) is None
+
+
+async def test_a_symlinked_history_folder_is_never_read(api: Api) -> None:
+    agent = await api.rig.agent()
+    await api.turn(agent)
+    history = api.rig.tree(agent) / ".hagent/history"
+    moved = history.with_name("moved")
+    history.rename(moved)
+    history.symlink_to(moved, target_is_directory=True)
+    data = await api.get(_path(agent))
+    assert data["turns"][0]["history"] == "missing"

@@ -5,6 +5,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import {
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -16,10 +17,13 @@ import { api } from "../../api/client";
 import { traceQuery } from "../../api/queries";
 import {
   POLL_MS,
+  runningTurn,
+  samePart,
   transcriptHeadQuery,
   transcriptKeys,
   transcriptOlderQuery,
   transcriptPartQuery,
+  transcriptTurnQuery,
   type PendingChat,
   type TranscriptPart,
   type TranscriptSource,
@@ -65,6 +69,20 @@ export function Transcript({
   const [sent, setSent] = useState<{ id: string; text: string } | null>(null);
 
   const head = useQuery(transcriptHeadQuery(agentId, sent != null));
+  // While a turn runs, only that turn polls. When it ends, the page
+  // refetches (the code_wakes event does that too).
+  const runningId = runningTurn(head.data);
+  const running = useQuery({
+    ...transcriptTurnQuery(agentId, runningId ?? 0),
+    enabled: runningId != null,
+  });
+  const polled =
+    runningId != null && running.data?.id === runningId ? running.data : null;
+  const ended = polled != null && polled.status !== "running";
+  useEffect(() => {
+    if (ended)
+      void client.invalidateQueries({ queryKey: transcriptKeys.head(agentId) });
+  }, [ended, client, agentId]);
   const [olderStart, setOlderStart] = useState<number | null>(null);
   const older = useInfiniteQuery({
     ...transcriptOlderQuery(agentId, olderStart ?? 0),
@@ -74,7 +92,9 @@ export function Transcript({
   // Older pages first, then the head page. A turn in both shows once,
   // from the head page (the newest read).
   const turns = useMemo(() => {
-    const newest = head.data?.turns ?? [];
+    const newest = (head.data?.turns ?? []).map((t) =>
+      polled && t.id === polled.id ? polled : t,
+    );
     const ids = new Set(newest.map((t) => t.id));
     const pages = older.data?.pages ?? [];
     const old = pages
@@ -83,7 +103,7 @@ export function Transcript({
       .flatMap((p) => p.turns)
       .filter((t) => !ids.has(t.id));
     return [...old, ...newest];
-  }, [head.data, older.data]);
+  }, [head.data, older.data, polled]);
   const hasOlder =
     olderStart == null ? head.data?.next_before != null : older.hasNextPage;
   const loadOlder = () => {
@@ -326,6 +346,12 @@ function TurnView({
         {!final && turn.reply ? (
           <div className="chat-reply">
             <Markdown text={turn.reply} />
+            {turn.reply_cut ? (
+              <p className="muted">
+                {NOTES.transcriptReplyCut} (
+                {String(turn.reply_size ?? turn.reply.length)} characters)
+              </p>
+            ) : null}
           </div>
         ) : null}
         {turn.error ? (
@@ -657,13 +683,14 @@ function FullText({
 }) {
   const [load, setLoad] = useState(false);
   const loaded = useQuery({
-    ...transcriptPartQuery(agentId, turn.id, part.index),
+    ...transcriptPartQuery(agentId, turn, part),
     enabled: load,
   });
-  const source = (loaded.data?.part ?? part) as unknown as Record<
-    string,
-    unknown
-  >;
+  // A loaded part of another part (a compaction moved the index) never
+  // shows.
+  const full =
+    loaded.data && samePart(loaded.data.part, part) ? loaded.data.part : null;
+  const source = (full ?? part) as unknown as Record<string, unknown>;
   const value = source[field];
   const text = typeof value === "string" ? value : "";
   const cut = Boolean(source[`${field}_cut`]);

@@ -30,6 +30,15 @@ Terms:
   ``MAX_PART_CHARS`` (``MAX_REPLY_CHARS`` for the final text), with
   ``<field>_cut`` and ``<field>_size``. ``part`` gives one part with each
   text up to ``MAX_FULL_CHARS``.
+- **Redaction**: the module replaces each secret value (an API key, the
+  link secret) in each text before it cuts the text, so that a cut never
+  keeps the start of a secret. The response then gets a second pass.
+
+Cost: the snapshot of a turn holds the whole history since the last
+compaction. The module parses a snapshot and builds the parts in a worker
+thread, not on the event loop. It keeps the parts of an ended turn in a
+cache, by the run of the turn and the mark (sequence, time, size) of its
+newest snapshot file, so that a poll parses only the running turn.
 
 The routes (``docs/api.md``, "Conversation of a code agent"):
 
@@ -47,10 +56,15 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
+import re
 import sqlite3
+import stat
+from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pydantic
@@ -83,8 +97,6 @@ from hagent_app.http.errors import ApiError
 from hagent_app.repos import brain
 
 if TYPE_CHECKING:
-    from pydantic_ai_harness.step_persistence import FileStepStore
-
     from hagent_app.code.waker import Waker
     from hagent_app.repos.service import RepoService
     from hagent_app.storage import Database
@@ -123,8 +135,50 @@ BACKGROUND_MARK = "is running in background (task "
 # The metadata of a summary of ``SummarizingCompaction``.
 SUMMARY_TIME = "pydantic-ai-harness.compaction.summary.created_at"
 REDACTED = "[redacted]"
+# The shortest secret value that the redaction replaces (as the chat routes).
+MIN_SECRET_CHARS = 8
+# The cache of the parts of ended turns: the most turns and the most
+# characters of text in all of them.
+CACHE_TURNS = 64
+CACHE_CHARS = 8_000_000
+# A run ID of the step store (as the harness checks it).
+_RUN_ID = re.compile(r"[A-Za-z0-9_.-]{1,200}")
 # The read errors of a snapshot or a run file.
 _READ_ERRORS = (OSError, ValueError, KeyError, TypeError, pydantic.ValidationError)
+
+
+# ------------------------------------------------------------ the redaction
+
+
+def secret_forms(secrets: Iterable[str]) -> tuple[str, ...]:
+    """The texts to replace for ``secrets``: each value of at least
+    ``MIN_SECRET_CHARS`` characters as it is and as a JSON string escapes it
+    (with and with no ASCII escapes), longest first."""
+    forms: set[str] = set()
+    for secret in secrets:
+        if len(secret) < MIN_SECRET_CHARS:
+            continue
+        forms.add(secret)
+        forms.add(json.dumps(secret)[1:-1])
+        forms.add(json.dumps(secret, ensure_ascii=False)[1:-1])
+    return tuple(sorted(forms, key=lambda f: (-len(f), f)))
+
+
+def redact(value: Any, forms: Sequence[str]) -> Any:
+    """A copy of ``value`` with each form of a secret replaced in each text,
+    also in nested dicts and lists."""
+    if not forms:
+        return value
+    if isinstance(value, str):
+        for form in forms:
+            if form in value:
+                value = value.replace(form, REDACTED)
+        return value
+    if isinstance(value, Mapping):
+        return {k: redact(v, forms) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [redact(v, forms) for v in value]
+    return value
 
 
 # ------------------------------------------------------------ the parts
@@ -419,12 +473,13 @@ def listed(parts: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
 # ------------------------------------------------------------ the wake
 
 
-def _cap(value: Any) -> Any:
-    return value[:MAX_WAKE_CHARS] if isinstance(value, str) else value
+def _cap(value: Any, limit: int = MAX_WAKE_CHARS) -> Any:
+    return value[:limit] if isinstance(value, str) else value
 
 
 def wake_sources(wake: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """The wake reasons of a turn as a list of sources, chat messages last."""
+    """The wake reasons of a turn as a list of sources, chat messages last.
+    The caller redacts ``wake`` first: this function cuts texts."""
     sources: list[dict[str, Any]] = []
     if wake.get("schedule") is not None:
         sources.append({"kind": "schedule", "data": wake["schedule"]})
@@ -461,7 +516,7 @@ def wake_sources(wake: Mapping[str, Any]) -> list[dict[str, Any]]:
     sources.extend(
         {
             "kind": "chat",
-            "text": message.get("text"),
+            "text": _cap(message.get("text"), MAX_REPLY_CHARS),
             "at": message.get("at"),
             "invocation_id": message.get("invocation_id"),
         }
@@ -593,22 +648,115 @@ def _cursor(record: RunRecord | None) -> int:
 @dataclass(slots=True)
 class _Read:
     """The history of one turn: ``state`` is ``ok``, ``empty`` (a run with
-    no snapshot yet), ``missing`` (no run in the tree) or ``unreadable``."""
+    no snapshot yet), ``missing`` (no run in the tree) or ``unreadable``.
+    The parts have full, redacted texts."""
 
     state: str
     parts: list[dict[str, Any]] = field(default_factory=list)
     start_lost: bool = False
 
+    def chars(self) -> int:
+        """The characters of text in the parts."""
+        return sum(
+            len(p[name])
+            for p in self.parts
+            for name in TEXT_FIELDS
+            if isinstance(p.get(name), str)
+        )
+
+
+# The key of an ended turn in the cache: the agent, the run, the mark of
+# the newest snapshot file, and the secret forms of the redaction.
+_Key = tuple[str, str, tuple[int, int, int], tuple[str, ...]]
+
+
+class PartCache:
+    """The parts of ended turns, newest use last, at most ``turns`` turns
+    and ``chars`` characters of text. Only the event loop uses it."""
+
+    def __init__(self, turns: int = CACHE_TURNS, chars: int = CACHE_CHARS) -> None:
+        self._turns = turns
+        self._chars = chars
+        self._items: OrderedDict[_Key, tuple[_Read, int]] = OrderedDict()
+        self._total = 0
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+    def get(self, key: _Key) -> _Read | None:
+        """The parts of ``key``, or ``None``."""
+        item = self._items.get(key)
+        if item is None:
+            return None
+        self._items.move_to_end(key)
+        return item[0]
+
+    def put(self, key: _Key, read: _Read) -> None:
+        """Keep ``read``. A turn with more text than the cache holds stays
+        out of it."""
+        size = read.chars()
+        if size > self._chars:
+            return
+        old = self._items.pop(key, None)
+        if old is not None:
+            self._total -= old[1]
+        self._items[key] = (read, size)
+        self._total += size
+        while len(self._items) > self._turns or self._total > self._chars:
+            _, (_, dropped) = self._items.popitem(last=False)
+            self._total -= dropped
+
+
+def snapshot_mark(root: Path, run: str) -> tuple[int, int, int] | None:
+    """The sequence, the change time (ns) and the size of the newest
+    snapshot file of the run ``run``, or ``None``. ``latest_snapshot``
+    reads the same file, so an equal mark means equal parts."""
+    if not _RUN_ID.fullmatch(run) or ".." in run:
+        return None
+    folder = root / run / "snapshots"
+    newest: tuple[int, str] | None = None
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                stem, dot, ext = entry.name.rpartition(".")
+                if not dot or ext != "json":
+                    continue
+                try:
+                    seq = int(stem)
+                except ValueError:
+                    continue
+                if newest is None or seq > newest[0]:
+                    newest = (seq, entry.path)
+        if newest is None:
+            return None
+        info = os.lstat(newest[1])
+    except OSError:
+        return None
+    return newest[0], info.st_mtime_ns, info.st_size
+
 
 class TranscriptReader:
-    """Read the turns of the conversation of one code agent."""
+    """Read the turns of the conversation of one code agent.
+
+    ``root`` is the history folder of the tree (``None`` when it is not
+    there). ``secrets`` are the values that a text must never show.
+    ``cache`` keeps the parts of ended turns between requests."""
 
     def __init__(
-        self, db: Database, store: FileStepStore | None, agent_id: str
+        self,
+        db: Database,
+        root: Path | None,
+        agent_id: str,
+        *,
+        secrets: Iterable[str] = (),
+        cache: PartCache | None = None,
     ) -> None:
         self._db = db
-        self._store = store
+        self._root = root
+        self._store = None if root is None else history_store(root)
         self._agent_id = agent_id
+        self._forms = secret_forms(secrets)
+        self._cache = cache
         self._runs: dict[int, RunRecord] | None = None
 
     async def runs(self) -> dict[int, RunRecord]:
@@ -639,11 +787,36 @@ class TranscriptReader:
         return found
 
     async def history(self, turn: Mapping[str, Any]) -> _Read:
-        """The parts of one turn from its snapshot."""
+        """The parts of one turn from its snapshot. The parse runs in a
+        worker thread. An ended turn comes from the cache when its newest
+        snapshot file did not change."""
         record = (await self.runs()).get(int(turn["id"]))
-        if record is None or self._store is None:
+        if record is None or self._store is None or self._root is None:
             return _Read("missing")
-        started = record.started_at
+        running = turn.get("status") == "running"
+        key: _Key | None = None
+        if self._cache is not None and not running:
+            mark = await asyncio.to_thread(snapshot_mark, self._root, record.run_id)
+            if mark is not None:
+                key = (self._agent_id, record.run_id, mark, self._forms)
+                cached = self._cache.get(key)
+                if cached is not None:
+                    return cached
+        read = await asyncio.to_thread(self._read_sync, record, turn["id"], running)
+        # An ended turn with a mark reads the same each time, also when it
+        # has no step (a failed turn): only an unreadable read stays out.
+        if key is not None and read.state != "unreadable":
+            self._cache.put(key, read)  # type: ignore[union-attr]
+        return read
+
+    def _read_sync(self, record: RunRecord, turn_id: Any, running: bool) -> _Read:
+        """Read, parse and redact the history of one turn, in a worker
+        thread. The store methods are async, so the thread runs them on
+        its own event loop."""
+        return asyncio.run(self._read(record, turn_id, running))
+
+    async def _read(self, record: RunRecord, turn_id: Any, running: bool) -> _Read:
+        assert self._store is not None  # noqa: S101 - checked in history
         for attempt in range(2):
             try:
                 snapshot = await self._store.latest_snapshot(
@@ -651,18 +824,19 @@ class TranscriptReader:
                 )
                 if snapshot is None:
                     return _Read("empty")
-                messages, lost = turn_messages(snapshot.messages, started)
+                messages, lost = turn_messages(snapshot.messages, record.started_at)
                 parts = build_parts(messages)
-                if turn.get("status") == "running":
+                if running:
                     events = await self._store.list_events(run_id=record.run_id)
                     parts = add_running(parts, events)
+                parts = redact(parts, self._forms)
                 return _Read("ok" if parts else "empty", parts, lost)
             except _READ_ERRORS:
                 if attempt:
                     _LOG.warning(
                         "code agent %s: the history of turn %s is unreadable",
                         self._agent_id,
-                        turn["id"],
+                        turn_id,
                         exc_info=True,
                     )
         return _Read("unreadable")
@@ -686,13 +860,15 @@ class TranscriptReader:
 
     async def turn(self, row: dict[str, Any], *, full: bool = False) -> dict[str, Any]:
         """The API form of one turn. With ``full``, the parts keep their
-        full texts (for ``part``)."""
+        full texts (for ``part``). Each text is redacted before a cut."""
         read = await self.history(row)
+        row = redact(row, self._forms)
         sources = wake_sources(row.pop("wake"))
         update = await self.updates(row)
         if update is not None:
-            sources.insert(0, update)
+            sources.insert(0, redact(update, self._forms))
         reply = row.pop("reply")
+        size = len(reply) if isinstance(reply, str) else None
         if isinstance(reply, str):
             reply = reply[:MAX_REPLY_CHARS]
         return row | {
@@ -702,10 +878,24 @@ class TranscriptReader:
             "start_lost": read.start_lost,
             "parts": read.parts if full else listed(read.parts),
             "reply": reply,
+            "reply_size": size,
+            "reply_cut": size is not None and size > MAX_REPLY_CHARS,
         }
 
 
 # ------------------------------------------------------------ the routes
+
+
+def _real_folders(root: Path) -> bool:
+    """True when the history folder ``root`` and its parent (the brain
+    folder) are real folders, not symlinks. The reader never reads through
+    a symlink in the tree of an agent."""
+    try:
+        return all(
+            stat.S_ISDIR(os.lstat(folder).st_mode) for folder in (root.parent, root)
+        )
+    except OSError:
+        return False
 
 
 def _int(request: web.Request, name: str, low: int, high: int) -> int | None:
@@ -740,6 +930,7 @@ class TranscriptApi:
         self._waker = waker
         self._code_agents = code_agents
         self._secrets = secrets
+        self._cache = PartCache()
 
     def routes(self) -> list[web.RouteDef]:
         """The read-only routes."""
@@ -767,16 +958,28 @@ class TranscriptApi:
         if found.definition.kind != "code":
             raise ApiError(409, "not_code_agent", "the agent is not a code agent")
         root = brain.history_root(repos.paths(agent_id).tree)
-        exists = await asyncio.to_thread(root.is_dir)
-        store = history_store(root) if exists else None
-        return TranscriptReader(db, store, agent_id), agent_id
+        real = await asyncio.to_thread(_real_folders, root)
+        reader = TranscriptReader(
+            db,
+            root if real else None,
+            agent_id,
+            secrets=list(self._secrets()),
+            cache=self._cache,
+        )
+        return reader, agent_id
 
-    def _json(self, data: Any) -> web.Response:
-        """A JSON response with each secret value replaced."""
-        text = json.dumps(data, ensure_ascii=False, default=str)
-        for secret in self._secrets():
-            if len(secret) >= 8:  # noqa: PLR2004 - as in the chat routes
-                text = text.replace(json.dumps(secret)[1:-1], REDACTED)
+    async def _json(self, data: Any) -> web.Response:
+        """A JSON response with each secret value replaced: a second pass
+        after the redaction of each text. It encodes in a worker thread."""
+        forms = secret_forms(self._secrets())
+
+        def encode() -> str:
+            text = json.dumps(data, ensure_ascii=False, default=str)
+            for form in forms:
+                text = text.replace(form, REDACTED)
+            return text
+
+        text = await asyncio.to_thread(encode)
         return web.Response(text=text, content_type="application/json")
 
     async def conversation(self, request: web.Request) -> web.Response:
@@ -797,7 +1000,7 @@ class TranscriptApi:
         rows, more, pending = await db.run(read)
         turns = [await reader.turn(row) for row in rows]
         waker = self._waker()
-        return self._json(
+        return await self._json(
             {
                 "agent_id": agent_id,
                 "running": waker is not None and waker.running(agent_id),
@@ -829,7 +1032,7 @@ class TranscriptApi:
     async def turn(self, request: web.Request) -> web.Response:
         """One turn."""
         reader, row = await self._row(request)
-        return self._json(await reader.turn(row))
+        return await self._json(await reader.turn(row))
 
     async def part(self, request: web.Request) -> web.Response:
         """One part of one turn, each text up to ``MAX_FULL_CHARS``."""
@@ -839,7 +1042,7 @@ class TranscriptApi:
         parts = data["parts"]
         if index >= len(parts):
             raise ApiError(404, "part_not_found", f"no part with index {index}")
-        return self._json(
+        return await self._json(
             {"turn_id": data["id"], "part": cut(parts[index], MAX_FULL_CHARS)}
         )
 
@@ -848,12 +1051,16 @@ __all__ = [
     "CONVERSATION",
     "PART",
     "TURN",
+    "PartCache",
     "TranscriptApi",
     "TranscriptReader",
     "add_running",
     "build_parts",
     "cut",
     "listed",
+    "redact",
+    "secret_forms",
+    "snapshot_mark",
     "turn_messages",
     "wake_sources",
 ]
