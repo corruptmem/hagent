@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-29 23:52'
-updated_date: '2026-11-30 01:01'
+updated_date: '2026-11-30 01:06'
 labels:
   - code-first
   - bug
@@ -68,4 +68,6 @@ Review fix round (82366e0, merge dfbc5c9):
 - S4: code_turn_tool_calls is now a trace index. Arguments and result previews hold at most 2,000 characters (turn_rows.PREVIEW_CHARS; replaces RESULT_CHARS and ARGUMENT_CHARS of 20,000). New column code_turns.history_commit: the runner stores the brain commit of the turn after _save_brain. The trace turn has history {run_id, path .hagent/history/<run ID>, commit}, and each call has tool_call_id. The Trace screen shows the path and the commit. This replaces the size note above (8 MB per turn): one turn now holds at most about 1.6 MB at the default 400 calls. Retention: note added to TASK-66.16, no prune now. The chat_turns and _turn_infos scan note above is fixed.
 - Merged impl2 (TASK-70, 0.5.6). Only hagent/CHANGELOG.md conflicted: Unreleased stays above 0.5.6. code/conversation.py merged cleanly.
 - Checks: 335 pytest passed (turn cost, migration 1480, code chat, inspect, code conversation, instruction state, code wakes, router), ruff, ruff format --check, mypy, npm run check (420 vitest passed).
+
+Follow-up commit: the runner stores the trace index before the brain commit again (an app stop during the commit keeps it), and stores code_turns.history_commit in its own write after the commit. The S2 test checks the query plan of the statement that _turn_infos sends (sqlite3 trace callback). docs/api.md: the trace example is marked as a pipeline trace, a history example, and 'the full result' is limited to pipeline traces. Reran: 195 pytest passed (turn cost, migration 1480, code chat, code conversation), ruff, ruff format --check, mypy.
 <!-- SECTION:NOTES:END -->
