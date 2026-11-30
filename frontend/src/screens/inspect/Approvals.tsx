@@ -92,7 +92,12 @@ export function Approvals() {
                   <td>
                     <AgentLink agentId={a.agent_id} tab="approvals" />
                   </td>
-                  <td>{a.tool}</td>
+                  <td>
+                    <span>{a.tool}</span>
+                    <span className="cell-sub" title={a.summary}>
+                      {a.summary}
+                    </span>
+                  </td>
                   <td>
                     <StatusChip tone={statusTone(a.status)}>
                       {a.status}

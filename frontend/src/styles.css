@@ -3699,3 +3699,109 @@ table.provider-calls td:last-child {
 dl.figures dd > .badge {
   width: max-content;
 }
+
+/* Row actions in a table (TASK-73): quiet buttons that show their frame on
+ * hover or focus, so that a list of agents does not repeat a row of
+ * framed buttons. */
+table.data td .actions button.small,
+table.data td.actions button.small {
+  min-height: var(--hg-control-height-s);
+  border-color: transparent;
+  background: none;
+  box-shadow: none;
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+}
+
+table.data td .actions button.small.danger,
+table.data td.actions button.small.danger {
+  color: var(--hg-color-error-text);
+}
+
+table.data td .actions button.small:hover:not(:disabled),
+table.data td.actions button.small:hover:not(:disabled),
+table.data td .actions button.small:focus-visible {
+  border-color: var(--hg-color-border);
+  background: var(--hg-color-surface);
+  color: var(--hg-color-text);
+}
+
+table.data td .actions button.small.danger:hover:not(:disabled) {
+  border-color: var(--hg-color-error-text);
+  background: var(--hg-color-error-tint);
+  color: var(--hg-color-error-text);
+}
+
+a.agent-name {
+  color: var(--hg-color-text);
+  font-weight: var(--hg-font-weight-semibold);
+  text-decoration: none;
+}
+
+a.agent-name:hover {
+  color: var(--hg-color-primary-text);
+  text-decoration: underline;
+}
+
+/* A second, quiet line in a table cell, cut to one line. */
+.cell-sub {
+  display: block;
+  max-width: 60ch;
+  overflow: hidden;
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ------------------------------------------------- Long forms (TASK-73) */
+
+/* A long form keeps a readable width. At a wide window, the index of its
+ * sections stays in view on the right. */
+.section-layout.wide {
+  display: grid;
+  grid-template-columns: minmax(0, var(--hg-form-max-width)) 200px;
+  gap: var(--hg-space-6);
+  align-items: start;
+}
+
+.section-layout:not(.wide) .section-main {
+  max-width: var(--hg-form-max-width);
+}
+
+.section-index {
+  position: sticky;
+  top: var(--hg-space-4);
+  max-height: calc(100vh - 2 * var(--hg-space-4));
+  overflow-y: auto;
+  padding-left: var(--hg-space-3);
+  border-left: 1px solid var(--hg-color-divider);
+}
+
+.section-index ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.section-index button.link {
+  display: block;
+  width: 100%;
+  padding: 3px 0;
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+}
+
+.section-index button.link:hover {
+  color: var(--hg-color-text);
+  text-decoration: none;
+}
+
+.section-main fieldset {
+  scroll-margin-top: var(--hg-space-4);
+}
+
+/* Help text under a field: smaller and quieter than the label. */
+.section-main .help {
+  line-height: 1.45;
+}

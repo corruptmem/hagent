@@ -193,13 +193,25 @@ function firstLine(text: unknown): string {
  * A short title for a system row: the first line of its request, else
  * the first line of its reply, else what answered it.
  */
+/**
+ * A line of Markdown as plain text for a one-line row: no emphasis marks,
+ * code ticks or heading marks (TASK-73).
+ */
+function plainLine(line: string | null | undefined): string {
+  if (!line) return "";
+  return line
+    .replace(/^#{1,6}\s+/, "")
+    .replace(/(\*\*|__|`)/g, "")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1");
+}
+
 function rowTitle(message: ChatMessage): string {
   const request = firstLine(message.text);
   if (request) return request;
   const reply =
     message.reply != null && typeof message.reply !== "string"
       ? JSON.stringify(message.reply)
-      : firstLine(message.reply);
+      : plainLine(firstLine(message.reply));
   const by = message.path === "rule" ? "Rule" : "Agent";
   return reply ? `${by}: ${reply}` : by;
 }

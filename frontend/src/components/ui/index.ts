@@ -12,3 +12,4 @@ export { CodeBlock } from "./CodeBlock";
 export { LazyDetails } from "./LazyDetails";
 export { PHONE_QUERY, useMediaQuery } from "./useMediaQuery";
 export { Icon, type IconName } from "./Icon";
+export { SectionIndex } from "./SectionIndex";
