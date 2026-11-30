@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.10
 
 - Code agents: the sandbox now has ripgrep (`rg`). The `smart_search` tool needs it and failed without it.
 
