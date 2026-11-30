@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- Management UI: a new look of its own (TASK-73). The UI no longer copies
+  the HA frontend, but it still follows the light or dark mode of HA. It
+  has a small design system: colour tokens for light and dark, a type
+  scale, spacing, radius, elevation and motion tokens, and shared
+  components (navigation, tabs, cards, tables with a header that stays in
+  view, status pills, buttons, inputs, code and diff blocks,
+  collapsibles, empty, loading and error states).
+- Management UI: the navigation has icons, and at phone width it is one
+  top bar where each section shows. The agent header shows the agent kind
+  and the shadow mode. The agent tabs are one row.
+- Management UI: the chat of a code agent shows each turn as one-line
+  steps, then the reply in full size. A schedule, an error or a reminder
+  is an event line, not a bubble of the operator.
+- Management UI: the invocation list shows the path as a coloured word
+  (code and conversation have their own chart colours), the filters on one
+  line, and no token counts for a run without a model call. The provider
+  call table of a trace keeps each row on one line. A commit diff tints
+  each added and removed line and no longer makes the page wider at phone
+  width. The approval list shows the summary of each request. Settings and
+  the agent definition have a section index at a wide window.
+
 - Code agents: the chat screen shows the conversation turns only, as a
   coding agent transcript. Each turn starts with what woke it: a message
   of the operator, a failed code invocation (with a link to it), an

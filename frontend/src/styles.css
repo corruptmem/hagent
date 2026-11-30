@@ -3805,3 +3805,20 @@ a.agent-name:hover {
 .section-main .help {
   line-height: 1.45;
 }
+
+/* At phone width the store tools are one compact row: their help texts
+ * stay for a screen reader (aria-describedby) but take no room. */
+@media (max-width: 720px) {
+  .store-items > .toolbar .help {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .store-items > .toolbar {
+    gap: var(--hg-space-2);
+  }
+}

@@ -266,7 +266,8 @@ model unless the person selects them.
 
 ## Look and theme
 
-The UI looks like a part of the HA frontend. It follows the active HA theme.
+The UI has its own design system (TASK-73). It does not copy the look of
+the HA frontend, but it follows the light or dark mode of HA.
 
 ### Terms
 
@@ -274,69 +275,81 @@ The UI looks like a part of the HA frontend. It follows the active HA theme.
   example a colour or a spacing step.
 - **Parent document**: the HA frontend page that holds the Ingress iframe.
   It has the same origin as the UI, so the UI can read its styles.
+- **Scheme**: light or dark.
 
 ### Files
 
-| File                         | Content                                                                                                                                        |
-| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/theme/tokens.css`       | The design tokens. Layer 1 holds the HA theme variables with the HA default light and dark values. Layer 2 holds the hagent tokens (`--hg-*`). |
-| `src/theme/haTheme.ts`       | The theme bridge. `main.tsx` calls `startTheme(window)` before the first render.                                                               |
-| `src/styles.css`             | The component styles. They take colour, type, spacing, radius and elevation only from `--hg-*` tokens.                                         |
-| `src/components/ui/`         | The shared components. Import them from `src/components/ui` (`index.ts`).                                                                      |
-| `src/theme/contrast.test.ts` | Checks the WCAG 2.2 AA contrast of the token pairs, with the HA default light and dark values.                                                 |
+| File                         | Content                                                                                                                   |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `src/theme/tokens.css`       | The design tokens (`--hg-*`): literal values for the light scheme (`:root`) and the dark scheme (`[data-scheme="dark"]`). |
+| `src/theme/haTheme.ts`       | Selects the scheme. `main.tsx` calls `startTheme(window)` before the first render.                                        |
+| `src/styles.css`             | The component styles. They take colour, type, spacing, radius, elevation and motion only from `--hg-*` tokens.            |
+| `src/components/ui/`         | The shared components. Import them from `src/components/ui` (`index.ts`).                                                 |
+| `src/theme/contrast.test.ts` | Checks the WCAG 2.2 AA contrast of the token pairs in both schemes.                                                       |
+| `harness/`                   | The screenshot harness: the UI against a fake API with synthetic data (see `harness/README.md`).                          |
 
-### Theme
+### Scheme
 
-1. Inside HA, `haTheme.ts` reads the computed HA variables of the parent
-   root element, for example `--primary-color` and
-   `--card-background-color`. It copies them as inline style to the root
-   element of the UI.
-2. It sets `data-scheme` to `dark` when `--primary-background-color` is
-   dark. Each dark token reads `[data-scheme="dark"]`, not a media query.
-   So a light HA theme on a dark system stays light.
-3. A MutationObserver watches the style attribute of the parent root. HA
-   writes a new theme or dark mode there, so the UI follows at once.
-4. If the parent is not reachable (no frame, a cross-origin error, or no HA
-   variables), the UI uses the HA default theme. `prefers-color-scheme`
-   selects light or dark.
+1. Inside HA, `haTheme.ts` reads the background colour of the parent
+   document. It sets `data-scheme` to `dark` when that colour is dark. A
+   MutationObserver follows a change of the HA theme at once.
+2. Outside HA, `prefers-color-scheme` selects the scheme.
+3. `haTheme.ts` also copies the HA theme variables onto the root element.
+   No token reads them, so they do not change the look.
 
-The HA frontend loads its Roboto font only in its own document. The token
-`--hg-font-family` therefore has a system font fallback.
+The UI loads no font file. `--hg-font-family` names Inter first and then
+the system fonts.
 
 ### Tokens
 
-| Group     | Tokens                                                                                                   |
-| --------- | -------------------------------------------------------------------------------------------------------- |
-| Surface   | `--hg-color-bg`, `--hg-color-surface`, `--hg-color-surface-sunken`, `--hg-color-nav-bg`                  |
-| Text      | `--hg-color-text`, `--hg-color-text-muted`, `--hg-color-text-disabled`                                   |
-| Primary   | `--hg-color-primary-text`, `--hg-color-primary-fill`, `--hg-color-on-primary`, `--hg-color-primary-tint` |
-| Status    | `--hg-color-{error,warning,success,info}-text` and `-tint`, `--hg-color-neutral-tint`                    |
-| Lines     | `--hg-color-divider` (decorative), `--hg-color-border-control` (3:1), `--hg-color-focus`                 |
-| Type      | `--hg-font-family`, `--hg-font-family-code`, `--hg-font-size-{s,m,l,xl,2xl}`, `--hg-font-weight-*`       |
-| Spacing   | `--hg-space-1` to `--hg-space-6` (4, 8, 12, 16, 24, 32 px)                                               |
-| Radius    | `--hg-radius-s`, `--hg-radius-m`, `--hg-radius-card`, `--hg-radius-dialog`, `--hg-radius-pill`           |
-| Elevation | `--hg-card-border`, `--hg-elevation-card`, `--hg-elevation-menu`, `--hg-elevation-dialog`                |
+| Group     | Tokens                                                                                                                                          |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| Surface   | `--hg-color-bg`, `-surface`, `-surface-raised`, `-surface-sunken`, `-surface-code`, `-nav-bg`, `-nav-text`                                      |
+| Text      | `--hg-color-text`, `-text-muted`, `-text-disabled`                                                                                              |
+| Primary   | `--hg-color-primary`, `-primary-text`, `-primary-fill`, `-primary-fill-hover`, `-on-primary`, `-primary-tint`, `-primary-tint-strong`, `-hover` |
+| Status    | `--hg-color-{error,warning,success,info}`, with `-text` and `-tint`; `--hg-color-neutral-tint`; `--hg-color-accent-text` (chart)                |
+| Lines     | `--hg-color-divider` (decorative), `--hg-color-border` (card), `--hg-color-border-control` (3:1), `--hg-color-focus`                            |
+| Diff      | `--hg-color-diff-add`, `-diff-del`, `-diff-hunk`                                                                                                |
+| Type      | `--hg-font-family`, `--hg-font-family-code`, `--hg-font-size-{xs,s,m,l,xl,2xl,code}`, `--hg-font-weight-{normal,medium,semibold,bold}`          |
+| Spacing   | `--hg-space-1` to `--hg-space-6` (4, 8, 12, 16, 24, 32 px)                                                                                      |
+| Radius    | `--hg-radius-s` (4), `-m` (6), `-card` (10), `-dialog` (14), `-pill`                                                                            |
+| Elevation | `--hg-card-border`, `--hg-elevation-card`, `--hg-elevation-menu`, `--hg-elevation-dialog`                                                       |
+| Motion    | `--hg-duration-fast`, `--hg-duration`, `--hg-easing`. `prefers-reduced-motion` sets each duration to 0.                                         |
+| Size      | `--hg-control-height` (36), `--hg-control-height-s` (28), `--hg-nav-width`, `--hg-content-max-width`, `--hg-form-max-width`                     |
 
-The HA default primary (`#009ac7`) and error (`#db4437`) colours have less
-than 4.5:1 contrast on white. Text, link, chip and button tokens therefore
-mix the theme colour with black (light scheme) or white (dark scheme). They
-still follow a custom theme colour. A custom theme can choose colours that
-fail the contrast rule. The UI cannot correct that.
+A new text colour needs a pair in `contrast.test.ts`. The test fails when
+a pair is below 4.5:1 (text) or 3:1 (a control, a chart bar, the focus
+ring).
 
 ### Components
 
-| Component      | Use                                                                                                                     |
-| -------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `PageHeader`   | The title row of a screen, with actions on the right.                                                                   |
-| `Card`         | A HA card with an optional title and actions. A `fieldset` and a `.panel` have the same look.                           |
-| `Tabs`         | A tab bar of router links. It scrolls sideways at phone width.                                                          |
-| `TableWrap`    | The container of each `table.data`. A wide table scrolls inside it, not the page.                                       |
-| `CodeBlock`    | JSON or text on a sunken surface. It scrolls when the content is long.                                                  |
-| `StatusChip`   | A state label with a tone: `neutral`, `info`, `success`, `warning`, `error`. `statusTone` maps a status word to a tone. |
-| `Dialog`       | A modal dialog. It moves the focus in, keeps Tab inside, closes on Escape and gives the focus back.                     |
-| `Loading`      | The loading state (`role="status"`). `inline` puts it in a line, for example "Uploading…".                              |
-| `EmptyState`   | The text for an empty list.                                                                                             |
-| `ErrorMessage` | The error state (`role="alert"`).                                                                                       |
+| Component      | Use                                                                                                                         |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `PageHeader`   | The title row of a screen, with actions or labels on the right.                                                             |
+| `Card`         | A surface with an optional title and actions. A `fieldset` and a `.panel` have the same look.                               |
+| `Tabs`         | A tab bar of router links with an underline on the active tab. It scrolls sideways at phone width and shows the active tab. |
+| `TabGroup`     | A group of tabs. A thin line separates the groups. The group name is the accessible name.                                   |
+| `TableWrap`    | The container of each `table.data`. At desktop width a long table scrolls inside it, and its header stays in view.          |
+| `CodeBlock`    | JSON or text on the code surface. It scrolls when the content is long.                                                      |
+| `StatusChip`   | A status pill with a dot: `neutral`, `info`, `success`, `warning`, `error`. `statusTone` maps a status word to a tone.      |
+| `Icon`         | A 16 px line icon. It is decoration only (`aria-hidden`).                                                                   |
+| `SectionIndex` | A long form with an index of its sections on the right, at 1200 px wide or more.                                            |
+| `Dialog`       | A modal dialog. It moves the focus in, keeps Tab inside, closes on Escape and gives the focus back.                         |
+| `LazyDetails`  | A collapsible that renders its content only when it opens. Every `summary` shows a chevron that turns when it opens.        |
+| `Loading`      | The loading state (`role="status"`). `inline` puts it in a line, for example "Uploading…".                                  |
+| `EmptyState`   | The text for an empty list.                                                                                                 |
+| `ErrorMessage` | The error state (`role="alert"`).                                                                                           |
+
+Classes for the other patterns:
+
+- Buttons: `button` (default), `.primary`, `.danger`, `.small`, `.link`.
+  In a table row, `.actions button.small` is quiet and shows its frame on
+  hover.
+- `.badge.path-badge`: the path of an invocation, a coloured square and a
+  word. The colours are the colours of the invocation chart.
+- `.cell-sub`: a second, quiet line in a table cell, cut to one line.
+- `.truncate`: one line with an ellipsis. Give the full value as `title`.
+- `.code-diff`: a unified diff with a tint for each added and removed line.
 
 ### State rules
 
@@ -348,10 +361,20 @@ fail the contrast rule. The UI cannot correct that.
 
 ### Layout rules
 
-- At 720 px wide or less, the side navigation becomes one top bar. The
-  Refresh button shows only its icon there.
+- At 720 px wide or less, the side navigation becomes a top bar: the
+  brand, the event status and the Refresh icon on the first row, the
+  sections below.
+- The agent screen shows the location (Agents › agent › tab), the agent
+  kind ("Code agent" or "Pipeline agent") and the shadow mode in its header,
+  and one row of tabs. Every agent screen is two steps from the agent
+  list.
 - The introduction of a screen (`Intro`) shows two lines and a "More"
   button. The whole text stays in the document for a screen reader.
+- The code-agent chat (`Transcript`) shows each turn as a block with a
+  rail: the steps as one-line rows (a check mark for a tool call that
+  ended "ok", else a status pill), the reply in full size, then the
+  footer. A message of the operator is a bubble on the right. Another
+  wake source is an event line.
 - Numbers in a table cell or a figure use the `num` class: tabular
   figures, right-aligned in a table. Use `formatCount` (thousands
   separators), `formatTokens` (for example "15.3M"), `formatUsd`, `ago`
@@ -362,8 +385,9 @@ fail the contrast rule. The UI cannot correct that.
   Each cell needs `data-label` and a `col-<column>` class.
 - Key figures of a screen are a `dl.figures` list of tiles.
 - Nothing may make the page scroll sideways. Put each table in
-  `TableWrap`. A scroll container takes the keyboard focus only while it
-  scrolls (`useScrollFocus`).
+  `TableWrap`. A long code or diff line scrolls inside its box. A scroll
+  container takes the keyboard focus only while it scrolls
+  (`useScrollFocus`).
 - Every control shows a focus ring (`:focus-visible`).
 
 ## Screens
