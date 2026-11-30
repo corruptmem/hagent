@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-29 23:52'
-updated_date: '2026-11-30 00:23'
+updated_date: '2026-11-30 01:01'
 labels:
   - code-first
   - bug
@@ -60,4 +60,12 @@ Notes for review:
 - code_turn_tool_calls has no prune. Each result holds at most 20,000 characters, and each turn holds at most 2,000 calls. turns.max_tool_calls (default 400) limits the calls of one turn. So one turn holds at most about 8 MB, and the table grows with each turn.
 - chat_turns and _turn_infos use json_each on code_turns for each list page and trace. No index covers them. An index or a stored link fixes this if the table becomes large.
 - by_path of the Cost view moves the turn cost from none to conversation. The totals and the budget do not change. The invocation summary total now includes the turn cost, which it did not show before.
+
+Review fix round (82366e0, merge dfbc5c9):
+- S1: migration 1480 gives the path conversation only to chat rows with dry_run = 0. A dry run of a chat message keeps the path code. test_migration_1480 has a row with source chat, dry_run 1 and path code.
+- S2: _turn_infos reads code_turns by its primary key (the turn number of each ID) and checks the agent in Python. A test checks the mismatch and the query plan.
+- S3: new table code_turn_chats (chat_invocation_id, turn_id), primary key on both, index on turn_id. start_turn writes it with the turn row (turn_rows.insert). Migration 1480 fills it from wake.chat. chat_turns and wake_store.answered_chat read it.
+- S4: code_turn_tool_calls is now a trace index. Arguments and result previews hold at most 2,000 characters (turn_rows.PREVIEW_CHARS; replaces RESULT_CHARS and ARGUMENT_CHARS of 20,000). New column code_turns.history_commit: the runner stores the brain commit of the turn after _save_brain. The trace turn has history {run_id, path .hagent/history/<run ID>, commit}, and each call has tool_call_id. The Trace screen shows the path and the commit. This replaces the size note above (8 MB per turn): one turn now holds at most about 1.6 MB at the default 400 calls. Retention: note added to TASK-66.16, no prune now. The chat_turns and _turn_infos scan note above is fixed.
+- Merged impl2 (TASK-70, 0.5.6). Only hagent/CHANGELOG.md conflicted: Unreleased stays above 0.5.6. code/conversation.py merged cleanly.
+- Checks: 335 pytest passed (turn cost, migration 1480, code chat, inspect, code conversation, instruction state, code wakes, router), ruff, ruff format --check, mypy, npm run check (420 vitest passed).
 <!-- SECTION:NOTES:END -->
