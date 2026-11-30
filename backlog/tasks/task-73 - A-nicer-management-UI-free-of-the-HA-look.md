@@ -1,9 +1,11 @@
 ---
 id: TASK-73
 title: 'A nicer management UI, free of the HA look'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-11-30 00:10'
+updated_date: '2026-11-30 01:19'
 labels:
   - frontend
 dependencies: []
