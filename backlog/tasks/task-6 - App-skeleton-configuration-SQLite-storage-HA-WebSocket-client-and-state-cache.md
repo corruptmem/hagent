@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-14 23:03'
-updated_date: '2026-11-15 02:40'
+updated_date: '2026-11-30 22:02'
 labels:
   - app
 dependencies:
@@ -97,6 +97,8 @@ mise run check passes: ruff, mypy strict (23 files), pytest 47 passed. The suite
 Lead: live check against a real HA 2026.11.1 over its direct WebSocket URL (not the Supervisor proxy): connected, ran migration 0001, loaded the full state cache. AC #1 stays open for the Supervisor proxy path and a real HA restart; task-21 verifies them when the app is installed.
 
 Lead: moved back to In Progress. AC #1 waits on the user's manual install (task-21 README checklist), like task-21.
+
+Audit (2026-11-30, branch backlog-audit): AC #2-#4 stay checked (test_state_cache.py, test_migrations.py, FakeHA in every test). AC #1 stays open. Evidence for the first part: the app runs on HA OS through the Supervisor proxy since 0.3.x (TASK-21 live evidence, 2026-11-24). Gap: no record shows a reconnect after a real HA restart on HA OS. The only restart evidence is simulated (test_main.py, spikes/task-21/smoke.sh). To close: restart HA Core on the live host, then confirm in the app log that the client reconnects and reloads the state cache without an app restart.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
