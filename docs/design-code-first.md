@@ -1296,6 +1296,44 @@ these wake reasons:
 One turn runs at a time for each agent. Wake reasons that arrive during a
 turn, or while a turn waits for its rate limit, merge into the next turn.
 
+**Turn records (TASK-71).** Each turn has a row in `code_turns` and a row
+in `invocations`. The wake service writes both rows in one transaction
+when the turn starts, and again when it ends (`code/turn_rows.py`). The
+invocation row makes the turn visible in the Invocations screen, the
+trace and the Cost view:
+
+- Its ID is `code-<agent ID>-<turn ID>`: the run ID of the step store and
+  the invocation ID of the meter and the audit log. So the provider calls
+  and the audit rows of the turn link to it without a change of the meter.
+- Its source is `wake:` and the wake reasons, for example
+  `wake:chat+schedule`, and its path is `conversation`. No caller can send
+  this source.
+- The router never runs it. Its recovery at start skips the rows with a
+  `wake:` source. The link (the last result of an agent), the chat
+  timeline and the invocation export skip them too.
+- At the end of the turn, the row gets the status (`ok`, `error` or
+  `cancelled`), the error, the reply and the sum of the provider calls of
+  the turn.
+- The conversation runner reads the messages of the run with Pydantic AI
+  `capture_run_messages`, also when the run fails. It writes a trace index
+  of the tool calls in `code_turn_tool_calls`, so that the trace shows the
+  calls of the harness tools too. The audit log holds only the denied
+  calls and the writes. A trace index is a list of the calls of a turn
+  with their order, tool, outcome, times and audit link, and a preview of
+  2,000 characters of the arguments and of the result. It is not a copy
+  of the history: the tree holds the full calls. After the brain commit
+  of the turn, the runner stores that commit in
+  `code_turns.history_commit`. The run of the turn in `.hagent/history/`
+  (the run ID is the invocation ID) at that commit holds each full call.
+  The `tool_call_id` of a row finds the call in the run.
+- The wake service writes a row of `code_turn_chats` for each chat
+  message of the turn, with the turn row. The row links the chat
+  invocation to the turn. SQLite cannot index the elements of a JSON
+  array, so the link is a table with an index.
+
+The budget does not change: it reads the provider calls, not the
+invocation rows.
+
 ### 11.2 What the agent is told
 
 The instructions of each turn have these parts, the most stable first,
@@ -1685,6 +1723,13 @@ message ends. The final text of that turn is its reply. The step store
 keeps the conversation. Only the final text goes into the invocation
 result, as for each other invocation. A turn that fails puts the message
 back. A spent daily budget starts no turn, so the message is not lost.
+
+The chat invocation has the path `conversation` (TASK-71). It links to
+each turn that held its message: the rows of `code_turn_chats` with its
+invocation ID. The inspect routes show these turns and the sum of
+their provider calls (`answered_by`). The chat invocation keeps the cost
+0, because the turn rows hold the cost (section 11.1). So the invocation
+summary counts each provider call once.
 
 The prompt puts each chat message in its own `hagent_chat` element. The
 text stays a request of the operator. The element escapes framing tags in

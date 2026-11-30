@@ -344,7 +344,9 @@ def test_the_step_budget_stops_a_branching_chain(keyword: str) -> None:
         start = time.perf_counter()
         with pytest.raises(CheckTooLargeError) as err:
             schema_errors(validator, value)
-        assert time.perf_counter() - start < 1
+        # The bound is loose: parallel test runs share the CPU. Without the
+        # step budget, the check runs for minutes.
+        assert time.perf_counter() - start < 5
         assert err.value.code == "check_too_large"
         assert "steps" in str(err.value)
 

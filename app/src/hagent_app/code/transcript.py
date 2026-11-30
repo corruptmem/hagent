@@ -94,6 +94,7 @@ from hagent_app.code.declarations import APPLY_FAILED
 from hagent_app.code.history import conversation_id, history_store
 from hagent_app.code.wake_store import load as load_wake
 from hagent_app.http.errors import ApiError
+from hagent_app.providers.prices import from_pusd
 from hagent_app.repos import brain
 
 if TYPE_CHECKING:
@@ -566,6 +567,29 @@ def update_source(
     return {"kind": "agent_toml", "events": events} if events else None
 
 
+# ------------------------------------------------------------ the cost
+
+
+def turn_cost(conn: sqlite3.Connection, invocation_id: str) -> dict[str, Any] | None:
+    """The sum of the provider calls of one turn (TASK-71: the meter ID of
+    a turn is its invocation ID, ``code-<agent ID>-<turn ID>``), or
+    ``None`` when the turn made no provider call. A running turn shows the
+    calls so far."""
+    row = conn.execute(
+        "SELECT COUNT(*), SUM(cost_pusd), SUM(input_tokens), SUM(output_tokens) "
+        "FROM provider_calls WHERE invocation_id = ?",
+        (invocation_id,),
+    ).fetchone()
+    if row is None or not row[0]:
+        return None
+    return {
+        "cost_usd": float(from_pusd(int(row[1] or 0))),
+        "model_calls": int(row[0]),
+        "input_tokens": int(row[2] or 0),
+        "output_tokens": int(row[3] or 0),
+    }
+
+
 # ------------------------------------------------------------ the rows
 
 
@@ -867,12 +891,15 @@ class TranscriptReader:
         update = await self.updates(row)
         if update is not None:
             sources.insert(0, redact(update, self._forms))
+        ident = run_id(self._agent_id, int(row["id"]))
+        cost = await self._db.run(lambda c: turn_cost(c, ident))
         reply = row.pop("reply")
         size = len(reply) if isinstance(reply, str) else None
         if isinstance(reply, str):
             reply = reply[:MAX_REPLY_CHARS]
         return row | {
-            "run_id": run_id(self._agent_id, int(row["id"])),
+            "run_id": ident,
+            "cost": cost,
             "sources": sources,
             "history": read.state,
             "start_lost": read.start_lost,
@@ -1061,6 +1088,7 @@ __all__ = [
     "redact",
     "secret_forms",
     "snapshot_mark",
+    "turn_cost",
     "turn_messages",
     "wake_sources",
 ]

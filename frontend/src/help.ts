@@ -1237,11 +1237,11 @@ export const TERMS = {
   },
   "invocation.source": {
     name: "Source",
-    text: "What started the invocation. invoke: an automation called hagent.invoke. ai_task and ai_task_evaluate: an HA AI Task action. schedule: a timer or cron schedule of the agent. event: an event subscription of the agent. review: the minimum wake-up, which always goes to the fallback. Older invocations use it for every review. system: an invocation that the app makes, such as the review after a change of instructions or a manual review. A review is a convention: its caller data has review.reason, and the handlers see it first. assist: an Assist conversation. chat: the Chat tab. test: the Test tab. parent: a message of a parent agent to its sub-agent.",
+    text: "What started the invocation. invoke: an automation called hagent.invoke. ai_task and ai_task_evaluate: an HA AI Task action. schedule: a timer or cron schedule of the agent. event: an event subscription of the agent. review: the minimum wake-up, which always goes to the fallback. Older invocations use it for every review. system: an invocation that the app makes, such as the review after a change of instructions or a manual review. A review is a convention: its caller data has review.reason, and the handlers see it first. assist: an Assist conversation. chat: the Chat tab. test: the Test tab. parent: a message of a parent agent to its sub-agent. wake: a conversation turn of a code agent, with its wake reasons, for example wake:chat+schedule.",
   },
   "invocation.path": {
     name: "Path",
-    text: "How the agent answered. rule: a rule answered, with no agent turn. agent_turn: the model answered in an agent turn. fallback: the fallback could not run a turn, so the on-failure result of the definition applied. code: the entry function of a code agent answered.",
+    text: "How the agent answered. rule: a rule answered, with no agent turn. agent_turn: the model answered in an agent turn. fallback: the fallback could not run a turn, so the on-failure result of the definition applied. code: the entry function of a code agent answered. conversation: a conversation turn of a code agent, or a chat message that one answered. A chat message shows the cost of the turns that answered it.",
   },
   "invocation.result": {
     name: "Result",

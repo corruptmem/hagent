@@ -128,6 +128,10 @@ export function useChangeEvents(): EventsStatus {
           void client.invalidateQueries({
             queryKey: transcriptKeys.head(event.id),
           });
+          // A conversation turn of a code agent is an invocation row
+          // (TASK-71): the lists, the traces and the cost change.
+          if (event.action === "turn_started" || event.action === "turn_ended")
+            void client.invalidateQueries({ queryKey: keys.inspect });
         } else if (event.topic === "tools") {
           void client.invalidateQueries({ queryKey: keys.inspect });
         }

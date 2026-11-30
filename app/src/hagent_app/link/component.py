@@ -708,7 +708,9 @@ def _last_row(conn: sqlite3.Connection, agent_id: str) -> tuple[Any, ...] | None
         "SELECT id, status, path, result, error_code, error, finished_at"
         " FROM invocations WHERE agent_id = ? AND dry_run = 0"
         " AND finished_at IS NOT NULL AND status != 'coalesced'"
-        " ORDER BY finished_at DESC LIMIT 1",
+        # The rows of the conversation turns of code agents (TASK-71) are
+        # not results of an invocation.
+        " AND source NOT LIKE 'wake:%' ORDER BY finished_at DESC LIMIT 1",
         (agent_id,),
     ).fetchone()
     return None if row is None else tuple(row)

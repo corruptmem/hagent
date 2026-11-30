@@ -5,11 +5,10 @@ status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-21 21:08'
-updated_date: '2026-11-22 01:00'
+updated_date: '2026-11-30 00:10'
 labels:
   - frontend
-dependencies:
-  - TASK-25
+dependencies: []
 references:
   - frontend/src/components/DefinitionForm.tsx
   - frontend/src/components/fields.tsx

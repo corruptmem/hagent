@@ -99,10 +99,21 @@ export type TranscriptPart = Cut & { index: number } & (
 
 export type TurnHistory = "ok" | "empty" | "missing" | "unreadable";
 
+/** The sum of the provider calls of a turn (TASK-71). */
+export interface TurnCost {
+  cost_usd: number;
+  model_calls: number;
+  input_tokens: number;
+  output_tokens: number;
+}
+
 /** One conversation turn. */
 export interface TranscriptTurn {
   id: number;
+  /** The run in the step store, and the invocation ID of the turn. */
   run_id: string;
+  /** Null when the turn made no provider call. */
+  cost?: TurnCost | null;
   started_at: string;
   ended_at: string | null;
   reasons: string[];

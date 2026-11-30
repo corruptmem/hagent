@@ -43,7 +43,7 @@ import type { Tone } from "../../components/ui/StatusChip";
 import { useFillHeight } from "../../components/ui/useFillHeight";
 import { NOTES } from "../../help";
 import { InvocationLink } from "../inspect/common";
-import { clockTime, when } from "../inspect/format";
+import { clockTime, formatUsd, when } from "../inspect/format";
 import { Composer } from "./Thread";
 
 /**
@@ -367,6 +367,16 @@ function TurnView({
           <span title={when(turn.started_at)}>
             Turn {turn.id}, {clockTime(turn.started_at)}
           </span>
+          {turn.cost ? (
+            <span
+              title={`${turn.cost.input_tokens.toLocaleString()} input tokens, ${turn.cost.output_tokens.toLocaleString()} output tokens`}
+            >
+              {formatUsd(turn.cost.cost_usd)}, {String(turn.cost.model_calls)}{" "}
+              model call
+              {turn.cost.model_calls === 1 ? "" : "s"}
+            </span>
+          ) : null}
+          <InvocationLink invocationId={turn.run_id}>Trace</InvocationLink>
         </div>
       </div>
     </div>

@@ -17,6 +17,7 @@ turn), paging, a turn with no run in the tree and the redaction of secrets.
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -767,3 +768,36 @@ async def test_a_symlinked_history_folder_is_never_read(api: Api) -> None:
     history.symlink_to(moved, target_is_directory=True)
     data = await api.get(_path(agent))
     assert data["turns"][0]["history"] == "missing"
+
+
+async def test_each_turn_shows_its_cost(api: Api) -> None:
+    """The cost of a turn is the sum of the provider calls of its meter ID
+    (TASK-71). A turn with no provider call has no cost."""
+    agent = await api.rig.agent()
+    turn_id = await api.turn(agent, run=False)
+    data = await api.get(_path(agent))
+    assert data["turns"][0]["cost"] is None
+    ident = f"code-{agent.id}-{turn_id}"
+    now = datetime.now(UTC).isoformat()
+    for usd, tokens in ((0.25, 100), (0.5, 300)):
+
+        def insert(
+            c: sqlite3.Connection, usd: float = usd, tokens: int = tokens
+        ) -> None:
+            c.execute(
+                "INSERT INTO provider_calls (started_at, finished_at, budget_day,"
+                " agent_id, provider, call_type, model, status, input_tokens,"
+                " output_tokens, cost_pusd, cost_source, invocation_id, purpose)"
+                " VALUES (?, ?, ?, ?, 'openai', 'chat', 'm', 'ok', ?, 10, ?,"
+                " 'price_table', ?, 'code_turn')",
+                (now, now, now[:10], agent.id, tokens, int(usd * 10**12), ident),
+            )
+
+        await api.rig.h.db.run(insert)
+    turn = await api.get(_path(agent, f"/turns/{turn_id}"))
+    assert turn["cost"] == {
+        "cost_usd": 0.75,
+        "model_calls": 2,
+        "input_tokens": 400,
+        "output_tokens": 20,
+    }

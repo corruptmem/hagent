@@ -32,12 +32,22 @@ capability), a provider cache setting, or a ``CachePoint`` in the messages.
 ``reasoning_effort`` is the reasoning effort of the model reference
 (``reasoning.py``). ``reasoning_effort_sent`` is true when the requests
 carry it. The meter records both for each request.
+
+``MeteredModel.compact_messages`` projects the instruction state of the
+history (``prepare_messages``) before the provider compaction. The
+instruction state is the ``InstructionBaselinePart`` and
+``InstructionDeltaPart`` records of the history. ``NativeCompaction`` gives
+the canonical history, and the compaction of ``OpenAIResponsesModel`` and of
+``AnthropicModel`` maps it with no projection (Pydantic AI 2.77). The model
+then refuses the request (TASK-70). The history stays canonical: only the
+copy that goes to the provider is projected.
 """
 
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from decimal import Decimal
 from typing import Any
 
@@ -314,7 +324,15 @@ class MeteredModel(WrapperModel):
     ) -> ModelResponse:
         """Provider-side compaction (Pydantic AI ``NativeCompaction``): one
         metered call, as a request. The meter reserves its cost first and
-        records its usage. The purpose is ``current_purpose``."""
+        records its usage. The purpose is ``current_purpose``. The provider
+        gets the projected history, as with a request (module docstring)."""
+        request_context = replace(
+            request_context,
+            messages=self.wrapped.prepare_messages(
+                list(request_context.messages),
+                request_context.model_request_parameters,
+            ),
+        )
         messages = request_context.messages
         settings = request_context.model_settings
         estimate = self._estimate(

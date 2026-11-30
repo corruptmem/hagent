@@ -37,6 +37,12 @@ function turn(change: Partial<TranscriptTurn> = {}): TranscriptTurn {
     reloaded: true,
     error: null,
     reply: "I fixed **the rule**.",
+    cost: {
+      cost_usd: 0.12,
+      model_calls: 2,
+      input_tokens: 1200,
+      output_tokens: 80,
+    },
     history: "ok",
     start_lost: false,
     sources: [
@@ -178,6 +184,12 @@ describe("chat of a code agent", () => {
     // The reply is Markdown.
     expect(within(turns).getByText("the rule").tagName).toBe("STRONG");
     expect(paths(calls)).not.toContain(`${BASE}/chat/timeline`);
+    // The turn line shows the cost and links to the trace of the turn.
+    expect(within(turns).getByText(/2 model calls/)).toHaveTextContent("$0.12");
+    expect(within(turns).getByRole("link", { name: "Trace" })).toHaveAttribute(
+      "href",
+      `/agents/${AGENT_ID}/invocations/code-${AGENT_ID}-7`,
+    );
     // The message box stays.
     expect(screen.getByLabelText("Message")).toBeInTheDocument();
   });
