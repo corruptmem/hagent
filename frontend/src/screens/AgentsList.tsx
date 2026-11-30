@@ -19,12 +19,13 @@ import { ErrorMessage } from "../components/ErrorMessage";
 import {
   Dialog,
   EmptyState,
+  Icon,
   Loading,
   PageHeader,
   StatusChip,
   TableWrap,
 } from "../components/ui";
-import { SUB_AGENTS } from "../help";
+import { NOTES, SUB_AGENTS } from "../help";
 
 const features = tableFeatures({
   rowSortingFeature,
@@ -96,6 +97,32 @@ function SubAgentTree({
   );
 }
 
+/**
+ * The kind, mode and state of an agent as chips below its name (TASK-73).
+ * An older app sends no kind or mode: then the list shows only the state.
+ */
+function AgentChips({ agent }: { agent: AgentSummary }) {
+  const kind =
+    agent.kind === "code"
+      ? "Code"
+      : agent.kind === "pipeline"
+        ? "Pipeline"
+        : null;
+  return (
+    <span className="agent-chips">
+      {kind ? <StatusChip>{kind}</StatusChip> : null}
+      {agent.mode === "shadow" ? (
+        <StatusChip tone="warning" title={NOTES.shadowMode}>
+          Shadow
+        </StatusChip>
+      ) : agent.mode === "live" && agent.enabled ? (
+        <StatusChip tone="success">Live</StatusChip>
+      ) : null}
+      {agent.enabled ? null : <StatusChip>Disabled</StatusChip>}
+    </span>
+  );
+}
+
 /** The agents list: create, copy, turn on or off, and delete.
  *
  * The table lists the agents that the user or the app created. Each row
@@ -163,6 +190,22 @@ export function AgentsList() {
   const columns = useMemo(
     () =>
       column.columns([
+        column.accessor("enabled", {
+          header: "Enabled",
+          sortFn: "basic",
+          cell: (info) => (
+            <label className="switch">
+              <input
+                type="checkbox"
+                aria-label={`Enabled: ${info.row.original.name}`}
+                checked={info.getValue()}
+                onChange={() => {
+                  toggle(info.row.original);
+                }}
+              />
+            </label>
+          ),
+        }),
         column.accessor("name", {
           header: "Name",
           sortFn: "alphanumeric",
@@ -184,24 +227,9 @@ export function AgentsList() {
                   </StatusChip>
                 </>
               ) : null}
+              <AgentChips agent={info.row.original} />
               <SubAgentTree agent={info.row.original} tree={children} />
             </>
-          ),
-        }),
-        column.accessor("enabled", {
-          header: "Enabled",
-          sortFn: "basic",
-          cell: (info) => (
-            <label className="switch">
-              <input
-                type="checkbox"
-                aria-label={`Enabled: ${info.row.original.name}`}
-                checked={info.getValue()}
-                onChange={() => {
-                  toggle(info.row.original);
-                }}
-              />
-            </label>
           ),
         }),
         column.display({
@@ -236,25 +264,29 @@ export function AgentsList() {
           id: "actions",
           header: "",
           cell: (info) => (
-            <span className="actions">
+            <span className="actions row-icons">
               <button
                 type="button"
-                className="small"
+                className="small icon-button"
+                aria-label="Copy"
+                title={`Copy ${info.row.original.name}`}
                 onClick={() => {
                   copy(info.row.original);
                 }}
               >
-                Copy
+                <Icon name="copy" />
               </button>
               <button
                 type="button"
-                className="small danger"
+                className="small icon-button"
+                aria-label="Delete"
+                title={`Delete ${info.row.original.name}`}
                 onClick={() => {
                   setActionError(null);
                   setDeleting(info.row.original);
                 }}
               >
-                Delete
+                <Icon name="trash" />
               </button>
             </span>
           ),

@@ -200,7 +200,7 @@ export function TraceCost({
         </p>
       ) : null}
       <TableWrap>
-        <table className="data" aria-label="Provider calls">
+        <table className="data provider-calls" aria-label="Provider calls">
           <thead>
             <tr>
               <th>Type</th>

@@ -9,8 +9,8 @@ import "./theme/tokens.css";
 import "./styles.css";
 import { startTheme } from "./theme/haTheme";
 
-// Apply the HA theme before the first render, to prevent a flash of the
-// wrong colours.
+// Select the light or dark scheme before the first render, to prevent a
+// flash of the wrong colours.
 startTheme(window);
 
 const queryClient = new QueryClient({

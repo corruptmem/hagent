@@ -1,3 +1,5 @@
+import { formatDate } from "./dateTime";
+
 /** A byte count as text, for example "1.2 MB". */
 export function formatBytes(bytes: number): string {
   if (bytes < 1000) return `${bytes} B`;
@@ -8,5 +10,5 @@ export function formatBytes(bytes: number): string {
 
 /** An ISO time as local text. */
 export function formatTime(value: string): string {
-  return new Date(value).toLocaleString();
+  return formatDate(value);
 }

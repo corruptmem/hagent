@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   applyTheme,
   parseColor,
-  readParentTheme,
+  readParentBackground,
   resolveTheme,
   schemeOf,
   startTheme,
@@ -95,7 +95,7 @@ afterEach(() => {
 describe("fallback", () => {
   it("uses the light HA default at top level with a light system", () => {
     const theme = resolveTheme(frameWindow("self"));
-    expect(theme).toEqual({ source: "system", scheme: "light", variables: {} });
+    expect(theme).toEqual({ source: "system", scheme: "light" });
   });
 
   it("uses the dark HA default with a dark system", () => {
@@ -129,11 +129,9 @@ describe("fallback", () => {
 });
 
 describe("parent HA theme", () => {
-  it("copies the HA variables of the parent", () => {
+  it("reads the scheme from the HA background of the parent", () => {
     const theme = resolveTheme(frameWindow(fakeParent(HA_LIGHT)));
-    expect(theme.source).toBe("ha");
-    expect(theme.scheme).toBe("light");
-    expect(theme.variables["--primary-color"]).toBe("#009ac7");
+    expect(theme).toEqual({ source: "ha", scheme: "light" });
   });
 
   it("detects a dark custom theme from its background", () => {
@@ -141,18 +139,16 @@ describe("parent HA theme", () => {
       frameWindow(fakeParent(CUSTOM_DARK), fakeMedia(false)),
     );
     expect(theme.scheme).toBe("dark");
-    expect(theme.variables["--primary-color"]).toBe("#e91e63");
   });
 
-  it("puts the theme on the root element and removes old variables", () => {
+  it("puts the scheme on the root element and copies no HA variable", () => {
     applyTheme(root, resolveTheme(frameWindow(fakeParent(CUSTOM_DARK))));
-    expect(root.style.getPropertyValue("--primary-text-color")).toBe("#f0f0f0");
     expect(root.dataset.scheme).toBe("dark");
     expect(root.dataset.themeSource).toBe("ha");
+    expect(root.style.getPropertyValue("--primary-text-color")).toBe("");
+    expect(root.style.getPropertyValue("--primary-color")).toBe("");
 
     applyTheme(root, resolveTheme(frameWindow(fakeParent(HA_LIGHT))));
-    expect(root.style.getPropertyValue("--primary-text-color")).toBe("");
-    expect(root.style.getPropertyValue("--primary-color")).toBe("#009ac7");
     expect(root.dataset.scheme).toBe("light");
   });
 
@@ -169,9 +165,6 @@ describe("parent HA theme", () => {
     await vi.waitFor(() => {
       expect(root.dataset.scheme).toBe("dark");
     });
-    expect(root.style.getPropertyValue("--primary-background-color")).toBe(
-      "#111111",
-    );
     stop();
   });
 
@@ -180,7 +173,7 @@ describe("parent HA theme", () => {
     parent.getComputedStyle = () => {
       throw new Error("detached");
     };
-    expect(readParentTheme(parent)).toBeNull();
+    expect(readParentBackground(parent)).toBeNull();
   });
 });
 

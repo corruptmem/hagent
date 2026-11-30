@@ -167,6 +167,8 @@ async def test_list_schema_and_defaults(api: Api) -> None:
     assert status == 200
     assert [a["name"] for a in data["agents"]] == ["a agent", "B agent"]
     assert "definition" not in data["agents"][0]
+    assert data["agents"][0]["kind"] == "pipeline"
+    assert data["agents"][0]["mode"] == "live"
     status, schema = await api.call("GET", "/api/agents/schema")
     assert status == 200
     assert "budget" in schema["properties"]

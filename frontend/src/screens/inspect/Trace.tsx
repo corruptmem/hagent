@@ -301,7 +301,8 @@ function TurnView({
   return (
     <div className="panel" id={anchor} tabIndex={-1}>
       <h2>
-        Agent turn {turn.dry_run ? "(dry run)" : ""}: {turn.status}
+        {turn.dry_run ? "Agent turn (dry run)" : "Agent turn"}{" "}
+        <StatusChip tone={statusTone(turn.status)}>{turn.status}</StatusChip>
         {turn.stop_reason ? ` (${turn.stop_reason})` : ""}
       </h2>
       {turn.error ? <p className="error">{turn.error}</p> : null}

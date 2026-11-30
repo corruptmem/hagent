@@ -1419,6 +1419,8 @@ export type TermId = keyof typeof TERMS;
  * confirmation dialogs stay in their components.
  */
 export const NOTES = {
+  shadowMode:
+    "Shadow mode: the app records each write of this code agent and carries out none.",
   refresh:
     "Load the data of this page again. A browser refresh reloads the whole HA page; the app then opens the last page again.",
   workspaceOff:

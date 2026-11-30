@@ -72,6 +72,10 @@ def _summary_json(agent: Agent) -> dict[str, Any]:
     data = agent_json(agent)
     del data["definition"]
     del data["prompts"]
+    # The kind and mode let the agents list show them without a fetch of
+    # each definition (TASK-73).
+    data["kind"] = agent.definition.kind
+    data["mode"] = agent.definition.mode
     return data
 
 

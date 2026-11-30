@@ -1,59 +1,30 @@
 /**
- * The HA theme bridge.
+ * The colour scheme of the UI.
+ *
+ * The UI has its own look (`src/theme/tokens.css`, TASK-73). It copies no
+ * HA theme variable. This module only selects light or dark and writes it
+ * to `data-scheme` on the root element.
  *
  * Under Ingress, HA shows the UI in an iframe on the same origin as the HA
  * frontend. The HA frontend keeps the active theme as CSS custom properties
- * on its root element: its stylesheets hold the default theme, and
- * `applyThemesOnElement` sets a custom theme or dark mode as inline style.
- * This module reads the computed values from the parent document and copies
- * them onto the root element of the UI. `src/theme/tokens.css` reads them.
+ * on its root element. This module reads the HA page background from the
+ * parent document, and a dark background selects the dark scheme.
  *
  * If the parent is not reachable (no parent frame, cross-origin error, no
- * HA variables), the module uses the HA default theme. The system setting
- * (`prefers-color-scheme`) selects light or dark.
+ * HA variables), the system setting (`prefers-color-scheme`) selects light
+ * or dark.
  */
 
-/** The HA theme variables that the UI copies from the parent document. */
-export const HA_THEME_VARIABLES = [
-  "--primary-color",
-  "--accent-color",
-  "--primary-text-color",
-  "--secondary-text-color",
-  "--text-primary-color",
-  "--disabled-text-color",
-  "--primary-background-color",
-  "--secondary-background-color",
-  "--card-background-color",
-  "--divider-color",
-  "--error-color",
-  "--warning-color",
-  "--success-color",
-  "--info-color",
-  "--ha-card-border-radius",
-  "--ha-card-border-width",
-  "--ha-card-border-color",
-  "--ha-card-box-shadow",
-  "--sidebar-background-color",
-  "--sidebar-text-color",
-  "--sidebar-selected-text-color",
-  "--app-header-background-color",
-  "--app-header-text-color",
-  "--ha-font-family-body",
-  "--ha-font-family-code",
-] as const;
-
-/** The variable that proves that the parent document is the HA frontend. */
+/** The HA variable that holds the page background of the HA theme. */
 const MARKER = "--primary-background-color";
 
 export type Scheme = "light" | "dark";
 
-/** The theme that the UI applies. */
+/** The scheme that the UI applies, and where it comes from. */
 export interface ThemeState {
-  /** `ha`: copied from the parent document. `system`: the fallback. */
+  /** `ha`: from the HA background of the parent. `system`: the fallback. */
   source: "ha" | "system";
   scheme: Scheme;
-  /** The copied variables (empty for the fallback). */
-  variables: Record<string, string>;
 }
 
 /** The parts of a window that the bridge uses. Tests give a fake. */
@@ -80,19 +51,11 @@ function reachableParent(win: ThemeWindow): ThemeWindow | null {
   }
 }
 
-/** Read the HA theme of `parent`, or null if it has no HA variables. */
-export function readParentTheme(
-  parent: ThemeWindow,
-): Record<string, string> | null {
+/** The HA page background of `parent`, or null if it has none. */
+export function readParentBackground(parent: ThemeWindow): string | null {
   try {
     const style = parent.getComputedStyle(parent.document.documentElement);
-    if (!style.getPropertyValue(MARKER).trim()) return null;
-    const variables: Record<string, string> = {};
-    for (const name of HA_THEME_VARIABLES) {
-      const value = style.getPropertyValue(name).trim();
-      if (value) variables[name] = value;
-    }
-    return variables;
+    return style.getPropertyValue(MARKER).trim() || null;
   } catch {
     return null;
   }
@@ -150,34 +113,23 @@ function systemScheme(win: ThemeWindow): Scheme {
   return win.matchMedia?.(DARK_QUERY).matches ? "dark" : "light";
 }
 
-/** Find the theme for `win`: the parent HA theme, or the fallback. */
+/** Find the scheme for `win`: from the parent HA theme, or the fallback. */
 export function resolveTheme(win: ThemeWindow): ThemeState {
   const parent = reachableParent(win);
-  const variables = parent ? readParentTheme(parent) : null;
-  if (variables) {
-    return {
-      source: "ha",
-      scheme: schemeOf(variables[MARKER]),
-      variables,
-    };
-  }
-  return { source: "system", scheme: systemScheme(win), variables: {} };
+  const background = parent ? readParentBackground(parent) : null;
+  if (background) return { source: "ha", scheme: schemeOf(background) };
+  return { source: "system", scheme: systemScheme(win) };
 }
 
-/** Put `theme` on `root`, and remove the variables of an earlier theme. */
+/** Put the scheme of `theme` on `root`. */
 export function applyTheme(root: HTMLElement, theme: ThemeState): void {
-  for (const name of HA_THEME_VARIABLES) {
-    const value = theme.variables[name];
-    if (value) root.style.setProperty(name, value);
-    else root.style.removeProperty(name);
-  }
   root.dataset.scheme = theme.scheme;
   root.dataset.themeSource = theme.source;
   root.style.colorScheme = theme.scheme;
 }
 
 /**
- * Apply the theme now and follow its changes. Returns a function that
+ * Apply the scheme now and follow its changes. Returns a function that
  * stops the watch.
  *
  * Inside HA, a MutationObserver watches the style attribute of the parent

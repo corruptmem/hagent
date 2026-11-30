@@ -1499,6 +1499,9 @@ All paths are relative to the Ingress base path.
 `GET api/agents`
 
 Returns `{"agents": [<agent without definition>, ...]}`, sorted by name.
+An agent in the list has no `definition` and no `prompts`. It has two
+fields of its definition: `kind` (`pipeline` or `code`) and `mode` (`live`
+or `shadow`).
 
 ### Create an agent
 

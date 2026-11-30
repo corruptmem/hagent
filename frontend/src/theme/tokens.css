@@ -1,190 +1,150 @@
 /*
- * Design tokens of the management UI.
+ * Design tokens of the management UI (TASK-73).
  *
- * Layer 1: the HA theme variables, with the values of the HA default
- * theme (HA frontend `color.globals.ts`, `core.globals.ts` and
- * `typography.globals.ts`). `src/theme/haTheme.ts` sets the
- * `data-scheme` attribute. Inside HA it also copies the active HA theme
- * onto the root element as inline style, which wins over these defaults.
+ * The UI has its own look. It does not copy the HA theme. Each token has
+ * a literal value for the light scheme (`:root`) and for the dark scheme
+ * (`:root[data-scheme="dark"]`). `src/theme/haTheme.ts` sets
+ * `data-scheme`: inside HA from the HA background, else from
+ * `prefers-color-scheme`. It copies no HA theme variable.
  *
- * Layer 2: the hagent tokens (`--hg-*`). Components use only these. They
- * read the HA variables, so they follow the active theme. Text, link,
- * status and border tokens use a darker (light scheme) or lighter (dark
- * scheme) shade of the theme colour, so that they meet WCAG 2.2 AA
- * contrast with the HA default themes.
+ * Components use only the `--hg-*` tokens. `contrast.test.ts` checks the
+ * WCAG 2.2 AA contrast of the text and control pairs in both schemes.
  */
 
 :root {
-  /* Layer 1: HA default theme, light. */
-  --primary-color: #009ac7;
-  --accent-color: #ff9800;
-  --primary-text-color: #141414;
-  --secondary-text-color: #5e5e5e;
-  --text-primary-color: #ffffff;
-  --disabled-text-color: #bdbdbd;
-  --primary-background-color: #fafafa;
-  --secondary-background-color: #e5e5e5;
-  --card-background-color: #ffffff;
-  --divider-color: rgba(0, 0, 0, 0.12);
-  --error-color: #db4437;
-  --warning-color: #ffa600;
-  --success-color: #43a047;
-  --info-color: #039be5;
-  --ha-card-border-radius: 12px;
-  --ha-card-border-width: 1px;
-  --ha-card-border-color: var(--divider-color);
-  --ha-card-box-shadow: none;
-  --sidebar-background-color: var(--card-background-color);
-  --sidebar-text-color: var(--primary-text-color);
-  --sidebar-selected-text-color: var(--primary-color);
-  --app-header-background-color: var(--sidebar-background-color);
-  --app-header-text-color: var(--sidebar-text-color);
-  --ha-font-family-body: Roboto, Noto, sans-serif;
-  --ha-font-family-code: monospace;
+  /* Colour: surfaces, from back to front. */
+  --hg-color-bg: #f6f6f8;
+  --hg-color-surface: #ffffff;
+  --hg-color-surface-raised: #ffffff;
+  --hg-color-surface-sunken: #f0f0f3;
+  --hg-color-surface-code: #f7f7fa;
+  --hg-color-nav-bg: #fbfbfc;
+  --hg-color-nav-text: #3f3f46;
 
-  /* Layer 2: scheme-dependent mix inputs (light scheme). */
-  --hg-ink: #000000;
-  --hg-mix-primary: 70%;
-  --hg-mix-error: 80%;
-  --hg-mix-warning: 55%;
-  --hg-mix-success: 70%;
-  --hg-mix-info: 65%;
-  --hg-scrim: rgba(0, 0, 0, 0.32);
-  --hg-shadow-color: rgba(0, 0, 0, 0.16);
+  /* Colour: text. */
+  --hg-color-text: #18181b;
+  --hg-color-text-muted: #5f5f6a;
+  --hg-color-text-disabled: #a1a1aa;
+
+  /* Colour: primary (indigo). `fill` is a button background. */
+  --hg-color-primary: #5b5bd6;
+  --hg-color-primary-text: #4545b8;
+  --hg-color-primary-fill: #5151cd;
+  --hg-color-primary-fill-hover: #4343b4;
+  --hg-color-on-primary: #ffffff;
+  --hg-color-primary-tint: rgba(91, 91, 214, 0.1);
+  --hg-color-primary-tint-strong: rgba(91, 91, 214, 0.18);
+  --hg-color-hover: rgba(24, 24, 27, 0.045);
+
+  /* Colour: status. `text` is for text and icons, `tint` a background. */
+  --hg-color-error: #dc3545;
+  --hg-color-error-text: #b42332;
+  --hg-color-error-tint: rgba(220, 53, 69, 0.1);
+  --hg-color-warning: #e09612;
+  --hg-color-warning-text: #8a5300;
+  --hg-color-warning-tint: rgba(224, 150, 18, 0.14);
+  --hg-color-success: #2f9e5b;
+  --hg-color-success-text: #1d7140;
+  --hg-color-success-tint: rgba(47, 158, 91, 0.12);
+  --hg-color-info: #2b7fd4;
+  --hg-color-info-text: #1f62a8;
+  --hg-color-info-tint: rgba(43, 127, 212, 0.11);
+  --hg-color-neutral-tint: rgba(24, 24, 27, 0.065);
+  --hg-color-accent-text: #a3367e;
+
+  /* Colour: lines. `divider` is decorative. `control` meets 3:1. */
+  --hg-color-divider: #e6e6ea;
+  --hg-color-border: #dcdce2;
+  --hg-color-border-control: #8b8b96;
+  --hg-color-focus: #5151cd;
+
+  /* Colour: diff lines. */
+  --hg-color-diff-add: rgba(47, 158, 91, 0.12);
+  --hg-color-diff-del: rgba(220, 53, 69, 0.1);
+  --hg-color-diff-hunk: rgba(91, 91, 214, 0.08);
+
+  --hg-scrim: rgba(15, 15, 20, 0.36);
+  --hg-shadow-color: rgba(20, 20, 30, 0.08);
+  --hg-shadow-color-strong: rgba(20, 20, 30, 0.16);
 
   color-scheme: light;
 }
 
 :root[data-scheme="dark"] {
-  /* Layer 1: HA default theme, dark. */
-  --primary-background-color: #111111;
-  --card-background-color: #1c1c1c;
-  --secondary-background-color: #282828;
-  --primary-text-color: #e1e1e1;
-  --secondary-text-color: #9b9b9b;
-  --disabled-text-color: #6f6f6f;
-  --divider-color: rgba(225, 225, 225, 0.12);
+  --hg-color-bg: #0e0e11;
+  --hg-color-surface: #17171b;
+  --hg-color-surface-raised: #1f1f24;
+  --hg-color-surface-sunken: #121215;
+  --hg-color-surface-code: #121216;
+  --hg-color-nav-bg: #121215;
+  --hg-color-nav-text: #c8c8d0;
 
-  /* Layer 2: scheme-dependent mix inputs (dark scheme). */
-  --hg-ink: #ffffff;
-  --hg-mix-primary: 80%;
-  --hg-mix-error: 70%;
-  --hg-mix-warning: 90%;
-  --hg-mix-success: 80%;
-  --hg-mix-info: 80%;
+  --hg-color-text: #ececf1;
+  --hg-color-text-muted: #a3a3ae;
+  --hg-color-text-disabled: #5c5c66;
+
+  --hg-color-primary: #8b8cf2;
+  --hg-color-primary-text: #a5a6ff;
+  --hg-color-primary-fill: #5b5bd6;
+  --hg-color-primary-fill-hover: #4c4cc4;
+  --hg-color-on-primary: #ffffff;
+  --hg-color-primary-tint: rgba(139, 140, 242, 0.14);
+  --hg-color-primary-tint-strong: rgba(139, 140, 242, 0.24);
+  --hg-color-hover: rgba(236, 236, 241, 0.06);
+
+  --hg-color-error: #f0606d;
+  --hg-color-error-text: #ff8a94;
+  --hg-color-error-tint: rgba(240, 96, 109, 0.15);
+  --hg-color-warning: #f0b43c;
+  --hg-color-warning-text: #f5c463;
+  --hg-color-warning-tint: rgba(240, 180, 60, 0.14);
+  --hg-color-success: #4cc27b;
+  --hg-color-success-text: #6fd697;
+  --hg-color-success-tint: rgba(76, 194, 123, 0.14);
+  --hg-color-info: #5aa6f0;
+  --hg-color-info-text: #84bdf5;
+  --hg-color-info-tint: rgba(90, 166, 240, 0.14);
+  --hg-color-neutral-tint: rgba(236, 236, 241, 0.09);
+  --hg-color-accent-text: #ee8acb;
+
+  --hg-color-divider: #26262c;
+  --hg-color-border: #2e2e35;
+  --hg-color-border-control: #6c6c78;
+  --hg-color-focus: #a5a6ff;
+
+  --hg-color-diff-add: rgba(76, 194, 123, 0.13);
+  --hg-color-diff-del: rgba(240, 96, 109, 0.13);
+  --hg-color-diff-hunk: rgba(139, 140, 242, 0.12);
+
   --hg-scrim: rgba(0, 0, 0, 0.6);
-  --hg-shadow-color: rgba(0, 0, 0, 0.48);
+  --hg-shadow-color: rgba(0, 0, 0, 0.4);
+  --hg-shadow-color-strong: rgba(0, 0, 0, 0.6);
 
   color-scheme: dark;
 }
 
 :root {
-  /* Colour: surfaces. */
-  --hg-color-bg: var(--primary-background-color);
-  --hg-color-surface: var(--card-background-color);
-  --hg-color-surface-raised: var(--card-background-color);
-  --hg-color-surface-sunken: var(--secondary-background-color);
-  --hg-color-nav-bg: var(--sidebar-background-color);
-  --hg-color-nav-text: var(--sidebar-text-color);
-
-  /* Colour: text. */
-  --hg-color-text: var(--primary-text-color);
-  --hg-color-text-muted: var(--secondary-text-color);
-  --hg-color-text-disabled: var(--disabled-text-color);
-
-  /* Colour: primary. `fill` is a button background, `on-fill` its text. */
-  --hg-color-primary: var(--primary-color);
-  --hg-color-primary-text: color-mix(
-    in srgb,
-    var(--primary-color) var(--hg-mix-primary),
-    var(--hg-ink)
-  );
-  --hg-color-primary-fill: color-mix(in srgb, var(--primary-color) 70%, #000);
-  --hg-color-primary-fill-hover: color-mix(
-    in srgb,
-    var(--primary-color) 60%,
-    #000
-  );
-  --hg-color-on-primary: var(--text-primary-color);
-  --hg-color-primary-tint: color-mix(
-    in srgb,
-    var(--primary-color) 14%,
-    transparent
-  );
-  --hg-color-hover: color-mix(
-    in srgb,
-    var(--primary-text-color) 8%,
-    transparent
-  );
-
-  /* Colour: status. `text` is for text and icons, `tint` a background. */
-  --hg-color-error: var(--error-color);
-  --hg-color-error-text: color-mix(
-    in srgb,
-    var(--error-color) var(--hg-mix-error),
-    var(--hg-ink)
-  );
-  --hg-color-error-tint: color-mix(
-    in srgb,
-    var(--error-color) 14%,
-    transparent
-  );
-  --hg-color-warning: var(--warning-color);
-  --hg-color-warning-text: color-mix(
-    in srgb,
-    var(--warning-color) var(--hg-mix-warning),
-    var(--hg-ink)
-  );
-  --hg-color-warning-tint: color-mix(
-    in srgb,
-    var(--warning-color) 16%,
-    transparent
-  );
-  --hg-color-success: var(--success-color);
-  --hg-color-success-text: color-mix(
-    in srgb,
-    var(--success-color) var(--hg-mix-success),
-    var(--hg-ink)
-  );
-  --hg-color-success-tint: color-mix(
-    in srgb,
-    var(--success-color) 14%,
-    transparent
-  );
-  --hg-color-info-text: color-mix(
-    in srgb,
-    var(--info-color) var(--hg-mix-info),
-    var(--hg-ink)
-  );
-  --hg-color-info-tint: color-mix(in srgb, var(--info-color) 14%, transparent);
-  --hg-color-neutral-tint: color-mix(
-    in srgb,
-    var(--primary-text-color) 10%,
-    transparent
-  );
-
-  /* Colour: lines. `divider` is decorative. `control` meets 3:1. */
-  --hg-color-divider: var(--divider-color);
-  --hg-color-border-control: color-mix(
-    in srgb,
-    var(--primary-text-color) 50%,
-    var(--card-background-color)
-  );
-  --hg-color-focus: var(--hg-color-primary-text);
-
-  /* Type. HA loads Roboto in its own document only, so keep fallbacks. */
-  --hg-font-family: var(--ha-font-family-body), system-ui, sans-serif;
-  --hg-font-family-code: var(--ha-font-family-code), ui-monospace, monospace;
-  --hg-font-size-s: 12px;
+  /* Type. A system font stack: the UI loads no font file. */
+  --hg-font-family:
+    "Inter", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue",
+    Arial, sans-serif;
+  --hg-font-family-code:
+    "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Consolas,
+    "Liberation Mono", monospace;
+  --hg-font-size-xs: 11px;
+  --hg-font-size-s: 12.5px;
   --hg-font-size-m: 14px;
-  --hg-font-size-l: 16px;
-  --hg-font-size-xl: 20px;
-  --hg-font-size-2xl: 24px;
+  --hg-font-size-l: 15.5px;
+  --hg-font-size-xl: 18px;
+  --hg-font-size-2xl: 22px;
+  --hg-font-size-code: 12.5px;
   --hg-font-weight-normal: 400;
   --hg-font-weight-medium: 500;
+  --hg-font-weight-semibold: 600;
   --hg-font-weight-bold: 700;
   --hg-line-height: 1.5;
-  --hg-line-height-condensed: 1.2;
+  --hg-line-height-condensed: 1.25;
+  --hg-letter-spacing-caps: 0.06em;
 
   /* Spacing (4 px grid). */
   --hg-space-1: 4px;
@@ -196,20 +156,34 @@
 
   /* Radius. */
   --hg-radius-s: 4px;
-  --hg-radius-m: 8px;
-  --hg-radius-card: var(--ha-card-border-radius);
-  --hg-radius-dialog: 24px;
+  --hg-radius-m: 6px;
+  --hg-radius-card: 10px;
+  --hg-radius-dialog: 14px;
   --hg-radius-pill: 9999px;
 
-  /* Elevation. HA cards have a border and no shadow. */
-  --hg-card-border: var(--ha-card-border-width) solid
-    var(--ha-card-border-color);
-  --hg-elevation-card: var(--ha-card-box-shadow);
-  --hg-elevation-menu: 0 2px 8px var(--hg-shadow-color);
-  --hg-elevation-dialog: 0 8px 32px var(--hg-shadow-color);
+  /* Elevation. A card has a hairline border and a soft shadow. */
+  --hg-card-border: 1px solid var(--hg-color-border);
+  --hg-elevation-card: 0 1px 2px var(--hg-shadow-color);
+  --hg-elevation-menu:
+    0 4px 16px var(--hg-shadow-color-strong), 0 0 0 1px var(--hg-color-border);
+  --hg-elevation-dialog: 0 16px 48px var(--hg-shadow-color-strong);
+
+  /* Motion. prefers-reduced-motion sets each duration to 0. */
+  --hg-duration-fast: 120ms;
+  --hg-duration: 200ms;
+  --hg-easing: cubic-bezier(0.2, 0, 0, 1);
 
   /* Sizes. */
-  --hg-control-height: 40px;
-  --hg-nav-width: 220px;
-  --hg-content-max-width: 1200px;
+  --hg-control-height: 36px;
+  --hg-control-height-s: 28px;
+  --hg-nav-width: 216px;
+  --hg-content-max-width: 1240px;
+  --hg-form-max-width: 760px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --hg-duration-fast: 0ms;
+    --hg-duration: 0ms;
+  }
 }

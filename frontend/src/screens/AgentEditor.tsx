@@ -19,7 +19,7 @@ import { DefaultsProvider } from "../components/defaults";
 import { pickerOptions } from "../components/pickerOptions";
 import { ErrorMessage } from "../components/ErrorMessage";
 import { issuePath } from "../definition";
-import { Loading } from "../components/ui";
+import { Loading, SectionIndex } from "../components/ui";
 import { AgentResetDialog } from "./AgentReset";
 
 /** The form for a new agent. */
@@ -232,31 +232,33 @@ function Editor({ initial, defaults, agent, onReload }: EditorProps) {
             : "The reset changes the form.",
         }}
       >
-        <DefinitionForm
-          key={formKey}
-          definition={draft}
-          onChange={(next) => {
-            setDraft(next);
-          }}
-          issues={issues}
-          options={pickerOptions(catalog.data)}
-          privateStore={agent?.private_store ?? null}
-          inheritedPrompts={newAgentDefaults.data?.prompts}
-          wakeUp={savedWakeUp}
-          agentId={agent?.id ?? null}
-          {...(stores ? { stores } : {})}
-          {...(cacheLifetimes.data
-            ? { cacheLifetimes: cacheLifetimes.data }
-            : {})}
-          onJsonValidity={(path, valid) => {
-            setBadJson((current) => {
-              const next = new Set(current);
-              if (valid) next.delete(path);
-              else next.add(path);
-              return next;
-            });
-          }}
-        />
+        <SectionIndex label="Sections of the definition">
+          <DefinitionForm
+            key={formKey}
+            definition={draft}
+            onChange={(next) => {
+              setDraft(next);
+            }}
+            issues={issues}
+            options={pickerOptions(catalog.data)}
+            privateStore={agent?.private_store ?? null}
+            inheritedPrompts={newAgentDefaults.data?.prompts}
+            wakeUp={savedWakeUp}
+            agentId={agent?.id ?? null}
+            {...(stores ? { stores } : {})}
+            {...(cacheLifetimes.data
+              ? { cacheLifetimes: cacheLifetimes.data }
+              : {})}
+            onJsonValidity={(path, valid) => {
+              setBadJson((current) => {
+                const next = new Set(current);
+                if (valid) next.delete(path);
+                else next.add(path);
+                return next;
+              });
+            }}
+          />
+        </SectionIndex>
       </DefaultsProvider>
     </form>
   );

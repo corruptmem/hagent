@@ -49,8 +49,10 @@ import {
   EmptyState,
   Loading,
   PageHeader,
+  SectionIndex,
   TableWrap,
 } from "../components/ui";
+import { formatDate } from "../components/dateTime";
 
 /** The help module entry of a settings field. */
 function text(path: string) {
@@ -93,60 +95,62 @@ export function Settings() {
         />
       ) : null}
       {settings.data ? (
-        <SettingsDefaults data={settings.data}>
-          <ApiKeys data={settings.data} />
-          <Embedding />
-          <Budgets key={budgetKey(settings.data)} data={settings.data} />
-          <WorkspaceQuota
-            key={JSON.stringify([
-              settings.data.settings.workspace_quota_mb,
-              settings.data.settings.workspace_max_entries,
-              settings.data.settings.tool_result_threshold_chars,
-              settings.data.settings.tool_result_retention_days,
-            ])}
-            data={settings.data}
-          />
-          <SandboxSettings
-            key={JSON.stringify([
-              settings.data.settings.sandbox_limits,
-              settings.data.settings.sandbox_min_free_disk_mb,
-              settings.data.settings.rule_backtest_cases,
-              settings.data.settings.rule_backtest_seconds,
-            ])}
-            data={settings.data}
-          />
-          <CodeAgents data={settings.data} />
-          <Approvals
-            key={JSON.stringify(settings.data.settings.approvals)}
-            data={settings.data}
-          />
-          <Prices
-            key={JSON.stringify([
-              settings.data.settings.price_overrides,
-              settings.data.settings.genai_prices_auto_update,
-            ])}
-            data={settings.data}
-          />
-          <DecisionModels
-            key={JSON.stringify(settings.data.settings.decision_models)}
-            data={settings.data}
-          />
-          <PromptSettings
-            key={JSON.stringify([
-              settings.data.settings.review_prompt,
-              settings.data.settings.summary_instructions,
-            ])}
-            data={settings.data}
-          />
-          <PromptCache
-            key={JSON.stringify([
-              settings.data.settings.default_cache_lifetime,
-              settings.data.settings.cache_lifetime_overrides,
-            ])}
-            data={settings.data}
-          />
-          <SettingsHistory data={settings.data} />
-        </SettingsDefaults>
+        <SectionIndex label="Sections of the settings">
+          <SettingsDefaults data={settings.data}>
+            <ApiKeys data={settings.data} />
+            <Embedding />
+            <Budgets key={budgetKey(settings.data)} data={settings.data} />
+            <WorkspaceQuota
+              key={JSON.stringify([
+                settings.data.settings.workspace_quota_mb,
+                settings.data.settings.workspace_max_entries,
+                settings.data.settings.tool_result_threshold_chars,
+                settings.data.settings.tool_result_retention_days,
+              ])}
+              data={settings.data}
+            />
+            <SandboxSettings
+              key={JSON.stringify([
+                settings.data.settings.sandbox_limits,
+                settings.data.settings.sandbox_min_free_disk_mb,
+                settings.data.settings.rule_backtest_cases,
+                settings.data.settings.rule_backtest_seconds,
+              ])}
+              data={settings.data}
+            />
+            <CodeAgents data={settings.data} />
+            <Approvals
+              key={JSON.stringify(settings.data.settings.approvals)}
+              data={settings.data}
+            />
+            <Prices
+              key={JSON.stringify([
+                settings.data.settings.price_overrides,
+                settings.data.settings.genai_prices_auto_update,
+              ])}
+              data={settings.data}
+            />
+            <DecisionModels
+              key={JSON.stringify(settings.data.settings.decision_models)}
+              data={settings.data}
+            />
+            <PromptSettings
+              key={JSON.stringify([
+                settings.data.settings.review_prompt,
+                settings.data.settings.summary_instructions,
+              ])}
+              data={settings.data}
+            />
+            <PromptCache
+              key={JSON.stringify([
+                settings.data.settings.default_cache_lifetime,
+                settings.data.settings.cache_lifetime_overrides,
+              ])}
+              data={settings.data}
+            />
+            <SettingsHistory data={settings.data} />
+          </SettingsDefaults>
+        </SectionIndex>
       ) : settings.isPending ? (
         <Loading />
       ) : null}
@@ -1797,7 +1801,7 @@ function SettingsHistory({ data }: { data: SettingsResponse }) {
                 );
                 return (
                   <tr key={entry.id}>
-                    <td>{new Date(entry.changed_at).toLocaleString()}</td>
+                    <td>{formatDate(entry.changed_at)}</td>
                     <td>{ACTION_TEXT[entry.action]}</td>
                     <td>
                       {entry.names.map((n) => (

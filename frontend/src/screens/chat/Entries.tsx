@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { plainLine } from "./plainLine";
 import { reviewWords } from "../inspect/reviewText";
 import { memo, useState, type ReactNode } from "react";
 import { ApiError, api } from "../../api/client";
@@ -199,7 +200,7 @@ function rowTitle(message: ChatMessage): string {
   const reply =
     message.reply != null && typeof message.reply !== "string"
       ? JSON.stringify(message.reply)
-      : firstLine(message.reply);
+      : plainLine(firstLine(message.reply));
   const by = message.path === "rule" ? "Rule" : "Agent";
   return reply ? `${by}: ${reply}` : by;
 }

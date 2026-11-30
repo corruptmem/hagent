@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { agentsQuery } from "../../api/queries";
+import { formatDate } from "../../components/dateTime";
 
 /** A map from agent ID to agent name. Deleted agents show their ID. */
 export function useAgentNames(): (id: string | null) => string {
@@ -24,7 +25,7 @@ export function formatRate(value: number | null | undefined): string {
 
 /** An ISO time as local text, or "–". */
 export function when(value: string | null | undefined): string {
-  return value ? new Date(value).toLocaleString() : "–";
+  return value ? formatDate(value) : "–";
 }
 
 /** A past ISO time as a short relative text, for example "5 min ago". */
@@ -35,15 +36,12 @@ export function ago(value: string, now: number = Date.now()): string {
   if (seconds < 86400) return `${String(Math.floor(seconds / 3600))} h ago`;
   if (seconds < 86400 * 30)
     return `${String(Math.floor(seconds / 86400))} d ago`;
-  return new Date(value).toLocaleDateString();
+  return formatDate(value, "date");
 }
 
 /** The local time of day of an ISO time, for example "14:05". */
 export function clockTime(value: string): string {
-  return new Date(value).toLocaleTimeString([], {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return formatDate(value, "time");
 }
 
 /** The local calendar day of an ISO time, as a key. */
@@ -62,12 +60,7 @@ export function dayLabel(value: string, now: Date = new Date()): string {
   const yesterday = new Date(now);
   yesterday.setDate(now.getDate() - 1);
   if (day === localDay(yesterday.toISOString())) return "Yesterday";
-  return new Date(value).toLocaleDateString([], {
-    weekday: "short",
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  });
+  return formatDate(value, "weekdayDate");
 }
 
 /** A count with thousands separators, for example "12,345". */

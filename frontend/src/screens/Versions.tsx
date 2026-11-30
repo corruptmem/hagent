@@ -23,6 +23,7 @@ import {
   Loading,
   TableWrap,
 } from "../components/ui";
+import { formatDate } from "../components/dateTime";
 
 const features = tableFeatures({});
 const column = createColumnHelper<typeof features, VersionSummary>();
@@ -86,7 +87,7 @@ export function Versions({ agentId }: { agentId: string }) {
         }),
         column.accessor("created_at", {
           header: "Time",
-          cell: (info) => new Date(info.getValue()).toLocaleString(),
+          cell: (info) => formatDate(info.getValue()),
         }),
         column.display({
           id: "compare",
