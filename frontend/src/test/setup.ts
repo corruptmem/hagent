@@ -1,9 +1,13 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup } from "@testing-library/react";
+import { cleanup, configure } from "@testing-library/react";
 import { afterEach, beforeEach, vi } from "vitest";
 import { LAYOUT, installLayout, layout } from "./layout";
 
 installLayout();
+
+// findBy and waitFor give up after this time. The default (1 s) is too short
+// while parallel test runs share the CPU. A passing check returns at once.
+configure({ asyncUtilTimeout: 10_000 });
 
 /** A WebSocket that never connects. Tests drive it with `emit`. */
 export class FakeWebSocket {

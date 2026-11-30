@@ -43,13 +43,13 @@ async def test_app_starts_survives_ha_restart_and_stops(
     try:
         assert recorder.ctx is ctx
         assert config.database_path.exists()
-        await asyncio.wait_for(ctx.states.wait_ready(), 2)
+        await asyncio.wait_for(ctx.states.wait_ready(), 10)
         assert ctx.states.get("light.one") is not None
 
         await fake_ha.restart()
         await wait_until(lambda: not ctx.ha.connected)
         fake_ha.up()
-        await asyncio.wait_for(ctx.ha.wait_connected(), 2)
+        await asyncio.wait_for(ctx.ha.wait_connected(), 10)
         await fake_ha.set_state("light.one", "on")
         await wait_until(
             lambda: (s := ctx.states.get("light.one")) is not None and s.state == "on"
@@ -79,7 +79,7 @@ async def test_run_stops_on_event(fake_ha: FakeHA, tmp_path: Path) -> None:
     task = asyncio.create_task(app.run(stop))
     await wait_until(lambda: app.ctx is not None and app.ctx.ha.connected)
     stop.set()
-    await asyncio.wait_for(task, 2)
+    await asyncio.wait_for(task, 10)
     assert app.ctx is None
 
 

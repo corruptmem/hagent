@@ -134,30 +134,31 @@ def test_the_registry_fetches_nothing(listener: socket.socket) -> None:
 
 def test_a_pattern_schema_cannot_block_the_loop() -> None:
     """A backtracking pattern runs on the linear-time engine: the check of
-    40 characters takes milliseconds, not hours."""
+    40 characters takes milliseconds, not hours. Each bound is loose
+    (5 s), because parallel test runs share the CPU."""
     start = time.monotonic()
     checked = _call("a" * 40 + "!", {"type": "string", "pattern": EVIL})
-    assert time.monotonic() - start < 1.0
+    assert time.monotonic() - start < 5
     assert checked.errors[0].code == "schema"
     start = time.monotonic()
     checked = _call(
         {"a" * 40 + "!": 1},
         {"patternProperties": {EVIL: {"type": "string"}}},
     )
-    assert time.monotonic() - start < 1.0
+    assert time.monotonic() - start < 5
     assert checked.result is not None
     start = time.monotonic()
     checked = _call(
         {"a" * 40 + "!": 1},
         {"patternProperties": {EVIL: {}}, "additionalProperties": False},
     )
-    assert time.monotonic() - start < 1.0
+    assert time.monotonic() - start < 5
     assert checked.errors[0].code == "schema"
     start = time.monotonic()
     checked = _call(
         {"a" * 40 + "!": 1}, {"propertyNames": {"pattern": EVIL}, "type": "object"}
     )
-    assert time.monotonic() - start < 1.0
+    assert time.monotonic() - start < 5
     assert checked.errors[0].code == "schema"
 
 
@@ -324,7 +325,7 @@ def test_a_ref_into_a_data_value_cannot_reach_re(where: str) -> None:
         }
         start = time.monotonic()
         _refused(schema, instance)
-        assert time.monotonic() - start < 1.0
+        assert time.monotonic() - start < 5
 
 
 # ------------------------------------------- TASK-66.8.4 re-review B1: budget
@@ -386,7 +387,8 @@ def test_unique_items_is_linear() -> None:
     start = time.perf_counter()
     assert schema_errors(validator, {"rows": rows()}) == []
     [error] = schema_errors(validator, {"rows": [*rows(), {"a": 7}]})
-    assert time.perf_counter() - start < 1
+    # Loose bound for a loaded host. A pairwise check takes about 200 s.
+    assert time.perf_counter() - start < 5
     assert "not unique" in error.message
     assert list(error.absolute_path) == ["rows"]
 
@@ -431,7 +433,9 @@ async def test_the_code_check_refuses_large_work_quickly() -> None:
         request_schema=UNIQUE,
     )
     assert checked.errors == ()
-    assert time.perf_counter() - start < 2
+    # Loose bound for a loaded host. Without the step budget the chain runs
+    # for hours, and a pairwise uniqueItems check takes about 200 s.
+    assert time.perf_counter() - start < 5
 
 
 async def test_the_result_checks_never_fill_the_default_pool(
@@ -444,7 +448,7 @@ async def test_the_result_checks_never_fill_the_default_pool(
     release = threading.Event()
 
     def stuck(*_args: Any, **_kwargs: Any) -> contract.Checked:
-        release.wait(10)
+        release.wait(60)
         raise AssertionError
 
     monkeypatch.setattr(contract, "check_result", stuck)
@@ -458,9 +462,11 @@ async def test_the_result_checks_never_fill_the_default_pool(
         )
         assert {e.code for c in checks for e in c.errors} == {"check_timeout"}
         # 20 abandoned checks: the default pool still runs work at once.
+        # A full pool runs the call only when a stuck check ends (60 s).
+        # The bound of 5 s is loose for a loaded host.
         start = time.perf_counter()
-        await asyncio.wait_for(asyncio.to_thread(lambda: None), 1)
-        assert time.perf_counter() - start < 0.5
+        await asyncio.wait_for(asyncio.to_thread(lambda: None), 30)
+        assert time.perf_counter() - start < 5
     finally:
         release.set()
 

@@ -19,5 +19,8 @@ export default defineConfig({
     environment: "jsdom",
     globals: true,
     setupFiles: ["./src/test/setup.ts"],
+    // The default (5 s) is too short while parallel test runs share the
+    // CPU. The limit only stops a test that hangs.
+    testTimeout: 30_000,
   },
 });

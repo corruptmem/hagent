@@ -1,9 +1,11 @@
 ---
 id: TASK-75
 title: Make wall-time test bounds robust under parallel load
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-11-30 00:43'
+updated_date: '2026-11-30 00:43'
 labels:
   - tests
 dependencies: []

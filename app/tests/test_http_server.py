@@ -84,16 +84,16 @@ async def test_events_websocket_closes_on_stop(fake_ha: FakeHA, tmp_path: Path) 
             aiohttp.ClientSession() as session,
             session.ws_connect(f"http://127.0.0.1:{http.port}/api/events") as ws,
         ):
-            assert (await ws.receive_json(timeout=2))["action"] == "ready"
+            assert (await ws.receive_json(timeout=10))["action"] == "ready"
             http.events.publish("rules", "updated", "r1", {"version": 2})
-            assert await ws.receive_json(timeout=2) == {
+            assert await ws.receive_json(timeout=10) == {
                 "topic": "rules",
                 "action": "updated",
                 "id": "r1",
                 "data": {"version": 2},
             }
             await app.stop()
-            msg = await ws.receive(timeout=2)
+            msg = await ws.receive(timeout=10)
             assert msg.type in {aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED}
     finally:
         await app.stop()
@@ -111,7 +111,7 @@ async def test_slow_event_client_is_dropped(
             aiohttp.ClientSession() as session,
             session.ws_connect(f"http://127.0.0.1:{http.port}/api/events") as ws,
         ):
-            await ws.receive_json(timeout=2)
+            await ws.receive_json(timeout=10)
             for i in range(10):
                 http.events.publish("t", "a", str(i))
             await wait_until(lambda: not http._clients)

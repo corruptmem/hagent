@@ -1075,7 +1075,8 @@ async def test_the_step_budget_bounds_the_turn_result_check(h: Harness) -> None:
         agent, TurnInput("ai_task", result_schema=unique)
     )
     assert result.ok, result.error
-    assert time.perf_counter() - start < 2
+    # Loose bound for a loaded host. A pairwise check takes about 200 s.
+    assert time.perf_counter() - start < 5
 
 
 async def test_result_type_none_returns_no_result(h: Harness) -> None:

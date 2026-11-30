@@ -25,7 +25,7 @@ async def cache(fake_ha: FakeHA) -> AsyncIterator[StateCache]:
     states = StateCache(client)
     await states.start()
     await client.start()
-    await asyncio.wait_for(states.wait_ready(), 2)
+    await asyncio.wait_for(states.wait_ready(), 10)
     yield states
     await states.stop()
     await client.stop()
@@ -130,7 +130,7 @@ async def test_events_held_during_load_merge_by_time(fake_ha: FakeHA) -> None:
     fake_ha.handlers["get_states"] = get_states_with_race
     await client.start()
     try:
-        await asyncio.wait_for(cache.wait_ready(), 2)
+        await asyncio.wait_for(cache.wait_ready(), 10)
         a, b, d = cache.get("a.x"), cache.get("b.x"), cache.get("d.x")
         assert a is not None
         assert a.state == "snapshot"  # The older event is skipped.
@@ -156,7 +156,7 @@ async def test_failed_reload_leaves_cache_stale(fake_ha: FakeHA) -> None:
     fake_ha.handlers["get_states"] = fail
     await client.start()
     try:
-        await asyncio.wait_for(client.wait_connected(), 2)
+        await asyncio.wait_for(client.wait_connected(), 10)
         await wait_until(lambda: bool(fake_ha.commands_of("get_states")))
         await asyncio.sleep(0.05)
         assert client.connected
@@ -165,7 +165,7 @@ async def test_failed_reload_leaves_cache_stale(fake_ha: FakeHA) -> None:
         del fake_ha.handlers["get_states"]
         await fake_ha.restart()
         fake_ha.up()
-        await asyncio.wait_for(cache.wait_ready(), 2)
+        await asyncio.wait_for(cache.wait_ready(), 10)
         assert not cache.stale
     finally:
         await cache.stop()
@@ -210,7 +210,7 @@ async def timed(fake_ha: FakeHA) -> AsyncIterator[StateCache]:
     cache = StateCache(client, report_refresh_seconds=0)
     await cache.start()
     await client.start()
-    await asyncio.wait_for(cache.wait_ready(), 2)
+    await asyncio.wait_for(cache.wait_ready(), 10)
     yield cache
     await cache.stop()
     await client.stop()
@@ -298,7 +298,7 @@ async def test_reports_held_during_a_load_merge_by_time(fake_ha: FakeHA) -> None
     fake_ha.handlers["get_states"] = get_states_with_race
     await client.start()
     try:
-        await asyncio.wait_for(cache.wait_ready(), 2)
+        await asyncio.wait_for(cache.wait_ready(), 10)
         assert _times(cache, "a.x")[2] == T0 + timedelta(seconds=20)
         assert _times(cache, "b.x")[2] == snap_reported
     finally:
@@ -341,7 +341,7 @@ async def test_the_refresh_runs_on_its_interval(fake_ha: FakeHA) -> None:
     await cache.start()
     await client.start()
     try:
-        await asyncio.wait_for(cache.wait_ready(), 2)
+        await asyncio.wait_for(cache.wait_ready(), 10)
         first = cache.get("sensor.t")
         assert first is not None
         await asyncio.sleep(0.01)
@@ -411,7 +411,7 @@ async def test_refresh_failures_log_a_warning_then_rate_limit(
     caplog.set_level(logging.INFO, logger="hagent_app.ha.state_cache")
     task = asyncio.create_task(cache._refresh_loop())
     try:
-        await wait_until(lambda: client.calls >= 11, 2)
+        await wait_until(lambda: client.calls >= 11)
     finally:
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):

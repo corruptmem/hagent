@@ -631,7 +631,9 @@ async def test_the_step_budget_bounds_the_handler_result_check(env: Env) -> None
     strong.final = ("answer", {"result": {"x": 1}})
     start = time.perf_counter()
     result = await env.invoke(agent)
-    assert time.perf_counter() - start < 1
+    # Loose bound for a loaded host. Without the step budget the chain runs
+    # for hours.
+    assert time.perf_counter() - start < 5
     [step] = list(result.handler_chain)
     assert step["outcome"] == "failed"
     assert step["reason"].startswith("check_too_large:"), step
