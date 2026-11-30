@@ -286,7 +286,7 @@ async def test_the_reply_of_the_turn_shows_in_the_chat_timeline(wenv: Env) -> No
         result = await asyncio.wait_for(handle.result(), 5)
     finally:
         await router.stop()
-    assert (result.status, result.path) == ("ok", "code")
+    assert (result.status, result.path) == ("ok", "conversation")
     assert result.result == "**hello** from the code agent"
     page = await wenv.db.run(lambda c: queries.timeline(c, agent.id, None, 10))
     [entry] = page["entries"]
@@ -940,7 +940,7 @@ async def test_the_router_reports_the_code_of_an_ended_chat_ticket(
     finally:
         gate.set()
         await router.stop()
-    assert (result.status, result.path) == ("error", "code")
+    assert (result.status, result.path) == ("error", "conversation")
     assert result.error_code == "agent_off"
 
 

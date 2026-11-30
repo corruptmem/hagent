@@ -154,6 +154,65 @@ describe("invocation activity log", () => {
     ).toHaveAttribute("href", `/inspect/invocations?trace=${head.id}`);
   });
 
+  it("shows the cost of the turns that answered a chat message, and the reasons of a turn (TASK-71)", async () => {
+    window.localStorage.clear();
+    const log = makeLog(2);
+    const chat = log[0];
+    const turn = log[1];
+    if (!chat || !turn) throw new Error("no rows");
+    const tokens = {
+      input_tokens: 900,
+      cache_read_tokens: 300,
+      cache_write_tokens: 0,
+      output_tokens: 80,
+      uncached_input_tokens: 600,
+      reasoning_tokens: 0,
+    };
+    log[0] = {
+      ...chat,
+      source: "chat",
+      path: "conversation",
+      cost_usd: 0,
+      answered_by: {
+        turns: [{ invocation_id: "code-a-7", turn_id: 7, status: "ok" }],
+        cost_usd: 0.0042,
+        model_calls: 3,
+        ...tokens,
+      },
+    };
+    log[1] = {
+      ...turn,
+      id: "code-a-7",
+      source: "wake:chat+schedule",
+      path: "conversation",
+      cost_usd: 0.0042,
+      ...tokens,
+      turn: {
+        turn_id: 7,
+        reasons: ["schedule", "chat"],
+        status: "ok",
+        reloaded: false,
+        chat_invocation_ids: [chat.id],
+      },
+    };
+    renderWith({ rows: log }, "/inspect/invocations");
+    const list = await screen.findByRole("list", { name: "Invocations" });
+    const [first, second] = rows(list);
+    if (!first || !second) throw new Error("no row");
+    expect(within(first).getAllByText("Conversation")[0]).toBeInTheDocument();
+    expect(within(first).getByText("$0.0042")).toHaveAttribute(
+      "title",
+      "Cost of the 1 conversation turn that answered it",
+    );
+    expect(
+      within(first).getByText(/600 in · 300 cached · 80 out/),
+    ).toBeInTheDocument();
+    expect(
+      within(second).getByText("turn: schedule, chat"),
+    ).toBeInTheDocument();
+    expect(within(second).getByText("$0.0042")).toBeInTheDocument();
+  });
+
   it("shows the summary of the range and filters the list to a bucket", async () => {
     const api = fakeApi(logApi({ rows: makeLog(400, Date.now(), 120_000) }));
     renderApp("/inspect/invocations");
@@ -364,6 +423,37 @@ describe("invocation activity log", () => {
       ).toHaveLength(4);
     });
   });
+  it("shows a new conversation turn of a code agent live (TASK-71)", async () => {
+    const state = { rows: makeLog(3) };
+    fakeApi(logApi(state));
+    renderApp("/inspect/invocations");
+    const list = await screen.findByRole("list", { name: "Invocations" });
+    expect(rows(list)).toHaveLength(3);
+    const turn = makeInvocation({
+      id: "code-a-1",
+      created_at: await justNow(),
+      source: "wake:schedule",
+      path: "conversation",
+      status: "running",
+      result_preview: "turn running",
+    });
+    state.rows = [turn, ...state.rows];
+    const socket = FakeWebSocket.instances[0];
+    if (!socket) throw new Error("no socket");
+    act(() => {
+      if (!ready.has(socket)) {
+        ready.add(socket);
+        socket.emit({ topic: "events", action: "ready", id: "" });
+      }
+      socket.emit({
+        topic: "code_wakes",
+        action: "turn_started",
+        id: AGENT_ID,
+      });
+    });
+    expect(await screen.findByText("turn running")).toBeInTheDocument();
+  });
+
   it("shows the end of a running invocation without a person's action", async () => {
     const state = { rows: makeLog(3) };
     const createdAt = state.rows[0]?.created_at ?? "";

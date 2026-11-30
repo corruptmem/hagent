@@ -878,8 +878,33 @@ export type InvocationStatus =
   | "error"
   | "cancelled"
   | "coalesced";
-/** "code": the entry function of a code agent answered (task-66.4). */
-export type InvocationPath = "rule" | "agent_turn" | "fallback" | "code";
+/**
+ * "code": the entry function of a code agent answered (task-66.4).
+ * "conversation": a conversation turn of a code agent, or a chat message
+ * that one answered (TASK-71).
+ */
+export type InvocationPath =
+  "rule" | "agent_turn" | "fallback" | "code" | "conversation";
+
+/**
+ * A chat invocation of a code agent: the conversation turns that held its
+ * message, and the sums of their provider calls (TASK-71). The cost of the
+ * chat invocation itself stays 0.
+ */
+export interface ConversationAnswer extends BilledTokens {
+  turns: { invocation_id: string; turn_id: number; status: string }[];
+  cost_usd: number;
+  model_calls: number;
+}
+
+/** The row of a conversation turn of a code agent (TASK-71). */
+export interface ConversationTurnInfo {
+  turn_id: number;
+  reasons: string[];
+  status: string;
+  reloaded: boolean;
+  chat_invocation_ids: string[];
+}
 
 export interface InvocationSummary {
   id: string;
@@ -904,6 +929,10 @@ export interface InvocationSummary {
   cost_usd: number;
   /** Status coalesced: the invocation that answered this one (task-57). */
   coalesced_into?: string | null;
+  /** A chat invocation of a code agent: the turns that answered it. */
+  answered_by?: ConversationAnswer;
+  /** A conversation turn of a code agent. */
+  turn?: ConversationTurnInfo;
 }
 
 /**

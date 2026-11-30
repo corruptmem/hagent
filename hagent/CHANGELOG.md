@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+- Code agents: each conversation turn is an invocation in the Invocations
+  screen, with the ID `code-<agent ID>-<turn ID>`, the source `wake:` and
+  its wake reasons (for example `wake:chat+schedule`), and the path
+  `conversation`. It shows the status, the cost, the tokens, the provider
+  calls and the tool calls of the turn. Before, the turns of the reasons
+  schedule, error and attention showed only in the Cost view.
+- Code agents: a chat message to a code agent has the path
+  `conversation`, not `code`. Its trace links to the turns that answered
+  it and shows the sum of their cost and tokens. Before, the trace showed
+  $0 and "code".
+- Migration 1480 writes an invocation row for each earlier turn, with the
+  cost from the provider calls, and gives the earlier chat messages of
+  code agents the path `conversation`. The earlier turns have no tool
+  calls in the trace.
+- The Cost view shows the cost of the conversation turns under the path
+  `conversation`, not `none`. The totals and the daily budget do not
+  change.
+
 ## 0.5.5
 
 - Code agents: the app repacks the git directory of each agent repository

@@ -920,7 +920,15 @@ class CodeTestInvoke(_TurnTool):
             raw = await services.db.run(select)
             if raw is None:
                 raise StoreError("not_found", f"no invocation {ident[:100]!r}")
-            request = InvocationRequest.from_json(raw)
+            try:
+                request = InvocationRequest.from_json(raw)
+            except ValueError as err:
+                # The row of a conversation turn (TASK-71) has a source that
+                # no request can have.
+                raise StoreError(
+                    "unsupported_invocation",
+                    f"invocation {ident[:100]!r} does not run on code",
+                ) from err
             kind = invocation_kind(request.source)
             if kind is None:
                 raise StoreError(

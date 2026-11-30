@@ -870,6 +870,9 @@ class TurnHistory:
                 # A coalesced invocation is a part of the invocation that
                 # answered it (task-57): it would only fill the limit.
                 " AND status != 'coalesced'"
+                # Not the rows of the conversation turns of code agents
+                # (TASK-71).
+                " AND source NOT LIKE 'wake:%'"
             )
             args: list[Any] = [agent_id, since]
             if until is not None:

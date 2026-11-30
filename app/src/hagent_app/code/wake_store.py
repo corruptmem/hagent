@@ -13,6 +13,7 @@ from datetime import datetime
 from typing import Any
 
 from hagent_app import json_text
+from hagent_app.code import turn_rows
 from hagent_app.code.wakes import PastTurn, Wake
 
 # The most rows of ``code_fingerprints`` for one agent. The blocked rows and
@@ -122,13 +123,23 @@ def start_turn(
     started_at: str,
     wake: Wake,
 ) -> int:
-    """Store a new running turn. Return its ID."""
+    """Store a new running turn and its invocation row (TASK-71). Return
+    its ID."""
+    reasons = wake.kinds()
     cur = conn.execute(
         "INSERT INTO code_turns (agent_id, started_at, reasons, wake, status) "
         "VALUES (?, ?, ?, ?, 'running')",
-        (agent_id, started_at, _dumps(wake.kinds()), _dumps(wake.to_data())),
+        (agent_id, started_at, _dumps(reasons), _dumps(wake.to_data())),
     )
     assert cur.lastrowid is not None  # noqa: S101 - an INSERT sets it
+    turn_rows.insert(
+        conn,
+        agent_id,
+        turn_id=cur.lastrowid,
+        started_at=started_at,
+        reasons=reasons,
+        chat=wake.chat,
+    )
     return cur.lastrowid
 
 
@@ -142,13 +153,28 @@ def end_turn(  # noqa: PLR0913 - one argument for each column
     error: str | None = None,
     reply: str | None = None,
 ) -> None:
-    """Store the end of a turn. ``reply``: the final text of a turn that
-    ended ok, for its chat messages."""
+    """Store the end of a turn and of its invocation row (TASK-71).
+    ``reply``: the final text of a turn that ended ok, for its chat
+    messages."""
     conn.execute(
         "UPDATE code_turns SET ended_at = ?, status = ?, reloaded = ?, error = ?, "
         "reply = ? WHERE id = ?",
         (ended_at, status, int(reloaded), error, reply, turn_id),
     )
+    row = conn.execute(
+        "SELECT agent_id FROM code_turns WHERE id = ?", (turn_id,)
+    ).fetchone()
+    if row is not None:
+        turn_rows.end(
+            conn,
+            str(row[0]),
+            turn_id,
+            ended_at=ended_at,
+            status=status,
+            error=error,
+            reply=reply,
+            budget=(error or "").startswith(BUDGET_PREFIX),
+        )
 
 
 def answered_chat(
@@ -170,7 +196,7 @@ def interrupt_running(conn: sqlite3.Connection, now: str) -> list[tuple[str, Wak
     """Mark each running turn as interrupted (the app stopped during it).
     Return the agent and the wake of each such turn, oldest first."""
     rows = conn.execute(
-        "SELECT agent_id, wake FROM code_turns WHERE status = 'running' "
+        "SELECT agent_id, wake, id FROM code_turns WHERE status = 'running' "
         "ORDER BY started_at, id"
     ).fetchall()
     conn.execute(
@@ -178,6 +204,16 @@ def interrupt_running(conn: sqlite3.Connection, now: str) -> list[tuple[str, Wak
         "WHERE status = 'running'",
         (now,),
     )
+    for r in rows:
+        turn_rows.end(
+            conn,
+            str(r[0]),
+            int(r[2]),
+            ended_at=now,
+            status="interrupted",
+            error=None,
+            reply=None,
+        )
     return [(r[0], Wake.from_data(json.loads(r[1]))) for r in rows]
 
 

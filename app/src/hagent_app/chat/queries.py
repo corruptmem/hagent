@@ -50,6 +50,9 @@ _SHOWN = (
     " OR status != 'error')"
     # A coalesced invocation shows through the invocation that answered it.
     " AND status != 'coalesced'"
+    # The rows of the conversation turns of code agents (TASK-71): the chat
+    # shows the chat invocation that the turn answered.
+    " AND source NOT LIKE 'wake:%'"
 )
 
 

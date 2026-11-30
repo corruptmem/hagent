@@ -116,6 +116,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from pydantic_ai import Agent as ModelAgent
 from pydantic_ai import Tool as ModelTool
+from pydantic_ai import capture_run_messages
 from pydantic_ai.capabilities import AbstractCapability, Caching
 from pydantic_ai.exceptions import (
     AgentRunError,
@@ -150,7 +151,7 @@ from pydantic_ai_harness.system_reminders import Reminder, SystemReminders
 from pydantic_ai_harness.warn_on_cache_busts import WarnOnCacheBusts
 
 from hagent_app.agents.service import AgentReader
-from hagent_app.code import wake_store
+from hagent_app.code import turn_rows, wake_store
 from hagent_app.code.capabilities import (
     PURPOSE_COMPACTION,
     TOOL_RESULT_CHARS,
@@ -357,8 +358,9 @@ COMMIT_REMINDER = (
 
 
 def run_id(agent_id: str, turn_id: int) -> str:
-    """The run of one turn in the step store."""
-    return f"code-{agent_id}-{turn_id}"
+    """The run of one turn in the step store. It is also the meter ID and
+    the invocation ID of the turn (``turn_rows.invocation_id``)."""
+    return turn_rows.invocation_id(agent_id, turn_id)
 
 
 def _turn_of(record: RunRecord) -> int:
@@ -969,18 +971,22 @@ class ConversationRunner:
         reply: str | None = None
         held = False
         limit = asyncio.timeout(minutes * MINUTE_SECONDS)
+        # The messages of the run, also of a run that fails, for the tool
+        # calls of the trace (TASK-71).
+        captured: list[ModelMessage] = []
         try:
-            async with limit:
-                run = await model_agent.run(
-                    turn_prompt(state, updates, wake, files),
-                    message_history=history.messages or None,
-                    conversation_id=conversation_id(agent.id),
-                    usage_limits=UsageLimits(
-                        request_limit=None,
-                        tool_calls_limit=definition.turns.max_tool_calls,
-                        total_tokens_limit=definition.turns.max_tokens,
-                    ),
-                )
+            with capture_run_messages() as captured:
+                async with limit:
+                    run = await model_agent.run(
+                        turn_prompt(state, updates, wake, files),
+                        message_history=history.messages or None,
+                        conversation_id=conversation_id(agent.id),
+                        usage_limits=UsageLimits(
+                            request_limit=None,
+                            tool_calls_limit=definition.turns.max_tool_calls,
+                            total_tokens_limit=definition.turns.max_tokens,
+                        ),
+                    )
             reply = run.output if isinstance(run.output, str) else None
         except asyncio.CancelledError:
             raise
@@ -1003,6 +1009,7 @@ class ConversationRunner:
             error = f"{type(err).__name__}: {err}"
         ok = error is None
         reply = cut_utf8(reply, MAX_REPLY_BYTES) if reply else None
+        await self._save_tool_calls(rid, captured)
         await self._save_brain(
             agent.id, repos, wake, turn_id, (reply or "") if ok else None
         )
@@ -1018,6 +1025,18 @@ class ConversationRunner:
             reply=reply,
             held=held,
         )
+
+    async def _save_tool_calls(self, rid: str, messages: list[ModelMessage]) -> None:
+        """Store the tool calls of the turn ``rid`` for its trace (TASK-71).
+        A failure is logged: the turn goes on."""
+        try:
+            calls = turn_rows.tool_call_records(messages)
+            now = self.parts.now().isoformat()
+            await self.parts.db.run(
+                lambda c: turn_rows.add_tool_calls(c, rid, calls, now)
+            )
+        except Exception:
+            _LOG.exception("the tool calls of turn %s were not stored", rid)
 
     async def _prepared(
         self, agent_id: str, turn_id: int

@@ -352,6 +352,28 @@ function TurnView({
   );
 }
 
+/** The links to the conversation turns that answered a chat message
+ * (TASK-71). */
+function TurnLinks({
+  turns,
+}: {
+  turns: { invocation_id: string; turn_id: number; status: string }[];
+}) {
+  return (
+    <>
+      {turns.map((t, i) => (
+        <span key={t.invocation_id}>
+          {i > 0 ? ", " : ""}
+          <InvocationLink invocationId={t.invocation_id}>
+            turn {t.turn_id}
+          </InvocationLink>{" "}
+          ({t.status})
+        </span>
+      ))}
+    </>
+  );
+}
+
 /** The full trace of one invocation (design section 7.2). */
 /** The words of each source and path in the trace header (task-56). */
 const SOURCE_WORDS: Record<string, string> = {
@@ -369,6 +391,7 @@ const PATH_WORDS: Record<string, string> = {
   rule: "rule",
   fallback: "fallback",
   code: "code",
+  conversation: "conversation turn",
 };
 
 export function Trace({
@@ -395,9 +418,11 @@ export function Trace({
       <div className="trace-head">
         <h2>
           {agentName(inv.agent_id)}:{" "}
-          {reviewWords(requestReview(inv.source, inv.request)) ??
-            SOURCE_WORDS[inv.source] ??
-            inv.source}
+          {inv.turn
+            ? `conversation turn ${String(inv.turn.turn_id)} (${inv.turn.reasons.join(", ")})`
+            : (reviewWords(requestReview(inv.source, inv.request)) ??
+              SOURCE_WORDS[inv.source] ??
+              inv.source)}
         </h2>
       </div>
       {compact ? null : <Intro id="trace" />}
@@ -415,6 +440,8 @@ export function Trace({
               <InvocationLink invocationId={inv.coalesced_into}>
                 invocation {inv.coalesced_into.slice(0, 8)}
               </InvocationLink>
+            ) : inv.answered_by && inv.answered_by.turns.length > 0 ? (
+              <TurnLinks turns={inv.answered_by.turns} />
             ) : inv.path ? (
               (PATH_WORDS[inv.path] ?? inv.path)
             ) : (
@@ -432,7 +459,11 @@ export function Trace({
         </div>
         <div>
           <dt>Cost</dt>
-          <dd>{formatUsd(inv.cost_usd)}</dd>
+          <dd>
+            {inv.answered_by
+              ? `${formatUsd(inv.answered_by.cost_usd)} in ${String(inv.answered_by.model_calls)} model call${inv.answered_by.model_calls === 1 ? "" : "s"}`
+              : formatUsd(inv.cost_usd)}
+          </dd>
         </div>
         <div>
           <dt>Definition version</dt>
@@ -443,6 +474,19 @@ export function Trace({
         Created {when(inv.created_at)}, finished {when(inv.finished_at)}.
       </p>
       {inv.error ? <p className="error">{inv.error}</p> : null}
+      {inv.turn && inv.turn.chat_invocation_ids.length > 0 ? (
+        <p aria-label="Chat messages">
+          Chat messages of this turn:{" "}
+          {inv.turn.chat_invocation_ids.map((id, i) => (
+            <span key={id}>
+              {i > 0 ? ", " : ""}
+              <InvocationLink invocationId={id}>
+                invocation {id.slice(0, 8)}
+              </InvocationLink>
+            </span>
+          ))}
+        </p>
+      ) : null}
       {trace.data.coalesced && trace.data.coalesced.count > 0 ? (
         <MergedList {...trace.data.coalesced} />
       ) : null}

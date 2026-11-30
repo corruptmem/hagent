@@ -57,7 +57,14 @@ function emptyCounts(): InvocationCounts {
   return {
     count: 0,
     cost_usd: 0,
-    by_path: { rule: 0, agent_turn: 0, fallback: 0, code: 0, none: 0 },
+    by_path: {
+      rule: 0,
+      agent_turn: 0,
+      fallback: 0,
+      code: 0,
+      conversation: 0,
+      none: 0,
+    },
     by_source: {},
     by_status: {},
     input_tokens: 0,
@@ -128,9 +135,9 @@ export function listRows(
       (r) =>
         (!before || new Date(r.created_at) < new Date(before)) &&
         (!since || new Date(r.created_at) >= new Date(since)) &&
-        ["agent_id", "source", "path", "status"].every((k) => {
+        (["agent_id", "source", "path", "status"] as const).every((k) => {
           const want = search.get(k);
-          return !want || String(r[k as keyof InvocationListItem]) === want;
+          return !want || String(r[k]) === want;
         }) &&
         (!q || (r.result_preview ?? "").toLowerCase().includes(q)),
     )

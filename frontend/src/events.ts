@@ -124,6 +124,13 @@ export function useChangeEvents(): EventsStatus {
           });
         } else if (event.topic === "tools") {
           void client.invalidateQueries({ queryKey: keys.inspect });
+        } else if (
+          event.topic === "code_wakes" &&
+          (event.action === "turn_started" || event.action === "turn_ended")
+        ) {
+          // A conversation turn of a code agent is an invocation row
+          // (TASK-71): the lists, the traces and the cost change.
+          void client.invalidateQueries({ queryKey: keys.inspect });
         }
       };
       socket.onclose = () => {

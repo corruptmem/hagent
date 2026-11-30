@@ -499,3 +499,78 @@ describe("invocation trace", () => {
     });
   });
 });
+
+describe("conversation turns of code agents (TASK-71)", () => {
+  const TURN_ID = "code-agent-1-7";
+
+  it("links a chat message to the turns that answered it and shows their cost", async () => {
+    const trace = makeTrace({
+      invocation: {
+        ...makeTrace().invocation,
+        source: "chat",
+        path: "conversation",
+        cost_usd: 0,
+        answered_by: {
+          turns: [
+            { invocation_id: "code-agent-1-6", turn_id: 6, status: "failed" },
+            { invocation_id: TURN_ID, turn_id: 7, status: "ok" },
+          ],
+          cost_usd: 0.0042,
+          model_calls: 3,
+          input_tokens: 900,
+          cache_read_tokens: 300,
+          cache_write_tokens: 0,
+          output_tokens: 80,
+          uncached_input_tokens: 600,
+          reasoning_tokens: 0,
+        },
+      },
+    });
+    fakeApi((call) =>
+      call.path === `/api/inspect/invocations/${INV_ID}`
+        ? { status: 200, body: trace }
+        : undefined,
+    );
+    renderApp(`/inspect/invocations/${INV_ID}`);
+    const link = await screen.findByRole("link", { name: "turn 7" });
+    expect(link).toHaveAttribute(
+      "href",
+      expect.stringContaining(`/inspect/invocations/${TURN_ID}`),
+    );
+    expect(screen.getByRole("link", { name: "turn 6" })).toBeInTheDocument();
+    expect(screen.getByText("$0.0042 in 3 model calls")).toBeInTheDocument();
+  });
+
+  it("names a turn by its wake reasons and links its chat messages", async () => {
+    const trace = makeTrace({
+      invocation: {
+        ...makeTrace().invocation,
+        id: TURN_ID,
+        source: "wake:chat+schedule",
+        path: "conversation",
+        turn: {
+          turn_id: 7,
+          reasons: ["schedule", "chat"],
+          status: "ok",
+          reloaded: false,
+          chat_invocation_ids: [INV_ID],
+        },
+      },
+    });
+    fakeApi((call) =>
+      call.path === `/api/inspect/invocations/${TURN_ID}`
+        ? { status: 200, body: trace }
+        : undefined,
+    );
+    renderApp(`/inspect/invocations/${TURN_ID}`);
+    expect(
+      await screen.findByRole("heading", {
+        name: /conversation turn 7 \(schedule, chat\)/,
+      }),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("Chat messages")).toHaveTextContent(
+      `invocation ${INV_ID.slice(0, 8)}`,
+    );
+    expect(screen.getByText("conversation turn")).toBeInTheDocument();
+  });
+});

@@ -336,6 +336,7 @@ async def test_the_invocation_summary_counts_by_bucket_path_source_and_status(
         "agent_turn": 1,
         "fallback": 1,
         "code": 0,
+        "conversation": 0,
         "none": 1,
     }
     assert total["by_source"] == {"invoke": 3, "schedule": 1}
@@ -356,6 +357,7 @@ async def test_the_invocation_summary_counts_by_bucket_path_source_and_status(
         "agent_turn": 1,
         "fallback": 0,
         "code": 0,
+        "conversation": 0,
         "none": 0,
     }
     assert first["input_tokens"] == 100

@@ -202,10 +202,13 @@ def last_result(
 
 
 def pending(conn: sqlite3.Connection) -> list[PendingRow]:
-    """Every queued or running invocation, oldest first."""
+    """Every queued or running invocation, oldest first. The rows of the
+    conversation turns of code agents (TASK-71) do not count: the wake
+    service owns them."""
     rows = conn.execute(
         "SELECT id, request, status, agent_version, dry_run FROM invocations"
-        " WHERE status IN ('queued', 'running') ORDER BY created_at, rowid"
+        " WHERE status IN ('queued', 'running') AND source NOT LIKE 'wake:%'"
+        " ORDER BY created_at, rowid"
     ).fetchall()
     return [
         PendingRow(
