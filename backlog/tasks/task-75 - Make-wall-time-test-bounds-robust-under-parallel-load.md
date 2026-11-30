@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-30 00:43'
-updated_date: '2026-11-30 05:50'
+updated_date: '2026-11-30 05:53'
 labels:
   - tests
 dependencies: []
@@ -58,4 +58,10 @@ Not changed: timeout=0.2/0.3/1 arguments in test_link.py, test_code_files.py and
 AC #2 evidence. Commits 172dfca and ba93f3c. mise run check passed once alone. Then three runs in a row (TMPDIR /dev/shm/hagent-timing) while a loop of full checks ran in parallel (TMPDIR /dev/shm/hagent-timing-load): run 1, 2 and 3 exit 0 (3755 passed each, 415 frontend). Three parallel copies also passed. A fourth parallel copy ran after run 3 ended, on a nearly idle host, and failed once in test_code_repack.py test_repack_time_limit_kills_the_whole_process_group (the sleep child was alive after 5 s). That test has no bound under 5 s. I did not change it. It needs a follow-up decision.
 
 The first AC #2 attempt failed for an environment reason: /dev/shm hit its quota (sqlite disk I/O error, EDQUOT). Each check leaves about 2 GiB of pytest temp dirs. The second attempt deleted the literal temp dir before each run.
+
+Corrections after review (commit bb55fb8, comments only):
+- test_code_calls.py: the fix removes the race of the 1 s sleep. The 0.01 s gap between the later refused frames is still sensitive to load: a stall of the app loop can put two frames in the pipe (stop reason protocol). It is not known if the run 1 failure came from the 1 s sleep or from the old 3 ms gap. Possible follow-up for the lead.
+- test_rule_render_pool.py m1: the count check still has a margin. The other agent must start a worker and render inside the 2 s greedy limit plus grace. A greedy limit of 5 s or more removes the margin but adds about 11 s of test time.
+- Markdown.test.tsx and test_knowledge_folders.py: the comments now say only that the bound catches a large slowdown. Nobody measured a slow-failure size for them.
+- test_code_repack.py failure: the cause is not known. When the fourth parallel copy ran, 4.2 GiB of pytest temp dirs sat on /dev/shm, and the user quota was full right after that run. I did not create a follow-up task.
 <!-- SECTION:NOTES:END -->
