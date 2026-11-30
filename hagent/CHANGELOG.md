@@ -24,6 +24,15 @@
   `conversation`, not `none`. The totals and the daily budget do not
   change.
 
+## 0.5.6
+
+- Code agents: fix a turn that failed at the provider compaction with
+  "`InstructionDeltaPart` and `InstructionBaselinePart` must be projected
+  before calling this model". The compaction of the OpenAI Responses API
+  got the history with its instruction records, not the projected
+  instructions. The metered model now projects the history before the
+  compaction. The stored history does not change.
+
 ## 0.5.5
 
 - Code agents: the app repacks the git directory of each agent repository
