@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.7
 
 - Management UI: a new look of its own (TASK-73). The UI no longer copies
   the HA frontend, but it still follows the light or dark mode of HA. It
