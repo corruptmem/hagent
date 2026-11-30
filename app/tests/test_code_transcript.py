@@ -1,0 +1,803 @@
+"""Tests of the conversation transcript of code agents (TASK-72).
+
+The tests prove the acceptance criteria of the back end:
+
+- AC1: the route shows only conversation turns (``code_turns``), each with
+  its wake sources: a chat message, a failure with its invocation IDs, an
+  attention request, a schedule, a request decision and the agent.toml
+  update entries.
+- AC2: each turn shows the prompt, thinking, each tool call with its
+  arguments and result, background tasks, compaction markers and the
+  final text. Long texts are cut, and the part route gives them in full.
+- AC3: a running turn shows the tool calls that started and did not end.
+
+They also cover the refusals (flag off, pipeline agent, unknown agent or
+turn), paging, a turn with no run in the tree and the redaction of secrets.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+from aiohttp.test_utils import TestClient, TestServer
+from hagent_app.agents.models import Agent
+from hagent_app.code import wake_store
+from hagent_app.code.history import conversation_id, history_store
+from hagent_app.code.transcript import (
+    MAX_PART_CHARS,
+    SUMMARY_TIME,
+    TranscriptApi,
+    add_running,
+    build_parts,
+    listed,
+    turn_messages,
+    wake_sources,
+)
+from hagent_app.code.wakes import Failure, Wake
+from hagent_app.http import HttpServer
+from hagent_app.repos import brain
+from pydantic_ai import Tool
+from pydantic_ai.capabilities import Toolset
+from pydantic_ai.messages import (
+    CompactionPart,
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    ThinkingPart,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
+from pydantic_ai.models.function import AgentInfo
+from pydantic_ai.toolsets import FunctionToolset
+from pydantic_ai_harness._background_completion import make_background_result
+from pydantic_ai_harness.step_persistence import (
+    ContinuableSnapshot,
+    RunRecord,
+    StepEvent,
+)
+from test_code_conversation import (
+    CONTROL_KITCHEN,
+    Rig,
+    _applied,
+    _chat,
+    _text,
+    _tool_returns,
+    rig,
+)
+
+__all__ = ["rig"]
+
+SECRET = "sk-test-SECRET-VALUE-123"
+BIG = "x" * (MAX_PART_CHARS * 3)
+
+
+# ------------------------------------------------------------ the parts
+
+
+def _req(*parts: Any, run: str | None = "r2") -> ModelRequest:
+    return ModelRequest(parts=list(parts), run_id=run)
+
+
+def _resp(*parts: Any, run: str | None = "r2") -> ModelResponse:
+    return ModelResponse(parts=list(parts), run_id=run)
+
+
+def test_the_parts_keep_the_order_and_pair_each_result_with_its_call() -> None:
+    messages: list[ModelMessage] = [
+        _req(UserPromptPart("## Wake reasons\nchat")),
+        _resp(
+            ThinkingPart("I check the light."),
+            ThinkingPart("", signature="opaque"),
+            ToolCallPart("ha__get_state", {"entity_id": "light.a"}, tool_call_id="c1"),
+        ),
+        _req(ToolReturnPart("ha__get_state", '{"ok": true}', tool_call_id="c1")),
+        _resp(ToolCallPart("delegate_task", {"task": "look"}, tool_call_id="c2")),
+        _req(
+            ToolReturnPart("delegate_task", "no", tool_call_id="c2", outcome="failed")
+        ),
+        _resp(TextPart("The light is **on**.")),
+    ]
+    parts = build_parts(messages)
+    assert [p["kind"] for p in parts] == [
+        "prompt",
+        "thinking",
+        "thinking",
+        "tool_call",
+        "tool_call",
+        "text",
+    ]
+    assert [p["index"] for p in parts] == list(range(6))
+    assert parts[2]["hidden"] is True
+    call = parts[3]
+    assert call["tool"] == "ha__get_state"
+    assert call["category"] == "tool"
+    assert '"light.a"' in call["arguments"]
+    assert call["status"] == "ok"
+    assert call["result"] == '{"ok": true}'
+    assert parts[4]["category"] == "sub_agent"
+    assert parts[4]["status"] == "failed"
+    assert parts[5]["final"] is True
+
+
+def test_a_background_task_shows_its_start_and_its_result() -> None:
+    running = (
+        "Tool 'ha__history' is running in background (task c1). This call is pending."
+    )
+    messages: list[ModelMessage] = [
+        _req(UserPromptPart("prompt")),
+        _resp(ToolCallPart("ha__history", {}, tool_call_id="c1")),
+        _req(ToolReturnPart("ha__history", running, tool_call_id="c1")),
+        _resp(TextPart("I wait.")),
+        _req(make_background_result("ha__history", "c1", "the history")),
+        _resp(TextPart("done")),
+    ]
+    parts = build_parts(messages)
+    call = next(p for p in parts if p["kind"] == "tool_call")
+    assert call["status"] == "background"
+    result = next(p for p in parts if p["kind"] == "background_result")
+    assert result["tool_call_id"] == "c1"
+    assert result["text"] == "the history"
+    assert result["failed"] is False
+    # Only the text after the last tool call is final.
+    texts = [p for p in parts if p["kind"] == "text"]
+    assert [t["final"] for t in texts] == [True, True]
+
+
+def test_the_turn_holds_only_the_messages_of_its_model_run() -> None:
+    """The snapshot holds the whole history. A compaction rebuilds older
+    messages with no model run ID; they stay out. A summary that the
+    compaction wrote during the turn shows as a marker."""
+    start = datetime(2026, 11, 29, 10, 0, tzinfo=UTC)
+    old_summary = CompactionPart(
+        "older work", metadata={SUMMARY_TIME: (start - timedelta(hours=1)).isoformat()}
+    )
+    new_summary = CompactionPart(
+        "work of this turn", metadata={SUMMARY_TIME: start.isoformat()}
+    )
+    messages: list[ModelMessage] = [
+        _req(old_summary, run=None),
+        _req(UserPromptPart("OLD_PROMPT"), run="r1"),
+        _req(ToolReturnPart("t", "[tool result cleared]", tool_call_id="o"), run=None),
+        _resp(TextPart("old reply"), run="r1"),
+        _req(new_summary, run=None),
+        _req(UserPromptPart("NEW_PROMPT")),
+        _req(ToolReturnPart("t", "[tool result cleared]", tool_call_id="n"), run=None),
+        _resp(TextPart("new reply")),
+    ]
+    kept, lost = turn_messages(messages, start)
+    text = str(kept)
+    assert "OLD_PROMPT" not in text
+    assert "old reply" not in text
+    assert "older work" not in text
+    assert "work of this turn" in text
+    assert "NEW_PROMPT" in text
+    assert lost is False
+    parts = build_parts(kept)
+    assert parts[0]["kind"] == "compaction"
+    assert parts[0]["source"] == "summary"
+
+
+def test_a_turn_whose_start_was_compacted_says_so() -> None:
+    summary = CompactionPart("the start of the turn")
+    messages: list[ModelMessage] = [
+        _req(UserPromptPart("OLD"), run="r1"),
+        _req(summary, run="r2"),
+        _resp(TextPart("done")),
+    ]
+    kept, lost = turn_messages(messages)
+    assert lost is True
+    assert [p["kind"] for p in build_parts(kept)] == ["compaction", "text"]
+
+
+def test_long_texts_are_cut_in_a_list() -> None:
+    parts = build_parts(
+        [
+            _resp(ToolCallPart("t", {"content": BIG}, tool_call_id="c1")),
+            _req(ToolReturnPart("t", BIG, tool_call_id="c1")),
+            _resp(TextPart(BIG)),
+        ]
+    )
+    call, reply = listed(parts)
+    assert call["arguments_cut"] is True
+    assert len(call["arguments"]) == MAX_PART_CHARS
+    assert call["result_cut"] is True
+    assert call["result_size"] == len(BIG)
+    # The final text has a larger limit.
+    assert reply["text_cut"] is False
+    assert reply["text"] == BIG
+
+
+def test_a_running_turn_shows_the_calls_that_did_not_end() -> None:
+    parts = build_parts([_resp(ToolCallPart("ha__get_state", {}, tool_call_id="c1"))])
+    events = [
+        StepEvent(run_id="r", kind="tool_call_started", step_index=1,
+                  tool_call_id="c1", tool_name="ha__get_state"),
+        StepEvent(run_id="r", kind="tool_call_started", step_index=2,
+                  tool_call_id="c2", tool_name="run_code"),
+        StepEvent(run_id="r", kind="tool_call_started", step_index=2,
+                  tool_call_id="c3", tool_name="x"),
+        StepEvent(run_id="r", kind="tool_call_completed", step_index=2,
+                  tool_call_id="c3", tool_name="x"),
+    ]  # fmt: skip
+    parts = add_running(parts, events)
+    assert [(p["tool_call_id"], p["status"]) for p in parts] == [
+        ("c1", "running"),
+        ("c2", "running"),
+    ]
+    assert parts[1]["category"] == "code"
+
+
+def test_the_wake_sources_name_each_reason() -> None:
+    wake = Wake()
+    wake.add_schedule({"at": "2026-11-29T06:00:00+00:00", "cause": "wake"})
+    wake.add_failure(
+        Failure(
+            kind="error",
+            fingerprint="exception:E:src/a.py:f",
+            at="2026-11-29T06:00:00+00:00",
+            invocation_id="a" * 32,
+            case="Traceback " + "y" * 9000,
+        )
+    )
+    wake.add_attention("check the boiler", "2026-11-29T06:00:00+00:00", "b" * 32)
+    wake.add_request_decision({"request_id": "r1", "decision": "approved"})
+    wake.add_chat({"text": "hello", "invocation_id": "c" * 32, "at": "x"})
+    sources = wake_sources(wake.to_data())
+    kinds = [s["kind"] for s in sources]
+    assert kinds == ["schedule", "error", "attention", "request_decision", "chat"]
+    assert sources[1]["invocation_ids"] == ["a" * 32]
+    assert len(sources[1]["case"]) <= 4000
+    assert sources[2]["invocation_ids"] == ["b" * 32]
+    assert sources[4]["text"] == "hello"
+
+
+# ------------------------------------------------------------ the routes
+
+
+@dataclass
+class Api:
+    rig: Rig
+    client: TestClient[Any, Any]
+    flag: dict[str, bool] = field(default_factory=lambda: {"on": True})
+
+    async def turn(
+        self, agent: Agent, wake: Wake | None = None, *, run: bool = True
+    ) -> int:
+        """Store a turn row, run the turn (with ``run``) and store its end."""
+        wake = wake or _chat("hello")
+        db = self.rig.h.db
+        now = datetime.now(UTC).isoformat()
+        turn_id = await db.run(lambda c: wake_store.start_turn(c, agent.id, now, wake))
+        if not run:
+            return turn_id
+        outcome = await self.rig.runner(agent, wake, turn_id)
+        end = datetime.now(UTC).isoformat()
+        await db.run(
+            lambda c: wake_store.end_turn(
+                c,
+                turn_id,
+                end,
+                "ok" if outcome.ok else "failed",
+                reloaded=False,
+                error=outcome.error,
+                reply=outcome.reply,
+            )
+        )
+        return turn_id
+
+    async def get(self, path: str, status: int = 200) -> Any:
+        resp = await self.client.get(path)
+        assert resp.status == status, await resp.text()
+        return await resp.json()
+
+
+@pytest.fixture
+async def api(rig: Rig) -> AsyncIterator[Api]:
+    flag = {"on": True}
+    http = HttpServer(host="127.0.0.1", port=0)
+    http.add_routes(
+        TranscriptApi(
+            lambda: rig.h.db,
+            lambda: rig.repos,
+            lambda: None,
+            lambda: flag["on"],
+            lambda: [SECRET],
+        ).routes()
+    )
+    async with TestClient(TestServer(http.make_app())) as client:
+        yield Api(rig, client, flag)
+
+
+def _path(agent: Agent, rest: str = "") -> str:
+    return f"/api/agents/{agent.id}/conversation{rest}"
+
+
+def _big_tool(_agent: Any) -> list[Any]:
+    def read_big(path: str) -> str:
+        """Read a big file."""
+        return "line of the file\n" * 1000
+
+    return [Toolset(FunctionToolset([Tool(read_big)]))]
+
+
+def _read_big_then_done(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    if not info.function_tools:
+        return _text("summary")
+    if _tool_returns(messages[-1:]):
+        # The stream of the test model sends texts and tool calls only, so
+        # the unit tests cover thinking.
+        return _text("Read it.")
+    return ModelResponse(
+        parts=[ToolCallPart("read_big", {"path": "src/a.py"}, tool_call_id="c1")]
+    )
+
+
+async def test_the_conversation_shows_each_turn_with_its_parts(api: Api) -> None:
+    rig = api.rig
+    rig.runner.parts.extras.append(_big_tool)
+    agent = await rig.agent(tools__ha=CONTROL_KITCHEN)
+    rig.script.reply = _read_big_then_done
+    first = await api.turn(agent, _chat("Read the file"))
+    rig.script.reply = lambda _m, _i: _text("second reply")
+    second = await api.turn(agent, _chat("Thanks"))
+    data = await api.get(_path(agent))
+    assert data["agent_id"] == agent.id
+    assert data["running"] is False
+    assert data["next_before"] is None
+    assert [t["id"] for t in data["turns"]] == [first, second]
+    one = data["turns"][0]
+    assert one["history"] == "ok"
+    assert one["status"] == "ok"
+    assert one["sources"] == [
+        {"kind": "chat", "text": "Read the file", "at": None, "invocation_id": None}
+    ]
+    kinds = [p["kind"] for p in one["parts"]]
+    assert kinds[0] == "prompt"
+    assert "Read the file" in one["parts"][0]["text"]
+    call = next(p for p in one["parts"] if p["kind"] == "tool_call")
+    assert call["tool"] == "read_big"
+    assert call["status"] == "ok"
+    assert call["result_cut"] is True
+    assert one["parts"][-1]["kind"] == "text"
+    assert one["parts"][-1]["text"] == "Read it."
+    # The second turn holds none of the first.
+    two = data["turns"][1]
+    assert "Read the file" not in str(two["parts"])
+    assert [p["kind"] for p in two["parts"]] == ["prompt", "text"]
+    # The part route gives the full result.
+    full = await api.get(_path(agent, f"/turns/{first}/parts/{call['index']}"))
+    assert full["part"]["result_cut"] is False
+    # The full result is the text that the model saw (ToolOutputLimits can
+    # cut it in the history itself).
+    result = full["part"]["result"]
+    assert result.startswith("line of the file")
+    assert len(result) == full["part"]["result_size"] == call["result_size"]
+    assert len(result) > MAX_PART_CHARS
+    await api.get(_path(agent, f"/turns/{first}/parts/999"), 404)
+    # One turn.
+    turn = await api.get(_path(agent, f"/turns/{second}"))
+    assert turn["parts"][-1]["text"] == "second reply"
+    assert turn["reply"] == "second reply"
+
+
+async def test_pages_go_back_from_the_newest_turn(api: Api) -> None:
+    agent = await api.rig.agent()
+    ids = [await api.turn(agent, _chat(f"m{n}")) for n in range(3)]
+    page = await api.get(_path(agent, "?limit=2"))
+    assert [t["id"] for t in page["turns"]] == ids[1:]
+    assert page["next_before"] == ids[1]
+    older = await api.get(_path(agent, f"?limit=2&before={ids[1]}"))
+    assert [t["id"] for t in older["turns"]] == ids[:1]
+    assert older["next_before"] is None
+    await api.get(_path(agent, "?limit=0"), 400)
+    await api.get(_path(agent, "?limit=31"), 400)
+    await api.get(_path(agent, "?before=x"), 400)
+
+
+async def test_a_turn_with_no_run_in_the_tree_keeps_its_row(api: Api) -> None:
+    agent = await api.rig.agent()
+    wake = Wake()
+    wake.add_failure(
+        Failure(
+            kind="invalid_result",
+            fingerprint="result:outputs.x",
+            at="2026-11-29T06:00:00+00:00",
+            invocation_id="d" * 32,
+        )
+    )
+    turn_id = await api.turn(agent, wake, run=False)
+    await api.rig.h.db.run(
+        lambda c: wake_store.end_turn(
+            c, turn_id, "2026-11-29T06:01:00+00:00", "failed",
+            reloaded=False, error="history: gone",
+        )
+    )  # fmt: skip
+    data = await api.get(_path(agent))
+    turn = data["turns"][0]
+    assert turn["history"] == "missing"
+    assert turn["parts"] == []
+    assert turn["error"] == "history: gone"
+    assert turn["sources"][0]["kind"] == "invalid_result"
+    assert turn["sources"][0]["invocation_ids"] == ["d" * 32]
+
+
+async def test_a_running_turn_shows_its_open_tool_call(api: Api) -> None:
+    rig = api.rig
+    agent = await rig.agent()
+    await api.turn(agent)
+    turn_id = await api.turn(agent, run=False)
+    store = rig.runner.store(agent.id)
+    rid = f"code-{agent.id}-{turn_id}"
+    await store.register_run(
+        RunRecord(run_id=rid, conversation_id=conversation_id(agent.id))
+    )
+    await store.append_event(
+        StepEvent(run_id=rid, kind="tool_call_started", step_index=1,
+                  tool_call_id="c9", tool_name="ha__get_state")
+    )  # fmt: skip
+    data = await api.get(_path(agent))
+    turn = data["turns"][-1]
+    assert turn["status"] == "running"
+    # No snapshot yet: the run is there, with no step.
+    assert turn["history"] == "empty"
+    await store.save_snapshot(
+        ContinuableSnapshot(
+            run_id=rid,
+            step_index=1,
+            state="interrupted",
+            messages=[
+                ModelRequest(parts=[UserPromptPart("RUNNING_PROMPT")], run_id="m9"),
+                ModelResponse(
+                    parts=[ToolCallPart("ha__get_state", {}, tool_call_id="c9")],
+                    run_id="m9",
+                ),
+            ],
+        )
+    )
+    data = await api.get(_path(agent))
+    turn = data["turns"][-1]
+    assert turn["history"] == "ok"
+    assert "RUNNING_PROMPT" in turn["parts"][0]["text"]
+    assert turn["parts"][1]["status"] == "running"
+
+
+async def test_the_updates_of_agent_toml_are_a_source(api: Api) -> None:
+    rig = api.rig
+    agent = await rig.agent()
+    await _applied(rig, agent, ["- schedule morning: created"])
+    first = await api.turn(agent)
+    second = await api.turn(agent)
+    data = await api.get(_path(agent))
+    by_id = {t["id"]: t for t in data["turns"]}
+    update = by_id[first]["sources"][0]
+    assert update["kind"] == "agent_toml"
+    assert update["events"][0]["lines"] == ["- schedule morning: created"]
+    assert all(s["kind"] != "agent_toml" for s in by_id[second]["sources"])
+
+
+async def test_secrets_never_show(api: Api) -> None:
+    agent = await api.rig.agent()
+    await api.turn(agent, _chat(f"my key is {SECRET}"))
+    resp = await api.client.get(_path(agent))
+    text = await resp.text()
+    assert SECRET not in text
+    assert "[redacted]" in text
+
+
+async def test_the_routes_refuse_other_agents_and_the_flag_off(api: Api) -> None:
+    agent = await api.rig.agent()
+    turn_id = await api.turn(agent)
+    pipeline = await api.rig.h.agent(name="Pipeline")
+    other = await api.rig.agent(name="Other")
+    data = await api.get(_path(pipeline), 409)
+    assert data["error"]["code"] == "not_code_agent"
+    await api.get(f"/api/agents/{'0' * 32}/conversation", 404)
+    data = await api.get(_path(other, f"/turns/{turn_id}"), 404)
+    assert data["error"]["code"] == "turn_not_found"
+    api.flag["on"] = False
+    for path in (
+        _path(agent),
+        _path(agent, f"/turns/{turn_id}"),
+        _path(agent, f"/turns/{turn_id}/parts/0"),
+    ):
+        data = await api.get(path, 409)
+        assert data["error"]["code"] == "code_agents_off"
+
+
+async def test_an_agent_with_no_history_folder_shows_its_rows(api: Api) -> None:
+    agent = await api.rig.agent()
+    await api.turn(agent, run=False)
+    data = await api.get(_path(agent))
+    assert data["turns"][0]["history"] == "missing"
+    assert not (api.rig.tree(agent) / ".hagent/history").exists()
+
+
+async def test_a_failed_turn_never_shows_the_turn_before_it(api: Api) -> None:
+    """A model request that fails can leave a snapshot with the prompt of the
+    turn and no response. The turn shows its own prompt, never the prompt or
+    the reply of the turn before it."""
+    from hagent_app.providers.errors import BudgetExceededError  # noqa: PLC0415
+
+    rig = api.rig
+    agent = await rig.agent()
+    rig.script.reply = lambda _m, _i: _text("FIRST_REPLY")
+    await api.turn(agent, _chat("FIRST_PROMPT"))
+
+    def broke(_m: list[ModelMessage], _i: AgentInfo) -> ModelResponse:
+        msg = "the daily budget of the agent is used up"
+        raise BudgetExceededError(msg, "agent")
+
+    rig.script.reply = broke
+    failed = await api.turn(agent, _chat("FAILED_PROMPT"))
+    turn = await api.get(_path(agent, f"/turns/{failed}"))
+    text = str(turn["parts"])
+    assert "FIRST_PROMPT" not in text
+    assert "FIRST_REPLY" not in text
+    assert turn["parts"] == []
+    assert turn["history"] == "empty"
+    assert turn["status"] == "failed"
+
+
+def test_a_provider_compaction_of_the_turn_shows_as_a_marker() -> None:
+    """The provider compaction writes its part in a response with no model
+    run ID, before the steps that it keeps."""
+    start = datetime(2026, 11, 29, 10, 0, tzinfo=UTC)
+    old = ModelResponse(
+        parts=[CompactionPart("old", provider_name="test")],
+        timestamp=start - timedelta(hours=1),
+    )
+    new = ModelResponse(
+        parts=[CompactionPart("the work so far", provider_name="test")],
+        timestamp=start + timedelta(seconds=5),
+    )
+    later = start + timedelta(seconds=6)
+    messages: list[ModelMessage] = [
+        old,
+        new,
+        ModelResponse(parts=[TextPart("kept step")], run_id="r2", timestamp=later),
+    ]
+    kept, lost = turn_messages(messages, start)
+    parts = build_parts(kept)
+    assert [p["kind"] for p in parts] == ["compaction", "text"]
+    assert parts[0]["source"] == "provider"
+    assert parts[0]["text"] == "the work so far"
+    assert lost is True
+
+
+# ------------------------------------------------------------ review fixes
+
+
+async def _stored_turn(  # noqa: PLR0913 - test helper
+    api: Api,
+    agent: Agent,
+    messages: list[ModelMessage],
+    *,
+    wake: Wake | None = None,
+    reply: str | None = None,
+    end: bool = True,
+) -> int:
+    """A turn row with a run and one snapshot that the test writes."""
+    rig = api.rig
+    turn_id = await api.turn(agent, wake, run=False)
+    store = history_store(brain.ensure(rig.tree(agent)))
+    rid = f"code-{agent.id}-{turn_id}"
+    await store.register_run(
+        RunRecord(
+            run_id=rid,
+            conversation_id=conversation_id(agent.id),
+            started_at=datetime.now(UTC) - timedelta(seconds=5),
+        )
+    )
+    await store.save_snapshot(
+        ContinuableSnapshot(run_id=rid, step_index=1, messages=messages)
+    )
+    if end:
+        await rig.h.db.run(
+            lambda c: wake_store.end_turn(
+                c, turn_id, datetime.now(UTC).isoformat(), "ok",
+                reloaded=False, reply=reply,
+            )
+        )  # fmt: skip
+    return turn_id
+
+
+def _no_part_of_secret(text: str) -> None:
+    assert SECRET not in text
+    # Any start of the secret of 6 characters or more is a leak.
+    for n in range(6, len(SECRET) + 1):
+        assert SECRET[:n] not in text, SECRET[:n]
+
+
+async def test_a_secret_across_a_cut_never_shows_its_start(api: Api) -> None:
+    """Each text is redacted before the cut, so a cut never keeps the start
+    of a secret (review S1)."""
+    from hagent_app.code.transcript import (  # noqa: PLC0415
+        MAX_REPLY_CHARS,
+        MAX_WAKE_CHARS,
+    )
+
+    agent = await api.rig.agent()
+    result = "r" * (MAX_PART_CHARS - 10) + SECRET + "r" * 100
+    final = "f" * (MAX_REPLY_CHARS - 10) + SECRET
+    wake = Wake()
+    wake.add_failure(
+        Failure(
+            kind="error",
+            fingerprint="exception:E:src/a.py:f",
+            at="2026-11-29T06:00:00+00:00",
+            invocation_id="a" * 32,
+            case="c" * (MAX_WAKE_CHARS - 10) + SECRET,
+        )
+    )
+    turn_id = await _stored_turn(
+        api,
+        agent,
+        [
+            ModelRequest(parts=[UserPromptPart("go")], run_id="m1"),
+            ModelResponse(
+                parts=[ToolCallPart("read", {"p": 1}, tool_call_id="c1")], run_id="m1"
+            ),
+            ModelRequest(
+                parts=[ToolReturnPart("read", result, tool_call_id="c1")], run_id="m1"
+            ),
+            ModelResponse(parts=[TextPart(final)], run_id="m1"),
+        ],
+        wake=wake,
+        reply=final,
+    )
+    for path in (_path(agent), _path(agent, f"/turns/{turn_id}")):
+        resp = await api.client.get(path)
+        text = await resp.text()
+        _no_part_of_secret(text)
+    data = await api.get(_path(agent, f"/turns/{turn_id}"))
+    call = next(p for p in data["parts"] if p["kind"] == "tool_call")
+    assert call["result_cut"] is True
+    assert data["reply_cut"] is False
+    full = await api.client.get(_path(agent, f"/turns/{turn_id}/parts/{call['index']}"))
+    text = await full.text()
+    _no_part_of_secret(text)
+    assert "[redacted]" in text
+
+
+async def test_a_poll_parses_only_the_running_turn(
+    api: Api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The parts of an ended turn come from the cache. The parse runs in a
+    worker thread, not on the event loop (review S2)."""
+    import threading  # noqa: PLC0415
+
+    from pydantic_ai_harness.step_persistence import FileStepStore  # noqa: PLC0415
+
+    calls: list[tuple[str, int]] = []
+    real = FileStepStore.latest_snapshot
+
+    async def counted(self: FileStepStore, **kwargs: Any) -> Any:
+        calls.append((kwargs["run_id"], threading.get_ident()))
+        return await real(self, **kwargs)
+
+    monkeypatch.setattr(FileStepStore, "latest_snapshot", counted)
+    agent = await api.rig.agent()
+    step: list[ModelMessage] = [
+        ModelRequest(parts=[UserPromptPart("ENDED")], run_id="m1"),
+        ModelResponse(parts=[TextPart("done")], run_id="m1"),
+    ]
+    ended = await _stored_turn(api, agent, step)
+    # A failed turn: its snapshot holds only older messages, so it has no
+    # step.
+    old = datetime.now(UTC) - timedelta(hours=1)
+    failed = await _stored_turn(
+        api,
+        agent,
+        [ModelRequest(parts=[UserPromptPart("OLD")], run_id="m0", timestamp=old)],
+    )
+    running = await _stored_turn(
+        api,
+        agent,
+        [
+            ModelRequest(parts=[UserPromptPart("RUNNING")], run_id="m2"),
+            ModelResponse(parts=[TextPart("working")], run_id="m2"),
+        ],
+        end=False,
+    )
+    first = await api.get(_path(agent))
+    assert [t["history"] for t in first["turns"]] == ["ok", "empty", "ok"]
+    assert first["turns"][1]["id"] == failed
+    assert len(calls) == 3
+    assert all(ident != threading.get_ident() for _, ident in calls)
+    calls.clear()
+    again = await api.get(_path(agent))
+    assert again["turns"] == first["turns"]
+    assert [rid.rsplit("-", 1)[1] for rid, _ in calls] == [str(running)]
+    # One turn: an ended turn is in the cache too.
+    calls.clear()
+    await api.get(_path(agent, f"/turns/{ended}"))
+    assert calls == []
+    # A new snapshot of an ended turn changes its mark: the reader reads it.
+    store = history_store(brain.ensure(api.rig.tree(agent)))
+    await store.save_snapshot(
+        ContinuableSnapshot(
+            run_id=f"code-{agent.id}-{ended}",
+            step_index=2,
+            messages=[*step, ModelResponse(parts=[TextPart("NEW")], run_id="m1")],
+        )
+    )
+    data = await api.get(_path(agent, f"/turns/{ended}"))
+    assert data["parts"][-1]["text"] == "NEW"
+
+
+def test_the_cache_keeps_its_limits() -> None:
+    from hagent_app.code.transcript import PartCache, _Read  # noqa: PLC0415
+
+    cache = PartCache(turns=2, chars=10)
+
+    def key(n: int) -> Any:
+        return ("a", f"r{n}", (n, 0, 0), ())
+
+    def read(text: str) -> _Read:
+        return _Read("ok", [{"kind": "text", "text": text}])
+
+    cache.put(key(1), read("aaaa"))
+    cache.put(key(2), read("bbbb"))
+    assert cache.get(key(1)) is not None
+    cache.put(key(3), read("cccc"))
+    # Two turns at most: the least recently used turn (2) goes.
+    assert cache.get(key(2)) is None
+    assert len(cache) == 2
+    # Ten characters at most.
+    cache.put(key(4), read("dddddddd"))
+    assert cache.get(key(4)) is not None
+    assert len(cache) == 1
+    # A turn with more text than the cache holds stays out of it.
+    cache.put(key(5), read("e" * 11))
+    assert cache.get(key(5)) is None
+
+
+async def test_a_symlinked_history_folder_is_never_read(api: Api) -> None:
+    agent = await api.rig.agent()
+    await api.turn(agent)
+    history = api.rig.tree(agent) / ".hagent/history"
+    moved = history.with_name("moved")
+    history.rename(moved)
+    history.symlink_to(moved, target_is_directory=True)
+    data = await api.get(_path(agent))
+    assert data["turns"][0]["history"] == "missing"
+
+
+async def test_each_turn_shows_its_cost(api: Api) -> None:
+    """The cost of a turn is the sum of the provider calls of its meter ID
+    (TASK-71). A turn with no provider call has no cost."""
+    agent = await api.rig.agent()
+    turn_id = await api.turn(agent, run=False)
+    data = await api.get(_path(agent))
+    assert data["turns"][0]["cost"] is None
+    ident = f"code-{agent.id}-{turn_id}"
+    now = datetime.now(UTC).isoformat()
+    for usd, tokens in ((0.25, 100), (0.5, 300)):
+
+        def insert(
+            c: sqlite3.Connection, usd: float = usd, tokens: int = tokens
+        ) -> None:
+            c.execute(
+                "INSERT INTO provider_calls (started_at, finished_at, budget_day,"
+                " agent_id, provider, call_type, model, status, input_tokens,"
+                " output_tokens, cost_pusd, cost_source, invocation_id, purpose)"
+                " VALUES (?, ?, ?, ?, 'openai', 'chat', 'm', 'ok', ?, 10, ?,"
+                " 'price_table', ?, 'code_turn')",
+                (now, now, now[:10], agent.id, tokens, int(usd * 10**12), ident),
+            )
+
+        await api.rig.h.db.run(insert)
+    turn = await api.get(_path(agent, f"/turns/{turn_id}"))
+    assert turn["cost"] == {
+        "cost_usd": 0.75,
+        "model_calls": 2,
+        "input_tokens": 400,
+        "output_tokens": 20,
+    }

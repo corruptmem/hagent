@@ -1114,6 +1114,130 @@ clears the block and the fix attempts of one fingerprint. It returns
 blocked gives 404 `not_blocked`. A body without a text `fingerprint` gives
 400 `invalid_body`.
 
+### Conversation of a code agent
+
+TASK-72. These routes show the conversation turns of a code agent as a
+transcript, for the chat screen. They are read-only. A **conversation
+turn** is as in "Code agents". The routes read the `code_turns` row of
+each turn and the history of the turn in the tree (`.hagent/history/`).
+The app keeps no second copy. The routes never prepare, migrate or commit
+the history.
+
+A **part** is one step of a turn, in the order of the model run. The
+history snapshot of a turn holds the whole conversation, so the app keeps
+only the messages of the model run of the turn. A **model run ID** is the
+ID that Pydantic AI writes on each message of one run.
+
+| Route | Result |
+|---|---|
+| `GET api/agents/{id}/conversation?before=<turn ID>&limit=<n>` | One page of turns, oldest first. Without `before`, the page ends at the newest turn. With `before`, it ends at the turn before that one. `limit` is 1 to 30, default 10. |
+| `GET api/agents/{id}/conversation/turns/{turn_id}` | One turn, in the form of `turns` below. |
+| `GET api/agents/{id}/conversation/turns/{turn_id}/parts/{index}` | One part with each text up to 1,000,000 characters: `{"turn_id", "part"}`. |
+
+The page:
+
+```json
+{
+  "agent_id": "<agent ID>",
+  "running": false,
+  "pending_chat": [{"invocation_id": "<32 hex>", "text": "...", "at": "..."}],
+  "next_before": 12,
+  "turns": [
+    {
+      "id": 13,
+      "run_id": "code-<agent ID>-13",
+      "started_at": "...", "ended_at": "...",
+      "reasons": ["chat"], "status": "ok", "reloaded": false,
+      "error": null, "reply": "...", "reply_size": 120, "reply_cut": false,
+      "cost": {"cost_usd": 0.012, "model_calls": 2, "input_tokens": 5100,
+               "output_tokens": 240},
+      "history": "ok", "start_lost": false,
+      "sources": [{"kind": "chat", "text": "...", "at": "...",
+                   "invocation_id": "<32 hex>"}],
+      "parts": [
+        {"kind": "prompt", "index": 0, "name": "user", "text": "...",
+         "text_cut": false, "text_size": 812},
+        {"kind": "tool_call", "index": 1, "tool_call_id": "c1",
+         "tool": "read_file", "category": "tool", "arguments": "{...}",
+         "status": "ok", "result": "...", "result_cut": true,
+         "result_size": 9000},
+        {"kind": "text", "index": 2, "final": true, "text": "..."}
+      ]
+    }
+  ]
+}
+```
+
+- `running` is true while a turn of the agent runs.
+- `pending_chat` lists the chat messages that wait for a turn.
+- `next_before` is the `before` value of the next (older) page, or null
+  on the oldest page.
+- `reply` is the final text of a turn that ended ok, at most 16,000
+  characters. `reply_size` is the length of the full reply (null with no
+  reply). `reply_cut` is true when `reply` holds only its start.
+- `run_id` is the run of the turn in the step store. It is also the
+  invocation ID of the turn (TASK-71), so the trace of the turn is at
+  `GET api/inspect/invocations/{run_id}`.
+- `cost` is the sum of the provider calls of the turn: the cost in US
+  dollars, the count of model calls and the input and output tokens. A
+  running turn shows the calls so far. `cost` is null when the turn made
+  no provider call.
+- `history`: `ok`, `empty` (the run of the turn has no saved step yet),
+  `missing` (the tree holds no run of the turn: the turn ended before its
+  model run, or the tree removed its run, see "Code agents") or
+  `unreadable`. A turn without its history keeps its row fields.
+- `start_lost` is true when a compaction replaced the start of the turn.
+
+A **source** is one wake reason of the turn. `kind` is one of:
+
+| `kind` | Fields |
+|---|---|
+| `chat` | `text` (at most 16,000 characters), `at`, `invocation_id`: a message of the operator. |
+| `error`, `invalid_result` | `fingerprint`, `count`, `first_at`, `last_at`, `source`, `case` (at most 4000 characters), `validation_errors`, `invocation_ids`. |
+| `attention` | `text` (at most 4000 characters), `count`, `last_at`, `invocation_ids`. |
+| `schedule`, `commit_reminder`, `request_decision` | `data`: the reason as in "Show the wake state". |
+| `agent_toml` | `events`: the agent.toml update entries of the prompt, each `{"id", "kind", "at", "lines", "error"}`. |
+| `dropped` | `count`: the failures and texts that did not fit. |
+
+A **part** has `kind` and `index`, and the fields of its kind:
+
+| `kind` | Fields |
+|---|---|
+| `prompt` | `text`: the prompt of the turn as the model got it. |
+| `thinking` | `text`, `hidden` (true when the provider sent no text). |
+| `text` | `text`, `final` (true for the texts after the last tool call). |
+| `tool_call` | `tool_call_id`, `tool`, `category` (`tool`, `sub_agent`, `workflow` or `code`), `arguments` (JSON text), `status`, `result` (null before the result). |
+| `background_result` | `tool_call_id`, `tool`, `failed`, `text`: the result of a call that ran in the background. |
+| `compaction` | `source` (`summary` or `provider`), `text`: the summary. |
+| `note` | `name`, `text`: a message of a capability, for example a reminder. |
+| `other` | `name`: a part of another type. |
+
+`status` of a tool call is `ok`, `failed`, `denied`, `interrupted`,
+`retried`, `background` (the call runs in the background; a
+`background_result` part follows), `running` (the call started and did not
+end) or `no_result`. A page cuts each text at 2000 characters, the final
+text at 16,000. Each cut field `<field>` has `<field>_cut` and
+`<field>_size`.
+
+A running turn shows the steps that the step store saved. The store saves
+after each step, so a poll of `GET .../turns/{turn_id}` every few seconds
+shows the turn as it runs. The `code_wakes` change events (`turn_started`,
+`turn_ended`) mark the start and the end of a turn: a client refetches the
+page on these events, and does not poll the page while a turn runs.
+
+The app replaces each API key and the link secret with `[redacted]`. It
+does this in each text before it cuts the text, so a cut text never holds
+the start of a secret.
+
+The app parses the history in a worker thread. It keeps the parts of an
+ended turn in a cache (at most 64 turns and 8,000,000 characters). The
+key is the run of the turn and the sequence, change time and size of its
+newest snapshot file. The app reads no history folder that is a symlink.
+
+Errors: 400 `invalid_query`; 404 `agent_not_found`, `turn_not_found` (also
+for a turn of another agent) or `part_not_found`; 409 `code_agents_off`
+(the routes then read nothing) or `not_code_agent`; 503 `not_ready`.
+
 ### Repository of a code agent
 
 TASK-66.13.1. These routes show the repository of a code agent to the
@@ -1777,7 +1901,9 @@ can have other conversation IDs. The timeline shows them as chat messages
 too.
 
 A chat message to a **code agent** (TASK-68, with `code_agents` on) does
-not run an agent turn. It goes to the conversation of the code agent as a
+not run an agent turn. The chat screen of a code agent shows its
+conversation turns instead of the timeline (see "Conversation of a code
+agent"). It goes to the conversation of the code agent as a
 `chat` wake reason (see "Wake reasons of a code agent"). The invocation
 stays `running` until a conversation turn that holds the message ends. The
 final text of that turn is the `reply`, with the path `conversation`

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Code agents: the chat screen shows the conversation turns only, as a
+  coding agent transcript. Each turn starts with what woke it: a message
+  of the operator, a failed code invocation (with a link to it), an
+  attention request, a schedule, a request decision or an agent.toml
+  update. Then it shows each step of the model run, closed by default:
+  the prompt, thinking, tool calls with their arguments and results,
+  background tasks, compaction markers and the reply as Markdown. A
+  running turn shows its steps as the step store saves them. Pipeline
+  agents keep their chat.
+- New read-only routes: `GET api/agents/{id}/conversation`,
+  `GET api/agents/{id}/conversation/turns/{turn_id}` and
+  `GET api/agents/{id}/conversation/turns/{turn_id}/parts/{index}`.
 - Code agents: each conversation turn is an invocation in the Invocations
   screen, with the ID `code-<agent ID>-<turn ID>`, the source `wake:` and
   its wake reasons (for example `wake:chat+schedule`), and the path

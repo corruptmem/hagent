@@ -3237,3 +3237,55 @@ td.token-cell .formula {
 .code-message {
   white-space: pre-wrap;
 }
+
+/* The chat of a code agent as a transcript (TASK-72). */
+.transcript-turns,
+.transcript-parts,
+.transcript-invocations {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.transcript-turns {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hg-space-4);
+  padding-bottom: var(--hg-space-3);
+}
+
+.transcript-parts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hg-space-1);
+}
+
+.transcript-agent {
+  width: min(100%, 720px);
+}
+
+.transcript-wake-label {
+  margin-bottom: var(--hg-space-1);
+}
+
+.transcript-invocations {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hg-space-2);
+  font-size: var(--hg-font-size-s);
+}
+
+.transcript-step > summary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.transcript-text {
+  font-size: var(--hg-font-size-s);
+}
+
+.transcript-compaction {
+  padding-top: var(--hg-space-1);
+  border-top: 1px dashed var(--hg-color-border-control);
+}

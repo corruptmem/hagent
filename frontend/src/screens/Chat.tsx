@@ -8,6 +8,7 @@ import { Intro } from "../components/helpText";
 import { CodeBlock, StatusChip, statusTone } from "../components/ui";
 import { NOTES } from "../help";
 import { Thread } from "./chat/Thread";
+import { Transcript } from "./chat/Transcript";
 import { InvocationLink } from "./inspect/common";
 
 /**
@@ -15,21 +16,21 @@ import { InvocationLink } from "./inspect/common";
  * The screen shows the timeline of the agent as a conversation (task-44):
  * chat messages as bubbles, and the invocations of the other sources as
  * one-line rows. Each message runs a real agent turn. The screen also
- * starts a review and a compaction.
+ * starts a review and a compaction. A code agent shows its conversation
+ * turns instead (`Transcript`, TASK-72).
  */
 export function Chat({ agentId }: { agentId: string }) {
   const agent = useQuery(agentQuery(agentId));
   const off = agent.data ? !agent.data.enabled : false;
+  const code = agent.data?.definition.kind === "code";
   return (
     <div className="chat">
       <div className="chat-head">
-        <Intro id="chat" />
+        <Intro id={code ? "codeChat" : "chat"} />
         {/* A code agent has no review and no own compaction (TASK-66.13.2,
             design-code-first 18): its [wake] schedule and the harness
             replace them. */}
-        {agent.data?.definition.kind === "code" ? null : (
-          <ChatActions agentId={agentId} disabled={off} />
-        )}
+        {code ? null : <ChatActions agentId={agentId} disabled={off} />}
       </div>
       {off ? (
         <p className="warning-box" role="status">
@@ -37,7 +38,14 @@ export function Chat({ agentId }: { agentId: string }) {
           its history.
         </p>
       ) : null}
-      <Thread key={agentId} agentId={agentId} disabled={off} />
+      {/* A code agent shows its conversation turns only, as a coding
+          agent transcript (TASK-72). Wait for the agent: the kind picks
+          the view, and a pipeline agent keeps its timeline. */}
+      {!agent.data ? null : code ? (
+        <Transcript key={agentId} agentId={agentId} disabled={off} />
+      ) : (
+        <Thread key={agentId} agentId={agentId} disabled={off} />
+      )}
     </div>
   );
 }

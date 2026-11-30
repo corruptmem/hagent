@@ -1118,6 +1118,9 @@ export const INTROS = {
   chat: {
     all: "Talk to the agent. Each agent has one chat. Each message runs a real agent turn with the tools, scopes, approvals and budget of the agent, one message at a time. The chat shows the whole history of the agent, with the newest entry at the bottom. Your messages and the agent replies show as bubbles. The turns of automations, schedules, events, reviews, rules, AI Tasks and Assist show as one-line rows. Open a row to see its result and its trace link. A line marks the start of each history epoch. Scroll up to load older entries.",
   },
+  codeChat: {
+    all: "Talk to the code agent. The chat shows the conversation turns of the agent, with the newest turn at the bottom. Each turn starts with what woke it: your message, a failed invocation of the agent code, an attention request, a schedule, a request decision or an agent.toml update. Then the turn shows each step of the model: thinking, tool calls with their arguments and results, background tasks, compaction markers and the reply. Select a step to open it. The invocations of the agent code do not show here: the Invocations tab shows them. While a turn runs, the chat shows each new step after a few seconds.",
+  },
   skills: {
     all: "A skill is a named, versioned document of instructions for one kind of task, in the Agent Skills format (SKILL.md). Shared skills belong to you. Agents can load them and cannot change them. An agent can write its own skills: the agent and its sub-agents can load them, and you can promote one to the shared library. Import a skill from an HTTPS address or a Git repository, or write one here. A skill never gives an agent a tool or a scope.",
   },
@@ -1524,6 +1527,21 @@ export const NOTES = {
     "A fork is a separate turn of the agent off its main thread. It starts from the main history, and it does not block later invocations. Its turns do not go into the main history: the main history gets only a short marker with the fork ID and the outcome. The agent can find the fork with memory.search and memory.read_turn.",
   chatMoreTools:
     "This turn made more tool calls. Show them all. Each tool call opens to show its arguments and its result.",
+  transcriptPrompt:
+    "The full prompt of the turn as the model got it: the agent.toml update entries, the state of the agent and the wake reasons.",
+  transcriptFull:
+    "The chat shows only the start of this text. Select to load the full text.",
+  transcriptMissing:
+    "The tree keeps the history of the newest 50 turns, and git keeps the older ones. The tree has no history of this turn, so the chat shows only its wake reasons, its status and its reply.",
+  transcriptUnreadable:
+    "The app cannot read the history of this turn now. The chat shows only its wake reasons, its status and its reply.",
+  transcriptEmpty: "The turn started. The history has no step of it yet.",
+  transcriptStartLost:
+    "A compaction replaced the start of this turn. The summary holds the earlier steps.",
+  transcriptOlder: "Load the older turns of the conversation.",
+  transcriptReplyCut: "The chat shows only the start of this reply",
+  transcriptWaiting:
+    "The message waits for a turn. A turn starts when no other turn runs and the budget of the agent allows it.",
   chatActions:
     "A review runs the wake-up note of the agent now. A compaction starts a new history epoch: the summary model replaces the history with a summary, and keeps the latest conversation messages in full. Both count against the budget of the agent.",
   resetKeep:

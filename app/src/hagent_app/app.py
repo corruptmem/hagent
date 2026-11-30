@@ -326,6 +326,8 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # The chat screen: real chat turns through the router, a review and a
     # manual compaction on request (task-23).
     chat = ChatComponent(router, turns, secrets=inspect_secrets)
+    # The conversation transcript of code agents redacts the same values.
+    code.secrets = inspect_secrets
     chat.code_state = code.chat_state
     http.add_routes(chat.routes())
     catalog = CatalogComponent()
