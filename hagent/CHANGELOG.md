@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.6
 
 - Code agents: fix a turn that failed at the provider compaction with
   "`InstructionDeltaPart` and `InstructionBaselinePart` must be projected

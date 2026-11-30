@@ -1,11 +1,11 @@
 ---
 id: TASK-70
 title: Code turns fail with unprojected instruction state on Pydantic AI 2.77
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-11-29 23:32'
-updated_date: '2026-11-29 23:52'
+updated_date: '2026-11-30 00:05'
 labels:
   - code-first
   - bug
@@ -22,9 +22,9 @@ Live on 0.5.4 (2026-11-29 23:00 UTC), the first scheduled turn of the code agent
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A test reproduces the error: a code turn with every capability on that continues from a persisted history holding instruction state, through the real model wrappers, and fails without the fix
-- [ ] #2 The fix projects instruction state in the right place (prefer the built-in prepare_messages path), and the test passes on every capability path that calls a model
-- [ ] #3 Pipeline turns keep working, and a test proves it
+- [x] #1 A test reproduces the error: a code turn with every capability on that continues from a persisted history holding instruction state, through the real model wrappers, and fails without the fix
+- [x] #2 The fix projects instruction state in the right place (prefer the built-in prepare_messages path), and the test passes on every capability path that calls a model
+- [x] #3 Pipeline turns keep working, and a test proves it
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -47,4 +47,12 @@ Not verified: the live agent's provider and history. The brief excluded HA acces
 
 Review follow-up (commit 8dd81d0): the turn test now checks that the compaction request carries the turn instructions (the goal text). A new test runs the advisor path on a continued turn. The advisor does not forward the history (forward_history is off), so its model gets only the prompt through its own Agent. Coverage of the other model paths: test_code_compaction (judge and SummarizingCompaction across 3 persisted turns) and test_code_capabilities (code mode, sub-agents, workflow), each on a FunctionModel, which refuses unprojected instruction state in request and stream. Code reading only covers smart search and file understanding: both use their own Agent.
 Scope of the live failure: any code turn on a model that compacts on demand (OpenAI Responses, the default) fails when its context passes the CompactAtTarget target. The turn does not have to continue a history: without the fix, the turn test fails in turn 1, at the refine round.
+
+Verified: mise run check on impl2 after the merge (3754 passed, 1 timing failure under parallel load that passes alone and is now bounded at 5 s; integration 57 + 10; frontend 415), plus an independent hc review (approve).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Root cause: provider-native compaction (pydantic_ai compact_with_model) calls model.compact_messages with the canonical history, which holds InstructionDeltaPart/InstructionBaselinePart, and the OpenAI and Anthropic adapters refuse unprojected parts. MeteredModel.compact_messages now projects a copy with prepare_messages before the provider call; the stored history stays canonical. Remove the shim when Pydantic AI projects there itself. Verified: mise run check on impl2 after the merge (3754 passed, 1 timing failure under parallel load that passes alone and is now bounded at 5 s; integration 57 + 10; frontend 415), plus an independent hc review (approve).
+<!-- SECTION:FINAL_SUMMARY:END -->
