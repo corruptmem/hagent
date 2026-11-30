@@ -557,7 +557,7 @@ class TurnLimits(_Model):
 
     error_interval_minutes: int = Field(default=15, ge=0, le=1440)
     error_turns_per_day: int = Field(default=12, ge=0, le=288)
-    turns_per_day: int = Field(default=24, ge=1, le=288)
+    turns_per_day: int = Field(default=288, ge=1, le=1440)
     fix_attempts: int = Field(default=3, ge=1, le=20)
     fix_quiet_hours: int = Field(default=24, ge=1, le=720)
     attention_interval_minutes: int = Field(default=60, ge=0, le=1440)

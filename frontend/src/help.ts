@@ -319,7 +319,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "turns.turns_per_day": {
     label: "Turns per day",
-    help: "Code agents only. The most conversation turns of all reasons in 24 hours, 1 to 288. A chat turn counts, but this limit does not hold it back. The default is 24.",
+    help: "Code agents only. The most conversation turns of all reasons in 24 hours, 1 to 1440. A chat turn counts, but this limit does not hold it back. The budget limits the cost. This limit only stops a runaway wake loop. The default is 288.",
   },
   "turns.fix_attempts": {
     label: "Fix attempts",

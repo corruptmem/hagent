@@ -197,7 +197,7 @@ every default value.
 | `worker.model_calls` | integer | `10` | 0 to 200. Code agents only. The most `llm.ask` and `llm.decide` calls of one invocation. A call past it fails with `model_call_limit`. `guardrails.max_model_calls` also applies. |
 | `turns.error_interval_minutes` | integer | `15` | 0 to 1440. Code agents only. The minimum time between two error turns. An error turn is a conversation turn that handles `error` or `invalid_result` wake reasons (see "Wake reasons of a code agent"). |
 | `turns.error_turns_per_day` | integer | `12` | 0 to 288. Code agents only. The most error turns in the last 24 hours. |
-| `turns.turns_per_day` | integer | `24` | 1 to 288. Code agents only. The most conversation turns of all reasons in the last 24 hours. A `chat` turn counts, but this limit does not hold it back. |
+| `turns.turns_per_day` | integer | `288` | 1 to 1440. Code agents only. The most conversation turns of all reasons in the last 24 hours. A `chat` turn counts, but this limit does not hold it back. |
 | `turns.fix_attempts` | integer | `3` | 1 to 20. Code agents only. The most failed fix attempts for one fingerprint. After the last one, the app starts no more error turns for the fingerprint. |
 | `turns.fix_quiet_hours` | integer | `24` | 1 to 720. Code agents only. A fix attempt with no failure of its fingerprint for this time after the new worker took over ends as a success. The count of failed attempts goes back to 0. A fingerprint with no open attempt and no failure for this time also starts again at 0. |
 | `turns.attention_interval_minutes` | integer | `60` | 0 to 1440. Code agents only. The minimum time between two attention turns. |
