@@ -1032,6 +1032,8 @@ export interface TraceToolCall {
   seq: number;
   created_at: string;
   tool: string;
+  /** Conversation turns only: the ID of the call in the run. */
+  tool_call_id?: string | null;
   arguments: unknown;
   ok: boolean;
   error_code: string | null;
@@ -1067,6 +1069,16 @@ export interface TraceTurn {
   usage: Tokens & { requests: number; tool_calls: number };
   tool_calls: TraceToolCall[];
   compactions: TraceCompaction[];
+  /** Conversation turns of code agents only: the run in the tree of the
+   * agent that holds the full tool calls (TASK-71). */
+  history?: TraceHistory | null;
+}
+
+/** The place of the run of a conversation turn in the agent tree. */
+export interface TraceHistory {
+  run_id: string;
+  path: string;
+  commit: string | null;
 }
 
 /** The token types that the price table prices. */

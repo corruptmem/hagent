@@ -183,11 +183,11 @@ def answered_chat(
     """The ID and the reply of the newest turn of an agent that ended ok
     and held the chat message ``invocation_id``, or ``None``."""
     row = conn.execute(
-        "SELECT id, reply FROM code_turns WHERE agent_id = ? AND status = 'ok' "
-        "AND EXISTS (SELECT 1 FROM json_each(wake, '$.chat') "
-        "WHERE json_extract(value, '$.invocation_id') = ?) "
-        "ORDER BY id DESC LIMIT 1",
-        (agent_id, invocation_id),
+        "SELECT t.id, t.reply FROM code_turn_chats l "
+        "JOIN code_turns t ON t.id = l.turn_id "
+        "WHERE l.chat_invocation_id = ? AND t.agent_id = ? AND t.status = 'ok' "
+        "ORDER BY t.id DESC LIMIT 1",
+        (invocation_id, agent_id),
     ).fetchone()
     return None if row is None else (int(row[0]), row[1])
 

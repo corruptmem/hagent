@@ -20,10 +20,18 @@ The wake service writes the row in the same transaction as the row of
 ``code_turns`` (``code/wake_store.py``). The conversation runner adds the
 tool calls of the turn (``code_turn_tool_calls``, ``add_tool_calls``).
 
-A chat invocation links to the turns that held its message: the rows of
-``code_turns`` whose wake lists its invocation ID (``chat_turns``). The
-row of the chat invocation keeps its own cost (0), so that the sums of the
-invocation summary count each provider call once.
+``code_turn_tool_calls`` is the trace index of the tool calls, not a copy
+of the history. Each row holds the order, the tool, the outcome, the
+times and a preview of the arguments and of the result
+(``PREVIEW_CHARS``). The full call is in the tree of the agent: the run of
+the turn in ``.hagent/history/`` (the run ID is the invocation ID), at the
+commit in ``code_turns.history_commit``. The ``tool_call_id`` of a row
+finds the call in that run.
+
+A chat invocation links to the turns that held its message through
+``code_turn_chats`` (``chat_turns``). The wake service writes the links
+with the turn row. The row of the chat invocation keeps its own cost (0),
+so that the sums of the invocation summary count each provider call once.
 """
 
 from __future__ import annotations
@@ -52,11 +60,11 @@ CONVERSATION_PATH = "conversation"
 # recovery, link, chat, export) hold the same text as a literal: an import
 # of this package from there makes an import cycle.
 NOT_TURN_ROW = "source NOT LIKE 'wake:%'"
-# The most characters of one tool result that ``code_turn_tool_calls``
-# keeps. ``result_chars`` holds the full length.
-RESULT_CHARS = 20_000
-# The most characters of the arguments of one tool call.
-ARGUMENT_CHARS = 20_000
+# The most characters of the preview of one tool result, and of the
+# arguments of one tool call, in ``code_turn_tool_calls``. The chat view
+# uses the same size (``chat.queries.TOOL_RESULT_CHARS``). ``result_chars``
+# holds the full length of the result. The tree holds the full call.
+PREVIEW_CHARS = 2_000
 # The most tool calls of one turn that ``code_turn_tool_calls`` keeps.
 MAX_TOOL_CALLS = 2_000
 
@@ -101,12 +109,13 @@ def insert(  # noqa: PLR0913 - one argument for each column
     version of the agent. Skip it for an agent that the database does not
     hold (the foreign key)."""
     source = turn_source(reasons)
+    chat_ids = _chat_ids(chat)
     request = {
         "agent_id": agent_id,
         "source": source,
         "turn_id": turn_id,
         "reasons": list(reasons),
-        "chat": _chat_ids(chat),
+        "chat": chat_ids,
     }
     conn.execute(
         "INSERT OR IGNORE INTO invocations (id, agent_id, queue_key, source,"
@@ -126,6 +135,11 @@ def insert(  # noqa: PLR0913 - one argument for each column
             CONVERSATION_PATH,
             agent_id,
         ),
+    )
+    conn.executemany(
+        "INSERT OR IGNORE INTO code_turn_chats (chat_invocation_id, turn_id)"
+        " VALUES (?, ?)",
+        [(i, turn_id) for i in chat_ids],
     )
 
 
@@ -286,10 +300,10 @@ def add_tool_calls(
     rows of the same turn go first: a turn stores its calls once."""
     conn.execute("DELETE FROM code_turn_tool_calls WHERE invocation_id = ?", (ident,))
     for seq, call in enumerate(calls[:MAX_TOOL_CALLS], start=1):
-        result, cut = _cut(call.result, RESULT_CHARS)
+        result, cut = _cut(call.result, PREVIEW_CHARS)
         arguments, args_cut = _cut(
             json_text.dumps(call.arguments, ensure_ascii=False, default=str),
-            ARGUMENT_CHARS,
+            PREVIEW_CHARS,
         )
         if args_cut:
             arguments = json_text.dumps(arguments, ensure_ascii=False)
@@ -311,6 +325,16 @@ def add_tool_calls(
                 int(cut or args_cut),
             ),
         )
+
+
+def set_history_commit(
+    conn: sqlite3.Connection, turn_id: int, commit: str | None
+) -> None:
+    """Store the commit of the brain folder that holds the run of the turn
+    ``turn_id`` (the full tool calls of its trace)."""
+    conn.execute(
+        "UPDATE code_turns SET history_commit = ? WHERE id = ?", (commit, turn_id)
+    )
 
 
 def tool_calls(conn: sqlite3.Connection, ident: str) -> list[sqlite3.Row]:
@@ -344,11 +368,10 @@ def chat_turns(
     if not chat_ids:
         return found
     rows = conn.execute(
-        "SELECT json_extract(c.value, '$.invocation_id') AS chat_id,"
-        " t.id, t.agent_id, t.status FROM code_turns t,"
-        " json_each(t.wake, '$.chat') c"
-        " WHERE json_extract(c.value, '$.invocation_id')"
-        " IN (SELECT value FROM json_each(?)) ORDER BY t.id",
+        "SELECT l.chat_invocation_id, t.id, t.agent_id, t.status"
+        " FROM code_turn_chats l JOIN code_turns t ON t.id = l.turn_id"
+        " WHERE l.chat_invocation_id IN (SELECT value FROM json_each(?))"
+        " ORDER BY t.id",
         (json.dumps(list(chat_ids)),),
     ).fetchall()
     for row in rows:

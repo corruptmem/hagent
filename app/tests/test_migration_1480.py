@@ -1,11 +1,13 @@
 """Migration 1480: the conversation turns of code agents (TASK-71).
 
 The test builds a database at migration 1470 with a code agent, a chat
-invocation and a test invocation (both with the path ``code``), three
+invocation, a test invocation and a dry run of a chat message (all with
+the path ``code``), three
 turns (ok, stopped by the budget, interrupted) and their provider calls.
 Then it applies migration 1480 and checks that the earlier rows stay with
-their rowids, that the chat invocation gets the path ``conversation``, that
-each turn gets an invocation row with the cost of the meter, and that the
+their rowids, that only the chat invocation that is not a dry run gets the
+path ``conversation``, that each turn gets an invocation row with the cost
+of the meter, that the chat links of the turns are filled, and that the
 indexes stay.
 """
 
@@ -50,13 +52,18 @@ def _db_at_1470(tmp_path: Path) -> sqlite3.Connection:
 
 
 def _invocation(
-    conn: sqlite3.Connection, agent_id: str, ident: str, source: str
+    conn: sqlite3.Connection,
+    agent_id: str,
+    ident: str,
+    source: str,
+    *,
+    dry_run: bool = False,
 ) -> None:
     conn.execute(
         "INSERT INTO invocations (id, agent_id, queue_key, source, source_key,"
         " dry_run, request, created_at, status, path)"
-        " VALUES (?, ?, ?, ?, ?, 0, '{}', ?, 'ok', 'code')",
-        (ident, agent_id, agent_id, source, source, NOW),
+        " VALUES (?, ?, ?, ?, ?, ?, '{}', ?, 'ok', 'code')",
+        (ident, agent_id, agent_id, source, source, int(dry_run), NOW),
     )
 
 
@@ -107,6 +114,8 @@ def test_the_turns_get_rows_and_the_chat_gets_the_conversation_path(
     a = agent.id
     _invocation(conn, a, "chat-1", "chat")
     _invocation(conn, a, "test-1", "test")
+    # A dry run of a chat message: the router ran it as a code test.
+    _invocation(conn, a, "chat-test", "chat", dry_run=True)
     _turn(conn, a, 1, "ok", reasons=["chat", "schedule"], chat=["chat-1"], reply="hi")
     _turn(conn, a, 2, "failed", reasons=["error"], error="budget: spent")
     _turn(conn, a, 3, "interrupted", reasons=["attention"])
@@ -124,6 +133,7 @@ def test_the_turns_get_rows_and_the_chat_gets_the_conversation_path(
     paths = dict(conn.execute("SELECT id, path FROM invocations").fetchall())
     assert paths["chat-1"] == "conversation"
     assert paths["test-1"] == "code"
+    assert paths["chat-test"] == "code"
     rows = {
         r["id"]: r
         for r in conn.execute(
@@ -156,6 +166,20 @@ def test_the_turns_get_rows_and_the_chat_gets_the_conversation_path(
         )
     }
     assert names >= INDEXES
+    # The chat links of the earlier turns.
+    links = conn.execute(
+        "SELECT chat_invocation_id, turn_id FROM code_turn_chats"
+    ).fetchall()
+    assert [tuple(r) for r in links] == [("chat-1", 1)]
+    plan = " ".join(
+        str(r[3])
+        for r in conn.execute(
+            "EXPLAIN QUERY PLAN SELECT turn_id FROM code_turn_chats"
+            " WHERE chat_invocation_id = 'chat-1'"
+        )
+    )
+    assert "SCAN" not in plan
+    assert conn.execute("SELECT history_commit FROM code_turns").fetchall()
     with pytest.raises(sqlite3.IntegrityError):
         _invocation(conn, a, "bad", "event")
         conn.execute("UPDATE invocations SET path = 'other' WHERE id = 'bad'")

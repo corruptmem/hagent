@@ -620,6 +620,7 @@ describe("conversation turns of code agents (TASK-71)", () => {
               seq: 1,
               created_at: "2026-11-29T10:00:02+00:00",
               tool: "ha__call_service",
+              tool_call_id: "call-1",
               arguments: { domain: "light", service: "turn_on" },
               ok: false,
               error_code: "out_of_scope",
@@ -631,6 +632,11 @@ describe("conversation turns of code agents (TASK-71)", () => {
             },
           ],
           compactions: [],
+          history: {
+            run_id: TURN_ID,
+            path: `.hagent/history/${TURN_ID}`,
+            commit: "0123456789abcdef0123456789abcdef01234567",
+          },
         },
       ],
     });
@@ -641,6 +647,9 @@ describe("conversation turns of code agents (TASK-71)", () => {
     );
     renderApp(`/inspect/invocations/${TURN_ID}`);
     const calls = await screen.findByRole("table", { name: "Tool calls" });
+    expect(screen.getByLabelText("Full tool calls")).toHaveTextContent(
+      `.hagent/history/${TURN_ID} at commit 0123456789ab`,
+    );
     const [row] = within(calls).getAllByRole("row").slice(1);
     expect(row).toHaveTextContent("ha__call_service");
     expect(row).toHaveTextContent("denied");

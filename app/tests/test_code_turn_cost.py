@@ -33,7 +33,8 @@ from hagent_app.inspection import queries
 from hagent_app.providers import meter
 from hagent_app.router import store as router_store
 from hagent_app.router.component import RouterComponent
-from hagent_app.storage import Database
+from hagent_app.storage import Database, connect, migrate
+from hagent_app.storage.migrate import default_source
 from helpers.code import CODE_DEFINITION
 from helpers.wait import wait_until
 from pydantic_ai.messages import (
@@ -258,6 +259,91 @@ async def test_the_trace_of_a_turn_holds_its_tool_calls(rig: Rig) -> None:
     assert call["audit"]["invocation_id"] == rid
     assert turn["result"] == "done"
     assert rig.h.ha.commands_of("call_service") == []
+    # The trace links to the full call in the tree: the run of the turn in
+    # .hagent/history/ at the brain commit of the turn.
+    history = turn["history"]
+    assert history["run_id"] == rid
+    assert history["path"] == f".hagent/history/{rid}"
+    assert history["commit"] == await rig.repos.git(agent.id).head()
+    assert call["tool_call_id"]
+    tree = rig.repos.paths(agent.id).tree
+    assert (tree / history["path"]).is_dir()
+    # The chat link is a stored row, and the answer lookup reads it.
+    links = await rig.h.db.run(
+        lambda c: c.execute(
+            "SELECT chat_invocation_id, turn_id FROM code_turn_chats"
+        ).fetchall()
+    )
+    assert [tuple(r) for r in links] == [("inv-1", 1)]
+    found = await rig.h.db.run(lambda c: wake_store.answered_chat(c, agent.id, "inv-1"))
+    assert found == (1, "done")
+
+
+def test_the_tool_call_rows_hold_previews(tmp_path: Path) -> None:
+    """A row of ``code_turn_tool_calls`` keeps a preview of the arguments
+    and of the result, the full length of the result and the cut flag."""
+    conn = connect(tmp_path / "db.sqlite")
+    migrate(conn, default_source())
+    size = turn_rows.PREVIEW_CHARS
+    calls = [
+        turn_rows.ToolCallRecord(
+            tool="fs__read",
+            tool_call_id="c1",
+            arguments={"text": "a" * (size * 3)},
+            ok=True,
+            result="r" * (size * 5),
+        ),
+        turn_rows.ToolCallRecord(
+            tool="fs__list", tool_call_id="c2", arguments={}, ok=True, result="x"
+        ),
+    ]
+    turn_rows.add_tool_calls(conn, "code-a-1", calls, DAY)
+    first, second = turn_rows.tool_calls(conn, "code-a-1")
+    assert len(first["result"]) == size
+    assert first["result_chars"] == size * 5
+    assert len(json.loads(first["arguments"])) == size
+    assert first["cut"] == 1
+    assert (second["result"], second["cut"]) == ("x", 0)
+    conn.close()
+
+
+async def test_the_turn_infos_read_by_primary_key(tmp_path: Path) -> None:
+    """The turn infos of a page read ``code_turns`` by its primary key and
+    skip a row whose agent does not match the ID of the turn row."""
+    db = await Database.open(tmp_path / "hagent.db")
+    try:
+        agent = await _code_agent(db)
+        wake = Wake(chat=[{"invocation_id": "inv-9", "text": "hi"}])
+
+        def start(conn: Any) -> int:
+            return wake_store.start_turn(conn, agent.id, DAY, wake)
+
+        turn_id = await db.run(start)
+        ident = run_id(agent.id, turn_id)
+
+        def infos(conn: Any) -> dict[str, Any]:
+            return queries._turn_infos(conn, [ident, f"code-other-{turn_id}"])
+
+        found = await db.run(infos)
+        plan = await db.run(
+            lambda c: " ".join(
+                str(r[3])
+                for r in c.execute(
+                    "EXPLAIN QUERY PLAN SELECT t.id FROM code_turns t"
+                    " WHERE t.id IN (SELECT value FROM json_each('[1]'))"
+                )
+            )
+        )
+    finally:
+        await db.close()
+    assert list(found) == [ident]
+    assert found[ident]["chat_invocation_ids"] == ["inv-9"]
+    assert found[ident]["history"] == {
+        "run_id": ident,
+        "path": f".hagent/history/{ident}",
+        "commit": None,
+    }
+    assert "SCAN t" not in plan
 
 
 def test_the_tool_calls_come_from_the_messages_of_the_run() -> None:

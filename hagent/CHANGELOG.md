@@ -15,7 +15,11 @@
 - Migration 1480 writes an invocation row for each earlier turn, with the
   cost from the provider calls, and gives the earlier chat messages of
   code agents the path `conversation`. The earlier turns have no tool
-  calls in the trace.
+  calls in the trace. A dry run of a chat message keeps the path `code`.
+- The trace of a conversation turn shows a preview of each tool call: at
+  most 2,000 characters of the arguments and of the result. The full call
+  stays in the tree of the agent. The trace gives the run in
+  `.hagent/history/` and the brain commit of the turn (`history`).
 - The Cost view shows the cost of the conversation turns under the path
   `conversation`, not `none`. The totals and the daily budget do not
   change.

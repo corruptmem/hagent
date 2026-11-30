@@ -867,11 +867,12 @@ class ConversationRunner:
 
     async def _commit_brain(
         self, agent_id: str, repos: RepoService, message: str
-    ) -> None:
+    ) -> str | None:
         """Commit the old runs that ``main`` lacks, remove the oldest runs
-        past ``brain.MAX_TREE_RUNS``, and commit the brain folder. A failure
-        is logged: the history stays in the tree, and the next commit tries
-        again.
+        past ``brain.MAX_TREE_RUNS``, and commit the brain folder. Return
+        the commit of ``main`` that holds the brain folder, or ``None``. A
+        failure is logged and returns ``None``: the history stays in the
+        tree, and the next commit tries again.
 
         The prune removes only runs that ``main`` holds, so each run reaches
         git before it leaves the tree. The old runs that ``main`` lacks (for
@@ -907,11 +908,17 @@ class ConversationRunner:
             await asyncio.to_thread(
                 brain.prune_runs, history, brain.MAX_TREE_RUNS, frozenset(keep)
             )
-            await repos.commit_brain(agent_id, message)
+            sha = await repos.commit_brain(agent_id, message)
+            if sha is None and repos.paths(agent_id).git_dir.exists():
+                # ``main`` already holds the brain files.
+                async with repos.lock(agent_id):
+                    sha = await repos.git(agent_id).head()
         except Exception:
             _LOG.exception(
                 "code agent %s: the brain commit failed (%s)", agent_id, message
             )
+            return None
+        return sha
 
     async def __call__(self, agent: Agent, wake: Wake, turn_id: int) -> TurnOutcome:
         """Run the turn ``turn_id`` of ``agent`` for ``wake``."""
@@ -1009,10 +1016,10 @@ class ConversationRunner:
             error = f"{type(err).__name__}: {err}"
         ok = error is None
         reply = cut_utf8(reply, MAX_REPLY_BYTES) if reply else None
-        await self._save_tool_calls(rid, captured)
-        await self._save_brain(
+        commit = await self._save_brain(
             agent.id, repos, wake, turn_id, (reply or "") if ok else None
         )
+        await self._save_tool_calls(rid, turn_id, captured, commit)
         reloaded = False
         if (ok or tools.calls) and await self._needs_reload(
             agent.id, repos, wake, code_before
@@ -1026,15 +1033,25 @@ class ConversationRunner:
             held=held,
         )
 
-    async def _save_tool_calls(self, rid: str, messages: list[ModelMessage]) -> None:
-        """Store the tool calls of the turn ``rid`` for its trace (TASK-71).
-        A failure is logged: the turn goes on."""
+    async def _save_tool_calls(
+        self,
+        rid: str,
+        turn_id: int,
+        messages: list[ModelMessage],
+        commit: str | None,
+    ) -> None:
+        """Store the trace index of the tool calls of the turn ``rid``
+        (TASK-71), and ``commit``: the brain commit that holds the run with
+        the full calls. A failure is logged: the turn goes on."""
         try:
             calls = turn_rows.tool_call_records(messages)
             now = self.parts.now().isoformat()
-            await self.parts.db.run(
-                lambda c: turn_rows.add_tool_calls(c, rid, calls, now)
-            )
+
+            def write(conn: sqlite3.Connection) -> None:
+                turn_rows.add_tool_calls(conn, rid, calls, now)
+                turn_rows.set_history_commit(conn, turn_id, commit)
+
+            await self.parts.db.run(write)
         except Exception:
             _LOG.exception("the tool calls of turn %s were not stored", rid)
 
@@ -1058,12 +1075,13 @@ class ConversationRunner:
         wake: Wake,
         turn_id: int,
         reply: str | None,
-    ) -> None:
+    ) -> str | None:
         """Write the chat transcript of the turn, keep the history in the tree
         small, and commit the brain folder (TASK-66.18). ``reply`` is
         ``None`` for a failed turn: it writes no transcript line, because the
         message runs again. A failure is logged: the history stays in the
-        tree, and the next turn commits it."""
+        tree, and the next turn commits it. Return the commit that holds the
+        brain folder, or ``None``."""
         tree = repos.paths(agent_id).tree
         try:
             if reply is not None and wake.chat:
@@ -1074,7 +1092,7 @@ class ConversationRunner:
                 agent_id,
                 turn_id,
             )
-        await self._commit_brain(agent_id, repos, f"Conversation turn {turn_id}")
+        return await self._commit_brain(agent_id, repos, f"Conversation turn {turn_id}")
 
     def _append_chat(self, tree: Path, wake: Wake, turn_id: int, reply: str) -> None:
         """Append one transcript line for each chat message of ``wake``. A

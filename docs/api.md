@@ -4818,8 +4818,16 @@ that is too long.
   the agent holds the messages (`.hagent/history/`). `usage.requests` is
   the count of provider calls. `tool_calls` lists each tool call of the
   run, from the Pydantic AI messages, also the calls of the harness tools
-  that do not go through the tool executor. `result` holds at most 20,000
-  characters (`cut` is then `true`; `result_chars` is the full length).
+  that do not go through the tool executor. Each entry is a preview:
+  `arguments` and `result` hold at most 2,000 characters each (`cut` is
+  then `true`; `result_chars` is the full length of the result).
+  `tool_call_id` is the ID of the call in the run. `history` locates the
+  full calls in the tree of the agent: `run_id` (the run in the step
+  store, equal to the invocation ID), `path` (the folder of the run,
+  `.hagent/history/<run ID>`) and `commit` (the brain commit of the turn
+  that holds the run, or `null` when the commit failed or the turn is
+  older than TASK-71). The trace of an invocation that is not a
+  conversation turn has no `history`.
   `error_code` is the error code of an executor tool, `retried` for a
   call that the model must send again, `no_result` for a call that got no
   result before the run stopped, or `null`. A failed call takes the first

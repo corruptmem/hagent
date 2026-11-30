@@ -19,6 +19,7 @@ from typing import Any
 
 from hagent_app.code import turn_rows
 from hagent_app.providers.prices import MILLION, from_pusd, uncached_input
+from hagent_app.repos.brain import HISTORY_DIR
 from hagent_app.scheduler.redact import redact
 
 # An invocation row without its large text columns.
@@ -243,29 +244,46 @@ def _answers(conn: sqlite3.Connection, chat_ids: list[str]) -> dict[str, Any]:
     return found
 
 
+def _turn_number(ident: str) -> int | None:
+    """The turn ID in the ID ``code-<agent ID>-<turn ID>`` of a turn row."""
+    _, _, tail = ident.rpartition("-")
+    return int(tail) if tail.isdigit() else None
+
+
 def _turn_infos(conn: sqlite3.Connection, ids: list[str]) -> dict[str, Any]:
-    """For each turn row: the turn ID, the wake reasons and the chat
-    invocations that the turn held."""
-    if not ids:
+    """For each turn row: the turn ID, the wake reasons, the chat
+    invocations that the turn held and the place of its run in the tree.
+    It reads ``code_turns`` by its primary key, then checks the agent."""
+    wanted = set(ids)
+    numbers = sorted({n for n in map(_turn_number, ids) if n is not None})
+    if not numbers:
         return {}
     rows = conn.execute(
         "SELECT t.id, t.agent_id, t.reasons, t.status, t.reloaded,"
+        " t.history_commit,"
         " (SELECT json_group_array(json_extract(c.value, '$.invocation_id'))"
         " FROM json_each(t.wake, '$.chat') c) AS chat"
-        " FROM code_turns t WHERE 'code-' || t.agent_id || '-' || t.id"
-        " IN (SELECT value FROM json_each(?))",
-        (json.dumps(ids),),
+        " FROM code_turns t WHERE t.id IN (SELECT value FROM json_each(?))",
+        (json.dumps(numbers),),
     ).fetchall()
-    return {
-        turn_rows.invocation_id(r["agent_id"], r["id"]): {
+    found: dict[str, Any] = {}
+    for r in rows:
+        ident = turn_rows.invocation_id(r["agent_id"], r["id"])
+        if ident not in wanted:
+            continue
+        found[ident] = {
             "turn_id": r["id"],
             "reasons": json.loads(r["reasons"]),
             "status": r["status"],
             "reloaded": bool(r["reloaded"]),
             "chat_invocation_ids": [i for i in json.loads(r["chat"]) if i],
+            "history": {
+                "run_id": ident,
+                "path": f"{HISTORY_DIR}/{ident}",
+                "commit": r["history_commit"],
+            },
         }
-        for r in rows
-    }
+    return found
 
 
 def _add_conversation(conn: sqlite3.Connection, items: list[dict[str, Any]]) -> None:
@@ -304,6 +322,7 @@ def _code_turn_calls(
                 "seq": c["seq"],
                 "created_at": c["created_at"],
                 "tool": c["tool"],
+                "tool_call_id": c["tool_call_id"],
                 "arguments": redact(_load(c["arguments"])),
                 "ok": bool(c["ok"]),
                 "error_code": c["error_code"],
@@ -329,8 +348,9 @@ def _code_turn(
     audit_rows: list[dict[str, Any]],
 ) -> dict[str, Any]:
     """The trace turn of a turn row (TASK-71): the wake of the turn as its
-    input, its reply as its result, and its tool calls. The tree of the
-    agent holds the messages (``.hagent/history/``), not the database."""
+    input, its reply as its result, and the trace index of its tool calls.
+    The tree of the agent holds the messages and the full tool calls
+    (``history``: the run in ``.hagent/history/`` and the commit)."""
     wake = None
     if info is not None:
         found = conn.execute(
@@ -361,6 +381,7 @@ def _code_turn(
         },
         "tool_calls": tool_calls,
         "compactions": [],
+        "history": info["history"] if info else None,
     }
 
 
@@ -460,6 +481,7 @@ def _turn(
                 "seq": c["seq"],
                 "created_at": c["created_at"],
                 "tool": c["tool"],
+                "tool_call_id": c["tool_call_id"],
                 "arguments": redact(_load(c["arguments"])),
                 "ok": bool(c["ok"]),
                 "error_code": c["error_code"],

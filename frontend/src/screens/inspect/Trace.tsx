@@ -310,6 +310,16 @@ function TurnView({
         {turn.usage.input_tokens} input tokens ({turn.usage.cache_read_tokens}{" "}
         cached) · {turn.usage.output_tokens} output tokens
       </p>
+      {turn.history ? (
+        <p className="muted" aria-label="Full tool calls">
+          The tool calls show previews. The full calls are in{" "}
+          <code>{turn.history.path}</code>
+          {turn.history.commit
+            ? ` at commit ${turn.history.commit.slice(0, 12)}`
+            : ""}
+          .
+        </p>
+      ) : null}
       <Fold compact={compact} summary="Input">
         {() => <Json label="Turn input" value={turn.input} />}
       </Fold>

@@ -12,14 +12,24 @@
 --    '<agent ID>/wake' and its source_key is 'wake'. The router never runs
 --    these rows. This migration writes the rows of the earlier turns from
 --    code_turns and from the meter, with the current definition version of
---    the agent (code_turns does not keep the version of a turn). The wake service writes the rows of new
---    turns.
--- 3. The chat invocations of code agents (source 'chat', path 'code') get
---    the path 'conversation'. The test invocations keep the path 'code'.
--- 4. The table code_turn_tool_calls holds each tool call of a conversation
---    turn, from the Pydantic AI messages of the run. result holds at most
---    a fixed count of characters; result_chars is the full length, and
---    cut = 1 when the row holds less.
+--    the agent (code_turns does not keep the version of a turn). The wake
+--    service writes the rows of new turns.
+-- 3. The chat invocations of code agents (source 'chat', path 'code',
+--    dry_run 0) get the path 'conversation'. The test invocations keep the
+--    path 'code'. A dry run with the source 'chat' is a test invocation.
+-- 4. The table code_turn_tool_calls is the trace index of the tool calls
+--    of a conversation turn, from the Pydantic AI messages of the run. It
+--    holds a preview of the arguments and of the result (a fixed count of
+--    characters, code/turn_rows.py). result_chars is the full length of
+--    the result, and cut = 1 when the row holds less. The full call is in
+--    the tree of the agent: the run of the turn in .hagent/history/ (the
+--    run ID is the invocation ID), at the commit in
+--    code_turns.history_commit.
+-- 5. The table code_turn_chats links each chat invocation to the turns
+--    that held its message (wake.chat of code_turns). SQLite cannot index
+--    the elements of a JSON array, so the link is a table. The wake
+--    service writes it with the turn row; this migration fills it for the
+--    earlier turns.
 
 CREATE TABLE invocations_new (
     id TEXT PRIMARY KEY,
@@ -63,8 +73,8 @@ INSERT INTO invocations_new (rowid, id, agent_id, queue_key, source,
     pipeline_version, handler_chain, parent_invocation_id, coalesced_into)
 SELECT rowid, id, agent_id, queue_key, source, source_key, conversation_id,
     dry_run, request, created_at, started_at, finished_at, status,
-    CASE WHEN path = 'code' AND source = 'chat' THEN 'conversation'
-        ELSE path END,
+    CASE WHEN path = 'code' AND source = 'chat' AND dry_run = 0
+        THEN 'conversation' ELSE path END,
     fallback_reason, error_code, error, result, agent_version, rule_id,
     rule_version, turn_id, cost_pusd, rule_detail, pipeline_version,
     handler_chain, parent_invocation_id, coalesced_into
@@ -155,3 +165,18 @@ CREATE TABLE code_turn_tool_calls (
     cut INTEGER NOT NULL CHECK (cut IN (0, 1)),
     PRIMARY KEY (invocation_id, seq)
 ) STRICT;
+
+ALTER TABLE code_turns ADD COLUMN history_commit TEXT;
+
+CREATE TABLE code_turn_chats (
+    chat_invocation_id TEXT NOT NULL,
+    turn_id INTEGER NOT NULL REFERENCES code_turns (id),
+    PRIMARY KEY (chat_invocation_id, turn_id)
+) STRICT, WITHOUT ROWID;
+
+CREATE INDEX code_turn_chats_turn ON code_turn_chats (turn_id);
+
+INSERT OR IGNORE INTO code_turn_chats (chat_invocation_id, turn_id)
+SELECT json_extract(c.value, '$.invocation_id'), t.id
+FROM code_turns t, json_each(t.wake, '$.chat') c
+WHERE json_type(c.value, '$.invocation_id') = 'text';
