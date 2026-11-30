@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Code agents: the sandbox now has ripgrep (`rg`). The `smart_search` tool needs it and failed without it.
+
 ## 0.5.9
 
 - Code agents: the default of `turns.turns_per_day` is now 288 (was 24), and the maximum is 1440. The hourly schedule plus chat and failed turns used up 24 turns, and the agent then skipped its schedule. The budget limits the cost; this limit only stops a runaway wake loop.

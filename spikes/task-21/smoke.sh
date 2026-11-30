@@ -184,8 +184,12 @@ echo "sandbox root file system ${root_size} MiB (image layer ${layer})"
 wait_log "the code sandbox works"
 # Package versions (review-36 N3): the image build does not pin them.
 docker exec "${app}" sh -c 'dpkg-query -W bubblewrap util-linux keyutils; \
-  chroot /opt/sandbox-root dpkg-query -W python3 python3-numpy python3-pandas python3-scipy' \
+  chroot /opt/sandbox-root dpkg-query -W ripgrep python3 python3-numpy python3-pandas python3-scipy' \
   | sed 's/^/INFO /'
+# SmartSearch and the run_command tool need rg in the sandbox root.
+docker exec "${app}" chroot /opt/sandbox-root rg --version >/dev/null \
+  || fail "rg is missing in the sandbox root"
+echo "PASS rg runs in the sandbox root"
 # Modes of the data folder (review-36 M2): others may pass through /data
 # and read nothing in it.
 docker exec "${app}" sh -c 'stat -c "%a %n" /data /data/hagent.db* /data/link_secret /data/scheduler.sqlite* 2>/dev/null' \
