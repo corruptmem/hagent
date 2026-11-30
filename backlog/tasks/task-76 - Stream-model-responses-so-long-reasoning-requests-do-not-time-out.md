@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-11-30 15:30'
-updated_date: '2026-11-30 15:58'
+updated_date: '2026-11-30 16:25'
 labels:
   - providers
   - code-first
@@ -27,7 +27,7 @@ Every chat request goes through one shared httpx client with a 60 s read timeout
 - [ ] #2 A fake provider that sends its first chunk after more than 60 s but keeps the stream alive completes the turn; a stream that stalls longer than the chunk timeout fails with a clear timeout error
 - [ ] #3 Metered cost, tokens, cache and reasoning fields of a streamed call equal those of the same call unstreamed, and a test proves it
 - [ ] #4 Budget reservations, retries (RetryingModel), fallback and cancellation behave as before, and the existing tests pass
-- [ ] #5 The read and overall timeouts are settings in core.toml, documented in docs/api.md or the settings docs
+- [ ] #5 The read and overall timeouts are app options in the providers section (providers.chat_read_timeout_seconds, providers.chat_request_timeout_seconds), documented in docs/api.md and the app docs
 - [ ] #6 mise run check and the smoke test pass
 <!-- AC:END -->
 
@@ -63,4 +63,16 @@ Caveats:
 - Decisions and embeddings do not stream and keep the 60 s client timeout. They are direct HTTP calls, not Pydantic AI chat models, and AC #1 does not list them.
 - Compaction (/responses/compact) does not stream. Its read timeout is chat_request_timeout_seconds.
 - Tests: test_providers_streaming.py (13 tests, about 9 s) passed 10 times in a row. The fake provider (helpers/fake_providers.py) now answers a request with stream=true by sending SSE made from the JSON body.
+
+Review fix round (commit 23b538b), after review76/findings.md:
+- AC #5: the lead decided that the timeouts stay app options. The AC text now says so.
+- B1: native compaction (/responses/compact) did not get the 900 s read timeout. Pydantic AI 2.77 calls compact with no per-request timeout, so the setting never reached the SDK. HagentResponsesModel.compact_messages now gives the call a copy of the SDK client (with_options, timeout httpx2.Timeout(request limit, connect=10)). A context variable holds the copy, so concurrent requests keep the normal client. MeteredModel.compact_messages runs under the request_timeout deadline. The _compaction_settings helper is removed. Tests read the timeout extension of the compaction request and prove the deadline. The four doc places are corrected.
+- S2: option (b) in effect. The read timeout is the client timeout of the SDK client of each chat model: AsyncOpenAI(timeout=httpx2.Timeout(read, connect=10)). The chat settings have no timeout. Decisions and embeddings keep the shared 60 s client. Deviation from the letter of (b): it is the SDK client timeout, not a separate httpx2 client. A separate httpx2 client cannot keep the transport that tests inject. The effect is the same, and the tests check the read and connect values of the chat requests.
+- S3: a stream that fails with a provider error (a ModelAPIError other than ModelConnectionError or ModelRequestTimeout) before any output part costs nothing. A failed event with usage records that usage (tested with response.failed). A read timeout, a cancel, the request limit or an error after the first chunk, with no usage, keeps the reservation charge. A failure before the first chunk of the provider costs nothing, because Pydantic AI opens the stream only when that chunk arrives. The stall test is parametrised before and after the first chunk, and there are two cancel tests (before and after the first chunk). Each one checks cost_source and cost. The CHANGELOG, design.md, api.md and the chat.py docstring describe the rules.
+- S4: in each test where a timeout must not fire, the timeout is now 5 s or more: keep-alive with read 5 s for 6 s, and read 5 s with request limit 6 s. Timeouts that must fire stay at 1 s.
+- N2: the backoff waits of RetryingModel.request_stream run under the request deadline.
+- N3: Meter.call shields _finish with anyio.CancelScope(shield=True). anyio is now a direct dependency (>=4.16). uv.lock changes by 2 lines only.
+- N8: a read timeout above the request limit is cut to the limit, and the app logs a warning at start (tested).
+- Checks: mise run check passed (3806 passed, 11 skipped, plus the integration and frontend tests). test_providers_streaming.py (20 tests, about 25 s) passed 5 runs in a row. The smoke test still did not run (it uses shared Docker names).
+- Still open: N1, the private Pydantic AI imports. A follow-up task could move to RetryOnModelErrors.
 <!-- SECTION:NOTES:END -->
