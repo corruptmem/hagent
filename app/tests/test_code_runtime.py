@@ -125,6 +125,9 @@ async def test_a_warm_invocation_meets_the_latency_target(rig: Rig) -> None:
         assert outcome.ok
         assert rig.runtime.worker(agent.id) is worker
         assert worker.pid == pid
+    # Loose bound for a loaded host: a mean of 500 ms, 5x the target. A warm
+    # path with a reload or a git operation per call takes seconds per call.
+    assert sum(times) < 15_000, times
     if PERF:
         assert statistics.median(times) < 100, times
 
@@ -1208,6 +1211,9 @@ def handle(inv):
             assert warm.status == "ok"
             assert rig.runtime.worker(agent.id) is worker
             assert worker.pid == pid
+        # Loose bound for a loaded host: a mean of 500 ms, 5x the target (see
+        # the test above for the slow failure).
+        assert sum(times) < 10_000, times
         if PERF:
             assert statistics.median(times) < 100, times
         failed = await router.invoke(
