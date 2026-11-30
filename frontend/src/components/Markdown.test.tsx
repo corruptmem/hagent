@@ -187,9 +187,8 @@ describe("Markdown hardening", () => {
     ],
   ])("renders %s quickly", (_, text) => {
     // An idle host renders each text in under 0.4 s. The bound is loose,
-    // because parallel test runs share the CPU. A scan that is not linear
-    // reads each text once for each token: far more than 5 s. The test time
-    // limit (30 s in vite.config.ts) is above the bound.
+    // because parallel test runs share the CPU, so it catches only a large
+    // slowdown. The test time limit (30 s in vite.config.ts) is above it.
     expect(timed(text)).toBeLessThan(5000);
   });
 
