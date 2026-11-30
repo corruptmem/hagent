@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-30 00:43'
-updated_date: '2026-11-30 05:53'
+updated_date: '2026-11-30 08:57'
 labels:
   - tests
 dependencies: []
@@ -64,4 +64,10 @@ Corrections after review (commit bb55fb8, comments only):
 - test_rule_render_pool.py m1: the count check still has a margin. The other agent must start a worker and render inside the 2 s greedy limit plus grace. A greedy limit of 5 s or more removes the margin but adds about 11 s of test time.
 - Markdown.test.tsx and test_knowledge_folders.py: the comments now say only that the bound catches a large slowdown. Nobody measured a slow-failure size for them.
 - test_code_repack.py failure: the cause is not known. When the fourth parallel copy ran, 4.2 GiB of pytest temp dirs sat on /dev/shm, and the user quota was full right after that run. I did not create a follow-up task.
+
+Review fixes (commit 53ded47):
+- S1. test_sandbox.py test_wall_time_limit_stops_the_run_and_every_process: the bound was 4 s, now 10 s. A run without the kill takes 30 s. The child sleeps 12 s, longer than the bound, so a slow kill cannot let a killed child write late.txt. The test checks late.txt at 13 s after the start of the run. test_sandbox.py test_cpu_time_limit_stops_the_run (bound 5 s for a 1 s CPU limit) meets AC #1 and is not changed.
+- S2. test_code_runtime.py: both warm-latency tests now also assert a loose bound by default, a mean of 500 ms (5x the 100 ms target): 30 calls under 15 s, 20 router calls under 10 s. A reload or a git operation per call takes seconds per call. The 100 ms median still needs HAGENT_PERF=1.
+- S3. test_code_calls.py test_replies_that_the_worker_does_not_read_stop_it: the worker code sets the app-to-worker pipe to one page (fcntl F_SETPIPE_SZ 4096). The frames now come 0.1 s apart, not 0.01 s. The test takes 4.9 s (about 30 frames). This replaces the earlier note about the 10 ms race; no follow-up task is needed.
+- Ran test_sandbox.py, test_code_runtime.py and test_code_calls.py: 231 passed, 8 skipped (root, ext4 and template env).
 <!-- SECTION:NOTES:END -->
