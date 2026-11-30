@@ -430,6 +430,10 @@ export interface AgentSummary {
   private_store: StoreRef | null;
   /** The parent agent of a sub-agent (task-51.5), else null. */
   parent_agent_id?: string | null;
+  /** The kind of the definition (TASK-73). Only the agents list has it. */
+  kind?: AgentKind;
+  /** The mode of the definition (TASK-73). Only the agents list has it. */
+  mode?: AgentMode;
 }
 
 export interface Agent extends AgentSummary {

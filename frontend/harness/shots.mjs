@@ -125,6 +125,9 @@ for (const scheme of schemes) {
       viewport: { width, height: width < 600 ? 844 : 900 },
       colorScheme: scheme,
       deviceScaleFactor: 1,
+      // A 24-hour locale and a fixed zone keep the captures the same.
+      locale: "en-GB",
+      timezoneId: "Europe/London",
     });
     const page = await context.newPage();
     await page.clock.setFixedTime(NOW);
@@ -143,9 +146,15 @@ for (const scheme of schemes) {
       const overflow = await page.evaluate(
         () => document.documentElement.scrollWidth - innerWidth,
       );
+      // A row that scrolls in its own box (the nav, the tabs) does not
+      // widen the page, so measure it on its own.
+      const navOverflow = await page.evaluate(() => {
+        const nav = document.querySelector(".nav-links");
+        return nav ? nav.scrollWidth - nav.clientWidth : 0;
+      });
       const file = `${out}/${name}-${width}-${scheme}.png`;
       await page.screenshot({ path: file, fullPage: true });
-      report.push({ name, width, scheme, overflow });
+      report.push({ name, width, scheme, overflow, navOverflow });
     }
     if (misses.length)
       console.log(`${scheme} ${width}:`, [...new Set(misses)].join("\n"));
@@ -156,7 +165,10 @@ await browser.close();
 fs.writeFileSync(`${out}/report.json`, JSON.stringify(report, null, 1));
 console.log(
   report
-    .filter((r) => r.overflow > 0)
-    .map((r) => `${r.name}-${r.width}: ${r.overflow}px overflow`)
+    .filter((r) => r.overflow > 0 || r.navOverflow > 0)
+    .map(
+      (r) =>
+        `${r.name}-${r.width}: ${r.overflow}px overflow, ${r.navOverflow}px nav overflow`,
+    )
     .join("\n") || "no overflow",
 );

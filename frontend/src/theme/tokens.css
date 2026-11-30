@@ -5,8 +5,7 @@
  * a literal value for the light scheme (`:root`) and for the dark scheme
  * (`:root[data-scheme="dark"]`). `src/theme/haTheme.ts` sets
  * `data-scheme`: inside HA from the HA background, else from
- * `prefers-color-scheme`. The HA variables that `haTheme.ts` copies onto
- * the root element have no effect, because no token reads them.
+ * `prefers-color-scheme`. It copies no HA theme variable.
  *
  * Components use only the `--hg-*` tokens. `contrast.test.ts` checks the
  * WCAG 2.2 AA contrast of the text and control pairs in both schemes.

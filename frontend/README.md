@@ -294,8 +294,8 @@ the HA frontend, but it follows the light or dark mode of HA.
    document. It sets `data-scheme` to `dark` when that colour is dark. A
    MutationObserver follows a change of the HA theme at once.
 2. Outside HA, `prefers-color-scheme` selects the scheme.
-3. `haTheme.ts` also copies the HA theme variables onto the root element.
-   No token reads them, so they do not change the look.
+3. `haTheme.ts` copies no HA theme variable. Only the scheme comes from
+   HA.
 
 The UI loads no font file. `--hg-font-family` names Inter first and then
 the system fonts.

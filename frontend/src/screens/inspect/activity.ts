@@ -3,6 +3,8 @@
  * row text. The screen is `Invocations.tsx`.
  */
 
+import { formatDate } from "../../components/dateTime";
+
 /** Timing of the activity log. Tests can shorten it. */
 export const timing = {
   /** The shortest time between two loads of the summary after events. */
@@ -101,16 +103,9 @@ export function formatDuration(
 /** The time of a row: the clock time today, else the date and time. */
 export function rowTime(iso: string, now: Date): string {
   const at = new Date(iso);
-  const time = at.toLocaleTimeString(undefined, {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
+  const time = formatDate(at, "timeSeconds");
   if (dayText(at) === dayText(now)) return time;
-  const day = at.toLocaleDateString(undefined, {
-    day: "numeric",
-    month: "short",
-  });
+  const day = formatDate(at, "dayMonth");
   return `${day} ${time}`;
 }
 
@@ -118,18 +113,16 @@ export function rowTime(iso: string, now: Date): string {
 export function bucketLabel(start: string, bucket: "hour" | "day"): string {
   const at = new Date(start);
   return bucket === "hour"
-    ? at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
-    : at.toLocaleDateString(undefined, { day: "numeric", month: "short" });
+    ? formatDate(at, "time")
+    : formatDate(at, "dayMonth");
 }
 
 /** The label of a bucket filter, for example "21 Nov 10:00 to 11:00". */
 export function bucketRange(start: string, end: string): string {
   const from = new Date(start);
   const to = new Date(end);
-  const day = (d: Date) =>
-    d.toLocaleDateString(undefined, { day: "numeric", month: "short" });
-  const time = (d: Date) =>
-    d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  const day = (d: Date) => formatDate(d, "dayMonth");
+  const time = (d: Date) => formatDate(d, "time");
   return dayText(from) === dayText(to)
     ? `${day(from)} ${time(from)} to ${time(to)}`
     : `${day(from)} ${time(from)} to ${day(to)} ${time(to)}`;

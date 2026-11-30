@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { Icon } from "./Icon";
 
 export type ToastTone = "success" | "error" | "info";
@@ -25,13 +25,22 @@ export function Toast({
   tone?: ToastTone;
   onClose: () => void;
 }) {
+  // The latest onClose, so that a new callback at each render does not
+  // start the timer again.
+  const close = useRef(onClose);
+  useEffect(() => {
+    close.current = onClose;
+  }, [onClose]);
+
   useEffect(() => {
     if (message === null || tone === "error") return;
-    const timer = window.setTimeout(onClose, TOAST_TIME);
+    const timer = window.setTimeout(() => {
+      close.current();
+    }, TOAST_TIME);
     return () => {
       window.clearTimeout(timer);
     };
-  }, [message, tone, onClose]);
+  }, [message, tone]);
 
   return (
     <div

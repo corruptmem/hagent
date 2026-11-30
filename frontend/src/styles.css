@@ -315,13 +315,28 @@ main {
     padding: 0 var(--hg-space-2);
   }
 
+  /* A tab bar: five items of equal width, the icon above a short label,
+   * so that no item is cut at 390 px. */
   .nav-links a {
-    flex: none;
-    gap: 6px;
-    min-height: 40px;
-    padding: 0 var(--hg-space-2);
+    flex: 1 1 0;
+    flex-direction: column;
+    justify-content: center;
+    gap: 2px;
+    min-width: 0;
+    min-height: 48px;
+    padding: var(--hg-space-1) 0;
     border-bottom: 2px solid transparent;
     border-radius: 0;
+    font-size: var(--hg-font-size-xs);
+    line-height: var(--hg-line-height-condensed);
+    text-align: center;
+  }
+
+  .nav-links a > span {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .nav-links a.active {
@@ -3337,8 +3352,11 @@ table.data th.num {
   }
 
   table.data.cards td.col-actions {
-    flex-basis: 100%;
-    margin-top: var(--hg-space-1);
+    margin-left: auto;
+  }
+
+  table.data.cards td.col-actions::before {
+    content: none;
   }
 }
 
@@ -3765,23 +3783,35 @@ table.data td.actions button.small {
   font-size: var(--hg-font-size-s);
 }
 
-table.data td .actions button.small.danger,
-table.data td.actions button.small.danger {
-  color: var(--hg-color-error-text);
+/* Icon buttons of a row: neutral at rest and on hover. The danger colour
+ * shows only in the confirm step (the dialog). */
+table.data td .row-icons {
+  display: inline-flex;
+  gap: var(--hg-space-1);
 }
 
-table.data td .actions button.small:hover:not(:disabled),
-table.data td.actions button.small:hover:not(:disabled),
-table.data td .actions button.small:focus-visible {
-  border-color: var(--hg-color-border);
-  background: var(--hg-color-surface);
-  color: var(--hg-color-text);
+table.data td .actions button.icon-button {
+  width: var(--hg-control-height-s);
+  padding: 0;
+  justify-content: center;
 }
 
-table.data td .actions button.small.danger:hover:not(:disabled) {
-  border-color: var(--hg-color-error-text);
-  background: var(--hg-color-error-tint);
-  color: var(--hg-color-error-text);
+/* The chips of an agent below its name: kind, mode and state. */
+.agent-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hg-space-1);
+  margin-top: var(--hg-space-1);
+}
+
+td.col-enabled {
+  width: 1%;
+}
+
+td.col-actions {
+  width: 1%;
+  white-space: nowrap;
+  text-align: right;
 }
 
 a.agent-name {

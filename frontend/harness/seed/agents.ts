@@ -208,7 +208,11 @@ const seeds: AgentSeed[] = [
   },
 ];
 
-export const AGENT_SUMMARIES: AgentSummary[] = seeds.map((s) => s.summary);
+export const AGENT_SUMMARIES: AgentSummary[] = seeds.map((s) => ({
+  ...s.summary,
+  kind: s.definition.kind,
+  mode: s.definition.mode,
+}));
 
 export const AGENTS: Record<string, Agent> = Object.fromEntries(
   seeds.map((s) => [

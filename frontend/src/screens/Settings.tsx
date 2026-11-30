@@ -52,6 +52,7 @@ import {
   SectionIndex,
   TableWrap,
 } from "../components/ui";
+import { formatDate } from "../components/dateTime";
 
 /** The help module entry of a settings field. */
 function text(path: string) {
@@ -1800,7 +1801,7 @@ function SettingsHistory({ data }: { data: SettingsResponse }) {
                 );
                 return (
                   <tr key={entry.id}>
-                    <td>{new Date(entry.changed_at).toLocaleString()}</td>
+                    <td>{formatDate(entry.changed_at)}</td>
                     <td>{ACTION_TEXT[entry.action]}</td>
                     <td>
                       {entry.names.map((n) => (

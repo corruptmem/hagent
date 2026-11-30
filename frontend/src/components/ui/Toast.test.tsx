@@ -19,6 +19,22 @@ describe("Toast", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it("does not start the timer again when the callback changes", () => {
+    vi.useFakeTimers();
+    const first = vi.fn();
+    const second = vi.fn();
+    const { rerender } = render(<Toast message="Saved" onClose={first} />);
+    act(() => {
+      vi.advanceTimersByTime(TOAST_TIME - 1000);
+    });
+    rerender(<Toast message="Saved" onClose={second} />);
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(first).not.toHaveBeenCalled();
+    expect(second).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps an error until the operator closes it", async () => {
     const onClose = vi.fn();
     render(<Toast message="Not saved" tone="error" onClose={onClose} />);

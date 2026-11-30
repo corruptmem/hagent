@@ -1,6 +1,8 @@
 // Path helpers of the shared file explorer (task-45, task-49). A path is
 // relative and uses "/" between parts. "" is the top folder.
 
+import { formatDate } from "../dateTime";
+
 /** The folder that holds a path. The parent of a top entry is "". */
 export function parentOf(path: string): string {
   const cut = path.lastIndexOf("/");
@@ -24,18 +26,9 @@ export function isInside(path: string, folder: string): boolean {
   return path === folder || path.startsWith(`${folder}/`);
 }
 
-const LONG_DATE: Intl.DateTimeFormatOptions = {
-  weekday: "short",
-  day: "numeric",
-  month: "short",
-  year: "numeric",
-  hour: "2-digit",
-  minute: "2-digit",
-};
-
 /** A time as readable local text, for example "Sun, 22 Nov 2026, 14:03". */
 export function readableTime(value: string): string {
-  return new Date(value).toLocaleString(undefined, LONG_DATE);
+  return formatDate(value, "readable");
 }
 
 /** The local day of a time, for example "2026-11-22". */
@@ -53,12 +46,7 @@ export function dayLabel(value: string, now: Date = new Date()): string {
   const yesterday = new Date(now);
   yesterday.setDate(now.getDate() - 1);
   if (key === dayKey(yesterday.toISOString())) return "Yesterday";
-  return new Date(value).toLocaleDateString(undefined, {
-    weekday: "long",
-    day: "numeric",
-    month: "long",
-    year: "numeric",
-  });
+  return formatDate(value, "longDate");
 }
 
 export type PreviewKind = "markdown" | "json" | "csv" | "text";
