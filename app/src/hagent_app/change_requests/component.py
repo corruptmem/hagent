@@ -20,7 +20,10 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from hagent_app.change_requests.api import RequestsApi
-from hagent_app.change_requests.service import ChangeRequestService
+from hagent_app.change_requests.service import (
+    ChangeRequestService,
+    RequestDecisions,
+)
 
 if TYPE_CHECKING:
     from aiohttp import web
@@ -60,6 +63,7 @@ class RequestsComponent:
         self._code = code
         self._envs = envs
         self._service: ChangeRequestService | None = None
+        self._decisions: RequestDecisions | None = None
         self._scan: asyncio.Task[Any] | None = None
 
     @property
@@ -67,43 +71,65 @@ class RequestsComponent:
         """The running service, or ``None`` before start."""
         return self._service
 
+    @property
+    def decisions(self) -> RequestDecisions | None:
+        """The running decisions, or ``None`` before start."""
+        return self._decisions
+
     def routes(self) -> list[web.RouteDef]:
         """The management routes."""
-        return RequestsApi(lambda: self._service, self._code_agents).routes()
-
-    async def _notify(self, tag: str, title: str, message: str) -> None:
-        approvals = self._approvals
-        service = approvals.service_or_none() if approvals is not None else None
-        if service is not None:
-            await service.notice(tag, title, message)
+        return RequestsApi(
+            lambda: self._service, lambda: self._decisions, self._code_agents
+        ).routes()
 
     async def start(self, ctx: AppContext) -> None:
-        """Build the service and bind the intake to the agent commits."""
+        """Build the services and bind the intake to the agent commits."""
         repos = self._repos.service
         if repos is None:
             _LOG.warning("no repository service: change requests do not run")
             return
-        code = self._code
+        approvals = self._approvals
+
+        # A closure over the approvals component only: the agent tools
+        # reach the intake through the commit hook, so the intake must not
+        # lead to this component, which holds the agents component.
+        async def notify(tag: str, title: str, message: str) -> None:
+            service = approvals.service_or_none() if approvals is not None else None
+            if service is not None:
+                await service.notice(tag, title, message)
+
         self._service = ChangeRequestService(
             ctx.db,
             repos,
-            self._agents.service(),
             enabled=self._code_agents,
-            waker=lambda: None if code is None else code.waker,
-            notify=self._notify,
+            check=self._agents.definition_check,
+            notify=notify,
             events=self._events,
         )
+        code = self._code
+        self._decisions = RequestDecisions(
+            self._service,
+            self._agents.service(),
+            waker=lambda: None if code is None else code.waker,
+            envs=self._envs.service if self._envs is not None else None,
+        )
         repos.after_commit = self._service.intake
-        if self._envs is not None:
-            self._service.envs = self._envs.service
         self._scan = asyncio.create_task(self._first_scan())
 
-    async def _first_scan(self) -> None:
+    async def scan(self) -> int:
+        """Reject the package requests that an app stop left ``applying``,
+        then run the intake on ``main`` of each code agent. Return the count
+        of new entries."""
         service = self._service
-        if service is None:
-            return
+        decisions = self._decisions
+        if service is None or decisions is None or not service.enabled():
+            return 0
+        await decisions.interrupted()
+        return await service.scan()
+
+    async def _first_scan(self) -> None:
         try:
-            await service.scan()
+            await self.scan()
         except Exception:
             _LOG.exception("the first scan of change requests failed")
 
@@ -121,6 +147,7 @@ class RequestsComponent:
         repos = self._repos.service
         if repos is not None and self._service is not None:
             repos.after_commit = None
-        if self._service is not None:
-            await self._service.close()
+        if self._decisions is not None:
+            await self._decisions.close()
         self._service = None
+        self._decisions = None

@@ -30,7 +30,11 @@ from hagent_app.agents.models import Agent
 from hagent_app.app import App, AppContext
 from hagent_app.change_requests.component import RequestsComponent
 from hagent_app.change_requests.parse import PackageItem
-from hagent_app.change_requests.service import INTERRUPTED, ChangeRequestService
+from hagent_app.change_requests.service import (
+    INTERRUPTED,
+    ChangeRequestService,
+    RequestDecisions,
+)
 from hagent_app.config import Config
 from hagent_app.envs import EnvsComponent
 from hagent_app.envs.builder import CURRENT, BuildError, BuildResult, EnvBuilder
@@ -225,6 +229,12 @@ class Rig:
         return service
 
     @property
+    def decisions(self) -> RequestDecisions:
+        decisions = self.requests.decisions
+        assert decisions is not None
+        return decisions
+
+    @property
     def repo(self) -> RepoService:
         service = self.repos.service
         assert service is not None
@@ -293,7 +303,9 @@ async def rig(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Rig]:
     waker = FakeWaker()
     service = requests.service
     assert service is not None
-    service.waker = lambda: waker  # type: ignore[assignment,return-value]
+    decisions = requests.decisions
+    assert decisions is not None
+    decisions.waker = lambda: waker  # type: ignore[assignment,return-value]
     try:
         async with aiohttp.ClientSession() as session:
             yield Rig(
@@ -338,11 +350,12 @@ async def test_an_approved_package_request_locks_builds_and_renders(
     )
     assert status == 202, data
     assert data["status"] == "applying"
-    await rig.service.idle()
+    await rig.decisions.idle()
     assert rig.builder.steps == ["lock", "build"]
     [during] = seen
     assert during["status"] == "applying"
-    assert {"name": "pygments", "version": "2.18.0"} in during["detail"]["lock_diff"][
+    # The template lock has no rich: the new lock adds it.
+    assert {"name": "rich", "version": "13.9.0"} in during["detail"]["lock_diff"][
         "added"
     ]
     _status, data = await rig.call("GET", _url(agent, f"/{request_id}"))
@@ -392,7 +405,7 @@ async def test_a_failed_step_rejects_the_request_and_keeps_the_old_files(
     rig.builder.steps.clear()
     status, _data = await rig.call("POST", _url(agent, f"/{request_id}/approve"), {})
     assert status == 202
-    await rig.service.idle()
+    await rig.decisions.idle()
     _status, data = await rig.call("GET", _url(agent, f"/{request_id}"))
     assert data["status"] == "rejected"
     if step == "lock":
@@ -418,7 +431,7 @@ async def test_an_app_stop_during_the_change_rejects_the_request(rig: Rig) -> No
             (request_id,),
         )
     )
-    await rig.service.scan()
+    await rig.requests.scan()
     _status, data = await rig.call("GET", _url(agent, f"/{request_id}"))
     assert data["status"] == "rejected"
     assert data["error"] == INTERRUPTED

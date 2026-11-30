@@ -3,13 +3,13 @@
 - ``GET api/agents/{agent_id}/requests``: the requests of a code agent,
   newest first. The query ``status`` filters by status, ``limit`` (1 to 200,
   default 50) limits the count.
-- ``GET api/agents/{agent_id}/requests/{request_id}``: one request with the
+- ``GET api/agents/{agent_id}/requests/{rid}``: one request with the
   preview of its change against the current definition.
-- ``PUT api/agents/{agent_id}/requests/{request_id}``: replace the text of a
+- ``PUT api/agents/{agent_id}/requests/{rid}``: replace the text of a
   pending request (``{"text": ...}``).
-- ``POST api/agents/{agent_id}/requests/{request_id}/approve``: approve and
+- ``POST api/agents/{agent_id}/requests/{rid}/approve``: approve and
   apply a pending request (``{"base_version": ..., "note": ...}``).
-- ``POST api/agents/{agent_id}/requests/{request_id}/reject``: reject a
+- ``POST api/agents/{agent_id}/requests/{rid}/reject``: reject a
   pending request (``{"note": ...}``).
 
 With the setting ``code_agents`` off, each route refuses with
@@ -33,10 +33,13 @@ from hagent_app.change_requests.service import (
 from hagent_app.http.errors import ApiError, read_json
 
 if TYPE_CHECKING:
-    from hagent_app.change_requests.service import ChangeRequestService
+    from hagent_app.change_requests.service import (
+        ChangeRequestService,
+        RequestDecisions,
+    )
 
 _ID = "{agent_id:[a-f0-9]{32}}"
-_REQUEST = "{request_id:[a-f0-9]{32}}"
+_REQUEST = "{rid:[a-f0-9]{32}}"
 LIST = f"/api/agents/{_ID}/requests"
 ONE = f"/api/agents/{_ID}/requests/{_REQUEST}"
 APPROVE = f"{ONE}/approve"
@@ -65,9 +68,11 @@ class RequestsApi:
     def __init__(
         self,
         service: Callable[[], ChangeRequestService | None],
+        decisions: Callable[[], RequestDecisions | None],
         code_agents: Callable[[], bool],
     ) -> None:
         self._service = service
+        self._decisions = decisions
         self._code_agents = code_agents
 
     def routes(self) -> list[web.RouteDef]:
@@ -98,6 +103,12 @@ class RequestsApi:
             raise ApiError(409, "not_code_agent", "the agent is not a code agent")
         return service, agent_id
 
+    def _running_decisions(self) -> RequestDecisions:
+        decisions = self._decisions()
+        if decisions is None:
+            raise ApiError(503, "not_ready", "the app is starting")
+        return decisions
+
     @staticmethod
     async def _call(func: Callable[[], Any]) -> Any:
         try:
@@ -125,7 +136,7 @@ class RequestsApi:
     async def get(self, request: web.Request) -> web.Response:
         """One request with its preview."""
         service, agent_id = await self._agent(request)
-        request_id = request.match_info["request_id"]
+        request_id = request.match_info["rid"]
         data = await self._call(lambda: service.get(agent_id, request_id))
         return web.json_response(data)
 
@@ -136,21 +147,24 @@ class RequestsApi:
         text = body.get("text")
         if not isinstance(text, str) or not text.strip():
             raise ApiError(400, "invalid_body", "text must be a text")
-        request_id = request.match_info["request_id"]
+        request_id = request.match_info["rid"]
         data = await self._call(lambda: service.edit(agent_id, request_id, text))
         return web.json_response(data)
 
     async def approve(self, request: web.Request) -> web.Response:
         """Approve and apply a pending request."""
-        service, agent_id = await self._agent(request)
+        _service, agent_id = await self._agent(request)
         body = _body(await read_json(request))
         base = body.get("base_version")
         if base is not None and (isinstance(base, bool) or not isinstance(base, int)):
             raise ApiError(400, "invalid_body", "base_version must be an integer")
         note = _note(body)
-        request_id = request.match_info["request_id"]
+        request_id = request.match_info["rid"]
+        decisions = self._running_decisions()
         data = await self._call(
-            lambda: service.approve(agent_id, request_id, base_version=base, note=note)
+            lambda: decisions.approve(
+                agent_id, request_id, base_version=base, note=note
+            )
         )
         # A package request goes on in the background (status applying).
         return web.json_response(
@@ -159,9 +173,12 @@ class RequestsApi:
 
     async def reject(self, request: web.Request) -> web.Response:
         """Reject a pending request."""
-        service, agent_id = await self._agent(request)
+        _service, agent_id = await self._agent(request)
         body = _body(await read_json(request))
         note = _note(body)
-        request_id = request.match_info["request_id"]
-        data = await self._call(lambda: service.reject(agent_id, request_id, note=note))
+        request_id = request.match_info["rid"]
+        decisions = self._running_decisions()
+        data = await self._call(
+            lambda: decisions.reject(agent_id, request_id, note=note)
+        )
         return web.json_response(data)

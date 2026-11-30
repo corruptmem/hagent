@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-30 22:06'
-updated_date: '2026-11-30 22:06'
+updated_date: '2026-11-30 22:31'
 labels:
   - code-first
 dependencies: []
@@ -46,3 +46,28 @@ The app reads `requests/core.toml` and `requests/OPERATOR.md` from each agent co
 7. UI: tab Requests for code agents: list, detail with field diff (core) or text diff (OPERATOR.md), edit, approve, reject. Help texts in help.ts.
 8. Tests: flag off inert; no change before approval; core approval makes a version and an operator commit of core.toml; OPERATOR.md text diff and re-render; edit; hostile symlink and hard link; symlink blob in main; decision file, removal and wake. mise run check.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Built (commit a6ad7c3, fixes in the TASK-66.9.2 commit):
+
+- Package hagent_app/change_requests/: parse.py (pure parsers), service.py (intake, preview, edit, approve, reject, decision commit, start scan), api.py (routes), component.py (RequestsComponent after the code component). Migration 1490: code_requests.
+- Hook: RepoService.after_commit, called by agent_git.commit after the agent commit and outside the repository lock. The git.commit tool result has a requests list (pending, invalid with problems, withdrawn).
+- Read source: the new commit, with ls-tree (mode 100644 or 100755 only) and cat-file (size checked first, at most 256 KiB). Never the live tree. The decision step reads the tree only to remove the request file, with repos/tree.read_file (5.4 rules) and a blob-ID compare.
+- Notice: ApprovalService.notice sends a message with no action buttons (ApprovalMessage.buttons False). A failed notice only logs.
+- Approval of core and OPERATOR.md: AgentService.update with base_version, then RepoService.sync at once, so the operator commit of core.toml or OPERATOR.md comes before the decision commit. Agent errors (name conflict, invalid definition) map to 409 or 422.
+- Routes: GET/PUT api/agents/{id}/requests/{rid}, GET .../requests, POST .../approve, POST .../reject. Topic code_requests. docs/api.md "Change requests of a code agent"; design-code-first 7.3 as built.
+- UI: Requests tab (code agents only, CODE_ONLY_TABS), list, field diff of a core request, unified text diff of OPERATOR.md, text edit, note, approve, reject. Help in help.ts (INTROS.requests, REQUEST_TEXT).
+- The agent preamble describes the three request files.
+
+Decisions for the review:
+- Invalid requests: status invalid with the problems; the git.commit result names them, so the agent learns at once. No notice, no decision file, no wake.
+- Change detection: same blob as the last request of the kind adds nothing, unless the decision commit of that request removed the file (then it is a new request). A changed file supersedes the pending one; a removed file withdraws it.
+- {} in a core patch removes the key, so the validation fills the default.
+- A copy of the rendered OPERATOR.md header in the request is stripped, so the instructions do not grow at each approval.
+- decided_by is not stored: the management API has no trusted user for these routes yet.
+- A failed decision commit keeps decision_commit NULL; the next intake of the agent retries it.
+
+Tests: app/tests/test_code_requests.py (parsers, flag off, pipeline agent, core approval with version and operator commit, edit, version conflict, reject, OPERATOR.md, invalid/superseded/withdrawn, packages stored and rejected, start scan, hostile symlink and hard link with a symlink blob in main), app/tests/test_migration_1490.py, frontend Requests.test.tsx and the tab list of CodeAgentScreen.test.tsx.
+<!-- SECTION:NOTES:END -->

@@ -43,7 +43,10 @@ from hagent_app.change_requests.parse import (
     parse_operator,
     parse_packages,
 )
-from hagent_app.change_requests.service import ChangeRequestService
+from hagent_app.change_requests.service import (
+    ChangeRequestService,
+    RequestDecisions,
+)
 from hagent_app.config import Config
 from hagent_app.http import ChangeEvent, HttpServer
 from hagent_app.repos import ReposComponent, RepoService, agent_git
@@ -91,6 +94,12 @@ class Rig:
         service = self.requests.service
         assert service is not None
         return service
+
+    @property
+    def decisions(self) -> RequestDecisions:
+        decisions = self.requests.decisions
+        assert decisions is not None
+        return decisions
 
     @property
     def repo(self) -> RepoService:
@@ -168,7 +177,9 @@ async def rig(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Rig]:
 
     service = requests.service
     assert service is not None
-    service.waker = lambda: waker  # type: ignore[assignment,return-value]
+    decisions = requests.decisions
+    assert decisions is not None
+    decisions.waker = lambda: waker  # type: ignore[assignment,return-value]
     service.notify = notify
     try:
         async with aiohttp.ClientSession() as session:
@@ -289,7 +300,7 @@ async def test_flag_off_reads_no_request_and_the_routes_refuse(rig: Rig) -> None
     assert await _rows(rig) == []
     assert rig.notices == []
     assert rig.waker.decisions == []
-    assert await rig.service.scan() == 0
+    assert await rig.requests.scan() == 0
     status, data = await rig.call("GET", rig.url(agent))
     assert status == 409
     assert data["error"]["code"] == "code_agents_off"
@@ -546,8 +557,8 @@ async def test_the_start_scan_takes_a_request_of_main(rig: Rig) -> None:
     rig.write(agent, "requests/core.toml", CORE_REQUEST)
     assert (await rig.commit(agent)).requests == ()
     rig.repo.after_commit = hook
-    assert await rig.service.scan() == 1
-    assert await rig.service.scan() == 0
+    assert await rig.requests.scan() == 1
+    assert await rig.requests.scan() == 0
     _status, data = await rig.call("GET", rig.url(agent))
     assert [r["status"] for r in data["requests"]] == ["pending"]
 

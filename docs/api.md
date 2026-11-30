@@ -1213,9 +1213,9 @@ is 1 to 200 (default 50). An unknown status or limit gives 400
 
 #### Read a request
 
-`GET api/agents/{id}/requests/{request_id}` returns the request object with
-`preview`: the change that an approval makes now, against the current
-definition.
+`{rid}` is the request ID. `GET api/agents/{id}/requests/{rid}` returns
+the request object with `preview`: the change that an approval makes now,
+against the current definition.
 
 | Field | Meaning |
 |---|---|
@@ -1231,7 +1231,7 @@ another agent, or an unknown request, gives 404 `request_not_found`.
 
 #### Edit a request
 
-`PUT api/agents/{id}/requests/{request_id}` with `{"text": "<file text>"}`
+`PUT api/agents/{id}/requests/{rid}` with `{"text": "<file text>"}`
 replaces the text of a pending request. The text gets the validation of the
 intake. It returns the request with its preview. An invalid text gives 422
 `request_invalid` with the problems in `details`. A request that is not
@@ -1240,7 +1240,7 @@ pending gives 409 `not_pending`. A text above 256 KiB gives 400
 
 #### Approve a request
 
-`POST api/agents/{id}/requests/{request_id}/approve` with
+`POST api/agents/{id}/requests/{rid}/approve` with
 `{"base_version": <n>, "note": "<text>"}` applies a pending request and
 returns the decided request (200). A package request returns 202 with the
 status `applying`: the change goes on in the background. Both fields are
@@ -1250,7 +1250,7 @@ version gives 409 `version_conflict`. The checks of the edit apply too.
 
 #### Reject a request
 
-`POST api/agents/{id}/requests/{request_id}/reject` with
+`POST api/agents/{id}/requests/{rid}/reject` with
 `{"note": "<text>"}` rejects a pending request and returns it. `note` is
 optional.
 

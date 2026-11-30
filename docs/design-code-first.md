@@ -667,6 +667,14 @@ a code agent.
   `main`, and removes the request file from both when it still holds the
   decided content. A failed decision commit is logged, and the next intake
   tries it again.
+- **No writer on the agent path.** The `git.commit` tool reaches the
+  intake through the commit hook. So `ChangeRequestService` (the intake,
+  the reads and the edits) holds only an `AgentReader` and the outside
+  definition check (`DefinitionChecker`). `RequestDecisions` (approve and
+  reject) holds the agents service, the wake service and the environment
+  service. Only the management routes reach it. The test
+  `test_tools_no_writer.py` proves that no agent tool reaches a definition
+  writer.
 - With the setting `code_agents` off, the intake reads nothing, and the
   routes refuse with `code_agents_off`.
 
