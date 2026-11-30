@@ -1,0 +1,490 @@
+import type {
+  ChatEntry,
+  ChatMessage,
+  ChatTimelinePage,
+} from "../../src/api/types";
+import type {
+  Conversation,
+  TranscriptPart,
+  TranscriptSource,
+  TranscriptTurn,
+} from "../../src/api/transcript";
+import { AGENTS, ASSIST, ENERGY, HEATING } from "./agents";
+import { APPROVAL_PENDING } from "./inspect";
+import { DAY, HOUR, MINUTE, NOW, hexId, iso, pick, rng, round } from "./util";
+
+const random = rng(4);
+
+const QUESTIONS = [
+  "How much energy did we use yesterday?",
+  "Is any window open upstairs?",
+  "Compare this week with last week, please.",
+  "Why was the peak so high on Tuesday evening?",
+  "Turn the hall light on.",
+  "What is the forecast for the solar panels tomorrow?",
+  "Unlock the back door, I am in the garden.",
+  "Write the monthly summary to the knowledge store.",
+];
+
+const REPLY_TABLE = `Here is the use of the last **7 days**:
+
+| Day | Use (kWh) | Peak (kW) | Note |
+|---|---:|---:|---|
+| Mon | 13.8 | 2.9 | Washing machine at 19:10 |
+| Tue | 17.2 | 4.1 | Oven and heater at the same time |
+| Wed | 12.1 | 2.2 | |
+| Thu | 12.9 | 2.6 | |
+| Fri | 15.4 | 3.3 | Dryer |
+| Sat | 18.0 | 3.8 | Guests |
+| Sun | 14.2 | 3.1 | |
+
+The mean is **14.8 kWh** a day, 6 % below the month before.`;
+
+const REPLIES = [
+  "Yesterday the house used **14.2 kWh**. That is 9 % below the 7-day mean.",
+  "No. All upstairs windows are closed: landing, bedroom and study.",
+  REPLY_TABLE,
+  "The peak on Tuesday was **4.1 kW** at 18:40. The oven and the hall heater ran at the same time for 25 minutes.\n\n- Oven: 2.4 kW\n- Heater: 1.5 kW\n- Base load: 0.2 kW",
+  "Done. The hall light is on at 80 %.",
+  "The forecast gives about **6.8 kWh** of solar yield tomorrow, with sun from 10:00 to 14:00.",
+  "I asked for an approval to unlock the back door.",
+  "I wrote `reports/2026-11.md` with the month summary (412 words).",
+];
+
+const TOOLS: [string, unknown, string][] = [
+  [
+    "ha.get_states",
+    { entity_ids: ["sensor.meter_energy_today", "sensor.meter_power"] },
+    '{"sensor.meter_energy_today": "14.2", "sensor.meter_power": "0.41"}',
+  ],
+  [
+    "ha.history",
+    { entity_id: "sensor.meter_power", hours: 168 },
+    "168 rows (first 2026-11-23T12:00, last 2026-11-30T11:00)",
+  ],
+  [
+    "knowledge.search",
+    { query: "tariff peak hours" },
+    "2 passages: notes/tariff.md#peak, notes/tariff.md#night",
+  ],
+  [
+    "sandbox.run_python",
+    {
+      code: "import pandas as pd\ndf = pd.read_csv('meter.csv')\nprint(df.resample('D').sum())",
+    },
+    "Mon 13.8\nTue 17.2\nWed 12.1\n...",
+  ],
+  [
+    "ha.call_service",
+    {
+      domain: "light",
+      service: "turn_on",
+      target: { entity_id: "light.hall" },
+      data: { brightness_pct: 80 },
+    },
+    '{"ok": true}',
+  ],
+  [
+    "workspace.write_file",
+    { path: "reports/2026-11.md" },
+    '{"path": "reports/2026-11.md", "size": 2410}',
+  ],
+];
+
+function message(agent: string, n: number, at: number): ChatMessage {
+  const kind = random();
+  const source =
+    kind < 0.68
+      ? "chat"
+      : kind < 0.8
+        ? "schedule"
+        : kind < 0.9
+          ? "event"
+          : kind < 0.95
+            ? "review"
+            : "assist";
+  const q = n % QUESTIONS.length;
+  const toolCount =
+    source === "chat" ? Math.floor(random() * 5) : random() < 0.5 ? 1 : 0;
+  const tools = Array.from({ length: toolCount }, (_, i) => {
+    const [tool, args, result] = pick(random, TOOLS);
+    const failed = random() < 0.08;
+    return {
+      seq: i + 1,
+      tool,
+      arguments: args,
+      ok: !failed,
+      error_code: failed ? "scope" : null,
+      result: failed ? "Denied: the entity is outside the scope." : result,
+      result_cut: false,
+    };
+  });
+  const status = random() < 0.05 ? "failed" : "ok";
+  const id = hexId(0xc0a0 + (agent === ENERGY ? 1 : 2), n);
+  return {
+    type: "turn",
+    invocation_id: id,
+    source,
+    text:
+      source === "chat"
+        ? (QUESTIONS[q] ?? "")
+        : source === "schedule"
+          ? "Daily report"
+          : source === "event"
+            ? "sensor.meter_power changed to 3.2 kW"
+            : source === "review"
+              ? null
+              : "turn on the porch light",
+    created_at: iso(at),
+    finished_at: iso(at + 4000 + random() * 20000),
+    status,
+    invocation_status: status === "ok" ? "ok" : "error",
+    path: source === "event" && random() < 0.5 ? "rule" : "agent_turn",
+    fallback_reason: null,
+    error:
+      status === "failed"
+        ? {
+            code: "provider_error",
+            message: "The provider returned 502 after 3 tries.",
+          }
+        : null,
+    reply: status === "ok" ? (REPLIES[q] ?? "Done.") : null,
+    turn_id: `turn-${String(n)}`,
+    stop_reason: null,
+    tool_calls: tools,
+    approvals: [],
+    cost_usd: round(0.0008 + random() * 0.03),
+    review: source === "review" ? "wake_up" : null,
+  };
+}
+
+function timeline(agent: string, count: number): ChatEntry[] {
+  const out: ChatEntry[] = [];
+  let at = NOW - 3 * MINUTE;
+  for (let n = 0; n < count; n += 1) {
+    out.push(message(agent, count - n, at));
+    if (n === 40) {
+      out.push({
+        type: "epoch",
+        epoch: 3,
+        created_at: iso(at - 1000),
+        anchor:
+          out[out.length - 1]?.type === "turn"
+            ? (out[out.length - 1] as ChatMessage).invocation_id
+            : "",
+        reasons: ["token_limit"],
+        summary:
+          "The user asked for daily energy summaries and a weekly comparison. The agent stores reports in reports/.",
+        model: "vendor/model-mini",
+        summary_error: null,
+        trace_invocation_id: null,
+      });
+    }
+    at -= (n % 7 === 0 ? 9 * HOUR : 25 * MINUTE) + random() * 40 * MINUTE;
+  }
+  return out;
+}
+
+const TIMELINES: Record<string, ChatEntry[]> = {
+  [ENERGY]: timeline(ENERGY, 160),
+  [ASSIST]: (() => {
+    const t = timeline(ASSIST, 60);
+    // The newest turn waits for an approval in the chat.
+    t.unshift({
+      ...message(ASSIST, 999, NOW - 2 * MINUTE),
+      source: "chat",
+      text: "Unlock the back door, I am in the garden.",
+      status: "waiting_approval",
+      invocation_status: "running",
+      finished_at: null,
+      reply: null,
+      tool_calls: [
+        {
+          seq: 1,
+          tool: "ha.call_service",
+          arguments: {
+            domain: "lock",
+            service: "unlock",
+            target: { entity_id: "lock.back_door" },
+          },
+          ok: true,
+          error_code: null,
+          result: "Waiting for an approval.",
+          result_cut: false,
+        },
+      ],
+      approvals: [
+        {
+          id: APPROVAL_PENDING,
+          status: "pending",
+          tool: "ha.call_service",
+          summary: "Run lock.unlock on lock.back_door.",
+          created_at: iso(NOW - 2 * MINUTE),
+          expires_at: iso(NOW + 8 * MINUTE),
+          finished_at: null,
+          answered_by: null,
+          reason: null,
+          channel: "chat",
+        },
+      ],
+      cost_usd: 0.0031,
+    });
+    return t;
+  })(),
+};
+
+const PAGE = 30;
+
+export function chatTimeline(
+  agent: string,
+  before: string | null,
+): ChatTimelinePage {
+  const all = TIMELINES[agent] ?? [];
+  const start = before ? Number(before) : 0;
+  const entries = all.slice(start, start + PAGE);
+  const next = start + PAGE < all.length ? String(start + PAGE) : null;
+  return {
+    agent_id: agent,
+    agent_enabled: AGENTS[agent]?.enabled ?? true,
+    next_cursor: next,
+    entries,
+  };
+}
+
+// ---------------------------------------------------------- code agents
+
+const THINKING = [
+  "The hall sensor reads 19.4 °C and the target is 20.5 °C. The living room valve is open, so the boiler runs. I check the history of the last hour before I change the target.",
+  "The KeyError comes from `state['attributes']['current_temperature']`. The bedroom thermostat lost its attribute after the firmware update. I add a fallback to the sensor value.",
+  "The user wants the study warmer in the afternoon. I add a schedule block to `src/heating/schedule.py` and a test for the edge at 14:00.",
+  "Two error wakes have the same fingerprint. The fix of turn 41 covered only the living room. I look at the call sites in `rooms.py`.",
+];
+
+const CODE_TOOLS: [
+  string,
+  "tool" | "sub_agent" | "workflow" | "code",
+  string,
+  string,
+][] = [
+  [
+    "read_file",
+    "tool",
+    '{"path": "src/heating/rooms.py"}',
+    'from dataclasses import dataclass\n\n@dataclass\nclass Room:\n    name: str\n    climate: str\n    sensor: str\n    target: float = 20.0\n\nROOMS = [\n    Room("living room", "climate.living_room", "sensor.living_room_temperature", 20.5),\n    Room("bedroom", "climate.bedroom", "sensor.bedroom_temperature", 18.0),\n    Room("study", "climate.study", "sensor.study_temperature", 19.5),\n]\n',
+  ],
+  [
+    "edit_file",
+    "tool",
+    '{"path": "src/heating/rooms.py", "old": "target: float = 20.0", "new": "target: float = 20.0\\n    night: float = 17.5"}',
+    "Edited src/heating/rooms.py (1 change).",
+  ],
+  [
+    "run_tests",
+    "code",
+    '{"paths": ["tests/test_rooms.py"]}',
+    "tests/test_rooms.py ........ 8 passed in 0.41 s",
+  ],
+  [
+    "ha_states",
+    "tool",
+    '{"entity_ids": ["sensor.hall_temperature", "climate.living_room"]}',
+    '{"sensor.hall_temperature": {"state": "19.4"}, "climate.living_room": {"state": "heat", "temperature": 20.5}}',
+  ],
+  [
+    "git_commit",
+    "tool",
+    '{"message": "Fall back to the sensor when the thermostat has no current temperature"}',
+    "[main 4f1c2a9] Fall back to the sensor when the thermostat has no current temperature\n 2 files changed, 18 insertions(+), 3 deletions(-)",
+  ],
+  [
+    "delegate_task",
+    "sub_agent",
+    '{"task": "Check the history of the bedroom sensor for gaps in the last 7 days"}',
+    "No gap longer than 10 minutes. The longest gap is 6 minutes on 2026-11-27 at 03:12.",
+  ],
+  [
+    "search_code",
+    "tool",
+    '{"query": "current_temperature"}',
+    "src/heating/rooms.py:42\nsrc/heating/control.py:17\nsrc/agent.py:88",
+  ],
+];
+
+function source(kind: number, at: number, n: number): TranscriptSource {
+  switch (kind % 5) {
+    case 0:
+    case 1:
+      return {
+        kind: "chat",
+        text: pick(random, [
+          "Make the study 1 °C warmer in the afternoon.",
+          "Why did the bedroom get so cold last night?",
+          "Please commit your open changes.",
+          "Can you skip the morning boost on Saturdays?",
+          "What changed in the heating code this week?",
+        ]),
+        at: iso(at - 30_000),
+        invocation_id: hexId(0xc0b0, n),
+      };
+    case 2:
+      return {
+        kind: "error",
+        fingerprint: "exception:KeyError:src/heating/rooms.py:current",
+        count: 3,
+        first_at: iso(at - 40 * MINUTE),
+        last_at: iso(at - 5 * MINUTE),
+        source: "invocation",
+        case: "Traceback (most recent call last):\n  File \"src/heating/rooms.py\", line 42, in current\n    return state['attributes']['current_temperature']\nKeyError: 'current_temperature'",
+        validation_errors: null,
+        invocation_ids: [hexId(0xc001, n)],
+      };
+    case 3:
+      return { kind: "schedule", data: { name: "morning", at: "06:30" } };
+    default:
+      return { kind: "commit_reminder", data: { uncommitted_hours: 6 } };
+  }
+}
+
+function parts(n: number, final: string, long: boolean): TranscriptPart[] {
+  const out: TranscriptPart[] = [
+    {
+      kind: "prompt",
+      index: 0,
+      name: "user",
+      text: "## Wake reasons\n\n- chat: 1 message\n\n## Repository\n\n3 uncommitted files.",
+    },
+  ];
+  out.push({
+    kind: "thinking",
+    index: out.length,
+    hidden: false,
+    text: pick(random, THINKING),
+  });
+  const count = long ? 9 : 1 + Math.floor(random() * 4);
+  for (let i = 0; i < count; i += 1) {
+    const [tool, category, args, result] = pick(
+      () => ((n + i) % CODE_TOOLS.length) / CODE_TOOLS.length,
+      CODE_TOOLS,
+    );
+    const failed = random() < 0.08;
+    out.push({
+      kind: "tool_call",
+      index: out.length,
+      tool_call_id: `call_${String(n)}_${String(i)}`,
+      tool,
+      category,
+      arguments: args,
+      arguments_size: args.length,
+      arguments_cut: false,
+      status: failed ? "failed" : "ok",
+      result: failed ? "Error: the file changed since the last read." : result,
+      result_size: result.length,
+      result_cut: false,
+    });
+    if (i === 3 && long) {
+      out.push({
+        kind: "thinking",
+        index: out.length,
+        hidden: false,
+        text: pick(random, THINKING),
+      });
+    }
+  }
+  if (long) {
+    out.push({
+      kind: "text",
+      index: out.length,
+      final: false,
+      text: "The tests pass. I commit the change now.",
+    });
+  }
+  out.push({ kind: "text", index: out.length, final: true, text: final });
+  return out;
+}
+
+const CODE_REPLIES = [
+  "I made the study **1 °C warmer** from 14:00 to 18:00 on weekdays. The change is in `src/heating/schedule.py`, with a test for the edge at 14:00. Commit `4f1c2a9`.",
+  "The bedroom thermostat lost its `current_temperature` attribute after a firmware update at 01:12. The code then read no value and kept the valve closed. I added a fallback to `sensor.bedroom_temperature` and a test.",
+  "Committed: *Fall back to the sensor when the thermostat has no current temperature* (2 files).",
+  "Saturday mornings now skip the boost. The rest of the week keeps the 06:30 boost.",
+  "This week: 6 commits. The main changes are the night setback, the sensor fallback and the new schedule block for the study.",
+];
+
+function turns(agent: string, count: number): TranscriptTurn[] {
+  const out: TranscriptTurn[] = [];
+  let at = NOW - 10 * MINUTE;
+  for (let i = 0; i < count; i += 1) {
+    const id = 100 + count - i;
+    const kind = Math.floor(random() * 5);
+    const reply = CODE_REPLIES[id % CODE_REPLIES.length] ?? "";
+    const failed = random() < 0.06;
+    const long = i === 1 || i === 6;
+    const p = parts(id, reply, long);
+    out.unshift({
+      id,
+      run_id: `code-${agent}-${String(id)}`,
+      cost: {
+        cost_usd: round(0.01 + random() * 0.2),
+        model_calls: 2 + Math.floor(random() * 8),
+        input_tokens: Math.round(20000 + random() * 180000),
+        output_tokens: Math.round(300 + random() * 4000),
+      },
+      started_at: iso(at),
+      ended_at: iso(at + 40_000 + random() * 200_000),
+      reasons:
+        kind % 5 < 2
+          ? ["chat"]
+          : kind % 5 === 2
+            ? ["error"]
+            : kind % 5 === 3
+              ? ["schedule"]
+              : ["commit_reminder"],
+      status: failed ? "failed" : i === 4 ? "interrupted" : "ok",
+      reloaded: i % 4 === 0,
+      error: failed ? "The turn reached its tool call limit (40)." : null,
+      reply: failed ? null : reply,
+      reply_size: reply.length,
+      reply_cut: false,
+      sources: [source(kind, at, id)],
+      history: "ok",
+      start_lost: false,
+      parts: failed ? p.slice(0, -1) : p,
+    });
+    at -= (i % 5 === 0 ? 7 * HOUR : 50 * MINUTE) + random() * 2 * HOUR;
+  }
+  return out;
+}
+
+const CONVERSATIONS: Record<string, TranscriptTurn[]> = {
+  [HEATING]: turns(HEATING, 64),
+};
+
+const TURN_PAGE = 12;
+
+export function conversation(
+  agent: string,
+  before: number | null,
+): Conversation {
+  const all = CONVERSATIONS[agent] ?? [];
+  const upto =
+    before == null ? all.length : all.findIndex((t) => t.id === before);
+  const end = upto < 0 ? all.length : upto;
+  const start = Math.max(0, end - TURN_PAGE);
+  const page = all.slice(start, end);
+  return {
+    agent_id: agent,
+    running: false,
+    pending_chat: [],
+    turns: page,
+    next_before: start > 0 ? (page[0]?.id ?? null) : null,
+  };
+}
+
+export function conversationTurn(
+  agent: string,
+  id: number,
+): TranscriptTurn | undefined {
+  return CONVERSATIONS[agent]?.find((t) => t.id === id);
+}
+
+export { DAY };

@@ -1,0 +1,829 @@
+import type {
+  Catalog,
+  HandlerStats,
+  HaUsers,
+  Item,
+  ItemContent,
+  ItemVersion,
+  KnowledgeStatus,
+  ManagedOutput,
+  Pipeline,
+  PipelineRollback,
+  PipelineVersionSummary,
+  RuleDetail,
+  RuleSummary,
+  SandboxStatus,
+  SettingValues,
+  SettingsHistoryEntry,
+  SettingsResponse,
+  Skill,
+  SkillDetail,
+  Store,
+  StoreFolder,
+  StoreFolderEntry,
+  WorkspaceFilePart,
+  WorkspaceFolder,
+  WorkspaceFolderEntry,
+} from "../../src/api/types";
+import {
+  AGENTS,
+  ASSIST,
+  ENERGY,
+  HEATING,
+  LIGHTING,
+  STORE_ASSIST,
+  STORE_EMPTY,
+  STORE_ENERGY,
+  STORE_HOUSE,
+} from "./agents";
+import { RULE_IDS } from "./inspect";
+import { DAY, HOUR, MINUTE, ago, hexId } from "./util";
+
+// ----------------------------------------------------------- knowledge
+
+const HOUSE_FILES: Record<string, string> = {
+  "rooms/living-room.md":
+    "# Living room\n\n- Thermostat: climate.living_room\n- Window sensor: binary_sensor.window_living\n- Target by day: 20.5 °C\n",
+  "rooms/bedroom.md":
+    "# Bedroom\n\n- Thermostat: climate.bedroom\n- Night target: 16.5 °C\n",
+  "rooms/study.md": "# Study\n\nSun after 13:00. The valve can close early.\n",
+  "rooms/hall.md": "# Hall\n\nMotion sensor and the hall light.\n",
+  "devices/boiler.md":
+    "# Boiler\n\nNever turn the boiler off. Service due in March.\n",
+  "devices/meter.md":
+    "# Meter\n\nThe meter reports every 10 s. `sensor.meter_power` is in kW.\n",
+  "notes/tariff.md":
+    "# Tariff\n\n## Peak\n\n16:00 to 19:00: 0.38 per kWh.\n\n## Night\n\n00:30 to 04:30: 0.09 per kWh.\n",
+  "notes/routines.md":
+    "# Routines\n\nWeekdays: up at 06:30, out at 08:15, back at 17:45.\n",
+  "manuals/thermostat-manual.pdf": "(document)",
+};
+
+const ENERGY_FILES: Record<string, string> = Object.fromEntries(
+  Array.from({ length: 24 }, (_, n) => {
+    const day = String(n + 1).padStart(2, "0");
+    return [
+      `reports/2026-11-${day}.md`,
+      `# Energy report 2026-11-${day}\n\nUse: ${(12 + (n % 7)).toFixed(1)} kWh. Peak: ${(2 + (n % 5) * 0.4).toFixed(1)} kW.\n`,
+    ];
+  }),
+);
+ENERGY_FILES["summary/2026-10.md"] = "# October\n\nMean 15.1 kWh a day.\n";
+ENERGY_FILES["memory/preferences.md"] =
+  "# Preferences\n\nThe user wants the report before 07:30. Short, with one table.\n";
+
+const STORE_FILES: Record<string, Record<string, string>> = {
+  [STORE_HOUSE]: HOUSE_FILES,
+  [STORE_ENERGY]: ENERGY_FILES,
+  [STORE_EMPTY]: {},
+  [STORE_ASSIST]: {
+    "memory/people.md": "# People\n\nTwo residents. One guest room.\n",
+    "memory/voice.md": "# Voice\n\nAnswer in one sentence.\n",
+  },
+};
+
+function size(text: string): number {
+  return new TextEncoder().encode(text).length;
+}
+
+function storeOf(
+  id: string,
+  name: string,
+  description: string,
+  priv: boolean,
+  owner: string | null,
+): Store {
+  const files = STORE_FILES[id] ?? {};
+  const docs = Object.keys(files).filter((p) => p.endsWith(".pdf")).length;
+  return {
+    id,
+    name,
+    description,
+    private: priv,
+    owner_agent_id: owner,
+    size_limit: 50 * 1024 * 1024,
+    size:
+      Object.values(files).reduce((s, t) => s + size(t), 0) + docs * 812_000,
+    files: Object.keys(files).length - docs,
+    documents: docs,
+    created_at: ago(60 * DAY),
+    updated_at: ago(5 * HOUR),
+    attached: Object.values(AGENTS)
+      .filter((a) => a.definition.knowledge.some((k) => k.store_id === id))
+      .map((a) => {
+        const k = a.definition.knowledge.find((x) => x.store_id === id);
+        return {
+          agent_id: a.id,
+          agent_name: a.name,
+          access: k?.access ?? "read",
+          inject_main: k?.inject_main ?? false,
+        };
+      }),
+  };
+}
+
+export const STORES: Store[] = [
+  storeOf(
+    STORE_HOUSE,
+    "house_notes",
+    "Rooms, devices, tariffs and routines of the house.",
+    false,
+    null,
+  ),
+  storeOf(
+    STORE_ENERGY,
+    "energy_report_private",
+    "Private store of the Energy report agent.",
+    true,
+    ENERGY,
+  ),
+  storeOf(
+    STORE_ASSIST,
+    "assistant_private",
+    "Private store of the Assistant agent.",
+    true,
+    ASSIST,
+  ),
+  storeOf(STORE_EMPTY, "garden_plans", "", false, null),
+];
+
+function itemOf(path: string, text: string, n: number): Item {
+  const doc = path.endsWith(".pdf");
+  return {
+    path,
+    kind: doc ? "document" : "file",
+    version: 1 + (n % 4),
+    size: doc ? 812_000 : size(text),
+    updated_at: ago(n * 7 * HOUR + 20 * MINUTE),
+    updated_by_agent_id: n % 3 === 0 ? null : ENERGY,
+    ...(doc ? { media_type: "application/pdf", pages: 24 } : {}),
+  };
+}
+
+export function storeItems(id: string): Item[] {
+  return Object.entries(STORE_FILES[id] ?? {}).map(([p, t], n) =>
+    itemOf(p, t, n),
+  );
+}
+
+export function storeFolder(id: string, path: string): StoreFolder {
+  const prefix = path ? `${path}/` : "";
+  const items = storeItems(id);
+  const dirs = new Map<string, { n: number; bytes: number }>();
+  const entries: StoreFolderEntry[] = [];
+  for (const item of items) {
+    if (!item.path.startsWith(prefix)) continue;
+    const rest = item.path.slice(prefix.length);
+    const [head, ...tail] = rest.split("/");
+    if (!head) continue;
+    if (tail.length) {
+      const d = dirs.get(head) ?? { n: 0, bytes: 0 };
+      dirs.set(head, { n: d.n + 1, bytes: d.bytes + item.size });
+    } else {
+      entries.push({
+        name: head,
+        path: item.path,
+        kind: item.kind,
+        version: item.version,
+        size: item.size,
+        updated_at: item.updated_at,
+        updated_by_agent_id: item.updated_by_agent_id,
+        ...(item.media_type
+          ? { media_type: item.media_type, pages: item.pages ?? null }
+          : {}),
+      });
+    }
+  }
+  const folders: StoreFolderEntry[] = [...dirs.entries()].map(([name, d]) => ({
+    name,
+    path: prefix + name,
+    kind: "dir",
+    version: null,
+    size: 0,
+    updated_at: ago(5 * HOUR),
+    updated_by_agent_id: null,
+    entries: d.n,
+    total_bytes: d.bytes,
+  }));
+  const all = [...folders, ...entries];
+  return {
+    path,
+    entries: all,
+    count: all.length,
+    folders: folders.length,
+    items: entries.length,
+    offset: 0,
+    limit: 200,
+    sort: "name",
+    order: "asc",
+    truncated: false,
+    next_offset: null,
+  };
+}
+
+export function storeItem(id: string, path: string): ItemContent | undefined {
+  const files = STORE_FILES[id] ?? {};
+  const text = files[path];
+  if (text === undefined) return undefined;
+  const n = Object.keys(files).indexOf(path);
+  return { ...itemOf(path, text, n), content: text };
+}
+
+export function itemHistory(id: string, path: string): ItemVersion[] {
+  const item = storeItems(id).find((i) => i.path === path);
+  if (!item) return [];
+  return Array.from({ length: item.version }, (_, n) => ({
+    version: item.version - n,
+    kind: item.kind,
+    change: n === item.version - 1 ? "create" : "update",
+    deleted: false,
+    author: n % 2 ? "user" : "agent",
+    author_agent_id: n % 2 ? null : ENERGY,
+    size: item.size - n * 40,
+    created_at: ago((n + 1) * DAY),
+  }));
+}
+
+export const KNOWLEDGE_STATUS: KnowledgeStatus = {
+  search_mode: "hybrid",
+  fallback_reason: null,
+  sqlite_vec: true,
+  embedding: {
+    provider: "openai",
+    model: "text-embedding-3-small",
+    dimensions: 1536,
+  },
+  pending_embeddings: 3,
+  last_error: null,
+  entity_catalog: 412,
+};
+
+// ---------------------------------------------------------- workspace
+
+const WS: Record<string, [number, number]> = {
+  "reports/2026-11.md": [2410, 2],
+  "data/meter-2026-11.csv": [1_840_000, 5],
+  "data/meter-2026-10.csv": [1_790_000, 40],
+  "charts/week-47.png": [88_000, 30],
+  "charts/week-48.png": [91_000, 6],
+  "keep/tariff.json": [612, 300],
+  "scratch.py": [1_204, 1],
+};
+
+export function workspaceFolder(path: string): WorkspaceFolder {
+  const prefix = path ? `${path}/` : "";
+  const dirs = new Map<string, { n: number; bytes: number }>();
+  const entries: WorkspaceFolderEntry[] = [];
+  for (const [p, [bytes, hours]] of Object.entries(WS)) {
+    if (!p.startsWith(prefix)) continue;
+    const [head, ...tail] = p.slice(prefix.length).split("/");
+    if (!head) continue;
+    if (tail.length) {
+      const d = dirs.get(head) ?? { n: 0, bytes: 0 };
+      dirs.set(head, { n: d.n + 1, bytes: d.bytes + bytes });
+    } else {
+      entries.push({
+        name: head,
+        path: p,
+        kind: "file",
+        size: bytes,
+        modified: ago(hours * HOUR),
+        addressable: true,
+        last_used: ago(hours * HOUR - 600_000),
+        pinned: p.startsWith("keep/"),
+      });
+    }
+  }
+  const folders: WorkspaceFolderEntry[] = [...dirs.entries()].map(
+    ([name, d]) => ({
+      name,
+      path: prefix + name,
+      kind: "dir",
+      size: 4096,
+      modified: ago(2 * HOUR),
+      entries: d.n,
+      total_bytes: d.bytes,
+      addressable: true,
+      last_used: null,
+      pinned: name === "keep",
+    }),
+  );
+  const all = [...folders, ...entries];
+  return {
+    path,
+    entries: all,
+    count: all.length,
+    offset: 0,
+    limit: 200,
+    sort: "name",
+    order: "asc",
+    truncated: false,
+    next_offset: null,
+    listing_truncated: false,
+    totals_truncated: false,
+    used_bytes: Object.values(WS).reduce((s, [b]) => s + b, 0),
+    used_partial: false,
+    workspace_entries: Object.keys(WS).length + 4,
+    quota_bytes: 50 * 1024 * 1024,
+    max_entries: 10000,
+    quota_mb: 50,
+    quota_source: "settings",
+    eviction: "lru",
+    pins: [],
+  };
+}
+
+export function workspaceFile(path: string): WorkspaceFilePart {
+  const text = path.endsWith(".csv")
+    ? "time,power_kw\n" +
+      Array.from(
+        { length: 60 },
+        (_, n) =>
+          `2026-11-29T${String(Math.floor(n / 6)).padStart(2, "0")}:${String((n % 6) * 10).padStart(2, "0")}:00,${(0.3 + (n % 9) * 0.21).toFixed(2)}`,
+      ).join("\n")
+    : path.endsWith(".md")
+      ? "# November report\n\n| Week | kWh |\n|---|---:|\n| 45 | 101.2 |\n| 46 | 98.4 |\n| 47 | 104.9 |\n| 48 | 95.0 |\n\nThe mean fell by 3 % after the night setback.\n"
+      : "import pandas as pd\n\ndf = pd.read_csv('data/meter-2026-11.csv', parse_dates=['time'])\nprint(df.resample('D', on='time').sum())\n";
+  return {
+    path,
+    size: WS[path]?.[0] ?? text.length,
+    offset: 0,
+    length: text.length,
+    content: path.endsWith(".png") ? null : text,
+    binary: path.endsWith(".png"),
+    content_type: path.endsWith(".png") ? "image/png" : "text/plain",
+    truncated: path.endsWith(".csv"),
+    next_offset: path.endsWith(".csv") ? text.length : null,
+  };
+}
+
+// ------------------------------------------------------ pipeline, rules
+
+const RULE_NAMES = [
+  "Report at 07:00",
+  "High peak alert",
+  "Night tariff note",
+  "Weekend summary",
+];
+
+export const RULES: RuleSummary[] = RULE_IDS.map((id, n) => ({
+  id,
+  position: n,
+  state: (["active", "active", "shadow", "draft"] as const)[n] ?? "off",
+  current_version: 3 - (n % 2),
+  latest_version: 3,
+  updated_at: ago((n + 1) * 20 * HOUR),
+  spec: {
+    name: RULE_NAMES[n],
+    match:
+      n === 1
+        ? "{{ states('sensor.meter_power') | float > 3.5 }}"
+        : "{{ trigger.source == 'schedule' }}",
+    action: {
+      type: "text",
+      text: "The use was {{ states('sensor.meter_energy_today') }} kWh.",
+    },
+  },
+}));
+
+export function ruleDetail(id: string): RuleDetail | undefined {
+  const r = RULES.find((x) => x.id === id);
+  if (!r) return undefined;
+  return {
+    id,
+    state: r.state,
+    current_version: r.current_version,
+    latest_version: r.latest_version,
+    deleted: false,
+    spec: r.spec,
+    versions: [1, 2, 3].map((v) => ({
+      version: v,
+      created_at: ago((4 - v) * 3 * DAY),
+      matched: 40 * v,
+      answered: 36 * v,
+      declined: 3 * v,
+      cache_hits: 0,
+      errors: v === 2 ? 1 : 0,
+      cost_usd: 0,
+      last_used_at: ago(v * HOUR),
+      last_error: v === 2 ? "Template error: float of 'unavailable'" : null,
+      backtest: {
+        runs: v,
+        cost_usd: 0.002 * v,
+        agreement_rate: 0.8 + v * 0.05,
+      },
+      trial: {
+        runs: 10,
+        agreed: 9,
+        disagreed: 1,
+        errors: 0,
+        budget: 20,
+        agreement_rate: 0.9,
+        cost_usd: 0.011,
+      },
+    })),
+  };
+}
+
+export function pipelineOf(id: string): Pipeline {
+  const has = id === ENERGY || id === ASSIST;
+  return {
+    agent_id: id,
+    version: has ? 6 : 0,
+    reason: has
+      ? "Turn on the rule 'High peak alert' after 20 agreeing trials."
+      : null,
+    author: has ? "agent" : null,
+    created_at: has ? ago(26 * HOUR) : null,
+    config: {
+      handlers: has
+        ? RULES.map((r) => ({
+            type: "rule",
+            rule_id: r.id,
+            version: r.current_version,
+            state: r.state,
+          }))
+        : [],
+      settings: {
+        decision_model: { provider: "openrouter", model: "vendor/model-mini" },
+      },
+    },
+    handlers: has
+      ? RULES.map((r, n) => ({
+          id: r.id,
+          type: "rule",
+          name: RULE_NAMES[n] ?? null,
+          version: r.current_version,
+          state: r.state,
+          model: null,
+        }))
+      : [],
+    wake_up: {
+      agent_id: id,
+      min_interval_seconds: 21600,
+      last_fallback_at: ago(4 * HOUR),
+      next_wake_up_at: ago(-2 * HOUR),
+    },
+  };
+}
+
+export function pipelineStats(): { handlers: HandlerStats[] } {
+  return {
+    handlers: RULES.map((r, n) => ({
+      handler_id: r.id,
+      version: r.current_version,
+      matched: 120 - n * 25,
+      answered: 110 - n * 25,
+      declined: 6,
+      cache_hits: 0,
+      errors: n === 1 ? 2 : 0,
+      cost_usd: 0,
+      last_used_at: ago((n + 1) * HOUR),
+      last_error: n === 1 ? "Template error: float of 'unavailable'" : null,
+      last_decline: "The meter was unavailable.",
+    })),
+  };
+}
+
+export const PIPELINE_VERSIONS: PipelineVersionSummary[] = [
+  6, 5, 4, 3, 2, 1,
+].map((v) => ({
+  version: v,
+  reason:
+    [
+      "",
+      "Create the pipeline with the rule 'Report at 07:00'.",
+      `Add the rule ${RULE_IDS[1] ?? ""} in shadow mode.`,
+      "Move the weekend summary after the night tariff note.",
+      "Roll back to version 3: the failure rate rose by 25 %.",
+      "Change the decision model to vendor/model-mini.",
+      "Turn on the rule 'High peak alert' after 20 agreeing trials.",
+    ][v] ?? "",
+  author: v === 4 ? "app" : "agent",
+  created_at: ago((7 - v) * 2 * DAY + 2 * HOUR),
+  handlers: Math.min(4, v),
+}));
+
+export const ROLLBACKS: PipelineRollback[] = [
+  {
+    id: 1,
+    agent_id: ENERGY,
+    watched_version: 4,
+    first_version: 4,
+    target_version: 3,
+    new_version: 5,
+    outcome: "rolled_back",
+    reason: "The failure rate rose from 2 % to 27 %.",
+    metrics: {
+      before: {
+        invocations: 48,
+        failure_rate: 0.02,
+        fallback_rate: 0.04,
+        mean_cost_usd: 0.0021,
+      },
+      after: {
+        invocations: 33,
+        failure_rate: 0.27,
+        fallback_rate: 0.12,
+        mean_cost_usd: 0.0034,
+      },
+    },
+    created_at: ago(6 * DAY),
+    notified_at: ago(6 * DAY),
+    notified_invocation: null,
+  },
+];
+
+export function outputsOf(id: string): ManagedOutput[] {
+  if (id !== HEATING && id !== LIGHTING) return [];
+  return [
+    {
+      id: hexId(0x0a01, 1),
+      agent_id: id,
+      key: "heating_mode",
+      name: "Heating mode",
+      platform: "sensor",
+      spec: { name: "Heating mode", icon: "mdi:radiator" },
+      value: "eco",
+      value_at: ago(12 * MINUTE),
+      last_confirmed: ago(12 * MINUTE),
+      unique_id: `hagent_${id.slice(0, 8)}_heating_mode`,
+      created_at: ago(20 * DAY),
+      updated_at: ago(12 * MINUTE),
+    },
+    {
+      id: hexId(0x0a01, 2),
+      agent_id: id,
+      key: "window_open",
+      name: "A window is open",
+      platform: "binary_sensor",
+      spec: { name: "A window is open", device_class: "window" },
+      value: false,
+      value_at: ago(3 * HOUR),
+      last_confirmed: ago(3 * HOUR),
+      unique_id: `hagent_${id.slice(0, 8)}_window_open`,
+      created_at: ago(20 * DAY),
+      updated_at: ago(3 * HOUR),
+    },
+  ];
+}
+
+// ---------------------------------------------------------- skills
+
+export const SKILLS: Skill[] = [
+  [
+    "report-writing",
+    "Write a short daily report with one table and one key figure.",
+    null,
+    true,
+  ],
+  [
+    "tariff-math",
+    "Compute the cost of energy use with peak and night tariffs.",
+    null,
+    true,
+  ],
+  [
+    "thermostat-quirks",
+    "Known issues of the thermostat firmware and their fixes.",
+    HEATING,
+    false,
+  ],
+].map(([name, description, owner, shared], n) => ({
+  id: hexId(0x5c01, n + 1),
+  name: name as string,
+  owner_agent_id: owner as string | null,
+  shared: shared as boolean,
+  source: {
+    kind: n === 1 ? "git" : n === 2 ? "agent" : "operator",
+    url: n === 1 ? "https://example.org/skills.git" : null,
+    ref: n === 1 ? "main" : null,
+    path: n === 1 ? "tariff-math" : null,
+    pin: n === 1 ? "9f2c1e0" : null,
+  },
+  promoted_from: null,
+  version: 2 + n,
+  description: description as string,
+  size: 2400 + n * 800,
+  sha256: "ab".repeat(32),
+  created_at: ago((30 - n * 5) * DAY),
+  updated_at: ago((n + 1) * DAY),
+}));
+
+export function skillDetail(id: string): SkillDetail | undefined {
+  const s = SKILLS.find((x) => x.id === id);
+  if (!s) return undefined;
+  const text = `---\nname: ${s.name}\ndescription: ${s.description}\n---\n\n# ${s.name}\n\n1. Read the data.\n2. Compute the figures.\n3. Write the result in short sentences.\n`;
+  const versions = Array.from({ length: s.version }, (_, n) => ({
+    version: s.version - n,
+    description: s.description,
+    sha256: "ab".repeat(32),
+    size: s.size - n * 100,
+    author_agent_id: s.owner_agent_id,
+    source_pin: null,
+    note: n === 0 ? "Shorter steps." : "",
+    created_at: ago((n + 1) * 3 * DAY),
+    files: n === 0 ? ["SKILL.md", "examples/report.md"] : ["SKILL.md"],
+  }));
+  const first = versions[0];
+  if (!first) return undefined;
+  return {
+    ...s,
+    current: {
+      ...first,
+      skill_id: id,
+      text,
+      file_text: { "examples/report.md": "# Example\n\nUse: 14.2 kWh.\n" },
+      extra: {},
+    },
+    versions,
+  };
+}
+
+// ---------------------------------------------------------- settings
+
+const SETTING_DEFAULTS: SettingValues = {
+  installation_daily_budget_usd: 5,
+  agent_daily_budget_usd: 1,
+  price_overrides: {},
+  genai_prices_auto_update: true,
+  decision_models: [],
+  approvals: { approvers: [], notify_services: {}, timeout_seconds: 600 },
+  review_prompt:
+    "Review the last day. Improve the rules where the agent answered the same question many times.",
+  summary_instructions: "Summarise the conversation in at most 200 words.",
+  default_cache_lifetime: null,
+  cache_lifetime_overrides: {},
+  workspace_quota_mb: 50,
+  tool_result_threshold_chars: 4000,
+  tool_result_retention_days: 30,
+  workspace_max_entries: 10000,
+  sandbox_limits: {
+    cpu_seconds: 30,
+    wall_seconds: 60,
+    memory_mb: 512,
+    processes: 16,
+    run_memory_mb: 256,
+    output_kb: 256,
+    runs_per_turn: 10,
+  },
+  sandbox_min_free_disk_mb: 500,
+  rule_backtest_cases: 200,
+  rule_backtest_seconds: 120,
+  code_agents: false,
+  max_workers: 4,
+  repo_git_warning_mb: 200,
+};
+
+export const SETTINGS: SettingsResponse = {
+  keys: {
+    openai: {
+      set: true,
+      hint: "…3f9a",
+      source: "settings",
+      default_source: "options",
+    },
+    openrouter: {
+      set: true,
+      hint: "…c21b",
+      source: "environment",
+      default_source: "environment",
+    },
+  },
+  settings: {
+    ...SETTING_DEFAULTS,
+    installation_daily_budget_usd: 8,
+    code_agents: true,
+    approvals: {
+      approvers: ["user-1", "user-2"],
+      notify_services: { "user-1": ["notify.mobile_app_phone_a"] },
+      timeout_seconds: 600,
+    },
+    decision_models: [{ provider: "openrouter", model: "vendor/model-mini" }],
+  },
+  defaults: SETTING_DEFAULTS,
+  built_in_decision_models: [{ provider: "openai", model: "gpt-5-mini" }],
+};
+
+export const SETTINGS_HISTORY: SettingsHistoryEntry[] = [
+  {
+    id: 3,
+    changed_at: ago(2 * DAY),
+    actor: { kind: "person", id: "user-1" },
+    action: "change",
+    names: ["installation_daily_budget_usd"],
+    before: { ...SETTINGS.settings, installation_daily_budget_usd: 5 },
+    after: SETTINGS.settings,
+    keys_before: { openai: true, openrouter: true },
+    keys_after: { openai: true, openrouter: true },
+    restored_from: null,
+  },
+  {
+    id: 2,
+    changed_at: ago(9 * DAY),
+    actor: { kind: "person", id: "user-1" },
+    action: "change",
+    names: ["code_agents"],
+    before: { ...SETTINGS.settings, code_agents: false },
+    after: SETTINGS.settings,
+    keys_before: { openai: true, openrouter: true },
+    keys_after: { openai: true, openrouter: true },
+    restored_from: null,
+  },
+  {
+    id: 1,
+    changed_at: ago(20 * DAY),
+    actor: { kind: "person", id: "user-1" },
+    action: "key_set",
+    names: [],
+    before: SETTINGS.settings,
+    after: SETTINGS.settings,
+    keys_before: { openai: false, openrouter: true },
+    keys_after: { openai: true, openrouter: true },
+    restored_from: null,
+  },
+];
+
+export const SANDBOX: SandboxStatus = {
+  available: true,
+  reason: null,
+  checked_at: ago(3 * HOUR),
+  mode: "isolated_uid",
+  rootfs: "/opt/hagent/rootfs",
+  limits: {
+    cpu_seconds: 30,
+    wall_seconds: 60,
+    memory_mb: 512,
+    processes: 16,
+    run_memory_mb: 256,
+    output_kb: 256,
+    runs_per_turn: 10,
+  },
+  min_free_disk_mb: 500,
+};
+
+export const HA_USERS: HaUsers = {
+  source: "auth",
+  reason: null,
+  users: [
+    {
+      id: "user-1",
+      name: "Resident A",
+      username: "resident_a",
+      is_admin: true,
+    },
+    {
+      id: "user-2",
+      name: "Resident B",
+      username: "resident_b",
+      is_admin: false,
+    },
+  ],
+};
+
+const ENTITIES: [string, string, string][] = [
+  ["climate.living_room", "Living room", "heat"],
+  ["climate.bedroom", "Bedroom", "heat"],
+  ["climate.study", "Study", "off"],
+  ["sensor.hall_temperature", "Hall temperature", "19.4"],
+  ["sensor.bedroom_temperature", "Bedroom temperature", "17.9"],
+  ["sensor.meter_power", "Meter power", "0.41"],
+  ["sensor.meter_energy_today", "Energy today", "6.3"],
+  ["light.hall", "Hall light", "off"],
+  ["light.stairs", "Stair light", "off"],
+  ["lock.front_door", "Front door", "locked"],
+  ["lock.back_door", "Back door", "locked"],
+  ["cover.garage", "Garage door", "closed"],
+  ["binary_sensor.window_landing", "Landing window", "off"],
+];
+
+export const CATALOG: Catalog = {
+  stale: false,
+  entities: ENTITIES.map(([entity_id, name, state]) => ({
+    entity_id,
+    name,
+    domain: entity_id.split(".")[0] ?? "",
+    state,
+    device_id: null,
+    area_id: null,
+    labels: [],
+    disabled: false,
+  })),
+  devices: [],
+  areas: [
+    { id: "living_room", name: "Living room", floor_id: null },
+    { id: "bedroom", name: "Bedroom", floor_id: null },
+  ],
+  floors: [],
+  labels: [],
+  domains: ["binary_sensor", "climate", "cover", "light", "lock", "sensor"],
+  services: [
+    "climate.set_temperature",
+    "climate.set_hvac_mode",
+    "light.turn_on",
+    "light.turn_off",
+    "lock.lock",
+    "lock.unlock",
+    "cover.open_cover",
+  ],
+};
