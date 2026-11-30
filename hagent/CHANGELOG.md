@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Code agents: change requests (TASK-66.9.1). An agent asks for a change of
+  its core settings with `requests/core.toml` (a merge patch), or of its
+  operator instructions with `requests/OPERATOR.md`, and commits the file.
+  The app checks each request, notifies the approvers (a notice with no
+  buttons) and shows it in the new Requests tab of the agent: the changed
+  fields, or a text diff for `OPERATOR.md`. You can edit the request text,
+  then approve or reject it. An approval makes a new definition version.
+  Each decision goes to `requests/decisions/` in the repository and starts
+  a turn of the agent. Package requests (`requests/packages.toml`) show in
+  the tab, but the app cannot apply them yet: you can only reject them.
 - Code agents: the default of `turns.turns_per_day` is now 288 (was 24), and the maximum is 1440. The hourly schedule plus chat and failed turns used up 24 turns, and the agent then skipped its schedule. The budget limits the cost; this limit only stops a runaway wake loop.
 
 ## 0.5.8

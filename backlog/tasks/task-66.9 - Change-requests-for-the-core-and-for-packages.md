@@ -1,10 +1,11 @@
 ---
 id: TASK-66.9
 title: Change requests for the core and for packages
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 13:52'
+updated_date: '2026-11-30 22:06'
 labels:
   - code-first
 dependencies:
@@ -34,6 +35,12 @@ Read `requests/core.toml` and `requests/packages.toml` at each commit, validate 
 - [ ] #6 A test with a hostile symlink and a hard link in the tree proves that the app reads no file outside the tree (design section 5.4) (request parsers)
 - [ ] #7 `requests/OPERATOR.md` is a change request for the operator instructions; the UI shows the text diff, and approval updates the definition and re-renders `OPERATOR.md`
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Split into TASK-66.9.1 (intake, core and OPERATOR.md requests, decisions, routes, UI) and TASK-66.9.2 (package requests: uv lock, lock diff, candidate build). Build 66.9.1 first, then 66.9.2.
+<!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 

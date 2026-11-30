@@ -1,0 +1,118 @@
+"""The change requests component (design-code-first 7.3).
+
+It owns ``ChangeRequestService`` and its routes. At start it binds the
+intake to each agent commit (``RepoService.after_commit``) and runs one
+intake on ``main`` of each code agent, so a request of a commit before an
+app stop is not lost. The notices go to the approvers through the approval
+notifier, with no action buttons: the operator decides in the management
+UI. The decisions go to the wake service of the code component.
+
+With the setting ``code_agents`` off, the intake reads nothing and the
+routes refuse.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
+
+from hagent_app.change_requests.api import RequestsApi
+from hagent_app.change_requests.service import ChangeRequestService
+
+if TYPE_CHECKING:
+    from aiohttp import web
+
+    from hagent_app.agents.component import AgentsComponent
+    from hagent_app.app import AppContext
+    from hagent_app.approvals.component import ApprovalsComponent
+    from hagent_app.code.component import CodeComponent
+    from hagent_app.http.events import ChangeEvents
+    from hagent_app.repos.component import ReposComponent
+
+_LOG = logging.getLogger(__name__)
+
+
+class RequestsComponent:
+    """The change requests of code agents."""
+
+    name = "change_requests"
+
+    def __init__(  # noqa: PLR0913 - one argument for each part of the app
+        self,
+        events: ChangeEvents | None,
+        *,
+        code_agents: Callable[[], bool],
+        agents: AgentsComponent,
+        repos: ReposComponent,
+        approvals: ApprovalsComponent | None = None,
+        code: CodeComponent | None = None,
+    ) -> None:
+        self._events = events
+        self._code_agents = code_agents
+        self._agents = agents
+        self._repos = repos
+        self._approvals = approvals
+        self._code = code
+        self._service: ChangeRequestService | None = None
+        self._scan: asyncio.Task[Any] | None = None
+
+    @property
+    def service(self) -> ChangeRequestService | None:
+        """The running service, or ``None`` before start."""
+        return self._service
+
+    def routes(self) -> list[web.RouteDef]:
+        """The management routes."""
+        return RequestsApi(lambda: self._service, self._code_agents).routes()
+
+    async def _notify(self, tag: str, title: str, message: str) -> None:
+        approvals = self._approvals
+        service = approvals.service_or_none() if approvals is not None else None
+        if service is not None:
+            await service.notice(tag, title, message)
+
+    async def start(self, ctx: AppContext) -> None:
+        """Build the service and bind the intake to the agent commits."""
+        repos = self._repos.service
+        if repos is None:
+            _LOG.warning("no repository service: change requests do not run")
+            return
+        code = self._code
+        self._service = ChangeRequestService(
+            ctx.db,
+            repos,
+            self._agents.service(),
+            enabled=self._code_agents,
+            waker=lambda: None if code is None else code.waker,
+            notify=self._notify,
+            events=self._events,
+        )
+        repos.after_commit = self._service.intake
+        self._scan = asyncio.create_task(self._first_scan())
+
+    async def _first_scan(self) -> None:
+        service = self._service
+        if service is None:
+            return
+        try:
+            await service.scan()
+        except Exception:
+            _LOG.exception("the first scan of change requests failed")
+
+    async def idle(self) -> None:
+        """Wait for the first scan. For tests."""
+        if self._scan is not None:
+            await asyncio.gather(self._scan, return_exceptions=True)
+
+    async def stop(self) -> None:
+        """Unbind the intake and stop the first scan."""
+        if self._scan is not None:
+            self._scan.cancel()
+            await asyncio.gather(self._scan, return_exceptions=True)
+            self._scan = None
+        repos = self._repos.service
+        if repos is not None and self._service is not None:
+            repos.after_commit = None
+        self._service = None

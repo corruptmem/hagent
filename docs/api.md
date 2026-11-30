@@ -1114,6 +1114,125 @@ clears the block and the fix attempts of one fingerprint. It returns
 blocked gives 404 `not_blocked`. A body without a text `fingerprint` gives
 400 `invalid_body`.
 
+### Change requests of a code agent
+
+TASK-66.9.1, design-code-first 7.3. A **change request** is a file in
+`requests/` of the repository of a code agent. The agent writes it to ask
+the operator for a change of a protected setting:
+
+| File | Content |
+|---|---|
+| `requests/core.toml` | A merge patch of the core in the form of `core.toml`, with a text `reason`. A table merges into the table of the core. Another value replaces the value. The empty table `{}` asks for the default value. `result.schema` and `on_failure.value` hold JSON text. The patch cannot change `kind`, `instructions` or `operator_instructions`. |
+| `requests/OPERATOR.md` | The first line `Reason: <text>`, then the full new text of the operator instructions. The app removes a copy of its own header of `OPERATOR.md`. |
+| `requests/packages.toml` | One `[[package]]` table for each package, with `name`, `specifier` (a PEP 440 version specifier such as `>=1.2,<2`, or empty for any version) and `reason`. The file holds nothing else. A URL, a marker, an extra, `pip` and `uv` are refused. |
+
+After each agent commit (`git.commit`), the app reads the three files from
+the new commit, never from the working tree. It accepts a regular file of
+at most 256 KiB only: a symlink in the commit is refused. Each new or
+changed file becomes a request:
+
+- A valid request is `pending`. The validation is the validation of the
+  management API: the patched definition must be valid. The app sends a
+  notice with no action buttons to the approvers (see "Approval
+  settings"). The operator decides in the management UI.
+- An invalid request is `invalid`, with its problems in `error`. The commit
+  result of the agent names the problems. The app sends no notice.
+- A changed file replaces the pending request of its kind (`superseded`). A
+  file that a commit removes withdraws it (`withdrawn`).
+- A file with the same content as the last request of its kind adds
+  nothing, until a decision removed that file.
+
+No request changes a setting before the operator approves it. An approved
+core or `OPERATOR.md` request makes a new definition version, as "Edit an
+agent" does. The app then renders `core.toml` or `OPERATOR.md` and commits
+it with the author `operator`. The app approves no package request yet
+(409 `not_supported`, TASK-66.9.2). The operator can reject it.
+
+Each decision writes `requests/decisions/<request ID>.toml` (the fields
+`id`, `kind`, `path`, `status`, `request_commit`, `decided_at`, `reason`,
+`note`, `error`, `definition_version`, `edited` and `applied_text`),
+removes the request file when it still holds the decided content, and
+commits both with the author `operator`. The decision then goes to the wake
+service as a `request_decision` wake reason (see "Wake reasons of a code
+agent"). A failed decision commit is logged. The next intake of the agent
+tries it again.
+
+With the setting `code_agents` off, the intake reads nothing, and each
+route gives 409 `code_agents_off`. An unknown agent gives 404
+`agent_not_found`. A pipeline agent gives 409 `not_code_agent`. The change
+events have the topic `code_requests`, the action `created`, `edited`,
+`superseded`, `withdrawn` or `decided`, the request ID, and the data
+`agent_id`, `kind` and `status`.
+
+#### Request object
+
+| Field | Meaning |
+|---|---|
+| `id` | The request ID: 32 hexadecimal characters. |
+| `agent_id` | The agent. |
+| `kind` | `core`, `operator` or `packages`. |
+| `path` | The request file. |
+| `status` | `pending`, `approved`, `rejected`, `superseded`, `withdrawn` or `invalid`. |
+| `commit` | The agent commit that held the file. |
+| `text` | The text of the file. |
+| `edited` | The text after an edit of the operator, or `null`. An approval applies this text. |
+| `reason` | The reason of the request (of the edited text, after an edit). |
+| `base_version` | The definition version when the app read the request. |
+| `result_version` | The new definition version of an approved core or `OPERATOR.md` request, or `null`. |
+| `note` | The text of the operator for the agent, or `null`. |
+| `error` | The problems of an invalid request, or the error of a failed change, or `null`. |
+| `detail` | Data of the kind. Empty for now. |
+| `created_at`, `updated_at`, `decided_at` | ISO 8601 times in UTC. |
+| `decision_commit` | The operator commit of the decision file, or `null` while the app did not make it. |
+
+#### List the requests
+
+`GET api/agents/{id}/requests?status=<status>&limit=<n>` returns
+`{"requests": [<request>, ...], "pending": <count>}`, newest first. `limit`
+is 1 to 200 (default 50). An unknown status or limit gives 400
+`invalid_query`.
+
+#### Read a request
+
+`GET api/agents/{id}/requests/{request_id}` returns the request object with
+`preview`: the change that an approval makes now, against the current
+definition.
+
+| Field | Meaning |
+|---|---|
+| `version` | The current definition version. Send it as `base_version` of the approval. |
+| `changes` | Core: the changed fields, `[{"path", "old", "new"}]`, as "Compare two versions". |
+| `old_text`, `new_text` | `OPERATOR.md`: the current and the new operator instructions. |
+| `diff` | `OPERATOR.md`: a unified diff of the lines of the two texts, one line for each entry. |
+| `packages` | Packages: `[{"name", "specifier", "reason"}]`. |
+| `error` | Why the request does not apply now, for example when the core changed. |
+
+`preview` is `null` when the agent is no longer a code agent. A request of
+another agent, or an unknown request, gives 404 `request_not_found`.
+
+#### Edit a request
+
+`PUT api/agents/{id}/requests/{request_id}` with `{"text": "<file text>"}`
+replaces the text of a pending request. The text gets the validation of the
+intake. It returns the request with its preview. An invalid text gives 422
+`request_invalid` with the problems in `details`. A request that is not
+pending gives 409 `not_pending`. A text above 256 KiB gives 400
+`invalid_body`.
+
+#### Approve a request
+
+`POST api/agents/{id}/requests/{request_id}/approve` with
+`{"base_version": <n>, "note": "<text>"}` applies a pending request and
+returns the decided request. Both fields are optional. `note` has at most
+4000 characters. A `base_version` that is not the current definition
+version gives 409 `version_conflict`. The checks of the edit apply too.
+
+#### Reject a request
+
+`POST api/agents/{id}/requests/{request_id}/reject` with
+`{"note": "<text>"}` rejects a pending request and returns it. `note` is
+optional.
+
 ### Conversation of a code agent
 
 TASK-72. These routes show the conversation turns of a code agent as a

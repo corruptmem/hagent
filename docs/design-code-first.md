@@ -627,6 +627,51 @@ in the management UI does. The app then renders `core.toml` or
 `OPERATOR.md` again. Section
 8.3 describes the package flow.
 
+**As built (TASK-66.9.1).** `hagent_app/change_requests/` holds the
+parsers, the service and the routes (`docs/api.md`, "Change requests of a
+code agent"). The management UI shows the requests in the Requests tab of
+a code agent.
+
+- **Read.** The intake runs after each agent commit
+  (`RepoService.after_commit`, called by `agent_git.commit`), and once on
+  `main` at app start. It reads the three request files from the new
+  commit with `ls-tree` and `cat-file`, never from the working tree. It
+  accepts a blob with the mode of a regular file and at most 256 KiB. A
+  symlink of the commit is invalid. The agent commit holds only bytes that
+  the app read with the rules of section 5.4, so a hostile symlink or hard
+  link in the tree cannot bring a file from outside the tree into a
+  request.
+- **Change detection.** A file with the same git object name as the last
+  request of its kind adds nothing. After a decision commit removed that
+  file, the same file is a new request. A changed file replaces the
+  pending request (status `superseded`). A removed file withdraws it
+  (status `withdrawn`).
+- **Invalid requests.** An invalid request gets the status `invalid`, with
+  its problems. The `git.commit` result names them, so the agent learns
+  at once. The app sends no notice and writes no decision file for it.
+- **Validation.** A core patch merges into the JSON data of the current
+  definition (`AgentDefinition.to_data`). The result must pass
+  `parse_definition` and the outside check of the agents service, as an
+  edit in the management UI does. A patch cannot change `kind`,
+  `instructions` or `operator_instructions`. A request to `OPERATOR.md`
+  loses a copy of the header that the app renders, so the instructions do
+  not grow at each approval.
+- **Notice.** The approval notifier sends a notice with no action buttons
+  to the current approvers. A failed notice does not fail the request.
+- **Approval.** The approval sends the definition version of the preview
+  (`base_version`). A newer version refuses it. The new definition goes
+  through `AgentService.update`, and the app runs the repository sync at
+  once, so `core.toml` or `OPERATOR.md` has an operator commit before the
+  decision commit.
+- **Decision commit.** The app writes the decision file to the tree and to
+  `main`, and removes the request file from both when it still holds the
+  decided content. A failed decision commit is logged, and the next intake
+  tries it again.
+- With the setting `code_agents` off, the intake reads nothing, and the
+  routes refuse with `code_agents_off`.
+- TASK-66.9.2 adds the approval of package requests (section 8.3). Until
+  then, an approval of a package request gives `not_supported`.
+
 ## 8. Python environment
 
 ### 8.1 Interpreter and base libraries
