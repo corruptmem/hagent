@@ -1,11 +1,28 @@
 import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, Outlet, useLocation, useParams } from "@tanstack/react-router";
 import { agentQuery } from "../api/queries";
-import { PageHeader, StatusChip, TabGroup, Tabs } from "../components/ui";
+import type { Agent } from "../api/types";
+import {
+  Icon,
+  PageHeader,
+  StatusChip,
+  TabGroup,
+  Tabs,
+  type IconName,
+} from "../components/ui";
 import { NOTES } from "../help";
 import { useChangeEvents } from "../events";
 import { agentTabGroups, agentTabOf } from "./agentTabs";
 import { InspectAgentScope } from "./inspect/common";
+
+/** The top-level screens: path, label and icon. */
+const NAV: [string, string, IconName][] = [
+  ["/agents", "Agents", "agents"],
+  ["/knowledge", "Knowledge", "knowledge"],
+  ["/skills", "Skills", "skills"],
+  ["/inspect", "Inspect", "inspect"],
+  ["/settings", "Settings", "settings"],
+];
 
 /** The page frame: navigation and the change-event status. */
 export function Shell() {
@@ -14,29 +31,23 @@ export function Shell() {
     <div className="shell">
       <nav className="sidebar" aria-label="Main">
         <div className="sidebar-inner">
-          <span className="brand">hagent</span>
+          <span className="brand">
+            <span className="brand-mark" aria-hidden="true" />
+            hagent
+          </span>
           <div className="nav-links scroll-x">
-            <Link to="/agents" activeProps={{ className: "active" }}>
-              Agents
-            </Link>
-            <Link to="/knowledge" activeProps={{ className: "active" }}>
-              Knowledge
-            </Link>
-            <Link to="/skills" activeProps={{ className: "active" }}>
-              Skills
-            </Link>
-            <Link to="/inspect" activeProps={{ className: "active" }}>
-              Inspect
-            </Link>
-            <Link to="/settings" activeProps={{ className: "active" }}>
-              Settings
-            </Link>
+            {NAV.map(([to, label, icon]) => (
+              <Link key={to} to={to} activeProps={{ className: "active" }}>
+                <Icon name={icon} />
+                <span>{label}</span>
+              </Link>
+            ))}
           </div>
           <div className="sidebar-foot">
-            <RefreshButton />
             <span className={`status ${events}`} title="Change events">
               {events === "open" ? "live" : events}
             </span>
+            <RefreshButton />
           </div>
         </div>
       </nav>
@@ -67,7 +78,7 @@ function RefreshButton() {
         void queryClient.invalidateQueries();
       }}
     >
-      <span aria-hidden="true">↻</span>
+      <Icon name="refresh" />
       <span className="refresh-label">{fetching ? "Loading" : "Refresh"}</span>
     </button>
   );
@@ -103,7 +114,9 @@ export function AgentShell() {
             ) : null}
           </>
         }
-      />
+      >
+        {agent.data ? <AgentKind agent={agent.data} /> : null}
+      </PageHeader>
       <Tabs label="Agent">
         {agentTabGroups(agent.data?.definition.kind).map((group) => (
           <TabGroup key={group.label} label={group.label}>
@@ -125,5 +138,20 @@ export function AgentShell() {
         <Outlet />
       </InspectAgentScope>
     </section>
+  );
+}
+
+/** The kind and the mode of an agent, as quiet labels in its header. */
+function AgentKind({ agent }: { agent: Agent }) {
+  const code = agent.definition.kind === "code";
+  return (
+    <span className="agent-kind">
+      <StatusChip>{code ? "Code agent" : "Pipeline agent"}</StatusChip>
+      {code && agent.definition.mode === "shadow" ? (
+        <StatusChip tone="warning" title={NOTES.shadowMode}>
+          Shadow mode
+        </StatusChip>
+      ) : null}
+    </span>
   );
 }

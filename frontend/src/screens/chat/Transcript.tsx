@@ -38,6 +38,8 @@ import {
   Loading,
   StatusChip,
   statusTone,
+  Icon,
+  type IconName,
 } from "../../components/ui";
 import type { Tone } from "../../components/ui/StatusChip";
 import { useFillHeight } from "../../components/ui/useFillHeight";
@@ -358,9 +360,11 @@ function TurnView({
           <p className="error">The turn ended with an error: {turn.error}</p>
         ) : null}
         <div className="chat-meta chat-foot">
-          <StatusChip tone={statusTone(turn.status)}>
-            {turn.status === "running" ? "Running" : turn.status}
-          </StatusChip>
+          {turn.status === "ok" ? null : (
+            <StatusChip tone={statusTone(turn.status)}>
+              {turn.status === "running" ? "Running" : turn.status}
+            </StatusChip>
+          )}
           {turn.status === "running" ? (
             <span className="spinner" aria-hidden="true" />
           ) : null}
@@ -383,19 +387,34 @@ function TurnView({
   );
 }
 
-/** A user-side bubble with the label of its source. */
+/**
+ * The block of one wake source. A message of the operator is a bubble on
+ * the right. Any other source (an error, a schedule, a reminder) is an
+ * event line across the conversation, so that it does not look like a
+ * message of the operator.
+ */
 function WakeBubble({
   label,
   at,
+  icon = "spark",
   children,
 }: {
   label: ReactNode;
   at: string | null;
+  icon?: IconName | null;
   children?: ReactNode;
 }) {
+  const operator = icon === null;
   return (
-    <div className="chat-bubble user transcript-wake">
+    <div
+      className={
+        operator
+          ? "chat-bubble user transcript-wake"
+          : `transcript-event transcript-event-${icon}`
+      }
+    >
       <div className="chat-meta transcript-wake-label">
+        {operator ? null : <Icon name={icon} />}
         <strong>{label}</strong>
         {at ? <span title={when(at)}>{clockTime(at)}</span> : null}
       </div>
@@ -433,7 +452,7 @@ function SourceBubble({
   switch (source.kind) {
     case "chat":
       return (
-        <WakeBubble label="From operator" at={source.at}>
+        <WakeBubble label="From operator" at={source.at} icon={null}>
           <span className="chat-user-text">{source.text}</span>
         </WakeBubble>
       );
@@ -444,6 +463,7 @@ function SourceBubble({
       return (
         <WakeBubble
           at={source.last_at}
+          icon="cross"
           label={
             first ? (
               <>
@@ -490,7 +510,11 @@ function SourceBubble({
         request_decision: "Request decision",
       }[source.kind];
       return (
-        <WakeBubble label={label} at={at}>
+        <WakeBubble
+          label={label}
+          at={at}
+          icon={source.kind === "schedule" ? "clock" : "spark"}
+        >
           <LazyDetails className="chat-tool" summary="Details">
             {() => <CodeBlock>{json(source.data)}</CodeBlock>}
           </LazyDetails>
@@ -500,6 +524,7 @@ function SourceBubble({
     case "agent_toml":
       return (
         <WakeBubble
+          icon="code"
           label="agent.toml update"
           at={source.events.at(-1)?.at ?? at}
         >
@@ -538,6 +563,26 @@ const STATUS_TONE: Record<string, Tone> = {
   running: "info",
   no_result: "warning",
 };
+
+/**
+ * The result of a tool call: a check mark for "ok" (the word stays for a
+ * screen reader), else a status pill.
+ */
+function StepStatus({ status }: { status: string }) {
+  if (status === "ok") {
+    return (
+      <span className="step-ok">
+        <Icon name="check" size={14} />
+        <span className="visually-hidden">ok</span>
+      </span>
+    );
+  }
+  return (
+    <StatusChip tone={STATUS_TONE[status] ?? "info"}>
+      {status.replace("_", " ")}
+    </StatusChip>
+  );
+}
 
 /** The first line of a text, at most `max` characters. */
 function oneLine(text: string, max = 80): string {
@@ -590,7 +635,10 @@ function PartView({
           className="chat-tool transcript-step"
           summary={
             <>
-              Thinking <span className="muted">{oneLine(part.text)}</span>
+              <span className="step-category">Thinking</span>{" "}
+              <span className="muted step-thought">
+                {oneLine(part.text, 140)}
+              </span>
             </>
           }
         >
@@ -604,12 +652,14 @@ function PartView({
           className="chat-tool transcript-step"
           summary={
             <>
-              {category ? <span>{category}</span> : null}{" "}
-              <code>{part.tool}</code>{" "}
-              <span className="muted">{oneLine(part.arguments, 60)}</span>{" "}
-              <StatusChip tone={STATUS_TONE[part.status] ?? "info"}>
-                {part.status.replace("_", " ")}
-              </StatusChip>
+              <StepStatus status={part.status} />
+              {category ? (
+                <span className="step-category">{category}</span>
+              ) : null}{" "}
+              <code className="step-tool">{part.tool}</code>{" "}
+              <span className="muted step-args">
+                {oneLine(part.arguments, 90)}
+              </span>
             </>
           }
         >
