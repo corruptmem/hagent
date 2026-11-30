@@ -160,12 +160,28 @@ class CodeComponent:
         # The test invocations that run now, per agent (at most
         # MAX_PARALLEL_TESTS each).
         self._tests: dict[str, int] = {}
+        # The values that a transcript response must never show (API keys,
+        # the link secret). The app binds it after the start of the
+        # settings and the link.
+        self.secrets: Callable[[], list[str]] = list
 
     def routes(self) -> list[web.RouteDef]:
-        """The management routes of code agents (``code/api.py``)."""
-        return CodeApi(
-            lambda: None if self._ctx is None else self._ctx.db, lambda: self._waker
-        ).routes()
+        """The management routes of code agents (``code/api.py``) and the
+        conversation transcript (``code/transcript.py``)."""
+        # Imported here: the transcript imports the runner (import cycle).
+        from hagent_app.code.transcript import TranscriptApi  # noqa: PLC0415
+
+        db = lambda: None if self._ctx is None else self._ctx.db  # noqa: E731
+        repos = self._repos
+        transcript = TranscriptApi(
+            db,
+            lambda: None if repos is None else repos.service,
+            lambda: self._waker,
+            self._code_agents,
+            # The app binds ``secrets`` after this call.
+            lambda: self.secrets(),  # noqa: PLW0108
+        )
+        return [*CodeApi(db, lambda: self._waker).routes(), *transcript.routes()]
 
     @property
     def runtime(self) -> CodeRuntime | None:

@@ -1,0 +1,203 @@
+import {
+  infiniteQueryOptions,
+  queryOptions,
+  type Query,
+} from "@tanstack/react-query";
+import { request } from "./client";
+
+// The conversation of a code agent as a transcript (TASK-72, docs/api.md
+// "Conversation of a code agent"). Its own module, so that the chat screen
+// of a code agent does not share a file with other work.
+
+/** What woke a turn. */
+export type TranscriptSource =
+  | {
+      kind: "chat";
+      text: string | null;
+      at: string | null;
+      invocation_id: string | null;
+    }
+  | {
+      kind: "error" | "invalid_result";
+      fingerprint: string | null;
+      count: number | null;
+      first_at: string | null;
+      last_at: string | null;
+      source: string | null;
+      case: string | null;
+      validation_errors: unknown;
+      invocation_ids: string[];
+    }
+  | {
+      kind: "attention";
+      text: string | null;
+      count: number | null;
+      last_at: string | null;
+      invocation_ids: string[];
+    }
+  | {
+      kind: "schedule" | "commit_reminder" | "request_decision";
+      data: unknown;
+    }
+  | { kind: "agent_toml"; events: TranscriptUpdate[] }
+  | { kind: "dropped"; count: number };
+
+/** One agent.toml update entry of the prompt of a turn. */
+export interface TranscriptUpdate {
+  id: number;
+  kind: string;
+  at: string;
+  lines: string[];
+  error: string | null;
+}
+
+/** The fields that a list cuts. Each has `<field>_cut` and `<field>_size`. */
+interface Cut {
+  text_cut?: boolean;
+  text_size?: number;
+  arguments_cut?: boolean;
+  arguments_size?: number;
+  result_cut?: boolean;
+  result_size?: number;
+}
+
+export type ToolStatus =
+  | "ok"
+  | "failed"
+  | "denied"
+  | "interrupted"
+  | "retried"
+  | "background"
+  | "running"
+  | "no_result";
+
+/** One part of a turn. */
+export type TranscriptPart = Cut & { index: number } & (
+    | { kind: "prompt"; name: string; text: string }
+    | { kind: "note"; name: string; text: string }
+    | { kind: "thinking"; hidden: boolean; text: string }
+    | { kind: "text"; final: boolean; text: string }
+    | {
+        kind: "tool_call";
+        tool_call_id: string;
+        tool: string;
+        category: "tool" | "sub_agent" | "workflow" | "code";
+        arguments: string;
+        status: ToolStatus;
+        result: string | null;
+      }
+    | {
+        kind: "background_result";
+        tool_call_id: string;
+        tool: string;
+        failed: boolean;
+        text: string;
+      }
+    | { kind: "compaction"; source: "summary" | "provider"; text: string }
+    | { kind: "other"; name: string; text: string }
+  );
+
+export type TurnHistory = "ok" | "empty" | "missing" | "unreadable";
+
+/** One conversation turn. */
+export interface TranscriptTurn {
+  id: number;
+  run_id: string;
+  started_at: string;
+  ended_at: string | null;
+  reasons: string[];
+  status: "running" | "ok" | "failed" | "interrupted";
+  reloaded: boolean;
+  error: string | null;
+  reply: string | null;
+  sources: TranscriptSource[];
+  history: TurnHistory;
+  start_lost: boolean;
+  parts: TranscriptPart[];
+}
+
+/** A chat message that waits for a turn. */
+export interface PendingChat {
+  invocation_id: string | null;
+  text: string | null;
+  at: string | null;
+}
+
+/** One page of turns, oldest first. */
+export interface Conversation {
+  agent_id: string;
+  running: boolean;
+  pending_chat: PendingChat[];
+  turns: TranscriptTurn[];
+  next_before: number | null;
+}
+
+const base = (id: string) => `api/agents/${id}/conversation`;
+
+export const transcriptApi = {
+  page: (id: string, before?: number) =>
+    request<Conversation>(
+      "GET",
+      before == null ? base(id) : `${base(id)}?before=${String(before)}`,
+    ),
+  part: (id: string, turn: number, index: number) =>
+    request<{ turn_id: number; part: TranscriptPart }>(
+      "GET",
+      `${base(id)}/turns/${String(turn)}/parts/${String(index)}`,
+    ),
+};
+
+// Not under "inspect": the invocation events of the agent code do not
+// change the conversation. The code_wakes events and the poll refetch it.
+export const transcriptKeys = {
+  all: ["conversation"] as const,
+  head: (id: string) => ["conversation", id, "head"] as const,
+  older: (id: string, start: number) =>
+    ["conversation-older", id, start] as const,
+  part: (id: string, turn: number, index: number) =>
+    ["conversation-part", id, turn, index] as const,
+};
+
+/** The poll interval while a turn runs or a message waits (ms). */
+export const POLL_MS = 2500;
+
+/** True while the page can still change on its own. */
+export function live(data: Conversation | undefined): boolean {
+  if (!data) return false;
+  return (
+    data.running ||
+    data.pending_chat.length > 0 ||
+    data.turns.some((t) => t.status === "running")
+  );
+}
+
+/**
+ * The newest page of turns. The change events of the wake service
+ * refetch it. A poll every 2.5 s while a turn runs shows
+ * each step as the step store saves it.
+ */
+export const transcriptHeadQuery = (id: string, extraPoll = false) =>
+  queryOptions({
+    queryKey: transcriptKeys.head(id),
+    queryFn: () => transcriptApi.page(id),
+    refetchInterval: (query: Query<Conversation>) =>
+      extraPoll || live(query.state.data) ? POLL_MS : false,
+  });
+
+/** The older pages, from the turn `start` back. They load once. */
+export const transcriptOlderQuery = (id: string, start: number) =>
+  infiniteQueryOptions({
+    queryKey: transcriptKeys.older(id, start),
+    queryFn: ({ pageParam }) => transcriptApi.page(id, pageParam),
+    initialPageParam: start,
+    getNextPageParam: (last: Conversation) => last.next_before ?? undefined,
+    staleTime: Infinity,
+  });
+
+/** One part in full. A part of an ended turn never changes. */
+export const transcriptPartQuery = (id: string, turn: number, index: number) =>
+  queryOptions({
+    queryKey: transcriptKeys.part(id, turn, index),
+    queryFn: () => transcriptApi.part(id, turn, index),
+    staleTime: Infinity,
+  });

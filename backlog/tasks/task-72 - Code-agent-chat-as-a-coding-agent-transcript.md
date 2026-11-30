@@ -1,9 +1,11 @@
 ---
 id: TASK-72
 title: Code agent chat as a coding-agent transcript
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-11-29 23:56'
+updated_date: '2026-11-30 00:41'
 labels:
   - code-first
   - frontend
@@ -25,3 +27,22 @@ Operator request 2026-11-29: the chat of a code agent should work like the chat 
 - [ ] #3 A running turn updates in the chat while it runs
 - [ ] #4 Pipeline agents keep their current chat, and a test proves it
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. New module app/src/hagent_app/code/transcript.py: read-only FileStepStore on the brain history folder (history_store + brain.history_root, no prepare, no writes); split each run snapshot by the pydantic-ai run_id of the turn; turn the messages into typed parts (prompt, thinking, text, tool_call with result, background_result, compaction, note, other); cap each text (2000 chars, cut flag); retry once on a missing file; a bad snapshot marks the turn unreadable.
+2. Turn rows from code_turns with own SQL (wake, status, error, reply); wake sources from the wake (chat, error/invalid_result with invocation IDs, attention, schedule, request_decision, commit_reminder) plus agent.toml updates from code_repo_events between the cursor of the continued run and the turn cursor. A running turn reads the newest snapshot with include_interrupted and adds started tool calls with no end event.
+3. Routes in code/transcript.py, registered by CodeComponent.routes: GET api/agents/{id}/conversation (paged, newest last, pending chat), GET .../conversation/turns/{turn_id}, GET .../conversation/turns/{turn_id}/parts/{index} (full text, capped). 409 code_agents_off, 409 not_code_agent, 404. Secrets redacted as in the chat.
+4. UI: CodeTranscript for kind code in Chat.tsx (Composer exported from Thread), wake message, collapsible parts, Markdown reply, poll while running or pending, code_wakes event invalidation. Help text in help.ts. Pipeline chat unchanged.
+5. Tests: backend (routes, refusals, paging, missing run, compaction, background, caps, running turn) and vitest (code transcript, pipeline keeps Thread).
+6. docs/api.md, docs/design-code-first.md, hagent/CHANGELOG.md.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Built: app/src/hagent_app/code/transcript.py (reader and routes GET api/agents/{id}/conversation, .../turns/{turn_id}, .../turns/{turn_id}/parts/{index}), registered by CodeComponent.routes; code.secrets bound in app.py for redaction. The reader opens its own FileStepStore on .hagent/history (history_store), with no prepare, migration or commit; writes are atomic, so a read retries once on a missing file and else marks the turn unreadable. A turn keeps only the messages of its Pydantic AI model run ID: a probe showed that compaction rebuilds older messages with run_id None, so the turn starts after the last message of another model run, and a summary written after the turn start shows as a compaction marker. A running turn reads the newest snapshot with include_interrupted and marks started tool calls with no end event as running. agent.toml updates come from code_repo_events between the cursor of the newest earlier ok run and the turn cursor; the prompt part holds the exact text. Turns with no run in the tree show history=missing with their row (reply, error, sources). Cost left out (TASK-71). UI: screens/chat/Transcript.tsx for kind code (Chat.tsx picks it by kind), api/transcript.ts, code_wakes event invalidates the head page, poll every 2.5 s while running or pending; Composer exported from Thread.tsx, useFillHeight moved to components/ui. Tests: app/tests/test_code_transcript.py (15), frontend Transcript.test.tsx (7, incl. pipeline agent keeps Thread and never reads the conversation). Docs: api.md 'Conversation of a code agent', design-code-first 11.5, CHANGELOG Unreleased. mise run check: lint, mypy, integration and frontend pass; pytest 3764 passed, 1 failed: test_json_schema step budget wall-time assert (1.34 s > 1 s) under load, passes alone, not touched by this branch.
+
+Review fixes: (1) a failed or new turn could show the turn before it, because its snapshot held only older messages. The model run of a turn now comes only from messages not older than the start of its store run, and a turn with no own message is history=empty (test). (2) A provider compaction (CompactionPart in a response with run_id None) shows as a marker when its message is not older than the run start (probe and test). (3) Transcript query keys moved out of 'inspect': invocation events no longer refetch it; code_wakes events and the poll do. Commits squashed into one. Second mise run check: lint, mypy, integration and frontend pass; pytest 3766 passed, 1 failed: test_handlers step budget wall-time assert (1.05 s > 1 s) under load. It and test_json_schema pass alone (76 passed); this branch touches neither.
+<!-- SECTION:NOTES:END -->

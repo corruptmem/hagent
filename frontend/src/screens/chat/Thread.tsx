@@ -19,6 +19,7 @@ import { chatHeadQuery, chatOlderQuery, keys } from "../../api/queries";
 import type { ChatEntry, ChatMessage, ChatTimelinePage } from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { EmptyState, Loading } from "../../components/ui";
+import { useFillHeight } from "../../components/ui/useFillHeight";
 import { useScrollFocus } from "../../components/ui/useScrollFocus";
 import { NOTES } from "../../help";
 import { EntryView } from "./Entries";
@@ -78,43 +79,6 @@ function lastChat(entries: ChatEntry[]): ChatMessage | undefined {
     if (e?.type === "turn" && e.source === "chat") return e;
   }
   return undefined;
-}
-
-/**
- * The height that lets the chat panel fill the window below its top. On
- * a small screen, the panel takes most of the window and the page
- * scrolls to show it.
- */
-function useFillHeight(ref: RefObject<HTMLElement | null>): number | null {
-  const [height, setHeight] = useState<number | null>(null);
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const update = () => {
-      const top = el.getBoundingClientRect().top + window.scrollY;
-      const fill = Math.floor(window.innerHeight - top - 16);
-      setHeight(
-        fill >= 360
-          ? fill
-          : Math.max(320, Math.floor(window.innerHeight * 0.85)),
-      );
-    };
-    update();
-    window.addEventListener("resize", update);
-    // Content above the panel (a compaction summary, a warning) can
-    // change its top after the first render.
-    const above = el.parentElement;
-    const observer =
-      above && typeof ResizeObserver !== "undefined"
-        ? new ResizeObserver(update)
-        : null;
-    observer?.observe(above as Element);
-    return () => {
-      window.removeEventListener("resize", update);
-      observer?.disconnect();
-    };
-  }, [ref]);
-  return height;
 }
 
 /**
@@ -538,7 +502,7 @@ function PendingRow({ text }: { text: string }) {
 }
 
 /** The message box: several lines, Ctrl+Enter sends. */
-function Composer({
+export function Composer({
   boxRef,
   text,
   setText,

@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { keys } from "./api/queries";
+import { transcriptKeys } from "./api/transcript";
 import { wsUrl } from "./base";
 
 interface ChangeEvent {
@@ -121,6 +122,11 @@ export function useChangeEvents(): EventsStatus {
           // A managed output of the agent changed (task-64).
           void client.invalidateQueries({
             queryKey: keys.agentOutputs(event.id),
+          });
+        } else if (event.topic === "code_wakes") {
+          // A conversation turn of a code agent started or ended (TASK-72).
+          void client.invalidateQueries({
+            queryKey: transcriptKeys.head(event.id),
           });
         } else if (event.topic === "tools") {
           void client.invalidateQueries({ queryKey: keys.inspect });

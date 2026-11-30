@@ -1,0 +1,696 @@
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import {
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type SyntheticEvent,
+} from "react";
+import { api } from "../../api/client";
+import { traceQuery } from "../../api/queries";
+import {
+  POLL_MS,
+  transcriptHeadQuery,
+  transcriptKeys,
+  transcriptOlderQuery,
+  transcriptPartQuery,
+  type PendingChat,
+  type TranscriptPart,
+  type TranscriptSource,
+  type TranscriptTurn,
+} from "../../api/transcript";
+import { ErrorMessage } from "../../components/ErrorMessage";
+import { Markdown } from "../../components/Markdown";
+import {
+  CodeBlock,
+  EmptyState,
+  LazyDetails,
+  Loading,
+  StatusChip,
+  statusTone,
+} from "../../components/ui";
+import type { Tone } from "../../components/ui/StatusChip";
+import { useFillHeight } from "../../components/ui/useFillHeight";
+import { NOTES } from "../../help";
+import { InvocationLink } from "../inspect/common";
+import { clockTime, when } from "../inspect/format";
+import { Composer } from "./Thread";
+
+/**
+ * The chat of a code agent as a coding agent transcript (TASK-72). The
+ * screen shows the conversation turns only: no invocation of the agent
+ * code. Each turn starts with the messages that woke it, on the user
+ * side. Then the agent side shows each step of the model run: closed by
+ * default, one line each. The reply shows as Markdown.
+ */
+export function Transcript({
+  agentId,
+  disabled,
+}: {
+  agentId: string;
+  disabled: boolean;
+}) {
+  const client = useQueryClient();
+  const panelRef = useRef<HTMLElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const boxRef = useRef<HTMLTextAreaElement>(null);
+  const height = useFillHeight(panelRef);
+  const [text, setText] = useState("");
+  const [sent, setSent] = useState<{ id: string; text: string } | null>(null);
+
+  const head = useQuery(transcriptHeadQuery(agentId, sent != null));
+  const [olderStart, setOlderStart] = useState<number | null>(null);
+  const older = useInfiniteQuery({
+    ...transcriptOlderQuery(agentId, olderStart ?? 0),
+    enabled: olderStart != null,
+  });
+
+  // Older pages first, then the head page. A turn in both shows once,
+  // from the head page (the newest read).
+  const turns = useMemo(() => {
+    const newest = head.data?.turns ?? [];
+    const ids = new Set(newest.map((t) => t.id));
+    const pages = older.data?.pages ?? [];
+    const old = pages
+      .slice()
+      .reverse()
+      .flatMap((p) => p.turns)
+      .filter((t) => !ids.has(t.id));
+    return [...old, ...newest];
+  }, [head.data, older.data]);
+  const hasOlder =
+    olderStart == null ? head.data?.next_before != null : older.hasNextPage;
+  const loadOlder = () => {
+    if (olderStart == null) {
+      const start = head.data?.next_before;
+      if (start != null) setOlderStart(start);
+    } else if (older.hasNextPage && !older.isFetchingNextPage) {
+      void older.fetchNextPage();
+    }
+  };
+
+  // A sent message stays as a pending bubble until a turn or the pending
+  // wake holds it.
+  const pending = head.data?.pending_chat ?? [];
+  const answered = sent
+    ? turns.some((t) =>
+        t.sources.some((s) => s.kind === "chat" && s.invocation_id === sent.id),
+      )
+    : false;
+  if (sent && answered) setSent(null);
+  const waits = sent ? pending.some((p) => p.invocation_id === sent.id) : false;
+  const send = useMutation({
+    mutationFn: (message: string) => api.sendChatMessage(agentId, message),
+    onSuccess: (result, message) => {
+      setText("");
+      setSent({ id: result.invocation_id, text: message });
+      void client.invalidateQueries({ queryKey: transcriptKeys.all });
+    },
+  });
+  const submit = (e: SyntheticEvent) => {
+    e.preventDefault();
+    if (!text.trim() || send.isPending || disabled) return;
+    send.mutate(text);
+  };
+
+  // Stay at the bottom while the view is there.
+  const atEnd = useRef(true);
+  const size = JSON.stringify([
+    turns.map((t) => [t.id, t.parts.length, t.status]),
+    pending.length,
+    sent?.id,
+  ]);
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (el && atEnd.current) el.scrollTop = el.scrollHeight;
+  }, [size]);
+  const onScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 48;
+  };
+
+  const empty =
+    head.data &&
+    turns.length === 0 &&
+    pending.length === 0 &&
+    !sent &&
+    !send.isPending;
+  return (
+    <section
+      ref={panelRef}
+      className="chat-thread transcript"
+      aria-label="Chat"
+      style={height ? { height } : undefined}
+    >
+      {head.isPending ? <Loading /> : null}
+      <ErrorMessage error={head.error ?? older.error} />
+      {empty ? (
+        <EmptyState>
+          Write a message to start. Each message goes to the conversation of the
+          agent, and a conversation turn answers it.
+        </EmptyState>
+      ) : null}
+      <div className="chat-scroll" ref={scrollRef} onScroll={onScroll}>
+        <div className="chat-older">
+          {older.isFetching ? (
+            <Loading inline text="Loading older turns…" />
+          ) : hasOlder ? (
+            <button
+              type="button"
+              className="link"
+              title={NOTES.transcriptOlder}
+              onClick={loadOlder}
+            >
+              Load older turns
+            </button>
+          ) : head.data && turns.length > 0 ? (
+            <span className="muted">
+              This is the start of the conversation.
+            </span>
+          ) : null}
+        </div>
+        <ol className="transcript-turns" aria-label="Conversation turns">
+          {turns.map((turn) => (
+            <li key={turn.id}>
+              <TurnView agentId={agentId} turn={turn} />
+            </li>
+          ))}
+          {pending
+            .filter((p) => !turns.some((t) => hasChat(t, p.invocation_id)))
+            .map((p) => (
+              <li key={p.invocation_id ?? p.at ?? p.text}>
+                <PendingBubble message={p} />
+              </li>
+            ))}
+          {send.isPending || (sent && !waits) ? (
+            <li>
+              <SentBubble
+                text={send.isPending ? send.variables : (sent?.text ?? "")}
+                invocationId={send.isPending ? null : (sent?.id ?? null)}
+              />
+            </li>
+          ) : null}
+        </ol>
+      </div>
+      <Composer
+        boxRef={boxRef}
+        text={text}
+        setText={setText}
+        disabled={disabled}
+        pending={send.isPending}
+        error={send.error}
+        onSubmit={submit}
+      />
+    </section>
+  );
+}
+
+function hasChat(turn: TranscriptTurn, id: string | null): boolean {
+  return turn.sources.some((s) => s.kind === "chat" && s.invocation_id === id);
+}
+
+/** A message of the pending wake: it waits for a turn. */
+function PendingBubble({ message }: { message: PendingChat }) {
+  return (
+    <div className="chat-message">
+      <WakeBubble label="From operator" at={message.at}>
+        <span className="chat-user-text">{message.text}</span>
+        <p className="chat-meta" title={NOTES.transcriptWaiting}>
+          <span className="spinner" aria-hidden="true" />
+          Waiting for a turn
+        </p>
+      </WakeBubble>
+    </div>
+  );
+}
+
+/**
+ * A sent message that neither a turn nor the pending wake holds yet. When
+ * the invocation ends first (for example the agent is off), it shows the
+ * error of the invocation.
+ */
+function SentBubble({
+  text,
+  invocationId,
+}: {
+  text: string;
+  invocationId: string | null;
+}) {
+  const trace = useQuery({
+    ...traceQuery(invocationId ?? ""),
+    enabled: invocationId != null,
+    refetchInterval: (query) => {
+      const status = query.state.data?.invocation.status;
+      return !status || status === "queued" || status === "running"
+        ? POLL_MS
+        : false;
+    },
+  });
+  const inv = trace.data?.invocation;
+  const ended = inv && inv.status !== "queued" && inv.status !== "running";
+  return (
+    <div className="chat-message chat-pending">
+      <div className="chat-bubble user pending">
+        <span className="visually-hidden">You: </span>
+        <span className="chat-user-text">{text}</span>
+        <div className="chat-meta">
+          {ended ? (
+            <>
+              <StatusChip tone={statusTone(inv.status)}>
+                {inv.status}
+              </StatusChip>
+              {inv.error ? <span className="error">{inv.error}</span> : null}
+              {invocationId ? (
+                <InvocationLink invocationId={invocationId}>
+                  Trace
+                </InvocationLink>
+              ) : null}
+            </>
+          ) : (
+            <>
+              <span className="spinner" aria-hidden="true" />
+              Sending…
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** One conversation turn: its wake sources, then its steps. */
+function TurnView({
+  agentId,
+  turn,
+}: {
+  agentId: string;
+  turn: TranscriptTurn;
+}) {
+  const final = turn.parts.some((p) => p.kind === "text" && p.final);
+  return (
+    <div className="chat-message transcript-turn">
+      {turn.sources.map((source, i) => (
+        <SourceBubble key={i} source={source} at={turn.started_at} />
+      ))}
+      <div
+        className={`chat-bubble agent transcript-agent status-${turn.status}`}
+      >
+        <span className="visually-hidden">Agent: </span>
+        {turn.start_lost ? (
+          <p className="muted">{NOTES.transcriptStartLost}</p>
+        ) : null}
+        {turn.history === "missing" ? (
+          <p className="muted">{NOTES.transcriptMissing}</p>
+        ) : turn.history === "unreadable" ? (
+          <p className="muted">{NOTES.transcriptUnreadable}</p>
+        ) : turn.history === "empty" ? (
+          <p className="muted">{NOTES.transcriptEmpty}</p>
+        ) : null}
+        <ol
+          className="transcript-parts"
+          aria-label={`Steps of turn ${turn.id}`}
+        >
+          {turn.parts.map((part) => (
+            <li key={part.index}>
+              <PartView agentId={agentId} turn={turn} part={part} />
+            </li>
+          ))}
+        </ol>
+        {!final && turn.reply ? (
+          <div className="chat-reply">
+            <Markdown text={turn.reply} />
+          </div>
+        ) : null}
+        {turn.error ? (
+          <p className="error">The turn ended with an error: {turn.error}</p>
+        ) : null}
+        <div className="chat-meta chat-foot">
+          <StatusChip tone={statusTone(turn.status)}>
+            {turn.status === "running" ? "Running" : turn.status}
+          </StatusChip>
+          {turn.status === "running" ? (
+            <span className="spinner" aria-hidden="true" />
+          ) : null}
+          <span title={when(turn.started_at)}>
+            Turn {turn.id}, {clockTime(turn.started_at)}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** A user-side bubble with the label of its source. */
+function WakeBubble({
+  label,
+  at,
+  children,
+}: {
+  label: ReactNode;
+  at: string | null;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="chat-bubble user transcript-wake">
+      <div className="chat-meta transcript-wake-label">
+        <strong>{label}</strong>
+        {at ? <span title={when(at)}>{clockTime(at)}</span> : null}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+function Invocations({ ids }: { ids: string[] }) {
+  return (
+    <ul className="transcript-invocations" aria-label="Invocations">
+      {ids.map((id) => (
+        <li key={id}>
+          <InvocationLink invocationId={id}>
+            <code>{id.slice(0, 12)}</code>
+          </InvocationLink>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function json(data: unknown): string {
+  return JSON.stringify(data, null, 2);
+}
+
+/** The bubble of one wake source. */
+function SourceBubble({
+  source,
+  at,
+}: {
+  source: TranscriptSource;
+  at: string;
+}) {
+  switch (source.kind) {
+    case "chat":
+      return (
+        <WakeBubble label="From operator" at={source.at}>
+          <span className="chat-user-text">{source.text}</span>
+        </WakeBubble>
+      );
+    case "error":
+    case "invalid_result": {
+      const what = source.kind === "error" ? "error" : "invalid result";
+      const first = source.invocation_ids[0];
+      return (
+        <WakeBubble
+          at={source.last_at}
+          label={
+            first ? (
+              <>
+                From code invocation{" "}
+                <InvocationLink invocationId={first}>
+                  <code>{first.slice(0, 12)}</code>
+                </InvocationLink>
+              </>
+            ) : (
+              `From the code: ${source.source ?? "invocation"}`
+            )
+          }
+        >
+          <p>
+            {source.count ?? 1} {source.count === 1 ? what : `${what}s`}:{" "}
+            <code>{source.fingerprint}</code>
+          </p>
+          {source.invocation_ids.length > 1 ? (
+            <Invocations ids={source.invocation_ids} />
+          ) : null}
+          {source.case ? (
+            <LazyDetails className="chat-tool" summary="Details">
+              {() => <CodeBlock>{source.case}</CodeBlock>}
+            </LazyDetails>
+          ) : null}
+        </WakeBubble>
+      );
+    }
+    case "attention":
+      return (
+        <WakeBubble label="Attention request" at={source.last_at}>
+          <span className="chat-user-text">{source.text}</span>
+          {source.invocation_ids.length > 0 ? (
+            <Invocations ids={source.invocation_ids} />
+          ) : null}
+        </WakeBubble>
+      );
+    case "schedule":
+    case "commit_reminder":
+    case "request_decision": {
+      const label = {
+        schedule: "Scheduled wake",
+        commit_reminder: "Commit reminder",
+        request_decision: "Request decision",
+      }[source.kind];
+      return (
+        <WakeBubble label={label} at={at}>
+          <LazyDetails className="chat-tool" summary="Details">
+            {() => <CodeBlock>{json(source.data)}</CodeBlock>}
+          </LazyDetails>
+        </WakeBubble>
+      );
+    }
+    case "agent_toml":
+      return (
+        <WakeBubble
+          label="agent.toml update"
+          at={source.events.at(-1)?.at ?? at}
+        >
+          {source.events.map((e) => (
+            <div key={e.id}>
+              {e.error ? <p className="error">{e.error}</p> : null}
+              {e.lines.length > 0 ? (
+                <CodeBlock>{e.lines.join("\n")}</CodeBlock>
+              ) : null}
+            </div>
+          ))}
+        </WakeBubble>
+      );
+    case "dropped":
+      return (
+        <WakeBubble label="More reasons" at={at}>
+          <p>{source.count} more failures or texts did not fit.</p>
+        </WakeBubble>
+      );
+  }
+}
+
+const CATEGORY: Record<string, string> = {
+  sub_agent: "Sub-agent",
+  workflow: "Workflow",
+  code: "Code",
+};
+
+const STATUS_TONE: Record<string, Tone> = {
+  ok: "success",
+  failed: "error",
+  denied: "error",
+  interrupted: "warning",
+  retried: "warning",
+  background: "info",
+  running: "info",
+  no_result: "warning",
+};
+
+/** The first line of a text, at most `max` characters. */
+function oneLine(text: string, max = 80): string {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > max ? `${line.slice(0, max)}…` : line;
+}
+
+/** One step of a turn, closed by default. */
+function PartView({
+  agentId,
+  turn,
+  part,
+}: {
+  agentId: string;
+  turn: TranscriptTurn;
+  part: TranscriptPart;
+}) {
+  const full = (field: "text" | "arguments" | "result", label: string) => (
+    <FullText
+      agentId={agentId}
+      turn={turn}
+      part={part}
+      field={field}
+      label={label}
+    />
+  );
+  switch (part.kind) {
+    case "text":
+      return (
+        <div className={part.final ? "chat-reply" : "transcript-text muted"}>
+          {full("text", part.final ? "Reply" : "Text")}
+        </div>
+      );
+    case "prompt":
+      return (
+        <LazyDetails
+          className="chat-tool transcript-step"
+          summary={<span title={NOTES.transcriptPrompt}>Prompt as sent</span>}
+        >
+          {() => full("text", "Prompt")}
+        </LazyDetails>
+      );
+    case "thinking":
+      return part.hidden ? (
+        <p className="muted transcript-step">
+          Thinking (hidden by the provider)
+        </p>
+      ) : (
+        <LazyDetails
+          className="chat-tool transcript-step"
+          summary={
+            <>
+              Thinking <span className="muted">{oneLine(part.text)}</span>
+            </>
+          }
+        >
+          {() => full("text", "Thinking")}
+        </LazyDetails>
+      );
+    case "tool_call": {
+      const category = CATEGORY[part.category];
+      return (
+        <LazyDetails
+          className="chat-tool transcript-step"
+          summary={
+            <>
+              {category ? <span>{category}</span> : null}{" "}
+              <code>{part.tool}</code>{" "}
+              <span className="muted">{oneLine(part.arguments, 60)}</span>{" "}
+              <StatusChip tone={STATUS_TONE[part.status] ?? "info"}>
+                {part.status.replace("_", " ")}
+              </StatusChip>
+            </>
+          }
+        >
+          {() => (
+            <>
+              {full("arguments", "Arguments")}
+              {part.result != null ? full("result", "Result") : null}
+            </>
+          )}
+        </LazyDetails>
+      );
+    }
+    case "background_result":
+      return (
+        <LazyDetails
+          className="chat-tool transcript-step"
+          summary={
+            <>
+              Background task <code>{part.tool}</code>{" "}
+              <StatusChip tone={part.failed ? "error" : "success"}>
+                {part.failed ? "failed" : "finished"}
+              </StatusChip>
+            </>
+          }
+        >
+          {() => full("text", "Result")}
+        </LazyDetails>
+      );
+    case "compaction":
+      return (
+        <LazyDetails
+          className="chat-tool transcript-step transcript-compaction"
+          summary={
+            <>
+              Context compacted{" "}
+              <span className="muted">
+                {part.source === "provider" ? "by the provider" : "summary"}
+              </span>
+            </>
+          }
+        >
+          {() =>
+            part.text ? (
+              full("text", "Summary")
+            ) : (
+              <p className="muted">The provider keeps the summary.</p>
+            )
+          }
+        </LazyDetails>
+      );
+    case "note":
+      return (
+        <LazyDetails
+          className="chat-tool transcript-step transcript-note"
+          summary={<span className="muted">Note: {part.name}</span>}
+        >
+          {() => full("text", "Note")}
+        </LazyDetails>
+      );
+    case "other":
+      return <p className="muted transcript-step">{part.name}</p>;
+  }
+}
+
+/**
+ * One text of a part. A cut text shows its start and a button that loads
+ * the full part.
+ */
+function FullText({
+  agentId,
+  turn,
+  part,
+  field,
+  label,
+}: {
+  agentId: string;
+  turn: TranscriptTurn;
+  part: TranscriptPart;
+  field: "text" | "arguments" | "result";
+  label: string;
+}) {
+  const [load, setLoad] = useState(false);
+  const loaded = useQuery({
+    ...transcriptPartQuery(agentId, turn.id, part.index),
+    enabled: load,
+  });
+  const source = (loaded.data?.part ?? part) as unknown as Record<
+    string,
+    unknown
+  >;
+  const value = source[field];
+  const text = typeof value === "string" ? value : "";
+  const cut = Boolean(source[`${field}_cut`]);
+  const size = source[`${field}_size`];
+  const markdown = part.kind === "text" && field === "text";
+  return (
+    <>
+      {markdown ? (
+        <Markdown text={text} />
+      ) : (
+        <CodeBlock label={label}>{text}</CodeBlock>
+      )}
+      {cut ? (
+        <button
+          type="button"
+          className="link"
+          title={NOTES.transcriptFull}
+          disabled={loaded.isFetching}
+          onClick={() => {
+            setLoad(true);
+          }}
+        >
+          Load the full text
+          {typeof size === "number" ? ` (${String(size)} characters)` : ""}
+        </button>
+      ) : null}
+      <ErrorMessage error={loaded.error} />
+    </>
+  );
+}
