@@ -321,19 +321,20 @@ async def test_the_turn_infos_read_by_primary_key(tmp_path: Path) -> None:
         turn_id = await db.run(start)
         ident = run_id(agent.id, turn_id)
 
-        def infos(conn: Any) -> dict[str, Any]:
-            return queries._turn_infos(conn, [ident, f"code-other-{turn_id}"])
-
-        found = await db.run(infos)
-        plan = await db.run(
-            lambda c: " ".join(
-                str(r[3])
-                for r in c.execute(
-                    "EXPLAIN QUERY PLAN SELECT t.id FROM code_turns t"
-                    " WHERE t.id IN (SELECT value FROM json_each('[1]'))"
-                )
+        def infos(conn: Any) -> tuple[dict[str, Any], str]:
+            sent: list[str] = []
+            conn.set_trace_callback(sent.append)
+            try:
+                found = queries._turn_infos(conn, [ident, f"code-other-{turn_id}"])
+            finally:
+                conn.set_trace_callback(None)
+            [sql] = [q for q in sent if "FROM code_turns" in q]
+            plan = " ".join(
+                str(r[3]) for r in conn.execute("EXPLAIN QUERY PLAN " + sql)
             )
-        )
+            return found, plan
+
+        found, plan = await db.run(infos)
     finally:
         await db.close()
     assert list(found) == [ident]

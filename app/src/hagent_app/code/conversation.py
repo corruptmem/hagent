@@ -1016,10 +1016,11 @@ class ConversationRunner:
             error = f"{type(err).__name__}: {err}"
         ok = error is None
         reply = cut_utf8(reply, MAX_REPLY_BYTES) if reply else None
+        await self._save_tool_calls(rid, captured)
         commit = await self._save_brain(
             agent.id, repos, wake, turn_id, (reply or "") if ok else None
         )
-        await self._save_tool_calls(rid, turn_id, captured, commit)
+        await self._save_history_commit(turn_id, commit)
         reloaded = False
         if (ok or tools.calls) and await self._needs_reload(
             agent.id, repos, wake, code_before
@@ -1033,27 +1034,29 @@ class ConversationRunner:
             held=held,
         )
 
-    async def _save_tool_calls(
-        self,
-        rid: str,
-        turn_id: int,
-        messages: list[ModelMessage],
-        commit: str | None,
-    ) -> None:
+    async def _save_tool_calls(self, rid: str, messages: list[ModelMessage]) -> None:
         """Store the trace index of the tool calls of the turn ``rid``
-        (TASK-71), and ``commit``: the brain commit that holds the run with
-        the full calls. A failure is logged: the turn goes on."""
+        (TASK-71). It runs before the brain commit, so that a stop of the
+        app during the commit keeps the index. A failure is logged: the
+        turn goes on."""
         try:
             calls = turn_rows.tool_call_records(messages)
             now = self.parts.now().isoformat()
-
-            def write(conn: sqlite3.Connection) -> None:
-                turn_rows.add_tool_calls(conn, rid, calls, now)
-                turn_rows.set_history_commit(conn, turn_id, commit)
-
-            await self.parts.db.run(write)
+            await self.parts.db.run(
+                lambda c: turn_rows.add_tool_calls(c, rid, calls, now)
+            )
         except Exception:
             _LOG.exception("the tool calls of turn %s were not stored", rid)
+
+    async def _save_history_commit(self, turn_id: int, commit: str | None) -> None:
+        """Store the brain commit that holds the run of the turn ``turn_id``
+        with its full tool calls (TASK-71). A failure is logged."""
+        try:
+            await self.parts.db.run(
+                lambda c: turn_rows.set_history_commit(c, turn_id, commit)
+            )
+        except Exception:
+            _LOG.exception("the history commit of turn %s was not stored", turn_id)
 
     async def _prepared(
         self, agent_id: str, turn_id: int

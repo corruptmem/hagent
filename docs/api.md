@@ -4732,6 +4732,9 @@ that is too long.
 
 `GET api/inspect/invocations/{invocation_id}`
 
+The example shows the trace of a pipeline agent. The trace of a
+conversation turn of a code agent has the differences in the list below.
+
 ```json
 {"invocation": {"...": "the list fields", "request": {}, "result": 21.5,
                 "error": null},
@@ -4826,14 +4829,17 @@ that is too long.
   store, equal to the invocation ID), `path` (the folder of the run,
   `.hagent/history/<run ID>`) and `commit` (the brain commit of the turn
   that holds the run, or `null` when the commit failed or the turn is
-  older than TASK-71). The trace of an invocation that is not a
+  older than TASK-71). For example: `"history": {"run_id":
+  "code-<agent ID>-7", "path": ".hagent/history/code-<agent ID>-7",
+  "commit": "<commit SHA>"}`. The trace of an invocation that is not a
   conversation turn has no `history`.
   `error_code` is the error code of an executor tool, `retried` for a
   call that the model must send again, `no_result` for a call that got no
   result before the run stopped, or `null`. A failed call takes the first
   unused denied audit row of the same tool and error code: its
   `scope_decision` is then `denied`.
-- `tool_calls[].result` is the full result. `cut` is `true` when the model
+- In the trace of a pipeline agent, `tool_calls[].result` is the full
+  result. `cut` is `true` when the model
   received less: a summary, a result file or a cut result.
 - A compaction of kind `in_turn` records a compaction inside the turn.
   `detail.strategy` is `clear` or `collapse`. `clear`: the compaction
