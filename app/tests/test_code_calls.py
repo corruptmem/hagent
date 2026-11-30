@@ -657,13 +657,27 @@ async def test_replies_that_the_worker_does_not_read_stop_it(
         code(
             _RAW
             + """
+def _read_reply():
+    fd = int(sys.argv[sys.argv.index("--channel") + 1].split(",")[1])
+    def exact(n):
+        data = b""
+        while len(data) < n:
+            data += os.read(fd, n - len(data))
+        return data
+    exact(struct.unpack(">I", exact(4))[0])
+
 def handle(inv):
     fd = _fd()
     for seq in range(20000):
         _call(fd, seq)
-        # The first two calls write audit rows; later refusals write none
-        # and are fast. A frame before a reply would be a protocol stop.
-        time.sleep(1.0 if seq < 2 else 0.003)
+        # A frame before a reply would be a protocol stop. The first two
+        # calls write audit rows: the code reads their replies, so a slow
+        # host cannot make this race. Later refusals write none and are
+        # fast; the code never reads their replies.
+        if seq < 2:
+            _read_reply()
+        else:
+            time.sleep(0.01)
     return None
 """
         ),
