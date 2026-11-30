@@ -1331,11 +1331,14 @@ table.data th button.link {
   white-space: nowrap;
 }
 
-table.data th {
+table.data thead th {
   position: sticky;
   top: 0;
   z-index: 1;
   background: var(--hg-color-surface-sunken);
+}
+
+table.data th {
   color: var(--hg-color-text-muted);
   font-size: var(--hg-font-size-s);
   font-weight: var(--hg-font-weight-semibold);
@@ -2421,6 +2424,16 @@ dl.review-status dd {
   background: var(--hg-color-text-muted);
 }
 
+.activity-segment.path-code,
+.activity-swatch.path-code {
+  background: var(--hg-color-accent-text);
+}
+
+.activity-segment.path-conversation,
+.activity-swatch.path-conversation {
+  background: var(--hg-color-info-text);
+}
+
 .activity-axis {
   display: flex;
   justify-content: space-between;
@@ -2454,8 +2467,8 @@ dl.review-status dd {
 
 .activity-filters {
   display: flex;
-  flex-direction: column;
-  gap: var(--hg-space-2);
+  flex-wrap: wrap;
+  gap: var(--hg-space-2) var(--hg-space-5);
   margin-bottom: var(--hg-space-3);
 }
 
@@ -2469,16 +2482,17 @@ dl.review-status dd {
 .filter-chips-label {
   display: inline-flex;
   align-items: center;
-  min-width: 5.5em;
   color: var(--hg-color-text-muted);
   font-size: var(--hg-font-size-s);
 }
 
 .filter-chips .filter-chip {
-  min-height: 32px;
-  padding: 0 var(--hg-space-3);
-  border-radius: var(--hg-radius-m);
+  min-height: var(--hg-control-height-s);
+  padding: 0 var(--hg-space-2);
+  border-radius: var(--hg-radius-pill);
+  box-shadow: none;
   color: var(--hg-color-text);
+  font-size: var(--hg-font-size-s);
   font-weight: var(--hg-font-weight-normal);
 }
 
@@ -2504,6 +2518,7 @@ dl.review-status dd {
   border: var(--hg-card-border);
   border-radius: var(--hg-radius-card);
   background: var(--hg-color-surface);
+  box-shadow: var(--hg-elevation-card);
 }
 
 .virtual-list > ul {
@@ -2531,7 +2546,7 @@ dl.review-status dd {
 }
 
 .activity-row:hover {
-  background: var(--hg-color-primary-tint);
+  background: var(--hg-color-hover);
 }
 
 .activity-row a:focus-visible {
@@ -2539,7 +2554,7 @@ dl.review-status dd {
 }
 
 .activity-row.selected {
-  box-shadow: inset 4px 0 0 var(--hg-color-primary-text);
+  box-shadow: inset 3px 0 0 var(--hg-color-primary-fill);
   background: var(--hg-color-primary-tint);
 }
 
@@ -2582,11 +2597,45 @@ dl.review-status dd {
   font-size: var(--hg-font-size-s);
 }
 
-.path-badge {
-  display: inline-block;
+/* The path of an invocation: a dot in the colour of the chart and a word. */
+.badge.path-badge {
+  display: inline-flex;
   overflow: hidden;
   max-width: min(14em, 40vw);
+  padding: 0;
+  background: none;
+  font-size: var(--hg-font-size-s);
+  font-weight: var(--hg-font-weight-medium);
   text-overflow: ellipsis;
+}
+
+.badge.path-badge::before {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--hg-color-text-muted);
+  content: "";
+}
+
+.path-badge.path-rule::before {
+  background: var(--hg-color-success-text);
+}
+
+.path-badge.path-agent_turn::before {
+  background: var(--hg-color-primary-text);
+}
+
+.path-badge.path-fallback::before {
+  background: var(--hg-color-warning-text);
+}
+
+.path-badge.path-code::before {
+  background: var(--hg-color-accent-text);
+}
+
+.path-badge.path-conversation::before {
+  background: var(--hg-color-info-text);
 }
 
 .activity-num {
@@ -3051,7 +3100,7 @@ a.agent-name {
 /* Invocation rows (task-56): fixed column widths, so that the values
  * line up from row to row. Numbers align right. */
 .activity-line > a:first-child {
-  flex: 0 0 6.5em;
+  flex: 0 0 9.5em;
   font-variant-numeric: tabular-nums;
 }
 
@@ -3308,11 +3357,32 @@ td.token-cell .formula {
 /* ------------------------------------------------------------ Code view */
 
 /* The repository of a code agent (TASK-66.13.1). */
+/* The sections of the code view: a segmented control. */
 .code-sections {
-  display: flex;
+  display: inline-flex;
   flex-wrap: wrap;
-  gap: var(--hg-space-2);
-  margin-bottom: var(--hg-space-3);
+  gap: 2px;
+  margin-bottom: var(--hg-space-4);
+  padding: 3px;
+  border: 1px solid var(--hg-color-border);
+  border-radius: var(--hg-radius-m);
+  background: var(--hg-color-surface-sunken);
+}
+
+.code-sections button {
+  min-height: var(--hg-control-height-s);
+  border-color: transparent;
+  border-radius: var(--hg-radius-s);
+  background: none;
+  box-shadow: none;
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+}
+
+.code-sections button:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--hg-color-hover);
+  color: var(--hg-color-text);
 }
 
 /* The git size of the repository (TASK-66.20). */
@@ -3322,9 +3392,12 @@ td.token-cell .formula {
   font-size: var(--hg-font-size-s);
 }
 
-.code-sections button.active {
-  border-color: var(--hg-color-primary);
-  background: var(--hg-color-primary-tint);
+.code-sections button.active,
+.code-sections button.active:hover:not(:disabled) {
+  border-color: var(--hg-color-border);
+  background: var(--hg-color-surface);
+  box-shadow: 0 1px 2px var(--hg-shadow-color);
+  color: var(--hg-color-text);
 }
 
 /* The gutter and the text scroll together in one box. */
@@ -3333,8 +3406,15 @@ td.token-cell .formula {
   grid-template-columns: auto minmax(0, 1fr);
   max-height: 70vh;
   overflow: auto;
+  border: 1px solid var(--hg-color-divider);
   border-radius: var(--hg-radius-m);
-  background: var(--hg-color-surface-sunken);
+  background: var(--hg-color-surface-code);
+}
+
+.code-source pre.content {
+  border: none;
+  border-radius: 0;
+  background: none;
 }
 
 .code-source pre {
@@ -3359,23 +3439,61 @@ td.token-cell .formula {
 
 .code-diff pre {
   max-height: 70vh;
+  padding: var(--hg-space-2) 0;
   white-space: pre;
   overflow: auto;
   overflow-wrap: normal;
 }
 
+/* Each diff line is a block with a full-width tint. */
+.code-diff pre > span {
+  display: block;
+  min-width: max-content;
+  padding: 0 var(--hg-space-3);
+}
+
+.code-diff pre > .new {
+  background: var(--hg-color-diff-add);
+  color: var(--hg-color-text);
+}
+
+.code-diff pre > .old {
+  background: var(--hg-color-diff-del);
+  color: var(--hg-color-text);
+}
+
 .code-diff .hunk {
-  color: var(--hg-color-primary);
+  margin: var(--hg-space-1) 0;
+  background: var(--hg-color-diff-hunk);
+  color: var(--hg-color-primary-text);
 }
 
 .code-diff .meta {
   color: var(--hg-color-text-muted);
-  font-weight: 600;
+  font-weight: var(--hg-font-weight-semibold);
 }
 
+/* The commit list and the open commit. A column never grows past the
+ * screen: a long diff line scrolls inside its box. */
 .code-commits {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--hg-space-4);
+}
+
+.code-commits table.data td:first-child {
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+  white-space: nowrap;
+}
+
+.code-commit {
+  min-width: 0;
+  padding: var(--hg-space-4);
+  border: var(--hg-card-border);
+  border-radius: var(--hg-radius-card);
+  background: var(--hg-color-surface);
+  box-shadow: var(--hg-elevation-card);
 }
 
 .code-files {
@@ -3563,4 +3681,21 @@ code.step-tool {
   overflow: hidden;
   font-style: italic;
   text-overflow: ellipsis;
+}
+
+/* The provider call table (TASK-73): the model stays on one line, and the
+ * source text gets room, so that a row does not grow tall. The table
+ * scrolls sideways inside its frame. */
+table.provider-calls td:nth-child(2) {
+  white-space: nowrap;
+}
+
+table.provider-calls td:last-child {
+  min-width: 22em;
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+}
+
+dl.figures dd > .badge {
+  width: max-content;
 }

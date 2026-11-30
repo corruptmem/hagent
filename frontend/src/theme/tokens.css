@@ -51,6 +51,7 @@
   --hg-color-info-text: #1f62a8;
   --hg-color-info-tint: rgba(43, 127, 212, 0.11);
   --hg-color-neutral-tint: rgba(24, 24, 27, 0.065);
+  --hg-color-accent-text: #a3367e;
 
   /* Colour: lines. `divider` is decorative. `control` meets 3:1. */
   --hg-color-divider: #e6e6ea;
@@ -105,6 +106,7 @@
   --hg-color-info-text: #84bdf5;
   --hg-color-info-tint: rgba(90, 166, 240, 0.14);
   --hg-color-neutral-tint: rgba(236, 236, 241, 0.09);
+  --hg-color-accent-text: #ee8acb;
 
   --hg-color-divider: #26262c;
   --hg-color-border: #2e2e35;

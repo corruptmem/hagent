@@ -287,6 +287,8 @@ function pathText(inv: InvocationListItem, ruleName: string | null): string {
 function tokenText(inv: InvocationListItem): string {
   // A chat message of a code agent: the tokens of the turns that answered.
   const t = inv.answered_by ?? inv;
+  // A rule or code run calls no model: no token counts to show.
+  if (t.input_tokens + t.output_tokens === 0) return "–";
   return `${formatTokens(t.uncached_input_tokens)} in · ${formatTokens(t.cache_read_tokens)} cached · ${formatTokens(t.output_tokens)} out`;
 }
 

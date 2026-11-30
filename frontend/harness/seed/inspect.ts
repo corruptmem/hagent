@@ -627,7 +627,7 @@ export function costReport(params: URLSearchParams): CostReport {
   );
   const day = (i: InvocationListItem) => i.created_at.slice(0, 10);
   return {
-    since: iso(since),
+    since: iso(since).slice(0, 10),
     total: { ...totals(rows), embedding_cost_usd: 0.0042 },
     by_agent: groupBy(rows, (i) => i.agent_id).map(([agent_id, r]) => ({
       agent_id,

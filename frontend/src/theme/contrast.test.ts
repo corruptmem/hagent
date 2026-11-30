@@ -130,6 +130,13 @@ describe.each([
       card,
       3,
     ],
+    ["code bar (accent text) on card", c("--hg-color-accent-text"), card, 3],
+    [
+      "conversation bar (info text) on card",
+      c("--hg-color-info-text"),
+      card,
+      3,
+    ],
     ["focus ring on page", c("--hg-color-focus"), bg, 3],
     ["focus ring on card", c("--hg-color-focus"), card, 3],
     ["text on sunken surface", text, c("--hg-color-surface-sunken"), 4.5],
