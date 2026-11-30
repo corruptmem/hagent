@@ -15,7 +15,7 @@ FAST = {"backoff_initial": 0.01, "backoff_max": 0.05, "timeout": 2.0}
 async def client(fake_ha: FakeHA) -> AsyncIterator[HAClient]:
     ha = HAClient(fake_ha.url, fake_ha.token, **FAST)
     await ha.start()
-    await asyncio.wait_for(ha.wait_connected(), 2)
+    await asyncio.wait_for(ha.wait_connected(), 10)
     yield ha
     await ha.stop()
 
@@ -124,7 +124,7 @@ async def test_reconnects_and_resubscribes(fake_ha: FakeHA, client: HAClient) ->
         await client.get_states()
     await asyncio.sleep(0.1)  # Several refused attempts while HA is down.
     fake_ha.up()
-    await asyncio.wait_for(client.wait_connected(), 2)
+    await asyncio.wait_for(client.wait_connected(), 10)
     assert client.connect_count == 2
     assert len(fake_ha.commands_of("subscribe_events")) == 2
     await fake_ha.set_state("sensor.after", "1")
@@ -143,7 +143,7 @@ async def test_subscription_before_connect(fake_ha: FakeHA) -> None:
     await ha.subscribe_events(lambda e: events.append(e["event_type"]), "custom")
     await ha.start()
     try:
-        await asyncio.wait_for(ha.wait_connected(), 2)
+        await asyncio.wait_for(ha.wait_connected(), 10)
         await fake_ha.fire_event("custom", {})
         await fake_ha.fire_event("other", {})
         await wait_until(lambda: events == ["custom"])

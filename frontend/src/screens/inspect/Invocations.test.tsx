@@ -522,7 +522,9 @@ describe("review fixes of the activity log", () => {
   });
 
   it("loads the summary again at most once in each wait after events", async () => {
-    timing.summaryMs = 400;
+    // The wait is long and the clock is fake, so the load of a slow host
+    // cannot end the wait early.
+    timing.summaryMs = 60_000;
     const api = fakeApi(logApi({ rows: makeLog(3) }));
     renderApp("/inspect/invocations");
     await screen.findByRole("region", { name: "Activity summary" });
@@ -534,20 +536,27 @@ describe("review fixes of the activity log", () => {
         c.path.startsWith("/api/inspect/invocations/summary"),
       ).length;
     const first = summaries();
-    for (const n of [1, 2, 3]) {
-      emitFinished(logId(n));
-      await new Promise((resolve) => setTimeout(resolve, 20));
+    // No waitFor while the timers are fake: it would never end.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const advance = (ms: number) =>
+        act(() => vi.advanceTimersByTimeAsync(ms));
+      for (const n of [1, 2, 3]) {
+        emitFinished(logId(n));
+        await advance(20);
+      }
+      // The summary loaded less than 60 s ago: no load yet.
+      await advance(50_000);
+      expect(summaries()).toBe(first);
+      // One load at the end of the wait, for all three events.
+      await advance(10_000);
+      expect(summaries()).toBe(first + 1);
+      // No more events: no more loads.
+      await advance(120_000);
+      expect(summaries()).toBe(first + 1);
+    } finally {
+      vi.useRealTimers();
     }
-    // The summary loaded less than 400 ms ago: no load yet.
-    expect(summaries()).toBe(first);
-    await waitFor(
-      () => {
-        expect(summaries()).toBe(first + 1);
-      },
-      { timeout: 1500 },
-    );
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    expect(summaries()).toBe(first + 1);
   });
 
   it("stops loading pages by itself after a failed page, and the button tries again", async () => {

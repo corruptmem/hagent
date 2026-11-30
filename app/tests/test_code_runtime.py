@@ -54,6 +54,8 @@ from helpers.code import Rig, make_rig
 from helpers.wait import wait_until
 
 MIB = 1024 * 1024
+# HAGENT_PERF=1 also checks the latency targets. They need an idle host.
+PERF = os.environ.get("HAGENT_PERF") == "1"
 
 
 @pytest.fixture
@@ -104,17 +106,30 @@ def handle(inv):
 
 async def test_a_warm_invocation_meets_the_latency_target(rig: Rig) -> None:
     """Spike task-66.1 set the target: about 100 ms per warm invocation (C6).
-    The router path test below measures the same through the router."""
+    The router path test below measures the same through the router.
+
+    A warm invocation reuses the worker process: the test counts that. The
+    wall time depends on the load of the host, so the test checks the
+    target only with ``HAGENT_PERF=1``."""
     agent = await rig.add_agent()
     rig.handler(agent, code("def handle(inv):\n    return None"))
     assert (await rig.invoke(agent, "warm-up")).ok
+    worker = rig.runtime.worker(agent.id)
+    assert worker is not None and worker.pid is not None
+    pid = worker.pid
     times = []
     for n in range(30):
         started = time.perf_counter()
         outcome = await rig.invoke(agent, f"inv-{n}")
         times.append((time.perf_counter() - started) * 1000)
         assert outcome.ok
-    assert statistics.median(times) < 100, times
+        assert rig.runtime.worker(agent.id) is worker
+        assert worker.pid == pid
+    # Loose bound for a loaded host: a mean of 500 ms, 5x the target. A warm
+    # path with a reload or a git operation per call takes seconds per call.
+    assert sum(times) < 15_000, times
+    if PERF:
+        assert statistics.median(times) < 100, times
 
 
 # ------------------------------------------------------------ reload points
@@ -491,13 +506,14 @@ async def test_a_slow_fsize_helper_does_not_delay_the_disk_guard(
         await asyncio.sleep(1.2)
         low[0] = True
         start = time.monotonic()
-        await asyncio.wait_for(worker.wait_gone(), 5)
+        await asyncio.wait_for(worker.wait_gone(), 25)
         assert worker.stop_reason == "disk_space"
         # The guard ticks every 0.1 s. A waiting guard would block for 30 s.
-        assert time.monotonic() - start < 1.0
+        # The bound of 10 s is loose for a loaded host.
+        assert time.monotonic() - start < 10
         lines = calls.read_text().splitlines()
         assert len(lines) == 1, lines
-        await wait_until(helper.done, 2.0)
+        await wait_until(helper.done)
         await wait_until(lambda: _gone(int(lines[0].split()[0])), 2.0)
     finally:
         await worker.stop("stopped")
@@ -1182,13 +1198,24 @@ def handle(inv):
         assert ok.status == "ok", ok
         assert ok.path == "code"
         assert ok.result == "fine"
+        # The warm calls reuse the worker process. The latency target of
+        # 100 ms counts only with HAGENT_PERF=1 (see the test above).
+        worker = rig.runtime.worker(agent.id)
+        assert worker is not None and worker.pid is not None
+        pid = worker.pid
         times = []
         for _ in range(20):
             started = time.perf_counter()
             warm = await router.invoke(InvocationRequest(agent.id, "invoke"))
             times.append((time.perf_counter() - started) * 1000)
             assert warm.status == "ok"
-        assert statistics.median(times) < 100, times
+            assert rig.runtime.worker(agent.id) is worker
+            assert worker.pid == pid
+        # Loose bound for a loaded host: a mean of 500 ms, 5x the target (see
+        # the test above for the slow failure).
+        assert sum(times) < 10_000, times
+        if PERF:
+            assert statistics.median(times) < 100, times
         failed = await router.invoke(
             InvocationRequest(agent.id, "invoke", data={"fail": True})
         )

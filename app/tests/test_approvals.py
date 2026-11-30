@@ -13,7 +13,7 @@ import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +22,7 @@ import pytest
 from hagent_app.agents import Agent, AgentDefinition
 from hagent_app.app import AppContext
 from hagent_app.approvals import ApprovalsComponent, ApprovalsConfig
+from hagent_app.approvals import service as approval_service
 from hagent_app.approvals.notifier import ha_slug
 from hagent_app.approvals.service import ACTION_EVENT
 from hagent_app.config import Config, ConfigError
@@ -732,12 +733,17 @@ def test_executor_accepts_only_an_explicit_accept(
         assert outcome.code == code
 
 
-async def test_time_limit_counts_from_the_request(tmp_path: Path) -> None:
-    async with approval_env(tmp_path, timeout_seconds=0.5) as env:
+async def test_time_limit_counts_from_the_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A fake clock: the slow send moves it on by 59.8 of the 60 s at once.
+    now = [datetime(2026, 1, 1, tzinfo=UTC)]
+    monkeypatch.setattr(approval_service, "_now", lambda: now[0])
+    async with approval_env(tmp_path, timeout_seconds=60) as env:
         release = asyncio.Event()
 
         async def slow_services(_ha: FakeHA, _msg: Message) -> Any:
-            await asyncio.sleep(0.4)
+            now[0] += timedelta(seconds=59.8)
             release.set()
             return env.ha.services
 
@@ -748,8 +754,9 @@ async def test_time_limit_counts_from_the_request(tmp_path: Path) -> None:
         elapsed = loop.time() - started
         assert result.error_code == "approval_timeout"
         assert release.is_set()
-        # The slow send ate most of the limit; the turn does not wait 0.5 s more.
-        assert elapsed < 0.85
+        # The turn waits the remaining 0.2 s. A limit that counts from the
+        # end of the send waits 60 s more. The bound is loose for a loaded host.
+        assert elapsed < 5
 
 
 async def test_api_answer_during_a_failed_send_decides(tmp_path: Path) -> None:

@@ -830,6 +830,8 @@ describe("workspace explorer: review fixes", () => {
     await waitFor(() => {
       expect(region.querySelector(".ws-md")).not.toBeNull();
     });
+    // Loose bound for a loaded host. The test time limit (30 s in vite.config.ts) is above
+    // it, so a slow render fails here with its time.
     expect(performance.now() - start).toBeLessThan(5000);
     expect(region.querySelectorAll("blockquote").length).toBeLessThanOrEqual(
       10,
