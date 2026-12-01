@@ -20,9 +20,17 @@ from __future__ import annotations
 import re
 import tomllib
 from collections.abc import Mapping, Sequence
+from pathlib import PurePosixPath
 from typing import Any, Protocol
 
 from hagent_app.envs.files import normalize
+
+# The package guard (``lock_problems``) allows only these sources: the
+# default index of uv, and the wheel of the client library that the image
+# ships (``[tool.uv.sources]`` of the template).
+PACKAGE_INDEX = "https://pypi.org/simple"
+HAGENT_PACKAGE = "hagent"
+HAGENT_WHEELS = PurePosixPath("/opt/hagent/wheels")
 
 _ARRAY_START = re.compile(r"^dependencies\s*=\s*\[\s*$")
 _ENTRY = re.compile(r'^(\s*)"([A-Za-z0-9][A-Za-z0-9._-]*)([^"]*)",?\s*(#.*)?$')
@@ -131,9 +139,17 @@ def current_requirements(
 
 
 def lock_problems(lock: bytes) -> list[str]:
-    """The problems of a lock against the package guard (TASK-66.9.2):
-    each package from a registry must have wheels, and each wheel a hash.
-    A package with no wheel would need a build from its sdist."""
+    """The problems of a lock against the package guard (TASK-66.9.2).
+
+    The guard allows three sources only: the project itself (``virtual``
+    or ``editable`` at ``.``), the wheel of the client library ``hagent``
+    in ``HAGENT_WHEELS``, and the package index ``PACKAGE_INDEX``. It
+    refuses each other source (``git``, ``url``, ``path``, ``directory``,
+    another index). Each package must have wheels, and each wheel a hash.
+    A package with no wheel would need a build from its sdist. The guard
+    does not depend on the request parser: it is the last check before a
+    build.
+    """
     try:
         data = tomllib.loads(lock.decode())
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as err:
@@ -141,12 +157,19 @@ def lock_problems(lock: bytes) -> list[str]:
     problems: list[str] = []
     for item in data.get("package") or []:
         if not isinstance(item, dict):
-            continue
-        source = item.get("source")
-        if not isinstance(source, dict) or "registry" not in source:
-            # The project itself and the path wheel of the app library.
+            problems.append("uv.lock: a package entry is not a table")
             continue
         name = str(item.get("name"))
+        source = item.get("source")
+        if not isinstance(source, dict):
+            problems.append(f"{name}: no source")
+            continue
+        if _is_project(source):
+            continue
+        problem = _source_problem(name, source)
+        if problem is not None:
+            problems.append(problem)
+            continue
         wheels = item.get("wheels")
         if not isinstance(wheels, list) or not wheels:
             problems.append(f"{name}: no wheel (an sdist needs a build)")
@@ -154,6 +177,33 @@ def lock_problems(lock: bytes) -> list[str]:
         if not all(isinstance(w, dict) and w.get("hash") for w in wheels):
             problems.append(f"{name}: a wheel has no hash")
     return problems
+
+
+def _is_project(source: dict[str, Any]) -> bool:
+    """True for the source of the project itself."""
+    return len(source) == 1 and (
+        source.get("virtual") == "." or source.get("editable") == "."
+    )
+
+
+def _source_problem(name: str, source: dict[str, Any]) -> str | None:
+    """The problem of the source of a package that is not the project, or
+    ``None`` when the guard allows it."""
+    if set(source) == {"registry"}:
+        if source["registry"] == PACKAGE_INDEX:
+            return None
+        return f"{name}: the index {source['registry']!r} is not allowed"
+    if set(source) == {"path"} and name == HAGENT_PACKAGE:
+        path = PurePosixPath(str(source["path"]))
+        if (
+            path.is_absolute()
+            and path.parent == HAGENT_WHEELS
+            and ".." not in path.parts
+            and path.suffix == ".whl"
+        ):
+            return None
+    kinds = ", ".join(sorted(str(k) for k in source))
+    return f"{name}: the source ({kinds}) is not allowed"
 
 
 def _array_bounds(lines: list[str]) -> tuple[int, int]:

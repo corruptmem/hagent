@@ -169,6 +169,8 @@ class RequestsComponent:
             await asyncio.sleep(0)
         if self._decisions is not None:
             await self._decisions.idle()
+        if self._service is not None:
+            await self._service.idle()
 
     async def stop(self) -> None:
         """Unbind the intake and stop the first scan."""
@@ -187,5 +189,7 @@ class RequestsComponent:
             repos.after_commit = None
         if self._decisions is not None:
             await self._decisions.close()
+        if self._service is not None:
+            await self._service.close()
         self._service = None
         self._decisions = None

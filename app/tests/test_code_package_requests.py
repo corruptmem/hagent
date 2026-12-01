@@ -15,6 +15,7 @@ The tests cover:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import shutil
 import tomllib
@@ -41,7 +42,12 @@ from hagent_app.config import Config
 from hagent_app.envs import EnvsComponent
 from hagent_app.envs.builder import CURRENT, BuildError, BuildResult, EnvBuilder
 from hagent_app.envs.files import EnvFiles, template
-from hagent_app.envs.packages import MergeError, lock_diff, merge_requirements
+from hagent_app.envs.packages import (
+    MergeError,
+    lock_diff,
+    lock_problems,
+    merge_requirements,
+)
 from hagent_app.http import HttpServer
 from hagent_app.repos import ReposComponent, RepoService, agent_git
 from hagent_app.repos.git import BRANCH_REF, Git
@@ -141,6 +147,75 @@ def test_the_lock_diff() -> None:
     }
 
 
+# --------------------------------------------------------- the lock guard
+
+_HASH = f'hash = "sha256:{"0" * 64}"'
+
+
+def _entry(name: str, source: str, wheels: str | None = None) -> str:
+    if wheels is None:
+        wheels = f'[{{ url = "https://e.invalid/{name}.whl", {_HASH} }}]'
+    return (
+        f'\n[[package]]\nname = "{name}"\nversion = "1.0"\n'
+        f"source = {source}\nwheels = {wheels}\n"
+    )
+
+
+def test_the_guard_passes_the_base_lock() -> None:
+    # The project, the hagent wheel and the index packages of the template.
+    assert lock_problems(template().lock) == []
+
+
+@pytest.mark.parametrize(
+    ("entry", "problem"),
+    [
+        (
+            _entry("evil", '{ git = "https://e.invalid/evil.git?rev=1#abc" }'),
+            "evil: the source (git) is not allowed",
+        ),
+        (
+            _entry("evil", '{ url = "https://e.invalid/evil-1.0.whl" }'),
+            "evil: the source (url) is not allowed",
+        ),
+        (
+            _entry("evil", '{ path = "/opt/hagent/wheels/evil-1.0.whl" }'),
+            "evil: the source (path) is not allowed",
+        ),
+        (
+            _entry("hagent", '{ path = "/opt/hagent/wheels/../x/hagent.whl" }'),
+            "hagent: the source (path) is not allowed",
+        ),
+        (
+            _entry("hagent", '{ path = "/tmp/hagent-1.0-py3-none-any.whl" }'),
+            "hagent: the source (path) is not allowed",
+        ),
+        (
+            _entry("evil", '{ directory = "/data" }'),
+            "evil: the source (directory) is not allowed",
+        ),
+        (
+            _entry("evil", '{ editable = "/data/evil" }'),
+            "evil: the source (editable) is not allowed",
+        ),
+        (
+            _entry("evil", '{ registry = "https://evil.invalid/simple" }'),
+            "evil: the index 'https://evil.invalid/simple' is not allowed",
+        ),
+        (
+            _entry(
+                "rich",
+                '{ registry = "https://pypi.org/simple" }',
+                '[{ url = "https://e.invalid/rich.whl" }]',
+            ),
+            "rich: a wheel has no hash",
+        ),
+    ],
+)
+def test_the_guard_refuses_each_other_source(entry: str, problem: str) -> None:
+    lock = OLD_LOCK + entry.encode()
+    assert lock_problems(lock) == [problem]
+
+
 # --------------------------------------------------------- the uv flags
 
 
@@ -203,6 +278,8 @@ class PackageBuilder(EnvBuilder):
         self.locked: list[EnvFiles] = []
         # Called at the start of each build after the first one.
         self.on_build: Any = None
+        # Called at the start of each lock.
+        self.on_lock: Any = None
 
     async def lock(
         self, agent_id: str, files: EnvFiles, exclude_newer: datetime | None = None
@@ -210,6 +287,8 @@ class PackageBuilder(EnvBuilder):
         self.steps.append("lock")
         self.cutoffs.append(exclude_newer)
         self.locked.append(files)
+        if self.on_lock is not None:
+            await self.on_lock()
         if self.lock_error is not None:
             raise BuildError("lock", self.lock_error)
         return self.next_lock
@@ -388,6 +467,12 @@ async def test_a_package_request_applies_without_approval(rig: Rig) -> None:
     assert rig.builder.cutoffs == [NOW - timedelta(days=7)]
     [during] = seen
     assert during["status"] == "applying"
+    # The row holds the earlier requirements and the digest of the new files
+    # before the build and the store step (an app stop can come after them).
+    assert (during["detail"]["previous"], during["detail"]["revoking"]) == (
+        {"rich": None, "numpy": "numpy"},
+        False,
+    )
     assert {"name": "rich", "version": "13.9.0"} in during["detail"]["lock_diff"][
         "added"
     ]
@@ -403,6 +488,7 @@ async def test_a_package_request_applies_without_approval(rig: Rig) -> None:
     record = await rig.envs.service.store.get(agent.id)  # type: ignore[union-attr]
     assert record is not None
     assert record.built_digest == stored.digest
+    assert stored.digest == during["detail"]["digest"]
     assert stored != first
     # env/ is rendered and committed as operator, then the decision.
     git = rig.git(agent)
@@ -566,3 +652,146 @@ async def test_an_app_stop_during_the_change_rejects_the_request(rig: Rig) -> No
     assert data["error"] == INTERRUPTED
     status, data = await rig.call("POST", _url(agent, f"/{request_id}/reject"), {})
     assert status == 409
+
+
+async def test_a_revoke_is_refused_while_another_request_applies(rig: Rig) -> None:
+    agent = await rig.create()
+    first_id = await rig.ask(agent)
+    await rig.requests.idle()
+    entered = asyncio.Event()
+    gate = asyncio.Event()
+
+    async def at_lock() -> None:
+        entered.set()
+        await gate.wait()
+
+    rig.builder.on_lock = at_lock
+    second_id = await rig.ask(
+        agent, '[[package]]\nname = "rich"\nspecifier = ">=14"\nreason = "newer"\n'
+    )
+    await entered.wait()
+    # The later request is in uv lock: it has no "previous" yet. A revoke now
+    # would undo its package after it applied.
+    status, data = await rig.call("POST", _url(agent, f"/{first_id}/revoke"), {})
+    assert status == 409, data
+    assert data["error"]["code"] == "not_revocable"
+    assert second_id in data["error"]["message"]
+    gate.set()
+    await rig.requests.idle()
+    _status, data = await rig.call("GET", _url(agent, f"/{second_id}"))
+    assert data["status"] == "approved"
+    _status, data = await rig.call("GET", _url(agent, f"/{first_id}"))
+    assert data["status"] == "approved"
+
+
+async def test_an_app_stop_after_the_store_step_keeps_the_request_applied(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = await rig.create()
+    first = await rig.stored(agent)
+    entered = asyncio.Event()
+    gate = asyncio.Event()
+    real_sync = rig.repo.sync
+    armed: list[bool] = []
+
+    async def at_build() -> None:
+        # The commit of the agent syncs too; block only the sync after the
+        # build and the store step.
+        armed.append(True)
+
+    async def blocked_sync(agent_id: str) -> Any:
+        if armed:
+            entered.set()
+            await gate.wait()
+        return await real_sync(agent_id)
+
+    rig.builder.on_build = at_build
+
+    monkeypatch.setattr(rig.repo, "sync", blocked_sync)
+    request_id = await rig.ask(agent)
+    await entered.wait()
+    # The new files are stored and in force; the decision is not written.
+    stored = await rig.stored(agent)
+    assert stored != first
+    await rig.decisions.close()
+    _status, data = await rig.call("GET", _url(agent, f"/{request_id}"))
+    assert data["status"] == "applying"
+    monkeypatch.setattr(rig.repo, "sync", real_sync)
+    # The next start finishes the decision: the change is in force.
+    await rig.decisions.interrupted()
+    _status, data = await rig.call("GET", _url(agent, f"/{request_id}"))
+    assert data["status"] == "approved", data
+    assert data["detail"]["previous"] == {"rich": None, "numpy": "numpy"}
+    assert await rig.git(agent).blob("env/uv.lock") == NEW_LOCK
+    [(tag, title, _message)] = rig.notices
+    assert (tag, title) == (request_id, "hagent: new packages")
+    # The operator can revoke it.
+    rig.builder.next_lock = first.lock
+    status, data = await rig.call("POST", _url(agent, f"/{request_id}/revoke"), {})
+    assert status == 202, data
+    await rig.requests.idle()
+    _status, data = await rig.call("GET", _url(agent, f"/{request_id}"))
+    assert data["status"] == "revoked", data
+    assert (await rig.stored(agent)).pyproject == first.pyproject
+
+
+async def test_an_app_stop_before_the_store_step_rejects_the_request(
+    rig: Rig,
+) -> None:
+    agent = await rig.create()
+    first = await rig.stored(agent)
+    entered = asyncio.Event()
+    gate = asyncio.Event()
+
+    async def at_build() -> None:
+        entered.set()
+        await gate.wait()
+
+    rig.builder.on_build = at_build
+    request_id = await rig.ask(agent)
+    await entered.wait()
+    await rig.decisions.close()
+    await rig.decisions.interrupted()
+    _status, data = await rig.call("GET", _url(agent, f"/{request_id}"))
+    assert data["status"] == "rejected"
+    assert data["error"] == INTERRUPTED
+    assert await rig.stored(agent) == first
+    assert rig.notices == []
+
+
+async def test_an_app_stop_after_the_store_step_of_a_revoke_finishes_it(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = await rig.create()
+    first = await rig.stored(agent)
+    request_id = await rig.ask(agent)
+    await rig.requests.idle()
+    rig.builder.next_lock = first.lock
+    entered = asyncio.Event()
+    gate = asyncio.Event()
+    real_sync = rig.repo.sync
+    armed: list[bool] = []
+
+    async def at_build() -> None:
+        # The commit of the agent syncs too; block only the sync after the
+        # build and the store step.
+        armed.append(True)
+
+    async def blocked_sync(agent_id: str) -> Any:
+        if armed:
+            entered.set()
+            await gate.wait()
+        return await real_sync(agent_id)
+
+    rig.builder.on_build = at_build
+
+    monkeypatch.setattr(rig.repo, "sync", blocked_sync)
+    status, _data = await rig.call("POST", _url(agent, f"/{request_id}/revoke"), {})
+    assert status == 202
+    await entered.wait()
+    await rig.decisions.close()
+    monkeypatch.setattr(rig.repo, "sync", real_sync)
+    await rig.decisions.interrupted()
+    _status, data = await rig.call("GET", _url(agent, f"/{request_id}"))
+    assert data["status"] == "revoked", data
+    assert (await rig.stored(agent)).pyproject == first.pyproject

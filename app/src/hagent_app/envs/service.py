@@ -80,8 +80,11 @@ class EnvService:
         The steps run under the build lock: merge into the stored
         ``pyproject.toml``, ``uv lock`` with the minimum package age
         (``min_age``), the guard of the lock (``lock_problems``), report
-        the lock diff (``on_locked``), build and check a new environment,
-        then store the new files as approved. The approved files change
+        the lock (``on_locked``), build and check a new environment, then
+        store the new files as approved. ``on_locked`` gets ``lock_diff``,
+        ``previous`` and ``digest`` (the digest of the new files) before the
+        build. After an app stop, the caller compares ``digest`` with the
+        stored digest to see whether the change is in force. The approved files change
         only after the build and its import check passed, so a failure keeps
         the old files and the old environment. Raise ``BuildError`` with the
         step and the error text.
@@ -108,7 +111,9 @@ class EnvService:
             new = EnvFiles(pyproject, lock)
             diff = lock_diff(files.lock, lock)
             if on_locked is not None:
-                await on_locked(diff)
+                await on_locked(
+                    {"lock_diff": diff, "previous": previous, "digest": new.digest}
+                )
             _LOG.info("building the requested environment of code agent %s", agent_id)
             result = await self.builder.build(agent_id, new)
             self.last = result

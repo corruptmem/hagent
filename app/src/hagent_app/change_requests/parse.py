@@ -50,6 +50,9 @@ MAX_SPECIFIER_CHARS = 200
 FIXED_FIELDS = frozenset({"kind", *NOT_IN_CORE})
 # Packages that the environment must not hold (``envs/builder.py``).
 REFUSED_PACKAGES = frozenset({"pip", "uv"})
+# Packages that the app installs itself: the client library of code agents
+# (design-code-first 10.3). A request cannot change their requirement line.
+APP_PACKAGES = frozenset({"hagent"})
 REASON_LINE = re.compile(r"Reason:[ \t]*(.*)", re.IGNORECASE)
 # PEP 508 name.
 PACKAGE_NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?")
@@ -293,6 +296,12 @@ def _package(index: int, item: object) -> PackageItem:
         raise _invalid(msg)
     if normalize(name) in REFUSED_PACKAGES:
         msg = f"{where}: the environment must not hold {normalize(name)}"
+        raise _invalid(msg)
+    if normalize(name) in APP_PACKAGES:
+        msg = (
+            f"{where}: {normalize(name)} is the client library of the app; "
+            "the app sets its version"
+        )
         raise _invalid(msg)
     specifier = item.get("specifier", "")
     if not isinstance(specifier, str) or len(specifier) > MAX_SPECIFIER_CHARS:

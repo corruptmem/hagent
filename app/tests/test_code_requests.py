@@ -270,6 +270,10 @@ def test_parse_packages_accepts_specifiers_only() -> None:
         ('[project]\nname = "x"\n', "[[package]] tables only"),
         ('[[package]]\nname = "pip"\nreason = "r"\n', "must not hold pip"),
         (
+            '[[package]]\nname = "HAgent"\nspecifier = ">=99"\nreason = "r"\n',
+            "hagent is the client library of the app",
+        ),
+        (
             '[[package]]\nname = "x"\nspecifier = "@ https://e.invalid/x.whl"\n'
             'reason = "r"\n',
             "no URL",
@@ -304,6 +308,7 @@ async def test_flag_off_reads_no_request_and_the_routes_refuse(rig: Rig) -> None
     assert result.sha is not None
     assert result.requests == ()
     assert await _rows(rig) == []
+    await rig.service.idle()  # the notice runs in the background
     assert rig.notices == []
     assert rig.waker.decisions == []
     assert await rig.requests.scan() == 0
@@ -342,6 +347,7 @@ async def test_an_approved_core_request_makes_a_version_and_an_operator_commit( 
     assert now.version == 1
     assert now.definition.turns.turns_per_day == 288
     assert await rig.main_file(agent, "core.toml") == core_before
+    await rig.service.idle()  # the notice runs in the background
     [(tag, _title, message)] = rig.notices
     assert tag == request_id
     assert "Turns run out before the evening." in message
@@ -507,6 +513,7 @@ async def test_invalid_superseded_and_withdrawn_requests(rig: Rig) -> None:
     [entry] = (await rig.commit(agent)).requests
     assert entry["status"] == "invalid"
     assert "cannot change kind" in entry["problems"]
+    await rig.service.idle()  # the notice runs in the background
     assert rig.notices == []
     # The same file again adds nothing.
     rig.write(agent, "knowledge/a.md", "a\n")
@@ -518,6 +525,7 @@ async def test_invalid_superseded_and_withdrawn_requests(rig: Rig) -> None:
     [second] = (await rig.commit(agent)).requests
     _status, data = await rig.call("GET", rig.url(agent, f"/{first['id']}"))
     assert data["status"] == "superseded"
+    await rig.service.idle()  # the notice runs in the background
     assert len(rig.notices) == 2
     # The agent removes the file: the request is withdrawn.
     (rig.tree(agent) / "requests/core.toml").unlink()

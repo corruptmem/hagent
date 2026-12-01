@@ -1172,8 +1172,13 @@ valid package request at once, in the background (status `applying`):
 
 A failed step makes the request `rejected`, with `error` (`<step>:
 <text>`) and `detail.stage`. The approved files and the environment in
-force stay. A request that is `applying` at an app stop is `rejected` at
-the next start. The operator can reject a package request while it is
+force stay. An app stop can interrupt a request that is `applying`. At
+the next start, the app compares the stored digest with `detail.digest`
+(the digest of the new files). When they are equal, the new environment
+is in force: the request becomes `approved`, and the approvers get the
+notice. Otherwise the request becomes `rejected`. The same check applies
+to a revoke (`detail.revoke_digest`): it becomes `revoked`, or goes back
+to `approved`. The operator can reject a package request while it is
 still `pending`. An approval of a package request gives 409
 `applies_without_approval`.
 
@@ -1218,7 +1223,7 @@ events have the topic `code_requests`, the action `created`, `edited`,
 | `result_version` | The new definition version of an approved core or `OPERATOR.md` request, or `null`. |
 | `note` | The text of the operator for the agent, or `null`. |
 | `error` | The problems of an invalid request, or the error of a failed change, or `null`. |
-| `detail` | Data of the kind. A package request has `lock_diff` (`added` and `removed`: `[{"name", "version"}]`, `changed`: `[{"name", "old", "new"}]`) after its lock, `previous` (the requirement of each requested name before the change, or `null`) after it applied, `dropped` (dropped tables), `revoke_lock_diff` after a revoke, and `stage` after a failed step. |
+| `detail` | Data of the kind. A package request has `lock_diff` (`added` and `removed`: `[{"name", "version"}]`, `changed`: `[{"name", "old", "new"}]`) after its lock, `previous` (the requirement of each requested name before the change, or `null`) after its lock, `digest` (the digest of the new files) after its lock, `revoking` (`true` when the last change that started was a revoke), `dropped` (dropped tables), `revoke_lock_diff` and `revoke_digest` after the lock of a revoke, and `stage` after a failed step. |
 | `created_at`, `updated_at`, `decided_at` | ISO 8601 times in UTC. |
 | `decision_commit` | The operator commit of the decision file, or `null` while the app did not make it. |
 
@@ -1263,7 +1268,10 @@ pending gives 409 `not_pending`. A text above 256 KiB gives 400
 returns the decided request. Both fields are optional. A package request
 gives 409 `applies_without_approval`. `note` has at most
 4000 characters. A `base_version` that is not the current definition
-version gives 409 `version_conflict`. The checks of the edit apply too.
+version gives 409 `version_conflict`. Without `base_version`, the app
+skips this check and approves against the definition of the moment. We
+recommend that each client sends `base_version`. The checks of the edit
+apply too.
 
 #### Revoke a package request
 
@@ -1272,7 +1280,8 @@ starts the revoke of an applied package request and returns it with the
 status `applying` (202). A request that is not an applied package request
 gives 409 `not_revocable`. So does a request while a later applied package
 request of the same agent changed one of the same packages: revoke the
-later request first.
+later request first. So does a request while another package request of
+the same agent is `pending` or `applying`: wait until it is decided.
 
 #### Reject a request
 

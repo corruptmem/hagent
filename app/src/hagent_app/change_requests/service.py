@@ -298,6 +298,9 @@ class ChangeRequestService:
         self.notify = notify
         self._events = events
         self._locks: dict[str, asyncio.Lock] = {}
+        # The notices in flight. A notice runs in the background, so that a
+        # slow notification never delays the commit of the agent.
+        self._notices: set[asyncio.Task[None]] = set()
 
     @property
     def database(self) -> Database:
@@ -460,8 +463,21 @@ class ChangeRequestService:
         if status == PENDING and kind != "packages":
             # A package request applies without approval; the operator gets
             # a notice after the change (RequestDecisions).
-            await self._send_notice(agent, row)
+            task = asyncio.get_running_loop().create_task(self._send_notice(agent, row))
+            self._notices.add(task)
+            task.add_done_callback(self._notices.discard)
         return row
+
+    async def idle(self) -> None:
+        """Wait until no notice is in flight. For tests."""
+        while self._notices:
+            await asyncio.gather(*list(self._notices), return_exceptions=True)
+
+    async def close(self) -> None:
+        """Stop each notice in flight."""
+        for task in list(self._notices):
+            task.cancel()
+        await asyncio.gather(*list(self._notices), return_exceptions=True)
 
     async def _send_notice(self, agent: Agent, row: RequestRow) -> None:
         if self.notify is None:
@@ -873,6 +889,16 @@ class RequestDecisions:
                 raise RequestError(
                     409, "not_revocable", "the request holds no earlier requirements"
                 )
+            busy = await self._busy(row)
+            if busy is not None:
+                # A request that still applies has no ``previous`` yet, so
+                # the overlap check below cannot see it.
+                raise RequestError(
+                    409,
+                    "not_revocable",
+                    f"the package request {busy} is not decided yet: "
+                    "wait until it applied",
+                )
             later = await self._later_overlap(row, set(previous))
             if later is not None:
                 # A revoke would undo the package of a later applied
@@ -894,6 +920,19 @@ class RequestDecisions:
                 revoke=True,
             )
 
+    async def _busy(self, row: RequestRow) -> str | None:
+        """The ID of another package request of the same agent that is
+        ``pending`` or ``applying``, or ``None``."""
+        found = await self._requests.database.run(
+            lambda c: c.execute(
+                "SELECT id FROM code_requests WHERE agent_id = ? "
+                "AND kind = 'packages' AND status IN ('pending', 'applying') "
+                "AND id != ? ORDER BY created_at LIMIT 1",
+                (row.agent_id, row.id),
+            ).fetchone()
+        )
+        return None if found is None else str(found[0])
+
     async def _later_overlap(self, row: RequestRow, names: set[str]) -> str | None:
         """The ID of a later applied package request of the same agent that
         set one of ``names``, or ``None``."""
@@ -902,7 +941,7 @@ class RequestDecisions:
                 RequestRow.from_row(r)
                 for r in c.execute(
                     f"SELECT {_COLUMNS} FROM code_requests WHERE agent_id = ? "  # noqa: S608 - fixed columns
-                    "AND kind = 'packages' AND status IN ('approved', 'applying') "
+                    "AND kind = 'packages' AND status = 'approved' "
                     "AND id != ? AND (created_at > ? OR "
                     "(created_at = ? AND rowid > (SELECT rowid FROM code_requests "
                     "WHERE id = ?)))",
@@ -933,7 +972,10 @@ class RequestDecisions:
                 409, "not_supported", "the app cannot change environments now"
             )
         now = _now()
-        merged = json.dumps({**row.detail, **extra})
+        # ``revoking`` tells an interrupted revoke from an interrupted apply
+        # at the next start (``_interrupted``).
+        reset: dict[str, Any] = {"revoke_digest": None} if revoke else {}
+        merged = json.dumps({**row.detail, **extra, **reset, "revoking": revoke})
         old = row.status
         await self._requests.database.run(
             lambda c: c.execute(
@@ -963,13 +1005,26 @@ class RequestDecisions:
         (design-code-first 8.3). A failed step rejects the request (a failed
         revoke leaves it approved, with the error)."""
 
-        async def locked(diff: dict[str, Any]) -> None:
-            # The lock diff shows before the build starts.
-            key = "revoke_lock_diff" if revoke else "lock_diff"
-            await self._set_detail(row.id, {key: diff})
+        async def locked(step: dict[str, Any]) -> None:
+            # The lock diff shows before the build starts. The digest of the
+            # new files, and for an apply the earlier requirements, go into
+            # the row before the store step, so that the next start can
+            # finish a change that is in force (``_interrupted``).
+            if revoke:
+                detail = {
+                    "revoke_lock_diff": step["lock_diff"],
+                    "revoke_digest": step["digest"],
+                }
+            else:
+                detail = {
+                    "lock_diff": step["lock_diff"],
+                    "previous": step["previous"],
+                    "digest": step["digest"],
+                }
+            await self._set_detail(row.id, detail)
 
         try:
-            result = await envs.apply_requirements(row.agent_id, wanted, locked)
+            await envs.apply_requirements(row.agent_id, wanted, locked)
         except Exception as err:
             if isinstance(err, BuildError):
                 text = f"{err.stage}: {err.text}"[-4000:]
@@ -987,29 +1042,30 @@ class RequestDecisions:
                         current, "rejected", row.note or "", error=text, detail=stage
                     )
             return
-        # Render env/pyproject.toml and env/uv.lock as operator.
-        await self._requests.repos.sync(row.agent_id)
-        async with self._requests.lock(row.agent_id):
-            current = await self._requests.row(row.id)
-            if revoke:
-                decided = await self._decide(
-                    current,
-                    "revoked",
-                    row.note or "",
-                    detail={"revoke_lock_diff": result["lock_diff"]},
-                )
-            else:
-                decided = await self._decide(
-                    current,
-                    "approved",
-                    row.note or "",
-                    detail={
-                        "lock_diff": result["lock_diff"],
-                        "previous": result["previous"],
-                    },
-                )
+        await self._finish(row.id, revoke=revoke)
+
+    async def _finish(self, request_id: str, *, revoke: bool) -> None:
+        """Decide a package request (or its revoke) whose new environment is
+        in force: render env/ as operator, write the decision and, for an
+        apply, send the notice. The row holds the lock diff already."""
+        current = await self._requests.row(request_id)
+        await self._sync(current.agent_id)
+        async with self._requests.lock(current.agent_id):
+            current = await self._requests.row(request_id)
+            decided = await self._decide(
+                current, "revoked" if revoke else "approved", current.note or ""
+            )
         if not revoke:
             await self._notice_applied(decided)
+
+    async def _sync(self, agent_id: str) -> None:
+        """Render env/pyproject.toml and env/uv.lock as operator. A failure
+        only logs: the environment is in force, and the next sync renders
+        the files."""
+        try:
+            await self._requests.repos.sync(agent_id)
+        except Exception:
+            _LOG.exception("code agent %s: cannot render env/", agent_id)
 
     async def _back_to_approved(self, row: RequestRow, error: str) -> None:
         now = _now()
@@ -1064,8 +1120,9 @@ class RequestDecisions:
 
     async def close(self) -> None:
         """Stop each running package change. Its request stays
-        ``applying``; the next start rejects it (``INTERRUPTED``), or puts a
-        revoke back to ``approved``."""
+        ``applying``. The next start decides it when the new environment is
+        in force, and otherwise rejects it (``INTERRUPTED``) or puts a
+        revoke back to ``approved`` (``_resume``)."""
         for task in list(self._tasks):
             task.cancel()
         await asyncio.gather(*list(self._tasks), return_exceptions=True)
@@ -1082,14 +1139,34 @@ class RequestDecisions:
             ]
         )
         for row in rows:
-            async with self._requests.lock(row.agent_id):
-                if "previous" in row.detail:
-                    # A revoke: the applied change stays in force.
-                    await self._back_to_approved(row, f"revoke failed: {INTERRUPTED}")
-                else:
-                    await self._decide(
-                        row, "rejected", row.note or "", error=INTERRUPTED
-                    )
+            await self._resume(row)
+
+    async def _resume(self, row: RequestRow) -> None:
+        """Finish or undo one package change that an app stop interrupted.
+        When the stored digest is the digest of the new files, the change is
+        in force: decide it. Otherwise the old files stay: reject the apply,
+        or put the revoke back to ``approved``."""
+        revoke = row.detail.get("revoking") is True or (
+            "revoking" not in row.detail and "previous" in row.detail
+        )
+        target = row.detail.get("revoke_digest" if revoke else "digest")
+        stored = None
+        if self.envs is not None and isinstance(target, str):
+            record = await self.envs.store.get(row.agent_id)
+            stored = None if record is None else record.digest
+        if stored is not None and stored == target:
+            _LOG.warning(
+                "change request %s: the app stopped after the change; "
+                "the change is in force",
+                row.id,
+            )
+            await self._finish(row.id, revoke=revoke)
+            return
+        async with self._requests.lock(row.agent_id):
+            if revoke:
+                await self._back_to_approved(row, f"revoke failed: {INTERRUPTED}")
+            else:
+                await self._decide(row, "rejected", row.note or "", error=INTERRUPTED)
 
     async def reject(
         self, agent_id: str, request_id: str, *, note: str

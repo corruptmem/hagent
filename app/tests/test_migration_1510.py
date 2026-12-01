@@ -1,6 +1,6 @@
-"""Migration 1490: the change requests of code agents (TASK-66.9.1).
+"""Migration 1510: the change requests of code agents (TASK-66.9.1).
 
-The test builds a database at migration 1480, applies migration 1490, and
+The test builds a database at migration 1490, applies migration 1510, and
 checks that the new table takes a row and that its checks refuse an
 unknown kind and an unknown status.
 """
@@ -38,7 +38,7 @@ def _insert(conn: sqlite3.Connection, kind: str, status: str) -> None:
 
 
 def test_the_table_of_change_requests(tmp_path: Path) -> None:
-    conn = _db_at(tmp_path / "db.sqlite", 1480)
+    conn = _db_at(tmp_path / "db.sqlite", 1490)
     names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master").fetchall()}
     assert "code_requests" not in names
     migrate(conn, default_source())
