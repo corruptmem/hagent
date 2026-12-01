@@ -1,11 +1,11 @@
 ---
 id: TASK-83
 title: Agents declare their own input entities
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-01 00:25'
-updated_date: '2026-12-01 09:42'
+updated_date: '2026-12-01 09:46'
 labels:
   - code-first
   - integration
@@ -22,11 +22,11 @@ Operator request 2026-12-01: an agent can define its own input entities in HA, f
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 An input declared in agent.toml appears in HA on the agent's device after the next reload point, and disappears when the declaration is removed
-- [ ] #2 A button press, a select or number change, a text change and a switch toggle each start one invocation with the input ID, the value and the user ID; a test covers each kind
-- [ ] #3 The guardrails on outputs (count, key patterns, platforms) also bound inputs, and a test proves a declaration over the limit is refused with an error turn
-- [ ] #4 Input entities keep their entity IDs across app restarts and agent reloads
-- [ ] #5 docs/link.md, docs/api.md and the design describe the declarations and the invocation payload
+- [x] #1 An input declared in agent.toml appears in HA on the agent's device after the next reload point, and disappears when the declaration is removed
+- [x] #2 A button press, a select or number change, a text change and a switch toggle each start one invocation with the input ID, the value and the user ID; a test covers each kind
+- [x] #3 The guardrails on outputs (count, key patterns, platforms) also bound inputs, and a test proves a declaration over the limit is refused with an error turn
+- [x] #4 Input entities keep their entity IDs across app restarts and agent reloads
+- [x] #5 docs/link.md, docs/api.md and the design describe the declarations and the invocation payload
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -71,3 +71,9 @@ Review fixes (review of b3c69a5..365e941):
 - N12: the CHANGELOG says that the app owns data.input for each source.
 - mypy on the HA Core 2026.11.1 environment, run by typecheck-integration, also checks the new tests_ha2611 test.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Merged into impl2. Agents declare inputs (button, select, number, text, switch) in agent.toml [inputs]; the integration creates them on the agent device (link revision 4); a press or change starts an input invocation. Bounded by the output guardrails; refused presses raise an HA error. Non-admin users may use inputs.
+<!-- SECTION:FINAL_SUMMARY:END -->
