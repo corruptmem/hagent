@@ -91,15 +91,20 @@ merged wake reasons. The runner runs one Pydantic AI agent run:
   and the turn has the harness ``FileSystem`` and ``Shell``
   (``run_command``) behind the tool executor (``code/repo_tools.py``). Each
   command runs in a new sandbox process in test mode on a copy of the tree
-  (``code/test_runs.py``). Without it, the workspace stays read-only.
+  (``code/test_runs.py``), with a channel to the app for the
+  ``hagent`` program and the client library (``code/cli_channel.py``,
+  TASK-84). Without it, the workspace stays read-only.
 
-- **hagent tools of section 11.4.** ``git.*``, ``logs.*``, ``code.reload``,
-  ``code.test_invoke`` and ``python.run`` (``tools/conversation_tools.py``)
-  are executor tools of their own executor (``with_tools``). The runner gives
-  them the services of the turn (``TurnServices``) for each call, and each
-  call counts as a tool call of the turn. ``code.test_invoke`` and
-  ``python.run`` run on a one-off worker (``ConversationParts.oneoff``,
-  ``code/oneoff.py``).
+- **hagent tools of section 11.4.** ``git.*``, ``logs.*`` and
+  ``code.reload`` (``tools/conversation_tools.py``) are executor tools of
+  their own executor (``with_tools``). The runner gives them the services of
+  the turn (``TurnServices``) for each call, and each call counts as a tool
+  call of the turn. ``code.test_invoke`` is a tool of the socket of a
+  command only (``hagent invoke``). It runs on a one-off worker
+  (``ConversationParts.oneoff``, ``code/oneoff.py``).
+- **Skills.** The private skills of the tree come first, then the app
+  skills of ``APP_SKILLS`` (``hagent-cli`` and ``model-calls``), read-only
+  (``turn_skills``).
 """
 
 from __future__ import annotations
@@ -113,7 +118,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta, tzinfo
 from decimal import Decimal
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from pydantic_ai import Agent as ModelAgent
 from pydantic_ai import Tool as ModelTool
@@ -129,6 +134,7 @@ from pydantic_ai.framing import register_tag, wrap
 from pydantic_ai.messages import BaseToolReturnPart, RetryPromptPart
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.usage import UsageLimits
+from pydantic_ai.workspaces import LocalWorkspaceBackend
 from pydantic_ai_harness.compaction import (
     ClearToolResults,
     SummarizingCompaction,
@@ -173,6 +179,7 @@ from hagent_app.code.capabilities import (
     thinking_effort,
     turn_capabilities,
 )
+from hagent_app.code.cli_channel import cli_calls
 from hagent_app.code.declarations import APPLIED, APPLY_FAILED, get_last_valid
 from hagent_app.code.history import conversation_id
 from hagent_app.code.memory_store import TreeMemoryStore
@@ -239,6 +246,10 @@ AGENTS_FILE = "AGENTS.md"
 AGENTS_MAX_BYTES = 32 * 1024
 # The folder of the private skills.
 SKILLS_FOLDER = ".agents/skills"
+# The read-only skills that the app gives to each code agent (TASK-84):
+# ``hagent-cli`` and ``model-calls``. They move to the shared skill
+# repository when it exists (TASK-66.12).
+APP_SKILLS = Path(__file__).resolve().parent / "skills"
 # The most dirty files that the state shows.
 MAX_DIRTY_FILES = 50
 # The most bytes of the final text of a turn that the chat shows.
@@ -356,9 +367,12 @@ any time. `remove_path` removes a file or a folder. The tree has a quota \
 and a most count of files and folders: a write past them fails.
 - `run_command` runs a command in a new sandbox process in test mode, on a \
 copy of the working tree, for example `python -m pytest -q`, `python` or \
-`rg`. It has no network and no channel to the app, so a call of the client \
-library fails with `no_channel`. The file changes of a command stay in the \
-copy.
+`rg`. It has no network. The file changes of a command stay in the copy. \
+A command reaches the app only through the `hagent` program and the client \
+library: each write is a dry run unless you ask for `--live`. Load the \
+`hagent-cli` skill before you use them: it explains `hagent invoke` (a test \
+of your entry function), the logs and the safety rules. Load `model-calls` \
+before your code calls a model.
 - `git__status`, `git__diff`, `git__log` and `git__show` read the \
 repository. `git__commit` commits the working tree (or some paths) with \
 your message; each commit is a reload point. A commit fails when a \
@@ -370,14 +384,7 @@ file in `state/` needs its current hash (from `read_file`) in \
 - `logs__invocations`, `logs__read` and `logs__errors` show the \
 invocations of your code, their output and tool calls, and the error \
 fingerprints.
-- `code__test_invoke` runs your entry function once in test mode, on a \
-synthetic or a recorded invocation: each write is a dry run, LLM calls do \
-not run, and the result lists the would-be writes. A call result is \
-checked against the result type of the agent. `code__reload` makes a \
-reload point now. `python__run` runs a short snippet with the client \
-library on a copy of the tree. By default it changes no data: reads and \
-LLM calls run, and each write is only recorded. `live: true` makes the \
-writes real.\
+- `code__reload` makes a reload point now.\
 """
 
 # The chat rule of the preamble, without and with an active goal (TASK-80.1).
@@ -406,6 +413,21 @@ COMMIT_REMINDER = (
     "When the work is done, commit it. Commit the durable files in `state/`, "
     "and add high-churn files to `.gitignore`."
 )
+
+
+def turn_skills() -> Skills[None]:
+    """The skills of a turn: the private skills of the tree first, then the
+    app skills. The app skills come from the app folder, not from the tree,
+    so the agent cannot change them. A private skill with the name of an app
+    skill wins (``keep_first``)."""
+    private: Skills[None] = Skills(SKILLS_FOLDER, missing_directories="skip")
+    shipped: Skills[None] = Skills(
+        ".",
+        workspace=LocalWorkspaceBackend(APP_SKILLS),
+        missing_directories="skip",
+        duplicate_names="keep_first",
+    )
+    return cast("Skills[None]", Skills.combine([private, shipped]))
 
 
 def run_id(agent_id: str, turn_id: int) -> str:
@@ -1007,9 +1029,8 @@ class ConversationParts:
     - ``files``: the parts of the file and shell tools. With it, the turn
       edits the tree and runs commands (TASK-66.8.3). Without it, and
       without ``workspace``, the tree is read-only.
-    - ``oneoff``: the runner of the one-off workers of ``code.test_invoke``
-      and ``python.run``, or ``None``: these tools then fail with
-      ``unavailable``.
+    - ``oneoff``: the runner of the one-off workers of ``code.test_invoke``,
+      or ``None``: the tool then fails with ``unavailable``.
     - ``inbox``: the wake service call that takes the pending reasons of an
       agent into its running turn (agent ID, turn ID), or ``None``
       (TASK-80.3).
@@ -1199,7 +1220,7 @@ class ConversationRunner:
         state = await self._state(agent, repos)
         code_before = await self._code_identity(agent.id, repos)
         tree = repos.paths(agent.id).tree
-        skills = Skills(SKILLS_FOLDER, missing_directories="skip")
+        skills = turn_skills()
         files = await self._agent_files(agent.id, tree, skills)
         hidden = await self._hidden(agent.id)
         plan = await self._load_plan(agent, tree)
@@ -1537,7 +1558,13 @@ class ConversationRunner:
         check = await asyncio.to_thread(check_file, tree, AGENTS_FILE, MAX_READ_BYTES)
         try:
             catalog = await skills.load(TreeBackend(tree, agent_id))
-            skipped = tuple(item.message for item in catalog.skipped)
+            # A private skill that takes the name of an app skill is a
+            # choice of the agent, not a problem.
+            skipped = tuple(
+                item.message
+                for item in catalog.skipped
+                if not item.path.startswith(f"{APP_SKILLS}/")
+            )
         except Exception as err:
             skipped = (f"the app cannot read the skills: {err}",)
         return AgentFiles(
@@ -1584,6 +1611,7 @@ class ConversationRunner:
                 rid=rid,
                 repos=repos,
                 files=self.parts.files,
+                services=self._turn_services(agent, tools=tools, rid=rid, repos=repos),
             )
         else:
             workspace = TreeWorkspace(tree=tree, agent_id=agent.id)
@@ -1706,12 +1734,14 @@ class ConversationRunner:
         rid: str,
         repos: RepoService,
         files: FileToolParts,
+        services: TurnServices | None = None,
     ) -> tuple[
         AbstractCapability[None], list[AbstractCapability[None]], TreeMemoryStore
     ]:
         """The read-write workspace of the turn, with ``FileSystem`` and
         ``Shell`` behind the tool executor (``code/repo_tools.py``), and the
-        memory store on the same gate."""
+        memory store on the same gate. Each command gets the channel
+        of ``code/cli_channel.py`` with the services of the turn."""
         owner_of = files.owner
 
         async def owner() -> int | None:
@@ -1736,7 +1766,12 @@ class ConversationRunner:
                 env: Mapping[str, str] | None,
             ) -> CommandResult:
                 return await test_runner.command(
-                    agent, script, invocation_id=rid, timeout=timeout, env=env
+                    agent,
+                    script,
+                    invocation_id=rid,
+                    timeout=timeout,
+                    env=env,
+                    channel=cli_calls(tools, agent, rid, services),
                 )
 
         quota = None if files.quota is None else files.quota(agent.definition)
@@ -1807,17 +1842,16 @@ class ConversationRunner:
             )
         ]
 
-    def _turn_tools(
+    def _turn_services(
         self,
         agent: Agent,
         *,
         tools: ConversationTools,
         rid: str,
         repos: RepoService,
-    ) -> list[ModelTool[None]]:
-        """The hagent tools of section 11.4 (``tools/conversation_tools.py``),
-        each through the tool executor with the services of the turn."""
-        executor = tools.executor.with_tools(TURN_TOOLS)
+    ) -> TurnServices:
+        """The services of the hagent tools of one turn: for the model tools
+        and for the channel of each command."""
         files = self.parts.files
         owner_of = files.owner if files is not None else None
 
@@ -1829,7 +1863,7 @@ class ConversationRunner:
             if files is None or files.quota is None
             else files.quota(agent.definition)
         )
-        services = TurnServices(
+        return TurnServices(
             agent_id=agent.id,
             turn_id=rid,
             db=self.parts.db,
@@ -1842,6 +1876,19 @@ class ConversationRunner:
             shadow_now=self._shadow_check(agent.id),
             time_zone=self._time_zone,
         )
+
+    def _turn_tools(
+        self,
+        agent: Agent,
+        *,
+        tools: ConversationTools,
+        rid: str,
+        repos: RepoService,
+    ) -> list[ModelTool[None]]:
+        """The hagent tools of section 11.4 (``tools/conversation_tools.py``),
+        each through the tool executor with the services of the turn."""
+        executor = tools.executor.with_tools(TURN_TOOLS)
+        services = self._turn_services(agent, tools=tools, rid=rid, repos=repos)
 
         def model_tool(
             name: str, description: str, parameters: Mapping[str, Any]

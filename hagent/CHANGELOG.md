@@ -50,6 +50,39 @@
   the setting `code_agents` off, the running turn of the agent now stops.
   It puts its chat messages and request decisions back, and it does not
   resume (TASK-80). A write call of a turned-off agent is a shadow call.
+- Code agents: commands of the conversation (`run_command`) now reach the
+  app through a channel for each command (TASK-84). The sandbox keeps its
+  network block and its seccomp filter. The new `hagent`
+  program in the sandbox calls the tools of the agent: `hagent ha state`,
+  `hagent ha call`, `hagent llm ask`, `hagent logs errors`, `hagent invoke`
+  and more. `hagent --help` lists them. The client library in a Python
+  program of a command (`python`, `pytest`) uses the same channel.
+- Code agents: each call from a command goes through the tool executor:
+  scope check, audit row, budget. A call that needs approval fails. A write
+  is a dry run unless the command asks for `--live` (or sets
+  `HAGENT_LIVE=1`). A shadow agent stays in shadow mode. The audit request
+  of each call records the choice (`live`).
+- Code agents: `hagent invoke` replaces the tool `code.test_invoke`, and
+  the `hagent` program and the client library in commands replace
+  `python.run`. The model no longer has these two tools.
+- Code agents: two read-only skills come with the app for each code agent:
+  `hagent-cli` (the program, its safety rules and workflows) and
+  `model-calls` (how and when the code calls `llm.ask` and `llm.decide`).
+  A private skill with the same name wins.
+- Code agents: the client library has a new version. An agent keeps its
+  current environment until the operator approves the new lock. Until
+  then, `hagent` in a command says that the program is missing.
+- Code agents: the channel of a command serves 8 processes at the same
+  time. Other processes wait in a queue of up to 64. A process above the
+  queue, or that waits more than 10 s, gets the error `channel_busy`, and
+  the client tries the call again for up to 30 s. A command has no cap on
+  its streams in all: `worker.tool_calls` counts its calls. A control
+  message without a descriptor no longer stops the channel. The errors of
+  the client name the cause: a `subprocess` child without `pass_fds`, or a
+  stream that the app closed.
+- Code agents: the stdout and the stderr of a command are in `hagent_data`
+  frames for the model, because they can hold text of HA, of the logs and
+  of model replies.
 
 ## 0.5.11
 

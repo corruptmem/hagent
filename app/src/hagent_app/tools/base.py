@@ -107,9 +107,11 @@ class ToolContext:
     context for an agent whose snapshot says ``live``: the code runtime sets
     it when the current definition says ``shadow`` (a switch during an
     invocation). ``record_own`` makes a shadow call record a write to the
-    agent's own private store too, instead of running it: the default
-    ``python.run`` of the conversation (design-code-first 11.4) changes no
-    data.
+    agent's own private store too, instead of running it: the default call
+    of a command of the conversation (design-code-first 10.4) changes no
+    data. ``live`` is the choice of such a call (``hagent --live`` or
+    ``HAGENT_LIVE=1``), or ``None`` for every other call. The audit request
+    of the call keeps it.
     """
 
     agent: Agent
@@ -119,6 +121,7 @@ class ToolContext:
     origin: str | None = None
     force_shadow: bool = False
     record_own: bool = False
+    live: bool | None = None
 
     @property
     def definition(self) -> AgentDefinition:

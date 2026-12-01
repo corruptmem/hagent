@@ -132,10 +132,14 @@ def call_result(seq: int, reply: dict[str, Any]) -> bytes:
         return encode({"type": "call_result", "seq": seq, "ok": False, "error": error})
 
 
-async def read_frame(reader: asyncio.StreamReader) -> WorkerFrame | None:
+async def read_frame(
+    reader: asyncio.StreamReader, frames: TypeAdapter[Any] = _FRAMES
+) -> WorkerFrame | None:
     """The next frame, or ``None`` at the end of the stream.
 
-    The length is checked before the body is read.
+    The length is checked before the body is read. ``frames`` validates the
+    body: the frames of a worker by default. The channel of a command
+    (``code/cli_channel.py``) gives its own adapter.
     """
     try:
         head = await reader.readexactly(_HEADER.size)
@@ -154,7 +158,7 @@ async def read_frame(reader: asyncio.StreamReader) -> WorkerFrame | None:
         msg = "the worker closed the channel in a frame"
         raise FrameError("frame_invalid", msg) from None
     try:
-        frame = _FRAMES.validate_json(body)
+        frame: WorkerFrame = frames.validate_json(body)
     except PydanticValidationError as err:
         msg = f"the worker sent an invalid frame: {err.error_count()} errors"
         raise FrameError("frame_invalid", msg) from None

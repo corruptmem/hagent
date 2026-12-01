@@ -85,6 +85,9 @@ class CodeCalls:
     # Record the writes to the agent's own private stores too
     # (``ToolContext.record_own``). It applies to shadow calls only.
     record_own: bool = False
+    # The ``live`` choice of a call from a command (``ToolContext.live``):
+    # the channel of the command sets it for each call.
+    live: bool | None = None
     tool_calls: int = 0
     model_calls: int = 0
     # The limits that have their audit row in this invocation.
@@ -103,6 +106,7 @@ class CodeCalls:
             origin=CODE_ORIGIN,
             force_shadow=self.shadow or self.record_own,
             record_own=self.record_own,
+            live=self.live,
         )
 
     async def __call__(self, frame: CallFrame) -> dict[str, Any]:

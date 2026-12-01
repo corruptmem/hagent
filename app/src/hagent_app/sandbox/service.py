@@ -712,6 +712,7 @@ class Sandbox:
         fill: Callable[[Path], None] | None = None,
         workspace_mount: str = WORKSPACE_MOUNT,
         extra_env: Mapping[str, str] | None = None,
+        inherit_fds: tuple[int, ...] = (),
     ) -> dict[str, Any]:
         """One run in ``workspace``. The callers check and count it.
 
@@ -808,6 +809,7 @@ class Sandbox:
                 interpreter=interpreter,
                 workspace_mount=workspace_mount,
                 extra_env=extra_env,
+                inherit_fds=inherit_fds,
             )
             after, complete = await asyncio.to_thread(
                 snapshot, root, 2 * max_entries + 1
@@ -976,6 +978,7 @@ class Sandbox:
         max_entries: int = SCRATCH_MAX_ENTRIES,
         workspace_mount: str = WORKSPACE_MOUNT,
         extra_env: Mapping[str, str] | None = None,
+        inherit_fds: tuple[int, ...] = (),
     ) -> dict[str, Any]:
         """Run code in a new empty folder that belongs to the agent's UID.
 
@@ -983,7 +986,8 @@ class Sandbox:
         limits ``quota_bytes`` and ``max_entries`` (a test run of a code
         agent copies its tree, design-code-first 9.5). ``workspace_mount``
         is the sandbox path of the folder, and ``extra_env`` holds more
-        variables for the code.
+        variables for the code. The code inherits the descriptors
+        ``inherit_fds`` (the control socket of a command of a code turn).
 
         ``uid_key`` names another outer UID (a key of ``sandbox_uids``) in
         place of the UID of the agent. The import check uses it: RLIMIT_NPROC
@@ -1026,6 +1030,7 @@ class Sandbox:
                     fill=fill,
                     workspace_mount=workspace_mount,
                     extra_env=extra_env,
+                    inherit_fds=inherit_fds,
                 )
             finally:
                 # Shielded: a cancelled run still removes its folder.

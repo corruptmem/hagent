@@ -51,6 +51,7 @@ from hagent_app.code.conversation import (
     allowed_tools,
     model_tool_name,
     run_id,
+    turn_skills,
 )
 from hagent_app.code.declarations import APPLIED, _put_last_valid
 from hagent_app.code.history import (
@@ -524,8 +525,12 @@ async def test_a_linked_skill_is_not_in_the_catalogue(rig: Rig, tmp_path: Path) 
     outcome = await rig.turn(agent)
     assert outcome.ok, outcome.error
     assert "LINKED_SKILL" not in rig.script.instructions
-    _messages, info = rig.script.requests[-1]
-    assert "load_capability" not in {t.name for t in info.function_tools}
+    assert "APP_SECRET_TEXT" not in rig.script.instructions
+    # The app skills always load; the linked skills never do.
+    catalog = await turn_skills().load(TreeBackend(rig.tree(agent), agent.id))
+    names = {s.name for s in catalog.skills}
+    assert "evil" not in names and "hard" not in names
+    assert all(not s.in_run_workspace for s in catalog.skills)
 
 
 async def test_the_tree_workspace_is_read_only_and_stays_in_the_tree(

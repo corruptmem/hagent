@@ -1,5 +1,5 @@
-"""One-off workers of code agents: ``code.test_invoke`` and ``python.run``
-(design-code-first 9.5, 11.4 and 16).
+"""One-off workers of code agents: ``code.test_invoke`` (design-code-first
+9.5, 11.4 and 16).
 
 A **one-off worker** is a worker (``code/worker.py``) that runs one
 invocation and then stops. It has the channel of a worker, so the code can
@@ -23,15 +23,13 @@ call the client library, and each call goes through the tool executor
   ``agent.toml`` of the copy for the entry function and applies nothing.
 
 The caller gives the call handler (``CodeCalls``) with the mode of the run:
-``dry_run`` for ``code.test_invoke``, shadow or live for ``python.run``.
+``dry_run`` for ``code.test_invoke``.
 """
 
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
-import os
 import secrets
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
@@ -65,10 +63,6 @@ if TYPE_CHECKING:
 
 _LOG = logging.getLogger(__name__)
 
-# The module of a ``python.run`` snippet in the run tree. The run tree is a
-# copy, so a file of the agent with this name only loses its place there.
-SNIPPET_MODULE = "_hagent_python_run"
-SNIPPET_ENTRY = f"{SNIPPET_MODULE}:run"
 # The most characters of stdout and of stderr that a tool returns.
 MAX_OUTPUT_CHARS = 3_000
 _RUN_MODE = 0o640
@@ -81,18 +75,6 @@ class OneOffError(RuntimeError):
         super().__init__(message)
         self.code = code
         self.message = message
-
-
-def snippet_module(code: str) -> str:
-    """The module of a ``python.run`` snippet: its entry function runs the
-    snippet as ``__main__``, with the file name ``<python.run>``."""
-    return (
-        "def run(invocation):\n"
-        f"    source = {code!r}\n"
-        "    scope = {'__name__': '__main__', 'invocation': invocation}\n"
-        "    exec(compile(source, '<python.run>', 'exec'), scope)\n"
-        "    return None\n"
-    )
 
 
 def _tail(data: bytes, limit: int = MAX_OUTPUT_CHARS) -> str:
@@ -164,11 +146,9 @@ class OneOffRunner:
         invocation: dict[str, Any],
         calls: CodeCalls,
         kind: InvocationKind,
-        snippet: str | None = None,
         result_schema: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Run ``invocation`` once. With ``snippet``, the entry function is
-        the snippet module. Return the outcome for the model. Raise
+        """Run ``invocation`` once. Return the outcome for the caller. Raise
         ``OneOffError`` when the run cannot start."""
         sandbox = self._sandbox()
         repos = self.parts.repos()
@@ -193,17 +173,8 @@ class OneOffRunner:
         root_mode = sandbox.runtime.as_root
         folders = await self._folders(sandbox, repos, agent, uid if root_mode else None)
         try:
-            if snippet is not None:
-                await asyncio.to_thread(
-                    self._write_snippet,
-                    folders.run,
-                    snippet,
-                    uid if root_mode else None,
-                )
-                entry, form = SNIPPET_ENTRY, "dict"
-            else:
-                last = await self.parts.db.run(lambda c: get_last_valid(c, agent.id))
-                entry, form = await asyncio.to_thread(entry_of, folders.run, last)
+            last = await self.parts.db.run(lambda c: get_last_valid(c, agent.id))
+            entry, form = await asyncio.to_thread(entry_of, folders.run, last)
             invocation["commit"] = {
                 "sha": folders.run.commit,
                 "dirty": folders.run.dirty,
@@ -302,9 +273,6 @@ class OneOffRunner:
                 "exception": f"{frame.exc_type}: {frame.message}"[:2000],
                 "traceback": frame.traceback[-MAX_OUTPUT_CHARS:],
             }
-        if config.entry == SNIPPET_ENTRY:
-            # A snippet returns nothing: no result check.
-            return data | {"status": "ok"}
         specs = await self.parts.specs(agent.id) if self.parts.specs else {}
         definition = agent.definition
         checked = await check_result_async(
@@ -385,24 +353,6 @@ class OneOffRunner:
             await sandbox.remove_scratch(root)
         except Exception:
             _LOG.warning("cannot remove the one-off folder %s", root)
-
-    @staticmethod
-    def _write_snippet(run: RunTree, code: str, group: int | None) -> None:
-        src = run.code / "src"
-        if not src.is_dir():
-            src.mkdir(mode=0o750)
-            if group is not None:
-                os.chown(src, 0, group)
-        target = src / f"{SNIPPET_MODULE}.py"
-        with contextlib.suppress(FileNotFoundError):
-            target.unlink()
-        fd = os.open(
-            target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, _RUN_MODE
-        )
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(snippet_module(code))
-        if group is not None:
-            os.chown(target, 0, group)
 
     @classmethod
     async def _remove(cls, sandbox: Sandbox, folders: _Folders) -> None:

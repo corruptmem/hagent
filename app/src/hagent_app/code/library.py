@@ -10,6 +10,12 @@ of the schema of the tool, not each constraint: the executor validates the
 arguments again with the model of the tool, and the scope check runs only
 in the app.
 
+``_commands.py`` holds the specs of the tools of the ``hagent`` program
+(TASK-84): the code tools and the CLI tools of a turn
+(``conversation_tools.CLI_TOOLS``), with the JSON types, the defaults and
+the allowed values of each argument. The program builds its options from
+them.
+
 Run ``python -m hagent_app.code.library`` after a change of a code tool. A
 test fails when the files in ``client/`` do not match the registry. The
 output passes ``ruff format`` and ``ruff check`` as it is.
@@ -17,6 +23,7 @@ output passes ``ruff format`` and ``ruff check`` as it is.
 
 from __future__ import annotations
 
+import json
 import keyword
 import sys
 import textwrap
@@ -45,6 +52,84 @@ def code_tools() -> list[Tool]:
     return sorted(
         (t for t in ALL_TOOLS if t.name in CODE_TOOL_NAMES), key=lambda t: t.name
     )
+
+
+def cli_tools() -> list[Tool]:
+    """The tools of the ``hagent`` program: the code tools and the CLI
+    tools of a turn."""
+    from hagent_app.tools.conversation_tools import CLI_TOOLS  # noqa: PLC0415 - cycle
+
+    return [*code_tools(), *sorted(CLI_TOOLS, key=lambda t: t.name)]
+
+
+def _json_types(schema: dict[str, Any]) -> list[str]:
+    """The JSON types of a schema: ``string``, ``integer``, ``number``,
+    ``boolean``, ``array``, ``object``, ``null``, or ``any``."""
+    options = schema.get("anyOf") or schema.get("oneOf")
+    if isinstance(options, list):
+        found: list[str] = []
+        for option in options:
+            found += [t for t in _json_types(option) if t not in found]
+        return found
+    kind = schema.get("type")
+    if isinstance(kind, str):
+        return [kind]
+    if isinstance(kind, list):
+        return [str(k) for k in kind]
+    if "$ref" in schema:
+        return ["object"]
+    return ["any"]
+
+
+def _choices(schema: dict[str, Any]) -> list[Any] | None:
+    if isinstance(schema.get("enum"), list):
+        return list(schema["enum"])
+    for option in schema.get("anyOf") or []:
+        if isinstance(option, dict) and isinstance(option.get("enum"), list):
+            return list(option["enum"])
+    return None
+
+
+def _spec(tool: Tool) -> dict[str, Any]:
+    schema = tool.args_model.model_json_schema()
+    required = set(schema.get("required", []))
+    args = []
+    for name, prop in schema.get("properties", {}).items():
+        arg: dict[str, Any] = {
+            "name": name,
+            "types": _json_types(prop),
+            "required": name in required,
+        }
+        if "default" in prop:
+            arg["default"] = prop["default"]
+        choices = _choices(prop)
+        if choices is not None:
+            arg["choices"] = choices
+        if prop.get("description"):
+            arg["help"] = " ".join(str(prop["description"]).split())
+        args.append(arg)
+    return {
+        "description": " ".join((tool.code_description or tool.description).split()),
+        "writes": bool(tool.writes),
+        "args": args,
+    }
+
+
+def _commands() -> str:
+    specs = {tool.name: _spec(tool) for tool in cli_tools()}
+    data = json.dumps(specs, indent=1, ensure_ascii=False, sort_keys=True)
+    data = data.replace('"""', "\\u0022\\u0022\\u0022")
+    lines = [
+        *_header("The tools of the ``hagent`` program and their arguments."),
+        "# ruff: noqa: E501",
+        "",
+        "import json",
+        "from typing import Any",
+        "",
+        f'_DATA = r"""{data}"""',
+        "TOOLS: dict[str, Any] = json.loads(_DATA)",
+    ]
+    return "\n".join(lines) + "\n"
 
 
 def _class_name(tool: str) -> str:
@@ -191,7 +276,7 @@ def render() -> dict[str, str]:
     groups: dict[str, list[Tool]] = {}
     for tool in code_tools():
         groups.setdefault(tool.name.split(".", 1)[0], []).append(tool)
-    files = {"_models.py": _models()}
+    files = {"_models.py": _models(), "_commands.py": _commands()}
     for group, tools in groups.items():
         files[f"{group}.py"] = _group(group, tools)
     return files

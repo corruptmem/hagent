@@ -35,6 +35,7 @@ from typing import Any
 
 import pytest
 from hagent_app.agents.models import Agent
+from hagent_app.code.cli_channel import CliCalls
 from hagent_app.code.conversation import (
     PREAMBLE,
     ConversationParts,
@@ -120,6 +121,8 @@ class FakeTests:
 
     limit: int = 3
     commands: list[tuple[str, str | None]] = field(default_factory=list)
+    # The socket handler of each command (TASK-84).
+    channels: list[Any] = field(default_factory=list)
     parts: Any = field(
         default_factory=lambda: SimpleNamespace(limits_for=lambda _d: LIMITS)
     )
@@ -127,7 +130,7 @@ class FakeTests:
     def runs_left(self, agent: Agent, invocation_id: str | None) -> int:
         return self.limit - len(self.commands)
 
-    async def command(
+    async def command(  # noqa: PLR0913 - the runner protocol
         self,
         agent: Agent,
         command: str,
@@ -135,8 +138,10 @@ class FakeTests:
         invocation_id: str | None,
         timeout: float | None = None,  # noqa: ASYNC109 - the runner protocol
         env: Any = None,
+        channel: Any = None,
     ) -> CommandResult:
         self.commands.append((command, invocation_id))
+        self.channels.append(channel)
         return CommandResult(exit_code=0, stdout="COMMAND_RAN", stderr="")
 
 
@@ -575,6 +580,11 @@ async def test_run_command_goes_through_the_executor_and_the_budget(rig: Rig) ->
         "cd /repo || exit\npython -m pytest -q"
     ]
     assert rig.tests.commands[0][1] == run_id(agent.id, 1)
+    # Each command gets the socket handler of the turn (TASK-84).
+    [handler] = rig.tests.channels
+    assert isinstance(handler, CliCalls)
+    assert handler.calls.agent.id == agent.id
+    assert handler.calls.invocation_id == run_id(agent.id, 1)
     entries = await _entries(rig, agent, "shell.run_command")
     assert sorted(e.decision for e in entries) == ["allowed", "denied"]
     denied = [e for e in entries if e.decision == "denied"]
@@ -885,7 +895,7 @@ async def test_parallel_commands_keep_the_run_limit(
 class FailingTests(FakeTests):
     """A test runner whose commands cannot start."""
 
-    async def command(
+    async def command(  # noqa: PLR0913 - the runner protocol
         self,
         agent: Agent,
         command: str,
@@ -893,6 +903,7 @@ class FailingTests(FakeTests):
         invocation_id: str | None,
         timeout: float | None = None,  # noqa: ASYNC109 - the runner protocol
         env: Any = None,
+        channel: Any = None,
     ) -> CommandResult:
         raise TestRunError(
             "environment_missing", "the Python environment is not built yet"

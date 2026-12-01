@@ -530,8 +530,13 @@ async def run(  # noqa: PLR0912, PLR0913, PLR0915 - one linear launch sequence
     interpreter: str | None = None,
     workspace_mount: str = WORKSPACE_MOUNT,
     extra_env: Mapping[str, str] | None = None,
+    inherit_fds: tuple[int, ...] = (),
 ) -> RunResult:
     """Run ``code`` in the sandbox and wait for it, at most the wall time.
+
+    ``inherit_fds`` are more descriptors that the code inherits with the
+    same numbers, for example the control socket of a command of a code
+    turn (``code/cli_channel.py``). The caller keeps and closes them.
 
     ``ro_binds``, ``interpreter``, ``workspace_mount`` and ``extra_env`` are
     opt-in: see ``bwrap_argv`` and ``command_for``. Each bind source must be
@@ -587,7 +592,7 @@ async def run(  # noqa: PLR0912, PLR0913, PLR0915 - one linear launch sequence
                 stderr=asyncio.subprocess.PIPE,
                 env={"PATH": runtime.chain_path},
                 start_new_session=True,
-                pass_fds=tuple(fds),
+                pass_fds=(*fds, *inherit_fds),
                 limit=_CHUNK,
             )
         except OSError as start_err:
