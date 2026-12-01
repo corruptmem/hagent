@@ -20,7 +20,7 @@ from typing import Any
 import httpx2
 import pytest
 from hagent_app.providers import BudgetExceededError
-from hagent_app.router.retry import RetryingModel, RetryPolicy
+from hagent_app.providers.retry import RetryingModel, RetryPolicy, model_retries
 from helpers.fake_providers import Reply, fixture, route, sse_from_json
 from helpers.providers_env import ProvidersEnv
 from helpers.sse_server import SSEServer, keep_alive, stall
@@ -39,6 +39,19 @@ VOLATILE = {"id", "started_at", "finished_at"}
 
 async def _no_sleep(_delay: float) -> None:
     return None
+
+
+# The two retry paths (``providers/retry.py``): the capability of an agent
+# that the app builds, and the model that a capability gives to its own agent.
+RETRY_FORMS = ["capability", "model"]
+
+
+def _retrying_agent(metered: Any, form: str, **kwargs: Any) -> Agent[None, str]:
+    """An agent whose requests to ``metered`` retry, with no waits."""
+    policy = RetryPolicy(attempts=3, base_delay=0)
+    if form == "capability":
+        return Agent(metered, capabilities=[model_retries(policy)], **kwargs)
+    return Agent(RetryingModel(metered, policy, sleep=_no_sleep), **kwargs)
 
 
 def _openai_body() -> dict[str, Any]:
@@ -326,8 +339,9 @@ async def test_stalled_stream_fails_with_a_timeout(
         assert await env.reservations() == 0
 
 
+@pytest.mark.parametrize("form", RETRY_FORMS)
 async def test_request_timeout_ends_a_stream_that_never_answers(
-    providers_env: StartEnv,
+    providers_env: StartEnv, form: str
 ) -> None:
     """A first chunk, then keep-alive comments without end: the read timeout
     never fires, the overall request limit does. It is not retried, and the
@@ -348,9 +362,8 @@ async def test_request_timeout_ends_a_stream_that_never_answers(
         metered = env.component.chat_model(
             "openrouter", "openai/gpt-4o-mini", agent_id="a1"
         )
-        model = RetryingModel(metered, RetryPolicy(attempts=3), sleep=_no_sleep)
         with pytest.raises(ModelRequestTimeout):
-            await Agent(model).run("Colour?")
+            await _retrying_agent(metered, form).run("Colour?")
         assert len(server.requests) == 1
         [row] = await env.calls()
         assert row["status"] == "error"
@@ -451,8 +464,11 @@ def _failed_openai_stream(usage: dict[str, Any] | None = None) -> str:
     )
 
 
+# Only the capability: ``RetryingModel`` retries a stream only when it
+# fails to open. Here the stream opens and its first event is an error.
+@pytest.mark.parametrize("form", ["capability"])
 async def test_stream_is_retried_before_its_first_event(
-    providers_env: StartEnv,
+    providers_env: StartEnv, form: str
 ) -> None:
     env = await providers_env()
     env.fake.reply(
@@ -461,8 +477,8 @@ async def test_stream_is_retried_before_its_first_event(
         Reply("chat-openai"),
     )
     metered = env.component.chat_model("openai", "gpt-4o-mini", agent_id="a1")
-    model = RetryingModel(metered, RetryPolicy(attempts=3), sleep=_no_sleep)
-    async with Agent(model, instructions="One word.").run_stream("Colour?") as run:
+    agent = _retrying_agent(metered, form, instructions="One word.")
+    async with agent.run_stream("Colour?") as run:
         assert await run.get_output() == "Blue."
     failed, ok = await env.calls()
     assert failed["status"] == "error"
@@ -494,8 +510,9 @@ async def test_failed_event_with_usage_records_that_usage(
     assert row["cost_pusd"] == 500 * 150_000 + 7 * 600_000
 
 
+@pytest.mark.parametrize("form", RETRY_FORMS)
 async def test_request_is_retried_when_the_stream_fails(
-    providers_env: StartEnv,
+    providers_env: StartEnv, form: str
 ) -> None:
     """``request`` reads the whole stream before it returns, so a failed
     stream is retried as a failed request."""
@@ -506,8 +523,8 @@ async def test_request_is_retried_when_the_stream_fails(
         Reply("chat-openai"),
     )
     metered = env.component.chat_model("openai", "gpt-4o-mini", agent_id="a1")
-    model = RetryingModel(metered, RetryPolicy(attempts=3), sleep=_no_sleep)
-    run = await Agent(model, instructions="One word.").run("Colour?")
+    agent = _retrying_agent(metered, form, instructions="One word.")
+    run = await agent.run("Colour?")
     assert run.output == "Blue."
     rows = await env.calls()
     assert [row["status"] for row in rows] == ["error", "ok"]
@@ -515,8 +532,9 @@ async def test_request_is_retried_when_the_stream_fails(
     assert rows[0]["cost_pusd"] == 0
 
 
+@pytest.mark.parametrize("form", RETRY_FORMS)
 async def test_stream_is_not_retried_after_its_first_event(
-    providers_env: StartEnv,
+    providers_env: StartEnv, form: str
 ) -> None:
     text = fixture("chat-openai-stream")["response_text"]
     # Keep the events up to the first text delta, then fail.
@@ -532,9 +550,8 @@ async def test_stream_is_not_retried_after_its_first_event(
     env = await providers_env()
     env.fake.reply(route("openai", "/responses"), Reply(text=broken))
     metered = env.component.chat_model("openai", "gpt-4o-mini", agent_id="a1")
-    model = RetryingModel(metered, RetryPolicy(attempts=3), sleep=_no_sleep)
     with pytest.raises(ModelAPIError):
-        async with Agent(model).run_stream("Colour?") as run:
+        async with _retrying_agent(metered, form).run_stream("Colour?") as run:
             await run.get_output()
     assert len(env.fake.seen) == 1
     [row] = await env.calls()
@@ -544,15 +561,16 @@ async def test_stream_is_not_retried_after_its_first_event(
     assert await env.reservations() == 0
 
 
-async def test_budget_refusal_is_unchanged(providers_env: StartEnv) -> None:
+@pytest.mark.parametrize("form", RETRY_FORMS)
+async def test_budget_refusal_is_unchanged(providers_env: StartEnv, form: str) -> None:
     env = await providers_env(agent_daily_budget_usd=0.001)
     env.fake.reply(route("openai", "/responses"), Reply("chat-openai"))
     metered = env.component.chat_model("openai", "gpt-4o-mini", agent_id="a1")
-    model = RetryingModel(metered, RetryPolicy(attempts=3), sleep=_no_sleep)
+    agent = _retrying_agent(metered, form)
     with pytest.raises(BudgetExceededError):
-        await Agent(model).run("Colour?")
+        await agent.run("Colour?")
     with pytest.raises(BudgetExceededError):
-        async with Agent(model).run_stream("Colour?") as run:
+        async with agent.run_stream("Colour?") as run:
             await run.get_output()
     assert env.fake.seen == []
     assert await env.calls() == []

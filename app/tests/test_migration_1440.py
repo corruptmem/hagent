@@ -20,6 +20,7 @@ from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
 from hagent_app.tools.base import ShadowEntry
 from hagent_app.tools.shadow import ShadowQuery, insert, list_writes
+from helpers.agents import old_agent
 
 DEFINITION = {
     "name": "Coder",
@@ -42,7 +43,7 @@ def _db_at_1430(path: Path) -> sqlite3.Connection:
 
 def test_an_old_agent_is_live_and_the_table_works(tmp_path: Path) -> None:
     conn = _db_at_1430(tmp_path / "db.sqlite")
-    agent = store.create_agent(conn, store.parse_definition(json.dumps(DEFINITION)))
+    agent = old_agent(conn, store.parse_definition(json.dumps(DEFINITION)))
     # The stored text is from before the field: remove it.
     [text] = conn.execute(
         "SELECT definition FROM agent_versions WHERE agent_id = ?", (agent.id,)

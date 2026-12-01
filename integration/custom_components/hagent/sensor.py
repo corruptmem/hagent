@@ -19,6 +19,7 @@ from .entity import (
     HagentAgentEntity,
     HagentConfigEntry,
     HagentOutputEntity,
+    ha_enum,
     setup_agent_platform,
     setup_output_platform,
     short,
@@ -122,16 +123,6 @@ class AgentCostSensor(HagentAgentEntity, SensorEntity):
         return None if value is None else float(value)
 
 
-def _enum[T](kind: type[T], value: Any) -> T | None:
-    """``kind(value)``, or ``None`` for a value that this HA Core lacks."""
-    if value is None:
-        return None
-    try:
-        return kind(value)  # type: ignore[call-arg]
-    except ValueError:
-        return None
-
-
 class HagentOutputSensor(HagentOutputEntity, SensorEntity):
     """A managed output sensor: numeric, text or enum.
 
@@ -154,12 +145,12 @@ class HagentOutputSensor(HagentOutputEntity, SensorEntity):
     @property
     def device_class(self) -> SensorDeviceClass | None:
         """The device class of the output."""
-        return _enum(SensorDeviceClass, (self.output or {}).get("device_class"))
+        return ha_enum(SensorDeviceClass, (self.output or {}).get("device_class"))
 
     @property
     def state_class(self) -> SensorStateClass | None:
         """The state class of the output."""
-        return _enum(SensorStateClass, (self.output or {}).get("state_class"))
+        return ha_enum(SensorStateClass, (self.output or {}).get("state_class"))
 
     @property
     def native_unit_of_measurement(self) -> str | None:

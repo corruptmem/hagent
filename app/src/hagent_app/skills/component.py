@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
-from hagent_app.http.errors import ApiError, read_json
+from hagent_app.http.errors import ApiError, json_response, read_json
 from hagent_app.http.events import ChangeEvents
 from hagent_app.skills.fetch import GitFetcher, HttpFetcher
 from hagent_app.skills.service import Lineage, SkillLibrary, VisibleSkill
@@ -92,14 +92,14 @@ class SkillsComponent:
     async def _list(self, request: web.Request) -> web.Response:
         owner = request.query.get("owner") or None
         skills = await self.library().list_skills(owner)
-        return web.json_response({"skills": [s.to_data() for s in skills]})
+        return json_response({"skills": [s.to_data() for s in skills]})
 
     async def _create(self, request: web.Request) -> web.Response:
         body = _object(await read_json(request))
         skill = await self.library().create(
             _text(body, "text"), _files(body), note=_opt_str(body, "note") or ""
         )
-        return web.json_response(await self._detail(skill), status=201)
+        return json_response(await self._detail(skill), status=201)
 
     async def _import(self, request: web.Request) -> web.Response:
         body = _object(await read_json(request))
@@ -111,7 +111,7 @@ class SkillsComponent:
         if body.get("dry_run") is True:
             imported, source = await library.fetch(kind, url, ref, path)
             doc = imported.doc
-            return web.json_response(
+            return json_response(
                 {
                     "dry_run": True,
                     "name": doc.name,
@@ -124,11 +124,11 @@ class SkillsComponent:
                 }
             )
         result = await library.import_skill(kind, url, ref, path)
-        return web.json_response(result.to_data(), status=201)
+        return json_response(result.to_data(), status=201)
 
     async def _get(self, request: web.Request) -> web.Response:
         skill = await self.library().get(request.match_info["skill_id"])
-        return web.json_response(await self._detail(skill))
+        return json_response(await self._detail(skill))
 
     async def _edit(self, request: web.Request) -> web.Response:
         body = _object(await read_json(request))
@@ -144,18 +144,18 @@ class SkillsComponent:
         )
         data = await self._detail(skill)
         data["changed"] = changed
-        return web.json_response(data)
+        return json_response(data)
 
     async def _delete(self, request: web.Request) -> web.Response:
         skill_id = request.match_info["skill_id"]
         await self.library().delete(skill_id)
-        return web.json_response({"deleted": skill_id})
+        return json_response({"deleted": skill_id})
 
     async def _version(self, request: web.Request) -> web.Response:
         version = await self.library().version(
             request.match_info["skill_id"], int(request.match_info["version"])
         )
-        return web.json_response(version.to_data())
+        return json_response(version.to_data())
 
     async def _update(self, request: web.Request) -> web.Response:
         raw = await request.read()
@@ -163,11 +163,11 @@ class SkillsComponent:
         result = await self.library().update(
             request.match_info["skill_id"], _opt_str(body, "ref")
         )
-        return web.json_response(result.to_data())
+        return json_response(result.to_data())
 
     async def _promote(self, request: web.Request) -> web.Response:
         skill = await self.library().promote(request.match_info["skill_id"])
-        return web.json_response(await self._detail(skill))
+        return json_response(await self._detail(skill))
 
     async def _detail(self, skill: Skill) -> dict[str, Any]:
         library = self.library()

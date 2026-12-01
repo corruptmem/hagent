@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Literal
 
+from hagent_app import json_text
 from hagent_app.turns.history import conversation_key
 from hagent_app.turns.models import (
     REVIEW_KEY,
@@ -57,8 +58,16 @@ SOURCES = frozenset(
         "parent",
         "peer",
         "fork",
+        "input",
     }
 )
+# A change of a declared input of a code agent in HA (TASK-83). Only the
+# link command ``input`` makes it.
+INPUT_SOURCE = "input"
+# The key of the input block in the caller data and the turn data of an
+# input invocation: the input ID, the platform, the value, the user ID, the
+# HA context ID and the time.
+INPUT_KEY = "input"
 PEER_SOURCE = "peer"
 # The chat of the management UI (task-23).
 CHAT_SOURCE = "chat"
@@ -158,6 +167,14 @@ class InvocationRequest:
         if self.source in CONVERSATION_SOURCES and not self.conversation_id:
             msg = f"a {self.source} invocation needs a conversation ID"
             raise ValueError(msg)
+        # JSON has no NaN or Infinity (task-67). The caller data and the
+        # result schema come from callers, so a request with such a number
+        # fails. ``to_json`` writes any other one as null.
+        if json_text.has_non_finite(self.data) or json_text.has_non_finite(
+            self.result_schema
+        ):
+            msg = "the request holds a number that is not finite (NaN or Infinity)"
+            raise ValueError(msg)
 
     @property
     def source_key(self) -> str:
@@ -200,8 +217,8 @@ class InvocationRequest:
 
         A peer message also gets ``peer``: the sender block of the caller
         data (``agent_id``, ``agent_name``, ``depth``, ``invocation_id``).
-        Every other source drops a ``peer`` key of ``data``. ``fork`` and
-        ``review`` work the same way (``app_review``).
+        Every other source drops a ``peer`` key of ``data``. ``fork``,
+        ``input`` and ``review`` work the same way (``app_review``).
         """
         data = dict(self.data)
         if self.text is not None:
@@ -221,13 +238,18 @@ class InvocationRequest:
         # ``data.review is not defined`` holds.
         if not self.app_review:
             data.pop(REVIEW_KEY, None)
+        # The app owns ``data.input`` too (TASK-83): only the link command
+        # ``input`` sets it, from the change that the app checked.
+        data.pop(INPUT_KEY, None)
+        if self.source == INPUT_SOURCE:
+            data[INPUT_KEY] = dict(self.caller.get(INPUT_KEY) or {})
         if self.attachments:
             data["attachments"] = [a.summary for a in self.attachments]
         return data
 
     def to_json(self) -> str:
         """The JSON text that the queue row keeps."""
-        return json.dumps(
+        return json_text.dumps(
             {
                 "agent_id": self.agent_id,
                 "source": self.source,

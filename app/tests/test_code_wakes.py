@@ -31,10 +31,13 @@ from hagent_app.code.contract import (
 )
 from hagent_app.code.records import CodeRecord
 from hagent_app.code.waker import (
+    MAX_GOAL_FOLLOW_UPS,
     MAX_REQUEUES,
     TurnOutcome,
     WakeParts,
     Waker,
+    _follow_goal,
+    _resume,
     failure_of,
 )
 from hagent_app.code.wakes import Failure, PastTurn, Wake, admit
@@ -62,12 +65,14 @@ class Clock:
 
 @dataclass
 class Starter:
-    """A fake turn starter. It records each turn and returns ``outcome``.
+    """A fake turn starter. It records each turn and returns the first of
+    ``planned``, or ``outcome`` when ``planned`` is empty.
     With ``reload`` set, each turn makes one reload point, as a turn that
     calls ``code.reload`` does, and the new worker takes over at once
     (``adopt``)."""
 
     outcome: TurnOutcome = field(default_factory=TurnOutcome)
+    planned: list[TurnOutcome] = field(default_factory=list)
     turns: list[tuple[str, Wake, int]] = field(default_factory=list)
     gate: asyncio.Event | None = None
     reload: Waker | None = None
@@ -83,7 +88,7 @@ class Starter:
                 await self.reload.adopted(agent.id, now.isoformat())
         if self.gate is not None:
             await self.gate.wait()
-        return self.outcome
+        return self.planned.pop(0) if self.planned else self.outcome
 
 
 @dataclass
@@ -609,7 +614,7 @@ async def test_a_restart_keeps_the_counts_and_the_blocks(tmp_path: Path) -> None
     await second.waker.load()
     try:
         assert second.waker.blocked(agent.id) == ("a",)
-        # The counts of the error turns stay: a third error turn waits.
+        # The count of the error turns stays: a second error turn waits.
         await second.fail(agent, "b")
         assert await second.turn() == []
     finally:
@@ -874,6 +879,59 @@ async def test_an_invalid_agent_toml_adds_an_error_reason(
     wake = await env.pending(agent)
     assert "agent_toml:invalid" in wake.failures
     assert wake.failures["agent_toml:invalid"].source == "agent_toml"
+
+
+class _Scheduler:
+    """The scheduler part of the core check: no subscription, no schedule."""
+
+    def tool_env(self) -> object:
+        return object()
+
+
+class _Outputs:
+    async def specs(self, agent_id: str) -> dict[str, Any]:
+        return {}
+
+
+async def test_inputs_over_the_limit_start_an_error_turn(
+    rig_env: tuple[Rig, Env],
+) -> None:
+    """TASK-83 AC3: a declaration of inputs past guardrails.max_outputs is
+    refused. The last valid version stays, and an error turn shows the
+    message."""
+    from hagent_app.code.declarations import DeclarationSync  # noqa: PLC0415
+
+    rig, env = rig_env
+    sync = DeclarationSync(
+        rig.db,
+        scheduler=_Scheduler,  # type: ignore[arg-type]
+        outputs=_Outputs,  # type: ignore[arg-type]
+        tool_names=lambda _agent: frozenset(),
+    )
+    rig.runtime.parts = type(rig.runtime.parts)(
+        **{
+            name: getattr(rig.runtime.parts, name)
+            for name in rig.runtime.parts.__dataclass_fields__
+        }
+        | {"declarations": lambda: sync}
+    )
+    agent = await rig.add_agent(guardrails={"max_outputs": 1})
+    rig.handler(agent, "def handle(inv):\n    return {}\n")
+    rig.write(
+        agent,
+        "agent.toml",
+        "[inputs.a]\nplatform = 'button'\nname = 'A'\n"
+        "[inputs.b]\nplatform = 'switch'\nname = 'B'\n",
+    )
+    assert (await rig.invoke(agent, "a")).ok
+    assert await sync.last_valid(agent.id) is None
+    [(_, wake, _)] = await env.turn()
+    entry = wake.failures["agent_toml:invalid"]
+    assert entry.source == "agent_toml"
+    # The turn shows the location and the message of the check.
+    assert entry.case is not None
+    assert "inputs" in entry.case
+    assert "at most 1 together (guardrails.max_outputs)" in entry.case
 
 
 # ------------------------------------------------------------------ API
@@ -1504,6 +1562,264 @@ async def test_a_turn_that_keeps_stopping_resumes_at_most_three_times(
     assert attempts == [1, 2, 3, 0]
 
 
+# ------------------------------------------------- goal follow-up (review B2)
+
+
+async def test_an_open_goal_starts_follow_up_turns_while_they_change_the_plan(
+    env: Env,
+) -> None:
+    """An ok turn with an open goal that changed its plan adds the
+    ``resume`` reason with the cause ``goal``, and the next turn starts at
+    once. ``attempt`` counts the goal turns in a row. A turn that does not
+    change the plan ends the chain: the goal waits for the next reason."""
+    agent = await env.agent()
+    moved = TurnOutcome(goal="open", progress=True)
+    env.starter.planned = [moved, moved, TurnOutcome(goal="open", progress=False)]
+    await env.waker.request_decision(agent.id, {"request_id": "r1"})
+    turns = await env.turn()
+    attempts = [None if w.resume is None else w.resume["attempt"] for _, w, _ in turns]
+    assert attempts == [None, 1, 2]
+    assert all(w.resume["cause"] == "goal" for _, w, _ in turns[1:] if w.resume)
+    assert (await env.pending(agent)).empty()
+
+
+async def test_a_goal_turn_that_does_not_change_the_plan_waits_for_the_next_reason(
+    env: Env,
+) -> None:
+    """Review B2: a step that waits for time or outside data leaves the plan
+    as it is. The goal then waits for a schedule, an event or a message,
+    and no turn starts at once."""
+    agent = await env.agent()
+    env.starter.outcome = TurnOutcome(goal="open", progress=False)
+    await env.waker.request_decision(agent.id, {"request_id": "r1"})
+    assert len(await env.turn()) == 1
+    assert (await env.pending(agent)).empty()
+
+
+async def test_a_goal_chain_stops_after_the_most_follow_ups(env: Env) -> None:
+    """Review B2-R1: each turn moves the plan on, but after
+    ``MAX_GOAL_FOLLOW_UPS`` follow-up turns in a row the goal waits for
+    the next other reason."""
+    agent = await env.agent()
+    env.starter.outcome = TurnOutcome(goal="open", progress=True)
+    await env.waker.request_decision(agent.id, {"request_id": "r1"})
+    turns = await env.turn()
+    attempts = [None if w.resume is None else w.resume["attempt"] for _, w, _ in turns]
+    assert attempts == [None, *range(1, MAX_GOAL_FOLLOW_UPS + 1)]
+    assert (await env.pending(agent)).empty()
+
+
+async def test_a_goal_follow_up_counts_the_goal_turns_in_a_row(env: Env) -> None:
+    agent = await env.agent()
+    wake = Wake()
+    wake.add_resume({"turn_id": 1, "cause": "goal", "at": "t", "attempt": 3})
+
+    def follow(conn: Any) -> bool:
+        return _follow_goal(conn, agent.id, 2, wake, progress=True, now="t2")
+
+    assert await env.db.run(follow)
+    resume = (await env.pending(agent)).resume
+    assert resume is not None
+    assert (resume["turn_id"], resume["cause"], resume["attempt"]) == (2, "goal", 4)
+
+
+async def test_a_resume_of_a_resume_keeps_the_earlier_stopped_turns(
+    env: Env,
+) -> None:
+    """Review S-R4: the next turn lists the cut-off calls of each stopped
+    turn in a row, so the new reason keeps the earlier turn IDs."""
+    agent = await env.agent()
+    wake = Wake()
+    wake.add_resume(
+        {"turn_id": 2, "cause": "interrupted", "at": "t", "attempt": 2, "earlier": [1]}
+    )
+
+    def stop(conn: Any) -> bool:
+        return _resume(conn, agent.id, 3, wake, cause="interrupted", now="t2")
+
+    assert await env.db.run(stop)
+    resume = (await env.pending(agent)).resume
+    assert resume is not None
+    assert (resume["turn_id"], resume["attempt"], resume["earlier"]) == (3, 3, [1, 2])
+
+
+async def test_an_app_stop_after_a_goal_follow_up_counts_from_one(env: Env) -> None:
+    """The attempts of the goal and of the app stops are separate."""
+    agent = await env.agent()
+    wake = Wake()
+    wake.add_resume({"turn_id": 1, "cause": "goal", "at": "t", "attempt": 3})
+
+    def stop(conn: Any) -> bool:
+        return _resume(conn, agent.id, 2, wake, cause="interrupted", now="t2")
+
+    assert await env.db.run(stop)
+    resume = (await env.pending(agent)).resume
+    assert resume is not None
+    assert (resume["cause"], resume["attempt"]) == ("interrupted", 1)
+
+
+# ------------------------------------------------- stop of a turn (review B3)
+
+
+async def test_a_stopped_turn_puts_its_reasons_back_and_does_not_resume(
+    env: Env,
+) -> None:
+    agent = await env.agent()
+    env.starter.gate = asyncio.Event()
+    await env.waker.request_decision(agent.id, {"request_id": "r1"})
+    await env.waker.tick()
+    await asyncio.sleep(0)
+    assert env.waker.running(agent.id)
+    assert await env.waker.stop_turn(agent.id, "disabled")
+    assert not env.waker.running(agent.id)
+    [turn] = await env.db.run(lambda c: wake_store.list_turns(c, agent.id))
+    assert (turn["status"], turn["error"]) == ("interrupted", "stopped: disabled")
+    pending = await env.pending(agent)
+    assert pending.kinds() == ["request_decision"]
+    assert pending.resume is None
+    # A second stop finds no turn.
+    assert not await env.waker.stop_turn(agent.id, "disabled")
+
+
+async def test_a_turn_does_not_start_when_the_agent_goes_off_during_the_start(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review S-R1: the start reads the agent (on), then waits for the
+    budget. The agent goes off, and the stop finds no turn. The start reads
+    the agent again in its transaction, so no turn starts."""
+    agent = await env.agent()
+    await env.waker.request_decision(agent.id, {"request_id": "r1"})
+    gate, waiting = asyncio.Event(), asyncio.Event()
+
+    async def budget_ok(_agent_id: str) -> bool:
+        waiting.set()
+        await gate.wait()
+        return True
+
+    monkeypatch.setattr(env.waker, "_budget_ok", budget_ok)
+    start = asyncio.ensure_future(env.waker.maybe_start(agent.id))
+    await asyncio.wait_for(waiting.wait(), timeout=30)
+    await env.db.run(lambda c: store.set_enabled(c, agent.id, False))
+    assert not await env.waker.stop_turn(agent.id, "disabled")
+    gate.set()
+    assert not await start
+    assert env.starter.turns == []
+    assert (await env.pending(agent)).kinds() == ["request_decision"]
+
+
+async def test_code_agents_off_stops_a_turn_that_starts_at_that_time(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review S3-1: the start holds the lock and reads ``code_agents`` (on),
+    then waits for its transaction. The operator turns ``code_agents`` off.
+    ``stop_turns`` waits for the lock of the agent, finds the new turn and
+    stops it."""
+    agent = await env.agent()
+    await env.waker.request_decision(agent.id, {"request_id": "r1"})
+    env.starter.gate = asyncio.Event()
+    gate, waiting = asyncio.Event(), asyncio.Event()
+    run = env.db.run
+
+    async def slow_run(fn: Any, *args: Any, **kwargs: Any) -> Any:
+        if getattr(fn, "__name__", "") == "take":
+            waiting.set()
+            await gate.wait()
+        return await run(fn, *args, **kwargs)
+
+    monkeypatch.setattr(env.db, "run", slow_run)
+    start = asyncio.ensure_future(env.waker.maybe_start(agent.id))
+    await asyncio.wait_for(waiting.wait(), timeout=30)
+    env.flag[0] = False
+    stop = asyncio.ensure_future(env.waker.stop_turns("code_agents_off"))
+    await asyncio.sleep(0)
+    gate.set()
+    assert await start
+    assert await stop == 1
+    assert not env.waker.running(agent.id)
+    [turn] = await env.db.run(lambda c: wake_store.list_turns(c, agent.id))
+    assert (turn["status"], turn["error"]) == (
+        "interrupted",
+        "stopped: code_agents_off",
+    )
+
+
+async def test_a_stop_after_the_starter_returned_lets_the_turn_end(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review S-R2: a stop that comes while the app stores the end of the
+    turn does not cancel it. The turn ends as it is, its chat ticket ends,
+    and the stop mark does not stay for a later turn."""
+    agent = await env.agent()
+    end = env.waker._end
+    gate, ending = asyncio.Event(), asyncio.Event()
+
+    async def slow_end(*args: Any) -> None:
+        ending.set()
+        await gate.wait()
+        await end(*args)
+
+    monkeypatch.setattr(env.waker, "_end", slow_end)
+    await env.waker.request_decision(agent.id, {"request_id": "r1"})
+    await env.waker.tick()
+    await asyncio.wait_for(ending.wait(), timeout=30)
+    stop = asyncio.ensure_future(env.waker.stop_turn(agent.id, "disabled"))
+    await asyncio.sleep(0)
+    gate.set()
+    assert await stop
+    [turn] = await env.db.run(lambda c: wake_store.list_turns(c, agent.id))
+    assert turn["status"] == "ok"
+    assert turn["error"] is None
+    assert env.waker._state(agent.id).stop is None
+
+
+async def test_a_stop_keeps_the_dropped_messages_of_other_agents(env: Env) -> None:
+    """Review S-R3: the stop of one agent removes only the dropped chat
+    messages of its own turn."""
+    agent = await env.agent()
+    env.waker._dropped.add("inv-of-another-agent")
+    env.starter.gate = asyncio.Event()
+    await env.waker.request_decision(agent.id, {"request_id": "r1"})
+    await env.waker.tick()
+    await asyncio.sleep(0)
+    assert await env.waker.stop_turn(agent.id, "disabled")
+    assert "inv-of-another-agent" in env.waker._dropped
+
+
+async def test_stop_turns_stops_the_turn_of_each_agent(env: Env) -> None:
+    first, second = await env.agent(), await env.agent(name="Coder 2")
+    env.starter.gate = asyncio.Event()
+    for agent in (first, second):
+        await env.waker.request_decision(agent.id, {"request_id": "r1"})
+    await env.waker.tick()
+    await asyncio.sleep(0)
+    assert await env.waker.stop_turns("code_agents_off") == 2
+    for agent in (first, second):
+        assert not env.waker.running(agent.id)
+        assert (await env.pending(agent)).resume is None
+
+
+async def test_an_app_stop_puts_back_a_reason_that_joined_in_the_database(
+    env: Env,
+) -> None:
+    """Review S2: a cancel can stop ``deliver`` after its database write and
+    before its merge in memory. The cancel path reads the stored wake of
+    the turn, so the joined chat message goes back to the pending wake."""
+    agent = await env.agent()
+    env.starter.gate = asyncio.Event()
+    await env.waker.request_decision(agent.id, {"request_id": "r1"})
+    await env.waker.tick()
+    await asyncio.sleep(0)
+    [(_, wake, turn_id)] = env.starter.turns
+    joined = Wake.from_data(wake.to_data())
+    joined.add_chat({"text": "how warm is it?", "invocation_id": "inv-9"})
+    await env.db.run(lambda c: wake_store.extend_turn(c, turn_id, joined))
+    assert wake.chat == []
+    await env.waker.close()
+    pending = await env.pending(agent)
+    assert [m["text"] for m in pending.chat] == ["how warm is it?"]
+    assert pending.resume is not None
+
+
 # ------------------------------------------------ a new conversation (TASK-88)
 
 
@@ -1545,3 +1861,26 @@ async def test_the_new_conversation_route(env: Env) -> None:
     assert (await env.pending(agent)).resume is None
     assert await env.db.run(lambda c: conversation_start(c, agent.id)) == turn_id
     assert any(e.action == "new_conversation" for e in env.events)
+
+
+async def test_a_new_conversation_ends_a_goal_follow_up_chain(env: Env) -> None:
+    """A pending goal follow-up goes with the new conversation, so the next
+    goal follow-up counts from one again (``attempt`` lives in the reason)."""
+    agent = await env.agent()
+    await env.waker._merge(
+        agent.id,
+        lambda w: w.add_resume(
+            {"turn_id": 4, "cause": "goal", "at": "t", "attempt": MAX_GOAL_FOLLOW_UPS}
+        ),
+    )
+    assert await env.waker.new_conversation(agent.id) is not None
+    pending = await env.pending(agent)
+    assert pending.resume is None
+
+    def follow(conn: Any) -> bool:
+        return _follow_goal(conn, agent.id, 5, pending, progress=True, now="t2")
+
+    assert await env.db.run(follow)
+    resume = (await env.pending(agent)).resume
+    assert resume is not None
+    assert (resume["cause"], resume["attempt"]) == ("goal", 1)

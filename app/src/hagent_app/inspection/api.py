@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from aiohttp import web
 
 from hagent_app import json_text
-from hagent_app.http.errors import ApiError
+from hagent_app.http.errors import ApiError, json_response
 from hagent_app.inspection import queries
 from hagent_app.providers.meter import local_now
 from hagent_app.scheduler.redact import redact_text
@@ -224,7 +224,7 @@ class InspectApi:
         """A JSON response with each secret value replaced."""
         text = json_text.dumps(data, ensure_ascii=False)
         text = redact_secrets_text(text, self._component.secrets())
-        return web.json_response(text=text)
+        return json_response(text=text)
 
     async def invocations(self, request: web.Request) -> web.Response:
         """The invocation list, with filters and the history search."""

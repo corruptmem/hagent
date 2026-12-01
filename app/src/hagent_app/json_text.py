@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Mapping
 from typing import Any
 
 
@@ -22,6 +23,18 @@ def dumps(value: Any, **kwargs: Any) -> str:
         return json.dumps(value, allow_nan=False, **kwargs)
     except ValueError:
         return json.dumps(finite(value), allow_nan=False, **kwargs)
+
+
+def has_non_finite(value: Any) -> bool:
+    """True when ``value`` holds a float that is ``NaN``, ``Infinity`` or
+    ``-Infinity``, at any depth of its maps, lists and tuples."""
+    if isinstance(value, float):
+        return not math.isfinite(value)
+    if isinstance(value, Mapping):
+        return any(has_non_finite(item) for item in value.values())
+    if isinstance(value, list | tuple):
+        return any(has_non_finite(item) for item in value)
+    return False
 
 
 def finite(value: Any) -> Any:

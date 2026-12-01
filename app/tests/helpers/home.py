@@ -115,7 +115,11 @@ SERVICES: dict[str, dict[str, dict[str, Any]]] = {
         "join": _svc("media_player", ["group_members"]),
         "play_media": _svc("media_player", ["media_content_id", "media_content_type"]),
     },
-    "input_number": {"set_value": _svc("input_number", ["value"])},
+    "input_number": {
+        "set_value": _svc("input_number", ["value"]),
+        "increment": _svc("input_number"),
+        "decrement": _svc("input_number"),
+    },
     # A service that only returns data (HA: "response": {"optional": false}).
     "weather": {
         "get_forecasts": {

@@ -55,6 +55,7 @@ import signal
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 from hagent_app.envs.files import LOCK_NAME, PYPROJECT_NAME, EnvFiles, normalize
@@ -432,6 +433,78 @@ class EnvBuilder:
             "--color",
             "never",
         ]
+
+    def lock_argv(
+        self, uv: str, project: Path, exclude_newer: datetime | None = None
+    ) -> list[str]:
+        """The uv command of a lock (TASK-66.9.2). It has the flags of a
+        build: ``--no-build`` (a resolution never builds an sdist to read
+        its metadata), ``--no-config``, ``--no-python-downloads``, the
+        sandbox interpreter and the shared cache. A cached wheel of a built
+        sdist can then never enter the cache (TASK-66.3 review N5).
+
+        ``exclude_newer`` makes uv use only versions that the index
+        published before that time: the minimum age of a package."""
+        age = (
+            [
+                "--exclude-newer",
+                exclude_newer.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            ]
+            if exclude_newer is not None
+            else []
+        )
+        return [
+            uv,
+            "lock",
+            *age,
+            "--no-build",
+            "--no-config",
+            "--no-python-downloads",
+            "--python",
+            str(self.python),
+            "--cache-dir",
+            str(self.cache),
+            "--project",
+            str(project),
+            "--no-progress",
+            "--color",
+            "never",
+        ]
+
+    async def lock(
+        self, agent_id: str, files: EnvFiles, exclude_newer: datetime | None = None
+    ) -> bytes:
+        """Run ``uv lock`` on a scratch copy of ``files`` and return the new
+        ``uv.lock``. The old lock of ``files`` keeps each pin that the
+        change does not touch. Raise ``BuildError`` (stage ``lock``)."""
+        uv = self._uv or shutil.which("uv")
+        if uv is None:
+            raise BuildError("uv", "the program uv is missing")
+        token = uuid.uuid4().hex[:8]
+        folder = self.folder(agent_id)
+        project = folder / f"{PROJECT_PREFIX}lock-{token}"
+        try:
+            await asyncio.to_thread(self._prepare, folder, project, files)
+            code, text = await self._run(
+                self.lock_argv(uv, project, exclude_newer),
+                # uv lock makes no environment; the scratch path keeps the
+                # variable away from each real build.
+                self.uv_env(project / ".venv"),
+                project,
+                label="uv lock",
+                stage="lock",
+                start_stage="uv",
+            )
+            if code != 0:
+                msg = f"uv lock failed (exit code {code}): {text}"
+                raise BuildError("lock", msg)
+            try:
+                return await asyncio.to_thread((project / LOCK_NAME).read_bytes)
+            except OSError as err:
+                msg = f"uv lock wrote no lock file: {err}"
+                raise BuildError("lock", msg) from err
+        finally:
+            await asyncio.shield(asyncio.to_thread(_remove, project))
 
     def uv_env(self, build: Path) -> dict[str, str]:
         """The full environment of uv. Nothing else of the app passes."""

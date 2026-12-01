@@ -1,11 +1,11 @@
 ---
 id: TASK-80.1
 title: Operator goal for a code agent with a plan verifier
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-11-30 23:59'
-updated_date: '2026-12-01 00:12'
+updated_date: '2026-12-01 11:26'
 labels:
   - code-first
 dependencies: []
@@ -22,11 +22,11 @@ An operator sets an optional goal for a code agent (turns.goal). The harness Goa
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 An operator can set turns.goal; empty keeps the behaviour of today
-- [ ] #2 With a goal and the planning capability on, the Goal verifier rejects a final answer while the plan has no steps or open steps; the rejection lists the open steps; the output retries bound it
-- [ ] #3 The plan persists in .hagent/plan.json and the next turn sees it
-- [ ] #4 With a goal, the preamble and the goal text say: handle the wake reasons, then keep working on the goal; the final text is a progress report. Without a goal, the text is as today. A test checks the instruction text for both cases
-- [ ] #5 docs/design-code-first.md, docs/api.md, the frontend form, help and fixture describe turns.goal
+- [x] #1 An operator can set turns.goal; empty keeps the behaviour of today
+- [x] #2 With a goal and the planning capability on, the Goal verifier rejects a final answer while the plan has no steps or open steps; the rejection lists the open steps; the output retries bound it
+- [x] #3 The plan persists in .hagent/plan.json and the next turn sees it
+- [x] #4 With a goal, the preamble and the goal text say: handle the wake reasons, then keep working on the goal; the final text is a progress report. Without a goal, the text is as today. A test checks the instruction text for both cases
+- [x] #5 docs/design-code-first.md, docs/api.md, the frontend form, help and fixture describe turns.goal
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -49,3 +49,9 @@ Choices:
 - Framing: preamble(goal=True) swaps the chat rule; GOAL_FRAME states handle wake reasons, then keep working; final text = progress report. Harness Coder autonomy guidance not reused: private module, written for a general software agent.
 - TrajectoryJudge gets a goal-aware review focus (goal + plan); it stays advisory.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Merged into impl2 after three reviews (review80/findings*.md). Goal turns with a plan verifier (self-reported plan, documented); no per-turn limits; wake reasons join running turns; stopped turns resume from the last safe step with unresolved and ran HA writes listed; turning an agent or code_agents off cancels its turn. Follow-up: operator stop-turn action.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -33,6 +33,8 @@ from hagent_app.code.declarations import (
 )
 from hagent_app.code.library import render
 from hagent_app.code.runtree import RunTree
+from hagent_app.http.events import ChangeEvent, ChangeEvents
+from hagent_app.inputs import InputsComponent
 from hagent_app.outputs import OutputsComponent
 from hagent_app.scheduler import store as sched_store
 from hagent_app.storage import Database
@@ -101,6 +103,7 @@ class Sync:
     outputs: OutputsComponent
     sync: DeclarationSync
     base: Path
+    inputs: InputsComponent
     count: int = 0
 
     @property
@@ -163,7 +166,9 @@ class Sync:
         return [e for e in found if kind is None or e["kind"] == kind]
 
 
-def _sync(env: Env, outputs: OutputsComponent) -> DeclarationSync:
+def _sync(
+    env: Env, outputs: OutputsComponent, inputs: InputsComponent | None = None
+) -> DeclarationSync:
     def tool_names(agent: Agent) -> frozenset[str]:
         return frozenset(
             t.name for t in env.tools.executor().tools_for(agent.definition)
@@ -174,6 +179,7 @@ def _sync(env: Env, outputs: OutputsComponent) -> DeclarationSync:
         scheduler=lambda: env.scheduler,
         outputs=lambda: outputs,
         tool_names=tool_names,
+        inputs=lambda: inputs,
     )
 
 
@@ -191,7 +197,9 @@ async def s(home: FakeHA, tmp_path: Path) -> AsyncIterator[Sync]:
         outputs = OutputsComponent()
         outputs.bind(env.ctx.db)
         env.scheduler.state_store.outputs = outputs
-        yield Sync(env, outputs, _sync(env, outputs), tmp_path / "runs")
+        inputs = InputsComponent(ChangeEvents())
+        inputs.bind(env.ctx.db)
+        yield Sync(env, outputs, _sync(env, outputs, inputs), tmp_path / "runs", inputs)
 
 
 # ------------------------------------------------------------ AC 2: the sync
@@ -410,6 +418,19 @@ async def _refused(s: Sync, agent: Agent, text: str) -> list[tuple[str, str]]:
         ({"guardrails__output_platforms": ["sensor"]},
          "[outputs.flow]\nplatform='binary_sensor'\nname='A'",
          "outputs.flow", "guardrails.output_platforms"),
+        # TASK-83: the inputs count against max_outputs with the outputs,
+        # and pass the outputs allowlist.
+        ({"guardrails__max_outputs": 2},
+         "[outputs.a]\nplatform='sensor'\nname='A'\n"
+         "[inputs.b]\nplatform='button'\nname='B'\n"
+         "[inputs.c]\nplatform='switch'\nname='C'",
+         "inputs", "at most 2 together (guardrails.max_outputs)"),
+        ({"guardrails__output_keys": ["flow_*"]},
+         "[inputs.other]\nplatform='button'\nname='A'",
+         "inputs.other", "guardrails.output_keys"),
+        ({"guardrails__output_platforms": ["sensor", "select"]},
+         "[inputs.flow]\nplatform='button'\nname='A'",
+         "inputs.flow", "guardrails.output_platforms"),
         ({}, "[wake]\ncron='*/2 * * * *'", "wake.cron", "minimum is 300 seconds"),
         ({}, "[tools]\nllm_hidden=['ha.nothing']", "tools.llm_hidden",
          "not a tool of the core: ha.nothing"),
@@ -497,7 +518,11 @@ class Both:
 async def b(s: Sync, tmp_path: Path) -> AsyncIterator[Both]:
     (tmp_path / "rig").mkdir()
     rig = await make_rig(
-        tmp_path / "rig", db=s.db, client=True, declarations=lambda: s.sync
+        tmp_path / "rig",
+        db=s.db,
+        client=True,
+        declarations=lambda: s.sync,
+        inputs=s.inputs.values,
     )
     try:
         yield Both(s, rig)
@@ -858,3 +883,210 @@ def test_the_stored_form_holds_only_checked_values() -> None:
     )
     assert decl.invocation == "typed"
     assert decl.to_data()["wake"] is None
+
+
+# ------------------------------------------------------ TASK-83: inputs
+
+INPUTS = """
+[inputs.too_cold]
+platform = "button"
+name = "Too cold"
+
+[inputs.mode]
+platform = "select"
+name = "Mode"
+options = ["eco", "comfort"]
+initial = "eco"
+
+[inputs.target]
+platform = "number"
+name = "Target"
+min = 15
+max = 25
+step = 0.5
+
+[inputs.boost]
+platform = "switch"
+name = "Boost"
+"""
+
+
+async def test_declared_inputs_apply_and_their_values_follow_the_file(
+    s: Sync,
+) -> None:
+    """AC1: a declaration adds an input, a removed declaration removes it,
+    and a value that a changed spec refuses goes."""
+    seen: list[ChangeEvent] = []
+    assert s.inputs._events is not None
+    s.inputs._events.subscribe(seen.append)
+    agent = await s.agent()
+    lines = await s.apply(agent, INPUTS)
+    assert lines == [
+        "- input added: too_cold (button 'Too cold')",
+        "- input added: mode (select 'Mode')",
+        "- input added: target (number 'Target')",
+        "- input added: boost (switch 'Boost')",
+    ]
+    assert [(e.topic, e.id) for e in seen] == [("inputs", agent.id)]
+    assert [i["key"] for i in await s.inputs.link_inputs(agent.id)] == [
+        "boost",
+        "mode",
+        "target",
+        "too_cold",
+    ]
+    assert await s.inputs.values(agent.id) == {
+        "boost": None,
+        "mode": "eco",
+        "target": None,
+    }
+    await s.inputs.set_value(agent.id, "mode", "comfort", user_id=None, context_id=None)
+    await s.inputs.set_value(agent.id, "boost", True, user_id=None, context_id=None)
+    await s.inputs.set_value(agent.id, "too_cold", None, user_id=None, context_id=None)
+    # A reload with no change writes nothing and publishes nothing.
+    seen.clear()
+    assert await s.apply(agent, INPUTS) == []
+    assert [e for e in seen if e.topic == "inputs"] == []
+
+    changed = INPUTS.replace(
+        'options = ["eco", "comfort"]', 'options = ["eco", "away"]'
+    )
+    changed = changed[: changed.index("[inputs.boost]")]
+    lines = await s.apply(agent, changed)
+    assert lines == ["- input removed: boost", "- input changed: mode (select 'Mode')"]
+    assert await s.inputs.values(agent.id) == {"mode": "eco", "target": None}
+    rows = await s.db.run(
+        lambda c: c.execute(
+            "SELECT key FROM code_input_values WHERE agent_id = ? ORDER BY key",
+            (agent.id,),
+        ).fetchall()
+    )
+    assert [r[0] for r in rows] == ["too_cold"]
+    assert [e.topic for e in seen] == ["inputs"]
+
+
+async def test_inputs_and_outputs_share_the_outputs_limit(s: Sync) -> None:
+    agent = await s.agent(guardrails__max_outputs=2)
+    await s.apply(
+        agent,
+        "[outputs.a]\nplatform='sensor'\nname='A'\n"
+        "[inputs.b]\nplatform='button'\nname='B'",
+    )
+    found = await _refused_inputs(
+        s,
+        agent,
+        "[outputs.a]\nplatform='sensor'\nname='A'\n"
+        "[inputs.b]\nplatform='button'\nname='B'\n"
+        "[inputs.c]\nplatform='button'\nname='C'",
+    )
+    assert [loc for loc, _ in found] == ["inputs"]
+    # The last valid version stays: one output and one input.
+    last = await s.sync.last_valid(agent.id)
+    assert last is not None
+    assert set(last.inputs) == {"b"}
+
+
+async def test_the_platform_of_an_input_cannot_change(s: Sync) -> None:
+    """Review N2: a new platform gives a new entity ID. As for an output,
+    the agent must use a new key."""
+    agent = await s.agent()
+    await s.apply(agent, "[inputs.b]\nplatform='button'\nname='B'")
+    found = await _refused_inputs(s, agent, "[inputs.b]\nplatform='switch'\nname='B'")
+    assert found == [
+        (
+            "inputs.b.platform",
+            "fixed_field: the platform of an input cannot change; use a new key",
+        )
+    ]
+    last = await s.sync.last_valid(agent.id)
+    assert last is not None
+    assert last.inputs["b"]["platform"] == "button"
+
+
+@pytest.mark.parametrize("bad", ["a\x00b", "line\nbreak", "x\u202ey"])
+async def test_the_initial_text_of_an_input_is_safe_text(s: Sync, bad: str) -> None:
+    """Review S2: the agent sets ``initial``, and HA shows it as the state.
+    A control or format character fails like in a name or an option."""
+    agent = await s.agent()
+    text = f"[inputs.note]\nplatform='text'\nname='Note'\ninitial={json.dumps(bad)}"
+    plan, _ = await s.prepare(agent, text)
+    assert plan.declarations is None
+    assert plan.invalid is not None
+    assert any(
+        m.loc.startswith("inputs") and "control or format character" in m.msg
+        for m in plan.invalid.messages
+    ), plan.invalid.messages
+
+
+async def _refused_inputs(s: Sync, agent: Agent, text: str) -> list[tuple[str, str]]:
+    plan, _ = await s.prepare(agent, text)
+    assert plan.declarations is None
+    assert plan.invalid is not None
+    assert len(await s.events(agent, INVALID)) == 1
+    return [(m.loc, m.msg) for m in plan.invalid.messages]
+
+
+def test_the_link_size_of_the_inputs_has_a_bound() -> None:
+    """The file size limit keeps the inputs small, but the check does not
+    rely on it."""
+    from hagent_app.agents.definition import Guardrails  # noqa: PLC0415
+    from hagent_app.code.declarations import _check_inputs  # noqa: PLC0415
+
+    options = [f"option {n:03d} " + "x" * 80 for n in range(40)]
+    inputs = {
+        f"k{n}": {"key": f"k{n}", "name": "A", "platform": "select", "options": options}
+        for n in range(400)
+    }
+    decl = Declarations(
+        sha256="0",
+        entry="agent:handle",
+        invocation="dict",
+        wake_cron=None,
+        subscriptions={},
+        schedules={},
+        outputs={},
+        llm_hidden=(),
+        index_exclude=(),
+        inputs=inputs,
+    )
+    found = _check_inputs(decl, Guardrails(max_outputs=500))
+    assert [m.loc for m in found] == ["inputs"]
+    assert "inputs_too_large" in found[0].msg
+
+
+async def test_an_input_invocation_reaches_the_code_with_the_input_values(
+    b: Both,
+) -> None:
+    """The code gets the kind ``input``, the input block, and the current
+    value of each input in ``inputs`` (also in other invocations)."""
+    agent = await _code_agent(b)
+    b.rig.handler(
+        agent,
+        "from hagent import parse_invocation\n"
+        "def handle(raw):\n"
+        "    inv = parse_invocation(raw)\n"
+        "    ref = getattr(inv, 'input', None)\n"
+        "    return {'log': [inv.kind, None if ref is None else ref.model_dump(),"
+        " inv.inputs]}\n",
+    )
+    b.rig.write(agent, "agent.toml", INPUTS)
+    assert await b.rig.runtime.reload(agent.id, "test", start_if_idle=True) == (
+        "reloaded"
+    )
+    change = await b.s.inputs.set_value(
+        agent.id, "mode", "comfort", user_id="u1", context_id="c1"
+    )
+    block = {
+        "id": "mode",
+        "platform": "select",
+        "value": "comfort",
+        "user_id": "u1",
+        "context_id": "c1",
+        "at": change.value_at,
+    }
+    outcome = await b.rig.invoke(agent, source="input", caller={"input": block})
+    assert outcome.ok, outcome.record
+    values = {"boost": None, "mode": "comfort", "target": None}
+    assert outcome.record.log == ["input", block, values]
+    other = await b.rig.invoke(agent, "inv-2", source="event")
+    assert other.ok, other.record
+    assert other.record.log == ["event", None, values]

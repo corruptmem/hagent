@@ -14,6 +14,9 @@ Terms:
 - **Delivered result**: a result that the app returned to a waiting
   ``invoke`` command. The integration fires ``hagent_result`` only for
   results that it did not receive as response data.
+- **Declared input** (TASK-83): an HA entity that a code agent declares in
+  ``agent.toml``. The command ``input`` stores its new value and starts an
+  invocation of the agent code with the source ``input``.
 """
 
 from __future__ import annotations
@@ -35,7 +38,7 @@ from aiohttp import WSMsgType, web
 from hagent_app.agents import Agent, AgentReader, AgentSwitch
 from hagent_app.agents.models import AgentNotFoundError
 from hagent_app.config import SUPERVISOR_WS_URL
-from hagent_app.http.errors import ApiError
+from hagent_app.http.errors import ApiError, json_response
 from hagent_app.http.events import ChangeEvent, ChangeEvents
 from hagent_app.link.config import LinkConfig
 from hagent_app.link.protocol import (
@@ -58,12 +61,20 @@ from hagent_app.link.protocol import (
     agent_snapshot,
     error_response,
     last_result_data,
+    parse_input,
     parse_invoke,
     response,
 )
 from hagent_app.link.secret import load_or_create_secret, secret_matches
 from hagent_app.router.errors import RouterNotRunningError
-from hagent_app.router.models import NOT_RUNNING, InvocationResult
+from hagent_app.router.models import (
+    INPUT_KEY,
+    INPUT_SOURCE,
+    NOT_RUNNING,
+    InvocationRequest,
+    InvocationResult,
+)
+from hagent_app.tools.stores import StoreError
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -87,6 +98,26 @@ class OutputSource(Protocol):
 
     async def link_outputs(self, agent_id: str) -> list[dict[str, Any]]:
         """The outputs with their values, in the link form."""
+        ...
+
+
+class InputSource(Protocol):
+    """The declared inputs of a code agent (TASK-83): ``InputsComponent``."""
+
+    async def link_inputs(self, agent_id: str) -> list[dict[str, Any]]:
+        """The inputs with their values, in the link form."""
+        ...
+
+    async def set_value(
+        self,
+        agent_id: str,
+        key: str,
+        value: Any,
+        *,
+        user_id: str | None,
+        context_id: str | None,
+    ) -> Any:
+        """Check and store a value. Raise ``StoreError``."""
         ...
 
 
@@ -124,7 +155,7 @@ class LinkComponent:
     name = "link"
     exempt_paths = (LINK_PATH,)
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - one argument for each part of the app
         self,
         events: ChangeEvents,
         router: RouterComponent,
@@ -132,8 +163,11 @@ class LinkComponent:
         cost: CostSource | None = None,
         outputs: OutputSource | None = None,
         blocked: BlockedSource | None = None,
+        inputs: InputSource | None = None,
     ) -> None:
         self._events = events
+        # The declared inputs of code agents (TASK-83): ``InputsComponent``.
+        self._inputs = inputs
         self._blocked = blocked
         self._router = router
         self._cost = cost
@@ -219,7 +253,7 @@ class LinkComponent:
         """
         if self._ctx is None:
             raise ApiError(503, "not_ready", "the link is not running")
-        return web.json_response(
+        return json_response(
             {
                 "host": self._host(),
                 "port": self._ctx.config.port,
@@ -299,6 +333,8 @@ class LinkComponent:
                 data = await self._cancel(msg)
             elif kind == "set_enabled":
                 data = await self._set_enabled(msg)
+            elif kind == "input":
+                data = await self._input(msg)
             elif kind == "ping":
                 data = {}
             else:
@@ -358,6 +394,57 @@ class LinkComponent:
         finally:
             self._waiting.discard(invocation_id)
         return result.to_data()
+
+    async def _input(self, msg: dict[str, Any]) -> dict[str, Any]:
+        """Store the change of a declared input and start one invocation.
+
+        The app checks the key and the value against the last valid
+        declarations of the agent: it never trusts the integration. It
+        stores the value first, so the value stays also when the router
+        refuses the invocation (for example ``agent_off``). It answers at
+        once and does not wait for the invocation.
+        """
+        command = parse_input(msg)
+        await self._refuse_sub_agent(command.agent_id)
+        agent = await self._agents().get(command.agent_id)
+        if agent is None:
+            raise LinkError("agent_not_found", "no agent has this ID")
+        if self._inputs is None or agent.definition.kind != "code":
+            raise LinkError("unknown_input", "the agent has no declared inputs")
+        try:
+            change = await self._inputs.set_value(
+                agent.id,
+                command.key,
+                command.value,
+                user_id=command.user_id,
+                context_id=command.context_id,
+            )
+        except StoreError as err:
+            raise LinkError(err.code, err.message) from err
+        block = {
+            "id": change.key,
+            "platform": change.platform,
+            "value": change.value,
+            "user_id": command.user_id,
+            "context_id": command.context_id,
+            "at": change.value_at,
+        }
+        request = InvocationRequest(
+            agent.id,
+            INPUT_SOURCE,
+            caller={
+                INPUT_KEY: block,
+                "user_id": command.user_id,
+                "context_id": command.context_id,
+            },
+        )
+        try:
+            handle = await self._router.submit(request)
+        except RouterNotRunningError as err:
+            raise LinkError(NOT_RUNNING, str(err)) from err
+        if handle.done():
+            return (await handle.result()).to_data()
+        return {"invocation_id": handle.invocation_id, "status": "queued"}
 
     async def _default_on_timeout(self, agent_id: str) -> str:
         """``cancel`` for agents with outputs, ``continue`` for others (9.2)."""
@@ -449,6 +536,21 @@ class LinkComponent:
             _LOG.warning("no output data for agent %s", agent.id, exc_info=True)
             return None
 
+    async def _link_inputs(self, agent: Agent) -> list[dict[str, Any]] | None:
+        """The declared inputs of the snapshot (TASK-83). An agent that is
+        not a code agent has none. ``None`` leaves the field out, so the
+        integration keeps the input entities. A shadow agent keeps its
+        inputs: they are the input of a person, not a write of the agent."""
+        if self._inputs is None:
+            return None
+        if agent.definition.kind != "code":
+            return []
+        try:
+            return await self._inputs.link_inputs(agent.id)
+        except Exception:
+            _LOG.warning("no input data for agent %s", agent.id, exc_info=True)
+            return None
+
     async def _snapshot(self, agent: Agent) -> dict[str, Any]:
         running = self._router.running_count(agent.id)
         last = self._last.get(agent.id)
@@ -483,6 +585,7 @@ class LinkComponent:
             last_result=last,
             outputs=outputs,
             blocked=blocked,
+            inputs=await self._link_inputs(agent),
         )
         if outputs is not None:
             self._fit_outputs(snapshot, outputs)
@@ -546,7 +649,8 @@ class LinkComponent:
         # ``outputs`` (task-64): a managed output of the agent changed.
         # ``code_wakes`` (TASK-66.8.1): a fingerprint of a code agent was
         # blocked or cleared.
-        if event.topic in {"agents", "outputs", "code_wakes"}:
+        # ``inputs`` (TASK-83): a declared input or its value changed.
+        if event.topic in {"agents", "outputs", "code_wakes", "inputs"}:
             self._mark(event.id)
 
     def _on_activity(self, agent_id: str, _running: int) -> None:
@@ -700,6 +804,17 @@ def _fit_hello(hello: dict[str, Any]) -> list[tuple[str, int]]:
         agent[OUTPUTS_WITHHELD] = True
         withheld.append((str(agent["id"]), size))
         total -= size - _size(agent)
+    # The declared inputs (TASK-83) have the same bound as the outputs. A
+    # snapshot without ``inputs`` keeps the input entities of the agent.
+    for _size_before, index in sorted(
+        ((_size(a), i) for i, a in enumerate(agents) if "inputs" in a), reverse=True
+    ):
+        if total <= MAX_MESSAGE_BYTES:
+            break
+        agent = agents[index]
+        before = _size(agent)
+        del agent["inputs"]
+        total -= before - _size(agent)
     return withheld
 
 

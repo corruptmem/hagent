@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable
 
 import pytest
 from hagent_app.providers import BudgetExceededError, MeteredModel
+from hagent_app.providers.reasoning import SummaryFallbackModel
 from helpers.fake_providers import Reply, fixture, route
 from helpers.providers_env import ProvidersEnv
 from pydantic_ai import Agent
@@ -44,7 +45,9 @@ async def test_chat_on_both_providers(  # noqa: PLR0913, PLR0917 - parametrized
     env.fake.reply(route(provider, path), Reply(fixture_name))
     metered = env.component.chat_model(provider, model, agent_id="a1")  # type: ignore[arg-type]
     expected = OpenAIResponsesModel if provider == "openai" else OpenRouterModel
-    assert isinstance(metered.wrapped, expected)
+    # The summary fallback (TASK-81) wraps the provider model.
+    assert isinstance(metered.wrapped, SummaryFallbackModel)
+    assert isinstance(metered.wrapped.wrapped, expected)
 
     output = await _run(metered, stream=stream)
     assert output.startswith("Blue")

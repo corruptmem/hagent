@@ -22,9 +22,9 @@ from typing import Any
 
 import pytest
 from hagent_app.inspection import queries
+from hagent_app.providers.retry import RetryPolicy
 from hagent_app.router import store as router_store
 from hagent_app.router.models import InvocationRequest, InvocationResult
-from hagent_app.router.retry import RetryPolicy
 from hagent_app.router.rules import RuleRequest
 from hagent_app.rules import AgentStateStores, RuleEngine, RuleStore, stage
 from hagent_app.rules.python import (

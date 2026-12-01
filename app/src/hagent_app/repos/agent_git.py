@@ -44,6 +44,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from hagent_app.agents.store import record_code_commit
 from hagent_app.repos.brain import BRAIN_TOPS, is_brain_path
 from hagent_app.repos.git import BRANCH_REF, Git, GitError, Identity
 from hagent_app.repos.render import PROTECTED_PATHS
@@ -153,7 +154,7 @@ def cut(text: str, limit: int = MAX_OUTPUT_CHARS) -> tuple[str, bool]:
     return text[:limit], True
 
 
-def _blob_id(data: bytes, length: int) -> str:
+def blob_id(data: bytes, length: int) -> str:
     """The git object ID of a blob with ``data``."""
     header = f"blob {len(data)}\0".encode()
     if length == 64:  # noqa: PLR2004 - a SHA-256 repository
@@ -257,7 +258,7 @@ async def snapshot(  # noqa: PLR0912 - one branch for each kind of entry
         if (
             entry is not None
             and entry[0] != _SYMLINK
-            and _blob_id(data, len(entry[1])) == entry[1]
+            and blob_id(data, len(entry[1])) == entry[1]
         ):
             continue
         snap.files[path] = data
@@ -267,11 +268,14 @@ async def snapshot(  # noqa: PLR0912 - one branch for each kind of entry
 @dataclass(frozen=True, slots=True)
 class Commit:
     """The outcome of ``commit``: the new SHA (``None``: nothing to commit),
-    and the counts of the written and removed files."""
+    the counts of the written and removed files, and the change requests."""
 
     sha: str | None
     files: int
     removed: int
+    # The entries of the change requests that the commit added, changed or
+    # withdrew (TASK-66.9).
+    requests: tuple[dict[str, Any], ...] = ()
 
 
 def author_of(agent: Agent) -> Identity:
@@ -289,7 +293,8 @@ async def commit(
     that it writes back (event ``protected_file_restored``) refuses the
     commit (``protected_file``). A new rendering of an operator change is
     no refusal. The sync takes the repository lock itself, so it runs
-    before this function takes it.
+    before this function takes it. A new commit sets the code commit time
+    and SHA of the agent (``store.record_code_commit``).
     """
     text = message.strip()
     if not text:
@@ -336,7 +341,18 @@ async def commit(
             removed=snap.removed,
             reset_index=True,
         )
-    return Commit(sha, len(snap.files), len(snap.removed))
+    # The agents list shows the time of this commit as its change time
+    # (TASK-85). The commits of the app and of the operator do not come here.
+    # Record it before the change requests, so that a slow intake cannot
+    # delay the record.
+    if sha is not None:
+        agent_id, new = agent.id, sha
+        await repos.database.run(lambda conn: record_code_commit(conn, agent_id, new))
+    requests: list[dict[str, Any]] = []
+    if sha is not None and repos.after_commit is not None:
+        # The change requests of the commit (design-code-first 7.3).
+        requests = await repos.after_commit(agent.id, sha)
+    return Commit(sha, len(snap.files), len(snap.removed), tuple(requests))
 
 
 async def diff(  # noqa: PLR0913 - keyword-only options

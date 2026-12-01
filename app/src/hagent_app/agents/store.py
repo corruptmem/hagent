@@ -47,7 +47,7 @@ from hagent_app.storage import transaction
 
 _AGENT_SELECT = """
 SELECT a.id, a.name, a.enabled, a.current_version, a.created_at, a.updated_at,
-       a.parent_agent_id,
+       a.parent_agent_id, a.code_commit_at, a.code_commit_sha,
        v.definition, s.id AS store_id, s.name AS store_name,
        p.version AS pipeline_version, p.config AS pipeline_config
 FROM agents a
@@ -115,6 +115,8 @@ def _agent(row: sqlite3.Row) -> Agent:
             else PipelineConfig.from_data(json.loads(row["pipeline_config"]))
         ),
         parent_agent_id=row["parent_agent_id"],
+        code_commit_at=row["code_commit_at"],
+        code_commit_sha=row["code_commit_sha"],
     )
 
 
@@ -779,6 +781,22 @@ def set_enabled(
     return get_agent(conn, agent_id)
 
 
+def record_code_commit(
+    conn: sqlite3.Connection, agent_id: str, sha: str, at: str | None = None
+) -> None:
+    """Record a commit by the agent to its repository (TASK-85).
+
+    Only ``agent_git.commit`` calls it. A commit of the app or of the
+    operator does not. This adds no definition version and does not move
+    ``updated_at``.
+    """
+    with transaction(conn):
+        conn.execute(
+            "UPDATE agents SET code_commit_at = ?, code_commit_sha = ? WHERE id = ?",
+            (at or _now(), sha, agent_id),
+        )
+
+
 def delete_agent(
     conn: sqlite3.Connection,
     agent_id: str,
@@ -845,6 +863,8 @@ def _delete_one(
     # Managed outputs (task-64) belong to the agent: the integration removes
     # the agent device, and so their entities.
     conn.execute("DELETE FROM managed_outputs WHERE agent_id = ?", (agent.id,))
+    # The values of declared inputs (TASK-83) go with the agent too.
+    conn.execute("DELETE FROM code_input_values WHERE agent_id = ?", (agent.id,))
 
 
 # ------------------------------------------------------------------ diff

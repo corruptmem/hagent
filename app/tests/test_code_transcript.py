@@ -852,3 +852,24 @@ async def test_two_refusals_show_the_hint_and_a_new_conversation_clears_it(
     # The old turns stay on the page.
     page = await api.get(_path(agent))
     assert len(page["turns"]) == 4
+
+
+async def test_an_ok_turn_between_two_refusals_shows_no_hint(api: Api) -> None:
+    """Review should-fix 2: the hint needs two refusals in a row. A refusal,
+    an ok turn and a refusal give no hint."""
+    rig = api.rig
+    agent = await rig.agent()
+
+    def refuse(_m: list[ModelMessage], _i: AgentInfo) -> ModelResponse:
+        msg = "This request was blocked by our safety systems."
+        raise ModelHTTPError(400, "gpt", {"message": msg})
+
+    rig.script.reply = refuse
+    await api.turn(agent)
+    rig.script.reply = lambda _m, _i: _text("done")
+    await api.turn(agent)
+    rig.script.reply = refuse
+    await api.turn(agent)
+    page = await api.get(_path(agent))
+    assert [t["status"] for t in page["turns"]] == ["failed", "ok", "failed"]
+    assert page["new_conversation_hint"] is False

@@ -76,6 +76,7 @@ from pydantic_ai_harness.tool_output_limits import (
 
 from hagent_app.agents.models import Agent
 from hagent_app.providers.meter import current_purpose
+from hagent_app.providers.retry import agent_model
 from hagent_app.workspace.files import AgentWorkspace, WorkspaceError
 from hagent_app.workspace.usage import report
 
@@ -448,10 +449,14 @@ async def model_summary(  # noqa: PLR0913
     adds its tokens to it. ``max_tokens`` caps the output of the model.
     """
     ref = agent.definition.models.summary_model
+    model, retries = agent_model(
+        model_for(ref, agent.id, cache_lifetime=agent.definition.models.cache_lifetime)
+    )
     model_agent: ModelAgent[None, str] = ModelAgent(
-        model_for(ref, agent.id, cache_lifetime=agent.definition.models.cache_lifetime),
+        model,
         instructions=TOOL_SUMMARY_RULES.format(limit=max_chars),
         output_type=str,
+        capabilities=retries,
     )
     boundary = "DATA-" + secrets.token_hex(8)
     payload = _head_tail(text, input_chars)

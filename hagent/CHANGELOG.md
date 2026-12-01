@@ -4,30 +4,52 @@
 
 - Code agents: a code agent can have a goal (TASK-80.1). The operator sets
   `turns.goal`, or the agent declares `[goal]` in `agent.toml`. The
-  operator goal wins. With a goal, a turn handles its wake reasons first,
-  then keeps working on the goal. The turn ends only when its plan has no
-  open steps, and the final text is then a progress report. The plan of
-  the turn now persists in `.hagent/plan.json`, so the next turn sees it.
-  With a goal, the trajectory judge reviews the work against the goal and
-  the plan.
+  operator goal wins. The `goal` capability must be on. With a goal, a
+  turn handles its wake reasons first, then keeps working on the goal. The
+  final text is a progress report. The check of the goal is the plan of
+  the agent: a final answer goes back to the model while the plan is
+  empty or has open steps. The plan is self-reported: the agent writes it
+  with the plan tools. With the `planning` capability off, the goal has no
+  check. After 3 rejections, the turn ends ok with its last answer as the
+  progress report. The goal then stays active. When the turn moved the
+  plan on, the next turn continues the goal at once. A turn moves the plan
+  on when it closes a step (`completed` or `cancelled`) or adds a step
+  with new content. Otherwise the goal waits for the next wake reason: a
+  schedule, an event or a message. After 5 follow-up turns in a row, the
+  goal also waits. A step that waits for time or for outside data
+  stays `pending`, because the plan tools accept `blocked` only for a step
+  that depends on another step. The plan of the turn now persists in
+  `.hagent/plan.json`, so the next turn sees it. With a goal, the
+  trajectory judge reviews the work against the goal and the plan.
 - Code agents: a conversation turn has no stop limit of its own any more
   (TASK-80.2). `turns.max_minutes`, `turns.max_tokens`,
   `turns.max_tool_calls` and `turns.turns_per_day` are gone. The daily
   budget of the agent, the budget of the installation, the loop check and
   the error and attention limits stay. A turn that repeats the same tool
-  call 12 times now ends with `LoopDetectedError`. An old definition with
-  a removed field still loads, and the next save drops the field.
+  call 12 times in its last 30 calls now ends with `LoopDetectedError`. A
+  loop in one response gets a warning only. An old definition with a
+  removed field still loads, and the next save drops the field.
 - Code agents: a wake reason that arrives during a long turn (a chat
   message, an error, a schedule, an attention request, a request decision)
   now joins the running turn before its next model request (TASK-80.3). It
   no longer waits for the end of the turn. The error and attention limits
   still apply. A chat message that joins a turn gets the final text of the
   turn as its reply.
-- Code agents: a turn that an app stop, a crash or the daily budget
-  stopped now continues in the next turn (TASK-80.4). The new wake reason
-  `resume` starts that turn, and the turn continues from the last safe
-  step of the history. A budget stop resumes when the budget is free
-  again. A turn that fails for another reason does not resume.
+- Code agents: a turn that an app stop, a crash or a budget (of the agent
+  or of the installation) stopped now continues in the next turn
+  (TASK-80.4). The new wake reason `resume` starts that turn, and the turn
+  continues from the last safe step of the history. The reason lists each
+  tool call that started and did not end, with its arguments. It also
+  lists each write call that ended after the last safe step, with its
+  status, because the history does not hold its result. The agent then
+  checks the state before it repeats a write. The lists cover each stopped
+  turn in a row. A budget stop resumes
+  when the budget is free again. A turn that fails for another reason does
+  not resume.
+- Code agents: when the operator turns an agent off or deletes it, or turns
+  the setting `code_agents` off, the running turn of the agent now stops.
+  It puts its chat messages and request decisions back, and it does not
+  resume (TASK-80). A write call of a turned-off agent is a shadow call.
 - Code agents: the operator can start a new conversation (TASK-88). The
   chat of a code agent has the button "Start a new conversation", and the
   API has `POST api/agents/{id}/conversation/new`. The next turn sends no
@@ -35,6 +57,59 @@
   `knowledge/` and `state/`. The old turns stay in git, in the chat and in
   `search_conversation_history`. When the provider refuses two turns in a
   row (a content refusal), the chat shows a hint with this action.
+
+## 0.5.11
+
+- Providers: chat requests that reason ask OpenAI for a reasoning summary (TASK-81): a model with a reasoning effort, or a code agent turn with the Thinking capability. The chat of a code agent shows the summary as a Thinking step, not "Thinking (hidden by the provider)". When OpenAI refuses summaries (an organization that is not verified), the request runs again without the summary, and later requests to that model do not ask for it until the app restarts. The cost record does not change.
+- Code agents: an agent can declare its own input entities in `[inputs]`
+  of `agent.toml` (TASK-83). The kinds are button, select, number, text
+  and switch. The integration creates them on the agent device. A press or
+  a change starts one invocation of the agent code with the kind `input`,
+  the input ID, the value and the HA user who acted. Each invocation also
+  gets the current input values (`inputs`). The inputs count toward
+  `guardrails.max_outputs` with the outputs and pass the outputs
+  allowlist. A removed declaration removes the entity. Inputs also work in
+  shadow mode. A user who is not an admin can use an input. The link
+  protocol is now at revision 4: update the integration with the app.
+  A press or a change that the app or the router refuses (for example
+  `agent_off` or `queue_full`) raises an HA error.
+- Code agents: the app now owns `data.input` for each source, as it owns
+  `peer` and `review` (TASK-83). An `hagent.invoke` call or a schedule
+  that sends `data.input` loses that field without an error. Use another
+  field name.
+- Code agents: change requests (TASK-66.9.1). An agent asks for a change of
+  its core settings with `requests/core.toml` (a merge patch), or of its
+  operator instructions with `requests/OPERATOR.md`, and commits the file.
+  The app checks each request, notifies the approvers (a notice with no
+  buttons) and shows it in the new Requests tab of the agent: the changed
+  fields, or a text diff for `OPERATOR.md`. You can edit the request text,
+  then approve or reject it. An approval makes a new definition version.
+  Each decision goes to `requests/decisions/` in the repository and starts
+  a turn of the agent.
+- Code agents: package requests (TASK-66.9.2). An agent adds Python
+  packages with `requests/packages.toml`, with no approval. The app adds a
+  package only when the version is at least 7 days old, it installs from
+  wheels only, and `uv.lock` pins each wheel by its hash. A `[tool.uv]`
+  table of the agent is dropped. The app builds and checks the new
+  environment, and the agent keeps the old one until the check passes.
+  You get a notice with the new packages, and you can revoke the request
+  in the Requests tab: the app then restores the earlier packages.
+- Code agents: the column Changed of the agents list now shows the time of the last commit by the agent, when it is later than the last definition change (TASK-85). Commits of the app and of the operator do not count. The agent page shows the time and the short SHA of that commit next to the version. The API adds `changed_at` and `code_commit` to the agent object.
+- Providers: an agent run retries a failed chat request with the Pydantic AI capability `RetryOnModelErrors` (TASK-77). The options `router.retry_attempts`, `retry_base_delay` and `retry_max_delay` stay. In an agent run, each wait now has a random part (up to half of it). When the provider asks for a wait (`retry_after`), an agent run waits that long. It does not retry when that wait is longer than `retry_max_delay`. The models that Pydantic AI capabilities give to agents of their own (for example Advisor) keep the old waits. The cost records of the attempts stay the same.
+- Safety: the tool executor refuses a call whose arguments hold `NaN`, `Infinity` or `-Infinity` (`invalid_arguments`, TASK-67). The rule applies to calls from a model turn, from code and from a rule, and the audit log records each refusal. Before, a model call ran with such a number, but its audit row recorded `null`. The rule store refuses such a spec (`invalid_spec`), and an invocation refuses such caller data. The API refuses a body with these tokens (`invalid_json`), and no API response holds them.
+- Scheduler: a schedule run or a minimum wake-up of a turned-off agent no longer goes to the router (TASK-78). Each one records a run with the status `skipped_agent_off`. Before, each run showed as a refused invocation with the error `agent_off`. When the agent is on again, the next due run fires normally.
+- Code agents in shadow mode read their own would-be writes (TASK-79).
+  `ha.get_state`, `ha.find_entities` and the `latest` map of an event
+  show the value that a would-be service call would set, with the key
+  `shadow`. Before, a shadow agent read the value of the live agent on
+  each run, so a control loop that steps from the current value made the
+  same step again and again. A change to live ends the overlay at once.
+  Other agents never see it. The app resolves a relative service (`toggle`,
+  `increment`, `decrement`, `select_next`, `select_previous`) when it
+  records the call. The overlay value stays after a later real HA change,
+  for up to 24 hours; the key `live` of the marker shows the real value.
+
+- Integration 0.5.0: link revision 4 (input entities of code agents). Copy it to `custom_components` and restart Home Assistant to get the input entities. The app and the integration work in either order.
 
 ## 0.5.10
 

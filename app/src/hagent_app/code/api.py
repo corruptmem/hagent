@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING
 from aiohttp import web
 
 from hagent_app.agents.store import find_agent
-from hagent_app.http.errors import ApiError, read_json
+from hagent_app.http.errors import ApiError, json_response, read_json
 from hagent_app.tools.shadow import (
     DEFAULT_LIST,
     KINDS,
@@ -135,7 +135,7 @@ class CodeApi:
         """The wake state of one code agent."""
         agent_id = await self._code_agent(request)
         data = await self._wake_service().state(agent_id)
-        return web.json_response(data)
+        return json_response(data)
 
     async def turn(self, request: web.Request) -> web.Response:
         """One turn of one code agent, with its wake."""
@@ -144,7 +144,7 @@ class CodeApi:
         data = await self._wake_service().turn(agent_id, turn_id)
         if data is None:
             raise ApiError(404, "turn_not_found", f"no turn with ID {turn_id}")
-        return web.json_response(data)
+        return json_response(data)
 
     async def unblock(self, request: web.Request) -> web.Response:
         """Clear the block of one fingerprint."""
@@ -159,7 +159,7 @@ class CodeApi:
             raise ApiError(400, "invalid_body", "fingerprint must be a text")
         if not await self._wake_service().unblock(agent_id, fingerprint):
             raise ApiError(404, "not_blocked", "the fingerprint is not blocked")
-        return web.json_response({"fingerprint": fingerprint, "blocked": False})
+        return json_response({"fingerprint": fingerprint, "blocked": False})
 
     async def new_conversation(self, request: web.Request) -> web.Response:
         """Start a new conversation of one code agent."""
@@ -167,7 +167,7 @@ class CodeApi:
         after = await self._wake_service().new_conversation(agent_id)
         if after is None:
             raise ApiError(409, "turn_running", "a turn runs: wait for its end")
-        return web.json_response({"agent_id": agent_id, "after_turn": after})
+        return json_response({"agent_id": agent_id, "after_turn": after})
 
     def _database(self) -> Database:
         db = self._db()
@@ -184,4 +184,4 @@ class CodeApi:
         if found is None:
             raise ApiError(404, "agent_not_found", f"no agent with ID {agent_id!r}")
         writes = await ShadowLog(db).list(query)
-        return web.json_response({"writes": writes})
+        return json_response({"writes": writes})

@@ -31,6 +31,7 @@ from hagent_app.config import Config
 from hagent_app.http import HttpServer
 from hagent_app.http.events import ChangeEvents
 from hagent_app.ingress import IngressGuard
+from hagent_app.inputs import InputsComponent
 from hagent_app.link import (
     INFO_PATH,
     LINK_PATH,
@@ -106,6 +107,7 @@ class Env:
     session: aiohttp.ClientSession
     costs: dict[str, tuple[Decimal, Decimal]]
     outputs: OutputsComponent
+    inputs: InputsComponent
 
     @property
     def base(self) -> str:
@@ -142,9 +144,10 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         guard = IngressGuard(exempt_paths=LinkComponent.exempt_paths)
         http.add_middleware(guard.middleware)
         outputs = OutputsComponent(events)
-        link = LinkComponent(events, router, cost=cost, outputs=outputs)
+        inputs = InputsComponent(events)
+        link = LinkComponent(events, router, cost=cost, outputs=outputs, inputs=inputs)
         http.add_routes(link.routes())
-        components: list[Component] = [guard, outputs, router, link, http]
+        components: list[Component] = [guard, outputs, inputs, router, link, http]
         for component in components:
             await component.start(ctx)
         try:
@@ -161,6 +164,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
                     session,
                     costs,
                     outputs,
+                    inputs,
                 )
         finally:
             _BACKLOG.clear()
@@ -871,14 +875,14 @@ async def test_assist_is_refused_for_an_agent_without_assist(env: Env) -> None:
 ROOM_SPEC = {"key": "room", "name": "Room", "platform": "sensor"}
 
 
-async def test_hello_keeps_protocol_1_and_adds_revision_3(env: Env) -> None:
+async def test_hello_keeps_protocol_1_and_adds_revision_4(env: Env) -> None:
     """An integration of revision 1 checks ``protocol == 1`` only, and
     ignores the new fields: it still connects."""
     agent = await env.agent(name="Heating")
     await env.outputs.create(agent.id, "output", ROOM_SPEC)
     ws = await env.connect()
     hello = await receive_type(ws, "hello")
-    assert (hello["protocol"], hello["revision"]) == (1, 3)
+    assert (hello["protocol"], hello["revision"]) == (1, 4)
     [snapshot] = hello["agents"]
     [output] = snapshot["outputs"]
     assert (output["key"], output["platform"], output["value"]) == (
@@ -1080,3 +1084,253 @@ def test_a_too_large_hello_leaves_out_the_outputs_of_the_largest_agents(
     fits: dict[str, Any] = {"type": "hello", "agents": [snap("small", 10)]}
     link_component._fit_hello(fits)
     assert "outputs" in fits["agents"][0]
+
+
+# ------------------------------------------------------ declared inputs
+
+
+INPUTS_TOML = """
+[inputs.too_cold]
+platform = "button"
+name = "Too cold"
+icon = "mdi:snowflake"
+
+[inputs.mode]
+platform = "select"
+name = "Mode"
+options = ["eco", "comfort"]
+initial = "eco"
+
+[inputs.target]
+platform = "number"
+name = "Target"
+min = 15
+max = 25
+step = 0.5
+unit = "°C"
+
+[inputs.note]
+platform = "text"
+name = "Note"
+max = 40
+
+[inputs.boost]
+platform = "switch"
+name = "Boost"
+"""
+USER = "0123456789abcdef0123456789abcdef"
+CONTEXT = "01JABCDEFGHJKMNPQRSTVWXYZ1"
+
+
+@dataclass
+class InputCode:
+    """The code runtime of the router: it records each invocation."""
+
+    requests: list[InvocationRequest] = field(default_factory=list)
+
+    def enabled(self) -> bool:
+        return True
+
+    async def invoke(
+        self, agent: Agent, invocation_id: str, request: InvocationRequest
+    ) -> Any:
+        from hagent_app.code.runtime import CodeOutcome  # noqa: PLC0415
+
+        self.requests.append(request)
+        return CodeOutcome(ok=True, record=None)  # type: ignore[arg-type]
+
+
+async def _input_agent(env: Env, **changes: Any) -> tuple[Agent, InputCode]:
+    from hagent_app.code.agent_toml import Declarations, parse  # noqa: PLC0415
+    from hagent_app.code.declarations import _put_last_valid  # noqa: PLC0415
+
+    env.agents._code_agents = lambda: True
+    agent = await env.agent(kind="code", **changes)
+    decl = parse(INPUTS_TOML.encode())
+    assert isinstance(decl, Declarations), decl
+    await env.ctx.db.run(lambda c: _put_last_valid(c, agent.id, decl))
+    code = InputCode()
+    env.router.code = code  # type: ignore[assignment]
+    return agent, code
+
+
+async def _inputs_of(
+    ws: aiohttp.ClientWebSocketResponse, agent_id: str
+) -> list[dict[str, Any]]:
+    while True:
+        snap = await receive_type(ws, "agent")
+        if snap["agent"]["id"] == agent_id and snap["agent"].get("inputs"):
+            found: list[dict[str, Any]] = snap["agent"]["inputs"]
+            return found
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "stored"),
+    [
+        ("too_cold", None, None),
+        ("mode", "comfort", "comfort"),
+        ("target", 21.5, 21.5),
+        ("target", 22.0, 22),
+        ("note", "window open", "window open"),
+        ("boost", True, True),
+        ("boost", False, False),
+    ],
+)
+async def test_each_input_change_starts_one_invocation(
+    env: Env, key: str, value: Any, stored: Any
+) -> None:
+    """AC2: the command stores the value and starts one invocation with the
+    input ID, the value and the user ID."""
+    agent, code = await _input_agent(env)
+    ws = await env.connect()
+    await receive_type(ws, "hello")
+    resp = await command(
+        ws,
+        1,
+        "input",
+        agent_id=agent.id,
+        key=key,
+        value=value,
+        user_id=USER,
+        context_id=CONTEXT,
+    )
+    assert resp["success"], resp
+    assert resp["data"]["status"] == "queued"
+    await wait_until(lambda: len(code.requests) == 1)
+    [request] = code.requests
+    assert request.source == "input"
+    block = request.turn_data["input"]
+    assert block["id"] == key
+    assert block["value"] == stored
+    assert type(block["value"]) is type(stored)
+    assert block["user_id"] == USER
+    assert block["context_id"] == CONTEXT
+    await asyncio.sleep(0.05)
+    assert len(code.requests) == 1
+    if key != "too_cold":
+        assert (await env.inputs.values(agent.id))[key] == stored
+    item = next(i for i in await env.inputs.link_inputs(agent.id) if i["key"] == key)
+    assert item["value"] == stored
+    assert item["value_at"] is not None
+    assert (item["user_id"], item["context_id"]) == (USER, CONTEXT)
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "code"),
+    [
+        ("missing", "x", "unknown_input"),
+        ("mode", "hot", "invalid_value"),
+        ("target", 30, "invalid_value"),
+        ("target", True, "invalid_value"),
+        # Review N1: float() of this int raises OverflowError.
+        ("target", 10**400, "invalid_value"),
+        ("note", "x" * 41, "invalid_value"),
+        ("boost", "on", "invalid_value"),
+        ("too_cold", 1, "invalid_value"),
+    ],
+)
+async def test_an_input_outside_its_declaration_is_refused(
+    env: Env, key: str, value: Any, code: str
+) -> None:
+    """The app checks each change against the declaration: it never trusts
+    the integration. A refused change stores nothing and starts nothing."""
+    agent, runner = await _input_agent(env)
+    ws = await env.connect()
+    await receive_type(ws, "hello")
+    resp = await command(ws, 1, "input", agent_id=agent.id, key=key, value=value)
+    assert not resp["success"]
+    assert resp["error"]["code"] == code
+    await asyncio.sleep(0.05)
+    assert runner.requests == []
+    assert await env.inputs.values(agent.id) == {
+        "boost": None,
+        "mode": "eco",
+        "note": None,
+        "target": None,
+    }
+
+
+async def test_a_pipeline_agent_has_no_inputs(env: Env) -> None:
+    agent = await env.agent()
+    ws = await env.connect()
+    hello = await receive_type(ws, "hello")
+    assert hello["agents"][0]["inputs"] == []
+    resp = await command(ws, 1, "input", agent_id=agent.id, key="mode", value="eco")
+    assert resp["error"]["code"] == "unknown_input"
+
+
+async def test_a_shadow_agent_keeps_its_inputs_and_runs_them(env: Env) -> None:
+    """A shadow agent has no output entities, but its inputs stay: they are
+    the input of a person, not a write of the agent."""
+    agent, code = await _input_agent(env, mode="shadow")
+    ws = await env.connect()
+    hello = await receive_type(ws, "hello")
+    [snap] = hello["agents"]
+    assert snap["outputs"] == []
+    assert [i["key"] for i in snap["inputs"]] == [
+        "boost",
+        "mode",
+        "note",
+        "target",
+        "too_cold",
+    ]
+    resp = await command(ws, 1, "input", agent_id=agent.id, key="too_cold")
+    assert resp["success"], resp
+    await wait_until(lambda: len(code.requests) == 1)
+
+
+async def test_a_value_change_sends_the_snapshot_with_the_inputs(env: Env) -> None:
+    fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    agent, _code = await _input_agent(env)
+    ws = await env.connect()
+    hello = await receive_type(ws, "hello")
+    [snap] = hello["agents"]
+    item = next(i for i in snap["inputs"] if i["key"] == "too_cold")
+    assert set(item) == set(fixture["agent"]["agent"]["inputs"][0])
+    assert item["value_at"] is None
+    resp = await command(
+        ws,
+        1,
+        "input",
+        **{k: v for k, v in fixture["input"].items() if k != "id"}
+        | {"agent_id": agent.id},
+    )
+    assert set(resp) == set(fixture["input_response"])
+    assert set(resp["data"]) == set(fixture["input_response"]["data"])
+    inputs = await _inputs_of(ws, agent.id)
+    while next(i for i in inputs if i["key"] == "too_cold")["value_at"] is None:
+        inputs = await _inputs_of(ws, agent.id)
+
+
+async def test_a_disabled_agent_keeps_the_value_and_refuses_the_run(
+    env: Env,
+) -> None:
+    agent, code = await _input_agent(env)
+    await env.agents.set_enabled(agent.id, False)
+    ws = await env.connect()
+    await receive_type(ws, "hello")
+    resp = await command(ws, 1, "input", agent_id=agent.id, key="boost", value=True)
+    assert resp["success"]
+    assert resp["data"]["status"] == "error"
+    assert code.requests == []
+    assert (await env.inputs.values(agent.id))["boost"] is True
+    # An agent delete removes the stored input values (review N6).
+    await env.agents.delete(agent.id, "delete")
+    rows = await env.ctx.db.run(
+        lambda c: c.execute(
+            "SELECT COUNT(*) FROM code_input_values WHERE agent_id = ?", (agent.id,)
+        ).fetchone()
+    )
+    assert rows[0] == 0
+
+
+async def test_an_invoke_cannot_forge_the_input_block(env: Env) -> None:
+    """The app owns ``data.input``: only the command ``input`` sets it."""
+    request = InvocationRequest(
+        "a1", "invoke", data={"input": {"id": "mode", "value": "x"}, "keep": 1}
+    )
+    assert request.turn_data == {"keep": 1}
+    other = InvocationRequest(
+        "a1", "input", data={"input": {"id": "forged"}}, caller={"input": {"id": "k"}}
+    )
+    assert other.turn_data == {"input": {"id": "k"}}

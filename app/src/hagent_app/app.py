@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from hagent_app.agents import AgentsComponent
 from hagent_app.approvals import ApprovalsComponent
+from hagent_app.change_requests.component import RequestsComponent
 from hagent_app.code import CodeComponent
 from hagent_app.config import Config
 from hagent_app.envs import EnvsComponent
@@ -80,6 +81,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     from hagent_app.guardrails.component import (  # noqa: PLC0415 - import cycle
         GuardrailsComponent,
     )
+    from hagent_app.inputs import InputsComponent  # noqa: PLC0415 - import cycle
     from hagent_app.inspection import InspectComponent  # noqa: PLC0415 - import cycle
     from hagent_app.knowledge import KnowledgeComponent  # noqa: PLC0415 - import cycle
     from hagent_app.link import LinkComponent  # noqa: PLC0415 - import cycle
@@ -150,6 +152,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     outputs = OutputsComponent(http.events)
     tools.outputs = outputs
     http.add_routes(outputs.routes())
+    # The declared inputs of code agents (TASK-83): their values, for the
+    # link and the invocation data.
+    inputs = InputsComponent(http.events)
     # One analysis workspace for each agent (task-35). It removes the
     # folder when the agent is deleted.
     workspaces = WorkspacesComponent(
@@ -188,8 +193,22 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         envs=envs,
         outputs=outputs,
         tools=tools,
+        inputs=inputs,
     )
     http.add_routes(code.routes())
+    # The change requests of code agents (TASK-66.9): the intake after each
+    # agent commit, the notices and the decisions. It starts after the code
+    # component, whose wake service takes the decisions.
+    change_requests = RequestsComponent(
+        http.events,
+        code_agents=settings.code_agents,
+        agents=agents,
+        repos=repos,
+        approvals=approvals,
+        code=code,
+        envs=envs,
+    )
+    http.add_routes(change_requests.routes())
     knowledge = KnowledgeComponent(
         http.events, providers=providers, registry=tools.registry_handle
     )
@@ -304,7 +323,12 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     code.budget_left = agent_left
 
     link = LinkComponent(
-        http.events, router, cost=agent_cost, outputs=outputs, blocked=code.blocked
+        http.events,
+        router,
+        cost=agent_cost,
+        outputs=outputs,
+        blocked=code.blocked,
+        inputs=inputs,
     )
     http.add_routes(link.routes())
 
@@ -364,10 +388,12 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         repos,
         approvals,
         outputs,
+        inputs,
         workspaces,
         sandbox,
         envs,
         code,
+        change_requests,
         tools,
         knowledge,
         skills,

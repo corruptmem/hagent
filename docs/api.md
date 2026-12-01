@@ -43,6 +43,9 @@ sets the UI stack. Design section 7 sets the data that the API manages.
 - A field name in this document uses dots for nested fields. For example,
   `tools.ha.level` is the field `level` in the object `ha` in the object
   `tools`.
+- JSON has no `NaN`, `Infinity` or `-Infinity`. The API refuses a body
+  with these tokens (`invalid_json`). A response never holds them: the app
+  writes a number that is not finite as `null`.
 
 ## Errors
 
@@ -58,7 +61,7 @@ Each error response has this body:
 
 | Status | Code | Cause |
 |---|---|---|
-| 400 | `invalid_json` | The body is not JSON. |
+| 400 | `invalid_json` | The body is not JSON, or it holds `NaN`, `Infinity` or `-Infinity`. |
 | 400 | `invalid_body` | The body is JSON, but a field is missing or has the wrong type. |
 | 400 | `invalid_query` | A query parameter is missing or is not valid. |
 | 400 | `private_store_choice_required` | A delete request did not say what to do with the private store. `details.choices` lists the values. |
@@ -118,9 +121,9 @@ every default value.
 | `guardrails.max_chain_depth` | integer | 10 | 1 to 50. The most handlers that run in one invocation. A handler whose match is false does not count. The next handler gets the step outcome `skipped`, and the fallback gets the invocation. |
 | `guardrails.max_model_calls` | integer or null | null | 0 to 200, or null. The most model calls of handlers in one invocation. null sets no limit for one invocation: the daily budget and the price limits still apply. Each retry is a call. The fallback turn does not count. Migration 1350 changes a stored value of exactly 10 (the old default) to null. |
 | `guardrails.max_pipeline_changes_per_day` | integer | 50 | 0 to 1000. The most pipeline versions that the agent itself makes in the last 24 hours: author `agent`, and `agent:<its own ID>` for its `manage` item tools on itself. Changes by other agents through the `manage` tools, by the user and by the app do not count. |
-| `guardrails.max_outputs` | integer | 100 | 0 to 500. The most managed outputs that the agent defines with its `self` tools or in `agent.toml` (see "Managed outputs"). 0 refuses each new output. |
-| `guardrails.output_keys` | list of key patterns | `[]` | The **outputs allowlist** of keys: at most 50 patterns of the characters `a-z`, `0-9`, `_`, `*` and `?` (shell patterns). A new output needs a key that matches one pattern. `[]` permits each key. The outputs store refuses another key with `not_allowed`. |
-| `guardrails.output_platforms` | list of platforms | `[]` | The outputs allowlist of platforms: `sensor`, `binary_sensor` or both. `[]` permits both. The outputs store refuses another platform with `not_allowed`. |
+| `guardrails.max_outputs` | integer | 100 | 0 to 500. The most managed outputs that the agent defines with its `self` tools or in `agent.toml` (see "Managed outputs"). The declared inputs of a code agent count too: the outputs and the inputs together have at most this number (see "agent.toml"). 0 refuses each new output and each input. |
+| `guardrails.output_keys` | list of key patterns | `[]` | The **outputs allowlist** of keys: at most 50 patterns of the characters `a-z`, `0-9`, `_`, `*` and `?` (shell patterns). A new output or a declared input needs a key that matches one pattern. `[]` permits each key. The outputs store refuses another key with `not_allowed`, and the check of `agent.toml` refuses another input key. |
+| `guardrails.output_platforms` | list of platforms | `[]` | The outputs allowlist of platforms: `sensor` and `binary_sensor` for outputs, `button`, `select`, `number`, `text` and `switch` for the declared inputs of a code agent. `[]` permits each platform. The outputs store refuses another platform with `not_allowed`, and the check of `agent.toml` refuses an input on another platform. |
 | `guardrails.sub_agent_depth` | integer | 0 | 0 to 3. The nesting depth of sub-agents. 0: no sub-agents. A value of 1 or more needs `budget.daily_usd`: the spend of the sub-agents counts toward it. |
 | `guardrails.rollback.enabled` | boolean | `true` | The automatic pipeline rollback (see "Automatic rollback"). |
 | `guardrails.rollback.window_seconds` | integer | 86400 | 600 to 2592000. How long the app watches an agent change of the pipeline. |
@@ -202,7 +205,7 @@ every default value.
 | `turns.attention_interval_minutes` | integer | `60` | 0 to 1440. Code agents only. The minimum time between two attention turns. |
 | `turns.attention_turns_per_day` | integer | `6` | 0 to 288. Code agents only. The most attention turns in the last 24 hours. |
 | `turns.commit_reminder_hours` | integer | `6` | 1 to 168. Code agents only. A working tree that stays dirty for this time adds the wake reason `commit_reminder`. |
-| `turns.goal` | string | `""` | At most 4,000 characters. Code agents only. A goal that each conversation turn works on (design-code-first section 11.2). The turn handles its wake reasons first, then works on the goal until its plan has no open steps. Its final text is then a progress report. This goal wins over the `[goal]` of `agent.toml`. Empty: the `[goal]` of `agent.toml` applies, if any. |
+| `turns.goal` | string | `""` | At most 4,000 characters. Code agents only. A goal that each conversation turn works on (design-code-first section 11.2). The `goal` capability must be on. The turn handles its wake reasons first, then works on the goal while its plan is empty or has open steps. Its final text is a progress report. The plan is self-reported: the agent writes it with the plan tools. With `capabilities.planning` off, the goal has no check. After 3 rejected answers, the turn ends ok with its last answer, and a `resume` reason with `cause` `goal` starts the next turn when the turn moved the plan on: it closed a step (`completed` or `cancelled`) or added a step with new content. Otherwise the goal waits for the next wake reason. After 5 follow-up turns in a row, the goal also waits. A step that waits for time or outside data stays `pending`. This goal wins over the `[goal]` of `agent.toml`. Empty: the `[goal]` of `agent.toml` applies, if any. |
 | `capabilities.thinking` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.announce_working_directory` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.report_stale_files` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
@@ -660,8 +663,9 @@ default `agent:handle`, the function `handle` of the module `agent` in
 function is `def` or `async def`.
 
 - The runtime runs the sources `event`, `schedule`, `invoke`, `ai_task`,
-  `ai_task_evaluate`, `assist` and `peer`. The invocation kind is
-  `event`, `schedule`, `call` (the four call sources) or `peer`. A chat
+  `ai_task_evaluate`, `assist`, `peer` and `input`. The invocation kind is
+  `event`, `schedule`, `call` (the four call sources), `peer` or `input`
+  (a change of a declared input, see "Input invocations"). A chat
   message (source `chat`) goes to the conversation of the agent (see
   "Chat"). A test invocation runs on a one-off worker as a dry run (see
   "Test invocation"). Each other source (`review`, `system`, `fork`,
@@ -671,10 +675,13 @@ function is `def` or `async def`.
   `now` (an ISO time in the HA time zone), `mode` (`live` or `shadow`, from
   the definition), `commit`
   (`sha` and `dirty` of the run tree), `text`, `data` (the caller data of
-  the router), `caller` and `result_schema`. With `invocation = "typed"`
+  the router), `caller`, `result_schema` and `inputs` (the current value
+  of each declared input, by key; see "Input invocations"). With
+  `invocation = "typed"`
   in `agent.toml`, the entry function gets the typed `hagent.Invocation`
   instead: a union on `kind` (`EventInvocation`, `ScheduleInvocation`,
-  `CallInvocation`, `PeerInvocation`, `TestInvocation`). The typed form
+  `CallInvocation`, `PeerInvocation`, `InputInvocation`,
+  `TestInvocation`). The typed form
   needs the client library in the environment; without it the import of
   the worker fails. Without the line, the function gets the JSON object,
   and `hagent.parse_invocation(invocation)` gives the typed value.
@@ -752,6 +759,43 @@ function is `def` or `async def`.
   `limit:thread_start:event` (a timeout after a failed thread start) or
   `invalid_result:unknown_output:outputs.flow`.
 
+### Input invocations
+
+A **declared input** is an HA entity that a code agent declares in
+`[inputs]` of `agent.toml` (see "agent.toml"). The integration creates it
+on the agent device (`docs/link.md`, "Declared inputs"). A press, a
+selection, a new number or text, and a toggle in HA each start one
+invocation with the source `input` and the kind `input`. The router does
+not merge input invocations.
+
+The app checks each change against the declaration, stores the value, and
+then starts the invocation. `data.input` of the invocation data holds the
+change:
+
+| Field | Content |
+|---|---|
+| `id` | The key of the input in `agent.toml`. |
+| `platform` | `button`, `select`, `number`, `text` or `switch`. |
+| `value` | The new value: `null` for a button, an option for a select, a number for a number (an integer when it has no fraction), a text for a text, `true` or `false` for a switch. |
+| `user_id` | The HA user who acted, or `null` for a change without a user (an automation). |
+| `context_id` | The HA context ID of the change, or `null`. |
+| `at` | The time when the app stored the change. |
+
+Only the app sets `data.input`: the router drops the key from the caller
+data of each other source. `caller` holds `input`, `user_id` and
+`context_id` too.
+
+The value stays readable. Each invocation of the agent (each kind, also a
+test invocation and `python.run`) has `inputs`: the current value of each
+declared input except the buttons, by key. Before the first change, the
+value is `initial` of the declaration, or `null`. In the client library,
+`invocation.inputs` holds the map, and `InputInvocation.input` gives the
+change as `hagent.InputRef`.
+
+A shadow agent keeps its inputs, and their invocations run in shadow mode.
+A disabled agent keeps the value of a change, but the router refuses the
+invocation (`agent_off`).
+
 ### agent.toml
 
 `agent.toml` at the top of the working tree holds the **declarations** of a
@@ -800,6 +844,17 @@ llm_hidden = ["ha.get_history"]
 
 [index]
 exclude = ["workspace/raw/**"]
+
+[inputs.too_cold]               # the table name is the input key
+platform = "button"             # button | select | number | text | switch
+name = "Too cold"
+icon = "mdi:snowflake"
+
+[inputs.mode]
+platform = "select"
+name = "Mode"
+options = ["eco", "comfort"]
+initial = "eco"
 ```
 
 - **Form.** Unknown keys fail. An `id` is 1 to 64 characters of `a-z`,
@@ -810,8 +865,9 @@ exclude = ["workspace/raw/**"]
   `kind = "state"` with `entities`. A schedule sets exactly
   one of `cron` (5 fields, local time zone) and `every_seconds` (1 to
   31622400). An output has the fields of the `self.create` output spec
-  without `key`. `[tools].llm_hidden` and `[index].exclude` hold at most
-  200 entries each. `[goal].text` has 1 to 4,000 characters, and
+  without `key`. An input has the fields of its platform (see the table
+  below) and no `key`. `[tools].llm_hidden` and `[index].exclude` hold at
+  most 200 entries each. `[goal].text` has 1 to 4,000 characters, and
   `[goal].done` is true or false. The file has at most 64 KiB, is UTF-8, nests arrays
   and tables at most 32 levels deep, and holds no NaN, no infinite number
   and no TOML date or time.
@@ -824,7 +880,10 @@ exclude = ["workspace/raw/**"]
   floor of each debounce. The outputs count toward
   `guardrails.max_outputs` and pass the outputs allowlist
   (`guardrails.output_keys`, `guardrails.output_platforms`). The platform
-  of an existing output cannot change. The `[wake]` schedule fires at most
+  of an existing output cannot change. The declared inputs count toward
+  `guardrails.max_outputs` together with the outputs, and pass the same
+  allowlist. The link form of the inputs has at most 1 MiB
+  (`inputs_too_large`). The `[wake]` schedule fires at most
   each 300 seconds. Each name in `llm_hidden` is a tool that the core
   turns on.
 - **Sync.** A valid file starts the worker with its entry function. After
@@ -835,7 +894,11 @@ exclude = ["workspace/raw/**"]
   item that the file does not declare goes. `self.create` refuses the
   kinds `subscription`, `schedule` and `output` for a code agent with
   `declared_in_agent_toml`. The app stores the file as the
-  **last valid version**. `[wake]`, `llm_hidden` and `exclude` are stored
+  **last valid version**. The declared inputs have no store of their own:
+  the last valid version holds them. When it adds, changes or removes an
+  input, the app deletes the stored value of each removed input and each
+  value that the new declaration refuses, and sends the agent snapshot to
+  the integration. The integration then adds or removes the entities. `[wake]`, `llm_hidden` and `exclude` are stored
   only; the conversation and the index use them in later versions. The
   conversation turns use `[goal]` (design-code-first section 11.2): an
   operator goal (`turns.goal`) wins over it.
@@ -851,6 +914,22 @@ exclude = ["workspace/raw/**"]
 - **Interval schedules.** The `interval` schedule type (`every_seconds`)
   exists only for `agent.toml`. `self.create` refuses it with
   `invalid_spec`.
+
+The fields of a declared input. Each input has `platform`, `name` (1 to
+64 characters, no control or format characters) and an optional `icon`
+(`mdi:<name>`). The key is 1 to 48 characters of `a-z`, `0-9` and `_`, and
+starts with a letter.
+
+| Platform | Fields | Value |
+|---|---|---|
+| `button` | `device_class`: `identify`, `restart` or `update`. | None. Each press starts an invocation. |
+| `select` | `options` (required): 1 to 100 unique texts of at most 100 characters, at most 4096 bytes together. `initial`: one of the options. | One of the options. |
+| `number` | `min` and `max` (required, `min` < `max`), `step` (default 1, more than 0), `unit`, `mode` (`auto`, `box` or `slider`), `initial`. Each number is finite and at most 10^15 in size. | A number from `min` to `max`. |
+| `text` | `min` (default 0) and `max` (default 100, at most 255): the length range. `initial`. There is no pattern: HA Core would run the pattern of agent code. | A text with a length from `min` to `max`. |
+| `switch` | `device_class`: `outlet` or `switch`. `initial`. | `true` or `false`. |
+
+A change line of an input has the form `- input added: mode (select
+'Mode')`, `- input changed: ...` or `- input removed: mode`.
 
 The repository events of `agent.toml`, with the path `agent.toml`:
 
@@ -955,6 +1034,56 @@ mode lets a new code agent run beside an old agent before a switch.
   writes: the code writes them for real.
 - **Reads and LLM calls** run for real. LLM calls cost money under the
   budget of the agent.
+- **Shadow overlay.** A shadow agent reads its own would-be writes. The
+  **shadow overlay** is the set of values that the would-be calls of
+  `ha.call_service` of one agent would set in HA. `ha.get_state` (one
+  entity and a list) and `ha.find_entities` show the overlay value in
+  place of the live HA value, for the entities that the agent wrote. The
+  `latest` map of the invocation data of an event shows the same values.
+  `data.changes` stays the record of the real HA events. `ha.get_history`
+  and `ha.get_statistics` read the real HA data. The scope check reads the
+  real states.
+  - The overlay uses only the would-be writes since the last change of the
+    definition to `shadow`, and of the last 24 hours. A change to live
+    ends it at once: the first live invocation reads the real HA value. A
+    change back to shadow starts an empty overlay.
+  - These services set a value: `input_number.set_value`, `increment` and
+    `decrement` (the state, as HA writes it, for example `"62.0"`);
+    `input_select.select_option`, `select_first`, `select_last`,
+    `select_next` and `select_previous`; `input_text.set_value`;
+    `turn_on`, `turn_off` and `toggle` of `input_boolean`, `switch`,
+    `light` and `fan` (the state `on` or `off`); `climate.set_temperature`
+    (the attributes `temperature`, `target_temp_high` and
+    `target_temp_low`, and the state from `hvac_mode`);
+    `climate.set_hvac_mode` (the state). A temperature is a float.
+    `homeassistant.turn_on`, `turn_off` and `toggle` act as the service of
+    the entity domain, for `input_boolean`, `switch`, `light` and `fan`.
+    Only these entities get a value. Every other entity that a would-be
+    write names, for example a group, gets the marker with `applied`
+    false. HA refuses an `input_number` value out of `min` and `max` and
+    an option that is not in `options`, and keeps its value. A would-be
+    write with such a value keeps the earlier overlay value: the marker
+    has `refused` true and a `note`. With no earlier overlay value, the
+    marker has `applied` false and a `note`, and the state is the live HA
+    value.
+  - A relative service (`toggle`, `increment`, `decrement`, `select_next`,
+    `select_previous`) gets its value when the app records the call, from
+    the overlay and live value of that moment. A later real HA change does
+    not move it.
+  - The overlay value stays after a later real HA change, by a person or
+    by another agent, for up to 24 hours. The key `live` of the marker
+    shows the real HA value.
+  - A state with an overlay has the key `shadow`: `at` (the time of the
+    newest would-be write), `service`, and `applied`. With `applied`
+    true, it also has `state` (true if the overlay sets the state),
+    `attributes` (the overlay attribute keys) and `live` (the live HA
+    state and the live values of these attributes). `last_changed` and
+    `last_updated` get the time of the would-be write. When the newest
+    would-be write uses another service, `applied` is false, `note` says
+    why, and the state is the live HA value. The key stays when
+    `attributes` or `times` is false.
+  - Only the agent that wrote sees its overlay. A live agent, another
+    shadow agent and a test invocation read the live HA values.
 - **Other write tools.** A write tool that the list above does not name is
   recorded and does not run.
 - **Audit.** Each recorded call has an audit row with the status
@@ -992,7 +1121,7 @@ is one row for each target:
 | `target` | The service (`climate.set_temperature`), the admin command type, the output key, or the peer agent ID. `null` when a call names no single target. |
 | `entities` | The HA entities that the call names, sorted. |
 | `arguments` | The call in the form of its audit request. A peer message also has `text`. An output has `key` and `value`. A call with more than 64 KiB of arguments has `{"cut": true, "chars": <length>}`. |
-| `value` | The value of an output, else `null`. |
+| `value` | The value of an output. For a would-be call of a relative service (`toggle`, `increment`, `decrement`, `select_next`, `select_previous`), `{"resolved": {"<entity_id>": {"state", "attributes"} or null}}`: the value that the shadow overlay uses. Else `null`. |
 | `audit_id` | The audit row of the call, or `null` for the outputs of a result. |
 
 The query parameters are optional:
@@ -1045,11 +1174,29 @@ minutes.
 
 A turn that something outside the agent stopped gets the wake reason
 `resume` (TASK-80.4): an app stop or crash (`cause` `interrupted`) or the
-daily budget (`cause` `budget`). The next turn continues the work of the
-stopped turn from its last safe step: the newest complete snapshot of its
-run in the history. A budget stop resumes when the budget is free again.
-After 3 app stops in a row of the same work, the app adds no more
-`resume` reason. A turn that fails for another reason does not resume.
+daily budget of the agent or of the installation (`cause` `budget`). The
+next turn continues the work of the stopped turn from its last safe step:
+the newest complete snapshot of its run in the history. Its prompt lists
+each tool call of the stopped turn that started and did not end
+(`unresolved`: the tool, the call with its arguments, an idempotency key
+and the start time). It also lists each write call of the stopped turn
+that ended after that snapshot (`ran`: the same fields and the `status`
+`completed` or `failed`): the history does not hold its result. The
+`earlier` field holds the IDs of the stopped turns before it in a row,
+and both lists cover these turns too. The agent must check the state
+before it repeats such a call. A budget stop resumes when the budget is free again. After 3
+app stops in a row of the same work, the app adds no more `resume`
+reason. A turn that fails for another reason does not resume.
+
+A turn that ends ok with its goal open gets the `resume` reason with
+`cause` `goal`: the next turn continues the goal (see `turns.goal`).
+
+When the operator turns an agent off or deletes it, or turns the setting
+`code_agents` off, the app stops the running turn of the agent. The turn
+ends `interrupted` with the `error` `stopped: disabled`, `stopped:
+deleted` or `stopped: code_agents_off`. It puts its chat messages and
+request decisions back, and it gets no `resume` reason. Each write call
+of a turned-off agent is a shadow call.
 
 A **chat message** of a code agent (TASK-68) is a `chat` wake reason with
 the invocation ID and the text. The prompt shows the text as the message
@@ -1111,7 +1258,7 @@ drops them and logs a warning. Failed turns of other reasons do not count.
 
 | Field | Meaning |
 |---|---|
-| `pending` | The pending wake. `schedule`, `failures` (one object for each fingerprint: `fingerprint`, `kind`, `count`, `first_at`, `last_at`, `source`, `commit`, `dirty`, `case`, `validation_errors`, `result`, `invocation_ids`), `attention` (one object for each text: `text`, `count`, `first_at`, `last_at`, `invocation_ids`), `commit_reminder` (`dirty_since`, `count`, `files`), `request_decisions`, `chat`, `resume` (`turn_id`, `cause`: `interrupted` or `budget`, `at`, `attempt`) and `dropped` (the failures and texts past the limit of 50 entries). A field with no content is left out. |
+| `pending` | The pending wake. `schedule`, `failures` (one object for each fingerprint: `fingerprint`, `kind`, `count`, `first_at`, `last_at`, `source`, `commit`, `dirty`, `case`, `validation_errors`, `result`, `invocation_ids`), `attention` (one object for each text: `text`, `count`, `first_at`, `last_at`, `invocation_ids`), `commit_reminder` (`dirty_since`, `count`, `files`), `request_decisions`, `chat`, `resume` (`turn_id`, `cause`: `interrupted`, `budget` or `goal`, `at`, `attempt`) and `dropped` (the failures and texts past the limit of 50 entries). A field with no content is left out. |
 | `reasons` | The wake reason kinds of `pending`. |
 | `dirty_since` | The first time when the 15-minute check saw a dirty tree, or `null`. |
 | `fingerprints` | The fix attempts of each blocked fingerprint, then of the 100 other fingerprints with the newest `last_at`: `fingerprint`, `failed_attempts`, `attempt_at`, `attempt_turn`, `adopted_at` (the time when the new worker of the attempt took over), `blocked_at`, `blocked_count`, `last_at`, `attempt_code` (the code identity at the reload point of the open attempt) and `failed_code` (the code identity of the last failed attempt). A code identity is one git object ID for each of `src`, `agent.toml` and `env`, with the changes that no commit holds. A fingerprint has a row only from its first fix attempt on. Each part of a fingerprint (a class, file or function name, a result path) has at most 120 characters: a longer part ends with `~` and a hash. |
@@ -1136,6 +1283,181 @@ clears the block and the fix attempts of one fingerprint. It returns
 `{"fingerprint": "<text>", "blocked": false}`. A fingerprint that is not
 blocked gives 404 `not_blocked`. A body without a text `fingerprint` gives
 400 `invalid_body`.
+
+### Change requests of a code agent
+
+TASK-66.9.1, design-code-first 7.3. A **change request** is a file in
+`requests/` of the repository of a code agent. The agent writes it to ask
+the operator for a change of a protected setting:
+
+| File | Content |
+|---|---|
+| `requests/core.toml` | A merge patch of the core in the form of `core.toml`, with a text `reason`. A table merges into the table of the core. Another value replaces the value. The empty table `{}` asks for the default value. `result.schema` and `on_failure.value` hold JSON text. The patch cannot change `kind`, `instructions` or `operator_instructions`. |
+| `requests/OPERATOR.md` | The first line `Reason: <text>`, then the full new text of the operator instructions. The app removes a copy of its own header of `OPERATOR.md`. |
+| `requests/packages.toml` | One `[[package]]` table for each package, with `name`, `specifier` (a PEP 440 version specifier such as `>=1.2,<2`, or empty for any version) and `reason`. The file holds nothing else. A URL, a marker, an extra, `pip` and `uv` are refused. |
+
+After each agent commit (`git.commit`), the app reads the three files from
+the new commit, never from the working tree. It accepts a regular file of
+at most 256 KiB only: a symlink in the commit is refused. Each new or
+changed file becomes a request:
+
+- A valid request is `pending`. The validation is the validation of the
+  management API: the patched definition must be valid. The app sends a
+  notice with no action buttons to the approvers (see "Approval
+  settings"). The operator decides in the management UI.
+- An invalid request is `invalid`, with its problems in `error`. The commit
+  result of the agent names the problems. The app sends no notice.
+- A changed file replaces the pending request of its kind (`superseded`). A
+  file that a commit removes withdraws it (`withdrawn`).
+- A file with the same content as the last request of its kind adds
+  nothing, until a decision removed that file.
+
+No request changes a setting before the operator approves it. An approved
+core or `OPERATOR.md` request makes a new definition version, as "Edit an
+agent" does. The app then renders `core.toml` or `OPERATOR.md` and commits
+it with the author `operator`.
+
+A package request (TASK-66.9.2, design-code-first 8.3) needs no
+approval: this is the package policy of the operator. The app applies a
+valid package request at once, in the background (status `applying`):
+
+1. It adds each package to its stored copy of `pyproject.toml` (a new line
+   in `project.dependencies`, or the new specifier in the line of the
+   package). No other line changes. A `[tool]` table of the request file
+   (for example `[tool.uv]`) is dropped (`detail.dropped`).
+2. It runs `uv lock` on a scratch copy with the flags of a build:
+   `--no-build`, `--no-config`, `--no-python-downloads`, the sandbox
+   interpreter, the shared uv cache and a clean environment. It adds
+   `--exclude-newer` with the time 7 days ago, so each version that uv
+   picks is at least 7 days old.
+3. It checks the lock: each package from an index must have wheels, and
+   each wheel a hash. A failure stops with the step `guard`.
+4. It stores the lock diff in `detail.lock_diff`, then builds the new
+   environment and runs the import check in the sandbox.
+5. Only then it stores the new files as approved, renders `env/` with an
+   operator commit, and reloads the worker. The request is `approved`,
+   with the note "Applied without approval: the package policy allows
+   it." and `detail.previous`. The app logs each new package and sends the
+   approvers a notice with the new packages.
+
+A failed step makes the request `rejected`, with `error` (`<step>:
+<text>`) and `detail.stage`. The approved files and the environment in
+force stay. An app stop can interrupt a request that is `applying`. At
+the next start, the app compares the stored digest with `detail.digest`
+(the digest of the new files). When they are equal, the new environment
+is in force: the request becomes `approved`, and the approvers get the
+notice. Otherwise the request becomes `rejected`. The same check applies
+to a revoke (`detail.revoke_digest`): it becomes `revoked`, or goes back
+to `approved`. The operator can reject a package request while it is
+still `pending`. An approval of a package request gives 409
+`applies_without_approval`.
+
+The operator can **revoke** an applied package request. The app restores
+the requirement of each requested package from `detail.previous` (it
+removes a package that was new), and runs the same lock, guard, build and
+check (`detail.revoke_lock_diff`). The request is then `revoked`, with a
+new decision file and a `request_decision` wake. A failed revoke leaves
+the request `approved`, with the error `revoke failed: <step>: <text>`.
+
+Each decision writes `requests/decisions/<request ID>.toml` (the fields
+`id`, `kind`, `path`, `status`, `request_commit`, `decided_at`, `reason`,
+`note`, `error`, `definition_version`, `edited` and `applied_text`),
+removes the request file when it still holds the decided content, and
+commits both with the author `operator`. The decision then goes to the wake
+service as a `request_decision` wake reason (see "Wake reasons of a code
+agent"). A failed decision commit is logged. The next intake of the agent
+tries it again.
+
+With the setting `code_agents` off, the intake reads nothing, and each
+route gives 409 `code_agents_off`. An unknown agent gives 404
+`agent_not_found`. A pipeline agent gives 409 `not_code_agent`. The change
+events have the topic `code_requests`, the action `created`, `edited`,
+`superseded`, `withdrawn` or `decided`, the request ID, and the data
+`agent_id`, `kind` and `status`. A package request also has the actions
+`applying`, `locked` (the lock diff is ready) and `revoke_failed`.
+
+#### Request object
+
+| Field | Meaning |
+|---|---|
+| `id` | The request ID: 32 hexadecimal characters. |
+| `agent_id` | The agent. |
+| `kind` | `core`, `operator` or `packages`. |
+| `path` | The request file. |
+| `status` | `pending`, `applying` (a package request or its revoke while the app builds), `approved`, `rejected`, `revoked`, `superseded`, `withdrawn` or `invalid`. |
+| `commit` | The agent commit that held the file. |
+| `text` | The text of the file. |
+| `edited` | The text after an edit of the operator, or `null`. An approval applies this text. |
+| `reason` | The reason of the request (of the edited text, after an edit). |
+| `base_version` | The definition version when the app read the request. |
+| `result_version` | The new definition version of an approved core or `OPERATOR.md` request, or `null`. |
+| `note` | The text of the operator for the agent, or `null`. |
+| `error` | The problems of an invalid request, or the error of a failed change, or `null`. |
+| `detail` | Data of the kind. A package request has `lock_diff` (`added` and `removed`: `[{"name", "version"}]`, `changed`: `[{"name", "old", "new"}]`) after its lock, `previous` (the requirement of each requested name before the change, or `null`) after its lock, `digest` (the digest of the new files) after its lock, `revoking` (`true` when the last change that started was a revoke), `dropped` (dropped tables), `revoke_lock_diff` and `revoke_digest` after the lock of a revoke, and `stage` after a failed step. |
+| `created_at`, `updated_at`, `decided_at` | ISO 8601 times in UTC. |
+| `decision_commit` | The operator commit of the decision file, or `null` while the app did not make it. |
+
+#### List the requests
+
+`GET api/agents/{id}/requests?status=<status>&limit=<n>` returns
+`{"requests": [<request>, ...], "pending": <count>}`, newest first. `limit`
+is 1 to 200 (default 50). An unknown status or limit gives 400
+`invalid_query`.
+
+#### Read a request
+
+`{rid}` is the request ID. `GET api/agents/{id}/requests/{rid}` returns
+the request object with `preview`: the change that an approval makes now,
+against the current definition.
+
+| Field | Meaning |
+|---|---|
+| `version` | The current definition version. Send it as `base_version` of the approval. |
+| `changes` | Core: the changed fields, `[{"path", "old", "new"}]`, as "Compare two versions". |
+| `old_text`, `new_text` | `OPERATOR.md`: the current and the new operator instructions. |
+| `diff` | `OPERATOR.md`: a unified diff of the lines of the two texts, one line for each entry. |
+| `packages` | Packages: `[{"name", "specifier", "reason"}]`. |
+| `error` | Why the request does not apply now, for example when the core changed. |
+
+`preview` is `null` when the agent is no longer a code agent. A request of
+another agent, or an unknown request, gives 404 `request_not_found`.
+
+#### Edit a request
+
+`PUT api/agents/{id}/requests/{rid}` with `{"text": "<file text>"}`
+replaces the text of a pending request. The text gets the validation of the
+intake. It returns the request with its preview. An invalid text gives 422
+`request_invalid` with the problems in `details`. A request that is not
+pending gives 409 `not_pending`. A text above 256 KiB gives 400
+`invalid_body`.
+
+#### Approve a request
+
+`POST api/agents/{id}/requests/{rid}/approve` with
+`{"base_version": <n>, "note": "<text>"}` applies a pending request and
+returns the decided request. Both fields are optional. A package request
+gives 409 `applies_without_approval`. `note` has at most
+4000 characters. A `base_version` that is not the current definition
+version gives 409 `version_conflict`. Without `base_version`, the app
+skips this check and approves against the definition of the moment. We
+recommend that each client sends `base_version`. The checks of the edit
+apply too.
+
+#### Revoke a package request
+
+`POST api/agents/{id}/requests/{rid}/revoke` with `{"note": "<text>"}`
+starts the revoke of an applied package request and returns it with the
+status `applying` (202). A request that is not an applied package request
+gives 409 `not_revocable`. So does a request while a later applied package
+request of the same agent changed one of the same packages: revoke the
+later request first. So does a request while another package request of
+the same agent is `pending` or `applying`: wait until it is decided.
+
+#### Reject a request
+
+`POST api/agents/{id}/requests/{rid}/reject` with
+`{"note": "<text>"}` rejects a pending request and returns it. `note` is
+optional.
 
 ### Conversation of a code agent
 
@@ -1500,6 +1822,8 @@ The API returns an agent as this object:
   "version": 3,
   "created_at": "<time>",
   "updated_at": "<time>",
+  "changed_at": "<time>",
+  "code_commit": {"sha": "<commit SHA>", "at": "<time>"},
   "private_store": {"id": "<store ID>", "name": "heating_private"},
   "definition": {"name": "Heating", "...": "..."},
   "pipeline_version": 4,
@@ -1514,6 +1838,13 @@ The API returns an agent as this object:
 - `version` is the current version.
 - `enabled` is not part of the definition. A change to it adds no version.
 - `private_store` is `null` only if the store is missing.
+- `updated_at` moves when the definition, the name or `enabled` changes.
+- `code_commit` is the last commit by a code agent to its repository: the
+  full SHA and the time. A commit of the app (the brain) or of the
+  operator (the rendered protected files) does not set it. It is `null`
+  until the first commit by the agent, and for a pipeline agent.
+- `changed_at` is the later of `updated_at` and `code_commit.at`. The
+  agents list shows it in the column Changed.
 - `pipeline_version` is the current version of the pipeline of the agent
   (see "Pipeline"). 0 means that the agent has no pipeline version yet.
 - `parent_agent_id` names the parent agent of a **sub-agent**: an agent

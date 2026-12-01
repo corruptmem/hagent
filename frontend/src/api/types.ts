@@ -149,7 +149,16 @@ export interface AgentDefinition {
     max_outputs: number;
     /** The outputs allowlist (task-66.6): key patterns and platforms. */
     output_keys: string[];
-    output_platforms: ("sensor" | "binary_sensor")[];
+    /** Output platforms, and the platforms of declared inputs (TASK-83). */
+    output_platforms: (
+      | "sensor"
+      | "binary_sensor"
+      | "button"
+      | "select"
+      | "number"
+      | "text"
+      | "switch"
+    )[];
   };
   inputs: { entities: string[]; devices: string[] };
   outputs: string[];
@@ -417,6 +426,12 @@ export interface StoreRef {
   name: string;
 }
 
+/** A commit by a code agent to its repository (TASK-85). */
+export interface CodeCommit {
+  sha: string;
+  at: string;
+}
+
 export interface AgentSummary {
   id: string;
   name: string;
@@ -424,6 +439,10 @@ export interface AgentSummary {
   version: number;
   created_at: string;
   updated_at: string;
+  /** The later of updated_at and the last code commit (TASK-85). */
+  changed_at?: string;
+  /** The last commit by a code agent to its repository, else null. */
+  code_commit?: CodeCommit | null;
   private_store: StoreRef | null;
   /** The parent agent of a sub-agent (task-51.5), else null. */
   parent_agent_id?: string | null;

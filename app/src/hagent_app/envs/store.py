@@ -105,6 +105,34 @@ class EnvStore:
 
         await self._db.run(run)
 
+    async def approve(self, agent_id: str, files: EnvFiles, build: str) -> None:
+        """Store ``files`` as the approved files of ``agent_id``, with the
+        build of them that is in force (TASK-66.9.2). The app calls it only
+        after the build and its import check passed."""
+        now = _now()
+        digest = files.digest
+
+        def run(conn: Any) -> None:
+            conn.execute(
+                "UPDATE code_envs SET pyproject = ?, lock = ?, digest = ?, "
+                "approved_at = ?, built_digest = ?, build = ?, built_at = ?, "
+                "failed_digest = NULL, failed_at = NULL, error = NULL "
+                "WHERE agent_id = ?",
+                (
+                    files.pyproject,
+                    files.lock,
+                    digest,
+                    now,
+                    digest,
+                    build,
+                    now,
+                    agent_id,
+                ),
+            )
+            _event(conn, agent_id, BUILT, {"digest": digest, "build": build}, now)
+
+        await self._db.run(run)
+
     async def failed(self, agent_id: str, digest: str, stage: str, error: str) -> None:
         """Record a failed build. The environment in force does not change."""
         now = _now()

@@ -2,8 +2,9 @@
 
 The integration is thin. It holds no agent configuration. It keeps one
 link to the hagent app (``link.py``), shows one device per agent, and
-forwards invocations: the ``hagent.invoke`` action, the AI Task entities
-and the Assist conversation entities. See ``docs/link.md`` and design
+forwards invocations: the ``hagent.invoke`` action, the AI Task entities,
+the Assist conversation entities and the declared inputs of code agents
+(button, select, number, text and switch entities). See ``docs/link.md`` and design
 sections 6, 9.2, 9.3 and 15.
 """
 
@@ -43,7 +44,17 @@ from .invoke import link_error, result_data
 from .link import LinkClient, LinkError, link_url
 from .runtime import HagentRuntime, issue_id
 
-PLATFORMS = ["binary_sensor", "sensor", "switch", "ai_task", "conversation"]
+PLATFORMS = [
+    "binary_sensor",
+    "sensor",
+    "switch",
+    "button",
+    "select",
+    "number",
+    "text",
+    "ai_task",
+    "conversation",
+]
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 

@@ -102,7 +102,9 @@ def get_state(
     last_updated: the last change of the value or an attribute. last_reported: the last
     report, also with the same value. An old last_changed with a recent last_reported
     means a live sensor with a steady value. last_reported can be up to one refresh
-    interval late (the states option report_refresh_seconds, 5 minutes by default).
+    interval late (the states option report_refresh_seconds, 5 minutes by default). In
+    shadow mode, an entity that you wrote shows your newest would-be value, with the key
+    shadow (its time, the service, and the live HA value).
     """
     return call("ha.get_state", _models.HaGetState, locals())
 

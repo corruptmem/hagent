@@ -14,6 +14,7 @@ import { leafPaths } from "./definition";
 import {
   DEFINITION_FIELDS,
   INTROS,
+  REQUEST_TEXT,
   SKILL_EDITOR,
   SKILL_FIELDS,
   SKILL_TEXT,
@@ -422,6 +423,9 @@ describe("help module", () => {
       typeof t === "function" ? t("<value>") : t,
     ),
     ...Object.values(SKILL_EDITOR),
+    ...Object.values(REQUEST_TEXT).map((t) =>
+      typeof t === "function" ? t("<value>") : t,
+    ),
     ...Object.values(NOTES).flatMap((t) =>
       typeof t === "string"
         ? [t]

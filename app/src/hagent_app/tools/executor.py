@@ -3,7 +3,9 @@
 ``ToolExecutor.execute`` runs these steps for each call, in this order:
 
 1. Find the tool. Check that the definition turns on the tool.
-2. Validate the arguments. Unknown arguments fail.
+2. Validate the arguments. Unknown arguments fail. Arguments that hold
+   ``NaN``, ``Infinity`` or ``-Infinity`` fail with ``invalid_arguments``
+   for each origin (task-67).
 3. ``authorize``: the scope check. It returns a prepared request.
 4. A dry run of a call that writes or needs approval stops here. It records
    the call and returns the prepared request, with no approval request.
@@ -53,10 +55,12 @@ import contextlib
 import logging
 from collections.abc import Iterable, Mapping
 from dataclasses import replace
+from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from pydantic import ValidationError
 
+from hagent_app import json_text
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.ha.client import HAError
 from hagent_app.pipeline.author import authored
@@ -85,6 +89,13 @@ from hagent_app.tools.pipeline_tools import PIPELINE_TOOLS
 from hagent_app.tools.registry import RegistryUnavailableError
 from hagent_app.tools.sandbox_tools import SANDBOX_TOOLS
 from hagent_app.tools.scope import ScopeDeniedError
+from hagent_app.tools.shadow import resolve_entries
+from hagent_app.tools.shadow_overlay import (
+    applies,
+    apply_latest,
+    latest_ids,
+    overlay_for,
+)
 from hagent_app.tools.skill_tools import SKILL_TOOLS
 from hagent_app.tools.store_tools import STORE_TOOLS
 from hagent_app.tools.stores import ShadowRecorder, StoreError
@@ -143,6 +154,11 @@ CODE_TOOL_NAMES: frozenset[str] = frozenset(
 # keeps the same value: it cannot import this module (an import cycle).
 CODE_ORIGIN = "code"
 APPROVAL_REQUIRED = "approval_required"
+# The refusal of arguments with NaN, Infinity or -Infinity (task-67).
+NON_FINITE_MESSAGE = (
+    "the arguments hold a number that is not finite (NaN or Infinity); "
+    "JSON has no such numbers"
+)
 # The refusals of a shadow write (design-code-first 16).
 SHADOW_READ_ONLY = "shadow_read_only"
 SHADOW_UNAVAILABLE = "shadow_unavailable"
@@ -277,6 +293,20 @@ class ToolExecutor:
         copy._tools = {n: t for n, t in self._tools.items() if n in CODE_TOOL_NAMES}
         return copy
 
+    async def shadow_latest(
+        self, ctx: ToolContext, data: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Put the shadow overlay of the context agent into the ``latest``
+        map of invocation data (TASK-79). The same overlay as the read tools:
+        empty for a live call and for a test call."""
+        ids = latest_ids(data)
+        if not ids:
+            return data
+        overlay = await overlay_for(
+            ctx, self._env.shadow_overlay, self._env.states, ids, datetime.now(UTC)
+        )
+        return apply_latest(data, overlay)
+
     async def refuse(
         self, ctx: ToolContext, name: str, arguments: Any, code: str, message: str
     ) -> ToolResult:
@@ -354,6 +384,12 @@ class ToolExecutor:
             return await self._deny(
                 call, "tool_off", f"the definition does not turn on {name}"
             )
+        # The model parser and the parser of JSON keep NaN and Infinity, but
+        # JSON has no such numbers. The audit row records them as null, so
+        # a call with them would run other arguments than its row holds.
+        # One rule for each origin: such a call never runs (task-67).
+        if json_text.has_non_finite(arguments):
+            return await self._deny(call, "invalid_arguments", NON_FINITE_MESSAGE)
         try:
             args = tool.args_model.model_validate(arguments)
         except ValidationError as err:
@@ -589,10 +625,21 @@ class ToolExecutor:
             return ToolResult(
                 False, error_code="audit_failed", error="the audit log failed"
             )
+        entries = tool.shadow_entries(prepared)
         try:
-            await recorder.record(
-                ctx, tool.name, tool.shadow_entries(prepared), audit_id
+            entries = await resolve_entries(
+                ctx,
+                self._env.shadow_overlay if applies(ctx) else None,
+                self._env.states,
+                tool=tool.name,
+                entries=entries,
+                now=datetime.now(UTC),
             )
+        except Exception:
+            # The row stays without a resolved effect: a read resolves it.
+            _LOG.exception("cannot resolve the shadow write of %s", tool.name)
+        try:
+            await recorder.record(ctx, tool.name, entries, audit_id)
         except Exception as err:
             _LOG.exception("cannot record the shadow write of %s", tool.name)
             await self._finish(audit_id, "error", f"the shadow record failed: {err}")

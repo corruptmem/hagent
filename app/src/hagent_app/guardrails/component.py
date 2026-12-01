@@ -23,7 +23,7 @@ from aiohttp import web
 
 from hagent_app.agents.store import find_agent
 from hagent_app.guardrails import rollback
-from hagent_app.http.errors import ApiError
+from hagent_app.http.errors import ApiError, json_response
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -158,4 +158,4 @@ class GuardrailsComponent:
         if not text.isdigit() or not 1 <= int(text) <= 1000:  # noqa: PLR2004
             raise ApiError(400, "invalid_query", "limit must be 1 to 1000")
         rows = await db.run(lambda c: rollback.list_rollbacks(c, agent_id, int(text)))
-        return web.json_response({"rollbacks": rows})
+        return json_response({"rollbacks": rows})
