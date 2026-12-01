@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-01 01:20'
-updated_date: '2026-12-01 01:24'
+updated_date: '2026-12-01 04:39'
 labels:
   - code-first
 dependencies: []
@@ -39,3 +39,18 @@ A code agent continues its conversation from the newest complete snapshot in .ha
 6. UI: button with inline confirm and the hint in the chat transcript; divider at the boundary.
 7. Tests, docs/api.md, design 11.3, CHANGELOG.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Implemented in 2dcf97d (on the task-80 base).
+- Reset boundary: repository event conversation_new with {after_turn}, the newest code_turns ID (history.start_conversation). No file moves, so the runs stay in .hagent/history/, git, the chat and search_conversation_history; prune rules unchanged.
+- ConversationRunner.history(): a run at or before after_turn gives no messages but keeps its update cursor (no old update entry again). The first prompt starts with NEW_CONVERSATION_NOTE (new conversation, knowledge/, search).
+- Waker.new_conversation under the agent lock: None (409 turn_running) while a turn runs; drops a pending resume reason; publishes code_wakes 'new_conversation'.
+- Route POST api/agents/{id}/conversation/new in CodeApi.
+- Refusal: ContentFilterError, or a ModelAPIError/ProviderError whose text has 'safety system', 'content_filter' or 'content management policy'. The turn error then starts with 'refusal: '. Conversation page fields conversation_start and new_conversation_hint (two newest ended turns after the boundary are refusals).
+- UI: 'Start a new conversation' with inline confirm and the hint in the code agent chat; divider at the boundary.
+- Tests: runner (no old messages, search finds old turn, plan/knowledge/state byte-identical, refusal prefix with the live OpenAI text), transcript page hint + real turn rows, route (409 running, resume dropped, 404/409). mise run check passes.
+- Docs: docs/api.md, design-code-first 11.3, CHANGELOG.
+- Note: the task file came to this branch by cherry-picking b7d6f7e from impl2 (same patch, so a rebase skips it).
+<!-- SECTION:NOTES:END -->
