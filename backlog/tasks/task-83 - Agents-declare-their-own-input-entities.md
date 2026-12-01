@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-01 00:25'
-updated_date: '2026-12-01 00:29'
+updated_date: '2026-12-01 06:54'
 labels:
   - code-first
   - integration
@@ -40,3 +40,21 @@ Operator request 2026-12-01: an agent can define its own input entities in HA, f
 6. Integration: button/select/number/text platforms and input switches; unique ID <agent>_input_<key>; removal of gone and stale input entities; context user ID to the link.
 7. Tests app + integration (each kind), docs (link.md, api.md, design-code-first), CHANGELOG.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Implemented in commit b3c69a5 on branch task-83. mise run check passes.
+
+Design decisions:
+- Specs: the inputs come from [inputs] in agent.toml. The last valid declarations (code_declarations) hold the specs. The new table code_input_values (migration 1495) holds only the values, the time, the user ID and the context ID.
+- Migration number: 1495, not 1490. TASK-66.9 uses 1490. Check for a collision again at merge time.
+- Guardrails: guardrails.max_outputs counts outputs and inputs together. output_keys and output_platforms also bound inputs (output_platforms now accepts button, select, number, text and switch). The link size of the inputs has a bound (MAX_OUTPUTS_BYTES). A refused declaration starts an error turn.
+- Admin rule exception: any HA user who may use an input entity can change it. The integration sends the user ID. The app checks the value again and never trusts the integration. link.md and the design document this.
+- Link revision 4: the snapshot field inputs and the command input. An integration of an older revision ignores the field.
+- Invocation: kind input, data.input = {id, platform, value, user_id, context_id, at}. The router drops a data.input from any other source, so an invoke cannot forge it. Each invocation carries data.inputs (the current values; buttons have no value).
+- Text inputs take no pattern: HA Core would run the pattern of untrusted agent code.
+- Entity IDs stay fixed: unique ID <agent>_input_<key>. The integration removes the entity of a removed declaration. It keeps the entities when a snapshot has no inputs field.
+- test_invocation.py passes no inputs (data.inputs is {} there). code.test_invoke and python.run pass the current values.
+- The client wheel hash in envs/template/uv.lock changed because the client types changed.
+<!-- SECTION:NOTES:END -->
