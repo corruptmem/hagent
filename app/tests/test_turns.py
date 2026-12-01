@@ -1158,6 +1158,51 @@ async def test_out_of_scope_tool_call_never_reaches_ha(h: Harness) -> None:
     assert entry.invocation_id == result.turn_id
 
 
+async def test_a_model_tool_call_with_nan_reaches_neither_ha_nor_a_store(
+    h: Harness,
+) -> None:
+    """The model sends JSON text with ``NaN``. ``pydantic_core.from_json``
+    keeps it, so the executor must refuse the call (task-67)."""
+    agent = await make_agent(
+        h,
+        tools__ha__level="control",
+        tools__ha__scope={"areas": ["kitchen"]},
+    )
+    args = (
+        '{"domain": "light", "service": "turn_on",'
+        ' "target": {"entity_id": "light.kitchen"},'
+        ' "data": {"brightness_pct": NaN}}'
+    )
+    chat = Script(
+        replies=[
+            lambda _call: ModelResponse(
+                parts=[
+                    ToolCallPart(
+                        model_tool_name("ha.call_service"), args, tool_call_id="c1"
+                    )
+                ]
+            ),
+            text("could not"),
+        ]
+    )
+    h.reset()
+    result = await runner(h, Models(chat)).run_turn(agent, TurnInput("invoke"))
+    assert result.ok
+    assert h.ha.ha_commands() == []
+    # The prompt reads the stores. No call writes.
+    assert {c[0] for c in h.store_calls()} <= {"describe", "list_items", "read"}, (
+        h.store_calls()
+    )
+    record = await TurnHistory(h.db).get(result.turn_id)
+    assert record is not None
+    [call] = record.tool_call_records
+    assert call.error_code == "invalid_arguments"
+    [entry] = await h.audit.entries(agent.id)
+    assert entry.decision == "denied"
+    assert entry.request is not None
+    assert entry.request["data"] == {"brightness_pct": None}
+
+
 async def test_sandbox_run_is_a_tool_call_in_the_trace(h: Harness) -> None:
     # Task-36: a sandbox run counts as a tool call, is in the trace with its
     # audit row, and the audit row names the turn.

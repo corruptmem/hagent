@@ -35,7 +35,7 @@ from aiohttp import WSMsgType, web
 from hagent_app.agents import Agent, AgentReader, AgentSwitch
 from hagent_app.agents.models import AgentNotFoundError
 from hagent_app.config import SUPERVISOR_WS_URL
-from hagent_app.http.errors import ApiError
+from hagent_app.http.errors import ApiError, json_response
 from hagent_app.http.events import ChangeEvent, ChangeEvents
 from hagent_app.link.config import LinkConfig
 from hagent_app.link.protocol import (
@@ -219,7 +219,7 @@ class LinkComponent:
         """
         if self._ctx is None:
             raise ApiError(503, "not_ready", "the link is not running")
-        return web.json_response(
+        return json_response(
             {
                 "host": self._host(),
                 "port": self._ctx.config.port,

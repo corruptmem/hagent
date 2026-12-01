@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 from hagent_app.ha.client import HAError
-from hagent_app.http.errors import ApiError
+from hagent_app.http.errors import ApiError, json_response
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -106,7 +106,7 @@ class CatalogComponent:
             body = await self.catalog()
         except CatalogUnavailableError as err:
             raise ApiError(503, "not_ready", str(err)) from err
-        return web.json_response(body)
+        return json_response(body)
 
     async def _users(self, _request: web.Request) -> web.Response:
         ctx = self._ctx
@@ -120,11 +120,11 @@ class CatalogComponent:
                 _LOG.warning("HA command %s failed: %s", USERS_COMMAND, err)
                 reason = f"HA refused {USERS_COMMAND}"
             else:
-                return web.json_response(
+                return json_response(
                     {"source": "auth", "reason": None, "users": auth_users(raw)}
                 )
         users = person_users(ctx)
-        return web.json_response(
+        return json_response(
             {"source": "persons" if users else None, "reason": reason, "users": users}
         )
 

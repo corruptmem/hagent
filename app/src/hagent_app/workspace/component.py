@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, NoReturn
 from aiohttp import web
 
 from hagent_app.agents import Agent, AgentReader
-from hagent_app.http.errors import ApiError
+from hagent_app.http.errors import ApiError, json_response
 from hagent_app.http.events import ChangeEvent, ChangeEvents
 from hagent_app.settings.model import (
     DEFAULT_WORKSPACE_MAX_ENTRIES,
@@ -247,7 +247,7 @@ class WorkspacesComponent:
         data["quota_source"] = (
             "settings" if agent.definition.workspace.quota_mb is None else "definition"
         )
-        return web.json_response(data)
+        return json_response(data)
 
     def _quota(self, agent: Agent, workspace: AgentWorkspace) -> dict[str, Any]:
         return {
@@ -278,7 +278,7 @@ class WorkspacesComponent:
         except WorkspaceError as err:
             _raise_workspace(err)
         data.update(self._quota(agent, workspace))
-        return web.json_response(data)
+        return json_response(data)
 
     async def _read(self, request: web.Request) -> web.Response:
         workspace = await self._workspace(request)
@@ -292,7 +292,7 @@ class WorkspacesComponent:
             raise ApiError(400, "workspace_path", str(err)) from err
         except WorkspaceError as err:
             _raise_workspace(err)
-        return web.json_response(data)
+        return json_response(data)
 
     async def _download(self, request: web.Request) -> web.StreamResponse:
         workspace = await self._workspace(request)
@@ -350,7 +350,7 @@ class WorkspacesComponent:
         except WorkspaceError as err:
             status = _ERROR_STATUS.get(err.code, 400)
             raise ApiError(status, err.code, err.message) from err
-        return web.json_response(result)
+        return json_response(result)
 
     async def _pin(self, request: web.Request) -> web.Response:
         workspace = await self._workspace(request)
@@ -362,7 +362,7 @@ class WorkspacesComponent:
             raise ApiError(400, "workspace_path", str(err)) from err
         except WorkspaceError as err:
             _raise_workspace(err)
-        return web.json_response(result)
+        return json_response(result)
 
     async def _unpin(self, request: web.Request) -> web.Response:
         workspace = await self._workspace(request)
@@ -374,17 +374,17 @@ class WorkspacesComponent:
             raise ApiError(400, "workspace_path", str(err)) from err
         except WorkspaceError as err:
             _raise_workspace(err)
-        return web.json_response(result)
+        return json_response(result)
 
     async def _clear(self, request: web.Request) -> web.Response:
         agent = await self._agent(request)
         workspace = self.workspaces.for_agent(agent)
         count = await workspace.clear()
         if agent.definition.kind != "code":
-            return web.json_response({"cleared": True, "entries": count})
+            return json_response({"cleared": True, "entries": count})
         # A code agent has no analysis workspace (design-code-first 18), so
         # the folder itself goes too.
         removed = await self.workspaces.remove_folder(agent.id)
-        return web.json_response(
+        return json_response(
             {"cleared": True, "entries": count, "folder_removed": removed}
         )
