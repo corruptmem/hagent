@@ -168,6 +168,7 @@ from hagent_app.code.capabilities import (
     GOAL_RETRIES,
     PURPOSE_COMPACTION,
     TOOL_RESULT_CHARS,
+    TOOL_RETRIES,
     CapabilityParts,
     CompactionPurposeModel,
     PurposeModel,
@@ -1748,7 +1749,10 @@ class ConversationRunner:
             instructions=[preamble(goal=goal is not None), operator_text(agent)],
             tools=core_tools + turn_tools,
             output_type=str,
-            retries={"tools": 1, "output": 1 if goal is None else GOAL_RETRIES},
+            retries={
+                "tools": TOOL_RETRIES,
+                "output": 1 if goal is None else GOAL_RETRIES,
+            },
             capabilities=capabilities,
         )
 

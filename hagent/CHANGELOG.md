@@ -17,6 +17,12 @@
   agent with a package request in `applying` keeps its lock until the next
   start.
 
+- Code agents: a failed tool call no longer ends a turn at the second
+  failure in a row (TASK-94). A turn, its sub-agents and a goal turn allow
+  5 failures of one tool in a row. The model gets each error and can
+  correct the call. The sixth failure in a row ends the turn. A success of
+  the tool resets its count.
+
 ## 0.5.12
 
 - Code agents: a code agent can have a goal (TASK-80.1). The operator sets
