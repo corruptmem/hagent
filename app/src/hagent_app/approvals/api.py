@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from aiohttp import web
 
-from hagent_app.http.errors import ApiError, read_json
+from hagent_app.http.errors import ApiError, json_response, read_json
 
 if TYPE_CHECKING:
     from hagent_app.approvals.service import ApprovalService, Decision
@@ -92,7 +92,7 @@ class ApprovalsApi:
         records = await service.list_requests(
             status=status, agent_id=agent_id, limit=limit
         )
-        return web.json_response(
+        return json_response(
             {
                 "approvals": [r.to_json() for r in records],
                 "can_answer": user is not None and user in approvers,
@@ -117,7 +117,7 @@ class ApprovalsApi:
             and user in record.approvers
             and user in service.current_approvers()
         )
-        return web.json_response(body)
+        return json_response(body)
 
     async def answer(self, request: web.Request) -> web.Response:
         """POST /api/approvals/{id}/answer: accept or reject."""
@@ -134,4 +134,4 @@ class ApprovalsApi:
             status, code, message = _ANSWER_ERRORS[outcome]
             raise ApiError(status, code, message)
         record = await service.get(request_id)
-        return web.json_response(record.to_json() if record else {})
+        return json_response(record.to_json() if record else {})

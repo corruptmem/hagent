@@ -23,10 +23,16 @@ from hagent_app.http import HttpServer
 from hagent_app.providers.cache import CacheTable, cache_lifetime_errors
 from hagent_app.router import RouterComponent
 from hagent_app.tools import StateView
-from hagent_app.turns import TurnHistory, TurnInput, TurnResult, TurnRunner
+from hagent_app.turns import (
+    TurnHistory,
+    TurnInput,
+    TurnResult,
+    TurnRunner,
+    model_tool_name,
+)
 from helpers.agents import definition
 from helpers.tools import Harness, harness
-from pydantic_ai.messages import ToolReturnPart
+from pydantic_ai.messages import ModelResponse, ToolCallPart, ToolReturnPart
 from test_turns import Models, Script, text, tool
 
 CONTROL_KITCHEN = {
@@ -310,3 +316,41 @@ def test_app_wires_the_definition_check_into_the_router() -> None:
     # The router gets the narrow checker, not a method of the agents
     # component (task-31.2 review N1).
     assert router.definition_check is agents.definition_check
+
+
+async def test_the_test_route_holds_no_non_finite_number(env: Env) -> None:
+    """The route returns agent-supplied JSON. A model call with ``NaN`` and
+    a body with ``NaN`` give valid JSON (task-67)."""
+    agent = await env.h.agent(**CONTROL_KITCHEN)
+    resp = await env.client.post(
+        f"/api/agents/{agent.id}/test",
+        data=b'{"input": {"data": {"level": NaN}}}',
+        headers={"Content-Type": "application/json"},
+    )
+    assert resp.status == 400
+    assert (await resp.json())["error"]["code"] == "invalid_json"
+
+    args = (
+        '{"domain": "light", "service": "turn_on",'
+        ' "target": {"entity_id": "light.kitchen"}, "data": {"level": Infinity}}'
+    )
+    env.chat.replies = [
+        lambda _call: ModelResponse(
+            parts=[ToolCallPart(model_tool_name("ha.call_service"), args, "c1")]
+        ),
+        text("done"),
+    ]
+    env.h.reset()
+    resp = await env.client.post(f"/api/agents/{agent.id}/test", json={})
+    raw = await resp.text()
+    assert resp.status == 200, raw
+
+    def refuse(token: str) -> Any:
+        raise AssertionError(token)
+
+    body = json.loads(raw, parse_constant=refuse)
+    assert body["planned_calls"] == []
+    [denied] = body["denied_calls"]
+    assert denied["code"] == "invalid_arguments"
+    assert denied["data"] == {"level": None}
+    assert env.h.ha.ha_commands() == []

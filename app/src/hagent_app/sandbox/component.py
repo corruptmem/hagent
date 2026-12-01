@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 from hagent_app.agents.definition import AgentDefinition
-from hagent_app.http.errors import ApiError
+from hagent_app.http.errors import ApiError, json_response
 from hagent_app.sandbox.launcher import MIB, Runtime
 from hagent_app.sandbox.service import (
     SCRATCH_MAX_AGE_SECONDS,
@@ -142,9 +142,9 @@ class SandboxComponent:
         }
 
     async def _status(self, request: web.Request) -> web.Response:
-        return web.json_response(self._view(self._service()))
+        return json_response(self._view(self._service()))
 
     async def _probe(self, request: web.Request) -> web.Response:
         sandbox = self._service()
         await sandbox.probe()
-        return web.json_response(self._view(sandbox))
+        return json_response(self._view(sandbox))

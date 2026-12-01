@@ -53,6 +53,17 @@ RULE_STATES: tuple[RuleState, ...] = ("active", "shadow", "off")
 MAX_SHADOW_RULES = 10
 
 
+def _spec_text(spec: Mapping[str, Any]) -> str:
+    """The JSON text of a rule spec. A spec with ``NaN``, ``Infinity`` or
+    ``-Infinity`` fails with ``invalid_spec``: JSON has no such numbers
+    (task-67)."""
+    try:
+        return json.dumps(dict(spec), sort_keys=True, allow_nan=False)
+    except ValueError:
+        msg = "the spec holds a number that is not finite (NaN or Infinity)"
+        raise StoreError("invalid_spec", msg) from None
+
+
 def _now() -> str:
     return datetime.now(UTC).isoformat()
 
@@ -153,7 +164,7 @@ class RuleStore:
         ``guard`` runs in the write transaction, as in each write below.
         """
         rule_id = uuid.uuid4().hex
-        text = json.dumps(dict(spec), sort_keys=True)
+        text = _spec_text(spec)
         author = change_author.get()
 
         def run(conn: sqlite3.Connection) -> dict[str, Any]:
@@ -178,7 +189,7 @@ class RuleStore:
         guard: Guard | None = None,
     ) -> dict[str, Any]:
         """Add a new version. It becomes current, in the state ``draft``."""
-        text = json.dumps(dict(spec), sort_keys=True)
+        text = _spec_text(spec)
         author = change_author.get()
 
         def run(conn: sqlite3.Connection) -> dict[str, Any]:
@@ -318,9 +329,11 @@ class RuleStore:
             {
                 **dict(c),
                 "_id": uuid.uuid4().hex,
-                "_text": json.dumps(c["spec"], sort_keys=True),
+                "_text": _spec_text(c["spec"]),
             }
             if c.get("op") == "add"
+            else {**dict(c), "_text": _spec_text(c["spec"])}
+            if c.get("op") == "edit"
             else dict(c)
             for c in changes
         ]
@@ -898,7 +911,7 @@ def insert_handler(
     it. Every other writer goes through ``RuleStore``.
     """
     rule_id = uuid.uuid4().hex
-    _create(conn, agent_id, rule_id, json.dumps(dict(spec), sort_keys=True))
+    _create(conn, agent_id, rule_id, _spec_text(spec))
     if state != "draft":
         _set_state(conn, agent_id, rule_id, state)
     if first:
@@ -922,7 +935,7 @@ def _apply(
             result["position"] = order.index(result["id"])
         return {"op": op, **result}
     if op == "edit":
-        text = json.dumps(change["spec"], sort_keys=True)
+        text = change["_text"]
         return {"op": op, **_update(conn, agent_id, change["handler_id"], text)}
     if op == "set_state":
         return {

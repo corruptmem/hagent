@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 from hagent_app.agents.store import find_agent
-from hagent_app.http.errors import ApiError, read_json
+from hagent_app.http.errors import ApiError, json_response, read_json
 from hagent_app.pipeline.handover import hand_over_reviews
 from hagent_app.pipeline.service import PipelineService
 from hagent_app.pipeline.store import MAX_REASON, PipelineError
@@ -149,13 +149,13 @@ class PipelineComponent:
     async def get(self, request: web.Request) -> web.Response:
         """The current pipeline version and the live scheduler state."""
         agent_id = await self._agent_id(request)
-        return web.json_response(await self._call(self.service.get(agent_id)))
+        return json_response(await self._call(self.service.get(agent_id)))
 
     async def stats(self, request: web.Request) -> web.Response:
         """The statistics of the current version of each live handler."""
         agent_id = await self._agent_id(request)
         handlers = await self._call(self.service.stats(agent_id))
-        return web.json_response({"handlers": handlers})
+        return json_response({"handlers": handlers})
 
     async def versions(self, request: web.Request) -> web.Response:
         """The versions, newest first."""
@@ -164,15 +164,13 @@ class PipelineComponent:
         if not text.isdigit() or not 1 <= int(text) <= 1000:  # noqa: PLR2004
             raise ApiError(400, "invalid_query", "limit must be 1 to 1000")
         history = await self._call(self.service.history(agent_id, int(text)))
-        return web.json_response({"versions": history})
+        return json_response({"versions": history})
 
     async def version(self, request: web.Request) -> web.Response:
         """One version with its configuration."""
         agent_id = await self._agent_id(request)
         version = int(request.match_info["version"])
-        return web.json_response(
-            await self._call(self.service.version(agent_id, version))
-        )
+        return json_response(await self._call(self.service.version(agent_id, version)))
 
     async def diff(self, request: web.Request) -> web.Response:
         """The difference between two versions (``from``, optional ``to``)."""
@@ -184,7 +182,7 @@ class PipelineComponent:
         result = await self._call(
             self.service.diff(agent_id, int(old), None if new is None else int(new))
         )
-        return web.json_response(result)
+        return json_response(result)
 
     async def rollback(self, request: web.Request) -> web.Response:
         """Make an older version current again, as a new version."""
@@ -201,4 +199,4 @@ class PipelineComponent:
         result = await self._call(
             self.service.rollback(agent_id, version, reason=reason, author="user")
         )
-        return web.json_response(result)
+        return json_response(result)

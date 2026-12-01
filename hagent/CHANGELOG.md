@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Safety: the tool executor refuses a call whose arguments hold `NaN`, `Infinity` or `-Infinity` (`invalid_arguments`, TASK-67). The rule applies to calls from a model turn, from code and from a rule, and the audit log records each refusal. Before, a model call ran with such a number, but its audit row recorded `null`. The rule store refuses such a spec (`invalid_spec`), and an invocation refuses such caller data. The API refuses a body with these tokens (`invalid_json`), and no API response holds them.
 - Code agents: the default of `turns.turns_per_day` is now 288 (was 24), and the maximum is 1440. The hourly schedule plus chat and failed turns used up 24 turns, and the agent then skipped its schedule. The budget limits the cost; this limit only stops a runaway wake loop.
 
 ## 0.5.8

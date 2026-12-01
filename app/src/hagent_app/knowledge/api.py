@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
-from hagent_app.http.errors import ApiError, read_json
+from hagent_app.http.errors import ApiError, json_response, read_json
 from hagent_app.knowledge.embedder import EmbeddingModel, parse_provider
 from hagent_app.knowledge.index import hit_json
 from hagent_app.knowledge.service import (
@@ -126,7 +126,7 @@ class KnowledgeApi:
     # ------------------------------------------------------------ stores
 
     async def list_stores(self, request: web.Request) -> web.Response:
-        return web.json_response({"stores": await self._service().stores()})
+        return json_response({"stores": await self._service().stores()})
 
     async def create_store(self, request: web.Request) -> web.Response:
         body = _object(await read_json(request))
@@ -136,11 +136,11 @@ class KnowledgeApi:
         store = await self._service().create_store(
             name, _opt_str(body, "description") or "", _opt_int(body, "size_limit")
         )
-        return web.json_response(store, status=201)
+        return json_response(store, status=201)
 
     async def get_store(self, request: web.Request) -> web.Response:
         store_id = request.match_info["store_id"]
-        return web.json_response(await self._service().store(store_id))
+        return json_response(await self._service().store(store_id))
 
     async def update_store(self, request: web.Request) -> web.Response:
         body = _object(await read_json(request))
@@ -150,17 +150,17 @@ class KnowledgeApi:
             description=_opt_str(body, "description"),
             size_limit=_opt_int(body, "size_limit"),
         )
-        return web.json_response(store)
+        return json_response(store)
 
     async def delete_store(self, request: web.Request) -> web.Response:
         await self._service().delete_store(request.match_info["store_id"])
-        return web.json_response({"deleted": request.match_info["store_id"]})
+        return json_response({"deleted": request.match_info["store_id"]})
 
     # ------------------------------------------------------------- items
 
     async def list_items(self, request: web.Request) -> web.Response:
         items = await self._service().list_items(request.match_info["store_id"])
-        return web.json_response({"items": items})
+        return json_response({"items": items})
 
     async def list_folder(self, request: web.Request) -> web.Response:
         raw = request.match_info.get("path", "")
@@ -191,7 +191,7 @@ class KnowledgeApi:
             offset=offset,
             limit=limit,
         )
-        return web.json_response(folder)
+        return json_response(folder)
 
     async def read_item(self, request: web.Request) -> web.Response:
         path = check_path(request.match_info["path"])
@@ -204,14 +204,14 @@ class KnowledgeApi:
             with_outline=True,
             heading=heading is not None,
         )
-        return web.json_response(item)
+        return json_response(item)
 
     async def delete_item(self, request: web.Request) -> web.Response:
         path = check_path(request.match_info["path"])
         result = await self._service().delete_user_item(
             request.match_info["store_id"], path, _query_int(request, "base_version")
         )
-        return web.json_response(result)
+        return json_response(result)
 
     async def put_file(self, request: web.Request) -> web.Response:
         path = check_path(request.match_info["path"])
@@ -225,17 +225,15 @@ class KnowledgeApi:
             content,
             _opt_int(body, "base_version"),
         )
-        return web.json_response(result)
+        return json_response(result)
 
     async def history(self, request: web.Request) -> web.Response:
         path = check_path(request.match_info["path"])
         store_id = request.match_info["store_id"]
         version = _query_int(request, "version")
         if version is not None:
-            return web.json_response(
-                await self._service().version(store_id, path, version)
-            )
-        return web.json_response(
+            return json_response(await self._service().version(store_id, path, version))
+        return json_response(
             {"versions": await self._service().history(store_id, path)}
         )
 
@@ -251,7 +249,7 @@ class KnowledgeApi:
             version,
             _opt_int(body, "base_version"),
         )
-        return web.json_response(result)
+        return json_response(result)
 
     # --------------------------------------------------------- documents
 
@@ -284,7 +282,7 @@ class KnowledgeApi:
         result = await self._service().upload(
             request.match_info["store_id"], path, data, media, replace=replace
         )
-        return web.json_response(result, status=200 if replace else 201)
+        return json_response(result, status=200 if replace else 201)
 
     async def upload(self, request: web.Request) -> web.Response:
         name = request.query.get("name")
@@ -308,7 +306,7 @@ class KnowledgeApi:
         if not store_ids:
             store_ids = [s["id"] for s in await service.stores()]
         result = await service.search_stores(store_ids, query, limit)
-        return web.json_response(
+        return json_response(
             {
                 "mode": result.mode,
                 "fallback_reason": result.fallback_reason,
@@ -317,11 +315,11 @@ class KnowledgeApi:
         )
 
     async def status(self, request: web.Request) -> web.Response:
-        return web.json_response(await self._component.status())
+        return json_response(await self._component.status())
 
     async def get_settings(self, request: web.Request) -> web.Response:
         status = await self._component.status()
-        return web.json_response({"embedding": status["embedding"]})
+        return json_response({"embedding": status["embedding"]})
 
     async def put_settings(self, request: web.Request) -> web.Response:
         body = _object(await read_json(request))
@@ -343,4 +341,4 @@ class KnowledgeApi:
                 raise ApiError(400, "invalid_body", "dimensions must be 1 to 8192")
             model = EmbeddingModel(provider, name, dims)
         await self._component.set_embedding_model(model)
-        return web.json_response({"embedding": model.to_data() if model else None})
+        return json_response({"embedding": model.to_data() if model else None})
