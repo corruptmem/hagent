@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+- Code agents: a code agent can have a goal (TASK-80.1). The operator sets
+  `turns.goal`, or the agent declares `[goal]` in `agent.toml`. The
+  operator goal wins. With a goal, a turn handles its wake reasons first,
+  then keeps working on the goal. The turn ends only when its plan has no
+  open steps, and the final text is then a progress report. The plan of
+  the turn now persists in `.hagent/plan.json`, so the next turn sees it.
+  With a goal, the trajectory judge reviews the work against the goal and
+  the plan.
+- Code agents: a conversation turn has no stop limit of its own any more
+  (TASK-80.2). `turns.max_minutes`, `turns.max_tokens`,
+  `turns.max_tool_calls` and `turns.turns_per_day` are gone. The daily
+  budget of the agent, the budget of the installation, the loop check and
+  the error and attention limits stay. A turn that repeats the same tool
+  call 12 times now ends with `LoopDetectedError`. An old definition with
+  a removed field still loads, and the next save drops the field.
+- Code agents: a wake reason that arrives during a long turn (a chat
+  message, an error, a schedule, an attention request, a request decision)
+  now joins the running turn before its next model request (TASK-80.3). It
+  no longer waits for the end of the turn. The error and attention limits
+  still apply. A chat message that joins a turn gets the final text of the
+  turn as its reply.
+- Code agents: a turn that an app stop, a crash or the daily budget
+  stopped now continues in the next turn (TASK-80.4). The new wake reason
+  `resume` starts that turn, and the turn continues from the last safe
+  step of the history. A budget stop resumes when the budget is free
+  again. A turn that fails for another reason does not resume.
+
 ## 0.5.10
 
 - Code agents: the sandbox now has ripgrep (`rg`). The `smart_search` tool needs it and failed without it.

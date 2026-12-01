@@ -19,7 +19,7 @@ from typing import Any
 
 import pytest
 from hagent_app.code.capabilities import PURPOSE_COMPACTION
-from hagent_app.code.conversation import compaction_target
+from hagent_app.code.conversation import COMPACTION_TARGET_TOKENS
 from hagent_app.providers.meter import current_purpose
 from pydantic_ai import Tool
 from pydantic_ai.capabilities import Toolset
@@ -119,7 +119,7 @@ async def _long_turns(
     assert all(agent.definition.capabilities.model_dump().values())
     # A large AGENTS.md (30,000 characters) and a large prompt.
     rig.write(agent, "AGENTS.md", "# Agent\n\n" + "a rule of the agent " * 1500)
-    target = compaction_target(agent.definition.turns.max_tokens)
+    target = COMPACTION_TARGET_TOKENS
     caplog.set_level(logging.WARNING)
     for _turn in range(3):
         rig.script.reply = _work(CALLS)

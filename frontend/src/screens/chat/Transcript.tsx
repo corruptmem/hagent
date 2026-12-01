@@ -503,11 +503,13 @@ function SourceBubble({
       );
     case "schedule":
     case "commit_reminder":
-    case "request_decision": {
+    case "request_decision":
+    case "resume": {
       const label = {
         schedule: "Scheduled wake",
         commit_reminder: "Commit reminder",
         request_decision: "Request decision",
+        resume: "Resumed turn",
       }[source.kind];
       return (
         <WakeBubble

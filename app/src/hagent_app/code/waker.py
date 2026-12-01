@@ -17,9 +17,10 @@ conversation turn only for them:
   the ``commit_reminder`` reason for a tree that stays dirty for the
   reminder interval.
 - **Turns.** A turn goes to the bound ``TurnStarter``. One turn runs at a
-  time for each agent. Reasons that arrive during a turn merge into the
-  next one. With no starter bound, the wakes stay pending, and nothing
-  counts against the limits.
+  time for each agent. Reasons that arrive during a turn join it before
+  its next model request (``deliver``, TASK-80.3). A reason that arrives
+  after its last request starts the next turn. With no starter bound, the
+  wakes stay pending, and nothing counts against the limits.
 - **Fix attempts.** The runtime reports each reload point with its reason
   (``reload_point``), and the time when the new worker takes over
   (``adopted``). Only a reload that the turn makes (``TURN_RELOADS``)
@@ -127,6 +128,8 @@ BUDGET_HELD = (
 # The most failed or interrupted turns in a row that put their request
 # decisions and chat messages back into the pending wake.
 MAX_REQUEUES = 3
+# The most app stops in a row of one resumed turn (TASK-80.4).
+MAX_RESUMES = 3
 
 # Fingerprints of failures on the side of the app, not of the agent code.
 # A conversation turn cannot fix them, so they add no wake reason.
@@ -319,6 +322,45 @@ def _quiet_success(fp: FingerprintRow, at: str, quiet: timedelta) -> bool:
     return datetime.fromisoformat(at) - datetime.fromisoformat(since) >= quiet
 
 
+def _resume(  # noqa: PLR0913 - one argument for each part of the reason
+    conn: sqlite3.Connection,
+    agent_id: str,
+    turn_id: int,
+    wake: Wake,
+    *,
+    cause: str,
+    now: str,
+) -> bool:
+    """Add the ``resume`` reason for a turn that something outside the agent
+    stopped (TASK-80.4): an app stop (``interrupted``) or the daily budget
+    (``budget``). The next turn continues its work from the last safe step
+    of the history. A turn that resumes and stops again counts one more
+    attempt; after ``MAX_RESUMES`` app stops in a row, the app adds no more.
+    A budget stop adds no attempt: the budget holds the next turn until it
+    is free again. The caller holds a transaction. Return True if it added
+    the reason."""
+    attempt = 1
+    if wake.resume is not None:
+        attempt = int(wake.resume.get("attempt", 1))
+        if cause == "interrupted":
+            attempt += 1
+    if attempt > MAX_RESUMES:
+        _LOG.warning(
+            "code agent %s: turn %s stopped %d times in a row; the app does "
+            "not resume it",
+            agent_id,
+            turn_id,
+            attempt - 1,
+        )
+        return False
+    row = wake_store.load(conn, agent_id)
+    row.wake.add_resume(
+        {"turn_id": turn_id, "cause": cause, "at": now, "attempt": attempt}
+    )
+    wake_store.save(conn, agent_id, row, now)
+    return True
+
+
 def _requeue(conn: sqlite3.Connection, agent_id: str, wake: Wake, now: str) -> bool:
     """Put the request decisions and the chat messages of a turn that failed
     or was interrupted back into the pending wake. The caller ended the turn
@@ -396,8 +438,9 @@ class Waker:
         def read(conn: sqlite3.Connection) -> tuple[int, dict[str, list[str]]]:
             with transaction(conn):
                 interrupted = wake_store.interrupt_running(conn, now)
-                for agent_id, wake in interrupted:
+                for agent_id, turn_id, wake in interrupted:
                     _requeue(conn, agent_id, wake, now)
+                    _resume(conn, agent_id, turn_id, wake, cause="interrupted", now=now)
             return len(interrupted), wake_store.blocked_agents(conn)
 
         interrupted, blocked = await self.parts.db.run(read)
@@ -662,7 +705,10 @@ class Waker:
 
     def _held(self, agent_id: str) -> str:
         if self.running(agent_id):
-            return "another turn of the agent runs; the message waits for the next one"
+            return (
+                "a turn of the agent runs; the message joins it before its next "
+                "model request"
+            )
         state = self._states.get(agent_id)
         if state is not None and state.held is not None:
             return state.held
@@ -764,6 +810,58 @@ class Waker:
         self._publish(agent_id, "turn_started")
         return True
 
+    async def deliver(self, agent_id: str, turn_id: int) -> Wake | None:
+        """Take the pending reasons of an agent into its running turn
+        ``turn_id`` (TASK-80.3). The runner calls it before each model
+        request. Return the reasons that join the turn, or ``None``.
+
+        The rate policy decides as for a new turn: the failures join only
+        when the error limits pass, and the attention requests only when
+        the attention limits pass. The other reasons always join. The
+        reasons join the wake of the turn: its record, its chat tickets,
+        and the put-back of a failed turn."""
+        state = self._states.get(agent_id)
+        if state is None or state.turn is None or state.turn.turn_id != turn_id:
+            return None
+        found = await self._limits(agent_id)
+        if found is None:
+            return None
+        _agent, limits = found
+        now = self.parts.now()
+        started = state.turn
+
+        def take(conn: sqlite3.Connection) -> Wake | None:
+            with transaction(conn):
+                row = wake_store.load(conn, agent_id)
+                if row.wake.empty():
+                    return None
+                turns = wake_store.recent_turns(conn, agent_id, now - DAY)
+                admission = admit(row.wake, limits, turns, now)
+                if not admission.start:
+                    return None
+                joined, rest = row.wake.split(
+                    errors=admission.errors, attention=admission.attention
+                )
+                row.wake = rest
+                wake_store.save(conn, agent_id, row, now.isoformat())
+                merged = Wake.from_data(started.wake.to_data())
+                merged.merge(joined)
+                wake_store.extend_turn(conn, turn_id, merged)
+                return joined
+
+        async with state.lock:
+            if state.turn is not started:
+                return None
+            joined = await self.parts.db.run(take)
+            if joined is None:
+                return None
+            started.wake.merge(joined)
+            for wait in self._chat_waits(joined):
+                wait.state, wait.reason = "running", None
+                wait.turn_id = turn_id
+        self._publish(agent_id, "turn_extended")
+        return joined
+
     async def _budget_ok(self, agent_id: str) -> bool:
         """False while the daily budget of the agent is spent. A turn then
         fails at its first model call, and a chat message would count a
@@ -798,7 +896,16 @@ class Waker:
                     wake_store.end_turn(
                         conn, started.turn_id, ended, "interrupted", reloaded=False
                     )
-                    return _requeue(conn, agent.id, kept_wake, ended)
+                    kept = _requeue(conn, agent.id, kept_wake, ended)
+                    _resume(
+                        conn,
+                        agent.id,
+                        started.turn_id,
+                        started.wake,
+                        cause="interrupted",
+                        now=ended,
+                    )
+                    return kept
 
             kept = await asyncio.shield(self.parts.db.run(interrupt))
             self._settle_chat(started, TurnOutcome(ok=False, error="interrupted"), kept)
@@ -811,7 +918,8 @@ class Waker:
         except Exception:
             _LOG.exception("code agent %s: cannot store the end of the turn", agent.id)
         self._publish(agent.id, "turn_ended")
-        # Reasons that arrived during the turn wait for the next one. After a
+        # Reasons that arrived after the last model request of the turn
+        # start the next one. After a
         # failed turn the next tick (30 s) retries, so that an outage does
         # not spend the retries of its request decisions and chat at once.
         if outcome.ok:
@@ -849,6 +957,15 @@ class Waker:
                 )
                 if not outcome.ok:
                     kept = _requeue(conn, agent.id, kept_wake, ended)
+                if outcome.held:
+                    _resume(
+                        conn,
+                        agent.id,
+                        started.turn_id,
+                        started.wake,
+                        cause="budget",
+                        now=ended,
+                    )
                 if started.wake.commit_reminder is not None:
                     row = wake_store.load(conn, agent.id)
                     if row.dirty_since is not None:

@@ -63,6 +63,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai_harness.background_tools import BackgroundTools
+from pydantic_ai_harness.planning import InMemoryPlanStore, PlanItem, TaskStatus
 from pydantic_ai_harness.tool_output_limits import (
     GREP_TOOL_NAME,
     READ_TOOL_NAME,
@@ -531,24 +532,20 @@ async def test_an_out_of_scope_call_from_each_path_never_reaches_ha(
 # ------------------------------------------------------------ review fixes
 
 
-async def test_the_tool_call_limit_of_a_turn_stops_it(rig: Rig) -> None:
-    """``turns.max_tool_calls`` limits the run of a code turn. The default
-    with a realistic pattern: ``test_code_memory.py``."""
+async def test_a_runaway_loop_of_a_turn_stops_at_the_loop_check(rig: Rig) -> None:
+    """A code turn has no tool call limit (TASK-80.2). The second
+    ``DetectLoops`` ends a turn that ignores the nudge and repeats the same
+    call. A realistic long turn: ``test_code_memory.py``."""
 
     def reply(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
         return ModelResponse(parts=[ToolCallPart(CALL_SERVICE, TURN_ON)])
 
     rig.script.reply = reply
-    agent = await rig.agent(
-        tools__ha=CONTROL_KITCHEN,
-        capabilities=PLAIN_CAPABILITIES,
-        turns__max_tool_calls=10,
-    )
+    agent = await rig.agent(tools__ha=CONTROL_KITCHEN, capabilities=PLAIN_CAPABILITIES)
     outcome = await rig.turn(agent)
     assert not outcome.ok
     assert outcome.error is not None
-    assert outcome.error.startswith("limit:")
-    assert "tool_calls_limit of 10" in outcome.error
+    assert outcome.error.startswith("LoopDetectedError")
 
 
 def test_thinking_sends_the_default_effort_when_none_is_set() -> None:
@@ -644,3 +641,77 @@ def test_the_helper_agent_has_the_output_limits() -> None:
     helper = caps.helper_agent(_parts(Capabilities()))
     names = {type(c).__name__ for c in helper.root_capability.capabilities}
     assert {"ToolOutputLimits", "PrepareTools"} <= names
+
+
+# ------------------------------------------------------------ goal (TASK-80.1)
+
+
+def _step(content: str, status: str) -> PlanItem:
+    return PlanItem(content=content, status=TaskStatus(status))
+
+
+def test_the_plan_decides_what_remains_of_a_goal() -> None:
+    assert caps.plan_gap([]) == caps.NO_PLAN
+    gap = caps.plan_gap(
+        [
+            _step("Read the logs", "completed"),
+            _step("Fit the model", "in_progress"),
+            _step("Write the report", "pending"),
+            _step("Ask for data", "cancelled"),
+        ]
+    )
+    assert gap is not None
+    assert "[in_progress] Fit the model" in gap
+    assert "[pending] Write the report" in gap
+    assert "Read the logs" not in gap
+    assert "Ask for data" not in gap
+    done = [_step("Read the logs", "completed"), _step("Ask", "cancelled")]
+    assert caps.plan_gap(done) is None
+
+
+def _goal_parts(goal: str, *, planning: bool = True) -> CapabilityParts:
+    flags = Capabilities(**{**PLAIN_CAPABILITIES, "goal": True, "planning": planning})
+    return replace(_parts(flags), goal=goal, plan=InMemoryPlanStore())
+
+
+def test_without_a_goal_the_goal_capability_never_rejects() -> None:
+    goal = caps.goal_capability(_goal_parts(""))
+    assert goal.goal == caps.GOAL
+    assert goal.verify is None
+
+
+def test_a_goal_gets_the_plan_verifier_and_the_goal_frame() -> None:
+    goal = caps.goal_capability(_goal_parts("Keep the house warm"))
+    assert isinstance(goal.verify, caps.PlanVerifier)
+    assert "Keep the house warm" in goal.goal
+    assert "this goal of the operator" in goal.goal
+    assert "First handle each wake reason" in goal.goal
+    own = caps.goal_capability(replace(_goal_parts("Tune it"), goal_owner="agent"))
+    assert "your own goal from `agent.toml`" in own.goal
+
+
+def test_with_planning_off_a_goal_has_no_verifier() -> None:
+    goal = caps.goal_capability(_goal_parts("Keep it warm", planning=False))
+    assert goal.verify is None
+
+
+async def test_the_plan_verifier_reads_the_store_of_the_turn() -> None:
+    store = InMemoryPlanStore()
+    verify = caps.PlanVerifier(store)
+    assert await verify(None, "done") == caps.NO_PLAN  # type: ignore[arg-type]
+    await store.set_items([_step("Fit the model", "completed")])
+    assert await verify(None, "done") is None  # type: ignore[arg-type]
+
+
+def test_the_judge_gets_a_goal_focus_only_with_a_goal() -> None:
+    assert caps.judge_focus("") is None
+    focus = caps.judge_focus("Keep the house warm")
+    assert focus is not None
+    assert "Keep the house warm" in focus
+    assert "<plan_reminder>" in focus
+    flags = Capabilities(**{**PLAIN_CAPABILITIES, "trajectory_judge": True})
+    parts = replace(_parts(flags), goal="Keep the house warm")
+    judge = next(
+        c for c in turn_capabilities(parts) if type(c).__name__ == "TrajectoryJudge"
+    )
+    assert judge.instructions == focus  # type: ignore[attr-defined]

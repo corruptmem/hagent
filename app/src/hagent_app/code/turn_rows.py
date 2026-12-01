@@ -143,6 +143,39 @@ def insert(  # noqa: PLR0913 - one argument for each column
     )
 
 
+def extend(
+    conn: sqlite3.Connection,
+    agent_id: str,
+    *,
+    turn_id: int,
+    reasons: Sequence[str],
+    chat: Sequence[Mapping[str, Any]],
+) -> None:
+    """Update the running row of a turn after more reasons joined it
+    (TASK-80.3): its source, its request and the chat links."""
+    chat_ids = _chat_ids(chat)
+    request = {
+        "agent_id": agent_id,
+        "source": turn_source(reasons),
+        "turn_id": turn_id,
+        "reasons": list(reasons),
+        "chat": chat_ids,
+    }
+    conn.execute(
+        "UPDATE invocations SET source = ?, request = ? WHERE id = ?",
+        (
+            turn_source(reasons),
+            json_text.dumps(request, ensure_ascii=False),
+            invocation_id(agent_id, turn_id),
+        ),
+    )
+    conn.executemany(
+        "INSERT OR IGNORE INTO code_turn_chats (chat_invocation_id, turn_id)"
+        " VALUES (?, ?)",
+        [(i, turn_id) for i in chat_ids],
+    )
+
+
 def end(  # noqa: PLR0913 - one argument for each column
     conn: sqlite3.Connection,
     agent_id: str,

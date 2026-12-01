@@ -114,15 +114,11 @@ type WorkerPath =
 type TurnPath =
   | "turns.error_interval_minutes"
   | "turns.error_turns_per_day"
-  | "turns.turns_per_day"
   | "turns.fix_attempts"
   | "turns.fix_quiet_hours"
   | "turns.attention_interval_minutes"
   | "turns.attention_turns_per_day"
-  | "turns.commit_reminder_hours"
-  | "turns.max_tokens"
-  | "turns.max_minutes"
-  | "turns.max_tool_calls";
+  | "turns.commit_reminder_hours";
 /** The bounds of each worker limit of a code agent (docs/api.md). */
 const WORKER_LIMITS: readonly { path: WorkerPath; min: number; max: number }[] =
   [
@@ -136,15 +132,11 @@ const WORKER_LIMITS: readonly { path: WorkerPath; min: number; max: number }[] =
     { path: "worker.model_calls", min: 0, max: 200 },
     { path: "turns.error_interval_minutes", min: 0, max: 1440 },
     { path: "turns.error_turns_per_day", min: 0, max: 288 },
-    { path: "turns.turns_per_day", min: 1, max: 1440 },
     { path: "turns.fix_attempts", min: 1, max: 20 },
     { path: "turns.fix_quiet_hours", min: 1, max: 720 },
     { path: "turns.attention_interval_minutes", min: 0, max: 1440 },
     { path: "turns.attention_turns_per_day", min: 0, max: 288 },
     { path: "turns.commit_reminder_hours", min: 1, max: 168 },
-    { path: "turns.max_tokens", min: 10000, max: 50000000 },
-    { path: "turns.max_minutes", min: 1, max: 240 },
-    { path: "turns.max_tool_calls", min: 1, max: 5000 },
   ];
 /** The bounds of each recursion limit of the guardrails (docs/api.md). */
 const LIMITS: readonly { path: LimitPath; min: number; max: number }[] = [
@@ -463,6 +455,7 @@ export function DefinitionForm({
           "mode",
           "instructions",
           "operator_instructions",
+          "turns.goal",
         ])}
       >
         <Field path="name" {...t("name")} issues={is("name")}>
@@ -512,6 +505,15 @@ export function DefinitionForm({
             onChange={(value) => {
               set("operator_instructions")(value.trim() ? value : null);
             }}
+            disabled={d.kind !== "code"}
+            multiline
+          />
+        </Field>
+        <Field path="turns.goal" {...t("turns.goal")} issues={is("turns.goal")}>
+          <TextInput
+            path="turns.goal"
+            value={d.turns.goal}
+            onChange={set("turns.goal")}
             disabled={d.kind !== "code"}
             multiline
           />

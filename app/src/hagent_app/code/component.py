@@ -400,7 +400,11 @@ class CodeComponent:
         self._track(self._idle_loop())
         self._track(self._after_connect(ctx))
         waker = self._waker
-        waker.starter = self._make_runner(ctx)
+        runner = self._make_runner(ctx)
+        if runner is not None:
+            # The reasons that arrive during a turn join it (TASK-80.3).
+            runner.parts.inbox = waker.deliver
+        waker.starter = runner
         await self._prepare_histories(ctx, waker.starter)
         tick, schedule, dirty = self._wake_seconds
         self._track(self._every(tick, waker.tick, "the wake check"))

@@ -1,0 +1,40 @@
+---
+id: TASK-80.2
+title: Remove the per-turn stop limits of code turns
+status: In Progress
+assignee:
+  - '@builder'
+created_date: '2026-11-30 23:59'
+updated_date: '2026-12-01 00:12'
+labels:
+  - code-first
+dependencies:
+  - TASK-80.1
+parent_task_id: TASK-80
+priority: high
+ordinal: 121000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+The operator decided that a limit that ends a turn and then starts another turn has no point. Remove turns.max_minutes, turns.max_tokens, turns.max_tool_calls and turns.turns_per_day. Keep the daily agent budget, the installation budget, DetectLoops, compaction (with a fixed target) and the error, fix-attempt and attention limits.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 A code turn has no wall-time, token or tool-call stop limit, and no turns-per-day limit
+- [ ] #2 An old definition that holds a removed field still loads; the next save drops the field
+- [ ] #3 The budgets, DetectLoops, compaction and the error and attention limits still apply
+- [ ] #4 docs/api.md, docs/design-code-first.md, the frontend form, help and fixture match
+<!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. TurnLimits: drop turns_per_day, max_tokens, max_minutes, max_tool_calls; a before-validator drops them from old definitions (REMOVED_TURN_FIELDS).
+2. Runner: no asyncio.timeout; UsageLimits(request_limit=None) only; fixed compaction target (COMPACTION_TARGET_TOKENS).
+3. Runaway loop: a second DetectLoops with action='error' and higher thresholds (the harness README suggests this when no UsageLimits stop the run).
+4. wakes.admit: no total limit.
+5. Frontend form, help, types, fixture; docs/api.md and design 11.3, 12, 19.1; tests.
+<!-- SECTION:PLAN:END -->

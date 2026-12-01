@@ -13,6 +13,10 @@ Terms:
   and keeps the first time, the last time and the latest case.
 - **Error turn**: a turn that handles ``error`` or ``invalid_result``
   reasons. **Attention turn**: a turn that handles ``attention`` reasons.
+- **Resume**: something outside the agent stopped a turn: an app stop or
+  crash (``interrupted``) or the daily budget (``budget``) (TASK-80.4).
+  The next turn continues the work of the stopped turn from its last safe
+  step: the newest complete snapshot of the history.
 
 The router coalescing of task-57 merges the HA state changes of queued
 invocations. A wake is not an invocation, so this module merges with the
@@ -39,6 +43,7 @@ type ReasonKind = Literal[
     "commit_reminder",
     "request_decision",
     "chat",
+    "resume",
 ]
 REASONS: tuple[ReasonKind, ...] = (
     "schedule",
@@ -48,6 +53,7 @@ REASONS: tuple[ReasonKind, ...] = (
     "commit_reminder",
     "request_decision",
     "chat",
+    "resume",
 )
 ERROR_KINDS = frozenset({"error", "invalid_result"})
 
@@ -147,6 +153,24 @@ class FailureEntry:
             )
         self.invocation_ids = _keep_ids(self.invocation_ids, failure.invocation_id)
 
+    def absorb(self, other: FailureEntry) -> None:
+        """Merge the entry of the same fingerprint from another wake. The
+        newer case wins."""
+        newer = other.last_at >= self.last_at
+        self.count += other.count
+        self.first_at = min(self.first_at, other.first_at)
+        if newer:
+            self.last_at = other.last_at
+            self.kind = other.kind
+            self.source = other.source
+            self.commit = other.commit
+            self.dirty = other.dirty
+            self.case = other.case
+            self.validation_errors = other.validation_errors
+            self.result = other.result
+        for ident in other.invocation_ids:
+            self.invocation_ids = _keep_ids(self.invocation_ids, ident)
+
     def to_data(self) -> dict[str, Any]:
         """The JSON form."""
         return {
@@ -227,6 +251,8 @@ class Wake:
     - ``commit_reminder``: the dirty state, or ``None``.
     - ``request_decisions``: the new decisions of change requests.
     - ``chat``: the chat messages that wait.
+    - ``resume``: the stopped turn to continue (``turn_id``, ``cause``:
+      ``interrupted`` or ``budget``, ``at``, ``attempt``), or ``None``.
     - ``dropped``: the count of failures and texts that did not fit
       (``MAX_ENTRIES``).
     """
@@ -237,6 +263,7 @@ class Wake:
     commit_reminder: dict[str, Any] | None = None
     request_decisions: list[dict[str, Any]] = field(default_factory=list)
     chat: list[dict[str, Any]] = field(default_factory=list)
+    resume: dict[str, Any] | None = None
     dropped: int = 0
 
     # -------------------------------------------------------------- merge
@@ -281,6 +308,47 @@ class Wake:
         """Add one chat message."""
         self.chat = [*self.chat, dict(data)][-MAX_ITEMS:]
 
+    def add_resume(self, data: dict[str, Any]) -> None:
+        """Set the ``resume`` reason. A newer stop replaces the old one."""
+        self.resume = dict(data)
+
+    def merge(self, other: Wake) -> None:
+        """Merge the reasons of ``other`` into this wake (TASK-80.3: the
+        reasons that reach a running turn join the wake of the turn)."""
+        if self.schedule is None and other.schedule is not None:
+            self.schedule = dict(other.schedule)
+        for fingerprint, entry in other.failures.items():
+            mine = self.failures.get(fingerprint)
+            if mine is not None:
+                mine.absorb(entry)
+            elif len(self.failures) >= MAX_ENTRIES:
+                self.dropped += entry.count
+            else:
+                self.failures[fingerprint] = FailureEntry.from_data(entry.to_data())
+        for text, item in other.attention.items():
+            current = self.attention.get(text)
+            if current is None:
+                if len(self.attention) >= MAX_ENTRIES:
+                    self.dropped += item.count
+                    continue
+                self.attention[text] = AttentionEntry.from_data(item.to_data())
+                continue
+            current.count += item.count
+            current.first_at = min(current.first_at, item.first_at)
+            current.last_at = max(current.last_at, item.last_at)
+            for ident in item.invocation_ids:
+                current.invocation_ids = _keep_ids(current.invocation_ids, ident)
+        if other.commit_reminder is not None:
+            self.commit_reminder = dict(other.commit_reminder)
+        self.request_decisions = [
+            *self.request_decisions,
+            *other.request_decisions,
+        ][-MAX_ITEMS:]
+        self.chat = [*self.chat, *other.chat][-MAX_ITEMS:]
+        if other.resume is not None:
+            self.resume = dict(other.resume)
+        self.dropped += other.dropped
+
     def requeue(self, turn: Wake) -> int:
         """Put the request decisions and the chat messages of a turn that
         did not end back in front of the ones that wait. Return the count of
@@ -319,6 +387,8 @@ class Wake:
             found.add("request_decision")
         if self.chat:
             found.add("chat")
+        if self.resume is not None:
+            found.add("resume")
         return [kind for kind in REASONS if kind in found]
 
     def empty(self) -> bool:
@@ -337,6 +407,7 @@ class Wake:
             commit_reminder=self.commit_reminder,
             request_decisions=self.request_decisions,
             chat=self.chat,
+            resume=self.resume,
         )
         rest = Wake(dropped=self.dropped)
         if errors:
@@ -368,6 +439,8 @@ class Wake:
             data["request_decisions"] = list(self.request_decisions)
         if self.chat:
             data["chat"] = list(self.chat)
+        if self.resume is not None:
+            data["resume"] = self.resume
         if self.dropped:
             data["dropped"] = self.dropped
         return data
@@ -384,6 +457,7 @@ class Wake:
             commit_reminder=data.get("commit_reminder"),
             request_decisions=list(data.get("request_decisions", [])),
             chat=list(data.get("chat", [])),
+            resume=data.get("resume"),
             dropped=int(data.get("dropped", 0)),
         )
 
@@ -450,21 +524,16 @@ def admit(
 ) -> Admission:
     """The rate policy (design-code-first 12).
 
-    - The turns of all reasons in a day stay under ``turns_per_day``. A
-      ``chat`` turn passes this limit: a person waits.
+    - No limit counts the turns of all reasons (TASK-80.2): the budgets
+      limit their cost.
     - A turn takes the failures only when the error limits pass, and the
       attention requests only when the attention limits pass.
-    - The other reasons (schedule, commit reminder, request decision, chat)
-      start a turn alone, and merge into any turn.
+    - The other reasons (schedule, commit reminder, request decision, chat,
+      resume) start a turn alone, and merge into any turn.
     """
     kinds = set(wake.kinds())
     if not kinds:
         return Admission(start=False)
-    total_ok, total_retry = _window(
-        turns, None, now, timedelta(0), limits.turns_per_day
-    )
-    if not total_ok and "chat" not in kinds:
-        return Admission(start=False, retry_at=total_retry)
     errors_ok = attention_ok = False
     retry: list[datetime] = []
     if kinds & ERROR_KINDS:

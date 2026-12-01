@@ -521,6 +521,13 @@ class WorkerLimits(_Model):
     model_calls: int = Field(default=10, ge=0, le=200)
 
 
+# The stop limits of a code turn that TASK-80.2 removed. An old definition
+# that holds them still loads.
+REMOVED_TURN_FIELDS = frozenset(
+    {"turns_per_day", "max_tokens", "max_minutes", "max_tool_calls"}
+)
+
+
 class TurnLimits(_Model):
     """The rate limits of the conversation turns of a code agent
     (design-code-first 11.1, 12 and 13). A pipeline agent ignores them.
@@ -531,8 +538,6 @@ class TurnLimits(_Model):
       An error turn is a turn that handles ``error`` or ``invalid_result``
       wake reasons.
     - ``error_turns_per_day``: the most error turns in a day.
-    - ``turns_per_day``: the most turns of all reasons in a day. A ``chat``
-      turn counts, but this limit does not hold it back: a person waits.
     - ``fix_attempts``: the most failed fix attempts for one fingerprint.
       After the last one, the app starts no more error turns for it.
     - ``fix_quiet_hours``: a fix attempt with no failure of its fingerprint
@@ -542,30 +547,33 @@ class TurnLimits(_Model):
       same limits for turns that handle ``attention`` wake reasons.
     - ``commit_reminder_hours``: a dirty tree for this time adds the wake
       reason ``commit_reminder``.
-    - ``max_tokens``: the most tokens of one turn, over all of its model
-      requests. Each request counts its full input, also cached input. It
-      replaces ``budget.max_tokens`` for turns. The context of a turn
-      compacts from a tenth of it on (at most 60,000 tokens).
-    - ``max_minutes``: the most wall time of one turn, also approval waits
-      and provider retries.
-    - ``max_tool_calls``: the most tool calls of one turn. The tool calls of
-      the capabilities (plan, memory, tool search, advisor, code mode,
-      sub-agents and their helper agent) count too. It replaces
-      ``budget.max_tool_calls`` for turns. ``max_tokens`` and
-      ``max_minutes`` are the main limits; this one stops a runaway loop.
+    - ``goal``: the goal of the operator for the turns (TASK-80.1), or
+      empty. With a goal, a turn handles its wake reasons and then works on
+      the goal until the plan of the turn has no open steps. Empty: a turn
+      ends at its final answer.
+
+    A turn has no stop limit of its own (TASK-80.2): no wall time, token or
+    tool call limit, and no limit of the turns of all reasons. The budgets
+    and ``DetectLoops`` stop a turn. An old definition with a removed field
+    (``REMOVED_TURN_FIELDS``) still loads: the field is dropped, so the
+    next save leaves it out.
     """
 
     error_interval_minutes: int = Field(default=15, ge=0, le=1440)
     error_turns_per_day: int = Field(default=12, ge=0, le=288)
-    turns_per_day: int = Field(default=288, ge=1, le=1440)
     fix_attempts: int = Field(default=3, ge=1, le=20)
     fix_quiet_hours: int = Field(default=24, ge=1, le=720)
     attention_interval_minutes: int = Field(default=60, ge=0, le=1440)
     attention_turns_per_day: int = Field(default=6, ge=0, le=288)
     commit_reminder_hours: int = Field(default=6, ge=1, le=168)
-    max_tokens: int = Field(default=2_000_000, ge=10_000, le=50_000_000)
-    max_minutes: int = Field(default=30, ge=1, le=240)
-    max_tool_calls: int = Field(default=400, ge=1, le=5000)
+    goal: str = Field(default="", max_length=4000)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_removed(cls, data: Any) -> Any:
+        if isinstance(data, dict) and REMOVED_TURN_FIELDS & data.keys():
+            return {k: v for k, v in data.items() if k not in REMOVED_TURN_FIELDS}
+        return data
 
 
 class Capabilities(_Model):

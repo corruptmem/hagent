@@ -2,7 +2,7 @@
 
 ``agent.toml`` belongs to the agent. It declares the entry function, the
 subscriptions, the schedules, the managed outputs, the own wake schedule,
-the tools hidden from the LLM and the index excludes. This module checks
+the own goal, the tools hidden from the LLM and the index excludes. This module checks
 the form of the file only. ``declarations.py`` checks it against the core
 and syncs it.
 
@@ -76,6 +76,8 @@ DEFAULT_ENTRY = "agent:handle"
 MAX_ITEMS = 1000
 MAX_OUTPUTS = 500
 MAX_LIST = 200
+# The most characters of the goal text.
+MAX_GOAL_CHARS = 4000
 
 type InvocationForm = Literal["dict", "typed"]
 
@@ -141,6 +143,16 @@ class Wake(_Strict):
     """The own conversation schedule (C7). No section: one turn each 24 h."""
 
     cron: Cron
+
+
+class Goal(_Strict):
+    """The own goal of the agent (TASK-80.1). ``done`` true: the agent
+    judges the goal met. The goal check of the turn still decides from the
+    plan: the goal stays active while the plan has open steps. An operator
+    goal (``turns.goal`` of the core) wins over this one."""
+
+    text: Annotated[str, Field(min_length=1, max_length=MAX_GOAL_CHARS)]
+    done: bool = False
 
 
 class Subscription(_Strict):
@@ -268,6 +280,7 @@ class AgentToml(_Strict):
     entry: Entry = DEFAULT_ENTRY
     invocation: Literal["dict", "typed"] = "dict"
     wake: Wake | None = None
+    goal: Goal | None = None
     subscriptions: Annotated[list[Subscription], Field(max_length=MAX_ITEMS)] = Field(
         default_factory=list
     )
@@ -311,6 +324,9 @@ class Declarations:
     outputs: Mapping[str, Mapping[str, Any]]
     llm_hidden: tuple[str, ...]
     index_exclude: tuple[str, ...]
+    # The own goal of the agent: its text, or ``None``, and its done flag.
+    goal: str | None = None
+    goal_done: bool = False
 
     def to_data(self) -> dict[str, Any]:
         """The JSON form that the app stores as the last valid version."""
@@ -323,12 +339,18 @@ class Declarations:
             "outputs": {k: dict(v) for k, v in self.outputs.items()},
             "tools": {"llm_hidden": list(self.llm_hidden)},
             "index": {"exclude": list(self.index_exclude)},
+            "goal": (
+                None
+                if self.goal is None
+                else {"text": self.goal, "done": self.goal_done}
+            ),
         }
 
     @classmethod
     def from_data(cls, sha256: str, data: Mapping[str, Any]) -> Declarations:
         """The stored form back. The app wrote it, so it is trusted."""
         wake = data.get("wake")
+        goal = data.get("goal")
         return cls(
             sha256=sha256,
             entry=str(data.get("entry") or DEFAULT_ENTRY),
@@ -339,6 +361,8 @@ class Declarations:
             outputs=dict(data.get("outputs") or {}),
             llm_hidden=tuple((data.get("tools") or {}).get("llm_hidden") or ()),
             index_exclude=tuple((data.get("index") or {}).get("exclude") or ()),
+            goal=str(goal["text"]) if isinstance(goal, Mapping) else None,
+            goal_done=isinstance(goal, Mapping) and goal.get("done") is True,
         )
 
 
@@ -540,4 +564,6 @@ def _checked(digest: str, model: AgentToml) -> Declarations | Invalid:
         outputs=outputs,
         llm_hidden=tuple(dict.fromkeys(model.tools.llm_hidden)),
         index_exclude=tuple(dict.fromkeys(model.index.exclude)),
+        goal=None if model.goal is None else model.goal.text,
+        goal_done=model.goal is not None and model.goal.done,
     )

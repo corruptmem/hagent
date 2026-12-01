@@ -34,6 +34,7 @@ from typing import Any
 
 import pytest
 from hagent_app.code import capabilities as caps
+from hagent_app.code import conversation
 from hagent_app.code.capabilities import (
     PURPOSE_COMPACTION,
     CompactAtTarget,
@@ -153,13 +154,12 @@ async def test_a_turn_continues_with_provider_compaction(
 ) -> None:
     """Each capability on, the real model chain. The second turn continues
     from the history of the first one, and its first request is above the
-    compaction target (a small ``turns.max_tokens``). The provider compacts
+    compaction target (a small ``COMPACTION_TARGET_TOKENS``). The provider compacts
     the history and the turn ends ok."""
     env = await _env(providers_env, monkeypatch)
     rig.runner.parts.model_for = _factory(env)
-    agent = await rig.agent(
-        tools__ha=CONTROL_KITCHEN, capabilities=ALL_ON, turns__max_tokens=10_000
-    )
+    monkeypatch.setattr(conversation, "COMPACTION_TARGET_TOKENS", 1_000)
+    agent = await rig.agent(tools__ha=CONTROL_KITCHEN, capabilities=ALL_ON)
     first = await rig.turn(agent)
     assert first.ok, first.error
     store = history_store(rig.tree(agent) / ".hagent" / "history")

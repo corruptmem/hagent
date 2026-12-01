@@ -317,10 +317,6 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Error turns per day",
     help: "Code agents only. The most conversation turns that handle failures in 24 hours, 0 to 288. The default is 12.",
   },
-  "turns.turns_per_day": {
-    label: "Turns per day",
-    help: "Code agents only. The most conversation turns of all reasons in 24 hours, 1 to 1440. A chat turn counts, but this limit does not hold it back. The budget limits the cost. This limit only stops a runaway wake loop. The default is 288.",
-  },
   "turns.fix_attempts": {
     label: "Fix attempts",
     help: "Code agents only. The most failed fix attempts for one failure fingerprint, 1 to 20. After the last one, the app starts no more error turns for it and raises an HA repair issue. The default is 3.",
@@ -341,17 +337,9 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Commit reminder (h)",
     help: "Code agents only. A working tree with changes that no commit holds for this time adds a commit reminder to the next conversation turn, 1 to 168 hours. The default is 6.",
   },
-  "turns.max_tokens": {
-    label: "Tokens per turn",
-    help: "Code agents only. The most tokens of one conversation turn, over all of its model requests, 10,000 to 50,000,000. Each request counts its full input, also cached input. The token limit of the budget does not apply to conversation turns. The context of a turn compacts from a tenth of this value on. The default is 2,000,000.",
-  },
-  "turns.max_minutes": {
-    label: "Minutes per turn",
-    help: "Code agents only. The most wall time of one conversation turn, also approval waits, 1 to 240 minutes. The default is 30.",
-  },
-  "turns.max_tool_calls": {
-    label: "Tool calls per turn",
-    help: "Code agents only. The most tool calls of one conversation turn, 1 to 5000. The tool calls of the capabilities (plan, memory, tool search, advisor, code mode, helpers) count too. The tool call limit of the budget does not apply to conversation turns. The default is 400.",
+  "turns.goal": {
+    label: "Goal",
+    help: "Only for a code agent. A goal that the agent works on in each conversation turn, at most 4,000 characters. The turn handles its wake reasons first. Then it keeps working on the goal until its plan has no open steps. The final text is then a progress report. This goal wins over the own goal that the agent declares in agent.toml. Empty: the own goal of the agent applies, if any.",
   },
   "capabilities.thinking": {
     label: "Thinking",
