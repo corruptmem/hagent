@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder-task95'
 created_date: '2026-12-01 20:04'
-updated_date: '2026-12-01 22:02'
+updated_date: '2026-12-01 22:06'
 labels: []
 dependencies: []
 priority: high
@@ -21,12 +21,12 @@ The app test suite has about 4,200 tests in 140 files (about 76,000 lines, again
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A report (in the task notes) gives the 30 slowest tests and files with --durations, and the cause of each slow group (real sleeps, wall-time waits, subprocess, git, uv, DB setup)
-- [ ] #2 A report evaluates the size: duplicated or overlapping tests, over-parametrised cases, tests that only repeat another test, tests of removed features; with a count and a recommendation per group
-- [ ] #3 No test is deleted without the lead's approval of the list in the report
-- [ ] #4 The suite runs in parallel (pytest-xdist or equivalent) where safe, with per-worker temp folders and no shared state; mise run check uses it
-- [ ] #5 Slow fixtures and real sleeps are fixed where a fake clock or shared fixture works
-- [ ] #6 The full app suite time before and after is in the notes
+- [x] #1 A report (in the task notes) gives the 30 slowest tests and files with --durations, and the cause of each slow group (real sleeps, wall-time waits, subprocess, git, uv, DB setup)
+- [x] #2 A report evaluates the size: duplicated or overlapping tests, over-parametrised cases, tests that only repeat another test, tests of removed features; with a count and a recommendation per group
+- [x] #3 No test is deleted without the lead's approval of the list in the report
+- [x] #4 The suite runs in parallel (pytest-xdist or equivalent) where safe, with per-worker temp folders and no shared state; mise run check uses it
+- [x] #5 Slow fixtures and real sleeps are fixed where a fake clock or shared fixture works
+- [x] #6 The full app suite time before and after is in the notes
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -127,4 +127,15 @@ I found no test that only repeats another test line for line. The overlap is in 
 - P4. test_code_memory::test_a_long_turn_fits_in_the_default_tool_call_limit: cut the turn from 335 calls to about 60 calls (3 times the old limit of 20). It stays above the old limit. The time goes from 44 s to about 3 s (an estimate), because the step persistence cost grows with the square of the steps. A parallel run then ends near 100 s. Also report the quadratic cost of pydantic_ai_harness step persistence: a long production turn pays it too. That is a separate task.
 - P6. Sizing: 3 test slots with `-n 4` each make 12 workers on 6 cores. The lead can lower the default HAGENT_TEST_WORKERS or the slot count.
 - P5. test_providers_streaming: the 4 timeout tests could use 2 s and 2.5 s in place of 5 s and 6 s. That saves 14 s of idle worker time. The file chose 5 s as the margin for a loaded host, so I left it.
+
+## Lead decisions and result
+
+- P1 done: test_code_conversation and test_code_shadow run one case for each error code (one_per_code in test_tool_executor.py). 194 cases became 46. A comment names test_tool_executor.py and test_code_calls.py as the place of the full set.
+- P2: kept. P3: not in this task (the lead opens a follow-up). P5: kept as is (the lead's decision), so the 4 streaming timeout tests still wait on real time.
+- P4 done: test_code_memory long turn makes 63 calls (48 step calls and 15 helper calls), 3 times the old limit of 20. It still runs with no tool call limit and asserts that the turn ends ok. 44 s became 2.6 s.
+- P6 done: tmp_path_retention_policy = "failed" in pyproject.toml.
+
+Final full run: `mise run test` (4 workers, worksteal) through the slot script, basetemp in /dev/shm, commit 11f512a's tree before commit. 4,095 passed, 11 skipped, 102 s wall. Load 1.8-6.0 (avg 3.8). Temp space: 49 MB at the peak (sampled every 5 s), 1 MB at the end. Before the policy: 2.4 GB.
+
+Acceptance criteria: AC1, AC2 and AC6 from the report above. AC3: the lead approved P1 and P4 before the change, and no test was deleted outright. AC4: mise run test uses pytest-xdist; the full run above passed. AC5: real sleeps fixed in test_sandbox, test_approvals, test_code_cli, test_import_cycles and test_code_memory; P5 stays by the lead's decision.
 <!-- SECTION:NOTES:END -->
