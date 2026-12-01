@@ -152,14 +152,16 @@ def end_turn(  # noqa: PLR0913 - one argument for each column
     reloaded: bool,
     error: str | None = None,
     reply: str | None = None,
+    request_id: str | None = None,
 ) -> None:
     """Store the end of a turn and of its invocation row (TASK-71).
     ``reply``: the final text of a turn that ended ok, for its chat
-    messages."""
+    messages. ``request_id``: the provider request ID of the provider error
+    that ended the turn (TASK-91)."""
     conn.execute(
         "UPDATE code_turns SET ended_at = ?, status = ?, reloaded = ?, error = ?, "
-        "reply = ? WHERE id = ?",
-        (ended_at, status, int(reloaded), error, reply, turn_id),
+        "reply = ?, request_id = ? WHERE id = ?",
+        (ended_at, status, int(reloaded), error, reply, request_id, turn_id),
     )
     row = conn.execute(
         "SELECT agent_id FROM code_turns WHERE id = ?", (turn_id,)
@@ -174,6 +176,7 @@ def end_turn(  # noqa: PLR0913 - one argument for each column
             error=error,
             reply=reply,
             budget=(error or "").startswith(BUDGET_PREFIX),
+            request_id=request_id,
         )
 
 

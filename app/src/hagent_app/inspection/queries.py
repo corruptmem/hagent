@@ -25,7 +25,7 @@ from hagent_app.scheduler.redact import redact
 # An invocation row without its large text columns.
 _LIST_COLUMNS = (
     "id, agent_id, source, source_key, conversation_id, dry_run, created_at,"
-    " started_at, finished_at, status, path, fallback_reason, error_code,"
+    " started_at, finished_at, status, path, fallback_reason, error_code, request_id,"
     " agent_version, rule_id, rule_version, rule_detail, turn_id, cost_pusd,"
     " pipeline_version, coalesced_into"
 )
@@ -370,6 +370,7 @@ def _code_turn(
         "status": _TURN_STATUS.get(status, status),
         "stop_reason": None,
         "error": row["error"],
+        "request_id": row["request_id"],
         "input": redact(wake),
         "prompt": "",
         "result": redact(_load(row["result"])),
@@ -447,6 +448,7 @@ def _provider_call(row: sqlite3.Row) -> dict[str, Any]:
         "model": row["model"],
         "status": row["status"],
         "error": row["error"],
+        "request_id": row["request_id"],
         **tokens,
         "cache_hit_ratio": _ratio(tokens["cache_read_tokens"], tokens["input_tokens"]),
         "cache_lifetime": row["cache_lifetime"],

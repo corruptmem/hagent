@@ -1,9 +1,11 @@
 ---
 id: TASK-91
 title: Record the provider request ID with each provider error
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@builder'
 created_date: '2026-12-01 09:48'
+updated_date: '2026-12-01 10:55'
 labels:
   - providers
 dependencies: []
@@ -24,3 +26,33 @@ OpenAI (and OpenRouter) return a request ID header (x-request-id) with each resp
 - [ ] #3 Tests with a fake transport cover a 400 refusal, a 5xx and a streamed failure; a response without the header records no ID
 - [ ] #4 docs/api.md and the CHANGELOG describe the new field
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. providers/errors.py: provider_request_id(err) reads the x-request-id from ModelHTTPError.headers, the SDK APIStatusError.request_id (cause chain), ProviderHTTPError.request_id, or an ID that MeteredModel attaches to an in-stream error (Pydantic AI gives in-stream errors no headers; the ID comes from the SDK AsyncStream response of the open stream).
+2. http.py: ProviderHTTPError gets the request ID of the response (decisions, embeddings).
+3. meter.py: provider_calls.request_id for a failed call.
+4. Migration 1520: request_id on provider_calls, code_turns and invocations.
+5. Turn path: TurnOutcome.request_id from the turn exception; wake_store.end_turn and turn_rows.end store it.
+6. API: request_id in the transcript turns, the invocation detail and the provider call rows; docs/api.md.
+7. UI: show the ID with a copy button next to the turn error (chat transcript, pending chat message), the invocation detail and the provider call errors.
+8. Tests: fake transport with headers; 400 refusal, 5xx (retry, one ID per attempt), streamed failure, no header. CHANGELOG.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Implemented on branch task-91.
+- providers/errors.py: provider_request_id(err) walks the error, its causes, contexts and exception groups. Sources: an attached ID, ProviderHTTPError.request_id, x-request-id in ModelHTTPError.headers, the request_id of an OpenAI SDK error.
+- Pydantic AI 2.77 gives an in-stream error (response.failed, OpenRouter error chunk) no headers. MeteredModel.request_stream attaches the x-request-id of the open SDK stream (stream._response.source.response.headers, private; test_provider_request_id pins the shape). No HTTP hook.
+- Known gap: an error in the first chunk of an OpenRouter stream has no ID. Pydantic AI raises it while it opens the stream, and the SDK APIError keeps no response. Documented in chat.py, docs/api.md and the CHANGELOG. An httpx response hook on the provider client would close it, if wanted.
+- http.py: ProviderHTTPError carries the ID (decisions, embeddings).
+- meter.py: provider_calls.request_id for a failed call only. Retried 5xx attempts each keep their own ID; the turn keeps the ID of the last attempt.
+- Migration 1520: request_id on provider_calls, code_turns, invocations.
+- Turn path: TurnOutcome.request_id (conversation.py except branches, waker catch-all) -> wake_store.end_turn -> turn_rows.end.
+- API: invocation list and trace (request_id), trace provider calls, trace code turn, transcript turns, chat entry error.request_id. docs/api.md updated.
+- UI: RequestId component (ID in <code>, Copy button, status text) in the transcript turn error, the pending chat bubble, chat entries, trace invocation and turn, and trace provider calls.
+- Tests: test_provider_request_id.py (400 refusal plain and streamed, 5xx retried with two IDs, streamed failure OpenAI and OpenRouter, no header, ok call, direct HTTP), test_migration_1520.py, conversation and turn-row tests, vitest for Transcript and Trace. test_migration_1410 now compares the row prefix (new columns at the end).
+- mise run check: all passed after the 1410 test fix (3941 passed before the fix, 1 failure fixed and rerun).
+<!-- SECTION:NOTES:END -->

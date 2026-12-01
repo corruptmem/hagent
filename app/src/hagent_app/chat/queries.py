@@ -297,7 +297,11 @@ def describe(
             }
         error = None
         if row["error_code"] is not None or row["error"] is not None:
-            error = {"code": row["error_code"], "message": row["error"]}
+            error = {
+                "code": row["error_code"],
+                "message": row["error"],
+                "request_id": row["request_id"],
+            }
         items.append(
             {
                 "invocation_id": row["id"],

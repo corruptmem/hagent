@@ -120,6 +120,8 @@ export interface TranscriptTurn {
   status: "running" | "ok" | "failed" | "interrupted";
   reloaded: boolean;
   error: string | null;
+  /** The provider request ID of the error that ended the turn (TASK-91). */
+  request_id?: string | null;
   reply: string | null;
   /** The length of the full reply, and true when `reply` is cut. */
   reply_size?: number | null;

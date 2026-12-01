@@ -248,6 +248,50 @@ describe("chat of a code agent", () => {
     expect(screen.getByText("the rule").tagName).toBe("STRONG");
   });
 
+  it("shows the provider request ID of a failed turn and copies it", async () => {
+    const user = userEvent.setup();
+    transcriptApi(
+      codeAgent(),
+      page({
+        turns: [
+          turn({
+            status: "failed",
+            reply: null,
+            error: "ModelHTTPError: blocked by our safety systems",
+            request_id: "req_refused_1",
+          }),
+        ],
+      }),
+    );
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    expect(
+      await screen.findByText(/The turn ended with an error: ModelHTTPError/),
+    ).toBeInTheDocument();
+    expect(screen.getByText("req_refused_1").tagName).toBe("CODE");
+    await user.click(
+      screen.getByRole("button", { name: "Copy provider request id" }),
+    );
+    expect(await navigator.clipboard.readText()).toBe("req_refused_1");
+    expect(screen.getByText("Copied the request ID.")).toHaveAttribute(
+      "role",
+      "status",
+    );
+  });
+
+  it("shows no request ID for a failed turn without one", async () => {
+    transcriptApi(
+      codeAgent(),
+      page({
+        turns: [turn({ status: "failed", reply: null, error: "limit: 30" })],
+      }),
+    );
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    expect(
+      await screen.findByText(/The turn ended with an error: limit/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Provider request ID/)).toBeNull();
+  });
+
   it("shows a message that waits for a turn", async () => {
     transcriptApi(
       codeAgent(),

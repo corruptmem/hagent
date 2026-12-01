@@ -8,6 +8,7 @@ import type { HandlerStep, TraceToolCall, TraceTurn } from "../../api/types";
 import { ShowMore } from "../../components/ShowMore";
 import { cutText } from "../../components/markdownText";
 import { ErrorMessage } from "../../components/ErrorMessage";
+import { RequestId } from "../../components/RequestId";
 import {
   ApprovalLink,
   InspectListLink,
@@ -306,6 +307,7 @@ function TurnView({
         {turn.stop_reason ? ` (${turn.stop_reason})` : ""}
       </h2>
       {turn.error ? <p className="error">{turn.error}</p> : null}
+      <RequestId id={turn.request_id} />
       <p className="muted">
         {when(turn.started_at)} · {turn.usage.requests} requests ·{" "}
         {turn.usage.input_tokens} input tokens ({turn.usage.cache_read_tokens}{" "}
@@ -485,6 +487,7 @@ export function Trace({
         Created {when(inv.created_at)}, finished {when(inv.finished_at)}.
       </p>
       {inv.error ? <p className="error">{inv.error}</p> : null}
+      <RequestId id={inv.request_id} />
       {inv.turn && inv.turn.chat_invocation_ids.length > 0 ? (
         <p aria-label="Chat messages">
           Chat messages of this turn:{" "}

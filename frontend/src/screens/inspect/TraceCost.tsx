@@ -1,4 +1,5 @@
 import { ExplainedHeader } from "../../components/Explain";
+import { RequestId } from "../../components/RequestId";
 import type {
   BilledTokens,
   CacheLifetime as CacheLifetimeId,
@@ -229,6 +230,7 @@ export function TraceCost({
                   {c.status === "error" ? (
                     <div className="error">{c.error ?? "error"}</div>
                   ) : null}
+                  <RequestId id={c.request_id} />
                 </td>
                 <td>
                   {c.provider}/{c.model}

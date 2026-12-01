@@ -6,6 +6,15 @@ retries and backoff (design section 18).
 
 from __future__ import annotations
 
+from typing import Any
+
+# The response header with the request ID of OpenAI and of OpenRouter.
+REQUEST_ID_HEADER = "x-request-id"
+# The exception attribute that holds a request ID that the app attaches.
+_REQUEST_ID_ATTR = "hagent_request_id"
+# The longest request ID that the app keeps.
+MAX_REQUEST_ID = 200
+
 
 class ProviderError(Exception):
     """A provider call failed."""
@@ -22,9 +31,13 @@ class ProviderHTTPError(ProviderError):
     an API key.
     """
 
-    def __init__(self, message: str, status: int | None = None) -> None:
+    def __init__(
+        self, message: str, status: int | None = None, request_id: str | None = None
+    ) -> None:
         super().__init__(message)
         self.status = status
+        # The provider request ID of the response (``x-request-id``).
+        self.request_id = request_id
 
     @property
     def retryable(self) -> bool:
@@ -49,3 +62,68 @@ class BudgetExceededError(ProviderError):
     def __init__(self, message: str, scope: str) -> None:
         super().__init__(message)
         self.scope = scope
+
+
+def request_id_of(headers: Any) -> str | None:
+    """The request ID in ``headers`` (a mapping), or ``None``.
+
+    The provider request ID is the ``x-request-id`` response header. The
+    support of the provider finds a request by it.
+    """
+    if headers is None:
+        return None
+    try:
+        value = headers.get(REQUEST_ID_HEADER)
+    except AttributeError:
+        return None
+    return _clean(value)
+
+
+def _clean(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    return value[:MAX_REQUEST_ID] or None
+
+
+def attach_request_id(err: BaseException, request_id: str | None) -> None:
+    """Attach ``request_id`` to ``err``, unless it already has one.
+
+    Pydantic AI gives an error inside an open stream no headers.
+    ``MeteredModel`` attaches the request ID of the stream to it.
+    """
+    if request_id is None or provider_request_id(err) is not None:
+        return
+    try:
+        setattr(err, _REQUEST_ID_ATTR, request_id)
+    except AttributeError:
+        return
+
+
+def provider_request_id(err: BaseException) -> str | None:
+    """The provider request ID of the failed request ``err``, or ``None``.
+
+    It looks at ``err``, its causes and contexts, and the errors of an
+    exception group. Sources, in order: an attached ID
+    (``attach_request_id``), ``ProviderHTTPError.request_id``, the
+    ``x-request-id`` in the headers of a Pydantic AI ``ModelHTTPError``,
+    and the ``request_id`` of an OpenAI SDK error.
+    """
+    seen: set[int] = set()
+    todo: list[BaseException] = [err]
+    while todo:
+        current = todo.pop(0)
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        found = (
+            _clean(getattr(current, _REQUEST_ID_ATTR, None))
+            or _clean(getattr(current, "request_id", None))
+            or request_id_of(getattr(current, "headers", None))
+        )
+        if found is not None:
+            return found
+        if isinstance(current, BaseExceptionGroup):
+            todo.extend(current.exceptions)
+        todo.extend(e for e in (current.__cause__, current.__context__) if e)
+    return None

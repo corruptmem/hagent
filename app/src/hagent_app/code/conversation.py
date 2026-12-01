@@ -178,7 +178,11 @@ from hagent_app.code.tree_workspace import (
 from hagent_app.code.waker import TurnOutcome
 from hagent_app.guardrails.runtime import clear_context, start_invocation
 from hagent_app.providers.chat import MeteredModel
-from hagent_app.providers.errors import BudgetExceededError, ProviderError
+from hagent_app.providers.errors import (
+    BudgetExceededError,
+    ProviderError,
+    provider_request_id,
+)
 from hagent_app.providers.meter import current_invocation, current_purpose
 from hagent_app.providers.reasoning import effort_applies
 from hagent_app.providers.retry import agent_model, retrying_like
@@ -976,6 +980,7 @@ class ConversationRunner:
         definition = agent.definition
         minutes = definition.turns.max_minutes
         error: str | None = None
+        request_id: str | None = None
         reply: str | None = None
         held = False
         limit = asyncio.timeout(minutes * MINUTE_SECONDS)
@@ -1010,11 +1015,14 @@ class ConversationRunner:
             # budget holds the turn: its chat messages do not count it.
             held = isinstance(err, BudgetExceededError)
             error = f"{type(err).__name__}: {err}"
+            request_id = provider_request_id(err)
         except (ModelAPIError, UnexpectedModelBehavior, AgentRunError) as err:
             error = f"{type(err).__name__}: {err}"
+            request_id = provider_request_id(err)
         except Exception as err:
             _LOG.exception("the turn %s of code agent %s failed", turn_id, agent.id)
             error = f"{type(err).__name__}: {err}"
+            request_id = provider_request_id(err)
         ok = error is None
         reply = cut_utf8(reply, MAX_REPLY_BYTES) if reply else None
         await self._save_tool_calls(rid, captured)
@@ -1033,6 +1041,7 @@ class ConversationRunner:
             error=error and error[:2000],
             reply=reply,
             held=held,
+            request_id=request_id,
         )
 
     async def _save_tool_calls(self, rid: str, messages: list[ModelMessage]) -> None:

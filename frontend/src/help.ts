@@ -1542,6 +1542,12 @@ export const NOTES = {
     "A compaction replaced the start of this turn. The summary holds the earlier steps.",
   transcriptOlder: "Load the older turns of the conversation.",
   transcriptReplyCut: "The chat shows only the start of this reply",
+  requestId: "Provider request ID",
+  requestIdHelp:
+    "The provider sent this ID with the failed request. Give it to the support of the provider, so that it can find the request.",
+  requestIdCopied: "Copied the request ID.",
+  requestIdCopyFailed:
+    "The browser did not copy the request ID. Select the ID and copy it.",
   transcriptWaiting:
     "The message waits for a turn. A turn starts when no other turn runs and the budget of the agent allows it.",
   chatActions:

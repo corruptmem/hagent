@@ -62,6 +62,14 @@ provider default that needs cache markers (Anthropic) counts only for a
 request with markers: the unified ``cache`` setting (the ``Caching``
 capability), a provider cache setting, or a ``CachePoint`` in the messages.
 
+A failed request records the provider request ID (TASK-91,
+``errors.provider_request_id``). An HTTP error carries it in its headers.
+An error inside an open stream does not, so ``request_stream`` attaches
+the request ID of the stream to it (``stream_request_id``). An error in
+the first chunk of an OpenRouter stream has no ID: Pydantic AI raises it
+while it opens the stream, before ``request_stream`` gets the stream, and
+the SDK error keeps no response.
+
 ``reasoning_effort`` is the reasoning effort of the model reference
 (``reasoning.py``). ``reasoning_effort_sent`` is true when the requests
 carry it. The meter records both for each request.
@@ -125,7 +133,11 @@ from pydantic_core import to_json
 from hagent_app.providers.breakpoints import OpenRouterChatModel
 from hagent_app.providers.cache import CacheUse
 from hagent_app.providers.config import KeySource, Provider, ProvidersConfig
-from hagent_app.providers.errors import MissingKeyError
+from hagent_app.providers.errors import (
+    MissingKeyError,
+    attach_request_id,
+    request_id_of,
+)
 from hagent_app.providers.meter import CallSpec, Meter, MeteredCall
 from hagent_app.providers.prices import TokenUsage
 
@@ -439,6 +451,8 @@ class MeteredModel(WrapperModel):
             try:
                 yield stream
             except BaseException as err:
+                if isinstance(err, Exception):
+                    attach_request_id(err, stream_request_id(stream))
                 _record_failed_stream(call, stream.get(), err)
                 raise
             # Record what the stream used, also when the caller stops
@@ -495,6 +509,19 @@ class MeteredModel(WrapperModel):
         """Batch requests bypass the meter, so ``MeteredModel`` refuses them."""
         msg = "batch requests are not metered"
         raise NotImplementedError(msg)
+
+
+def stream_request_id(stream: StreamedResponse) -> str | None:
+    """The provider request ID of an open stream, or ``None``.
+
+    Pydantic AI gives an error inside an open stream no headers (Pydantic AI
+    2.77). The OpenAI SDK stream keeps the HTTP response of the stream, with
+    its headers. The streamed responses of ``OpenAIResponsesModel`` and of
+    ``OpenRouterModel`` hold the SDK stream in ``_response.source``, a
+    private field. A test pins that shape. Another shape gives ``None``.
+    """
+    source = getattr(getattr(stream, "_response", None), "source", None)
+    return request_id_of(getattr(getattr(source, "response", None), "headers", None))
 
 
 def _record_failed_stream(

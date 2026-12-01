@@ -153,9 +153,11 @@ def end(  # noqa: PLR0913 - one argument for each column
     error: str | None,
     reply: str | None,
     budget: bool = False,
+    request_id: str | None = None,
 ) -> None:
     """Write the end of the row of a turn. ``status`` is the status of
-    ``code_turns``. ``budget``: the daily budget stopped the turn."""
+    ``code_turns``. ``budget``: the daily budget stopped the turn.
+    ``request_id``: the provider request ID of the error (TASK-91)."""
     ident = invocation_id(agent_id, turn_id)
     code: str | None = None
     if status == "failed":
@@ -164,13 +166,15 @@ def end(  # noqa: PLR0913 - one argument for each column
         code = INTERRUPTED
     conn.execute(
         "UPDATE invocations SET status = ?, finished_at = ?, error_code = ?,"
-        " error = ?, result = ?, cost_pusd = (SELECT COALESCE(SUM(cost_pusd), 0)"
+        " error = ?, request_id = ?, result = ?, cost_pusd ="
+        " (SELECT COALESCE(SUM(cost_pusd), 0)"
         " FROM provider_calls WHERE invocation_id = ?) WHERE id = ?",
         (
             _STATUS.get(status, "error"),
             ended_at,
             code,
             error,
+            request_id,
             None if reply is None else json.dumps(reply, ensure_ascii=False),
             ident,
             ident,

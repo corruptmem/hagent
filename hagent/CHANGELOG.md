@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Providers: a failed provider request now records the provider request ID (TASK-91). OpenAI and OpenRouter send it in the response header `x-request-id`. The support of the provider finds a request by it, for example a request that the provider refused as unsafe. The ID goes into the provider call record, the failed conversation turn of a code agent and its invocation. The chat of a code agent, the chat message and the invocation trace show the ID next to the error, with a copy button. The API adds `request_id` to the invocation, the provider calls of a trace, the conversation turns and the `error` of a chat entry. An error in the first chunk of an OpenRouter stream has no ID.
 - Providers: chat requests that reason ask OpenAI for a reasoning summary (TASK-81): a model with a reasoning effort, or a code agent turn with the Thinking capability. The chat of a code agent shows the summary as a Thinking step, not "Thinking (hidden by the provider)". When OpenAI refuses summaries (an organization that is not verified), the request runs again without the summary, and later requests to that model do not ask for it until the app restarts. The cost record does not change.
 - Code agents: an agent can declare its own input entities in `[inputs]`
   of `agent.toml` (TASK-83). The kinds are button, select, number, text

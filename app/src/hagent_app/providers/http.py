@@ -17,6 +17,7 @@ from hagent_app.providers.errors import (
     MissingKeyError,
     ProviderHTTPError,
     ProviderResponseError,
+    request_id_of,
 )
 
 DEFAULT_TIMEOUT = httpx2.Timeout(60.0, connect=10.0)
@@ -55,7 +56,9 @@ class ProviderHTTP:
         if response.status_code >= 400:  # noqa: PLR2004
             text = redact(response.text[:MAX_ERROR_TEXT], self._keys)
             msg = f"{provider} returned HTTP {response.status_code}: {text}"
-            raise ProviderHTTPError(msg, response.status_code)
+            raise ProviderHTTPError(
+                msg, response.status_code, request_id_of(response.headers)
+            )
         try:
             return response.json()
         except ValueError:
