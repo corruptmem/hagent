@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-30 23:01'
-updated_date: '2026-11-30 23:06'
+updated_date: '2026-12-01 05:08'
 labels:
   - code-first
   - shadow
@@ -40,3 +40,16 @@ A shadow code agent reads the live HA value of each entity it would write. When 
 5. Tests for each read path, unmapped service, other agents, shadow to live and back.
 6. Docs: design-code-first 16, api.md, CHANGELOG.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Implemented in 9689d07.
+- Overlay module tools/shadow_overlay.py (one place). ShadowLog.would_be_writes derives it from code_shadow_writes on each read: only ha.call_service rows of the current shadow period and of the last 24 h (DEFAULT_MAX_AGE). The shadow period comes from agent_versions (newest unbroken run of mode=shadow versions), so a change to live ends the overlay at once and a change back starts it empty. No in-memory copy; it survives a restart.
+- Keyed by ctx.agent.id only. Applied when ctx.shadow and not dry_run; a live agent has no shadow period, so a live python.run gets none.
+- Read paths: ha.get_state single and bulk (overlay before the attribute/time projection), ha.find_entities, and data.latest of the code runtime invocation data (ToolExecutor.shadow_latest). Scope, group and data-scan checks still read the real cache. data.changes, get_history and get_statistics stay real.
+- Marker key shadow: at, service, applied; with applied: state, attributes, live. last_changed/last_updated get the write time. An unmapped newest write gives applied false with a note and the live value.
+- Tests: app/tests/test_shadow_overlay.py (42): each read path, service map per AC2 service, fold order, unmapped, other live and shadow agents, test invocation, live switch (incl. first live run in a real worker), shadow-live-shadow, age limit.
+- Docs: design-code-first 16, api.md Shadow mode, hagent/CHANGELOG Unreleased. get_state description extended; client ha.py and template uv.lock regenerated.
+- mise run check passes (3848 passed).
+<!-- SECTION:NOTES:END -->
