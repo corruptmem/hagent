@@ -28,11 +28,32 @@ def test_package_migrations_apply_and_are_idempotent(tmp_path: Path) -> None:
     assert _versions(conn) == _package_versions()
 
 
+# The four-digit versions from before the timestamp rule (TASK-96). A new
+# migration uses a 14-digit UTC timestamp. Do not add to this set.
+_LEGACY_VERSIONS = frozenset(
+    {
+        1, 100, 101, 102, 200, 300, 301, 302, 400, 401, 402, 403, 404, 500,
+        600, 601, 700, 750, 800, 900, 901, 1000, 1002, 1120, 1130, 1131,
+        1140, 1150, 1160, 1170, 1300, 1310, 1320, 1330, 1340, 1350, 1360,
+        1370, 1380, 1390, 1400, 1410, 1420, 1430, 1440, 1450, 1460, 1470,
+        1480, 1490, 1495, 1500, 1510, 1520,
+    }
+)  # fmt: skip
+
+
 def test_package_migration_names_are_valid() -> None:
     migrations = discover(default_source())
     assert migrations[0].version == 1
-    # Each area owns a range of 100 versions (app/README.md).
-    assert all(0 < m.version < 10000 for m in migrations)
+    new_legacy = {m.version for m in migrations if m.version < 10000}
+    new_legacy -= _LEGACY_VERSIONS
+    assert not new_legacy, (
+        f"new migrations need a timestamp version "
+        f"(date -u +%Y%m%d%H%M%S), not {sorted(new_legacy)}"
+    )
+    # Each other version is a 14-digit UTC timestamp (discover checks it).
+    assert all(
+        m.version in _LEGACY_VERSIONS or len(str(m.version)) == 14 for m in migrations
+    )
 
 
 def _package_versions() -> list[int]:
@@ -52,6 +73,20 @@ def test_numeric_order_and_late_lower_version(tmp_path: Path) -> None:
     assert migrate(conn, src) == [2]
     assert _versions(conn) == [1, 2, 100]
     assert {"core", "agents", "more"} <= _tables(conn)
+
+
+def test_timestamp_versions_run_after_legacy_versions(tmp_path: Path) -> None:
+    src = tmp_path / "m"
+    src.mkdir()
+    _write(src, "0001_core.sql", "CREATE TABLE core (id INTEGER PRIMARY KEY);")
+    _write(src, "20261201203000_new.sql", "CREATE TABLE new (id INTEGER);")
+    conn = connect(":memory:")
+    assert migrate(conn, src) == [1, 20261201203000]
+    # A legacy version and an older timestamp merge late. Both still apply.
+    _write(src, "0100_late.sql", "CREATE TABLE late (id INTEGER);")
+    _write(src, "20261130090000_older.sql", "CREATE TABLE older (id INTEGER);")
+    assert migrate(conn, src) == [100, 20261130090000]
+    assert _versions(conn) == [1, 100, 20261130090000, 20261201203000]
 
 
 def test_failed_migration_leaves_nothing(tmp_path: Path) -> None:
@@ -75,7 +110,15 @@ def test_failed_migration_leaves_nothing(tmp_path: Path) -> None:
     ("names", "match"),
     [
         (["0001_a.sql", "0001_b.sql"], "two migrations"),
+        (
+            ["20261201203000_a.sql", "20261201203000_b.sql"],
+            "two migrations",
+        ),
         (["1_short.sql"], "bad migration file name"),
+        (["12345_five.sql"], "bad migration file name"),
+        (["202612012030_minutes.sql"], "bad migration file name"),
+        (["20261301203000_month13.sql"], "bad migration timestamp"),
+        (["20261201250000_hour25.sql"], "bad migration timestamp"),
         (["0003_Upper.sql"], "bad migration file name"),
         (["0000_zero.sql"], "reserved"),
     ],

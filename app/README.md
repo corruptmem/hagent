@@ -1498,35 +1498,31 @@ tool executor, which checks the scope first.
 
 ## How to add a migration
 
-A migration file has the name `NNNN_<name>.sql`. `NNNN` is a four-digit
-version number. `<name>` uses lower-case letters, digits and underscores.
-Put the file in `src/hagent_app/storage/migrations/`.
+A migration file has the name `<version>_<name>.sql`. The version of a new
+migration is a timestamp: the UTC time of its creation as 14 digits
+(`YYYYMMDDHHMMSS`). `<name>` uses lower-case letters, digits and
+underscores. Put the file in `src/hagent_app/storage/migrations/`. This
+command gives the version:
 
-Each area owns a range of version numbers. Use the next free number in the
-range of your area:
+```sh
+date -u +%Y%m%d%H%M%S
+```
 
-| Range | Area | Task |
-|---|---|---|
-| 0001–0099 | Core | task-6 |
-| 0100–0199 | Agents and versions | task-7 |
-| 0200–0299 | Tool audit | task-8 |
-| 0300–0399 | Providers and cost | task-9 |
-| 0400–0499 | Turns and history | task-10 |
-| 0500–0599 | Knowledge | task-11 |
-| 0600–0699 | Router and queue | task-12 |
-| 0700–0799 | Rules | task-13, task-14 |
-| 0800–0899 | Scheduler | task-15 |
-| 0900–0999 | Approvals | task-16 |
-| 1000–1099 | Settings | task-20 |
-| 1300–1309 | Agent core and pipeline | task-51.1 |
-| 1330–1339 | Guardrails and automatic rollback | task-51.4 |
-| 1350 | No default limit of model calls per invocation | task-52 |
-| 1390–1399 | Agent repositories of code agents | task-66.2 |
+Two branches cannot easily pick the same timestamp. Two files with the same
+version stop the app start with `MigrationError`, and the test
+`test_bad_migration_files` covers that rule.
 
-The ranges do not set the merge order. Version 0100 can merge before version
-0002. The runner therefore applies every version that is not in the
-`schema_migrations` table, in numeric order. It does not apply only the
-versions above the highest applied version.
+The migrations before TASK-96 have a four-digit version (`0001` to `1520`).
+Each area of the app owned a range of these numbers, for example 0500–0599
+for knowledge. These files keep their versions, so a live database needs no
+change. Do not add a new four-digit version. The test
+`test_package_migration_names_are_valid` fails on one. Each timestamp is
+larger than each four-digit version.
+
+The version does not set the merge order. A branch can merge a version that
+is lower than a version that already ran. The runner therefore applies every
+version that is not in the `schema_migrations` table, in numeric order. It
+does not apply only the versions above the highest applied version.
 
 Rules for a migration file:
 
@@ -1536,10 +1532,10 @@ Rules for a migration file:
   no tables and no row.
 - Create only the tables of your area. Use `STRICT` tables.
 - A foreign key to a table of another area needs that table to exist first.
-  Give your file a higher number than the file that creates that table.
+  Give your file a higher version than the file that creates that table. A
+  new timestamp is higher than each existing version.
 
-The app runs the migrations on each start, in `Database.open`. Two files
-with the same number stop the start with `MigrationError`.
+The app runs the migrations on each start, in `Database.open`.
 
 ## How to add configuration keys
 
