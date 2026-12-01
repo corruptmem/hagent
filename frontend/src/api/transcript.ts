@@ -144,6 +144,10 @@ export interface Conversation {
   pending_chat: PendingChat[];
   turns: TranscriptTurn[];
   next_before: number | null;
+  /** The turn after which the current conversation starts (TASK-88). */
+  conversation_start: number | null;
+  /** True when the two newest turns failed with a provider refusal. */
+  new_conversation_hint: boolean;
 }
 
 const base = (id: string) => `api/agents/${id}/conversation`;
@@ -156,6 +160,11 @@ export const transcriptApi = {
     ),
   turn: (id: string, turn: number) =>
     request<TranscriptTurn>("GET", `${base(id)}/turns/${String(turn)}`),
+  newConversation: (id: string) =>
+    request<{ agent_id: string; after_turn: number }>(
+      "POST",
+      `${base(id)}/new`,
+    ),
   part: (id: string, turn: number, index: number) =>
     request<{ turn_id: number; part: TranscriptPart }>(
       "GET",

@@ -25,6 +25,11 @@ Terms:
 - **Legacy store**: the harness ``SqliteStepStore`` on the app database
   file. Earlier versions kept the history there. ``migrate`` copies the
   conversation of one agent from it into the tree once.
+- **Conversation start** (TASK-88): the operator can start a new
+  conversation. The app records the repository event ``conversation_new``
+  with the newest turn ID at that time (``after_turn``). The next turn
+  continues from no run at or before that turn. The runs stay in the
+  store, in git and in ``ConversationSearch``.
 """
 
 from __future__ import annotations
@@ -38,11 +43,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from pydantic_ai.exceptions import ContentFilterError, ModelAPIError
 from pydantic_ai_harness.step_persistence import (
     FileStepStore,
     SqliteStepStore,
     StepStore,
 )
+
+from hagent_app.providers.errors import ProviderError
 
 if TYPE_CHECKING:
     from hagent_app.storage import Database
@@ -59,6 +67,16 @@ MIGRATED = "history_migrated"
 # The tables of the legacy store. The migration reads only a database that
 # has them, so it never makes them.
 LEGACY_TABLES = ("runs", "events", "snapshots")
+# The repository event of a new conversation (TASK-88).
+NEW_CONVERSATION = "conversation_new"
+# The start of the error of a turn that a provider content refusal failed.
+REFUSAL_PREFIX = "refusal: "
+# The texts of a provider refusal in an error that is not a
+# ``ContentFilterError``, in lower case. OpenAI blocks a request with an
+# HTTP 400 and the text "This request was blocked by our safety systems".
+REFUSAL_TEXTS = ("safety system", "content_filter", "content management policy")
+# The count of refusals in a row that shows the operator the hint.
+REFUSAL_HINT_TURNS = 2
 
 
 def history_store(root: Path) -> FileStepStore:
@@ -172,6 +190,73 @@ async def migrate(
     return count
 
 
+def conversation_start(conn: sqlite3.Connection, agent_id: str) -> int | None:
+    """The ``after_turn`` of the newest ``conversation_new`` event of
+    ``agent_id``, or ``None``. A turn with a higher ID belongs to the
+    current conversation."""
+    row = conn.execute(
+        "SELECT detail FROM code_repo_events WHERE agent_id = ? AND kind = ? "
+        "ORDER BY id DESC LIMIT 1",
+        (agent_id, NEW_CONVERSATION),
+    ).fetchone()
+    if row is None:
+        return None
+    try:
+        value = json.loads(row[0]).get("after_turn")
+    except ValueError, AttributeError:
+        return None
+    return value if isinstance(value, int) else None
+
+
+def start_conversation(conn: sqlite3.Connection, agent_id: str, at: str) -> int:
+    """Record a new conversation of ``agent_id`` after its newest turn.
+    Return that turn ID (0 with no turn)."""
+    row = conn.execute(
+        "SELECT coalesce(max(id), 0) FROM code_turns WHERE agent_id = ?",
+        (agent_id,),
+    ).fetchone()
+    after = int(row[0])
+    conn.execute(
+        "INSERT INTO code_repo_events (agent_id, kind, path, detail, created_at) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (
+            agent_id,
+            NEW_CONVERSATION,
+            ".hagent/history",
+            json.dumps({"after_turn": after}),
+            at,
+        ),
+    )
+    return after
+
+
+def refusal_hint(conn: sqlite3.Connection, agent_id: str) -> bool:
+    """True when the ``REFUSAL_HINT_TURNS`` newest ended turns of the current
+    conversation of ``agent_id`` failed with a provider content refusal."""
+    start = conversation_start(conn, agent_id) or 0
+    rows = conn.execute(
+        "SELECT status, error FROM code_turns WHERE agent_id = ? AND id > ? "
+        "AND status != 'running' ORDER BY id DESC LIMIT ?",
+        (agent_id, start, REFUSAL_HINT_TURNS),
+    ).fetchall()
+    return len(rows) == REFUSAL_HINT_TURNS and all(
+        status == "failed" and (error or "").startswith(REFUSAL_PREFIX)
+        for status, error in rows
+    )
+
+
+def is_refusal(err: BaseException) -> bool:
+    """True if ``err`` is a content refusal of the provider: a
+    ``ContentFilterError``, or a provider error with a refusal text. The
+    same request then fails again."""
+    if isinstance(err, ContentFilterError):
+        return True
+    if not isinstance(err, ModelAPIError | ProviderError):
+        return False
+    text = str(err).lower()
+    return any(t in text for t in REFUSAL_TEXTS)
+
+
 def legacy_store(path: Path | str) -> SqliteStepStore:
     """The legacy store on the app database file ``path``. Open it only when
     ``has_legacy_tables`` is true: the store makes its tables when it
@@ -182,12 +267,18 @@ def legacy_store(path: Path | str) -> SqliteStepStore:
 __all__ = [
     "MAX_SNAPSHOTS_PER_RUN",
     "MIGRATED",
+    "NEW_CONVERSATION",
+    "REFUSAL_PREFIX",
     "conversation_id",
+    "conversation_start",
     "copy_runs",
     "has_legacy_tables",
     "history_store",
+    "is_refusal",
     "legacy_store",
     "mark_migrated",
     "migrate",
     "migrated",
+    "refusal_hint",
+    "start_conversation",
 ]

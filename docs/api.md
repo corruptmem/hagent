@@ -1470,7 +1470,8 @@ optional.
 ### Conversation of a code agent
 
 TASK-72. These routes show the conversation turns of a code agent as a
-transcript, for the chat screen. They are read-only. A **conversation
+transcript, for the chat screen. They are read-only, except "Start a new
+conversation" below. A **conversation
 turn** is as in "Code agents". The routes read the `code_turns` row of
 each turn and the history of the turn in the tree (`.hagent/history/`).
 The app keeps no second copy. The routes never prepare, migrate or commit
@@ -1525,6 +1526,13 @@ The page:
 - `pending_chat` lists the chat messages that wait for a turn.
 - `next_before` is the `before` value of the next (older) page, or null
   on the oldest page.
+- `conversation_start` is the turn after which the current conversation
+  starts (see "Start a new conversation"), or null.
+- `new_conversation_hint` is true when the two newest ended turns of the
+  current conversation failed with a provider content refusal. The error
+  of such a turn starts with `refusal: `. A **content refusal** is a
+  `ContentFilterError` of Pydantic AI, or a provider error with a refusal
+  text, for example "This request was blocked by our safety systems".
 - `reply` is the final text of a turn that ended ok, at most 16,000
   characters. `reply_size` is the length of the full reply (null with no
   reply). `reply_cut` is true when `reply` holds only its start.
@@ -1590,6 +1598,29 @@ newest snapshot file. The app reads no history folder that is a symlink.
 Errors: 400 `invalid_query`; 404 `agent_not_found`, `turn_not_found` (also
 for a turn of another agent) or `part_not_found`; 409 `code_agents_off`
 (the routes then read nothing) or `not_code_agent`; 503 `not_ready`.
+
+#### Start a new conversation
+
+TASK-88. `POST api/agents/{id}/conversation/new` (no body) starts a new
+conversation of a code agent. It returns
+`{"agent_id": "<agent ID>", "after_turn": <turn ID>}`. `after_turn` is the
+newest turn of the agent, or 0 with no turn.
+
+- The app records the repository event `conversation_new` with
+  `{"after_turn": <turn ID>}`. It moves and deletes no file.
+- The next turn sends no message of a turn up to `after_turn`. It keeps
+  the instructions, `OPERATOR.md`, `AGENTS.md`, the plan, `knowledge/`,
+  `state/` and the wake reasons. Its prompt starts with a note: a new
+  conversation started, `knowledge/` holds the notes of the agent, and
+  `search_conversation_history` finds the earlier turns.
+- The old turns stay in `.hagent/history/`, in git, in the conversation
+  page and in `search_conversation_history`.
+- The update entries of the old conversation do not show again.
+- A pending `resume` reason goes, because it continues the old
+  conversation.
+
+Errors: 404 `agent_not_found`; 409 `not_code_agent` or `turn_running`
+(wait for the end of the turn); 503 `not_ready`.
 
 ### Repository of a code agent
 

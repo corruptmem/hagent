@@ -118,6 +118,8 @@ function page(change: Partial<Conversation> = {}): Conversation {
     pending_chat: [],
     turns: [turn()],
     next_before: null,
+    conversation_start: null,
+    new_conversation_hint: false,
     ...change,
   };
 }
@@ -288,6 +290,34 @@ describe("chat of a code agent", () => {
         (c) => c.method === "POST" && c.path === `${BASE}/chat/messages`,
       ),
     ).toBe(true);
+  });
+
+  it("starts a new conversation after a confirm, and shows the hint", async () => {
+    const { calls } = transcriptApi(
+      codeAgent(),
+      page({ new_conversation_hint: true, conversation_start: 7 }),
+      (call) =>
+        call.method === "POST" && call.path === `${BASE}/conversation/new`
+          ? { status: 200, body: { agent_id: AGENT_ID, after_turn: 7 } }
+          : undefined,
+    );
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    expect(
+      await screen.findByText(/The provider refused the last two turns/),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("separator")).toHaveTextContent("New conversation");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Start a new conversation" }),
+    );
+    const posted = () =>
+      calls.some(
+        (c) => c.method === "POST" && c.path === `${BASE}/conversation/new`,
+      );
+    expect(posted()).toBe(false);
+    await userEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => {
+      expect(posted()).toBe(true);
+    });
   });
 
   it("polls only while a turn runs or a message waits", () => {

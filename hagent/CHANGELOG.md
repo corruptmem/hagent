@@ -83,6 +83,13 @@
 - Code agents: the stdout and the stderr of a command are in `hagent_data`
   frames for the model, because they can hold text of HA, of the logs and
   of model replies.
+- Code agents: the operator can start a new conversation (TASK-88). The
+  chat of a code agent has the button "Start a new conversation", and the
+  API has `POST api/agents/{id}/conversation/new`. The next turn sends no
+  earlier message. It keeps the instructions, `AGENTS.md`, the plan,
+  `knowledge/` and `state/`. The old turns stay in git, in the chat and in
+  `search_conversation_history`. When the provider refuses two turns in a
+  row (a content refusal), the chat shows a hint with this action.
 
 ## 0.5.11
 

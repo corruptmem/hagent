@@ -56,6 +56,8 @@ from hagent_app.code.conversation import (
 from hagent_app.code.declarations import APPLIED, _put_last_valid
 from hagent_app.code.history import (
     MAX_SNAPSHOTS_PER_RUN,
+    NEW_CONVERSATION,
+    REFUSAL_PREFIX,
     conversation_id,
     history_store,
 )
@@ -71,7 +73,7 @@ from hagent_app.tools.executor import CODE_TOOL_NAMES, ToolExecutor
 from helpers.code import PLAIN_CAPABILITIES
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
-from pydantic_ai.exceptions import ModelHTTPError
+from pydantic_ai.exceptions import ContentFilterError, ModelHTTPError
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -1894,3 +1896,147 @@ async def test_a_goal_follow_up_tells_the_agent_to_go_on(rig: Rig) -> None:
     outcome = await rig.turn(agent, wake)
     assert outcome.ok, outcome.error
     assert "Turn 4 ended with the goal open" in rig.script.prompt
+
+
+# ------------------------------------------------ a new conversation (TASK-88)
+
+
+async def _new_conversation(rig: Rig, agent: Agent) -> None:
+    """Record a new conversation after the newest turn of the rig (the rig
+    runs turns without ``code_turns`` rows)."""
+    after = rig.turns
+    await rig.h.db.run(
+        lambda c: records.insert_event(
+            c, agent.id, NEW_CONVERSATION, ".hagent/history", {"after_turn": after}
+        )
+    )
+
+
+def _sent(rig: Rig) -> str:
+    messages, _info = rig.script.requests[-1]
+    return json.dumps([str(m) for m in messages])
+
+
+async def test_a_new_conversation_sends_no_earlier_message(rig: Rig) -> None:
+    """AC1 and AC2: the next turn sends no message of the old conversation,
+    and the prompt says that a new conversation started. The old runs stay
+    in the store, and the search still finds them."""
+    agent = await rig.agent()
+    await _applied(rig, agent, ["- schedule old: created"])
+    await rig.turn(agent, _chat("OLD_MESSAGE"))
+    await _new_conversation(rig, agent)
+    outcome = await rig.turn(agent, _chat("NEW_MESSAGE"))
+    assert outcome.ok, outcome.error
+    sent = _sent(rig)
+    assert "NEW_MESSAGE" in sent
+    assert "OLD_MESSAGE" not in sent
+    assert "## New conversation" in rig.script.prompt
+    # The update entry of the old conversation does not show again.
+    assert "schedule old" not in sent
+    # The next turn continues the new conversation, without the note.
+    await rig.turn(agent, _chat("THIRD_MESSAGE"))
+    sent = _sent(rig)
+    assert "NEW_MESSAGE" in sent
+    assert "OLD_MESSAGE" not in sent
+    assert "## New conversation" not in rig.script.prompt
+    runs = await rig.runner.store(agent.id).list_runs(
+        conversation_id=conversation_id(agent.id)
+    )
+    assert run_id(agent.id, 1) in [r.run_id for r in runs]
+    rig.script.reply = _call_then_done(
+        "search_conversation_history", {"query": "OLD_MESSAGE"}
+    )
+    outcome = await rig.turn(agent)
+    assert outcome.ok, outcome.error
+    messages, _info = rig.script.requests[-1]
+    assert "OLD_MESSAGE" in str(_tool_returns(messages[-1:])[0].content)
+
+
+async def test_a_new_conversation_keeps_the_plan_knowledge_and_state(
+    rig: Rig,
+) -> None:
+    """AC3: the plan, knowledge/ and state/ do not change, and the first turn
+    of the new conversation reads the plan."""
+    agent = await rig.agent(capabilities={**PLAIN_CAPABILITIES, "planning": True})
+    rig.script.reply = _call_then_done(
+        "write_plan", {"items": [{"content": "Read the logs", "status": "pending"}]}
+    )
+    assert (await rig.turn(agent)).ok
+    rig.write(agent, "knowledge/notes.md", "NOTE_MARK\n")
+    rig.write(agent, "state/data.json", '{"x": 1}\n')
+    tree = rig.tree(agent)
+    files = ("knowledge/notes.md", "state/data.json", ".hagent/plan.json")
+    before = {f: (tree / f).read_bytes() for f in files}
+    await _new_conversation(rig, agent)
+    rig.script.reply = _call_then_done("read_plan", {})
+    outcome = await rig.turn(agent)
+    assert outcome.ok, outcome.error
+    assert "Read the logs" in str(_tool_returns(rig.script.requests[-1][0])[-1].content)
+    assert {f: (tree / f).read_bytes() for f in files} == before
+
+
+BLOCKED = (
+    "This request was blocked by our safety systems. "
+    "Reason: Potentially unintended activity."
+)
+
+
+async def test_a_failed_first_turn_of_a_new_conversation_sends_no_earlier_message(
+    rig: Rig,
+) -> None:
+    """Review should-fix 1: the first turn of the new conversation fails
+    before its first response, so it leaves no complete snapshot. The next
+    turn finds the old run again, but sends none of its messages and still
+    gets the note."""
+    agent = await rig.agent()
+    await rig.turn(agent, _chat("OLD_MESSAGE"))
+    await _new_conversation(rig, agent)
+
+    def refuse(_m: list[ModelMessage], _i: AgentInfo) -> ModelResponse:
+        raise ModelHTTPError(400, "gpt", {"message": BLOCKED})
+
+    rig.script.reply = refuse
+    failed = await rig.turn(agent, _chat("FAILED_MESSAGE"))
+    assert not failed.ok
+    assert "## New conversation" in rig.script.prompt
+    rig.script.reply = lambda _m, _i: _text("done")
+    outcome = await rig.turn(agent, _chat("NEXT_MESSAGE"))
+    assert outcome.ok, outcome.error
+    sent = _sent(rig)
+    assert "NEXT_MESSAGE" in sent
+    assert "OLD_MESSAGE" not in sent
+    assert "## New conversation" in rig.script.prompt
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ModelHTTPError(400, "gpt", {"message": BLOCKED, "code": "invalid_request"}),
+        ContentFilterError("content filter"),
+    ],
+    ids=["safety_block", "content_filter"],
+)
+async def test_a_provider_refusal_marks_the_error_of_the_turn(
+    rig: Rig, error: Exception
+) -> None:
+    agent = await rig.agent()
+
+    def refuse(_m: list[ModelMessage], _i: AgentInfo) -> ModelResponse:
+        raise error
+
+    rig.script.reply = refuse
+    outcome = await rig.turn(agent)
+    assert not outcome.ok
+    assert (outcome.error or "").startswith(REFUSAL_PREFIX), outcome.error
+
+
+async def test_another_provider_error_is_no_refusal(rig: Rig) -> None:
+    agent = await rig.agent()
+
+    def broke(_m: list[ModelMessage], _i: AgentInfo) -> ModelResponse:
+        raise ModelHTTPError(500, "gpt", {"message": "server error"})
+
+    rig.script.reply = broke
+    outcome = await rig.turn(agent)
+    assert not outcome.ok
+    assert not (outcome.error or "").startswith(REFUSAL_PREFIX)

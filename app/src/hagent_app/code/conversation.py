@@ -181,7 +181,12 @@ from hagent_app.code.capabilities import (
 )
 from hagent_app.code.cli_channel import cli_calls
 from hagent_app.code.declarations import APPLIED, APPLY_FAILED, get_last_valid
-from hagent_app.code.history import conversation_id
+from hagent_app.code.history import (
+    REFUSAL_PREFIX,
+    conversation_id,
+    conversation_start,
+    is_refusal,
+)
 from hagent_app.code.memory_store import TreeMemoryStore
 from hagent_app.code.repo_tools import Gate, file_system, remove_tool, shell
 from hagent_app.code.repo_workspace import RepoWorkspace
@@ -254,6 +259,14 @@ APP_SKILLS = Path(__file__).resolve().parent / "skills"
 MAX_DIRTY_FILES = 50
 # The most bytes of the final text of a turn that the chat shows.
 MAX_REPLY_BYTES = 64 * 1024
+# The note of the first turn of a new conversation (TASK-88).
+NEW_CONVERSATION_NOTE = (
+    "## New conversation\n\n"
+    "The operator started a new conversation. This turn has no messages of "
+    "the earlier turns. Your notes are in knowledge/, and your plan and "
+    "state/ did not change. Use search_conversation_history to find the "
+    "earlier turns."
+)
 # The most bytes of the summary of one write call in the tool effect ledger.
 MAX_EFFECT_BYTES = 1024
 # The most cut-off calls of a stopped turn that the resume reason lists.
@@ -840,9 +853,13 @@ def turn_prompt(
     updates: Updates | Sequence[Update],
     wake: Wake,
     files: AgentFiles | None = None,
+    *,
+    new: bool = False,
 ) -> str:
-    """The user prompt of one turn."""
+    """The user prompt of one turn. With ``new``, the prompt starts with
+    ``NEW_CONVERSATION_NOTE`` (TASK-88)."""
     parts = [
+        NEW_CONVERSATION_NOTE if new else "",
         updates_text(updates),
         state_text(state),
         agent_files_text(files or AgentFiles()),
@@ -852,6 +869,14 @@ def turn_prompt(
 
 
 # ------------------------------------------------------------ the tools
+
+
+def error_text(err: BaseException) -> str:
+    """The error of a failed turn. A content refusal of the provider fails
+    each try of the same conversation, so its error starts with
+    ``REFUSAL_PREFIX`` (TASK-88)."""
+    text = f"{type(err).__name__}: {err}"
+    return f"{REFUSAL_PREFIX}{text}" if is_refusal(err) else text
 
 
 def model_tool_name(name: str) -> str:
@@ -1058,6 +1083,9 @@ class ConversationParts:
 class _History:
     messages: list[ModelMessage]
     cursor: int
+    # True when the operator started a new conversation and no turn of it
+    # left a complete snapshot yet (TASK-88).
+    new: bool = False
 
 
 class ConversationRunner:
@@ -1258,6 +1286,7 @@ class ConversationRunner:
             updates,
             await self._unresolved(agent.id, store, wake, history.messages),
             files,
+            new=history.new,
         )
         try:
             with capture_run_messages() as captured:
@@ -1280,9 +1309,9 @@ class ConversationRunner:
             # Also BudgetExceededError: the daily budget of the agent. The
             # budget holds the turn: its chat messages do not count it.
             held = isinstance(err, BudgetExceededError)
-            error = f"{type(err).__name__}: {err}"
+            error = error_text(err)
         except (ModelAPIError, UnexpectedModelBehavior, AgentRunError) as err:
-            error = f"{type(err).__name__}: {err}"
+            error = error_text(err)
         except Exception as err:
             _LOG.exception("the turn %s of code agent %s failed", turn_id, agent.id)
             error = f"{type(err).__name__}: {err}"
@@ -1926,15 +1955,22 @@ class ConversationRunner:
 
     async def history(self, agent_id: str) -> _History:
         """The messages of the newest complete snapshot of the conversation of
-        the agent, and the event cursor of its run."""
+        the agent, and the event cursor of its run.
+
+        After the operator started a new conversation (TASK-88), a run at or
+        before the start gives no messages. The turn keeps the event cursor
+        of that run, so it shows no old update entry again."""
+        start = await self.parts.db.run(lambda c: conversation_start(c, agent_id))
         found = await self._newest_complete(agent_id, warn=True)
         if found is None:
-            return _History([], 0)
+            return _History([], 0, new=start is not None)
         record, messages = found
         try:
             cursor = int(record.metadata.get(META_CURSOR, "0"))
         except ValueError:
             cursor = 0
+        if start is not None and _turn_of(record) <= start:
+            return _History([], cursor, new=True)
         return _History(messages, cursor)
 
     async def _newest_complete(

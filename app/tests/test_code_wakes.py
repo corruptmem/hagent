@@ -1818,3 +1818,69 @@ async def test_an_app_stop_puts_back_a_reason_that_joined_in_the_database(
     pending = await env.pending(agent)
     assert [m["text"] for m in pending.chat] == ["how warm is it?"]
     assert pending.resume is not None
+
+
+# ------------------------------------------------ a new conversation (TASK-88)
+
+
+async def test_the_new_conversation_route(env: Env) -> None:
+    """The route records the start after the newest turn and drops a
+    pending resume reason. While a turn runs, it gives 409."""
+    from aiohttp.test_utils import TestClient, TestServer  # noqa: PLC0415
+    from hagent_app.code.api import CodeApi  # noqa: PLC0415
+    from hagent_app.code.history import conversation_start  # noqa: PLC0415
+    from hagent_app.http import HttpServer  # noqa: PLC0415
+
+    agent = await env.agent()
+    pipeline = await env.agent(kind="pipeline", name="Pipeline")
+    env.starter.gate = asyncio.Event()
+    await env.waker.request_decision(agent.id, {"request_id": "r1"})
+    await env.waker.tick()
+    await asyncio.sleep(0)
+    [(_, _, turn_id)] = env.starter.turns
+    http = HttpServer(host="127.0.0.1", port=0)
+    http.add_routes(CodeApi(lambda: env.db, lambda: env.waker).routes())
+    path = f"/api/agents/{agent.id}/conversation/new"
+    async with TestClient(TestServer(http.make_app())) as client:
+        resp = await client.post(path)
+        assert resp.status == 409
+        assert (await resp.json())["error"]["code"] == "turn_running"
+        env.starter.gate.set()
+        await env.waker.idle()
+        await env.waker._merge(
+            agent.id,
+            lambda w: w.add_resume({"turn_id": turn_id, "cause": "budget"}),
+        )
+        resp = await client.post(path)
+        assert resp.status == 200
+        assert await resp.json() == {"agent_id": agent.id, "after_turn": turn_id}
+        resp = await client.post(f"/api/agents/{pipeline.id}/conversation/new")
+        assert resp.status == 409
+        resp = await client.post(f"/api/agents/{'0' * 32}/conversation/new")
+        assert resp.status == 404
+    assert (await env.pending(agent)).resume is None
+    assert await env.db.run(lambda c: conversation_start(c, agent.id)) == turn_id
+    assert any(e.action == "new_conversation" for e in env.events)
+
+
+async def test_a_new_conversation_ends_a_goal_follow_up_chain(env: Env) -> None:
+    """A pending goal follow-up goes with the new conversation, so the next
+    goal follow-up counts from one again (``attempt`` lives in the reason)."""
+    agent = await env.agent()
+    await env.waker._merge(
+        agent.id,
+        lambda w: w.add_resume(
+            {"turn_id": 4, "cause": "goal", "at": "t", "attempt": MAX_GOAL_FOLLOW_UPS}
+        ),
+    )
+    assert await env.waker.new_conversation(agent.id) is not None
+    pending = await env.pending(agent)
+    assert pending.resume is None
+
+    def follow(conn: Any) -> bool:
+        return _follow_goal(conn, agent.id, 5, pending, progress=True, now="t2")
+
+    assert await env.db.run(follow)
+    resume = (await env.pending(agent)).resume
+    assert resume is not None
+    assert (resume["cause"], resume["attempt"]) == ("goal", 1)

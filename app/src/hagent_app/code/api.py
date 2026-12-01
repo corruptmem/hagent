@@ -10,6 +10,9 @@ fingerprint and of the 100 newest other ones, and the 20 newest turns
 without their wakes. ``GET api/agents/{agent_id}/wakes/turns/{turn_id}``
 shows one turn with its wake. ``POST api/agents/{agent_id}/wakes/unblock`` clears the
 block of one fingerprint (design-code-first 12).
+
+``POST api/agents/{agent_id}/conversation/new`` starts a new conversation
+(TASK-88): the next turn sends no earlier message.
 """
 
 from __future__ import annotations
@@ -39,6 +42,7 @@ SHADOW_WRITES = f"/api/agents/{_ID}/shadow/writes"
 WAKES = f"/api/agents/{_ID}/wakes"
 UNBLOCK = f"/api/agents/{_ID}/wakes/unblock"
 TURN = f"/api/agents/{_ID}/wakes/turns/{{turn_id:[0-9]{{1,18}}}}"
+NEW_CONVERSATION = f"/api/agents/{_ID}/conversation/new"
 _MAX_TEXT = 64
 _MAX_FINGERPRINT = 1000
 
@@ -108,6 +112,7 @@ class CodeApi:
             web.get(WAKES, self.wakes),
             web.get(TURN, self.turn),
             web.post(UNBLOCK, self.unblock),
+            web.post(NEW_CONVERSATION, self.new_conversation),
         ]
 
     async def _code_agent(self, request: web.Request) -> str:
@@ -155,6 +160,14 @@ class CodeApi:
         if not await self._wake_service().unblock(agent_id, fingerprint):
             raise ApiError(404, "not_blocked", "the fingerprint is not blocked")
         return json_response({"fingerprint": fingerprint, "blocked": False})
+
+    async def new_conversation(self, request: web.Request) -> web.Response:
+        """Start a new conversation of one code agent."""
+        agent_id = await self._code_agent(request)
+        after = await self._wake_service().new_conversation(agent_id)
+        if after is None:
+            raise ApiError(409, "turn_running", "a turn runs: wait for its end")
+        return json_response({"agent_id": agent_id, "after_turn": after})
 
     def _database(self) -> Database:
         db = self._db()
