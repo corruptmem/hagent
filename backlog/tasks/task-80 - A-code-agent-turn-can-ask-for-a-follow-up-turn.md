@@ -1,11 +1,11 @@
 ---
 id: TASK-80
 title: A code agent with a goal keeps working until the goal is met
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-11-30 23:52'
-updated_date: '2026-12-01 10:45'
+updated_date: '2026-12-01 11:27'
 labels:
   - code-first
 dependencies: []
@@ -30,7 +30,7 @@ The work is split into ordered subtasks TASK-80.1 to TASK-80.4.
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 TASK-80.1 to TASK-80.4 are done
+- [x] #1 TASK-80.1 to TASK-80.4 are done
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -68,3 +68,9 @@ Review round 2 (findings-2.md):
 
 - Review round 3, S3-1: stop_turns calls stop_turn for each agent with a state, not only the running ones. The lock then waits for a start in progress, so code_agents off also stops a turn that starts at that time. Test added.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Merged into impl2 after three reviews (review80/findings*.md). Goal turns with a plan verifier (self-reported plan, documented); no per-turn limits; wake reasons join running turns; stopped turns resume from the last safe step with unresolved and ran HA writes listed; turning an agent or code_agents off cancels its turn. Follow-up: operator stop-turn action.
+<!-- SECTION:FINAL_SUMMARY:END -->

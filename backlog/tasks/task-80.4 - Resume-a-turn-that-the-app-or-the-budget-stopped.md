@@ -1,11 +1,11 @@
 ---
 id: TASK-80.4
 title: Resume a turn that the app or the budget stopped
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-11-30 23:59'
-updated_date: '2026-12-01 00:24'
+updated_date: '2026-12-01 11:26'
 labels:
   - code-first
 dependencies:
@@ -23,10 +23,10 @@ Only a stop from outside the agent continues a turn: an app stop or crash (an in
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 An interrupted turn resumes after the app start from the last complete snapshot of its run
-- [ ] #2 A budget-stopped turn resumes when the budget is free again
-- [ ] #3 A turn that failed for another reason does not resume
-- [ ] #4 Docs describe it
+- [x] #1 An interrupted turn resumes after the app start from the last complete snapshot of its run
+- [x] #2 A budget-stopped turn resumes when the budget is free again
+- [x] #3 A turn that failed for another reason does not resume
+- [x] #4 Docs describe it
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -44,3 +44,9 @@ Only a stop from outside the agent continues a turn: an app stop or crash (an in
 <!-- SECTION:NOTES:BEGIN -->
 Built: wake reason resume {turn_id, cause interrupted|budget, at, attempt}. Added at load() for turns left running (crash), on cancel in Waker._run (app stop, the only path that cancels a turn: component.stop -> waker.close), and on a budget-held outcome. MAX_RESUMES = 3 app stops in a row; a budget stop adds no attempt. StepPersistence check: each turn already continues from the newest complete snapshot (continue_run), and the stopped run holds it, so no new resume code was needed in the runner; test_a_stopped_turn_resumes_from_its_last_safe_step proves it. PlanSaver writes the plan before each model request when it changed, so the stopped turn keeps its plan. Prompt part '### resume'; transcript kind resume (API and UI).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Merged into impl2 after three reviews (review80/findings*.md). Goal turns with a plan verifier (self-reported plan, documented); no per-turn limits; wake reasons join running turns; stopped turns resume from the last safe step with unresolved and ran HA writes listed; turning an agent or code_agents off cancels its turn. Follow-up: operator stop-turn action.
+<!-- SECTION:FINAL_SUMMARY:END -->
