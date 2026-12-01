@@ -21,6 +21,7 @@ import pytest
 from hagent_app.agents import store
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
+from helpers.agents import old_agent
 
 NOW = "2026-11-29T00:00:00+00:00"
 DEFINITION = {
@@ -110,7 +111,7 @@ def test_the_turns_get_rows_and_the_chat_gets_the_conversation_path(
     tmp_path: Path,
 ) -> None:
     conn = _db_at_1470(tmp_path)
-    agent = store.create_agent(conn, store.parse_definition(json.dumps(DEFINITION)))
+    agent = old_agent(conn, store.parse_definition(json.dumps(DEFINITION)))
     a = agent.id
     _invocation(conn, a, "chat-1", "chat")
     _invocation(conn, a, "test-1", "test")

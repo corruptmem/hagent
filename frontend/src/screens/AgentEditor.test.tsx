@@ -370,6 +370,25 @@ describe("agent editor", () => {
     expect(rollback?.window_seconds).toBe(86400);
   });
 
+  it("shows the last code commit next to the version", async () => {
+    const at = "2026-11-20T09:30:00+00:00";
+    const agent = makeAgent({
+      changed_at: at,
+      code_commit: { sha: "0123456789abcdef".repeat(2) + "01234567", at },
+    });
+    fakeApi((call) =>
+      call.method === "GET" && call.path === `/api/agents/${AGENT_ID}`
+        ? { status: 200, body: agent }
+        : undefined,
+    );
+    renderApp(`/agents/${AGENT_ID}`);
+    const sha = await screen.findByText("0123456");
+    expect(sha.parentElement).toHaveTextContent("Version 2 · code commit");
+    expect(sha.parentElement?.querySelector(`time[datetime="${at}"]`)).not.toBe(
+      null,
+    );
+  });
+
   it("shows the saved minimum wake-up", async () => {
     fakeApi((call) =>
       call.path.startsWith("/api/inspect/schedules")

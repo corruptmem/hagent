@@ -22,6 +22,7 @@ from hagent_app.code.wake_store import FingerprintRow, WakeRow
 from hagent_app.code.wakes import Failure, Wake
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
+from helpers.agents import old_agent
 
 DEFINITION = {
     "name": "Coder",
@@ -47,7 +48,7 @@ def test_an_old_agent_gets_the_default_limits_and_the_tables_work(
     tmp_path: Path,
 ) -> None:
     conn = _db_at_1440(tmp_path / "db.sqlite")
-    agent = store.create_agent(conn, store.parse_definition(json.dumps(DEFINITION)))
+    agent = old_agent(conn, store.parse_definition(json.dumps(DEFINITION)))
     [text] = conn.execute(
         "SELECT definition FROM agent_versions WHERE agent_id = ?", (agent.id,)
     ).fetchone()

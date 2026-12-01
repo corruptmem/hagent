@@ -2,7 +2,15 @@
 
 ## Unreleased
 
+- Code agents: the column Changed of the agents list now shows the time of the last commit by the agent, when it is later than the last definition change (TASK-85). Commits of the app and of the operator do not count. The agent page shows the time and the short SHA of that commit next to the version. The API adds `changed_at` and `code_commit` to the agent object.
 - Scheduler: a schedule run or a minimum wake-up of a turned-off agent no longer goes to the router (TASK-78). Each one records a run with the status `skipped_agent_off`. Before, each run showed as a refused invocation with the error `agent_off`. When the agent is on again, the next due run fires normally.
+
+## 0.5.10
+
+- Code agents: the sandbox now has ripgrep (`rg`). The `smart_search` tool needs it and failed without it.
+
+## 0.5.9
+
 - Code agents: the default of `turns.turns_per_day` is now 288 (was 24), and the maximum is 1440. The hourly schedule plus chat and failed turns used up 24 turns, and the agent then skipped its schedule. The budget limits the cost; this limit only stops a runaway wake loop.
 
 ## 0.5.8
