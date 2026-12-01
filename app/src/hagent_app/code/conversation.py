@@ -19,9 +19,10 @@ merged wake reasons. The runner runs one Pydantic AI agent run:
   ``AGENTS_MAX_BYTES`` of ``AGENTS.md`` into the instructions, and reads
   no nested ``AGENTS.md``.
 - **Prompt.** The parts that change at each turn go into the user prompt,
-  not into the instructions: the agent.toml update entries since the last
-  turn, the current state, the problems of the agent files (``AGENTS.md``
-  cut or absent, skipped skills) and the wake reasons. A change of the
+  not into the instructions: the update entries since the last turn
+  (agent.toml changes and app notes such as ``client_updated``), the
+  current state, the problems of the agent files (``AGENTS.md`` cut or
+  absent, skipped skills) and the wake reasons. A change of the
   instructions would make the provider read the whole history again. Text
   that the agent code controls (tracebacks, attention texts, results, paths
   and change lines) goes in a data frame (``hagent_data``).

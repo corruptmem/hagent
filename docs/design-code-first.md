@@ -760,7 +760,9 @@ pytest and hypothesis. TASK-66.5 adds the client library `hagent`
 lives in `app/src/hagent_app/envs/template/`. Its lock holds wheels for
 Linux x86-64 only. A new agent gets a copy of the template in the
 database, once. An app update with a new template does not change the
-copy of an existing agent, so an update never installs a package.
+copy of an existing agent, so an update never installs a new package.
+The one exception is the hash of the client wheel `hagent`: the app
+keeps it current in each copy (TASK-93, section 10.3).
 
 The environment of the base template uses 952 MB on disk (274 MB
 compressed). It is not in the image. It is in `/data/envs`, and the uv

@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-01 12:46'
-updated_date: '2026-12-01 15:01'
+updated_date: '2026-12-01 16:40'
 labels:
   - code-first
 dependencies: []
@@ -52,4 +52,6 @@ Built the client wheel update.
 - Tests: test_code_package_requests.py (old hash -> new hash and one build, current -> no build, failed build keeps old files, pending request kept, applying request skipped), test_code_library.py (helpers), Transcript.test.tsx (app note).
 
 Correction: lock_entry() and set_lock_hash() live in envs/files.py, not code/wheel.py. An import from hagent_app.code in envs.service made an import cycle (test_import_cycles). wheel.update_lock() keeps its own code.
+
+Checked the live risk: since the hagent block entered the template lock, only its hash line changed (git log -p on the template lock), and client/pyproject.toml never changed its dependencies. So a hash-only swap matches the wheel. Added backend tests: a client_updated event reaches the turn prompt as an update entry (test_code_conversation.py) and the transcript as a source (test_code_transcript.py). Fixed stale text in envs/files.py, code/conversation.py and design-code-first 8. Full mise run check: green (4187 passed, 11 skipped; frontend 477; integration 74 + 15).
 <!-- SECTION:NOTES:END -->

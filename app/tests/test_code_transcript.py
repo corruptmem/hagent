@@ -44,6 +44,7 @@ from hagent_app.code.transcript import (
     wake_sources,
 )
 from hagent_app.code.wakes import Failure, Wake
+from hagent_app.envs.service import CLIENT_LINE
 from hagent_app.http import HttpServer
 from hagent_app.repos import brain
 from pydantic_ai import Tool
@@ -73,6 +74,7 @@ from test_code_conversation import (
     Rig,
     _applied,
     _chat,
+    _client_updated,
     _text,
     _tool_returns,
     rig,
@@ -486,6 +488,20 @@ async def test_the_updates_of_agent_toml_are_a_source(api: Api) -> None:
     assert update["kind"] == "agent_toml"
     assert update["events"][0]["lines"] == ["- schedule morning: created"]
     assert all(s["kind"] != "agent_toml" for s in by_id[second]["sources"])
+
+
+async def test_a_new_client_wheel_is_an_app_note_source(api: Api) -> None:
+    rig = api.rig
+    agent = await rig.agent()
+    await _client_updated(rig, agent)
+    first = await api.turn(agent)
+    data = await api.get(_path(agent))
+    by_id = {t["id"]: t for t in data["turns"]}
+    update = by_id[first]["sources"][0]
+    assert update["kind"] == "agent_toml"
+    [event] = update["events"]
+    assert event["kind"] == "client_updated"
+    assert event["lines"] == [CLIENT_LINE]
 
 
 async def test_secrets_never_show(api: Api) -> None:

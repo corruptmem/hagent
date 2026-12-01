@@ -7,8 +7,9 @@ Terms:
   (table ``code_envs``). The files in the working tree are a rendering.
 - **Base template**: the environment files that the app ships in
   ``hagent_app/envs/template/``. A new code agent gets a copy of them in
-  the database, once. After that, the app never reads the template for
-  that agent again, so an app update never changes an environment.
+  the database, once. After that, the app reads the template for that
+  agent only for the hash of the client wheel (TASK-93). So an app update
+  changes no other pin of an environment.
 - **Digest**: the SHA-256 of the two files. The app builds an environment
   again only when the digest of the approved files changes.
 """
