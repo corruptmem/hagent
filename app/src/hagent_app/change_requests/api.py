@@ -32,7 +32,7 @@ from hagent_app.change_requests.service import (
     STATUSES,
     RequestError,
 )
-from hagent_app.http.errors import ApiError, read_json
+from hagent_app.http.errors import ApiError, json_response, read_json
 
 if TYPE_CHECKING:
     from hagent_app.change_requests.service import (
@@ -133,7 +133,7 @@ class RequestsApi:
         if not 1 <= limit <= MAX_LIST:
             raise ApiError(400, "invalid_query", f"limit must be 1 to {MAX_LIST}")
         rows = await service.list(agent_id, status, limit)
-        return web.json_response(
+        return json_response(
             {"requests": rows, "pending": await service.pending_count(agent_id)}
         )
 
@@ -142,7 +142,7 @@ class RequestsApi:
         service, agent_id = await self._agent(request)
         request_id = request.match_info["rid"]
         data = await self._call(lambda: service.get(agent_id, request_id))
-        return web.json_response(data)
+        return json_response(data)
 
     async def edit(self, request: web.Request) -> web.Response:
         """Replace the text of a pending request."""
@@ -153,7 +153,7 @@ class RequestsApi:
             raise ApiError(400, "invalid_body", "text must be a text")
         request_id = request.match_info["rid"]
         data = await self._call(lambda: service.edit(agent_id, request_id, text))
-        return web.json_response(data)
+        return json_response(data)
 
     async def approve(self, request: web.Request) -> web.Response:
         """Approve and apply a pending request."""
@@ -171,9 +171,7 @@ class RequestsApi:
             )
         )
         # A package request goes on in the background (status applying).
-        return web.json_response(
-            data, status=202 if data["status"] == "applying" else 200
-        )
+        return json_response(data, status=202 if data["status"] == "applying" else 200)
 
     async def reject(self, request: web.Request) -> web.Response:
         """Reject a pending request."""
@@ -185,7 +183,7 @@ class RequestsApi:
         data = await self._call(
             lambda: decisions.reject(agent_id, request_id, note=note)
         )
-        return web.json_response(data)
+        return json_response(data)
 
     async def revoke(self, request: web.Request) -> web.Response:
         """Revoke an applied package request (in the background)."""
@@ -197,4 +195,4 @@ class RequestsApi:
         data = await self._call(
             lambda: decisions.revoke(agent_id, request_id, note=note)
         )
-        return web.json_response(data, status=202)
+        return json_response(data, status=202)
