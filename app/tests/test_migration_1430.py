@@ -21,6 +21,7 @@ from hagent_app.code.declarations import get_last_valid
 from hagent_app.scheduler import store as sched_store
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
+from helpers.agents import old_agent
 
 NOW = "2026-11-28T00:00:00+00:00"
 DEFINITION = {
@@ -45,7 +46,7 @@ def _db_at_1420(path: Path) -> sqlite3.Connection:
 def test_the_items_stay_and_take_a_declared_id(tmp_path: Path) -> None:
     path = tmp_path / "db.sqlite"
     conn = _db_at_1420(path)
-    agent = store.create_agent(conn, store.parse_definition(json.dumps(DEFINITION)))
+    agent = old_agent(conn, store.parse_definition(json.dumps(DEFINITION)))
     for item_id, kind, spec in (
         ("s1", "schedule", {"type": "cron", "cron": "0 4 * * *"}),
         ("s2", "subscription", {"entity_ids": ["sensor.a"]}),

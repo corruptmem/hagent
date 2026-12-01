@@ -6,6 +6,11 @@ Every error response has this body::
 
 A handler raises ``ApiError``. The error middleware of ``HttpServer``
 converts it, and every ``web.HTTPException``, to this format.
+
+JSON has no ``NaN``, ``Infinity`` or ``-Infinity`` (task-67). ``read_json``
+refuses a body with these tokens. ``json_response`` writes each
+non-finite number as ``null``. Every route uses ``json_response``, not
+``web.json_response``: a test checks this.
 """
 
 from __future__ import annotations
@@ -14,6 +19,8 @@ import json
 from typing import Any
 
 from aiohttp import web
+
+from hagent_app import json_text
 
 
 class ApiError(Exception):
@@ -36,12 +43,32 @@ def error_response(
     body: dict[str, Any] = {"code": code, "message": message}
     if details is not None:
         body["details"] = details
-    return web.json_response({"error": body}, status=status)
+    return json_response({"error": body}, status=status)
+
+
+def json_response(*args: Any, **kwargs: Any) -> web.Response:
+    """``web.json_response`` with ``json_text.dumps``: the body is always
+    JSON. Each non-finite number becomes ``null``. A caller that gives
+    ``text`` gives JSON text that it made with ``json_text.dumps``."""
+    return web.json_response(*args, dumps=json_text.dumps, **kwargs)
+
+
+class _NonFiniteError(ValueError):
+    pass
+
+
+def _no_constant(token: str) -> Any:
+    msg = f"{token} is not a JSON number"
+    raise _NonFiniteError(msg)
 
 
 async def read_json(request: web.Request) -> Any:
-    """The parsed JSON body. Raise ``ApiError`` 400 if it is not JSON."""
+    """The parsed JSON body. Raise ``ApiError`` 400 if it is not JSON.
+
+    The tokens ``NaN``, ``Infinity`` and ``-Infinity`` are not JSON, so a
+    body with them fails too.
+    """
     try:
-        return json.loads(await request.read())
-    except (json.JSONDecodeError, UnicodeDecodeError) as err:
+        return json.loads(await request.read(), parse_constant=_no_constant)
+    except (json.JSONDecodeError, UnicodeDecodeError, _NonFiniteError) as err:
         raise ApiError(400, "invalid_json", f"the body is not JSON: {err}") from err

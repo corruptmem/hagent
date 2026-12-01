@@ -926,10 +926,6 @@ async def test_cost_links_provider_calls_and_chat_retries(env: Env) -> None:
     config = PConfig(price_overrides=PRICES)
     meter = Meter(env.h.db, config, PriceTable(PRICES), ConfigKeySource(config))
     flaky = Flaky(failures=2)
-    sleeps: list[float] = []
-
-    async def sleep(delay: float) -> None:
-        sleeps.append(delay)
 
     def model_for(
         ref: Any, agent_id: str, /, *, cache_lifetime: str | None = None
@@ -941,7 +937,9 @@ async def test_cost_links_provider_calls_and_chat_retries(env: Env) -> None:
             agent_id=agent_id,
             max_output_tokens=100,
         )
-        return RetryingModel(metered, RetryPolicy(attempts=3), sleep=sleep)
+        # The runner takes the retries off the model and gives the agent
+        # RetryOnModelErrors (providers/retry.py). No waits in the test.
+        return RetryingModel(metered, RetryPolicy(attempts=3, base_delay=0))
 
     history = TurnHistory(env.h.db)
     runner = TurnRunner(lambda: env.h.executor, history, model_for)
@@ -968,7 +966,6 @@ async def test_cost_links_provider_calls_and_chat_retries(env: Env) -> None:
     calls = await _provider_calls(env)
     assert [c["status"] for c in calls] == ["error", "error", "ok"]
     assert {c["invocation_id"] for c in calls} == {result.invocation_id}
-    assert sleeps == [1.0, 2.0]
     # 1000 input tokens at USD 1/M plus 100 output tokens at USD 2/M.
     assert result.cost_usd == Decimal("0.0012")
     assert (await env.row(result.invocation_id))["cost_pusd"] == sum(
@@ -978,16 +975,12 @@ async def test_cost_links_provider_calls_and_chat_retries(env: Env) -> None:
 
 async def test_chat_retry_gives_up_and_returns_the_fallback(env: Env) -> None:
     flaky = Flaky(failures=5)
-
-    async def sleep(delay: float) -> None:
-        return None
-
     history = TurnHistory(env.h.db)
     runner = TurnRunner(
         lambda: env.h.executor,
         history,
         lambda ref, agent_id, **_: RetryingModel(
-            flaky.model(), RetryPolicy(attempts=3), sleep=sleep
+            flaky.model(), RetryPolicy(attempts=3, base_delay=0)
         ),
     )
 

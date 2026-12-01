@@ -4,6 +4,7 @@ title: Remove code agent settings that the operator dropped
 status: To Do
 assignee: []
 created_date: '2026-12-01 00:24'
+updated_date: '2026-12-01 00:31'
 labels:
   - code-first
   - settings
@@ -25,3 +26,9 @@ Remove for code agents: guardrails.models (D8), budget.max_tool_calls and budget
 - [ ] #3 Worker processes keep fixed internal limits (memory, processes, output) and a test proves a runaway worker still stops
 - [ ] #4 Pipeline agents keep all their settings; a test proves it
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Also remove the installation setting max_workers (I8): workers stop when idle (fixed internal idle time); no installation-wide count.
+<!-- SECTION:NOTES:END -->

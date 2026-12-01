@@ -4,6 +4,7 @@ title: Agent-owned runtime settings in agent.toml
 status: To Do
 assignee: []
 created_date: '2026-12-01 00:24'
+updated_date: '2026-12-01 00:31'
 labels:
   - code-first
   - settings
@@ -24,3 +25,9 @@ Move to agent.toml, owned by the agent: models.chat and models.summary (provider
 - [ ] #2 An invalid value keeps the last valid one and starts an error turn that names the field
 - [ ] #3 The operator definition no longer holds these fields for code agents; an old definition migrates them into agent.toml once
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Also make tool-result handling (threshold and retention, I10) agent-controlled for code agents; the installation defaults remain only for pipeline agents.
+<!-- SECTION:NOTES:END -->

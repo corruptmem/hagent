@@ -4,6 +4,7 @@ title: Move the turn preamble into a default AGENTS.md
 status: To Do
 assignee: []
 created_date: '2026-12-01 00:25'
+updated_date: '2026-12-01 01:19'
 labels:
   - code-first
 dependencies: []
@@ -22,3 +23,9 @@ The turn preamble (code/conversation.py) holds layout, workflow and tool guidanc
 - [ ] #1 The app preamble holds only the safety rules; a test lists them
 - [ ] #2 New agents get the default AGENTS.md section; existing agents get it once, as an update entry, without losing their own text
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Operator (2026-12-01): the default instructions must say, as a general rule: shadow mode is the agent's test environment (every HA and output write is recorded, nothing reaches HA); the agent's own agent.toml declarations need no approval, only requests/ need an operator decision; chat messages in the management UI come from the operator. Seen live: an agent without this rule reverted a shadow activation as 'unapproved' and filed a request for an isolated test environment.
+<!-- SECTION:NOTES:END -->
