@@ -1,11 +1,11 @@
 ---
 id: TASK-66.9.1
 title: 'Change request intake, core and OPERATOR.md requests'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-30 22:06'
-updated_date: '2026-12-01 06:35'
+updated_date: '2026-12-01 10:07'
 labels:
   - code-first
 dependencies: []
@@ -25,13 +25,13 @@ The app reads `requests/core.toml` and `requests/OPERATOR.md` from each agent co
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 With `code_agents` off, no behaviour changes, and a test proves it
-- [ ] #2 No request changes a setting before the operator approves it
-- [ ] #3 An approved core request creates a new definition version and re-renders `core.toml` as `operator`
-- [ ] #4 The operator can edit a request before approval
-- [ ] #5 A test with a hostile symlink and a hard link in the tree proves that the request intake reads no file outside the tree (design section 5.4)
-- [ ] #6 `requests/OPERATOR.md` is a change request for the operator instructions; the UI shows the text diff, and approval updates the definition and re-renders `OPERATOR.md`
-- [ ] #7 Each decision writes `requests/decisions/<id>.toml`, removes the request file, commits both as `operator`, and starts a `request_decision` wake
+- [x] #1 With `code_agents` off, no behaviour changes, and a test proves it
+- [x] #2 No request changes a setting before the operator approves it
+- [x] #3 An approved core request creates a new definition version and re-renders `core.toml` as `operator`
+- [x] #4 The operator can edit a request before approval
+- [x] #5 A test with a hostile symlink and a hard link in the tree proves that the request intake reads no file outside the tree (design section 5.4)
+- [x] #6 `requests/OPERATOR.md` is a change request for the operator instructions; the UI shows the text diff, and approval updates the definition and re-renders `OPERATOR.md`
+- [x] #7 Each decision writes `requests/decisions/<id>.toml`, removes the request file, commits both as `operator`, and starts a `request_decision` wake
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -73,3 +73,9 @@ Tests: app/tests/test_code_requests.py (parsers, flag off, pipeline agent, core 
 
 Verified at commit 96e2cfe: mise run check passes (lint, mypy 420 files, app 3840 passed and 11 skipped, integration 57 and 10, frontend 469).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Merged into impl2 after review and focused re-review (findings in review669/). Change requests for core.toml and OPERATOR.md need operator approval; package requests apply under guards (7-day age, wheels only, hashes, source allowlist) with notice and revoke; restart recovery by stored target digest.
+<!-- SECTION:FINAL_SUMMARY:END -->

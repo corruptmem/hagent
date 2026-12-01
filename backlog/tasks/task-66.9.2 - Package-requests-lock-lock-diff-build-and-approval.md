@@ -1,11 +1,11 @@
 ---
 id: TASK-66.9.2
 title: 'Package requests: default-permissive install with guards, operator revoke'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-30 22:06'
-updated_date: '2026-12-01 09:54'
+updated_date: '2026-12-01 10:07'
 labels:
   - code-first
 dependencies:
@@ -26,13 +26,13 @@ Operator decision (2026-12-01, lead): package requests are default-permissive. A
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A valid package request installs without operator approval only when each resolved registry version is at least 7 days old, the lock pins each registry package with wheel hashes, and the install uses wheels only; a failed guard rejects it with the error
-- [ ] #2 The lock diff is recorded before the build, and a failed lock or build rejects the request with the error and keeps the old files and environment
-- [ ] #3 `uv lock` runs with `--no-build`, `--no-config`, `--no-python-downloads`, `--exclude-newer` (7 days), the sandbox interpreter, the shared cache and the clean uv environment; a test proves the flags
-- [ ] #4 A `[tool.uv]` table in the request is dropped and never reaches the stored files; a direct reference, a marker, `pip` and `uv` are refused
-- [ ] #5 The approved files change only after the import check of the candidate build passes
-- [ ] #6 The app logs each new package and notifies the operator; the operator can revoke an applied request, which restores the previous requirements, locks and rebuilds
-- [ ] #7 Core and OPERATOR.md requests still need operator approval
+- [x] #1 A valid package request installs without operator approval only when each resolved registry version is at least 7 days old, the lock pins each registry package with wheel hashes, and the install uses wheels only; a failed guard rejects it with the error
+- [x] #2 The lock diff is recorded before the build, and a failed lock or build rejects the request with the error and keeps the old files and environment
+- [x] #3 `uv lock` runs with `--no-build`, `--no-config`, `--no-python-downloads`, `--exclude-newer` (7 days), the sandbox interpreter, the shared cache and the clean uv environment; a test proves the flags
+- [x] #4 A `[tool.uv]` table in the request is dropped and never reaches the stored files; a direct reference, a marker, `pip` and `uv` are refused
+- [x] #5 The approved files change only after the import check of the candidate build passes
+- [x] #6 The app logs each new package and notifies the operator; the operator can revoke an applied request, which restores the previous requirements, locks and rebuilds
+- [x] #7 Core and OPERATOR.md requests still need operator approval
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -95,3 +95,9 @@ Review fixes (review of 2026-12-01):
 
 Check after the review fixes: mise run check passed (lint, mypy, 3857 app tests passed with 11 skipped, integration 57 + 10, frontend 471).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Merged into impl2 after review and focused re-review (findings in review669/). Change requests for core.toml and OPERATOR.md need operator approval; package requests apply under guards (7-day age, wheels only, hashes, source allowlist) with notice and revoke; restart recovery by stored target digest.
+<!-- SECTION:FINAL_SUMMARY:END -->

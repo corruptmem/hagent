@@ -1,11 +1,11 @@
 ---
 id: TASK-66.9
 title: Change requests for the core and for packages
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-28 04:39'
-updated_date: '2026-12-01 05:02'
+updated_date: '2026-12-01 10:07'
 labels:
   - code-first
 dependencies:
@@ -27,13 +27,13 @@ Read `requests/core.toml` and `requests/packages.toml` at each commit, validate 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 With `code_agents` off, no behaviour changes, and a test proves it
-- [ ] #2 No core or OPERATOR.md request changes a setting before the operator approves it; a package request installs without approval only under the package guards (versions at least 7 days old, wheels only, hashes in uv.lock, no [tool.uv] of the agent)
-- [ ] #3 An approved core request creates a new definition version and re-renders `core.toml` as `operator`
-- [ ] #4 An applied package request records its lock diff before the build, and a failed guard, lock or build rejects the request with the error; the operator is notified and can revoke an applied request
-- [ ] #5 The operator can edit a request before approval
-- [ ] #6 A test with a hostile symlink and a hard link in the tree proves that the app reads no file outside the tree (design section 5.4) (request parsers)
-- [ ] #7 `requests/OPERATOR.md` is a change request for the operator instructions; the UI shows the text diff, and approval updates the definition and re-renders `OPERATOR.md`
+- [x] #1 With `code_agents` off, no behaviour changes, and a test proves it
+- [x] #2 No core or OPERATOR.md request changes a setting before the operator approves it; a package request installs without approval only under the package guards (versions at least 7 days old, wheels only, hashes in uv.lock, no [tool.uv] of the agent)
+- [x] #3 An approved core request creates a new definition version and re-renders `core.toml` as `operator`
+- [x] #4 An applied package request records its lock diff before the build, and a failed guard, lock or build rejects the request with the error; the operator is notified and can revoke an applied request
+- [x] #5 The operator can edit a request before approval
+- [x] #6 A test with a hostile symlink and a hard link in the tree proves that the app reads no file outside the tree (design section 5.4) (request parsers)
+- [x] #7 `requests/OPERATOR.md` is a change request for the operator instructions; the UI shows the text diff, and approval updates the definition and re-renders `OPERATOR.md`
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -53,3 +53,9 @@ Operator decision (2026-12-01, lead): package requests are default-permissive wi
 
 TASK-66.9.1 (intake, core and OPERATOR.md requests with approval) and TASK-66.9.2 (default-permissive package requests with guards and revoke) are built on branch task-66.9 (commits a6ad7c3, 00b76b1, bd3418c, 252159b, 96e2cfe). mise run check passes. Not finalised: review first.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Merged into impl2 after review and focused re-review (findings in review669/). Change requests for core.toml and OPERATOR.md need operator approval; package requests apply under guards (7-day age, wheels only, hashes, source allowlist) with notice and revoke; restart recovery by stored target digest.
+<!-- SECTION:FINAL_SUMMARY:END -->
