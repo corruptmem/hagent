@@ -61,7 +61,7 @@ class ApprovalMessage:
 
     ``tag`` lets the app replace or clear the notification later.
     ``accept_action`` and ``reject_action`` are the action IDs of the two
-    buttons.
+    buttons. With ``buttons`` False, the notification has no buttons.
     """
 
     request_id: str
@@ -70,6 +70,9 @@ class ApprovalMessage:
     message: str
     accept_action: str
     reject_action: str
+    # False: a notice with no action buttons. The operator decides in the
+    # management UI (change requests, design-code-first 7.3).
+    buttons: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -245,6 +248,12 @@ def _is_mobile_app(device: Mapping[str, Any]) -> bool:
 
 
 def _payload(message: ApprovalMessage) -> dict[str, Any]:
+    if not message.buttons:
+        return {
+            "title": message.title,
+            "message": message.message,
+            "data": {"tag": message.tag},
+        }
     return {
         "title": message.title,
         "message": message.message,

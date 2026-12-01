@@ -1068,6 +1068,44 @@ export const PIPELINE_TEXT = {
     "The list shows the newest 1000 entries. The app keeps the older entries.",
 } as const;
 
+// ------------------------------------------------------ change requests
+
+/** The texts of the Requests tab of a code agent (TASK-66.9.1). */
+export const REQUEST_TEXT = {
+  list: "Change requests",
+  none: "The agent made no change requests.",
+  pending: (count: string) => `${count} pending`,
+  select: "Select a request to see it.",
+  reason: "Reason",
+  change: "Change",
+  noApply: "The request does not apply to the current definition:",
+  text: "Request text",
+  textHelp:
+    "The text of the request file. Edit it to change what an approval applies. The app checks the edit as it checks the file.",
+  saveEdit: "Save the edit",
+  edited: "You edited this request. An approval applies the edited text.",
+  note: "Note to the agent",
+  noteHelp:
+    "Optional. The decision file and the next turn of the agent show this text.",
+  approve: "Approve",
+  reject: "Reject",
+  packagesNote:
+    "A package request needs no approval. The app adds the packages when each version is at least 7 days old, installs from wheels only and pins each wheel by its hash. It builds and checks the new environment, and the agent keeps the old one until the check passes. You get a notice, and you can revoke the request here. You can reject it while it waits.",
+  revoke: "Revoke",
+  revokeNote:
+    "The agent added these packages without approval. Revoke restores the earlier requirements, then locks, builds and checks the environment again.",
+  applying:
+    "The app locks, builds and checks the new environment. The lock change shows when the lock is done.",
+  lockChange: "Lock change",
+  noLockChange: "The lock changes no package.",
+  decided: (status: string) => `The request is ${status}.`,
+  version: (version: string) => `New definition version ${version}.`,
+  problems: "Problems",
+  core: "core.toml",
+  operator: "OPERATOR.md",
+  packages: "Packages",
+} as const;
+
 // ----------------------------------------------------------- test panel
 
 export const TEST_FIELDS = {
@@ -1185,6 +1223,9 @@ export const INTROS = {
   },
   code: {
     all: "The git repository of this code agent, read-only. Files shows the working tree: open a folder in the tree or the table, and select a file to read it. Commits shows the history of the branch main, newest first, and the diff of one commit. Uncommitted changes shows the files that no commit holds, with the diff against the last commit. The repository replaces the analysis workspace of a pipeline agent.",
+  },
+  requests: {
+    all: "The change requests of this code agent. The agent cannot change its protected files: core.toml (the core settings), OPERATOR.md (your instructions) and env/ (its Python packages). To ask for a change, it commits a file in requests/. Select a request to see the change against the current definition. You can edit the request text, then approve or reject it. An approval of a core or OPERATOR.md request makes a new definition version. A package request needs no approval: the app adds the packages under the package rules and tells you, and you can revoke it. Each decision goes back to the agent in requests/decisions/ and starts a turn.",
   },
   settings: {
     all: "The settings of the whole installation. A changed setting shows the Modified mark and a reset action. The settings history records each change, and Undo returns to an earlier state.",

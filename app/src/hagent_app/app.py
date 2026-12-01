@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from hagent_app.agents import AgentsComponent
 from hagent_app.approvals import ApprovalsComponent
+from hagent_app.change_requests.component import RequestsComponent
 from hagent_app.code import CodeComponent
 from hagent_app.config import Config
 from hagent_app.envs import EnvsComponent
@@ -195,6 +196,19 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         inputs=inputs,
     )
     http.add_routes(code.routes())
+    # The change requests of code agents (TASK-66.9): the intake after each
+    # agent commit, the notices and the decisions. It starts after the code
+    # component, whose wake service takes the decisions.
+    change_requests = RequestsComponent(
+        http.events,
+        code_agents=settings.code_agents,
+        agents=agents,
+        repos=repos,
+        approvals=approvals,
+        code=code,
+        envs=envs,
+    )
+    http.add_routes(change_requests.routes())
     knowledge = KnowledgeComponent(
         http.events, providers=providers, registry=tools.registry_handle
     )
@@ -379,6 +393,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         sandbox,
         envs,
         code,
+        change_requests,
         tools,
         knowledge,
         skills,

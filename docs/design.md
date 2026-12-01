@@ -963,6 +963,12 @@ a chat request. If the person closes the chat, the request stays open
 until it expires, and the chat shows it again when the person reopens the
 chat. The approvals screen lists chat requests too.
 
+The approval notifier can also send a **notice**: an HA notification with
+no action buttons (`ApprovalService.notice`). A notice decides nothing. The
+change requests of code agents use it to tell the approvers about a new
+request, or about packages that the app added (`docs/design-code-first.md`
+section 7.3).
+
 **Audit.** The runtime records every call that changes HA, every denied
 call and every `manage` call, also each change. It writes the row before
 the call runs. If the write fails, the call does not run. For `admin` changes, it also saves

@@ -61,7 +61,7 @@ async function tabLabels(): Promise<string[]> {
 const CODE_FIELDS = leafPaths(DEFAULTS).filter((p) => !retiredForCode(p));
 
 describe("code agent screen: tabs", () => {
-  it("has no pipeline, rules, versions or workspace tab", async () => {
+  it("has no pipeline, rules, versions or workspace tab, and has Requests", async () => {
     withAgent(codeAgent());
     renderApp(`/agents/${AGENT_ID}`);
     await screen.findByDisplayValue("Test agent");
@@ -71,6 +71,7 @@ describe("code agent screen: tabs", () => {
       "Code",
       "Invocations",
       "Approvals",
+      "Requests",
       "Changes to HA",
       "Cost",
       "Schedules",

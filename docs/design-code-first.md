@@ -665,6 +665,57 @@ in the management UI does. The app then renders `core.toml` or
 `OPERATOR.md` again. Section
 8.3 describes the package flow.
 
+**As built (TASK-66.9.1).** `hagent_app/change_requests/` holds the
+parsers, the service and the routes (`docs/api.md`, "Change requests of a
+code agent"). The management UI shows the requests in the Requests tab of
+a code agent.
+
+- **Read.** The intake runs after each agent commit
+  (`RepoService.after_commit`, called by `agent_git.commit`), and once on
+  `main` at app start. It reads the three request files from the new
+  commit with `ls-tree` and `cat-file`, never from the working tree. It
+  accepts a blob with the mode of a regular file and at most 256 KiB. A
+  symlink of the commit is invalid. The agent commit holds only bytes that
+  the app read with the rules of section 5.4, so a hostile symlink or hard
+  link in the tree cannot bring a file from outside the tree into a
+  request.
+- **Change detection.** A file with the same git object name as the last
+  request of its kind adds nothing. After a decision commit removed that
+  file, the same file is a new request. A changed file replaces the
+  pending request (status `superseded`). A removed file withdraws it
+  (status `withdrawn`).
+- **Invalid requests.** An invalid request gets the status `invalid`, with
+  its problems. The `git.commit` result names them, so the agent learns
+  at once. The app sends no notice and writes no decision file for it.
+- **Validation.** A core patch merges into the JSON data of the current
+  definition (`AgentDefinition.to_data`). The result must pass
+  `parse_definition` and the outside check of the agents service, as an
+  edit in the management UI does. A patch cannot change `kind`,
+  `instructions` or `operator_instructions`. A request to `OPERATOR.md`
+  loses a copy of the header that the app renders, so the instructions do
+  not grow at each approval.
+- **Notice.** The approval notifier sends a notice with no action buttons
+  to the current approvers. A failed notice does not fail the request.
+- **Approval.** The approval sends the definition version of the preview
+  (`base_version`). A newer version refuses it. The new definition goes
+  through `AgentService.update`, and the app runs the repository sync at
+  once, so `core.toml` or `OPERATOR.md` has an operator commit before the
+  decision commit.
+- **Decision commit.** The app writes the decision file to the tree and to
+  `main`, and removes the request file from both when it still holds the
+  decided content. A failed decision commit is logged, and the next intake
+  tries it again.
+- **No writer on the agent path.** The `git.commit` tool reaches the
+  intake through the commit hook. So `ChangeRequestService` (the intake,
+  the reads and the edits) holds only an `AgentReader` and the outside
+  definition check (`DefinitionChecker`). `RequestDecisions` (approve and
+  reject) holds the agents service, the wake service and the environment
+  service. Only the management routes reach it. The test
+  `test_tools_no_writer.py` proves that no agent tool reaches a definition
+  writer.
+- With the setting `code_agents` off, the intake reads nothing, and the
+  routes refuse with `code_agents_off`.
+
 ## 8. Python environment
 
 ### 8.1 Interpreter and base libraries
@@ -786,6 +837,40 @@ this stored copy. The two files in the tree are a rendering, the same as
 A failed lock or a failed check rejects the request with the error text.
 The old environment stays. The operator can also change the environment
 directly in the management UI, with the same steps from step 3.
+
+**As built (TASK-66.9.2): package policy.** The operator decided
+(2026-12-01) that package requests are default-permissive: steps 1 to 5
+above run without approval when the guards hold. Core and `OPERATOR.md`
+requests keep approval (section 7.3).
+
+- **Guards.** `uv lock` gets `--exclude-newer` with the time 7 days ago
+  (`EnvService.min_age`), so each version that it picks is at least 7
+  days old. The lock must hold wheels with a hash for each package from
+  an index (`envs/packages.lock_problems`); else the step `guard` fails.
+  The build installs with `--no-build`. The parser drops a `[tool]` table
+  of the request file, so no `[tool.uv]` table of the agent reaches the
+  stored files. It refuses a URL, a marker, an extra, `pip` and `uv`.
+- **Flow.** The intake stores the request as `pending` and publishes the
+  change event. The change requests component then starts
+  `RequestDecisions.auto_apply`. The event keeps the intake free of the
+  definition writer (section 7.3 as built). The request is `applying`
+  while `EnvService.apply_requirements` runs under the build lock: the
+  merge, the lock, the guard, the lock diff (stored before the build), the
+  build with the import check, then `EnvStore.approve`. The approved files
+  change only after the check passes. The repository sync then commits
+  `env/` as `operator`, and the worker reloads.
+- **Notice.** The app logs each new package with a warning, and sends the
+  approvers a notice with the new packages after the change.
+- **Revoke.** `detail.previous` holds the requirement of each requested
+  name before the change. A revoke sets these again (it removes a new
+  package) and runs the same steps. A failed revoke leaves the request
+  `approved`, with the error.
+- An app stop cancels the steps. The next start rejects each request that
+  is still `applying` (a revoke goes back to `approved`), and applies each
+  package request that is still `pending`.
+- `uv lock --exclude-newer` also applies to the pins of the old lock. A
+  pin newer than the time limit can change. The lock diff shows it.
+- The UI to change the environment directly is not built.
 
 ## 9. Invocation and worker
 
