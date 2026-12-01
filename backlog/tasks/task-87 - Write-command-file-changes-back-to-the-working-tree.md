@@ -22,9 +22,7 @@ Commands of run_command run on a throwaway copy of the tree (code/test_runs.py, 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 A file that a command changes, creates or removes is changed, created or removed in the working tree after the command; a test runs a formatter-like script and checks the tree
-- [ ] #2 Protected files, .hagent/ and git-ignored files are never written back; a test proves each
-- [ ] #3 A concurrent file-tool change of the same file wins and the result names the conflict
-- [ ] #4 A command run with the opt-out leaves the tree unchanged
-- [ ] #5 The run tree and the live worker do not change until the next reload point
-- [ ] #6 A runaway command (many processes) cannot exhaust the process limit of the worker; a test proves it
+- [ ] #2 The run tree and the live worker do not change until the next reload point
+- [ ] #3 A runaway command (many processes) cannot exhaust the process limit of the worker; a test proves it
+- [ ] #4 A command cannot change core.toml, OPERATOR.md, env/ or .hagent/ (read-only binds); a test tries each and fails
 <!-- AC:END -->
