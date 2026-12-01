@@ -1,11 +1,11 @@
 ---
 id: TASK-94
 title: A failed file edit must not end a code agent turn
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-01 20:00'
-updated_date: '2026-12-01 20:07'
+updated_date: '2026-12-01 21:20'
 labels: []
 dependencies: []
 priority: high
@@ -21,10 +21,10 @@ Code conversation agents use retries={"tools": 1} (app/src/hagent_app/code/conve
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Code conversation agents allow a tool retry count that lets a model correct normal tool mistakes (more than 1; state the chosen value and why)
-- [ ] #2 A test shows two or more consecutive edit_file failures followed by a correct edit finish the turn OK
-- [ ] #3 Sub-agents and goal turns use the same rule
-- [ ] #4 A runaway retry loop stays bounded (loop detection or a cap) and a test shows it
+- [x] #1 Code conversation agents allow a tool retry count that lets a model correct normal tool mistakes (more than 1; state the chosen value and why)
+- [x] #2 A test shows two or more consecutive edit_file failures followed by a correct edit finish the turn OK
+- [x] #3 Sub-agents and goal turns use the same rule
+- [x] #4 A runaway retry loop stays bounded (loop detection or a cap) and a test shows it
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -60,3 +60,9 @@ Tests:
 
 Checks (new lead procedure): ruff check, ruff format --check and mypy on the 4 changed files pass. pytest test_code_capabilities, test_code_files, test_code_conversation, test_code_turn_tools: 386 passed, 2 skipped (need root). Full mise run check not run: the lead runs it after the merge.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+TOOL_RETRIES = 5 for code turns, goal turns and sub-agents (was 1). DetectLoops nudges first; the cap still bounds a model that changes its arguments each time. Tests prove two failed edits then a good edit finish OK, and a runaway fails after 6 calls. Lead review of the small diff. Full check on impl2: 4190 passed. Released in 0.5.13.
+<!-- SECTION:FINAL_SUMMARY:END -->

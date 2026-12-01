@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.13
 
 - Code agents: the environment of each code agent now gets the client
   library `hagent` of the app (TASK-93). Before, an app update did not
