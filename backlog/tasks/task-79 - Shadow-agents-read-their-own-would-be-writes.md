@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-30 23:01'
-updated_date: '2026-12-01 05:08'
+updated_date: '2026-12-01 09:02'
 labels:
   - code-first
   - shadow
@@ -52,4 +52,6 @@ Implemented in 9689d07.
 - Tests: app/tests/test_shadow_overlay.py (42): each read path, service map per AC2 service, fold order, unmapped, other live and shadow agents, test invocation, live switch (incl. first live run in a real worker), shadow-live-shadow, age limit.
 - Docs: design-code-first 16, api.md Shadow mode, hagent/CHANGELOG Unreleased. get_state description extended; client ha.py and template uv.lock regenerated.
 - mise run check passes (3848 passed).
+
+Review fixes (138e27d): a write to an entity in another domain (for example a group) now gives an applied:false entry. The homeassistant.turn_on, turn_off and toggle services map for input_boolean, switch, light and fan. The SQL entity filter (json_each) runs before the row limit (MAX_ROWS). The runtime no longer adds a shadow_overlay_error key; it logs the error and keeps the live data. Wakes carry no entity states, so they need no overlay. mise run check passes: 3853 passed, 11 skipped.
 <!-- SECTION:NOTES:END -->
