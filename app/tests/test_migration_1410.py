@@ -19,6 +19,7 @@ from hagent_app.agents import store
 from hagent_app.code import records
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
+from helpers.agents import old_agent
 
 NOW = "2026-11-28T00:00:00+00:00"
 DEFINITION = {
@@ -68,7 +69,7 @@ def _insert(conn: sqlite3.Connection, agent_id: str, ident: str, **values: str) 
 
 def test_the_invocations_stay_and_take_the_code_path(tmp_path: Path) -> None:
     conn = _db_at_1400(tmp_path)
-    agent = store.create_agent(conn, store.parse_definition(json.dumps(DEFINITION)))
+    agent = old_agent(conn, store.parse_definition(json.dumps(DEFINITION)))
     _insert(conn, agent.id, "q1")
     _insert(conn, agent.id, "r1", status="ok", path="rule", result='"x"')
     _insert(conn, agent.id, "c1", status="coalesced", coalesced_into="r1")

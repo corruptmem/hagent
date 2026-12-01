@@ -1,9 +1,11 @@
 ---
 id: TASK-85
 title: The Changed column shows code changes of code agents
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-01 00:53'
+updated_date: '2026-12-01 01:07'
 labels:
   - code-first
   - frontend
@@ -25,3 +27,13 @@ The agents list shows 'Changed' from agents.updated_at, which moves only on defi
 - [ ] #3 The agent detail view shows the last code commit time and short SHA for code agents
 - [ ] #4 The value survives an app restart (stored, or read from git at start)
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Migration 1490: agents.code_commit_at and code_commit_sha.
+2. store.record_code_commit; agent_git.commit calls it after a new commit by the agent. Brain (app) and operator commits do not go through it.
+3. Agent.changed_at = later of updated_at and code_commit_at; API adds changed_at and code_commit.
+4. Agents list Changed column uses changed_at; the agent page shows the commit time and short SHA next to the version.
+5. Tests (API, restart, brain/operator commits, frontend), docs/api.md, CHANGELOG.
+<!-- SECTION:PLAN:END -->
