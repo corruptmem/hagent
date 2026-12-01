@@ -1,11 +1,11 @@
 ---
 id: TASK-67
 title: Refuse non-finite numbers at the tool executor entry
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-11-28 17:48'
-updated_date: '2026-12-01 01:23'
+updated_date: '2026-12-01 06:44'
 labels:
   - code-first
   - safety
@@ -22,10 +22,10 @@ Model tool arguments on the turn path go through pydantic_core.from_json, which 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The tool executor refuses a call whose arguments hold NaN, Infinity or -Infinity with invalid_args, for each origin (turn, code, rule), and writes one audit row for the refusal
-- [ ] #2 A test proves that a model tool call with NaN reaches neither HA nor a store
-- [ ] #3 Rule specs, router request data and skill files cannot store a non-finite number; a test covers each
-- [ ] #4 No API response holds the tokens NaN or Infinity; a test covers the routes that return agent-supplied JSON
+- [x] #1 The tool executor refuses a call whose arguments hold NaN, Infinity or -Infinity with invalid_args, for each origin (turn, code, rule), and writes one audit row for the refusal
+- [x] #2 A test proves that a model tool call with NaN reaches neither HA nor a store
+- [x] #3 Rule specs, router request data and skill files cannot store a non-finite number; a test covers each
+- [x] #4 No API response holds the tokens NaN or Infinity; a test covers the routes that return agent-supplied JSON
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -53,3 +53,9 @@ Implemented (commit 3ee9f45):
 - Tests: tests/test_non_finite.py, a model turn with NaN JSON text (test_turns.py), and the test route (test_router_test_api.py).
 - mise run check: lint, mypy, integration and frontend pass. The full pytest run had 14 failures from a full /dev/shm (disk I/O error); the three files pass on a rerun (61 passed).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Merged into impl2. The tool executor refuses non-finite numbers for each call origin; request bodies with NaN/Infinity get 400 invalid_json; every JSON response goes through json_text (review S1 fixed by the lead with a guard test).
+<!-- SECTION:FINAL_SUMMARY:END -->
