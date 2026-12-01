@@ -1867,8 +1867,8 @@ holds the runner. The app binds it to the wake service at start.
      provider that hold no text (encrypted reasoning, OpenAI compaction).
      Pydantic AI also checks the provider data of each part per model
      (`accepts_stateless_artifacts`). `sticky=True`: the conversation stays
-     on the fallback model while its newest answers come from it, also in
-     later turns. That is a choice: a conversation that the chat model
+     on the fallback model in later turns. The chat model gets a request
+     again only when the fallback model fails, or in a new conversation. That is a choice: a conversation that the chat model
      refuses as a whole would otherwise pay for a refused request and a
      new bisection in each step. A new conversation starts on the chat
      model again. Without a refusal fallback model, the turn fails as

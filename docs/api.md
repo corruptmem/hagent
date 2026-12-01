@@ -1598,8 +1598,9 @@ refusal, the app recovers the turn (TASK-90):
    the request goes to the refusal fallback model (`models.refusal_fallback`
    of the definition, else the setting `refusal_fallback_model`). The
    request then holds no encrypted reasoning or compaction item of the
-   other provider. The conversation stays on that model while its newest
-   answers come from it. A new conversation starts on `models.chat` again.
+   other provider. The conversation then stays on that model in later turns.
+   `models.chat` gets a request again only when that model fails, or in a
+   new conversation.
    Without a refusal fallback model, or when it refuses too, the turn fails
    with the `refusal: ` error, and the hint of a new conversation applies.
 
