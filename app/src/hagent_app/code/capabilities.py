@@ -181,6 +181,12 @@ GOAL_NO_PLAN = (
 # The most output retries of a turn with an operator goal: each rejection of
 # the goal check uses one.
 GOAL_RETRIES = 3
+# The retries of one tool for each agent of a turn (TASK-94): a tool that
+# fails so many times in a row goes back to the model each time, and the
+# next failure ends the turn. A success of the tool resets its count. The
+# loop nudge (DetectLoops, three equal results) reaches the model first, and
+# the count bounds a model that changes its arguments each time.
+TOOL_RETRIES = 5
 # The plan steps that are not done.
 OPEN_STATUSES = frozenset(
     {TaskStatus.pending, TaskStatus.in_progress, TaskStatus.blocked}
@@ -531,6 +537,7 @@ def helper_agent(parts: CapabilityParts) -> ModelAgent[None, str]:
         instructions=HELPER_INSTRUCTIONS,
         tools=list(parts.tools),
         output_type=str,
+        retries={"tools": TOOL_RETRIES},
         capabilities=[*output_limits(), *retries],
     )
 

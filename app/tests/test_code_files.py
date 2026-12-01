@@ -35,6 +35,7 @@ from typing import Any
 
 import pytest
 from hagent_app.agents.models import Agent
+from hagent_app.code.capabilities import TOOL_RETRIES
 from hagent_app.code.cli_channel import CliCalls
 from hagent_app.code.conversation import (
     PREAMBLE,
@@ -534,6 +535,47 @@ async def test_an_edit_with_no_match_changes_nothing(rig: Rig) -> None:
         ),
     )
     assert "not found" in rig.returns()[0]
+    assert (rig.tree(agent) / "src/agent/mod.py").read_text() == "VALUE = 1\n"
+
+
+def _bad_edit(old: str) -> tuple[str, dict[str, Any]]:
+    return ("edit_file", {"path": "src/agent/mod.py", "old_text": old, "new_text": "x"})
+
+
+async def test_failed_edits_in_a_row_go_back_to_the_model(rig: Rig) -> None:
+    """TASK-94: an edit with no match is a normal model mistake. Two failed
+    edits in a row and then a correct edit end the turn ok (with
+    ``retries={"tools": 1}`` the second failure ended the turn)."""
+    agent = await rig.agent()
+    rig.write(agent, "src/agent/mod.py", "VALUE = 1\n")
+    await rig.turn(
+        agent,
+        _bad_edit("NOPE"),
+        _bad_edit("NOPE AGAIN"),
+        ("edit_file", {"path": "src/agent/mod.py", "old_text": "1", "new_text": "2"}),
+    )
+    assert (rig.tree(agent) / "src/agent/mod.py").read_text() == "VALUE = 2\n"
+
+
+async def test_a_tool_that_keeps_failing_ends_the_turn(rig: Rig) -> None:
+    """TASK-94: the tool retry count bounds a model that changes its
+    arguments each time, which the loop check does not see. The failure
+    after ``TOOL_RETRIES`` failures in a row ends the turn."""
+    agent = await rig.agent()
+    rig.write(agent, "src/agent/mod.py", "VALUE = 1\n")
+    count = 0
+
+    def reply(_m: list[ModelMessage], _i: AgentInfo) -> ModelResponse:
+        nonlocal count
+        count += 1
+        name, args = _bad_edit(f"NOPE {count}")
+        return ModelResponse(parts=[ToolCallPart(name, args, tool_call_id=f"c{count}")])
+
+    rig.script.reply = reply
+    outcome = await rig.runner(agent, _chat("work"), 1)
+    assert not outcome.ok
+    assert f"exceeded max retries count of {TOOL_RETRIES}" in (outcome.error or "")
+    assert count == TOOL_RETRIES + 1
     assert (rig.tree(agent) / "src/agent/mod.py").read_text() == "VALUE = 1\n"
 
 

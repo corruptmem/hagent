@@ -33,6 +33,7 @@ from hagent_app.code import capabilities as caps
 from hagent_app.code.capabilities import (
     DEFAULT_EFFORT,
     DEFERRED_REFUSAL,
+    TOOL_RETRIES,
     CapabilityParts,
     CompactAtTarget,
     PurposeModel,
@@ -48,7 +49,7 @@ from hagent_app.repos import render
 from helpers.agents import definition
 from helpers.code import PLAIN_CAPABILITIES
 from helpers.fake_providers import Reply, fixture, route
-from pydantic_ai import Agent
+from pydantic_ai import Agent, ModelRetry, Tool, UnexpectedModelBehavior
 from pydantic_ai.capabilities import (
     AbstractCapability,
     NativeCompaction,
@@ -668,6 +669,42 @@ def test_the_helper_agent_has_the_output_limits() -> None:
     helper = caps.helper_agent(_parts(Capabilities()))
     names = {type(c).__name__ for c in helper.root_capability.capabilities}
     assert {"ToolOutputLimits", "PrepareTools"} <= names
+
+
+def _flaky_helper(failures: int) -> Agent[None, str]:
+    """The helper agent with one tool that fails ``failures`` times, then
+    works. Its model calls the tool until the tool works."""
+    count = 0
+
+    def flaky() -> str:
+        """A tool that fails at first."""
+        nonlocal count
+        count += 1
+        if count <= failures:
+            msg = f"failure {count}"
+            raise ModelRetry(msg)
+        return "worked"
+
+    def reply(messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        if any(p.content == "worked" for p in _tool_returns(messages[-1:])):
+            return _text("done")
+        return ModelResponse(parts=[ToolCallPart("flaky", {})])
+
+    parts = replace(
+        _parts(Capabilities()),
+        side_model=lambda purpose: PurposeModel(FunctionModel(reply), purpose),
+        tools=[Tool(flaky)],
+    )
+    return caps.helper_agent(parts)
+
+
+async def test_the_helper_agent_has_the_tool_retries_of_the_turn() -> None:
+    """TASK-94: a sub-agent has the same tool retry count as the turn."""
+    result = await _flaky_helper(TOOL_RETRIES).run("task")
+    assert result.output == "done"
+    assert len(_tool_returns(result.all_messages())) == TOOL_RETRIES + 1
+    with pytest.raises(UnexpectedModelBehavior, match="exceeded max retries"):
+        await _flaky_helper(TOOL_RETRIES + 1).run("task")
 
 
 # ------------------------------------------------------------ goal (TASK-80.1)
