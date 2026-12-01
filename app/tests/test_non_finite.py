@@ -245,6 +245,28 @@ def test_no_route_calls_web_json_response() -> None:
     assert found == ["http/errors.py"]
 
 
+def test_no_route_builds_a_json_response_by_hand() -> None:
+    """No route returns ``web.Response(..., content_type="application/json")``.
+    Such a response skips ``json_text.dumps`` and can hold NaN."""
+    found: list[str] = []
+    for path in SRC.rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        found.extend(
+            str(path.relative_to(SRC))
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "Response"
+            and any(
+                kw.arg == "content_type"
+                and isinstance(kw.value, ast.Constant)
+                and kw.value.value == "application/json"
+                for kw in node.keywords
+            )
+        )
+    assert found == []
+
+
 async def _client(handler: Any) -> TestClient[Any, Any]:
     http = HttpServer(host="127.0.0.1", port=0)
     http.add_routes([web.post("/api/x", handler)])
