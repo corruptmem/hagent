@@ -34,6 +34,7 @@ const EMPTY: SettingValues = {
   code_agents: null,
   max_workers: null,
   repo_git_warning_mb: null,
+  refusal_fallback_model: null,
 };
 
 const DEFAULTS: SettingValues = {
@@ -66,6 +67,10 @@ const DEFAULTS: SettingValues = {
   code_agents: false,
   max_workers: 4,
   repo_git_warning_mb: 512,
+  refusal_fallback_model: {
+    provider: "openrouter",
+    model: "anthropic/claude-opus-5.5",
+  },
 };
 
 function makeSettings(

@@ -74,6 +74,28 @@ Run `mise run check` before you commit. It runs:
 pre-commit runs ruff and mypy on each commit, and eslint, prettier and tsc
 when a commit changes `frontend/`.
 
+## CHANGELOG, migrations and releases
+
+Parallel branches must not edit the same lines. Two rules follow:
+
+- CHANGELOG: each change adds its own fragment file to `changes/`, for
+  example `changes/TASK-96.md`. A fragment holds one or more Markdown
+  bullets. Do not edit `hagent/CHANGELOG.md`, and do not add an
+  `## Unreleased` section. `changes/README.md` gives the rules.
+- Migrations: a new migration file has a timestamp version, the UTC time of
+  its creation: `$(date -u +%Y%m%d%H%M%S)_<name>.sql`. The existing
+  four-digit versions stay. Do not add a new four-digit version.
+  `app/README.md` ("How to add a migration") gives the rules.
+
+`app/tests/test_changelog.py` fails on an `## Unreleased` section or a bad
+fragment. `app/tests/test_migrations.py` fails on a new four-digit version
+or on two migrations with the same version.
+
+To release, run `mise run release X.Y.Z`. The task writes the section
+`## X.Y.Z` from the fragments and sets the version in `hagent/config.yaml`.
+Then it deletes the fragments. It does not commit. Review the diff and
+commit it as `chore: release X.Y.Z`.
+
 ## Rules
 
 - Safety: the app has administrator access to HA. Every tool call must pass

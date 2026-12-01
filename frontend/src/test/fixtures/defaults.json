@@ -12,7 +12,8 @@
         "reasoning_effort": null
       },
       "summary": null,
-      "cache_lifetime": null
+      "cache_lifetime": null,
+      "refusal_fallback": null
     },
     "guardrails": {
       "models": [],

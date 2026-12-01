@@ -64,6 +64,16 @@ LIFETIME_LABELS: Mapping[str, str] = {
     "12h": "12 hours",
     "24h": "24 hours",
 }
+# The length of each lifetime in seconds. "in_memory" keeps an entry for 5
+# to 10 minutes; the lower bound applies.
+LIFETIME_SECONDS: Mapping[str, int] = {
+    "in_memory": 300,
+    "5m": 300,
+    "30m": 1800,
+    "1h": 3600,
+    "12h": 43200,
+    "24h": 86400,
+}
 
 
 @dataclass(frozen=True, slots=True)

@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { REASONING_EFFORTS } from "../api/types";
+import { PROVIDERS, REASONING_EFFORTS } from "../api/types";
 import type {
   Capabilities,
   AgentDefinition,
@@ -314,6 +314,82 @@ function CacheLifetimeSelect({
 }
 
 /**
+ * The refusal fallback model of a code agent (TASK-90). "Settings default"
+ * sends null, so the refusal_fallback_model setting applies. "Off" sends
+ * "off". "Own model" sends a model reference.
+ */
+function RefusalFallbackField({
+  value,
+  onChange,
+  disabled,
+}: {
+  value: ModelRef | "off" | null;
+  onChange: (value: ModelRef | "off" | null) => void;
+  disabled: boolean;
+}) {
+  const path = "models.refusal_fallback";
+  const choice = value === null ? "default" : value === "off" ? "off" : "own";
+  return (
+    <>
+      <select
+        id={path}
+        data-path={path}
+        aria-describedby={helpId(path)}
+        value={choice}
+        disabled={disabled}
+        onChange={(e) => {
+          const next = e.target.value;
+          onChange(
+            next === "off"
+              ? "off"
+              : next === "own"
+                ? { provider: "openrouter", model: "" }
+                : null,
+          );
+        }}
+      >
+        <option value="default">Settings default</option>
+        <option value="off">Off</option>
+        <option value="own">Own model</option>
+      </select>
+      {typeof value === "object" && value !== null ? (
+        <>
+          <select
+            aria-label="Refusal fallback model: provider"
+            aria-describedby={helpId(path)}
+            value={value.provider}
+            disabled={disabled}
+            onChange={(e) => {
+              onChange({
+                ...value,
+                provider: e.target.value as ModelRef["provider"],
+              });
+            }}
+          >
+            {PROVIDERS.map((p) => (
+              <option key={p} value={p}>
+                {p}
+              </option>
+            ))}
+          </select>
+          <input
+            type="text"
+            aria-label="Refusal fallback model: model name"
+            aria-describedby={helpId(path)}
+            placeholder="Model name"
+            value={value.model}
+            disabled={disabled}
+            onChange={(e) => {
+              onChange({ ...value, model: e.target.value });
+            }}
+          />
+        </>
+      ) : null}
+    </>
+  );
+}
+
+/**
  * The reasoning effort of a model reference (task-40). The empty choice
  * sends no effort, so the provider default applies.
  */
@@ -559,6 +635,17 @@ export function DefinitionForm({
             definition={d}
             table={cacheLifetimes}
             onChange={set("models.cache_lifetime")}
+          />
+        </Field>
+        <Field
+          path="models.refusal_fallback"
+          {...t("models.refusal_fallback")}
+          issues={is("models.refusal_fallback")}
+        >
+          <RefusalFallbackField
+            value={d.models.refusal_fallback ?? null}
+            onChange={set("models.refusal_fallback")}
+            disabled={d.kind !== "code"}
           />
         </Field>
       </FormSection>

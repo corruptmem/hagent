@@ -2042,9 +2042,12 @@ async def test_a_failed_first_turn_of_a_new_conversation_sends_no_earlier_messag
         raise ModelHTTPError(400, "gpt", {"message": BLOCKED})
 
     rig.script.reply = refuse
+    first = len(rig.script.requests)
     failed = await rig.turn(agent, _chat("FAILED_MESSAGE"))
     assert not failed.ok
-    assert "## New conversation" in rig.script.prompt
+    # The first request of the turn: the refusal probes (TASK-90) follow it.
+    messages, _info = rig.script.requests[first]
+    assert "## New conversation" in str(messages[-1])
     rig.script.reply = lambda _m, _i: _text("done")
     outcome = await rig.turn(agent, _chat("NEXT_MESSAGE"))
     assert outcome.ok, outcome.error

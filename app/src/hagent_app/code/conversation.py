@@ -106,6 +106,16 @@ merged wake reasons. The runner runs one Pydantic AI agent run:
 - **Skills.** The private skills of the tree come first, then the app
   skills of ``APP_SKILLS`` (``hagent-cli`` and ``model-calls``), read-only
   (``turn_skills``).
+- **Refusals (TASK-90).** ``RefusalRecovery`` (``code/refusal.py``) finds and
+  removes the message that makes the provider refuse a request, and retries
+  once. With a refusal fallback model (the definition, else the
+  installation setting), ``WarmFallback`` (the Pydantic AI capability
+  ``ModelFallback``) then sends a request that is still refused to that
+  model. The conversation stays on that model while its prompt cache is
+  warm (the cache window of the model), so each later request does not pay
+  for a new bisection. After the window, a new conversation (TASK-88) or a
+  failure of that model, the next request goes to the chat model again. When each
+  model refuses, the turn fails with the first refusal error.
 """
 
 from __future__ import annotations
@@ -127,6 +137,7 @@ from pydantic_ai import capture_run_messages
 from pydantic_ai.capabilities import AbstractCapability, Caching
 from pydantic_ai.exceptions import (
     AgentRunError,
+    FallbackExceptionGroup,
     ModelAPIError,
     UnexpectedModelBehavior,
     UsageLimitExceeded,
@@ -168,6 +179,7 @@ from hagent_app.code.capabilities import (
     GOAL_RETRIES,
     PURPOSE_COMPACTION,
     TOOL_RESULT_CHARS,
+    TOOL_RETRIES,
     CapabilityParts,
     CompactionPurposeModel,
     PurposeModel,
@@ -189,6 +201,8 @@ from hagent_app.code.history import (
     is_refusal,
 )
 from hagent_app.code.memory_store import TreeMemoryStore
+from hagent_app.code.refusal import EVENT as REFUSAL_EVENT
+from hagent_app.code.refusal import RefusalRecovery, WarmFallback, cache_window
 from hagent_app.code.repo_tools import Gate, file_system, remove_tool, shell
 from hagent_app.code.repo_workspace import RepoWorkspace
 from hagent_app.code.tree_workspace import (
@@ -224,7 +238,7 @@ if TYPE_CHECKING:
     from pydantic_ai.models import Model, ModelRequestContext
     from pydantic_ai.workspaces import CommandResult
 
-    from hagent_app.agents.definition import AgentDefinition
+    from hagent_app.agents.definition import AgentDefinition, ModelRef
     from hagent_app.agents.models import Agent
     from hagent_app.code.oneoff import OneOffRunner
     from hagent_app.code.runtime import CodeRuntime
@@ -886,6 +900,23 @@ def error_text(err: BaseException) -> str:
     return f"{REFUSAL_PREFIX}{text}" if is_refusal(err) else text
 
 
+def _leaf_errors(group: BaseExceptionGroup[Any]) -> list[BaseException]:
+    """The errors of ``group`` and of each group in it, in order."""
+    found: list[BaseException] = []
+    for err in group.exceptions:
+        if isinstance(err, BaseExceptionGroup):
+            found.extend(_leaf_errors(err))
+        else:
+            found.append(err)
+    return found
+
+
+def _first_error(group: BaseExceptionGroup[Any]) -> BaseException:
+    """The first error of ``group``, or ``group`` when it holds none."""
+    leaves = _leaf_errors(group)
+    return leaves[0] if leaves else group
+
+
 def model_tool_name(name: str) -> str:
     """The provider-safe name of a tool: ``ha.get_state`` -> ``ha__get_state``."""
     return name.replace(".", "__")
@@ -1066,6 +1097,8 @@ class ConversationParts:
     - ``inbox``: the wake service call that takes the pending reasons of an
       agent into its running turn (agent ID, turn ID), or ``None``
       (TASK-80.3).
+    - ``refusal_fallback``: the installation setting of the refusal
+      fallback model (TASK-90), or ``None`` when it is off.
     """
 
     db: Database
@@ -1084,6 +1117,9 @@ class ConversationParts:
     migrate: Callable[[str, ConversationStore, Path], Awaitable[Any]] | None = None
     now: Callable[[], datetime] = lambda: datetime.now(UTC)
     inbox: Callable[[str, int], Awaitable[Wake | None]] | None = None
+    refusal_fallback: Callable[[], ModelRef | None] = lambda: None
+    # The cache window of the refusal fallback model (``WarmFallback``).
+    refusal_window: Callable[[Model], timedelta] = cache_window
 
 
 @dataclass(frozen=True, slots=True)
@@ -1322,6 +1358,14 @@ class ConversationRunner:
         except (ModelAPIError, UnexpectedModelBehavior, AgentRunError) as err:
             error = error_text(err)
             request_id = provider_request_id(err)
+        except FallbackExceptionGroup as group:
+            # The chat model and the refusal fallback model each failed
+            # (TASK-90). The first error of the group is the error of the
+            # turn, so a refusal keeps its prefix (TASK-88).
+            first = _first_error(group)
+            held = any(isinstance(e, BudgetExceededError) for e in _leaf_errors(group))
+            error = error_text(first)
+            request_id = provider_request_id(first)
         except Exception as err:
             _LOG.exception("the turn %s of code agent %s failed", turn_id, agent.id)
             error = f"{type(err).__name__}: {err}"
@@ -1631,7 +1675,8 @@ class ConversationRunner:
         flags = definition.capabilities
         lifetime = definition.models.cache_lifetime
         # The agent retries a failed request (RetryOnModelErrors).
-        model, retries = agent_model(self._chat_model(agent))
+        chat = self._chat_model(agent)
+        model, retries = agent_model(chat)
         summary = self.parts.model_for(
             definition.models.summary_model, agent.id, cache_lifetime=lifetime
         )
@@ -1706,6 +1751,7 @@ class ConversationRunner:
             RepairToolArguments(),
             WakeInbox(take=self._inbox(agent.id, turn_id)),
             PlanSaver(plan=plan, tree=tree),
+            *self._refusal(agent, chat, model, turn_id),
             *retries,
         ]
         turn_tools = (
@@ -1748,9 +1794,71 @@ class ConversationRunner:
             instructions=[preamble(goal=goal is not None), operator_text(agent)],
             tools=core_tools + turn_tools,
             output_type=str,
-            retries={"tools": 1, "output": 1 if goal is None else GOAL_RETRIES},
+            retries={
+                "tools": TOOL_RETRIES,
+                "output": 1 if goal is None else GOAL_RETRIES,
+            },
             capabilities=capabilities,
         )
+
+    def _refusal_ref(self, agent: Agent) -> ModelRef | None:
+        """The refusal fallback model of ``agent``: the definition, else the
+        installation setting. ``None`` when it is off."""
+        own = agent.definition.models.refusal_fallback
+        if own == "off":
+            return None
+        return own if own is not None else self.parts.refusal_fallback()
+
+    def _refusal(
+        self, agent: Agent, chat: Model, model: Model, turn_id: int
+    ) -> list[AbstractCapability[None]]:
+        """The refusal recovery of a turn (TASK-90): ``RefusalRecovery``,
+        and ``WarmFallback`` with the refusal fallback model, if any.
+
+        The fallback model gets no cache lifetime of the agent: the
+        lifetime of the chat model can be one that the form of the other
+        provider does not take. Its retries come from the retry capability
+        of the turn (``agent_model``), as for the chat model. The
+        conversation stays on it only for its cache window
+        (``WarmFallback``). The probes get the retries of ``chat`` (the
+        chat model before ``agent_model``)."""
+        agent_id = agent.id
+
+        async def record(detail: dict[str, Any]) -> None:
+            at = self.parts.now().isoformat()
+            data = json.dumps({"turn_id": turn_id, **detail})
+            await self.parts.db.run(
+                lambda c: c.execute(
+                    "INSERT INTO code_repo_events "
+                    "(agent_id, kind, path, detail, created_at) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (agent_id, REFUSAL_EVENT, ".hagent/history", data, at),
+                )
+            )
+
+        ref = self._refusal_ref(agent)
+        name = None if ref is None else f"{ref.provider}:{ref.model}"
+        own = agent.definition.models.chat
+        recovery = RefusalRecovery(
+            record=record,
+            primary=model,
+            fallback=name,
+            primary_name=f"{own.provider}:{own.model}",
+            probe_model=lambda probed: retrying_like(chat, probed),
+        )
+        if ref is None:
+            return [recovery]
+        built = self._model_of(agent, ref, cache_lifetime=None)
+        fallback, _ = agent_model(built)
+        return [
+            recovery,
+            WarmFallback(
+                fallback,
+                fallback_on=recovery.falls_back,
+                window=self.parts.refusal_window(built),
+                clock=self.parts.now,
+            ),
+        ]
 
     def _inbox(
         self, agent_id: str, turn_id: int
@@ -1842,8 +1950,19 @@ class ConversationRunner:
         ``DEFAULT_EFFORT`` (``thinking_effort``). The meter records the
         effort that the requests carry, and whether they carry it."""
         definition = agent.definition
-        ref = definition.models.chat
-        lifetime = definition.models.cache_lifetime
+        return self._model_of(
+            agent,
+            definition.models.chat,
+            cache_lifetime=definition.models.cache_lifetime,
+        )
+
+    def _model_of(
+        self, agent: Agent, ref: ModelRef, *, cache_lifetime: str | None
+    ) -> Model:
+        """The model ``ref`` of a turn of ``agent``, with the reasoning
+        effort of the ``thinking`` capability (``_chat_model``)."""
+        definition = agent.definition
+        lifetime = cache_lifetime
         if not definition.capabilities.thinking:
             return self.parts.model_for(ref, agent.id, cache_lifetime=lifetime)
         effort = thinking_effort(definition.capabilities, ref.reasoning_effort)

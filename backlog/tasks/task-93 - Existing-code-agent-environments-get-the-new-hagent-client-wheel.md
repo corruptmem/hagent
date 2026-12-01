@@ -1,11 +1,11 @@
 ---
 id: TASK-93
 title: Existing code agent environments get the new hagent client wheel
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-01 12:46'
-updated_date: '2026-12-01 16:40'
+updated_date: '2026-12-01 21:20'
 labels:
   - code-first
 dependencies: []
@@ -21,10 +21,10 @@ Each code agent builds its environment from its own approved copy of the templat
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 At app start (and when the bundled wheel changes), each code agent whose approved lock pins an older hagent wheel hash gets the hash updated in its approved copy (only the hagent entry; other pins unchanged), committed as operator, and its environment rebuilt; a failed rebuild keeps the old environment and records env_build_failed
-- [ ] #2 The update does not count as a package request and needs no approval; it is recorded as an event and shown in the agent's chat as an app note
-- [ ] #3 Tests: an agent with an old pinned hash gets the new hash and a rebuild; an agent already current is not rebuilt; other pins and a pending package request are not disturbed
-- [ ] #4 Docs and CHANGELOG describe it
+- [x] #1 At app start (and when the bundled wheel changes), each code agent whose approved lock pins an older hagent wheel hash gets the hash updated in its approved copy (only the hagent entry; other pins unchanged), committed as operator, and its environment rebuilt; a failed rebuild keeps the old environment and records env_build_failed
+- [x] #2 The update does not count as a package request and needs no approval; it is recorded as an event and shown in the agent's chat as an app note
+- [x] #3 Tests: an agent with an old pinned hash gets the new hash and a rebuild; an agent already current is not rebuilt; other pins and a pending package request are not disturbed
+- [x] #4 Docs and CHANGELOG describe it
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -55,3 +55,9 @@ Correction: lock_entry() and set_lock_hash() live in envs/files.py, not code/whe
 
 Checked the live risk: since the hagent block entered the template lock, only its hash line changed (git log -p on the template lock), and client/pyproject.toml never changed its dependencies. So a hash-only swap matches the wheel. Added backend tests: a client_updated event reaches the turn prompt as an update entry (test_code_conversation.py) and the transcript as a source (test_code_transcript.py). Fixed stale text in envs/files.py, code/conversation.py and design-code-first 8. Full mise run check: green (4187 passed, 11 skipped; frontend 477; integration 74 + 15).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+At app start, the app writes the hash of the bundled client wheel into the hagent entry of each code agent's approved lock, rebuilds the environment, commits env/uv.lock as operator and records client_updated (shown as an app note). A failed build keeps the old lock and environment. Independent review approved with no findings. Full check on impl2: 4190 passed. Released in 0.5.13.
+<!-- SECTION:FINAL_SUMMARY:END -->

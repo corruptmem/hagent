@@ -1,11 +1,16 @@
 """SQLite schema migrations.
 
-A migration is an SQL file with the name ``NNNN_<name>.sql``. ``NNNN`` is a
-four-digit version number. Each area of the app owns a range of numbers (see
-``app/README.md``). The ranges do not set the merge order. Version 0100 can
-arrive before version 0002. The runner therefore applies every version that
-is not in ``schema_migrations``, in numeric order. It does not apply only the
-versions above the highest applied version.
+A migration is an SQL file with the name ``<version>_<name>.sql``. A new
+migration uses a timestamp version: the UTC time of its creation as 14 digits
+(``YYYYMMDDHHMMSS``, from ``date -u +%Y%m%d%H%M%S``). Two branches cannot
+easily pick the same timestamp. The files before this rule have a four-digit
+version (``NNNN``). They keep it, so a live database needs no change. Each
+timestamp is larger than each four-digit version.
+
+The version does not set the merge order. A branch can merge a version that
+is lower than a version that already ran. The runner therefore applies every
+version that is not in ``schema_migrations``, in numeric order. It does not
+apply only the versions above the highest applied version.
 
 The runner applies each file and its ``schema_migrations`` row in one
 transaction. A failed file leaves no tables and no row. A migration file must
@@ -23,7 +28,8 @@ from importlib.resources import files
 from importlib.resources.abc import Traversable
 
 _LOG = logging.getLogger(__name__)
-_NAME = re.compile(r"^(?P<version>\d{4})_(?P<name>[a-z0-9_]+)\.sql$")
+_NAME = re.compile(r"^(?P<version>\d{4}|\d{14})_(?P<name>[a-z0-9_]+)\.sql$")
+_TIMESTAMP = "%Y%m%d%H%M%S"
 
 MIGRATIONS_TABLE = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -67,6 +73,8 @@ def discover(source: Traversable) -> list[Migration]:
             msg = f"bad migration file name: {entry.name}"
             raise MigrationError(msg)
         version = int(match["version"])
+        if len(match["version"]) == len("YYYYMMDDHHMMSS"):
+            _check_timestamp(entry.name, match["version"])
         if version == 0:
             msg = f"migration version 0000 is reserved: {entry.name}"
             raise MigrationError(msg)
@@ -80,6 +88,14 @@ def discover(source: Traversable) -> list[Migration]:
             version, match["name"], entry.read_text(encoding="utf-8")
         )
     return [found[v] for v in sorted(found)]
+
+
+def _check_timestamp(file_name: str, version: str) -> None:
+    try:
+        datetime.strptime(version, _TIMESTAMP)
+    except ValueError:
+        msg = f"bad migration timestamp: {file_name}"
+        raise MigrationError(msg) from None
 
 
 def applied_versions(conn: sqlite3.Connection) -> set[int]:

@@ -1,6 +1,31 @@
 # Changelog
 
-## Unreleased
+## 0.5.14
+
+- Code agents: a turn recovers from a provider refusal automatically
+  (TASK-90). When a provider refuses a request (for example "This request
+  was blocked by our safety systems"), the app finds the message that
+  causes it with at most about log2(n) + 2 short probe requests, replaces
+  its content with a note in the stored history, and sends the request
+  again. When the provider refuses again, or no single message causes it,
+  the request goes to the refusal fallback model. The new setting
+  `refusal_fallback_model` sets it for the installation (default
+  OpenRouter `anthropic/claude-opus-5.5`, or `off`). An agent can replace
+  it with `models.refusal_fallback` (the agent form has a control for
+  it). The probes and the fallback model are
+  metered, so the budgets apply. The chat shows each step as a note, also
+  each turn that runs on the refusal fallback model. The conversation stays
+  on the refusal fallback model only while its prompt cache is warm (the
+  cache lifetime that the app uses for it: 5 minutes for an Anthropic model
+  through OpenRouter, or 1 hour with `default_cache_lifetime` `1h`; 5
+  minutes for a model with no known cache lifetime). Then
+  the chat model gets the requests again. When the refusal fallback model
+  fails in a later turn, the request goes back to the chat model. A probe gets the
+  retries of the app and sends no thinking; when a probe fails with a
+  temporary error, the turn ends with the refusal and the next turn
+  searches again. The new conversation stays the manual last resort.
+
+## 0.5.13
 
 - Code agents: the environment of each code agent now gets the client
   library `hagent` of the app (TASK-93). Before, an app update did not
@@ -16,6 +41,12 @@
   tries again. The update is no package request and needs no approval. An
   agent with a package request in `applying` keeps its lock until the next
   start.
+
+- Code agents: a failed tool call no longer ends a turn at the second
+  failure in a row (TASK-94). A turn, its sub-agents and a goal turn allow
+  5 failures of one tool in a row. The model gets each error and can
+  correct the call. The sixth failure in a row ends the turn. A success of
+  the tool resets its count.
 
 ## 0.5.12
 
