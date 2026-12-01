@@ -26,13 +26,13 @@ FROM ghcr.io/astral-sh/uv:0.13.0 AS uv
 
 # --- Stage 3: the sandbox root file system ---------------------------------
 # A separate read-only tree for the code sandbox (design section 19.1):
-# Debian trixie with bash, coreutils, Python 3, pandas, numpy and scipy from
+# Debian trixie with bash, coreutils, ripgrep, Python 3, pandas, numpy and scipy from
 # the Debian archive. The app copies it to /opt/sandbox-root. Sandboxed
 # code sees only this tree and its own workspace.
 FROM debian:trixie-slim AS sandbox-root
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        bash coreutils python3 python3-numpy python3-pandas python3-scipy \
+        bash coreutils ripgrep python3 python3-numpy python3-pandas python3-scipy \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /var/log/* \
         /usr/share/doc /usr/share/man /usr/share/locale \

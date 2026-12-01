@@ -19,6 +19,14 @@
   environment, and the agent keeps the old one until the check passes.
   You get a notice with the new packages, and you can revoke the request
   in the Requests tab: the app then restores the earlier packages.
+- Code agents: the column Changed of the agents list now shows the time of the last commit by the agent, when it is later than the last definition change (TASK-85). Commits of the app and of the operator do not count. The agent page shows the time and the short SHA of that commit next to the version. The API adds `changed_at` and `code_commit` to the agent object.
+
+## 0.5.10
+
+- Code agents: the sandbox now has ripgrep (`rg`). The `smart_search` tool needs it and failed without it.
+
+## 0.5.9
+
 - Code agents: the default of `turns.turns_per_day` is now 288 (was 24), and the maximum is 1440. The hourly schedule plus chat and failed turns used up 24 turns, and the agent then skipped its schedule. The budget limits the cost; this limit only stops a runaway wake loop.
 
 ## 0.5.8

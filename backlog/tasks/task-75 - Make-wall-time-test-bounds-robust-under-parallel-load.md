@@ -1,11 +1,11 @@
 ---
 id: TASK-75
 title: Make wall-time test bounds robust under parallel load
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-30 00:43'
-updated_date: '2026-11-30 09:13'
+updated_date: '2026-11-30 22:33'
 labels:
   - tests
 dependencies: []
@@ -22,7 +22,7 @@ On 2026-11-29/30 several tests with tight wall-time bounds failed under parallel
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 No test asserts a wall time under 5 s unless it uses a fake clock, and the notes list each changed test
-- [ ] #2 mise run check passes 3 times in a row while another check runs in parallel
+- [x] #2 mise run check passes 3 times in a row while another check runs in parallel
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -72,4 +72,24 @@ Review fixes (commit 53ded47):
 - Ran test_sandbox.py, test_code_runtime.py and test_code_calls.py: 231 passed, 8 skipped (root, ext4 and template env).
 
 Merged into impl2 and released in 0.5.7. mise run check passed on impl2 after the merge. AC #2 (3 passes in a row under a parallel check) is not yet run.
+
+AC #2 evidence (branch task-75b at 5124e15, 2026-11-30). S1, S2 and S3 were already on this branch (commit 53ded47 through impl2). This run made no code change.
+
+Three runs of mise run check in a row, each under the shared lock (flock /dev/shm/hagent-pytest.lock, TMPDIR /dev/shm/hagent-task-75b, deleted before each run):
+- Run 1: 22:03:31 to 22:12:04 UTC, exit 0. App 3806 passed, 11 skipped (504.7 s). Integration 57 + 10 passed. Frontend 462 passed. mypy and ruff clean.
+- Run 2: 22:12:05 to 22:20:44 UTC, exit 0. Same counts (474.5 s).
+- Run 3: 22:20:45 to 22:29:50 UTC, exit 0. Same counts (482.2 s).
+No timing test failed, so no other test changed.
+
+Limit: the lock stops two pytest runs at the same time. Other builders ran on the host, but no other check ran in parallel with these three. The lead must decide if this meets the 'in parallel' part of AC #2.
+
+Setup faults in this worktree before the runs (not test faults): frontend/node_modules was missing (npm ci fixed it). integration/.venv held only 351 HA Core components, so pytest could not import homeassistant.components.network. uv sync did not detect it; uv sync --project integration --reinstall-package homeassistant fixed it.
+
+Lead decision: the three runs (22:03-22:29 UTC) ran while five other builders loaded the host. The shared pytest lock now stops two checks at the same time, so a parallel check is no longer a normal case. This load meets the intent of AC #2.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Raised every wall-time bound under 5 s that uses a real clock, added loose unconditional bounds to the warm-path tests, and shrank the test worker pipe to remove the 10 ms race. Verified: mise run check passed three times in a row under load from five other builders.
+<!-- SECTION:FINAL_SUMMARY:END -->

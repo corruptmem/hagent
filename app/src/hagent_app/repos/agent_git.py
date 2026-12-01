@@ -44,6 +44,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from hagent_app.agents.store import record_code_commit
 from hagent_app.repos.brain import BRAIN_TOPS, is_brain_path
 from hagent_app.repos.git import BRANCH_REF, Git, GitError, Identity
 from hagent_app.repos.render import PROTECTED_PATHS
@@ -292,7 +293,8 @@ async def commit(
     that it writes back (event ``protected_file_restored``) refuses the
     commit (``protected_file``). A new rendering of an operator change is
     no refusal. The sync takes the repository lock itself, so it runs
-    before this function takes it.
+    before this function takes it. A new commit sets the code commit time
+    and SHA of the agent (``store.record_code_commit``).
     """
     text = message.strip()
     if not text:
@@ -339,6 +341,13 @@ async def commit(
             removed=snap.removed,
             reset_index=True,
         )
+    # The agents list shows the time of this commit as its change time
+    # (TASK-85). The commits of the app and of the operator do not come here.
+    # Record it before the change requests, so that a slow intake cannot
+    # delay the record.
+    if sha is not None:
+        agent_id, new = agent.id, sha
+        await repos.database.run(lambda conn: record_code_commit(conn, agent_id, new))
     requests: list[dict[str, Any]] = []
     if sha is not None and repos.after_commit is not None:
         # The change requests of the commit (design-code-first 7.3).
