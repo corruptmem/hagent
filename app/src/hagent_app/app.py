@@ -80,6 +80,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     from hagent_app.guardrails.component import (  # noqa: PLC0415 - import cycle
         GuardrailsComponent,
     )
+    from hagent_app.inputs import InputsComponent  # noqa: PLC0415 - import cycle
     from hagent_app.inspection import InspectComponent  # noqa: PLC0415 - import cycle
     from hagent_app.knowledge import KnowledgeComponent  # noqa: PLC0415 - import cycle
     from hagent_app.link import LinkComponent  # noqa: PLC0415 - import cycle
@@ -150,6 +151,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     outputs = OutputsComponent(http.events)
     tools.outputs = outputs
     http.add_routes(outputs.routes())
+    # The declared inputs of code agents (TASK-83): their values, for the
+    # link and the invocation data.
+    inputs = InputsComponent(http.events)
     # One analysis workspace for each agent (task-35). It removes the
     # folder when the agent is deleted.
     workspaces = WorkspacesComponent(
@@ -188,6 +192,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         envs=envs,
         outputs=outputs,
         tools=tools,
+        inputs=inputs,
     )
     http.add_routes(code.routes())
     knowledge = KnowledgeComponent(
@@ -304,7 +309,12 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     code.budget_left = agent_left
 
     link = LinkComponent(
-        http.events, router, cost=agent_cost, outputs=outputs, blocked=code.blocked
+        http.events,
+        router,
+        cost=agent_cost,
+        outputs=outputs,
+        blocked=code.blocked,
+        inputs=inputs,
     )
     http.add_routes(link.routes())
 
@@ -364,6 +374,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         repos,
         approvals,
         outputs,
+        inputs,
         workspaces,
         sandbox,
         envs,

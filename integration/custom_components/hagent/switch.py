@@ -1,16 +1,24 @@
-"""The enabled switch of each agent."""
+"""The enabled switch of each agent, and the declared switch inputs of code
+agents (TASK-83)."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from homeassistant.components.switch import SwitchEntity
+from homeassistant.components.switch import SwitchDeviceClass, SwitchEntity
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .entity import HagentAgentEntity, HagentConfigEntry, setup_agent_platform
+from .entity import (
+    HagentAgentEntity,
+    HagentConfigEntry,
+    HagentInputEntity,
+    ha_enum,
+    setup_agent_platform,
+    setup_input_platform,
+)
 from .link import LinkError
 from .runtime import HagentRuntime
 
@@ -26,6 +34,7 @@ async def async_setup_entry(
         return [AgentEnabledSwitch(runtime, agent_id)]
 
     setup_agent_platform(hass, entry, async_add_entities, "switch", factory)
+    setup_input_platform(hass, entry, async_add_entities, "switch", HagentInputSwitch)
 
 
 class AgentEnabledSwitch(HagentAgentEntity, SwitchEntity):
@@ -56,3 +65,27 @@ class AgentEnabledSwitch(HagentAgentEntity, SwitchEntity):
         except LinkError as err:
             msg = f"hagent: {err}"
             raise HomeAssistantError(msg) from err
+
+
+class HagentInputSwitch(HagentInputEntity, SwitchEntity):
+    """A declared switch input. Each toggle starts one invocation of the
+    agent code."""
+
+    @property
+    def is_on(self) -> bool | None:
+        """The value from the app, or ``None`` (unknown)."""
+        value = self.input_value
+        return value if isinstance(value, bool) else None
+
+    @property
+    def device_class(self) -> SwitchDeviceClass | None:
+        """The device class of the input."""
+        return ha_enum(SwitchDeviceClass, (self.spec or {}).get("device_class"))
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Send on to the app."""
+        await self._send(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Send off to the app."""
+        await self._send(False)

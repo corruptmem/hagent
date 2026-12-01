@@ -824,6 +824,10 @@ class Guardrails(_Model):
       (design-code-first 7.1). A new output needs a key that matches one of
       the patterns (``*`` and ``?`` as in shell patterns) and one of the
       platforms. Empty (the default) permits each key or platform.
+    - The declared inputs of a code agent (TASK-83) count against
+      ``max_outputs`` together with its outputs, and pass the same
+      allowlist. The input platforms are ``button``, ``select``,
+      ``number``, ``text`` and ``switch``.
 
     The app enforces the limits outside the agent (task-51.4,
     ``guardrails/``). Task-51.5 enforces ``sub_agent_depth``.
@@ -844,8 +848,19 @@ class Guardrails(_Model):
         AfterValidator(_no_duplicates),
     ] = ()
     output_platforms: Annotated[
-        tuple[Literal["sensor", "binary_sensor"], ...],
-        Field(max_length=2),
+        tuple[
+            Literal[
+                "sensor",
+                "binary_sensor",
+                "button",
+                "select",
+                "number",
+                "text",
+                "switch",
+            ],
+            ...,
+        ],
+        Field(max_length=7),
         AfterValidator(_no_duplicates),
     ] = ()
 

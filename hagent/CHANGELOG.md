@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Code agents: an agent can declare its own input entities in `[inputs]`
+  of `agent.toml` (TASK-83). The kinds are button, select, number, text
+  and switch. The integration creates them on the agent device. A press or
+  a change starts one invocation of the agent code with the kind `input`,
+  the input ID, the value and the HA user who acted. Each invocation also
+  gets the current input values (`inputs`). The inputs count toward
+  `guardrails.max_outputs` with the outputs and pass the outputs
+  allowlist. A removed declaration removes the entity. Inputs also work in
+  shadow mode. A user who is not an admin can use an input. The link
+  protocol is now at revision 4: update the integration with the app.
+
 ## 0.5.10
 
 - Code agents: the sandbox now has ripgrep (`rg`). The `smart_search` tool needs it and failed without it.

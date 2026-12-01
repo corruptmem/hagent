@@ -190,6 +190,31 @@ def test_the_layout_of_a_new_repository_is_valid_and_typed() -> None:
         ("[index]\nexclude = ['../x']", "index.exclude.0", ".. part"),
         ("[index]\nexclude = ['/etc']", "index.exclude.0", ".. part"),
         ("[wake]\ncron = 'x'", "wake.cron", ""),
+        # TASK-83: declared inputs.
+        ("[inputs.x]\nplatform = 'radio'\nname = 'n'", "inputs.x", "tag 'radio'"),
+        ("[inputs.Bad]\nplatform = 'button'\nname = 'n'", "inputs.Bad", "pattern"),
+        ("[inputs.x]\nkey = 'y'\nplatform = 'button'\nname = 'n'", "inputs.x.key",
+         "table name"),
+        ("[inputs.x]\nplatform = 'select'\nname = 'n'", "inputs.x.options",
+         "required"),
+        ("[inputs.x]\nplatform = 'select'\nname = 'n'\noptions = ['a', 'a']",
+         "inputs.x", "unique"),
+        ("[inputs.x]\nplatform = 'select'\nname = 'n'\noptions = ['a']\n"
+         "initial = 'b'", "inputs.x", "one of the options"),
+        ("[inputs.x]\nplatform = 'number'\nname = 'n'\nmin = 5\nmax = 1",
+         "inputs.x", "less than max"),
+        ("[inputs.x]\nplatform = 'number'\nname = 'n'\nmin = 0\nmax = 1e300",
+         "inputs.x", "finite number"),
+        ("[inputs.x]\nplatform = 'number'\nname = 'n'\nmin = 0\nmax = 1\n"
+         "step = 0", "inputs.x.step", "greater than 0"),
+        ("[inputs.x]\nplatform = 'text'\nname = 'n'\nmax = 256", "inputs.x.max",
+         "255"),
+        ("[inputs.x]\nplatform = 'text'\nname = 'n'\npattern = '.*'",
+         "inputs.x.pattern", "not permitted"),
+        ("[inputs.x]\nplatform = 'button'\nname = 'n'\ninitial = true",
+         "inputs.x.initial", "not permitted"),
+        ("[inputs.x]\nplatform = 'switch'\nname = 'n'\ninitial = 'on'",
+         "inputs.x.initial", "boolean"),
     ],
 )  # fmt: skip
 def test_a_bad_file_names_the_location_and_the_reason(
@@ -270,3 +295,86 @@ def test_an_event_subscription_of_state_changed_points_to_kind_state() -> None:
         "[[subscriptions]]\nid = 'a'\nkind = 'event'\nevent_type = 'state_changed'"
     )
     assert any('kind = "state"' in msg for _, msg in found), found
+
+
+def test_declared_inputs_map_to_their_specs() -> None:
+    """TASK-83: each kind of input in its checked form. The stored form
+    reads back the same, and an older stored form has no inputs."""
+    decl = parse(
+        b"""
+[inputs.too_cold]
+platform = "button"
+name = "Too cold"
+icon = "mdi:snowflake"
+
+[inputs.mode]
+platform = "select"
+name = "Mode"
+options = ["eco", "comfort"]
+initial = "eco"
+
+[inputs.target]
+platform = "number"
+name = "Target"
+min = 15
+max = 25
+step = 0.5
+unit = "C"
+mode = "slider"
+
+[inputs.note]
+platform = "text"
+name = "Note"
+max = 40
+
+[inputs.boost]
+platform = "switch"
+name = "Boost"
+device_class = "switch"
+initial = false
+"""
+    )
+    assert isinstance(decl, Declarations), decl
+    assert decl.inputs == {
+        "too_cold": {
+            "key": "too_cold",
+            "name": "Too cold",
+            "platform": "button",
+            "icon": "mdi:snowflake",
+        },
+        "mode": {
+            "key": "mode",
+            "name": "Mode",
+            "platform": "select",
+            "options": ["eco", "comfort"],
+            "initial": "eco",
+        },
+        "target": {
+            "key": "target",
+            "name": "Target",
+            "platform": "number",
+            "min": 15.0,
+            "max": 25.0,
+            "step": 0.5,
+            "unit": "C",
+            "mode": "slider",
+        },
+        "note": {
+            "key": "note",
+            "name": "Note",
+            "platform": "text",
+            "min": 0,
+            "max": 40,
+        },
+        "boost": {
+            "key": "boost",
+            "name": "Boost",
+            "platform": "switch",
+            "device_class": "switch",
+            "initial": False,
+        },
+    }
+    again = Declarations.from_data(decl.sha256, decl.to_data())
+    assert again == decl
+    old = {k: v for k, v in decl.to_data().items() if k != "inputs"}
+    assert Declarations.from_data("x", old).inputs == {}

@@ -57,8 +57,16 @@ SOURCES = frozenset(
         "parent",
         "peer",
         "fork",
+        "input",
     }
 )
+# A change of a declared input of a code agent in HA (TASK-83). Only the
+# link command ``input`` makes it.
+INPUT_SOURCE = "input"
+# The key of the input block in the caller data and the turn data of an
+# input invocation: the input ID, the platform, the value, the user ID, the
+# HA context ID and the time.
+INPUT_KEY = "input"
 PEER_SOURCE = "peer"
 # The chat of the management UI (task-23).
 CHAT_SOURCE = "chat"
@@ -200,8 +208,8 @@ class InvocationRequest:
 
         A peer message also gets ``peer``: the sender block of the caller
         data (``agent_id``, ``agent_name``, ``depth``, ``invocation_id``).
-        Every other source drops a ``peer`` key of ``data``. ``fork`` and
-        ``review`` work the same way (``app_review``).
+        Every other source drops a ``peer`` key of ``data``. ``fork``,
+        ``input`` and ``review`` work the same way (``app_review``).
         """
         data = dict(self.data)
         if self.text is not None:
@@ -221,6 +229,11 @@ class InvocationRequest:
         # ``data.review is not defined`` holds.
         if not self.app_review:
             data.pop(REVIEW_KEY, None)
+        # The app owns ``data.input`` too (TASK-83): only the link command
+        # ``input`` sets it, from the change that the app checked.
+        data.pop(INPUT_KEY, None)
+        if self.source == INPUT_SOURCE:
+            data[INPUT_KEY] = dict(self.caller.get(INPUT_KEY) or {})
         if self.attachments:
             data["attachments"] = [a.summary for a in self.attachments]
         return data

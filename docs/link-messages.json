@@ -1,9 +1,9 @@
 {
-  "_comment": "Example messages of the integration link, protocol 1, revision 2 (see docs/link.md). The app tests check that the app sends messages with these keys. The integration tests replay them from a fake app. IDs and values are placeholders.",
+  "_comment": "Example messages of the integration link, protocol 1, revision 4 (see docs/link.md). The app tests check that the app sends messages with these keys. The integration tests replay them from a fake app. IDs and values are placeholders.",
   "hello": {
     "type": "hello",
     "protocol": 1,
-    "revision": 3,
+    "revision": 4,
     "installation_id": "installation-1",
     "agents": [
       {
@@ -38,7 +38,8 @@
             "value_at": "2026-01-01T08:04:00+00:00",
             "context_id": "01JABCDEFGHJKMNPQRSTVWXYZ0"
           }
-        ]
+        ],
+        "inputs": []
       }
     ]
   },
@@ -89,6 +90,25 @@
           "value_at": "2026-01-01T08:05:00+00:00",
           "context_id": "01JABCDEFGHJKMNPQRSTVWXYZ1"
         }
+      ],
+      "inputs": [
+        {
+          "key": "too_cold",
+          "name": "Too cold",
+          "platform": "button",
+          "icon": "mdi:snowflake",
+          "device_class": null,
+          "options": null,
+          "min": null,
+          "max": null,
+          "step": null,
+          "unit": null,
+          "mode": null,
+          "value": null,
+          "value_at": "2026-01-01T08:03:00+00:00",
+          "user_id": "0123456789abcdef0123456789abcdef",
+          "context_id": "01JABCDEFGHJKMNPQRSTVWXYZ1"
+        }
       ]
     }
   },
@@ -107,6 +127,24 @@
     "wait": true,
     "timeout": 30,
     "on_timeout": "continue"
+  },
+  "input": {
+    "type": "input",
+    "id": 5,
+    "agent_id": "agent-1",
+    "key": "too_cold",
+    "value": null,
+    "user_id": "0123456789abcdef0123456789abcdef",
+    "context_id": "01JABCDEFGHJKMNPQRSTVWXYZ1"
+  },
+  "input_response": {
+    "type": "response",
+    "id": 5,
+    "success": true,
+    "data": {
+      "invocation_id": "inv-5",
+      "status": "queued"
+    }
   },
   "invoke_response": {
     "type": "response",

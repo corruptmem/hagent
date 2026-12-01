@@ -427,6 +427,10 @@ llm_hidden = ["ha.history_stats"]   # offered to Python only
 
 [index]
 exclude = ["workspace/raw/**"]
+
+[inputs.too_cold]               # a declared input (TASK-83)
+platform = "button"             # button | select | number | text | switch
+name = "Too cold"
 ```
 
 The schema reuses the current spec models where they exist:
@@ -446,6 +450,40 @@ The schema reuses the current spec models where they exist:
   `guardrails.output_platforms`).
 - `[tools]` can only narrow the tool set of the core. A tool in
   `llm_hidden` stays available to Python.
+- An input is a **declared input** (TASK-83): an HA entity that people
+  use to tell the agent something, for example a comfort report button.
+  The kinds are `button`, `select`, `number`, `text` and `switch`. A
+  strict model for each kind checks the fields: the options of a select,
+  the range and step of a number, the length range of a text (at most
+  255 characters, and no pattern), and an `initial` value. The inputs
+  count toward `guardrails.max_outputs` together with the outputs, and
+  pass the outputs allowlist. The input platforms are valid values of
+  `guardrails.output_platforms`. The link form of the inputs of one agent
+  has at most 1 MiB.
+
+**Declared inputs.** The last valid version of `agent.toml` holds the
+input specs. The app keeps no other spec store for them. The table
+`code_input_values` (migration 1495) holds the value of each input: the
+value, the time, the HA user and the HA context of the last change. The
+integration creates one entity for each input on the agent device. Its
+unique ID is `<agent ID>_input_<key>`, so the entity ID stays the same
+across restarts and reloads. A removed declaration removes the entity at
+the next reload point. A changed spec that refuses the stored value
+deletes the value, so the input shows `initial` again.
+
+A change in HA sends the link command `input` (`docs/link.md`). The app
+checks the key and the value against the last valid version, stores the
+value, and starts one invocation with the source and the kind `input`.
+`data.input` names the input, the value, the HA user and the context. The
+router never merges such invocations. Each invocation of the agent has
+`inputs`, the current value of each input except the buttons, so the code
+reads a select or a switch also in a schedule invocation.
+
+Any HA user who may use the entity may change an input, also a user who
+is not an admin. This is an exception to the admin rule of the other
+invocation paths (`docs/link.md`, "Who can call an agent"). The agent
+declares the input for people. The value is bounded and checked, and it
+reaches the code as data, not as a request to an LLM.
 
 **Sync.** At a reload point, the app validates `agent.toml` with a strict
 Pydantic model, and then against the core. It reads the copy in the new
@@ -782,7 +820,7 @@ def handle(invocation: Invocation) -> Result:
 The entry function can be `def` or `async def`. `Invocation` is a
 Pydantic discriminated union on `kind` (`EventInvocation`,
 `ScheduleInvocation`, `CallInvocation`, `PeerInvocation`,
-`TestInvocation`):
+`InputInvocation`, `TestInvocation`):
 
 | Kind | Source | Data |
 |---|---|---|
@@ -790,11 +828,13 @@ Pydantic discriminated union on `kind` (`EventInvocation`,
 | `schedule` | A schedule of `agent.toml`. | The schedule ID, the due time, the missed count and the schedule data. Merged fires as today. |
 | `call` | `hagent.invoke`, the AI Task entity, or Assist with code answers on (section 18). | The caller data, the inputs, and the expected result type or JSON schema. |
 | `peer` | A peer message (`docs/design.md` section 7.7). | The sender, the message and the depth. |
+| `input` | A change of a declared input in HA (section 6, TASK-83). | The input ID, the platform, the new value, the HA user who acted, the HA context ID and the time. |
 | `test` | The conversation (`code.test_invoke`) or the management UI. | One of the kinds above, marked as a test. |
 
 Each invocation also has `id`, `agent_id`, `now` (time zone aware, in the
-HA time zone), `mode` (`live`, `shadow` or `test`) and `commit` (the SHA
-of the run tree, with a dirty flag).
+HA time zone), `mode` (`live`, `shadow` or `test`), `commit` (the SHA
+of the run tree, with a dirty flag) and `inputs` (the current value of
+each declared input, by key).
 
 `Result` has these fields. Each is optional:
 
@@ -2005,6 +2045,9 @@ applies to the outputs of the result.
   shadow call does (`Tool.shadow_action`: `record`, `run` or `refuse`).
   The default is `record`, so a new write tool cannot reach HA in shadow
   mode by mistake.
+- **Declared inputs** stay in HA. A change of an input is the input of a
+  person, not a write of the agent. The link sends the inputs of a shadow
+  agent, and each change starts an invocation in shadow mode.
 - **A call response** of a `call` invocation goes back to the caller as in
   live mode. The caller named the shadow agent, and the response is not a
   write of the app.
