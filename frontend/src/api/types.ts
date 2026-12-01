@@ -357,15 +357,12 @@ export interface WorkerLimits {
 export interface TurnLimits {
   error_interval_minutes: number;
   error_turns_per_day: number;
-  turns_per_day: number;
   fix_attempts: number;
   fix_quiet_hours: number;
   attention_interval_minutes: number;
   attention_turns_per_day: number;
   commit_reminder_hours: number;
-  max_tokens: number;
-  max_minutes: number;
-  max_tool_calls: number;
+  goal: string;
 }
 
 /** The capabilities of the conversation turns of a code agent. */

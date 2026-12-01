@@ -65,7 +65,7 @@ CORE_REQUEST = """\
 reason = "Turns run out before the evening."
 
 [turns]
-turns_per_day = 100
+error_turns_per_day = 100
 """
 
 
@@ -216,19 +216,19 @@ async def _rows(rig: Rig) -> list[tuple[Any, ...]]:
 def test_parse_core_reads_the_reason_and_the_json_fields() -> None:
     parsed = parse_core(
         'reason = "why"\n[result]\nschema = \'{"type": "object"}\'\n'
-        "[turns]\nturns_per_day = {}\n"
+        "[turns]\nerror_turns_per_day = {}\n"
     )
     assert parsed.reason == "why"
     assert parsed.patch == {
         "result": {"schema": {"type": "object"}},
-        "turns": {"turns_per_day": {}},
+        "turns": {"error_turns_per_day": {}},
     }
 
 
 @pytest.mark.parametrize(
     ("text", "problem"),
     [
-        ("[turns]\nturns_per_day = 3\n", "reason"),
+        ("[turns]\nerror_turns_per_day = 3\n", "reason"),
         ('reason = "x"\n', "changes no field"),
         ('reason = "x"\nkind = "pipeline"\n', "cannot change kind"),
         ('reason = "x"\ninstructions = "y"\n', "cannot change instructions"),
@@ -345,7 +345,7 @@ async def test_an_approved_core_request_makes_a_version_and_an_operator_commit( 
     # Nothing changes before the approval.
     now = await rig.agent(agent.id)
     assert now.version == 1
-    assert now.definition.turns.turns_per_day == 288
+    assert now.definition.turns.error_turns_per_day == 12
     assert await rig.main_file(agent, "core.toml") == core_before
     await rig.service.idle()  # the notice runs in the background
     [(tag, _title, message)] = rig.notices
@@ -357,7 +357,7 @@ async def test_an_approved_core_request_makes_a_version_and_an_operator_commit( 
     assert data["status"] == "pending"
     assert data["preview"]["version"] == 1
     assert data["preview"]["changes"] == [
-        {"path": "turns.turns_per_day", "old": 288, "new": 100}
+        {"path": "turns.error_turns_per_day", "old": 12, "new": 100}
     ]
     status, data = await rig.call("GET", rig.url(agent))
     assert data["pending"] == 1
@@ -373,9 +373,9 @@ async def test_an_approved_core_request_makes_a_version_and_an_operator_commit( 
     assert data["decision_commit"]
     now = await rig.agent(agent.id)
     assert now.version == 2
-    assert now.definition.turns.turns_per_day == 100
+    assert now.definition.turns.error_turns_per_day == 100
     core = tomllib.loads((await rig.main_file(agent, "core.toml") or b"").decode())
-    assert core["turns"]["turns_per_day"] == 100
+    assert core["turns"]["error_turns_per_day"] == 100
     log = await _log(rig.git(agent))
     assert log[0] == ("operator", f"Decide the change request {request_id} (approved)")
     assert log[1] == ("operator", "Apply the agent definition version 2")
@@ -421,10 +421,10 @@ async def test_the_operator_edits_a_request_before_the_approval(rig: Rig) -> Non
     assert status == 200, data
     assert data["edited"] == edited
     assert data["preview"]["changes"][0]["new"] == 50
-    assert (await rig.agent(agent.id)).definition.turns.turns_per_day == 288
+    assert (await rig.agent(agent.id)).definition.turns.error_turns_per_day == 12
     status, data = await rig.call("POST", f"{url}/approve", {"base_version": 1})
     assert status == 200, data
-    assert (await rig.agent(agent.id)).definition.turns.turns_per_day == 50
+    assert (await rig.agent(agent.id)).definition.turns.error_turns_per_day == 50
     path = f"requests/decisions/{entry['id']}.toml"
     decision = tomllib.loads((await rig.main_file(agent, path) or b"").decode())
     assert decision["edited"] is True
@@ -604,7 +604,7 @@ async def test_hostile_links_never_bring_an_outside_file_into_a_request(
     tree = rig.tree(agent)
     outside = tmp_path / "outside.toml"
     outside.write_text(
-        f'reason = "{MARKER}"\n[turns]\nturns_per_day = 1\n'
+        f'reason = "{MARKER}"\n[turns]\nerror_turns_per_day = 1\n'
         f'[[package]]\nname = "x"\nreason = "{MARKER}"\n'
     )
     (tree / "requests").mkdir(exist_ok=True)

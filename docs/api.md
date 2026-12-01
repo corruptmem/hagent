@@ -158,8 +158,8 @@ every default value.
 | `approval.entities` | list of entity IDs | `[]` | See "Approval". |
 | `assist.enabled` | true or false | `false` | |
 | `budget.daily_usd` | number or `null` | `null` | 0 to 1000. The daily budget of the agent in USD. `null` uses the default agent budget of the settings (see "Settings"). |
-| `budget.max_tool_calls` | integer | 20 | 1 to 500. Limit for one agent turn of a pipeline agent. The conversation turns of a code agent use `turns.max_tool_calls`. |
-| `budget.max_tokens` | integer | 200,000 | 1000 to 10,000,000. Limit for one agent turn. A conversation turn of a code agent uses `turns.max_tokens` instead. |
+| `budget.max_tool_calls` | integer | 20 | 1 to 500. Limit for one agent turn of a pipeline agent. It does not apply to the conversation turns of a code agent. |
+| `budget.max_tokens` | integer | 200,000 | 1000 to 10,000,000. Limit for one agent turn of a pipeline agent. It does not apply to the conversation turns of a code agent. |
 | `concurrency.mode` | `queued`, `single`, `restart` or `parallel` | `queued` | `parallel` only for an agent with no outputs. |
 | `concurrency.queue_size` | integer | 10 | 1 to 100. |
 | `concurrency.coalesce` | true or false | `true` | Only for mode `queued`. Merge waiting invocations of `concurrency.coalesce_sources` into one invocation (see "Event and schedule data"). `false` turns the merge off. |
@@ -200,15 +200,12 @@ every default value.
 | `worker.model_calls` | integer | `10` | 0 to 200. Code agents only. The most `llm.ask` and `llm.decide` calls of one invocation. A call past it fails with `model_call_limit`. `guardrails.max_model_calls` also applies. |
 | `turns.error_interval_minutes` | integer | `15` | 0 to 1440. Code agents only. The minimum time between two error turns. An error turn is a conversation turn that handles `error` or `invalid_result` wake reasons (see "Wake reasons of a code agent"). |
 | `turns.error_turns_per_day` | integer | `12` | 0 to 288. Code agents only. The most error turns in the last 24 hours. |
-| `turns.turns_per_day` | integer | `288` | 1 to 1440. Code agents only. The most conversation turns of all reasons in the last 24 hours. A `chat` turn counts, but this limit does not hold it back. |
 | `turns.fix_attempts` | integer | `3` | 1 to 20. Code agents only. The most failed fix attempts for one fingerprint. After the last one, the app starts no more error turns for the fingerprint. |
 | `turns.fix_quiet_hours` | integer | `24` | 1 to 720. Code agents only. A fix attempt with no failure of its fingerprint for this time after the new worker took over ends as a success. The count of failed attempts goes back to 0. A fingerprint with no open attempt and no failure for this time also starts again at 0. |
 | `turns.attention_interval_minutes` | integer | `60` | 0 to 1440. Code agents only. The minimum time between two attention turns. |
 | `turns.attention_turns_per_day` | integer | `6` | 0 to 288. Code agents only. The most attention turns in the last 24 hours. |
 | `turns.commit_reminder_hours` | integer | `6` | 1 to 168. Code agents only. A working tree that stays dirty for this time adds the wake reason `commit_reminder`. |
-| `turns.max_tokens` | integer | `2000000` | 10,000 to 50,000,000. Code agents only. The most tokens of one conversation turn, over all of its model requests. Each request counts its full input, also cached input. `budget.max_tokens` does not apply to conversation turns. The context of a turn compacts from a tenth of this value on, at most 60,000 tokens. A turn past the limit ends with an error that starts with `limit:`. |
-| `turns.max_minutes` | integer | `30` | 1 to 240. Code agents only. The most wall time of one conversation turn, also approval waits and provider retries. A turn past the limit stops and ends with an error that starts with `limit:`. |
-| `turns.max_tool_calls` | integer | `400` | 1 to 5000. Code agents only. The most tool calls of one conversation turn. The tool calls of the capabilities count too: the plan tools, the memory tools, the tool search, the advisor, `run_code`, `delegate_task`, `run_workflow`, the background wait tools, and each tool call of a helper agent. `budget.max_tool_calls` does not apply to conversation turns. `turns.max_tokens` and `turns.max_minutes` are the main limits. This one stops a loop. A turn past the limit ends with an error that starts with `limit:`. |
+| `turns.goal` | string | `""` | At most 4,000 characters. Code agents only. A goal that each conversation turn works on (design-code-first section 11.2). The `goal` capability must be on. The turn handles its wake reasons first, then works on the goal while its plan is empty or has open steps. Its final text is a progress report. The plan is self-reported: the agent writes it with the plan tools. With `capabilities.planning` off, the goal has no check. After 3 rejected answers, the turn ends ok with its last answer, and a `resume` reason with `cause` `goal` starts the next turn when the turn moved the plan on: it closed a step (`completed` or `cancelled`) or added a step with new content. Otherwise the goal waits for the next wake reason. After 5 follow-up turns in a row, the goal also waits. A step that waits for time or outside data stays `pending`. This goal wins over the `[goal]` of `agent.toml`. Empty: the `[goal]` of `agent.toml` applies, if any. |
 | `capabilities.thinking` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.announce_working_directory` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.report_stale_files` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
@@ -814,6 +811,10 @@ invocation = "typed"            # "typed" or "dict" (the default)
 [wake]
 cron = "0 5 * * *"              # own conversation schedule; default 24 h
 
+[goal]
+text = "Fit the heat model of each room"
+done = false                    # true: the agent judges the goal met
+
 [[subscriptions]]
 id = "rooms"
 kind = "state"                  # state | event
@@ -866,7 +867,8 @@ initial = "eco"
   31622400). An output has the fields of the `self.create` output spec
   without `key`. An input has the fields of its platform (see the table
   below) and no `key`. `[tools].llm_hidden` and `[index].exclude` hold at
-  most 200 entries each. The file has at most 64 KiB, is UTF-8, nests arrays
+  most 200 entries each. `[goal].text` has 1 to 4,000 characters, and
+  `[goal].done` is true or false. The file has at most 64 KiB, is UTF-8, nests arrays
   and tables at most 32 levels deep, and holds no NaN, no infinite number
   and no TOML date or time.
 - **Core.** The declarations stay inside the core of the agent. A
@@ -897,7 +899,9 @@ initial = "eco"
   input, the app deletes the stored value of each removed input and each
   value that the new declaration refuses, and sends the agent snapshot to
   the integration. The integration then adds or removes the entities. `[wake]`, `llm_hidden` and `exclude` are stored
-  only; the conversation and the index use them in later versions.
+  only; the conversation and the index use them in later versions. The
+  conversation turns use `[goal]` (design-code-first section 11.2): an
+  operator goal (`turns.goal`) wins over it.
 - **Invalid file.** A file that fails a check, a missing file and a file
   that the copy refused change nothing. The worker starts with the entry
   function of the last valid version (else `agent:handle` and the dict
@@ -1139,7 +1143,7 @@ An unknown agent gives 404 `agent_not_found`. A bad parameter gives 400
 TASK-66.8.1, design-code-first 11.1, 12 and 13. A **wake reason** is a
 cause for a conversation turn of a code agent. The kinds are `schedule`,
 `error`, `invalid_result`, `attention`, `commit_reminder`,
-`request_decision` and `chat`. No invocation starts a turn. The app merges
+`request_decision`, `chat` and `resume`. No invocation starts a turn. The app merges
 the wake reasons of one agent into one **pending wake**:
 
 - A failure merges by its **fingerprint** (the failure class): a count,
@@ -1154,12 +1158,45 @@ failures only when the error limits pass, and the attention requests only
 when the attention limits pass. A chat message passes each rate limit: a
 person waits. The app binds the conversation runner (TASK-66.8.2) at start.
 Without a runner, the wakes stay pending, and no turn counts against the
-limits. While the daily budget of the agent is spent, no turn starts: the
+limits. A wake reason that arrives while a turn runs joins that turn
+before its next model request (TASK-80.3), under the same rate limits. The
+turn record (`reasons`, `wake`) and the source of its invocation row then
+hold it, and a chat message that joins gets the final text of the turn as
+its reply. The chat waits for the end of the turn. With a goal
+(design-code-first 11.2), a turn can run long, so the reply can come late.
+A cancel of the wait drops the message from later turns. A turn that the
+message already joined still acts on it. While the daily budget of the agent is spent, no turn starts: the
 pending wake stays, and the next check (every 30 seconds) tries again. A
 turn that the budget stops during the run fails with an `error` that
 starts with `budget: `. It puts its chat messages back without a count
 toward the limit of failed turns, and the next turn of the agent waits 10
 minutes.
+
+A turn that something outside the agent stopped gets the wake reason
+`resume` (TASK-80.4): an app stop or crash (`cause` `interrupted`) or the
+daily budget of the agent or of the installation (`cause` `budget`). The
+next turn continues the work of the stopped turn from its last safe step:
+the newest complete snapshot of its run in the history. Its prompt lists
+each tool call of the stopped turn that started and did not end
+(`unresolved`: the tool, the call with its arguments, an idempotency key
+and the start time). It also lists each write call of the stopped turn
+that ended after that snapshot (`ran`: the same fields and the `status`
+`completed` or `failed`): the history does not hold its result. The
+`earlier` field holds the IDs of the stopped turns before it in a row,
+and both lists cover these turns too. The agent must check the state
+before it repeats such a call. A budget stop resumes when the budget is free again. After 3
+app stops in a row of the same work, the app adds no more `resume`
+reason. A turn that fails for another reason does not resume.
+
+A turn that ends ok with its goal open gets the `resume` reason with
+`cause` `goal`: the next turn continues the goal (see `turns.goal`).
+
+When the operator turns an agent off or deletes it, or turns the setting
+`code_agents` off, the app stops the running turn of the agent. The turn
+ends `interrupted` with the `error` `stopped: disabled`, `stopped:
+deleted` or `stopped: code_agents_off`. It puts its chat messages and
+request decisions back, and it gets no `resume` reason. Each write call
+of a turned-off agent is a shadow call.
 
 A **chat message** of a code agent (TASK-68) is a `chat` wake reason with
 the invocation ID and the text. The prompt shows the text as the message
@@ -1179,9 +1216,13 @@ daily budget of the agent, with the purpose `code_turn`. Each tool call
 goes through the tool executor (the scope check, the approval check and
 the shadow mode). A call that changes HA, a call of an audited tool and a
 denied call have an audit row with the invocation ID
-`code-<agent ID>-<turn ID>`. A read has no audit row. The limits of a turn
-are `turns.max_tokens`, `turns.max_minutes`, `turns.max_tool_calls` and
-the daily budget. A turn that ends ok, or that made a tool call, ends with
+`code-<agent ID>-<turn ID>`. A read has no audit row. A turn has no stop
+limit of its own: no wall time, token or tool call limit (TASK-80.2). The
+daily budget of the agent and the budget of the installation stop it, and
+`DetectLoops` stops a loop of the same tool call. An old definition with
+`turns.max_tokens`, `turns.max_minutes`, `turns.max_tool_calls` or
+`turns.turns_per_day` still loads: the app ignores these fields, and the
+next save drops them. A turn that ends ok, or that made a tool call, ends with
 a reload point (`turn_end`). A turn with no `error` or `invalid_result`
 wake reason makes the reload point only when the code identity changed
 during the turn, or when a blocked fingerprint failed on other code than
@@ -1217,7 +1258,7 @@ drops them and logs a warning. Failed turns of other reasons do not count.
 
 | Field | Meaning |
 |---|---|
-| `pending` | The pending wake. `schedule`, `failures` (one object for each fingerprint: `fingerprint`, `kind`, `count`, `first_at`, `last_at`, `source`, `commit`, `dirty`, `case`, `validation_errors`, `result`, `invocation_ids`), `attention` (one object for each text: `text`, `count`, `first_at`, `last_at`, `invocation_ids`), `commit_reminder` (`dirty_since`, `count`, `files`), `request_decisions`, `chat` and `dropped` (the failures and texts past the limit of 50 entries). A field with no content is left out. |
+| `pending` | The pending wake. `schedule`, `failures` (one object for each fingerprint: `fingerprint`, `kind`, `count`, `first_at`, `last_at`, `source`, `commit`, `dirty`, `case`, `validation_errors`, `result`, `invocation_ids`), `attention` (one object for each text: `text`, `count`, `first_at`, `last_at`, `invocation_ids`), `commit_reminder` (`dirty_since`, `count`, `files`), `request_decisions`, `chat`, `resume` (`turn_id`, `cause`: `interrupted`, `budget` or `goal`, `at`, `attempt`) and `dropped` (the failures and texts past the limit of 50 entries). A field with no content is left out. |
 | `reasons` | The wake reason kinds of `pending`. |
 | `dirty_since` | The first time when the 15-minute check saw a dirty tree, or `null`. |
 | `fingerprints` | The fix attempts of each blocked fingerprint, then of the 100 other fingerprints with the newest `last_at`: `fingerprint`, `failed_attempts`, `attempt_at`, `attempt_turn`, `adopted_at` (the time when the new worker of the attempt took over), `blocked_at`, `blocked_count`, `last_at`, `attempt_code` (the code identity at the reload point of the open attempt) and `failed_code` (the code identity of the last failed attempt). A code identity is one git object ID for each of `src`, `agent.toml` and `env`, with the changes that no commit holds. A fingerprint has a row only from its first fix attempt on. Each part of a fingerprint (a class, file or function name, a result path) has at most 120 characters: a longer part ends with `~` and a hash. |
@@ -1499,7 +1540,7 @@ A **source** is one wake reason of the turn. `kind` is one of:
 | `chat` | `text` (at most 16,000 characters), `at`, `invocation_id`: a message of the operator. |
 | `error`, `invalid_result` | `fingerprint`, `count`, `first_at`, `last_at`, `source`, `case` (at most 4000 characters), `validation_errors`, `invocation_ids`. |
 | `attention` | `text` (at most 4000 characters), `count`, `last_at`, `invocation_ids`. |
-| `schedule`, `commit_reminder`, `request_decision` | `data`: the reason as in "Show the wake state". |
+| `schedule`, `commit_reminder`, `request_decision`, `resume` | `data`: the reason as in "Show the wake state". |
 | `agent_toml` | `events`: the agent.toml update entries of the prompt, each `{"id", "kind", "at", "lines", "error"}`. |
 | `dropped` | `count`: the failures and texts that did not fit. |
 

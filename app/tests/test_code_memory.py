@@ -200,13 +200,12 @@ async def test_a_long_turn_fits_in_the_default_tool_call_limit(
     files_rig: Rig,
 ) -> None:
     """S1 of the review: the production shape (the file tools, each
-    capability on, the default limit). A turn makes 320 calls of the plan,
+    capability on, no tool call limit). A turn makes 320 calls of the plan,
     the memory, the search and the file tools and code mode, the advisor 3
     times and the helper 5 times with 3 tool calls each (335 calls in all,
     16 times the old limit of 20), and ends ok."""
     rig = files_rig
     agent = await rig.agent(capabilities={})
-    assert agent.definition.turns.max_tool_calls == 400
     rig.script.reply, made = _long_turn()
     outcome = await rig.runner(agent, _chat("work"), 1)
     assert outcome.ok, outcome.error

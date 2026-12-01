@@ -11,7 +11,8 @@ import { renderApp } from "../test/render";
 const BASE = `/api/agents/${AGENT_ID}/requests`;
 const CORE_ID = "a".repeat(32);
 const OPERATOR_ID = "b".repeat(32);
-const CORE_TEXT = 'reason = "Turns run out."\n\n[turns]\nturns_per_day = 100\n';
+const CORE_TEXT =
+  'reason = "Turns run out."\n\n[turns]\nerror_turns_per_day = 100\n';
 
 function codeAgent() {
   const agent = makeAgent();
@@ -49,7 +50,7 @@ const CORE: ChangeRequestWithPreview = {
   ...request(CORE_ID),
   preview: {
     version: 3,
-    changes: [{ path: "turns.turns_per_day", old: 288, new: 100 }],
+    changes: [{ path: "turns.error_turns_per_day", old: 12, new: 100 }],
   },
 };
 const OPERATOR: ChangeRequestWithPreview = {
@@ -218,8 +219,10 @@ describe("requests tab", () => {
     );
     expect(router.state.location.search).toEqual({ request: CORE_ID });
     const change = await screen.findByRole("table", { name: "Change" });
-    expect(within(change).getByText("turns.turns_per_day")).toBeInTheDocument();
-    expect(within(change).getByText("288")).toBeInTheDocument();
+    expect(
+      within(change).getByText("turns.error_turns_per_day"),
+    ).toBeInTheDocument();
+    expect(within(change).getByText("12")).toBeInTheDocument();
     expect(within(change).getByText("100")).toBeInTheDocument();
   });
 

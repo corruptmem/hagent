@@ -524,6 +524,8 @@ def wake_sources(wake: Mapping[str, Any]) -> list[dict[str, Any]]:
         }
         for message in wake.get("chat") or []
     )
+    if wake.get("resume") is not None:
+        sources.append({"kind": "resume", "data": wake["resume"]})
     if wake.get("dropped"):
         sources.append({"kind": "dropped", "count": wake["dropped"]})
     return sources

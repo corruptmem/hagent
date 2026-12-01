@@ -2,6 +2,54 @@
 
 ## 0.5.11
 
+- Code agents: a code agent can have a goal (TASK-80.1). The operator sets
+  `turns.goal`, or the agent declares `[goal]` in `agent.toml`. The
+  operator goal wins. The `goal` capability must be on. With a goal, a
+  turn handles its wake reasons first, then keeps working on the goal. The
+  final text is a progress report. The check of the goal is the plan of
+  the agent: a final answer goes back to the model while the plan is
+  empty or has open steps. The plan is self-reported: the agent writes it
+  with the plan tools. With the `planning` capability off, the goal has no
+  check. After 3 rejections, the turn ends ok with its last answer as the
+  progress report. The goal then stays active. When the turn moved the
+  plan on, the next turn continues the goal at once. A turn moves the plan
+  on when it closes a step (`completed` or `cancelled`) or adds a step
+  with new content. Otherwise the goal waits for the next wake reason: a
+  schedule, an event or a message. After 5 follow-up turns in a row, the
+  goal also waits. A step that waits for time or for outside data
+  stays `pending`, because the plan tools accept `blocked` only for a step
+  that depends on another step. The plan of the turn now persists in
+  `.hagent/plan.json`, so the next turn sees it. With a goal, the
+  trajectory judge reviews the work against the goal and the plan.
+- Code agents: a conversation turn has no stop limit of its own any more
+  (TASK-80.2). `turns.max_minutes`, `turns.max_tokens`,
+  `turns.max_tool_calls` and `turns.turns_per_day` are gone. The daily
+  budget of the agent, the budget of the installation, the loop check and
+  the error and attention limits stay. A turn that repeats the same tool
+  call 12 times in its last 30 calls now ends with `LoopDetectedError`. A
+  loop in one response gets a warning only. An old definition with a
+  removed field still loads, and the next save drops the field.
+- Code agents: when the operator turns an agent off or deletes it, or turns
+  the setting `code_agents` off, the running turn of the agent now stops.
+  It puts its chat messages and request decisions back, and it does not
+  resume. A write call of a turned-off agent is a shadow call.
+- Code agents: a wake reason that arrives during a long turn (a chat
+  message, an error, a schedule, an attention request, a request decision)
+  now joins the running turn before its next model request (TASK-80.3). It
+  no longer waits for the end of the turn. The error and attention limits
+  still apply. A chat message that joins a turn gets the final text of the
+  turn as its reply.
+- Code agents: a turn that an app stop, a crash or a budget (of the agent
+  or of the installation) stopped now continues in the next turn
+  (TASK-80.4). The new wake reason `resume` starts that turn, and the turn
+  continues from the last safe step of the history. The reason lists each
+  tool call that started and did not end, with its arguments. It also
+  lists each write call that ended after the last safe step, with its
+  status, because the history does not hold its result. The agent then
+  checks the state before it repeats a write. The lists cover each stopped
+  turn in a row. A budget stop resumes
+  when the budget is free again. A turn that fails for another reason does
+  not resume.
 - Providers: chat requests that reason ask OpenAI for a reasoning summary (TASK-81): a model with a reasoning effort, or a code agent turn with the Thinking capability. The chat of a code agent shows the summary as a Thinking step, not "Thinking (hidden by the provider)". When OpenAI refuses summaries (an organization that is not verified), the request runs again without the summary, and later requests to that model do not ask for it until the app restarts. The cost record does not change.
 - Code agents: an agent can declare its own input entities in `[inputs]`
   of `agent.toml` (TASK-83). The kinds are button, select, number, text

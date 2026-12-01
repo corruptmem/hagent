@@ -143,6 +143,25 @@ def start_turn(
     return cur.lastrowid
 
 
+def extend_turn(conn: sqlite3.Connection, turn_id: int, wake: Wake) -> None:
+    """Store the wake of a running turn after more reasons joined it
+    (TASK-80.3): the reasons, the wake, the source of the invocation row and
+    the links of the chat messages."""
+    row = conn.execute(
+        "SELECT agent_id FROM code_turns WHERE id = ?", (turn_id,)
+    ).fetchone()
+    if row is None:
+        return
+    reasons = wake.kinds()
+    conn.execute(
+        "UPDATE code_turns SET reasons = ?, wake = ? WHERE id = ?",
+        (_dumps(reasons), _dumps(wake.to_data()), turn_id),
+    )
+    turn_rows.extend(
+        conn, str(row[0]), turn_id=turn_id, reasons=reasons, chat=wake.chat
+    )
+
+
 def end_turn(  # noqa: PLR0913 - one argument for each column
     conn: sqlite3.Connection,
     turn_id: int,
@@ -192,9 +211,12 @@ def answered_chat(
     return None if row is None else (int(row[0]), row[1])
 
 
-def interrupt_running(conn: sqlite3.Connection, now: str) -> list[tuple[str, Wake]]:
+def interrupt_running(
+    conn: sqlite3.Connection, now: str
+) -> list[tuple[str, int, Wake]]:
     """Mark each running turn as interrupted (the app stopped during it).
-    Return the agent and the wake of each such turn, oldest first."""
+    Return the agent, the turn ID and the wake of each such turn, oldest
+    first."""
     rows = conn.execute(
         "SELECT agent_id, wake, id FROM code_turns WHERE status = 'running' "
         "ORDER BY started_at, id"
@@ -214,7 +236,7 @@ def interrupt_running(conn: sqlite3.Connection, now: str) -> list[tuple[str, Wak
             error=None,
             reply=None,
         )
-    return [(r[0], Wake.from_data(json.loads(r[1]))) for r in rows]
+    return [(r[0], int(r[2]), Wake.from_data(json.loads(r[1]))) for r in rows]
 
 
 def failed_streak(conn: sqlite3.Connection, agent_id: str, limit: int) -> int:
