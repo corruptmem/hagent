@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.11
 
 - Providers: chat requests that reason ask OpenAI for a reasoning summary (TASK-81): a model with a reasoning effort, or a code agent turn with the Thinking capability. The chat of a code agent shows the summary as a Thinking step, not "Thinking (hidden by the provider)". When OpenAI refuses summaries (an organization that is not verified), the request runs again without the summary, and later requests to that model do not ask for it until the app restarts. The cost record does not change.
 - Code agents: an agent can declare its own input entities in `[inputs]`
@@ -50,6 +50,8 @@
   `increment`, `decrement`, `select_next`, `select_previous`) when it
   records the call. The overlay value stays after a later real HA change,
   for up to 24 hours; the key `live` of the marker shows the real value.
+
+- Integration 0.5.0: link revision 4 (input entities of code agents). Copy it to `custom_components` and restart Home Assistant to get the input entities. The app and the integration work in either order.
 
 ## 0.5.10
 
