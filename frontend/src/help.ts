@@ -164,6 +164,10 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Prompt cache lifetime",
     help: "How long the provider keeps the prompt cache of the chat model. A longer lifetime keeps the cache warm between runs, but a cache write can cost more. The list shows only the lifetimes that the chat model supports, with the price effect of each. When it is not set, the agent uses the default cache lifetime of the settings, if the chat model supports it. Else the provider default applies. The summary model uses the same lifetime where it supports it.",
   },
+  "models.refusal_fallback": {
+    label: "Refusal fallback model",
+    help: "Only for a code agent. The model that gets a conversation request when the chat model refuses it and the app cannot remove the cause. Settings default: the refusal fallback model of the settings applies. Off: the turn fails with the refusal error. Own model: this agent uses the model that you select. The budgets apply to this model.",
+  },
   "inputs.entities": {
     label: "Input entities",
     help: "Entities whose current states go into every invocation of the agent. Rule templates can read them too, also when the agent has no HA access. Type a name or an entity ID, then select it. A change starts a new history epoch.",
@@ -809,6 +813,11 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   repo_git_warning_mb: {
     label: "Git size warning (MiB)",
     help: "The Code tab of a code agent shows a warning when the git directory of its repository holds more than this many MiB, 1 to 1000000. The git directory holds the full history, and each HA backup holds it. The app repacks it once a day, but it never deletes history. The default is 512.",
+  },
+  refusal_fallback_model: {
+    label: "Refusal fallback model",
+    help: 'The model that gets a conversation request of a code agent when the provider refuses it, for example with "This request was blocked by our safety systems". First the app finds the message that causes the refusal with at most about log2(n) + 2 short probe requests (n: the count of messages), replaces its content with a note and sends the request again. When the provider refuses again, or no single message causes it, the request goes to this model. The conversation stays on this model while its prompt cache is warm (5 minutes for an Anthropic model through OpenRouter, or 1 hour with the default cache lifetime 1h; 5 minutes for a model with no known cache lifetime). After that, the chat model gets the requests again. When it refuses again, the recovery runs again. When this model fails in a later turn, the request goes back to the chat model. Each turn on this model shows a note. Off: the turn fails with the refusal error. The budgets apply to each probe and to this model. An agent can name its own model, or off, in models.refusal_fallback of its definition. The default is OpenRouter anthropic/claude-opus-5.5.',
+    example: "OpenRouter · anthropic/claude-opus-5.5",
   },
   genai_prices_auto_update: {
     label: "Update the genai-prices data from GitHub once an hour",

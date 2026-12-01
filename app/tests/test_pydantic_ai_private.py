@@ -5,9 +5,10 @@ names the app file that depends on it. When a test here fails, read the
 new Pydantic AI source and change that file. Then change the entry.
 
 The app imports one private module: ``pydantic_ai.models._prompt_cache``
-(``providers/breakpoints.py``). The last test reads the import statements of
-the app source. It fails when an import names another private ``pydantic_ai``
-module in the module path, or a private name after ``import``. It does not check
+(``providers/breakpoints.py``). The last test reads the import statements
+of the app source with ``ast``. It fails when an import names another
+private ``pydantic_ai`` module in the module path, or a private name after
+``import``. It does not check
 ``pydantic_ai_harness`` or a private name that the app reads with
 ``getattr``. ``stream_request_id`` (``providers/chat.py``) reads the private
 field ``_response.source`` of a streamed response with ``getattr``.
@@ -17,8 +18,8 @@ field ``_response.source`` of a streamed response with ``getattr``.
 
 from __future__ import annotations
 
+import ast
 import inspect
-import re
 from pathlib import Path
 
 import pytest
@@ -106,29 +107,69 @@ def test_private_method_signatures() -> None:
         )
 
 
+def _private(module: str) -> bool:
+    """True for a ``pydantic_ai`` module path with a private part."""
+    if module != "pydantic_ai" and not module.startswith("pydantic_ai."):
+        return False
+    return any(part.startswith("_") for part in module.split("."))
+
+
+def private_imports(source: str) -> list[str]:
+    """The private ``pydantic_ai`` modules and names that ``source`` imports.
+
+    It reads the import statements with ``ast`` (TASK-90: a regex here
+    backtracked without end on a long import list). A private module in the
+    path gives that module: ``from pydantic_ai.models._x import y`` or
+    ``import pydantic_ai._x``. A private name after ``import`` gives
+    ``<module>.<name>``: ``from pydantic_ai.models import _x``.
+    """
+    found: list[str] = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            found += [a.name for a in node.names if _private(a.name)]
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            module = node.module
+            if module != "pydantic_ai" and not module.startswith("pydantic_ai."):
+                continue
+            if _private(module):
+                found.append(module)
+            found += [f"{module}.{a.name}" for a in node.names if a.name[0] == "_"]
+    return found
+
+
+def test_the_import_reader_finds_private_imports() -> None:
+    source = (
+        "from pydantic_ai.models._prompt_cache import X\n"
+        "import pydantic_ai._utils\n"
+        "from pydantic_ai import (\n    Agent,\n    _private as p,\n)\n"
+        "from pydantic_ai_harness._x import y\n"
+        "from pydantic_ai.messages import TextPart\n"
+        "def f():\n    from pydantic_ai.models import _hidden\n"
+    )
+    assert private_imports(source) == [
+        "pydantic_ai.models._prompt_cache",
+        "pydantic_ai._utils",
+        "pydantic_ai._private",
+        "pydantic_ai.models._hidden",
+    ]
+
+
+def test_the_import_reader_takes_a_long_import_list() -> None:
+    """A long multi-line import list with no private name (TASK-90 review
+    B1: the old regex did not finish on 16 names)."""
+    names = ",\n".join(f"    Name{i} as alias{i}" for i in range(500))
+    source = f"from pydantic_ai.messages import (\n{names},\n)\n"
+    assert private_imports(source) == []
+    assert private_imports(source + "from pydantic_ai import _late\n") == [
+        "pydantic_ai._late"
+    ]
+
+
 def test_no_other_private_import() -> None:
     """A new private import must get an entry in this file."""
-    # A private module in the module path: ``from pydantic_ai.models._x import y``
-    # or ``import pydantic_ai._x``.
-    in_path = re.compile(
-        r"^\s*(?:from|import)\s+(pydantic_ai(?:\.[A-Za-z]\w*)*\._\w+(?:\.\w+)*)",
-        re.MULTILINE,
-    )
-    # A private module after ``import``: ``from pydantic_ai.models import _x``
-    # or ``from pydantic_ai import (\n    _x,``.
-    after_import = re.compile(
-        r"^\s*from\s+(pydantic_ai(?:\.[A-Za-z]\w*)*)\s+import\s+"
-        r"\(?\s*((?:[\w ]+,\s*)*_\w+)",
-        re.MULTILINE,
-    )
     found: dict[str, list[str]] = {}
     for path in SRC.rglob("*.py"):
-        text = path.read_text(encoding="utf-8")
-        modules = list(in_path.findall(text))
-        for package, names in after_import.findall(text):
-            private = [n.split()[0] for n in names.split(",") if n.strip()]
-            modules += [f"{package}.{n}" for n in private if n.startswith("_")]
-        for module in modules:
+        for module in private_imports(path.read_text(encoding="utf-8")):
             found.setdefault(module, []).append(str(path.relative_to(SRC)))
     unlisted = {m: files for m, files in found.items() if m not in PRIVATE_IMPORTS}
     assert not unlisted, f"private Pydantic AI imports with no entry: {unlisted}"

@@ -673,6 +673,10 @@ const SETTING_DEFAULTS: SettingValues = {
   code_agents: false,
   max_workers: 4,
   repo_git_warning_mb: 200,
+  refusal_fallback_model: {
+    provider: "openrouter",
+    model: "anthropic/claude-opus-5.5",
+  },
 };
 
 export const SETTINGS: SettingsResponse = {

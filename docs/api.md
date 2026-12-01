@@ -117,6 +117,7 @@ every default value.
 | `models.chat` | model | (needed) | The **fallback model**: the model of each agent turn. |
 | `models.summary` | model or `null` | `null` | `null` means: use `models.chat`, with its `reasoning_effort`. |
 | `models.cache_lifetime` | cache lifetime or `null` | `null` | The prompt cache lifetime of the chat model. `null` uses `default_cache_lifetime` of the settings where the model supports it, else the provider default. A save refuses a lifetime that the lifetime table does not list for `models.chat` (see "Cache lifetimes"). |
+| `models.refusal_fallback` | model, `"off"` or `null` | `null` | Only for the kind `code`. The **refusal fallback model**: the model that gets a request of a conversation turn that `models.chat` refuses, after the automatic recovery (see "Refusal recovery"). `null` uses the setting `refusal_fallback_model`. `"off"` turns it off for this agent. It is not the fallback model of the pipeline (`models.chat`). |
 | `guardrails.models` | list of allowed models | `[]` | The **model allowlist**: the models that handlers of the pipeline may use. At most 50. An **allowed model** is `{"provider", "model", "max_input_usd_per_mtok", "max_output_usd_per_mtok"}`. The price limits are USD for one million tokens, 0 to 10,000, or `null` for no limit. Each provider and model at most once. The fallback model and the summary model are always allowed, also as a handler model (for example as the decision model). |
 | `guardrails.max_chain_depth` | integer | 10 | 1 to 50. The most handlers that run in one invocation. A handler whose match is false does not count. The next handler gets the step outcome `skipped`, and the fallback gets the invocation. |
 | `guardrails.max_model_calls` | integer or null | null | 0 to 200, or null. The most model calls of handlers in one invocation. null sets no limit for one invocation: the daily budget and the price limits still apply. Each retry is a call. The fallback turn does not count. Migration 1350 changes a stored value of exactly 10 (the old default) to null. |
@@ -1594,8 +1595,61 @@ A **part** has `kind` and `index`, and the fields of its kind:
 | `tool_call` | `tool_call_id`, `tool`, `category` (`tool`, `sub_agent`, `workflow` or `code`), `arguments` (JSON text), `status`, `result` (null before the result). |
 | `background_result` | `tool_call_id`, `tool`, `failed`, `text`: the result of a call that ran in the background. |
 | `compaction` | `source` (`summary` or `provider`), `text`: the summary. |
-| `note` | `name`, `text`: a message of a capability, for example a reminder. |
+| `note` | `name`, `text`: a message of a capability, for example a reminder. The name `refusal_recovery` marks a step of the refusal recovery (see "Refusal recovery"). These notes come after the other parts of the turn. |
 | `other` | `name`: a part of another type. |
+
+#### Refusal recovery
+
+A provider can refuse each request of a stored conversation (a **content
+refusal**, see above). When a request of a turn fails with a content
+refusal, the app recovers the turn (TASK-90):
+
+1. The app sends **probe requests** to the same model: prefixes of the
+   message history with an output limit of 16 tokens. A prefix ends only
+   after a request message whose tool calls all have their returns. A
+   bisection finds the shortest refused prefix. The bound is about
+   log2(n) + 2 probes for n messages. Each probe is a metered provider
+   call with the purpose `refusal_probe`, so the budgets apply. A spent
+   budget ends the turn. A probe gets the retries of the app and sends no
+   thinking. A retried probe counts as one probe, and the meter records
+   each attempt. When a probe still fails with a temporary error (a rate
+   limit, a server error), the turn ends with the refusal error and no
+   fallback. The next turn searches again.
+2. The app replaces the content of the trigger message with a short note
+   in the stored history. A tool call keeps its ID with empty arguments,
+   and a tool return keeps its ID. So the later turns do not send the
+   message. The app sends the request once more on the same model.
+3. When the provider refuses again, or the probes find no single trigger,
+   the request goes to the refusal fallback model (`models.refusal_fallback`
+   of the definition, else the setting `refusal_fallback_model`). The
+   request then holds no encrypted reasoning or compaction item of the
+   other provider.
+4. The conversation stays on the refusal fallback model only while its
+   prompt cache is warm: the time since the last request to it is less
+   than the cache lifetime that the app uses for it (5 minutes for an
+   Anthropic model through OpenRouter, or 1 hour when the setting
+   `default_cache_lifetime` is `1h`). A model with no known lifetime gets
+   5 minutes, the shortest common provider cache lifetime. After that, the next request goes to `models.chat`. When it
+   refuses again, the recovery runs again. A new conversation also starts
+   on `models.chat`. In a turn that starts on the refusal fallback model,
+   a refusal or another provider error of that model (not a spent budget)
+   sends the request back to `models.chat`.
+   Without a refusal fallback model, or when it refuses too, the turn fails
+   with the `refusal: ` error, and the hint of a new conversation applies.
+
+The app records each step as the repository event `refusal_recovery`
+(`detail`: `turn_id`, `action`, `probes`, `model`, and for `removed` the
+`messages`, each with `index`,
+`kind` and the part kinds, never their text). The actions: `removed` and
+`no_trigger` (the result of a search), `stopped` (a probe failed with a
+temporary error), `fallback` (to the refusal fallback model), `sticky` (a
+turn starts on the refusal fallback model; once in each such turn) and
+`returned` (back to `models.chat`, with `reason`). `model` names the model
+that the request went to, or the model of the probes. The turn shows each step as
+a `note` part with the name `refusal_recovery`. A code turn streams its
+requests: only a refusal that arrives as an error starts the recovery. A
+streamed response that ends with the finish reason `content_filter` ends
+the turn with the refusal error.
 
 `status` of a tool call is `ok`, `failed`, `denied`, `interrupted`,
 `retried`, `background` (the call runs in the background; a
@@ -4259,7 +4313,8 @@ The app never writes a key to the log.
     "rule_backtest_seconds": null,
     "code_agents": null,
     "max_workers": null,
-    "repo_git_warning_mb": null
+    "repo_git_warning_mb": null,
+    "refusal_fallback_model": null
   },
   "defaults": {
     "installation_daily_budget_usd": 5.0,
@@ -4283,6 +4338,8 @@ The app never writes a key to the log.
     "code_agents": false,
     "max_workers": 4,
     "repo_git_warning_mb": 512,
+    "refusal_fallback_model": {"provider": "openrouter",
+                               "model": "anthropic/claude-opus-5.5"},
     "sandbox_limits": {"cpu_seconds": 30, "wall_seconds": 60,
                        "memory_mb": 1024, "processes": 8,
                        "run_memory_mb": 4096,
@@ -4327,6 +4384,7 @@ The settings:
 | `code_agents` | `true` lets the app make agents with the kind `code` (see "Code agents"). The default is `false`. |
 | `max_workers` | The most warm workers of code agents at the same time, 1 to 32. At the limit, the least recently used idle worker stops first (see "Code agent invocations"). The default is 4. |
 | `repo_git_warning_mb` | The git size warning of an agent repository in MiB, 1 to 1,000,000. Above it, `GET api/agents/{id}/code/storage` gives `warning: true`, and the maintenance pass at 03:00 local time logs a warning once a day (see "Repository of a code agent"). The default is 512. |
+| `refusal_fallback_model` | The refusal fallback model of code agents: `{"provider", "model"}` (`openai` or `openrouter`), or `"off"`. A conversation request that the chat model refuses goes to it after the automatic recovery (see "Refusal recovery"). `models.refusal_fallback` of a definition replaces it for one agent. The default is `{"provider": "openrouter", "model": "anthropic/claude-opus-5.5"}`. It costs more per token than the usual models; the budgets still apply. |
 
 A change takes effect for the next call. It needs no restart.
 

@@ -16,6 +16,7 @@ import {
   type ApprovalSettings,
   type CacheLifetime,
   type CacheLifetimeEntry,
+  type DecisionModelRef,
   type EmbeddingModel,
   type HaUser,
   type ModelRef,
@@ -184,6 +185,7 @@ const SETTING_NAMES: readonly SettingName[] = [
   "code_agents",
   "max_workers",
   "repo_git_warning_mb",
+  "refusal_fallback_model",
 ];
 
 /**
@@ -237,6 +239,13 @@ function formatSetting(path: string, value: unknown): string | undefined {
     return Object.keys(value).length
       ? count(Object.keys(value).length, "override", "overrides")
       : "the built-in table";
+  if (path === "refusal_fallback_model") {
+    if (value === "off") return "off";
+    if (value && typeof value === "object") {
+      const m = value as DecisionModelRef;
+      return `${m.provider}:${m.model}`;
+    }
+  }
   if (path === "decision_models" && Array.isArray(value))
     return value.length
       ? (value as ModelRef[]).map((m) => `${m.provider}:${m.model}`).join(", ")
@@ -1457,10 +1466,40 @@ function CodeAgents({ data }: { data: SettingsResponse }) {
   const [gitWarning, setGitWarning] = useState(
     numberText(data.settings.repo_git_warning_mb),
   );
+  const fallback =
+    data.settings.refusal_fallback_model ??
+    data.defaults.refusal_fallback_model ??
+    "off";
+  const fallbackDefault = data.defaults.refusal_fallback_model ?? null;
+  const [fallbackOn, setFallbackOn] = useState(fallback !== "off");
+  const [fallbackProvider, setFallbackProvider] = useState<Provider>(
+    fallback === "off" ? "openrouter" : fallback.provider,
+  );
+  const [fallbackModel, setFallbackModel] = useState(
+    fallback === "off" ? "" : fallback.model,
+  );
+  /** The stored value of the refusal fallback model: null for the default. */
+  function fallbackValue(): DecisionModelRef | "off" | null {
+    if (!fallbackOn) return "off";
+    const chosen = { provider: fallbackProvider, model: fallbackModel.trim() };
+    if (
+      fallbackDefault &&
+      fallbackDefault !== "off" &&
+      fallbackDefault.provider === chosen.provider &&
+      fallbackDefault.model === chosen.model
+    )
+      return null;
+    return chosen;
+  }
   return (
     <FormSection
       legend={SECTION.codeAgents.title}
-      paths={["code_agents", "max_workers", "repo_git_warning_mb"]}
+      paths={[
+        "code_agents",
+        "max_workers",
+        "repo_git_warning_mb",
+        "refusal_fallback_model",
+      ]}
     >
       <p className="help">{SECTION.codeAgents.intro}</p>
       <Checkbox
@@ -1506,13 +1545,56 @@ function CodeAgents({ data }: { data: SettingsResponse }) {
           }}
         />
       </Field>
+      <Field
+        path="refusal_fallback_model"
+        {...fieldProps(text("refusal_fallback_model"))}
+      >
+        <label className="row">
+          <input
+            type="checkbox"
+            aria-describedby={helpId("refusal_fallback_model")}
+            checked={fallbackOn}
+            onChange={(e) => {
+              setFallbackOn(e.target.checked);
+            }}
+          />
+          Use a refusal fallback model
+        </label>
+        <div className="row" data-path="refusal_fallback_model">
+          <select
+            aria-label="Refusal fallback provider"
+            aria-describedby={helpId("refusal_fallback_model")}
+            disabled={!fallbackOn}
+            value={fallbackProvider}
+            onChange={(e) => {
+              setFallbackProvider(e.target.value as Provider);
+            }}
+          >
+            {PROVIDERS.map((p) => (
+              <option key={p} value={p}>
+                {PROVIDER_NAMES[p]}
+              </option>
+            ))}
+          </select>
+          <input
+            aria-label="Refusal fallback model"
+            aria-describedby={helpId("refusal_fallback_model")}
+            disabled={!fallbackOn}
+            value={fallbackModel}
+            onChange={(e) => {
+              setFallbackModel(e.target.value);
+            }}
+          />
+        </div>
+      </Field>
       <button
         type="button"
-        disabled={patch.isPending}
+        disabled={patch.isPending || (fallbackOn && !fallbackModel.trim())}
         onClick={() => {
           patch.mutate({
             max_workers: workers.trim() ? Number(workers) : null,
             repo_git_warning_mb: gitWarning.trim() ? Number(gitWarning) : null,
+            refusal_fallback_model: fallbackValue(),
           });
         }}
       >

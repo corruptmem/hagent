@@ -30,6 +30,12 @@ Terms:
   ``MAX_PART_CHARS`` (``MAX_REPLY_CHARS`` for the final text), with
   ``<field>_cut`` and ``<field>_size``. ``part`` gives one part with each
   text up to ``MAX_FULL_CHARS``.
+- **Refusal note** (TASK-90): each ``refusal_recovery`` repository event
+  of a turn is a part of the kind ``note`` with the name
+  ``refusal_recovery``, after the parts of the history. It says what the
+  automatic recovery did: the removed messages, a search with no single
+  trigger, or a request that went to the refusal fallback model. The event
+  holds no text of a removed message.
 - **Redaction**: the module replaces each secret value (an API key, the
   link secret) in each text before it cuts the text, so that a cut never
   keeps the start of a secret. The response then gets a second pass.
@@ -98,6 +104,7 @@ from hagent_app.code.history import (
     history_store,
     refusal_hint,
 )
+from hagent_app.code.refusal import EVENT as REFUSAL_EVENT
 from hagent_app.code.wake_store import load as load_wake
 from hagent_app.http.errors import ApiError, json_response
 from hagent_app.providers.prices import from_pusd
@@ -575,6 +582,71 @@ def update_source(
     return {"kind": "agent_toml", "events": events} if events else None
 
 
+_REFUSAL_TEXTS = {
+    "removed": (
+        "The provider refused a request. {probes} probe requests found the "
+        "cause: {count} messages of the history. The app replaced their "
+        "content with a note and sent the request again."
+    ),
+    "no_trigger": (
+        "The provider refused a request. {probes} probe requests found no "
+        "single message that causes it."
+    ),
+    "stopped": (
+        "The provider refused a request. A probe request failed with a "
+        "temporary error after {probes} probes, so the search stopped. The "
+        "turn ended with the refusal. The next turn searches again."
+    ),
+    "fallback": (
+        "The provider refused the request again. The request went to the "
+        "refusal fallback model {model}."
+    ),
+    "sticky": (
+        "This turn runs on the refusal fallback model {model}, because its "
+        "prompt cache is still warm. The chat model gets the requests again "
+        "when the cache window ends."
+    ),
+    "returned": (
+        "The refusal fallback model failed ({reason}). The request went back "
+        "to the chat model {model}."
+    ),
+}
+
+
+def refusal_text(detail: Mapping[str, Any]) -> str:
+    """The text of the note of one ``refusal_recovery`` event."""
+    template = _REFUSAL_TEXTS.get(str(detail.get("action")))
+    if template is None:
+        return "The app recovered a request from a provider refusal."
+    messages = detail.get("messages")
+    return template.format(
+        probes=detail.get("probes"),
+        count=len(messages) if isinstance(messages, list) else 0,
+        model=detail.get("model"),
+        reason=detail.get("reason"),
+    )
+
+
+def refusal_notes(
+    conn: sqlite3.Connection, agent_id: str, turn_id: int
+) -> list[dict[str, Any]]:
+    """The note parts of the ``refusal_recovery`` events of one turn."""
+    rows = conn.execute(
+        "SELECT detail FROM code_repo_events WHERE agent_id = ? AND kind = ? "
+        "AND json_valid(detail) AND json_extract(detail, '$.turn_id') = ? "
+        "ORDER BY id",
+        (agent_id, REFUSAL_EVENT, turn_id),
+    ).fetchall()
+    notes: list[dict[str, Any]] = []
+    for row in rows:
+        detail = json.loads(row[0])
+        if isinstance(detail, dict):
+            notes.append(
+                {"kind": "note", "name": REFUSAL_EVENT, "text": refusal_text(detail)}
+            )
+    return notes
+
+
 # ------------------------------------------------------------ the cost
 
 
@@ -905,6 +977,11 @@ class TranscriptReader:
             sources.insert(0, redact(update, self._forms))
         ident = run_id(self._agent_id, int(row["id"]))
         cost = await self._db.run(lambda c: turn_cost(c, ident))
+        turn_id = int(row["id"])
+        notes = await self._db.run(lambda c: refusal_notes(c, self._agent_id, turn_id))
+        parts = list(read.parts)
+        for note in notes:
+            parts.append({**note, "index": len(parts)})
         reply = row.pop("reply")
         size = len(reply) if isinstance(reply, str) else None
         if isinstance(reply, str):
@@ -915,7 +992,7 @@ class TranscriptReader:
             "sources": sources,
             "history": read.state,
             "start_lost": read.start_lost,
-            "parts": read.parts if full else listed(read.parts),
+            "parts": parts if full else listed(parts),
             "reply": reply,
             "reply_size": size,
             "reply_cut": size is not None and size > MAX_REPLY_CHARS,

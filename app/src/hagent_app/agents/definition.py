@@ -203,6 +203,13 @@ class Models(_Model):
     agents service checks it against the lifetime table at save, because
     the table can change.
 
+    ``refusal_fallback`` is the **refusal fallback model** of a code agent
+    (TASK-90): the model that gets a request of a conversation turn that the
+    chat model refuses, after the automatic recovery (``code/refusal.py``).
+    ``None`` uses the installation setting ``refusal_fallback_model``.
+    ``"off"`` turns it off for the agent. It is not the fallback model of
+    the pipeline (``chat``).
+
     Other models (for example the decision model of rule handlers) are not
     here. The core lists them in ``guardrails.models``, and the pipeline
     chooses them (``agents/pipeline.py``).
@@ -211,6 +218,7 @@ class Models(_Model):
     chat: ModelRef
     summary: ModelRef | None = None
     cache_lifetime: CacheLifetime | None = None
+    refusal_fallback: ModelRef | Literal["off"] | None = None
 
     @property
     def summary_model(self) -> ModelRef:
