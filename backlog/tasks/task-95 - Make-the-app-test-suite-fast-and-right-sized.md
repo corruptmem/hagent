@@ -1,9 +1,11 @@
 ---
 id: TASK-95
 title: Make the app test suite fast and right-sized
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@builder-task95'
 created_date: '2026-12-01 20:04'
+updated_date: '2026-12-01 20:05'
 labels: []
 dependencies: []
 priority: high
