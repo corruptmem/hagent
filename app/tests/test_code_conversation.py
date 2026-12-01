@@ -43,6 +43,7 @@ from hagent_app.code.conversation import (
     COMMIT_REMINDER,
     MAX_UPDATE_CHARS,
     PREAMBLE,
+    RAN_TEXT,
     UNRESOLVED_TEXT,
     ConversationParts,
     ConversationRunner,
@@ -1446,6 +1447,39 @@ async def test_a_goal_turn_that_writes_an_open_plan_ends_with_progress(
     assert _plan_file(rig, agent)[0]["status"] == "pending"
 
 
+def _rewrite_open_plan() -> Reply:
+    """A reply that answers ``done``, and after each rejection of the goal
+    check writes the same open plan again, with no step IDs."""
+
+    def reply(messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        last = messages[-1]
+        assert isinstance(last, ModelRequest)
+        if any(_retries([last])):
+            items = [{"content": "Fit the heat model", "status": "in_progress"}]
+            return ModelResponse(
+                parts=[ToolCallPart("write_plan", {"items": items}, tool_call_id="p1")]
+            )
+        return _text("done")
+
+    return reply
+
+
+async def test_a_rewrite_of_the_same_open_plan_is_no_progress(rig: Rig) -> None:
+    """Review B2-R1: the first turn adds a step, which is progress. The
+    second turn writes the same open plan again: the step IDs are new, but
+    no step closes and no step is new, so no follow-up comes."""
+    agent = await rig.agent(
+        capabilities=GOAL_CAPABILITIES, turns__goal="Keep the house warm"
+    )
+    rig.script.reply = _rewrite_open_plan()
+    first = await rig.turn(agent)
+    ids = [step["id"] for step in _plan_file(rig, agent)]
+    second = await rig.turn(agent)
+    assert (first.ok, first.goal, first.progress) == (True, "open", True)
+    assert (second.ok, second.goal, second.progress) == (True, "open", False)
+    assert [step["id"] for step in _plan_file(rig, agent)] != ids
+
+
 async def test_a_met_goal_ends_the_turn_with_no_open_goal(rig: Rig) -> None:
     agent = await rig.agent(
         capabilities=GOAL_CAPABILITIES, turns__goal="Keep the house warm"
@@ -1754,6 +1788,98 @@ async def test_a_resume_lists_a_write_that_a_stop_cut_off(
     # Only the prompt gets the list: the wake of the turn stays as it was.
     assert wake.resume is not None
     assert "unresolved" not in wake.resume
+
+
+def _resume_data(prompt: str) -> str:
+    """The JSON text of the ``resume`` data frame of a prompt."""
+    head = '<hagent_data kind="resume">'
+    start = prompt.index(head) + len(head)
+    return prompt[start : prompt.index("</hagent_data>", start)]
+
+
+async def test_a_resume_lists_a_parallel_write_that_ended_after_the_snapshot(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review B4-R1: one response holds two writes. The first ends, and an
+    app stop cuts off the second. No complete snapshot holds the result of
+    the first, so the resume lists it as ``ran`` with its status, and the
+    second as ``unresolved``. Review S-R4: a later resume with turn 1 in
+    ``earlier`` still lists both."""
+    agent = await rig.agent(tools__ha=CONTROL_KITCHEN)
+    waiting = asyncio.Event()
+    never = asyncio.Event()
+    execute = ToolExecutor.execute
+    seen: list[int] = []
+
+    async def slow(self: ToolExecutor, ctx: Any, name: str, arguments: Any) -> Any:
+        if name != "ha.call_service":
+            return await execute(self, ctx, name, arguments)
+        seen.append(len(seen))
+        if len(seen) > 1:
+            waiting.set()
+            await never.wait()
+        return await execute(self, ctx, name, arguments)
+
+    monkeypatch.setattr(ToolExecutor, "execute", slow)
+    tool = model_tool_name("ha.call_service")
+    calls = [
+        ToolCallPart(tool, TURN_ON, tool_call_id="w1"),
+        ToolCallPart(tool, TURN_ON, tool_call_id="w2"),
+    ]
+
+    async def answer(_m: list[ModelMessage], _i: AgentInfo) -> ModelResponse:
+        return ModelResponse(parts=calls)
+
+    model_for = rig.runner.parts.model_for
+    rig.runner.parts.model_for = lambda *_a, **_k: _streaming(answer)
+    first = asyncio.ensure_future(rig.turn(agent))
+    stopped = run_id(agent.id, 1)
+
+    async def statuses() -> dict[str, str]:
+        store = rig.runner.store(agent.id)
+        found: dict[str, str] = {}
+        for call_id in ("w1", "w2"):
+            effect = await store.get_tool_effect(run_id=stopped, tool_call_id=call_id)
+            if effect is not None:
+                found[call_id] = str(effect.status)
+        return found
+
+    await asyncio.wait_for(waiting.wait(), timeout=30)
+    async with asyncio.timeout(30):
+        # The ledger is a store, not an event: poll it.
+        while sorted((await statuses()).values()) != ["completed", "started"]:  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    monkeypatch.setattr(ToolExecutor, "execute", execute)
+    rig.runner.parts.model_for = model_for
+    ended = {status: call_id for call_id, status in (await statuses()).items()}
+    done_key, cut_key = (
+        f"{stopped}:{ended['completed']}",
+        f"{stopped}:{ended['started']}",
+    )
+    for turn_id, earlier in ((1, None), (9, [1])):
+        wake = Wake()
+        reason: dict[str, Any] = {
+            "turn_id": turn_id,
+            "cause": "interrupted",
+            "at": "t",
+            "attempt": 1,
+        }
+        if earlier is not None:
+            reason["earlier"] = earlier
+        wake.add_resume(reason)
+        outcome = await rig.turn(agent, wake)
+        assert outcome.ok, outcome.error
+        prompt = rig.script.prompt
+        assert UNRESOLVED_TEXT in prompt
+        assert RAN_TEXT in prompt
+        resume = json.loads(_resume_data(prompt))
+        assert [c["key"] for c in resume["unresolved"]] == [cut_key]
+        assert [(c["key"], c["status"]) for c in resume["ran"]] == [
+            (done_key, "completed")
+        ]
 
 
 async def test_a_goal_follow_up_tells_the_agent_to_go_on(rig: Rig) -> None:

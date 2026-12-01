@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-11-30 23:52'
-updated_date: '2026-12-01 06:11'
+updated_date: '2026-12-01 09:36'
 labels:
   - code-first
 dependencies: []
@@ -55,4 +55,14 @@ Review fixes (review80, lead decisions):
 - Follow-up (out of scope): an operator 'stop turn' action in the API and UI that stops a running turn with no resume.
 
 - B2 change after a test run: pydantic-ai-harness accepts the blocked status only for a step with depends_on (write_plan rejects it otherwise, also with enable_subtasks). So the goal logic has no blocked state. TurnOutcome.goal is 'open' or None. The bound is now: a goal follow-up comes at once only when the turn changed its plan (progress). A turn without a plan change adds no follow-up; the goal waits for the next wake reason. MAX_GOAL_IDLE is gone; attempt counts the goal turns in a row, and the daily budgets bound a chain. A step that waits for time or outside data stays pending.
+
+Review round 2 (findings-2.md):
+- Merged impl2 (TASK-67, 77, 78, 85). conversation.py keeps WakeInbox, PlanSaver and the TASK-77 retries; CHANGELOG keeps every entry.
+- B2-R1: plan_progress counts only more closed steps (completed or cancelled) or a step with new content. New step IDs, active_form and status changes back and forth do not count. MAX_GOAL_FOLLOW_UPS = 5: after 5 follow-up turns in a row the goal waits for the next other reason.
+- B4-R1: the resume also lists write calls of the stopped run whose result the resumed history lacks (stored tool calls vs. tool returns, get_tool_effect status completed or failed) as 'ran'. RAN_TEXT explains them.
+- S-R1: stop_turn takes the state lock; maybe_start checks code_agents again under the lock and reads the agent again in the take transaction.
+- S-R2: _run marks the turn 'ending' before _end; stop_turn then waits and does not cancel. maybe_start and the end of _run reset stop.
+- S-R3: the cancel path removes only the dropped chat IDs of its own turn.
+- S-R4: _resume keeps 'earlier' stopped turn IDs (at most MAX_RESUMES); _unresolved reads each of them.
+- N-R9 (goal.met true at the last retry in the harness span) is not changed.
 <!-- SECTION:NOTES:END -->

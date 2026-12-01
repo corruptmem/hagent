@@ -457,6 +457,22 @@ def goal_state(items: Sequence[PlanItem]) -> GoalState | None:
     return None if plan_gap(items) is None else "open"
 
 
+CLOSED_STATUSES = frozenset({TaskStatus.completed, TaskStatus.cancelled})
+
+
+def plan_progress(before: Sequence[PlanItem], after: Sequence[PlanItem]) -> bool:
+    """Whether a turn moved its plan on (review B2-R1): more closed steps
+    (``completed`` or ``cancelled``), or a step with new content. A status
+    change back and forth, a new step ID or a new ``active_form`` does not
+    count."""
+
+    def closed(items: Sequence[PlanItem]) -> int:
+        return sum(i.status in CLOSED_STATUSES for i in items)
+
+    added = {i.content for i in after} - {i.content for i in before}
+    return closed(after) > closed(before) or bool(added)
+
+
 @dataclass(frozen=True, slots=True)
 class PlanVerifier:
     """The verify callable of the ``Goal`` capability: the plan in the store

@@ -11,10 +11,12 @@
   empty or has open steps. The plan is self-reported: the agent writes it
   with the plan tools. With the `planning` capability off, the goal has no
   check. After 3 rejections, the turn ends ok with its last answer as the
-  progress report. The goal then stays active. When the turn changed the
-  plan, the next turn continues the goal at once. When the turn did not
-  change the plan, the goal waits for the next wake reason: a schedule,
-  an event or a message. A step that waits for time or for outside data
+  progress report. The goal then stays active. When the turn moved the
+  plan on, the next turn continues the goal at once. A turn moves the plan
+  on when it closes a step (`completed` or `cancelled`) or adds a step
+  with new content. Otherwise the goal waits for the next wake reason: a
+  schedule, an event or a message. After 5 follow-up turns in a row, the
+  goal also waits. A step that waits for time or for outside data
   stays `pending`, because the plan tools accept `blocked` only for a step
   that depends on another step. The plan of the turn now persists in
   `.hagent/plan.json`, so the next turn sees it. With a goal, the
@@ -41,8 +43,11 @@
   or of the installation) stopped now continues in the next turn
   (TASK-80.4). The new wake reason `resume` starts that turn, and the turn
   continues from the last safe step of the history. The reason lists each
-  tool call that started and did not end, with its arguments, so that the
-  agent checks the state before it repeats a write. A budget stop resumes
+  tool call that started and did not end, with its arguments. It also
+  lists each write call that ended after the last safe step, with its
+  status, because the history does not hold its result. The agent then
+  checks the state before it repeats a write. The lists cover each stopped
+  turn in a row. A budget stop resumes
   when the budget is free again. A turn that fails for another reason does
   not resume.
 - Code agents: the column Changed of the agents list now shows the time of the last commit by the agent, when it is later than the last definition change (TASK-85). Commits of the app and of the operator do not count. The agent page shows the time and the short SHA of that commit next to the version. The API adds `changed_at` and `code_commit` to the agent object.

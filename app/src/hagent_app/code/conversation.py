@@ -105,6 +105,7 @@ merged wake reasons. The runner runs one Pydantic AI agent run:
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -125,6 +126,7 @@ from pydantic_ai.exceptions import (
     UsageLimitExceeded,
 )
 from pydantic_ai.framing import register_tag, wrap
+from pydantic_ai.messages import BaseToolReturnPart, RetryPromptPart
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.usage import UsageLimits
 from pydantic_ai_harness.compaction import (
@@ -146,6 +148,7 @@ from pydantic_ai_harness.step_persistence import (
     RunRecord,
     StepPersistence,
     StepStore,
+    ToolEffectRecord,
     annotate_tool_effect,
     continue_run,
 )
@@ -165,6 +168,7 @@ from hagent_app.code.capabilities import (
     native_compaction,
     output_limits,
     plan_gap,
+    plan_progress,
     supports_native_compaction,
     thinking_effort,
     turn_capabilities,
@@ -492,15 +496,43 @@ async def _plan_data(plan: InMemoryPlanStore | None) -> list[dict[str, Any]]:
     return [i.model_dump(mode="json") for i in await plan.get_items()]
 
 
+async def _plan_copy(plan: InMemoryPlanStore | None) -> list[PlanItem]:
+    """Copies of the steps of a plan, to compare them at the end of a turn."""
+    if plan is None:
+        return []
+    return [i.model_copy() for i in await plan.get_items()]
+
+
 async def _goal_end(
-    plan: InMemoryPlanStore | None, before: list[dict[str, Any]]
+    plan: InMemoryPlanStore | None, before: list[PlanItem]
 ) -> tuple[str | None, bool]:
     """The state of the goal at the end of an ok goal turn (``goal_state``),
-    and whether the turn changed the plan. Without a plan, the goal has no
-    check, and no follow-up comes."""
+    and whether the turn moved the plan on (``plan_progress``). Without a
+    plan, the goal has no check, and no follow-up comes."""
     if plan is None:
         return None, False
-    return goal_state(await plan.get_items()), await _plan_data(plan) != before
+    after = await plan.get_items()
+    return goal_state(after), plan_progress(before, after)
+
+
+def _returned_calls(history: Sequence[ModelMessage]) -> set[str]:
+    """The IDs of the tool calls whose return or retry is in ``history``."""
+    return {
+        part.tool_call_id
+        for message in history
+        for part in message.parts
+        if isinstance(part, (BaseToolReturnPart, RetryPromptPart))
+    }
+
+
+def _effect_data(effect: ToolEffectRecord) -> dict[str, Any]:
+    """One call of the tool effect ledger, as data of the resume reason."""
+    return {
+        "tool": effect.tool_name,
+        "call": effect.effect_summary,
+        "key": effect.idempotency_key,
+        "started_at": effect.started_at.isoformat(),
+    }
 
 
 @dataclass(frozen=True, slots=True)
@@ -641,6 +673,11 @@ UNRESOLVED_TEXT = (
     "Home Assistant or a store. Read the current state before you repeat "
     "one of them."
 )
+RAN_TEXT = (
+    "The `ran` calls ran, but their results are not in the history. Their "
+    "`status` says how they ended. Read the current state before you repeat "
+    "one of them."
+)
 
 
 def wake_text(wake: Wake) -> str:
@@ -699,6 +736,8 @@ def _resume_text(resume: Mapping[str, Any]) -> str:
         )
         if resume.get("unresolved"):
             head += UNRESOLVED_TEXT + "\n\n"
+        if resume.get("ran"):
+            head += RAN_TEXT + "\n\n"
     return head + _block(_json(dict(resume)), "resume")
 
 
@@ -1154,7 +1193,7 @@ class ConversationRunner:
         hidden = await self._hidden(agent.id)
         plan = await self._load_plan(agent, tree)
         goal = await self._goal(agent, plan)
-        plan_before = await _plan_data(plan)
+        plan_before = await _plan_copy(plan)
         tools = ConversationTools(
             executor,
             agent,
@@ -1183,7 +1222,10 @@ class ConversationRunner:
         # calls of the trace (TASK-71).
         captured: list[ModelMessage] = []
         prompt = turn_prompt(
-            state, updates, await self._unresolved(agent.id, store, wake), files
+            state,
+            updates,
+            await self._unresolved(agent.id, store, wake, history.messages),
+            files,
         )
         try:
             with capture_run_messages() as captured:
@@ -1241,32 +1283,66 @@ class ConversationRunner:
             progress=progress,
         )
 
-    async def _unresolved(self, agent_id: str, store: StepStore, wake: Wake) -> Wake:
-        """``wake`` with the cut-off calls of the stopped turn of its
-        ``resume`` reason (review B4): the harness tool effect ledger lists
-        each call that started and did not end. The wake of the turn stays
-        as it is: only the prompt gets the list."""
+    async def _unresolved(
+        self,
+        agent_id: str,
+        store: StepStore,
+        wake: Wake,
+        history: Sequence[ModelMessage],
+    ) -> Wake:
+        """``wake`` with the calls of the stopped turns of its ``resume``
+        reason that the history does not show (review B4, B4-R1, S-R4):
+
+        - ``unresolved``: each call that started and did not end, from the
+          harness tool effect ledger.
+        - ``ran``: each write call that ended (``completed`` or ``failed``)
+          after the last complete snapshot, so its result is not in
+          ``history``. The stored tool calls of the stopped turn name it.
+
+        The stopped turns are the ``turn_id`` of the reason and its
+        ``earlier`` turns. The wake of the turn stays as it is: only the
+        prompt gets the lists."""
         resume = wake.resume
         if resume is None or resume.get("cause") == "goal":
             return wake
-        try:
-            stopped = run_id(agent_id, int(resume["turn_id"]))
-            effects = await store.list_unresolved_tool_effects(run_id=stopped)
-        except Exception:
-            _LOG.exception("code agent %s: cannot read the cut-off calls", agent_id)
+        turns = [*resume.get("earlier", []), resume.get("turn_id")]
+        returned = _returned_calls(history)
+        unresolved: list[dict[str, Any]] = []
+        ran: list[dict[str, Any]] = []
+        for turn in turns:
+            try:
+                stopped = run_id(agent_id, int(turn))
+                started = await store.list_unresolved_tool_effects(run_id=stopped)
+                rows = await self.parts.db.run(
+                    functools.partial(turn_rows.tool_calls, ident=stopped)
+                )
+                ended = []
+                for row in rows:
+                    call_id = row["tool_call_id"]
+                    if not call_id or call_id in returned:
+                        continue
+                    effect = await store.get_tool_effect(
+                        run_id=stopped, tool_call_id=call_id
+                    )
+                    if (
+                        effect is not None
+                        and effect.idempotency_key is not None
+                        and effect.status in ("completed", "failed")
+                    ):
+                        ended.append(effect)
+            except Exception:
+                _LOG.exception("code agent %s: cannot read the cut-off calls", agent_id)
+                continue
+            unresolved.extend(_effect_data(e) for e in started)
+            ran.extend({**_effect_data(e), "status": e.status} for e in ended)
+        if not unresolved and not ran:
             return wake
-        if not effects:
-            return wake
-        listed = [
-            {
-                "tool": e.tool_name,
-                "call": e.effect_summary,
-                "key": e.idempotency_key,
-                "started_at": e.started_at.isoformat(),
-            }
-            for e in effects[:MAX_UNRESOLVED]
-        ]
-        return replace(wake, resume={**resume, "unresolved": listed})
+        data = dict(resume)
+        if unresolved:
+            data["unresolved"] = unresolved[:MAX_UNRESOLVED]
+        if ran:
+            data["ran"] = ran[:MAX_UNRESOLVED]
+        return replace(wake, resume=data)
 
     async def _load_plan(self, agent: Agent, tree: Path) -> InMemoryPlanStore | None:
         """The plan store of the turn, or ``None`` with the ``planning``

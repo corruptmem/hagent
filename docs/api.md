@@ -205,7 +205,7 @@ every default value.
 | `turns.attention_interval_minutes` | integer | `60` | 0 to 1440. Code agents only. The minimum time between two attention turns. |
 | `turns.attention_turns_per_day` | integer | `6` | 0 to 288. Code agents only. The most attention turns in the last 24 hours. |
 | `turns.commit_reminder_hours` | integer | `6` | 1 to 168. Code agents only. A working tree that stays dirty for this time adds the wake reason `commit_reminder`. |
-| `turns.goal` | string | `""` | At most 4,000 characters. Code agents only. A goal that each conversation turn works on (design-code-first section 11.2). The `goal` capability must be on. The turn handles its wake reasons first, then works on the goal while its plan is empty or has open steps. Its final text is a progress report. The plan is self-reported: the agent writes it with the plan tools. With `capabilities.planning` off, the goal has no check. After 3 rejected answers, the turn ends ok with its last answer, and a `resume` reason with `cause` `goal` starts the next turn when the turn changed the plan. When the turn did not change the plan, the goal waits for the next wake reason. A step that waits for time or outside data stays `pending`. This goal wins over the `[goal]` of `agent.toml`. Empty: the `[goal]` of `agent.toml` applies, if any. |
+| `turns.goal` | string | `""` | At most 4,000 characters. Code agents only. A goal that each conversation turn works on (design-code-first section 11.2). The `goal` capability must be on. The turn handles its wake reasons first, then works on the goal while its plan is empty or has open steps. Its final text is a progress report. The plan is self-reported: the agent writes it with the plan tools. With `capabilities.planning` off, the goal has no check. After 3 rejected answers, the turn ends ok with its last answer, and a `resume` reason with `cause` `goal` starts the next turn when the turn moved the plan on: it closed a step (`completed` or `cancelled`) or added a step with new content. Otherwise the goal waits for the next wake reason. After 5 follow-up turns in a row, the goal also waits. A step that waits for time or outside data stays `pending`. This goal wins over the `[goal]` of `agent.toml`. Empty: the `[goal]` of `agent.toml` applies, if any. |
 | `capabilities.thinking` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.announce_working_directory` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.report_stale_files` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
@@ -1053,8 +1053,12 @@ next turn continues the work of the stopped turn from its last safe step:
 the newest complete snapshot of its run in the history. Its prompt lists
 each tool call of the stopped turn that started and did not end
 (`unresolved`: the tool, the call with its arguments, an idempotency key
-and the start time). The agent must check the state before it repeats
-such a call. A budget stop resumes when the budget is free again. After 3
+and the start time). It also lists each write call of the stopped turn
+that ended after that snapshot (`ran`: the same fields and the `status`
+`completed` or `failed`): the history does not hold its result. The
+`earlier` field holds the IDs of the stopped turns before it in a row,
+and both lists cover these turns too. The agent must check the state
+before it repeats such a call. A budget stop resumes when the budget is free again. After 3
 app stops in a row of the same work, the app adds no more `resume`
 reason. A turn that fails for another reason does not resume.
 

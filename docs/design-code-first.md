@@ -1324,8 +1324,14 @@ the stop. Each write call marks itself in the tool effect ledger of the
 harness step store (`annotate_tool_effect`) with an idempotency key and
 its arguments. The ledger keeps a cut-off call as `started`. The resumed
 turn reads `list_unresolved_tool_effects` of the stopped run and lists
-these calls in its `resume` reason, so the model checks the state before
-it repeats one. The prompt tells the agent that the turn did not end and
+these calls in its `resume` reason (`unresolved`). Parallel calls of one
+response share one tool cycle, so a write that ended can also be after
+the snapshot. The resumed turn compares the stored tool calls of the
+stopped turn with the tool returns of its history. It reads each missing
+write call with `get_tool_effect` and lists it with its status (`ran`).
+The model then checks the state before it repeats one. The `earlier`
+field of the reason keeps the stopped turns before it in a row, and the
+lists cover them too. The prompt tells the agent that the turn did not end and
 why. The turn writes its plan
 before each model request when it changed, so the resumed turn sees the
 plan of the stopped turn. A budget stop resumes when the budget is free
@@ -1441,11 +1447,14 @@ With an active goal:
   one, the verifier accepts the answer: the turn ends ok with the answer
   as its progress report, and the goal stays active. With the `planning`
   capability off, `Goal` states the goal and has no verifier.
-- After an ok turn with the goal open and a changed plan, the wake
+- After an ok turn with the goal open that moved the plan on, the wake
   service adds the `resume` reason with the cause `goal`, and the next
-  turn starts at once. Its `attempt` counts the goal turns in a row. The
-  daily budgets bound a chain. A goal turn that does not change the plan
-  adds no reason: the goal waits for the agent's own schedule, the next
+  turn starts at once. A turn moves the plan on when it closes a step
+  (`completed` or `cancelled`) or adds a step with new content. A new
+  step ID, a new `active_form` or a status change back and forth does not
+  count. Its `attempt` counts the goal turns in a row. After 5 follow-up
+  turns in a row, the goal waits. A goal turn that does not move the plan
+  on adds no reason: the goal waits for the agent's own schedule, the next
   event or a message. A step that waits for time or outside data stays
   `pending`. pydantic-ai-harness accepts `blocked` only for a step that
   depends on another step.

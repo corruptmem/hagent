@@ -677,6 +677,18 @@ def _step(content: str, status: str) -> PlanItem:
     return PlanItem(content=content, status=TaskStatus(status))
 
 
+def test_plan_progress_counts_closed_and_new_steps() -> None:
+    """Review B2-R1: only more closed steps or a step with new content
+    count. A status change back and forth and new step IDs do not."""
+    before = [_step("Fit", "pending"), _step("Check", "in_progress")]
+    swapped = [_step("Fit", "in_progress"), _step("Check", "pending")]
+    assert not caps.plan_progress(before, swapped)
+    assert not caps.plan_progress(before, [_step("Fit", "pending")])
+    assert caps.plan_progress(before, [_step("Fit", "completed"), before[1]])
+    assert caps.plan_progress(before, [_step("Fit", "cancelled"), before[1]])
+    assert caps.plan_progress(before, [*before, _step("Wait for data", "pending")])
+
+
 def test_the_plan_decides_what_remains_of_a_goal() -> None:
     assert caps.plan_gap([]) == caps.NO_PLAN
     gap = caps.plan_gap(
