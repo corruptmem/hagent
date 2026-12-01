@@ -626,9 +626,26 @@ environment of the agent, and runs each invocation in a warm worker (see
   The operator owns them. The app database holds the approved copy, and
   the two files in the tree are a rendering of it. A new code agent gets
   a copy of the base template of the app, once. A later app update does
-  not change this copy. A code agent that an earlier version made has a
+  not change this copy, except for the hash of the client wheel (see
+  below). A code agent that an earlier version made has a
   placeholder environment in its tree. Its next sync commits the
   template with the author `operator`.
+- The **client wheel** is the wheel of the client library `hagent` at
+  `/opt/hagent/wheels/`. It belongs to the app. At each start, with the
+  flag on, the app compares the `hagent` wheel entry of each approved
+  lock with the entry of the base template (TASK-93). When only the hash
+  differs, the app writes the new hash into that entry. The other pins do
+  not change. Then the app builds the environment from the new copy. A
+  good build stores the copy, records `env_built` and `client_updated`,
+  reloads the worker and commits `env/uv.lock` with the author
+  `operator`. A failed build keeps the old copy and the old environment,
+  records `env_build_failed`, and the next start tries again. The update
+  is no package request and needs no approval. It runs after the start
+  resolves the package requests that an app stop left `applying`, and it
+  holds the request lock of the agent. An agent with a package request in
+  `applying` keeps its copy until the next start. A pending package
+  request stays pending. A lock with no single entry for the file name of
+  the template wheel (another client version) stays as it is.
 - With the flag on, the app builds the **environment** of each code agent
   from the approved copy, never from the files in the tree. The
   environment is at `<data folder>/envs/<agent ID>/`. uv installs wheels
@@ -646,7 +663,11 @@ environment of the agent, and runs each invocation in a warm worker (see
 - The app records the event `env_built` with the digest (the SHA-256 of
   the two files) and the build folder, and the event `env_build_failed`
   with the digest, the failed step (`files`, `interpreter`, `uv`, `sync`,
-  `verify`, `compile` or `check`) and the error text.
+  `verify`, `compile` or `check`) and the error text. The event
+  `client_updated` has `digest`, `build`, `wheel` (the file name),
+  `old_hash`, `hash` and `changes` (one line for the agent). It is an
+  update entry, as `agent_toml_applied` is: the next turn prompt holds its
+  line, and the chat shows it as an app note.
 - The import check runs as an outer UID of its own, not as the UID of the
   worker of the agent. So the check does not use the thread limit of a
   running worker. The app keeps each build that a live worker uses, also
@@ -1560,7 +1581,7 @@ A **source** is one wake reason of the turn. `kind` is one of:
 | `error`, `invalid_result` | `fingerprint`, `count`, `first_at`, `last_at`, `source`, `case` (at most 4000 characters), `validation_errors`, `invocation_ids`. |
 | `attention` | `text` (at most 4000 characters), `count`, `last_at`, `invocation_ids`. |
 | `schedule`, `commit_reminder`, `request_decision`, `resume` | `data`: the reason as in "Show the wake state". |
-| `agent_toml` | `events`: the agent.toml update entries of the prompt, each `{"id", "kind", "at", "lines", "error"}`. |
+| `agent_toml` | `events`: the update entries of the prompt, each `{"id", "kind", "at", "lines", "error"}`. `kind` is `agent_toml_applied`, `agent_toml_apply_failed` or `client_updated` (an app note about a new client wheel, TASK-93). |
 | `dropped` | `count`: the failures and texts that did not fit. |
 
 A **part** has `kind` and `index`, and the fields of its kind:

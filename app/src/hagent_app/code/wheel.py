@@ -16,9 +16,10 @@ Run ``python -m hagent_app.code.wheel OUT_DIR`` to write the wheel. The
 image build runs it. A test checks that the hash of the template lock is
 the hash of the wheel of the current sources. After a change of the client
 library, ``python -m hagent_app.code.wheel --lock`` writes the new hash into
-the template lock. Each agent keeps its own approved lock: an agent with an
-older lock keeps its current build, and a new build of it fails on the hash
-until the operator approves a new lock.
+the template lock. Each agent keeps its own approved lock. At app start the
+app writes the hash of the template lock into the ``hagent`` entry of each
+approved lock and builds the environment again (TASK-93,
+``EnvService.update_client``). The other pins do not change.
 """
 
 from __future__ import annotations

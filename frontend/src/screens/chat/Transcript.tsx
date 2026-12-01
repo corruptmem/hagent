@@ -29,6 +29,7 @@ import {
   type TranscriptPart,
   type TranscriptSource,
   type TranscriptTurn,
+  type TranscriptUpdate,
 } from "../../api/transcript";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { Markdown } from "../../components/Markdown";
@@ -622,11 +623,14 @@ function SourceBubble({
       return (
         <WakeBubble
           icon="code"
-          label="agent.toml update"
+          label={updateLabel(source.events)}
           at={source.events.at(-1)?.at ?? at}
         >
           {source.events.map((e) => (
             <div key={e.id}>
+              {e.kind === CLIENT_UPDATED ? (
+                <p className="muted">App note</p>
+              ) : null}
               {e.error ? <p className="error">{e.error}</p> : null}
               {e.lines.length > 0 ? (
                 <CodeBlock>{e.lines.join("\n")}</CodeBlock>
@@ -642,6 +646,16 @@ function SourceBubble({
         </WakeBubble>
       );
   }
+}
+
+/** The update entry of a new client wheel (TASK-93): an app note. */
+const CLIENT_UPDATED = "client_updated";
+
+/** The label of the update entries of a prompt. */
+function updateLabel(events: TranscriptUpdate[]): string {
+  if (events.every((e) => e.kind === CLIENT_UPDATED)) return "App note";
+  if (events.some((e) => e.kind === CLIENT_UPDATED)) return "Updates";
+  return "agent.toml update";
 }
 
 const CATEGORY: Record<string, string> = {

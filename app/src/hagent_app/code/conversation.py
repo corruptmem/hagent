@@ -197,6 +197,7 @@ from hagent_app.code.tree_workspace import (
     check_file,
 )
 from hagent_app.code.waker import TurnOutcome
+from hagent_app.envs.store import CLIENT_UPDATED
 from hagent_app.guardrails.runtime import clear_context, start_invocation
 from hagent_app.providers.chat import MeteredModel
 from hagent_app.providers.errors import (
@@ -244,8 +245,9 @@ TURN_END = "turn_end"
 # The run metadata keys.
 META_TURN = "hagent_turn_id"
 META_CURSOR = "hagent_event_cursor"
-# The repository events whose change lines become update entries.
-UPDATE_KINDS = (APPLIED, APPLY_FAILED)
+# The repository events whose change lines become update entries. The app
+# note ``client_updated`` (TASK-93) tells the agent about a new client wheel.
+UPDATE_KINDS = (APPLIED, APPLY_FAILED, CLIENT_UPDATED)
 # The most update events in one prompt, and the most characters of all of
 # them. Older ones stay out, and a line gives their count.
 MAX_UPDATES = 50

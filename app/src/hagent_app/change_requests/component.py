@@ -140,13 +140,15 @@ class RequestsComponent:
 
     async def scan(self) -> int:
         """Reject the package requests that an app stop left ``applying``,
-        then run the intake on ``main`` of each code agent. Return the count
-        of new entries."""
+        bring the client wheel of the app into each agent environment
+        (TASK-93), then run the intake on ``main`` of each code agent.
+        Return the count of new entries."""
         service = self._service
         decisions = self._decisions
         if service is None or decisions is None or not service.enabled():
             return 0
         await decisions.interrupted()
+        await decisions.update_clients()
         count = await service.scan()
         # A package request that an app stop left pending.
         for request_id in await service.pending_packages():

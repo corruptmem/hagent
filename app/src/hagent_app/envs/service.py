@@ -6,6 +6,11 @@ app, because a build downloads and unpacks large wheels. It skips a build
 when the current build comes from the approved digest. It does not try a
 failed digest again, except on a retry (at app start). The removal of
 half-built folders takes the same lock as a build.
+
+The client wheel ``hagent`` belongs to the app. An app update can change
+it, but it does not change the approved locks. So ``update_client`` writes
+the wheel hash of the template lock into the approved lock of an agent and
+builds again (TASK-93). It needs no approval and is no package request.
 """
 
 from __future__ import annotations
@@ -18,7 +23,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from hagent_app.agents.service import AgentReader
 from hagent_app.envs.builder import BuildError
-from hagent_app.envs.files import EnvFiles
+from hagent_app.envs.files import EnvFiles, lock_entry, set_lock_hash, template
 from hagent_app.envs.packages import (
     MergeError,
     current_requirements,
@@ -26,7 +31,7 @@ from hagent_app.envs.packages import (
     lock_problems,
     set_requirements,
 )
-from hagent_app.envs.store import EnvStore
+from hagent_app.envs.store import CLIENT_UPDATED, EnvStore
 
 if TYPE_CHECKING:
     from hagent_app.envs.builder import BuildResult, EnvBuilder
@@ -37,6 +42,15 @@ _LOG = logging.getLogger(__name__)
 MIN_PACKAGE_AGE = timedelta(days=7)
 
 type Outcome = Literal["off", "not_code", "current", "failed_before", "built", "failed"]
+type ClientOutcome = Literal[
+    "off", "not_code", "current", "no_entry", "built", "failed"
+]
+
+# The change line of the event ``client_updated``, for the agent and the chat.
+CLIENT_LINE = (
+    "- env/uv.lock: the app updated the hagent client library to the version "
+    "of the app. The environment now has it, with the hagent program."
+)
 
 
 class EnvService:
@@ -128,12 +142,93 @@ class EnvService:
                     item["version"],
                     result.build,
                 )
-            for listener in list(self.on_built):
-                try:
-                    listener(agent_id)
-                except Exception:
-                    _LOG.exception("a build listener failed")
+            self._built(agent_id)
             return {"lock_diff": diff, "previous": previous}
+
+    async def update_client(  # noqa: PLR0911 - one return for each outcome
+        self, agent_id: str, target: tuple[str, str] | None = None
+    ) -> ClientOutcome:
+        """Write the hash of the client wheel into the approved lock of
+        ``agent_id`` and build the environment again (TASK-93).
+
+        ``target`` is the file name and the hash of the wheel; by default
+        they come from the ``hagent`` entry of the template lock, which a
+        test ties to the wheel of the image. Only that entry changes. With
+        the hash already in place, the method does nothing (``current``).
+        A lock with no single entry for the file name (for example an
+        older client version) stays as it is (``no_entry``).
+
+        The steps run under the build lock. The approved files change only
+        after the build and its import check passed; the event
+        ``client_updated`` goes with them. A failure keeps the old files
+        and the old environment, records ``env_build_failed``, and the next
+        start tries again.
+        """
+        if target is None:
+            target = lock_entry(template().lock.decode())
+            if target is None:
+                _LOG.warning("the template lock has no single hagent wheel entry")
+                return "no_entry"
+        filename, digest = target
+        if not self._enabled():
+            return "off"
+        async with self._one:
+            if not self._enabled():
+                return "off"
+            agent = await self._reader.get(agent_id)
+            if agent is None or agent.definition.kind != "code":
+                return "not_code"
+            files = await self.store.ensure(agent_id)
+            text = files.lock.decode()
+            try:
+                lock = set_lock_hash(text, filename, digest)
+            except ValueError:
+                _LOG.warning(
+                    "code agent %s: the approved lock has no single entry for %s; "
+                    "the client wheel stays as it is",
+                    agent_id,
+                    filename,
+                )
+                return "no_entry"
+            if lock == text:
+                return "current"
+            new = EnvFiles(files.pyproject, lock.encode())
+            _LOG.info("code agent %s: new client wheel %s", agent_id, digest)
+            result = await self.builder.build(agent_id, new)
+            self.last = result
+            if result.build is None:
+                await self.store.failed(
+                    agent_id, new.digest, result.stage or "build", result.error or ""
+                )
+                _LOG.warning(
+                    "code agent %s: the build with the new client wheel failed "
+                    "(%s): %s",
+                    agent_id,
+                    result.stage,
+                    (result.error or "")[-500:],
+                )
+                return "failed"
+            old = lock_entry(text)
+            detail = {
+                "digest": new.digest,
+                "build": result.build,
+                "wheel": filename,
+                "old_hash": None if old is None else old[1],
+                "hash": digest,
+                "changes": [CLIENT_LINE],
+            }
+            await self.store.approve(
+                agent_id, new, result.build, also=(CLIENT_UPDATED, detail)
+            )
+            self._built(agent_id)
+            return "built"
+
+    def _built(self, agent_id: str) -> None:
+        for listener in list(self.on_built):
+            try:
+                listener(agent_id)
+            except Exception:
+                _LOG.exception("a build listener failed")
 
     async def cleanup(self) -> int:
         """Remove half-built folders, under the build lock. No build runs
@@ -173,11 +268,7 @@ class EnvService:
                 _LOG.info(
                     "code agent %s: environment %s in force", agent_id, result.build
                 )
-                for listener in list(self.on_built):
-                    try:
-                        listener(agent_id)
-                    except Exception:
-                        _LOG.exception("a build listener failed")
+                self._built(agent_id)
                 return "built"
             await self.store.failed(
                 agent_id, digest, result.stage or "build", result.error or ""

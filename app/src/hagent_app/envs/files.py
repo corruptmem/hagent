@@ -77,6 +77,40 @@ class EnvFiles:
         return tuple(dict.fromkeys(names))
 
 
+# The wheel entry of the client library ``hagent`` in ``uv.lock``
+# (TASK-93). The name part of a
+# wheel file name has no "-", so the version must follow "hagent-".
+_ENTRY = re.compile(
+    r'\{ filename = "(hagent-[0-9][^"/-]*-py3-none-any\.whl)", '
+    r'hash = "(sha256:[0-9a-f]{64})" \}'
+)
+
+
+def lock_entry(text: str) -> tuple[str, str] | None:
+    """The file name and the hash of the single ``hagent`` wheel entry of
+    the lock ``text``, or ``None`` when the lock has no single entry."""
+    found = _ENTRY.findall(text)
+    if len(found) != 1:
+        return None
+    name, digest = found[0]
+    return str(name), str(digest)
+
+
+def set_lock_hash(text: str, filename: str, digest: str) -> str:
+    """The lock ``text`` with ``digest`` in the wheel entry of ``filename``.
+    Only that entry changes. Raise ``ValueError`` when the lock has no
+    single entry for ``filename``."""
+    pattern = re.compile(
+        rf'(\{{ filename = "{re.escape(filename)}", hash = ")'
+        rf'sha256:[0-9a-f]{{64}}(" \}})'
+    )
+    new, count = pattern.subn(lambda m: m.group(1) + digest + m.group(2), text)
+    if count != 1:
+        msg = f"the lock has no single wheel entry for {filename}"
+        raise ValueError(msg)
+    return new
+
+
 def template() -> EnvFiles:
     """The base template that the app ships."""
     folder = resources.files(TEMPLATE_PACKAGE).joinpath(TEMPLATE_DIR)

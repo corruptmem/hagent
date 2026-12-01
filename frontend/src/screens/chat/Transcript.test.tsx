@@ -196,6 +196,40 @@ describe("chat of a code agent", () => {
     expect(screen.getByLabelText("Message")).toBeInTheDocument();
   });
 
+  it("shows a new client wheel as an app note", async () => {
+    const note = "- env/uv.lock: the app updated the hagent client library";
+    transcriptApi(
+      codeAgent(),
+      page({
+        turns: [
+          turn({
+            sources: [
+              {
+                kind: "agent_toml",
+                events: [
+                  {
+                    id: 3,
+                    kind: "client_updated",
+                    at: "2026-11-29T09:59:00+00:00",
+                    lines: [note],
+                    error: null,
+                  },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+    );
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const turns = await screen.findByRole("list", {
+      name: "Conversation turns",
+    });
+    expect(await within(turns).findByText(note)).toBeInTheDocument();
+    expect(within(turns).getAllByText("App note").length).toBeGreaterThan(0);
+    expect(within(turns).queryByText("agent.toml update")).toBeNull();
+  });
+
   it("shows each step closed, and opens it on a click", async () => {
     transcriptApi(codeAgent());
     renderApp(`/agents/${AGENT_ID}/chat`);

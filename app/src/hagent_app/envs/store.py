@@ -21,6 +21,10 @@ if TYPE_CHECKING:
 
 BUILT = "env_built"
 BUILD_FAILED = "env_build_failed"
+# The app wrote the hash of its client wheel into the approved lock and the
+# new environment is in force (TASK-93). The event has change lines, so the
+# next turn prompt and the chat show it as an update entry.
+CLIENT_UPDATED = "client_updated"
 # The longest error text that a row or an event keeps.
 ERROR_CHARS = 4000
 
@@ -105,10 +109,18 @@ class EnvStore:
 
         await self._db.run(run)
 
-    async def approve(self, agent_id: str, files: EnvFiles, build: str) -> None:
+    async def approve(
+        self,
+        agent_id: str,
+        files: EnvFiles,
+        build: str,
+        *,
+        also: tuple[str, dict[str, Any]] | None = None,
+    ) -> None:
         """Store ``files`` as the approved files of ``agent_id``, with the
         build of them that is in force (TASK-66.9.2). The app calls it only
-        after the build and its import check passed."""
+        after the build and its import check passed. ``also`` is one more
+        event (kind and detail) in the same transaction."""
         now = _now()
         digest = files.digest
 
@@ -130,6 +142,8 @@ class EnvStore:
                 ),
             )
             _event(conn, agent_id, BUILT, {"digest": digest, "build": build}, now)
+            if also is not None:
+                _event(conn, agent_id, also[0], also[1], now)
 
         await self._db.run(run)
 

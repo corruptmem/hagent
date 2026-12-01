@@ -27,6 +27,7 @@ from hagent._call import CHANNEL_MODULE
 from hagent_app.code import library, wheel
 from hagent_app.code.bootstrap import MAX_FRAME
 from hagent_app.code.channel import CallFrame, FrameError, call_result, read_frame
+from hagent_app.envs import files
 from hagent_app.tools.executor import CODE_TOOL_NAMES
 from helpers.code import Rig, make_rig
 from pydantic import ValidationError
@@ -443,6 +444,31 @@ def test_update_lock_writes_the_hash_of_the_wheel(tmp_path: Path) -> None:
     assert wheel.update_lock(lock)
     assert lock.read_text() == text
     assert not wheel.update_lock(lock)
+
+
+def test_the_lock_entry_of_the_client_wheel() -> None:
+    text = wheel.TEMPLATE_LOCK.read_text()
+    # The template entry is the wheel of the current sources (TASK-93).
+    assert files.lock_entry(text) == (wheel.wheel_name(), wheel.wheel_hash())
+    other = "sha256:" + "2" * 64
+    changed = files.set_lock_hash(text, wheel.wheel_name(), other)
+    assert files.lock_entry(changed) == (wheel.wheel_name(), other)
+    # Only the one line changes.
+    diff = [
+        (a, b)
+        for a, b in zip(text.splitlines(), changed.splitlines(), strict=True)
+        if a != b
+    ]
+    assert len(diff) == 1
+    # No entry, or a wheel of another name: no single entry.
+    assert files.lock_entry("version = 1\n") is None
+    with pytest.raises(ValueError, match="no single wheel entry"):
+        files.set_lock_hash(text, "hagent-9.9.9-py3-none-any.whl", other)
+    # A package whose name starts with "hagent" is not the client.
+    other_pkg = '{ filename = "hagent_x-1.0-py3-none-any.whl", hash = "sha256:' + (
+        "3" * 64 + '" }'
+    )
+    assert files.lock_entry(text + other_pkg + "\n") == files.lock_entry(text)
 
 
 class _BrokenExecutor:
