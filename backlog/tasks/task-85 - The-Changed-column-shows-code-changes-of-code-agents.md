@@ -1,11 +1,11 @@
 ---
 id: TASK-85
 title: The Changed column shows code changes of code agents
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-01 00:53'
-updated_date: '2026-12-01 04:51'
+updated_date: '2026-12-01 04:52'
 labels:
   - code-first
   - frontend
@@ -22,10 +22,10 @@ The agents list shows 'Changed' from agents.updated_at, which moves only on defi
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 After an agent commit, the agents list shows that time in Changed; a test covers the API field
-- [ ] #2 App brain commits (.hagent history) and operator renders of core.toml/OPERATOR.md do not move it, but operator definition changes still do
-- [ ] #3 The agent detail view shows the last code commit time and short SHA for code agents
-- [ ] #4 The value survives an app restart (stored, or read from git at start)
+- [x] #1 After an agent commit, the agents list shows that time in Changed; a test covers the API field
+- [x] #2 App brain commits (.hagent history) and operator renders of core.toml/OPERATOR.md do not move it, but operator definition changes still do
+- [x] #3 The agent detail view shows the last code commit time and short SHA for code agents
+- [x] #4 The value survives an app restart (stored, or read from git at start)
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -51,3 +51,9 @@ Implemented in e6ca523.
 - No change event goes out on an agent commit, so an open agents list shows the new time after its next fetch.
 - mise run check passes. CHANGELOG has an Unreleased entry.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Merged into impl2. Agent commits set code_commit_at/sha (migration 1490); the agents list uses changed_at; the agent page shows the commit. Limitation: an open list updates on its next fetch.
+<!-- SECTION:FINAL_SUMMARY:END -->
