@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.14
 
 - Code agents: a turn recovers from a provider refusal automatically
   (TASK-90). When a provider refuses a request (for example "This request

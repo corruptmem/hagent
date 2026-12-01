@@ -1,11 +1,11 @@
 ---
 id: TASK-90
 title: Recover a turn from a provider refusal automatically
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-01 09:46'
-updated_date: '2026-12-01 21:12'
+updated_date: '2026-12-01 21:33'
 labels:
   - code-first
   - providers
@@ -23,12 +23,12 @@ A provider can refuse a whole conversation (OpenAI: 'blocked by our safety syste
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A refused request triggers a bisection with a bounded number of probes (at most about log2 of the message count plus 2); each probe is metered and counted against the budget
-- [ ] #2 The trigger message is removed from the stored history with a placeholder, the removal is recorded (chat note and audit), and the request is retried once on the same model
-- [ ] #3 When the retry is refused or no trigger is found, the turn retries on the operator fallback model with provider-specific parts removed; without a fallback model the turn fails as now with the refusal error and the TASK-88 hint
-- [ ] #4 Tests: a fake provider that refuses any history holding one marked message proves the bisection finds it, the retry succeeds, and later turns do not send it; a provider that refuses everything proves the fallback path; no extra probes on a non-refusal error
-- [ ] #5 Docs (design-code-first, api, help, CHANGELOG) describe the recovery, its cost bound and the fallback setting
-- [ ] #6 The installation setting for the fallback model defaults to openrouter / anthropic/claude-opus-5.5; an agent can override it; the settings UI and docs show it
+- [x] #1 A refused request triggers a bisection with a bounded number of probes (at most about log2 of the message count plus 2); each probe is metered and counted against the budget
+- [x] #2 The trigger message is removed from the stored history with a placeholder, the removal is recorded (chat note and audit), and the request is retried once on the same model
+- [x] #3 When the retry is refused or no trigger is found, the turn retries on the operator fallback model with provider-specific parts removed; without a fallback model the turn fails as now with the refusal error and the TASK-88 hint
+- [x] #4 Tests: a fake provider that refuses any history holding one marked message proves the bisection finds it, the retry succeeds, and later turns do not send it; a provider that refuses everything proves the fallback path; no extra probes on a non-refusal error
+- [x] #5 Docs (design-code-first, api, help, CHANGELOG) describe the recovery, its cost bound and the fallback setting
+- [x] #6 The installation setting for the fallback model defaults to openrouter / anthropic/claude-opus-5.5; an agent can override it; the settings UI and docs show it
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -70,3 +70,9 @@ Follow-up (after 6d86273): help text and CHANGELOG now say a failed fallback ret
 
 Lead decision applied: a refusal fallback model with no known cache lifetime gets UNKNOWN_CACHE_WINDOW (5 minutes, the shortest common provider cache lifetime) instead of zero. Test in test_code_refusal (34 passed via pytest-slot.sh, on-disk basetemp); npm run check passed. N2 and N5 unchanged.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+A refused code turn bisects the history (about log2(n)+2 metered probes, chat model only, with retries and no thinking), blanks the trigger message, retries once, then falls back to refusal_fallback_model (default openrouter anthropic/claude-opus-5.5, per-agent override). The conversation stays on the fallback only while its prompt cache is warm (cache lifetime of the app; 5 minutes when unknown), then returns to the chat model. A failed fallback returns to the chat model; a transient probe error ends the turn with the refusal. Each turn on the fallback shows a note. The private-import guard now uses ast (was a hanging regex). Two independent reviews; full check 4226 passed. Released in 0.5.14. Limit: a content_filter finish inside a stream does not recover.
+<!-- SECTION:FINAL_SUMMARY:END -->
