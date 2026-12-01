@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-01 01:20'
-updated_date: '2026-12-01 04:39'
+updated_date: '2026-12-01 12:08'
 labels:
   - code-first
 dependencies: []
@@ -53,4 +53,12 @@ Implemented in 2dcf97d (on the task-80 base).
 - Tests: runner (no old messages, search finds old turn, plan/knowledge/state byte-identical, refusal prefix with the live OpenAI text), transcript page hint + real turn rows, route (409 running, resume dropped, 404/409). mise run check passes.
 - Docs: docs/api.md, design-code-first 11.3, CHANGELOG.
 - Note: the task file came to this branch by cherry-picking b7d6f7e from impl2 (same patch, so a rebase skips it).
+
+Merged impl2 (TASK-80 final, 0.5.11) into task-88.
+- turn_prompt keeps the TASK-80 resume lists (unresolved, ran, earlier chain) and adds the note with new=history.new.
+- Waker.new_conversation drops any pending resume reason, also cause goal. The goal follow-up attempt lives in that reason, so the chain counts from 1 again (test_a_new_conversation_ends_a_goal_follow_up_chain).
+- Route uses http.json_response (impl2 test_no_route_calls_web_json_response).
+- Review should-fix 1: test_a_failed_first_turn_of_a_new_conversation_sends_no_earlier_message (a mutation of the history() branch makes it fail).
+- Review should-fix 2: test_an_ok_turn_between_two_refusals_shows_no_hint.
+- CHANGELOG entry under Unreleased. mise run check passes.
 <!-- SECTION:NOTES:END -->
